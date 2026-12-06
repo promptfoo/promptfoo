@@ -1,10 +1,17 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
+import { parseArgs } from 'node:util';
 import fs from 'fs';
 
-import { trace as otelTrace, SpanStatusCode } from '@opentelemetry/api';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { context, trace as otelTrace, propagation, SpanStatusCode } from '@opentelemetry/api';
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from '@opentelemetry/sdk-trace';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { getDirectory, importModule, resolvePackageEntryPoint } from '../../src/esm';
@@ -20,18 +27,24 @@ import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrappe
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import * as genaiTracer from '../../src/tracing/genaiTracer';
 import * as traceStore from '../../src/tracing/store';
+import { registerTracerProvider } from '../../src/tracing/tracerProvider';
 import { getPackageVersion } from '../../src/util/packageVersion';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createAnthropicEnvOptions, createOtlpOptions } from '../factories/literalFixtures';
-import { mockProcessEnv } from '../util/utils';
+import { createDeferred, mockProcessEnv } from '../util/utils';
 import type {
   ModelUsage,
   NonNullableUsage,
   Query,
   Options as QueryOptions,
-  SDKAssistantMessageError,
+  SDKAssistantMessage,
+  SDKControlRequest,
+  SDKControlResponse,
   SDKMessage,
+  SDKResultError,
   SDKResultMessage,
+  SDKResultSuccess,
+  SDKUserMessage,
   TerminalReason,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { MockInstance } from 'vitest';
@@ -87,10 +100,6 @@ const createMinimalModelUsage = () => ({
   costUSD: 0,
   contextWindow: 200000,
   maxOutputTokens: 8192,
-});
-
-const createResumedSessionOptions = () => ({
-  config: { apiKey: 'synthetic', resume: 'session' },
 });
 
 const createWorkingDirectoryOptions = (workingDir: string) => ({
@@ -222,22 +231,6 @@ const createMockUsage = (input = 0, output = 0): MockUsage => ({
   output_tokens_details: { thinking_tokens: 0 },
 });
 
-const createMockModelUsage = (
-  inputTokens: number,
-  outputTokens: number,
-  cacheReadInputTokens = 0,
-  cacheCreationInputTokens = 0,
-): ModelUsage => ({
-  inputTokens,
-  outputTokens,
-  cacheReadInputTokens,
-  cacheCreationInputTokens,
-  webSearchRequests: 0,
-  costUSD: 0,
-  contextWindow: 200000,
-  maxOutputTokens: 8192,
-});
-
 // Helper to create a mock BetaMessage with required fields
 // The BetaMessage type requires: id, container, content, context_management, diagnostics, model, role, stop_details, stop_reason, stop_sequence, type, usage
 // We use 'as any' for content since test mocks don't need the full BetaContentBlock discriminated union
@@ -272,7 +265,9 @@ const createMockBetaMessage = (
 });
 
 // Helper to create mock Query response (accepts a single message or an array)
-const createMockQuery = (messages: Partial<SDKMessage> | Partial<SDKMessage>[]): Query => {
+const createMockQuery = (
+  messages: Partial<SDKMessage> | StreamFrame | (Partial<SDKMessage> | StreamFrame)[],
+): Query => {
   const msgs = Array.isArray(messages) ? messages : [messages];
   const generator = async function* (): AsyncGenerator<SDKMessage, void> {
     for (const message of msgs) {
@@ -314,48 +309,212 @@ const createMockResponse = (
 };
 
 // Helper to create mock success response with structured output
-const createMockStructuredResponse = (
-  result: string,
-  structuredOutput: unknown,
-  usage?: { input_tokens?: number; output_tokens?: number },
-  cost = 0.001,
-  sessionId = 'test-session-123',
-): Query => {
-  return createMockQuery({
-    type: 'result',
-    subtype: 'success',
-    session_id: sessionId,
-    uuid: '12345678-1234-1234-1234-123456789abc' as `${string}-${string}-${string}-${string}-${string}`,
-    result,
-    structured_output: structuredOutput,
-    usage: createMockUsage(usage?.input_tokens, usage?.output_tokens),
-    total_cost_usd: cost,
-    duration_ms: 1000,
-    duration_api_ms: 800,
-    is_error: false,
-    num_turns: 1,
-    permission_denials: [],
-  });
-};
 
 // Helper to create mock error response
-const createMockErrorResponse = (
-  errorSubtype: 'error_max_turns' | 'error_during_execution',
-): Query => {
-  return createMockQuery({
-    type: 'result',
-    subtype: errorSubtype,
-    session_id: 'error-session',
-    uuid: '87654321-4321-4321-4321-210987654321' as `${string}-${string}-${string}-${string}-${string}`,
-    usage: createMockUsage(10, 0),
-    total_cost_usd: 0.0001,
-    duration_ms: 500,
-    duration_api_ms: 400,
-    is_error: true,
-    num_turns: 1,
-    permission_denials: [],
+
+function recordSpans() {
+  const exporter = new InMemorySpanExporter();
+  const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+  registerTracerProvider(provider);
+  onTestFinished(async () => {
+    await provider.shutdown();
+    otelTrace.disable();
+    context.disable();
+    propagation.disable();
   });
+  return () => exporter.getFinishedSpans();
+}
+
+async function callAndObserveStatus(messages: StreamFrame[]) {
+  recordSpans();
+  let status: MockInstance | undefined;
+  mockQuery.mockImplementationOnce(() => {
+    status = vi.spyOn(otelTrace.getActiveSpan()!, 'setStatus');
+    return createMockQuery(messages);
+  });
+  const result = await makeProvider().callApi('Test prompt');
+  return { result, status };
+}
+
+function makeProvider(config: ClaudeCodeOptions = {}) {
+  return new ClaudeCodeSDKProvider({ config, ...createAnthropicEnvOptions() });
+}
+
+const hookContext = {
+  session_id: 'session',
+  transcript_path: '/synthetic',
+  cwd: '/synthetic',
 };
+
+const toolContext = {
+  signal: new AbortController().signal,
+  toolUseID: 'tool-id',
+  requestId: 'request-id',
+};
+
+type StreamFrame =
+  | Partial<SDKAssistantMessage>
+  | Partial<SDKUserMessage>
+  | ResultSample<SDKResultSuccess>
+  | ResultSample<SDKResultError>;
+
+function assistant(
+  content: Array<{ type: string; id?: string; name?: string; input?: unknown; text?: string }>,
+  fields: Partial<SDKAssistantMessage> = {},
+): Partial<SDKAssistantMessage> {
+  return {
+    type: 'assistant',
+    parent_tool_use_id: null,
+    message: {
+      role: 'assistant',
+      content,
+      model: 'claude-sonnet-4-20250514',
+      usage: { input_tokens: 9, output_tokens: 4 },
+    } as SDKAssistantMessage['message'],
+    ...fields,
+  };
+}
+
+function user(
+  content: SDKUserMessage['message']['content'],
+  fields: Partial<SDKUserMessage> = {},
+): Partial<SDKUserMessage> {
+  return { type: 'user', message: { role: 'user', content }, ...fields };
+}
+
+function toolUse(id: string, name: string, input: unknown) {
+  return { type: 'tool_use' as const, id, name, input };
+}
+
+function toolResult(id: string, content: string, isError?: boolean) {
+  return {
+    type: 'tool_result' as const,
+    tool_use_id: id,
+    content,
+    ...(isError === undefined ? {} : { is_error: isError }),
+  };
+}
+
+function success(
+  result: string,
+  fields: ResultSample<SDKResultSuccess> = {},
+): ResultSample<SDKResultSuccess> {
+  return { type: 'result', subtype: 'success', result, is_error: false, ...fields };
+}
+
+function failure(
+  subtype: SDKResultError['subtype'],
+  fields: ResultSample<SDKResultError> = {},
+): ResultSample<SDKResultError> {
+  return { type: 'result', subtype, is_error: true, errors: [], ...fields };
+}
+
+async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
+  const sdk = await import('@anthropic-ai/claude-agent-sdk');
+  vi.mocked(importModule).mockResolvedValueOnce(sdk);
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    stdin,
+    stdout,
+    killed: false,
+    exitCode: null as number | null,
+    kill: () => false,
+  });
+  const send = (frame: SDKControlRequest | SDKControlResponse | StreamFrame) =>
+    stdout.write(JSON.stringify(frame) + '\n');
+  let prompt: SDKUserMessage['message']['content'] | undefined;
+  let initialize: Initialize | undefined;
+  let requests: SDKControlRequest['request'][] = [];
+  const replies: unknown[] = [];
+  const lines = createInterface({ input: stdin });
+  lines.on('line', (line) => {
+    const message: SDKControlRequest | SDKControlResponse | SDKUserMessage = JSON.parse(line);
+    if (message.type === 'control_request' && message.request.subtype === 'initialize') {
+      initialize = message.request;
+      send({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: message.request_id, response: {} },
+      });
+      return;
+    }
+    if (message.type === 'user') {
+      prompt = message.message.content;
+      requests = (initialize && turn.controls?.(initialize)) ?? [];
+    } else if (message.type === 'control_response') {
+      const { response } = message;
+      replies.push(response.subtype === 'success' ? response.response : response);
+    } else {
+      return;
+    }
+    const request = requests.shift();
+    if (request) {
+      send({ type: 'control_request', request_id: `control-${replies.length}`, request });
+      return;
+    }
+    for (const frame of turn.frames ?? [success('done')]) {
+      send(frame);
+    }
+    stdout.end();
+    child.exitCode = 0;
+    child.emit('exit', child.exitCode, null);
+  });
+
+  const spawn = vi.fn<NonNullable<ClaudeCodeOptions['spawn_claude_code_process']>>(() => child);
+  const provider = makeProvider({
+    path_to_claude_code_executable: '/tmp/mock-claude',
+    ...config,
+    spawn_claude_code_process: spawn,
+  });
+  try {
+    const result = await provider.callApi('prompt', {
+      ...promptContext(turn.promptConfig ?? {}),
+      traceparent: turn.traceparent,
+    });
+    expect(spawn).toHaveBeenCalledOnce();
+    const launch = spawn.mock.calls[0][0];
+    const { values: flags } = parseArgs({
+      args: launch.args,
+      strict: false,
+      options: {
+        'add-dir': { type: 'string', multiple: true },
+        'plugin-dir': { type: 'string', multiple: true },
+        'mcp-config': { type: 'string' },
+        'managed-settings': { type: 'string' },
+        settings: { type: 'string' },
+        name: { type: 'string' },
+        'max-turns': { type: 'string' },
+        'max-budget-usd': { type: 'string' },
+      },
+    });
+    return { ...launch, flags, initialize, prompt, replies, result };
+  } finally {
+    lines.close();
+  }
+}
+
+async function callWithMessages(messages: StreamFrame | StreamFrame[]) {
+  const frames = Array.isArray(messages) ? messages : [messages];
+  return (await runCli({}, { frames })).result;
+}
+
+type ResultSample<T extends SDKResultMessage> = Partial<Omit<T, 'usage' | 'modelUsage'>> & {
+  usage?: Partial<NonNullableUsage>;
+  modelUsage?: Record<string, Partial<ModelUsage>>;
+};
+
+type Initialize = Extract<SDKControlRequest['request'], { subtype: 'initialize' }>;
+
+interface CliTurn {
+  controls?: (init: Initialize) => SDKControlRequest['request'][];
+  promptConfig?: ClaudeCodeOptions;
+  traceparent?: string;
+  frames?: StreamFrame[];
+}
+
+function promptContext(config: ClaudeCodeOptions, raw = 'Test prompt'): CallApiContextParams {
+  return { prompt: { raw, label: raw, config }, vars: {} };
+}
 
 describe('ClaudeCodeSDKProvider', () => {
   let tempDirSpy: MockInstance;
@@ -398,74 +557,66 @@ describe('ClaudeCodeSDKProvider', () => {
   });
 
   describe('resumed-session accounting', () => {
+    const resumed = { resume: 'session' };
+
     const prior = {
-      ...createMockModelUsage(100, 20, 50, 5),
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadInputTokens: 50,
+      cacheCreationInputTokens: 5,
       cacheCreationEphemeral5mInputTokens: 2,
       cacheCreationEphemeral1hInputTokens: 3,
       thinkingTokens: 4,
+      webSearchRequests: 2,
       costUSD: 0.2,
+      contextWindow: 200000,
     };
     const current = {
-      ...createMockModelUsage(110, 27, 53, 7),
+      inputTokens: 110,
+      outputTokens: 27,
+      cacheReadInputTokens: 53,
+      cacheCreationInputTokens: 7,
       cacheCreationEphemeral5mInputTokens: 4,
       cacheCreationEphemeral1hInputTokens: 3,
       thinkingTokens: 6,
+      webSearchRequests: 3,
       costUSD: 0.201,
+      contextWindow: 200000,
     };
-    const resultMessage = {
-      type: 'result',
-      subtype: 'success',
-      result: 'resumed output',
-      stop_reason: 'end_turn',
-      session_id: 'session',
-      uuid: '12345678-1234-1234-1234-123456789abc',
+    const resultMessage = success('resumed output', {
       total_cost_usd: 0.202,
-      modelUsage: {
-        sonnet: current,
-        haiku: { ...createMockModelUsage(5, 3), costUSD: 0.001 },
-      },
-      usage: createMockUsage(10, 7),
-      duration_ms: 100,
-      duration_api_ms: 80,
-      num_turns: 1,
-      is_error: false,
-      permission_denials: [],
-    } satisfies SDKResultMessage;
+      modelUsage: { sonnet: current, haiku: { inputTokens: 5, outputTokens: 3, costUSD: 0.001 } },
+      usage: { input_tokens: 10, output_tokens: 7 },
+    });
+    const snapshotUsage = () =>
+      vi.fn().mockResolvedValue({
+        session: { total_cost_usd: 0.2, model_usage: { sonnet: prior } },
+      });
 
     function mockStatefulQuery(
-      snapshot: ((...args: unknown[]) => unknown) | null = vi
-        .fn()
-        .mockResolvedValue({ session: { total_cost_usd: 0.2, model_usage: { sonnet: prior } } }),
-      message: SDKResultMessage = resultMessage,
-      invokeHooks = true,
+      snapshot: (() => unknown) | null = snapshotUsage(),
+      message: StreamFrame = resultMessage,
+      submits = 1,
     ) {
-      mockQuery.mockImplementation(({ options }: { options: QueryOptions }) => {
-        const stream = (async function* () {
-          if (invokeHooks) {
-            for (const matcher of options.hooks?.UserPromptSubmit ?? []) {
-              for (const hook of matcher.hooks) {
-                await hook(
-                  {
-                    hook_event_name: 'UserPromptSubmit',
-                    session_id: 'session',
-                    transcript_path: '/synthetic',
-                    cwd: '/synthetic',
-                    prompt: 'hello',
-                  },
-                  undefined,
-                  { signal: new AbortController().signal },
-                );
-              }
+      async function* stream(options: QueryOptions) {
+        for (let i = 0; i < submits; i++) {
+          for (const matcher of options.hooks?.UserPromptSubmit ?? []) {
+            for (const hook of matcher.hooks) {
+              await hook(
+                { ...hookContext, hook_event_name: 'UserPromptSubmit', prompt: 'hello' },
+                undefined,
+                toolContext,
+              );
             }
           }
-          yield message;
-        })() as Query;
-        if (snapshot) {
-          stream.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET =
-            snapshot as Query['usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'];
         }
-        return stream;
-      });
+        yield message;
+      }
+      mockQuery.mockImplementation(({ options }) =>
+        Object.assign(stream(options), {
+          usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: snapshot,
+        }),
+      );
       return snapshot;
     }
 
@@ -474,18 +625,16 @@ describe('ClaudeCodeSDKProvider', () => {
       { resume: 'session', fork_session: true },
       { continue: true },
       { extra_args: { resume: 'session' } },
-      { extra_args: { r: 'session' } },
       { extra_args: { continue: null } },
-      { extra_args: { c: null } },
     ])('subtracts restored totals for %j while preserving subagent accounting', async (config) => {
       const snapshot = mockStatefulQuery();
-      const provider = new ClaudeCodeSDKProvider({ config: { apiKey: 'synthetic', ...config } });
+      const provider = makeProvider(config);
       const result = await provider.callApi('hello');
       expect(snapshot).toHaveBeenCalledOnce();
       expect(snapshot).toHaveBeenCalledWith({ skipBehaviors: true });
       expect(result.output).toBe('resumed output');
       expect(result.error).toBeUndefined();
-      expect(result.cost).toBeCloseTo(0.002);
+      expect(result.cost).toBeCloseTo(0.002, 8);
       expect(result.tokenUsage).toMatchObject({
         prompt: 20,
         completion: 10,
@@ -502,6 +651,8 @@ describe('ClaudeCodeSDKProvider', () => {
             contextWindow: 200000,
             cacheCreationEphemeral5mInputTokens: 2,
             cacheCreationEphemeral1hInputTokens: 0,
+            webSearchRequests: 1,
+            costUSD: expect.closeTo(0.001, 8),
           },
           haiku: { inputTokens: 5, outputTokens: 3 },
         },
@@ -512,27 +663,21 @@ describe('ClaudeCodeSDKProvider', () => {
       expect(current.inputTokens).toBe(110);
     });
 
-    it('preserves user hooks and snapshots only once', async () => {
+    it('calls user hooks on every prompt submit and snapshots only once', async () => {
       const userHook = vi.fn().mockResolvedValue({ continue: true });
-      const snapshot = mockStatefulQuery();
-      const provider = new ClaudeCodeSDKProvider({
-        config: {
-          apiKey: 'synthetic',
-          resume: 'session',
-          hooks: { UserPromptSubmit: [{ hooks: [userHook] }] },
-        },
+      const snapshot = mockStatefulQuery(undefined, resultMessage, 2);
+      const provider = makeProvider({
+        ...resumed,
+        hooks: { UserPromptSubmit: [{ hooks: [userHook] }] },
       });
-      await provider.callApi('hello');
-      expect(userHook).toHaveBeenCalledOnce();
-      expect(snapshot).toHaveBeenCalledOnce();
-      const internalHook = mockQuery.mock.calls[0][0].options.hooks.UserPromptSubmit[0].hooks[0];
-      await internalHook();
+      expect((await provider.callApi('hello')).cost).toBeCloseTo(0.002, 8);
+      expect(userHook).toHaveBeenCalledTimes(2);
       expect(snapshot).toHaveBeenCalledOnce();
     });
 
     it('keeps fresh-session accounting independent of the experimental API', async () => {
       const snapshot = mockStatefulQuery(vi.fn().mockRejectedValue(new Error('unavailable')));
-      const provider = new ClaudeCodeSDKProvider({ config: { apiKey: 'synthetic' } });
+      const provider = makeProvider();
       const result = await provider.callApi('hello');
       expect(snapshot).not.toHaveBeenCalled();
       expect(result.cost).toBe(0.202);
@@ -543,34 +688,30 @@ describe('ClaudeCodeSDKProvider', () => {
       mockStatefulQuery(
         vi.fn().mockResolvedValue({ session: { total_cost_usd: 0, model_usage: {} } }),
       );
-      const provider = new ClaudeCodeSDKProvider(createResumedSessionOptions());
+      const provider = makeProvider(resumed);
       const result = await provider.callApi('hello');
       expect(result.cost).toBe(0.202);
       expect(result.metadata?.modelUsage).toEqual(resultMessage.modelUsage);
     });
 
-    it.each(['missing', 'rejected', 'malformed', 'local-command'] as const)(
+    it.each([
+      ['missing API', null, 1],
+      ['rejected request', vi.fn().mockRejectedValue(new Error('unavailable')), 1],
+      [
+        'malformed response',
+        vi.fn().mockResolvedValue({ session: { total_cost_usd: NaN, model_usage: {} } }),
+        1,
+      ],
+      ['local command skipping UserPromptSubmit', snapshotUsage(), 0],
+    ] as const)(
       'marks accounting unavailable on %s without blocking output or user hooks',
-      async (mode) => {
-        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      async (_, snapshot, submits) => {
+        const warn = vi.spyOn(logger, 'warn');
         const userHook = vi.fn().mockResolvedValue({});
-        if (mode === 'missing') {
-          mockStatefulQuery(null);
-        } else {
-          const snapshot =
-            mode === 'rejected'
-              ? vi.fn().mockRejectedValue(new Error('synthetic control error'))
-              : vi
-                  .fn()
-                  .mockResolvedValue({ session: { total_cost_usd: Number.NaN, model_usage: {} } });
-          mockStatefulQuery(snapshot, resultMessage, mode !== 'local-command');
-        }
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            apiKey: 'synthetic',
-            resume: 'session',
-            hooks: { UserPromptSubmit: [{ hooks: [userHook] }] },
-          },
+        mockStatefulQuery(snapshot, resultMessage, submits);
+        const provider = makeProvider({
+          ...resumed,
+          hooks: { UserPromptSubmit: [{ hooks: [userHook] }] },
         });
         const result = await provider.callApi('/usage');
         expect(result.output).toBe('resumed output');
@@ -584,43 +725,50 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(warn).toHaveBeenCalledWith(
           expect.stringContaining('per-call cost and token usage are unavailable'),
         );
-        if (mode !== 'local-command') {
-          expect(userHook).toHaveBeenCalledOnce();
-        }
+        expect(userHook).toHaveBeenCalledTimes(submits);
       },
     );
 
-    it('bounds a hung control request without suppressing user hooks', async () => {
+    it.each(['timeout', 'caller cancellation'])('releases a hung snapshot on %s', async (cause) => {
       vi.useFakeTimers();
-      try {
-        const userHook = vi.fn().mockResolvedValue({});
-        const snapshot = mockStatefulQuery(vi.fn().mockReturnValue(new Promise(() => {})));
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            apiKey: 'synthetic',
-            resume: 'session',
-            hooks: { UserPromptSubmit: [{ hooks: [userHook] }] },
-          },
-        });
-        const pending = provider.callApi('hello');
-        await vi.waitFor(() => expect(snapshot).toHaveBeenCalledOnce());
-        await vi.advanceTimersByTimeAsync(5_000);
-        const result = await pending;
-        expect(result.cost).toBeUndefined();
-        expect(result.metadata?.usageAccounting).toBe('unavailable');
-        expect(userHook).toHaveBeenCalledOnce();
-      } finally {
+      onTestFinished(() => {
         vi.useRealTimers();
+      });
+      const started = createDeferred<void>();
+      const controller = new AbortController();
+      const snapshot = mockStatefulQuery(
+        vi.fn(() => {
+          started.resolve();
+          return new Promise(() => {});
+        }),
+      );
+      const userHook = vi.fn().mockResolvedValue({});
+      const provider = makeProvider({
+        ...resumed,
+        hooks: { UserPromptSubmit: [{ hooks: [userHook] }] },
+      });
+      const pending = provider.callApi('hello', undefined, { abortSignal: controller.signal });
+      await Promise.race([started.promise, pending]);
+      expect(snapshot).toHaveBeenCalledOnce();
+      if (cause === 'timeout') {
+        await vi.advanceTimersByTimeAsync(5_000);
+      } else {
+        controller.abort();
+        await vi.advanceTimersByTimeAsync(0);
       }
+      expect(userHook).toHaveBeenCalledOnce();
+      const result = await pending;
+      expect(result.cost).toBeUndefined();
+      expect(result.metadata?.usageAccounting).toBe('unavailable');
     });
 
     it('does not subtract a stale baseline after SDK counters reset', async () => {
       mockStatefulQuery(undefined, {
         ...resultMessage,
         total_cost_usd: 0.001,
-        modelUsage: { haiku: createMockModelUsage(5, 3) },
+        modelUsage: { haiku: { inputTokens: 5, outputTokens: 3 } },
       });
-      const provider = new ClaudeCodeSDKProvider(createResumedSessionOptions());
+      const provider = makeProvider(resumed);
       const result = await provider.callApi('hello');
       expect(result.cost).toBe(0.001);
       expect(result.tokenUsage).toMatchObject({ prompt: 5, completion: 3, total: 8 });
@@ -633,10 +781,10 @@ describe('ClaudeCodeSDKProvider', () => {
         is_error: true,
         errors: ['turn limit'],
       });
-      const provider = new ClaudeCodeSDKProvider(createResumedSessionOptions());
+      const provider = makeProvider(resumed);
       const result = await provider.callApi('hello');
       expect(result.error).toContain('error_max_turns');
-      expect(result.cost).toBeCloseTo(0.002);
+      expect(result.cost).toBeCloseTo(0.002, 8);
       expect(result.tokenUsage).toMatchObject({ prompt: 20, completion: 10 });
       expect(result.metadata?.usageAccounting).toBe('query');
     });
@@ -644,31 +792,21 @@ describe('ClaudeCodeSDKProvider', () => {
     it('recognizes token counter resets even when custom pricing is zero', async () => {
       mockStatefulQuery(
         vi.fn().mockResolvedValue({
-          session: { total_cost_usd: 0, model_usage: { sonnet: createMockModelUsage(100, 20) } },
+          session: {
+            total_cost_usd: 0,
+            model_usage: { sonnet: { inputTokens: 100, outputTokens: 20 } },
+          },
         }),
-        { ...resultMessage, total_cost_usd: 0, modelUsage: { sonnet: createMockModelUsage(5, 3) } },
+        {
+          ...resultMessage,
+          total_cost_usd: 0,
+          modelUsage: { sonnet: { inputTokens: 5, outputTokens: 3 } },
+        },
       );
-      const provider = new ClaudeCodeSDKProvider(createResumedSessionOptions());
+      const provider = makeProvider(resumed);
       const result = await provider.callApi('hello');
       expect(result.cost).toBe(0);
       expect(result.tokenUsage).toMatchObject({ prompt: 5, completion: 3, total: 8 });
-    });
-
-    it('releases a pending baseline immediately when the caller cancels', async () => {
-      vi.useFakeTimers();
-      try {
-        const snapshot = mockStatefulQuery(vi.fn().mockReturnValue(new Promise(() => {})));
-        const controller = new AbortController();
-        const provider = new ClaudeCodeSDKProvider(createResumedSessionOptions());
-        const pending = provider.callApi('hello', undefined, { abortSignal: controller.signal });
-        await vi.waitFor(() => expect(snapshot).toHaveBeenCalledOnce());
-        controller.abort();
-        const result = await pending;
-        expect(result.cost).toBeUndefined();
-        expect(result.metadata?.usageAccounting).toBe('unavailable');
-      } finally {
-        vi.useRealTimers();
-      }
     });
   });
 
@@ -1207,48 +1345,31 @@ describe('ClaudeCodeSDKProvider', () => {
         });
       });
 
-      it('should include terminal reason metadata when provided by SDK', async () => {
-        mockQuery.mockReturnValue(
-          createMockResponse(
-            'Test response',
-            { input_tokens: 10, output_tokens: 20 },
-            0.002,
-            'test-session-123',
-            'completed',
-          ),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.metadata?.terminalReason).toBe('completed');
-        expect(JSON.parse(result.raw as string).terminal_reason).toBe('completed');
-      });
-
       it('should count cumulative model and subagent usage, including prompt-cache tokens', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery({
-            type: 'result',
-            subtype: 'success',
+        const result = await callWithMessages(
+          success('Test response', {
             session_id: 'test-session-123',
-            uuid: '12345678-1234-1234-1234-123456789abc',
-            result: 'Test response',
-            usage: createMockUsage(10, 20),
+            usage: { input_tokens: 10, output_tokens: 20 },
             modelUsage: {
-              'claude-sonnet-4-5': { ...createMockModelUsage(10, 20, 3, 2), thinkingTokens: 5 },
-              'claude-haiku-4-5': { ...createMockModelUsage(40, 60, 7, 5), thinkingTokens: 15 },
+              'claude-sonnet-4-5': {
+                inputTokens: 10,
+                outputTokens: 20,
+                cacheReadInputTokens: 3,
+                cacheCreationInputTokens: 2,
+                thinkingTokens: 5,
+              },
+              'claude-haiku-4-5': {
+                inputTokens: 40,
+                outputTokens: 60,
+                cacheReadInputTokens: 7,
+                cacheCreationInputTokens: 5,
+                thinkingTokens: 15,
+              },
             },
             total_cost_usd: 0.002,
-            duration_ms: 1000,
-            duration_api_ms: 800,
-            is_error: false,
             num_turns: 2,
-            permission_denials: [],
           }),
         );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
 
         expect(result.tokenUsage).toEqual({
           prompt: 67,
@@ -1262,209 +1383,136 @@ describe('ClaudeCodeSDKProvider', () => {
         });
       });
 
-      it.each([0, 12])(
-        'should retain %i thinking tokens from result usage',
-        async (thinkingTokens) => {
-          mockQuery.mockReturnValue(
-            createMockResponse('Test response', {
+      it('uses result-level cache and thinking counts when per-model totals are absent', async () => {
+        const result = await callWithMessages(
+          success('ok', {
+            usage: {
               input_tokens: 10,
               output_tokens: 20,
-              output_tokens_details: { thinking_tokens: thinkingTokens },
-            }),
-          );
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          const result = await provider.callApi('Test prompt');
-
-          expect(result.tokenUsage).toEqual({
-            prompt: 10,
-            completion: 20,
-            total: 30,
-            completionDetails: {
-              reasoning: thinkingTokens,
-              cacheReadInputTokens: 0,
-              cacheCreationInputTokens: 0,
+              cache_read_input_tokens: 3,
+              cache_creation_input_tokens: 4,
+              output_tokens_details: { thinking_tokens: 12 },
             },
-          });
-        },
-      );
-
-      it('should report no token usage when the SDK reports neither source', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery({
-            type: 'result',
-            subtype: 'success',
-            session_id: 'test-session-123',
-            uuid: '12345678-1234-1234-1234-123456789abc',
-            result: 'Test response',
-            usage: undefined,
-            modelUsage: {},
-            total_cost_usd: 0.002,
-            duration_ms: 1000,
-            duration_api_ms: 800,
-            is_error: false,
-            num_turns: 1,
-            permission_denials: [],
-          } as any),
+          }),
         );
+        expect(result.tokenUsage).toEqual({
+          prompt: 17,
+          completion: 20,
+          total: 37,
+          completionDetails: {
+            reasoning: 12,
+            cacheReadInputTokens: 3,
+            cacheCreationInputTokens: 4,
+          },
+        });
+      });
 
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
-        // Zeros would be indistinguishable from a genuine zero-token call downstream.
+      it('reports no token usage when the SDK reports neither source', async () => {
+        const result = await callWithMessages(success('ok', { modelUsage: {} }));
         expect(result.tokenUsage).toEqual({});
       });
 
-      it('should preserve cumulative model usage when an SDK call fails', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery({
-            type: 'result',
-            subtype: 'error_during_execution',
+      it('preserves billed usage and the denied tool on an execution error', async () => {
+        const input = { command: 'git status' };
+        const result = await callWithMessages([
+          assistant([toolUse('tool-1', 'Bash', input)]),
+          user([toolResult('tool-1', 'Permission denied', true)]),
+          failure('error_during_execution', {
             session_id: 'error-session',
-            uuid: '87654321-4321-4321-4321-210987654321',
-            usage: createMockUsage(10, 0),
+            usage: { input_tokens: 10, output_tokens: 0 },
             modelUsage: {
-              'claude-sonnet-4-5': { ...createMockModelUsage(35, 0, 5), thinkingTokens: 0 },
+              'claude-sonnet-4-5': {
+                inputTokens: 35,
+                outputTokens: 0,
+                cacheReadInputTokens: 5,
+                thinkingTokens: 0,
+              },
             },
             total_cost_usd: 0.001,
-            duration_ms: 500,
-            duration_api_ms: 400,
-            is_error: true,
             num_turns: 1,
-            permission_denials: [],
-            errors: ['Model failed before generating output'],
+            errors: ['Execution stopped'],
           }),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
+        ]);
         expect(result.error).toBe('Claude Agent SDK call failed: error_during_execution');
+        expect(result.cost).toBe(0.001);
         expect(result.tokenUsage).toEqual({
           prompt: 40,
           completion: 0,
           total: 40,
-          completionDetails: {
-            reasoning: 0,
-            cacheReadInputTokens: 5,
-            cacheCreationInputTokens: 0,
-          },
+          completionDetails: { reasoning: 0, cacheReadInputTokens: 5, cacheCreationInputTokens: 0 },
         });
+        expect(result.metadata?.toolCalls).toEqual([
+          {
+            id: 'tool-1',
+            name: 'Bash',
+            input,
+            output: 'Permission denied',
+            is_error: true,
+            parentToolUseId: null,
+          },
+        ]);
       });
 
       it('should treat missing legacy per-model cache counts as zero', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery({
-            type: 'result',
-            subtype: 'success',
-            session_id: 'legacy-session',
-            uuid: '12345678-1234-1234-1234-123456789abc',
-            result: 'Test response',
-            usage: createMockUsage(10, 20),
+        const result = await callWithMessages(
+          success('Test response', {
+            usage: { input_tokens: 10, output_tokens: 20 },
             modelUsage: {
-              'claude-sonnet-4-5': { inputTokens: 35, outputTokens: 5 } as ModelUsage,
+              'claude-sonnet-4-5': { inputTokens: 35, outputTokens: 5 },
             },
             total_cost_usd: 0.001,
-            duration_ms: 500,
-            duration_api_ms: 400,
-            is_error: false,
             num_turns: 1,
-            permission_denials: [],
           }),
         );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
 
         expect(result.tokenUsage).toEqual({ prompt: 35, completion: 5, total: 40 });
       });
 
-      it('should handle SDK error response', async () => {
-        mockQuery.mockReturnValue(createMockErrorResponse('error_during_execution'));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBe('Claude Agent SDK call failed: error_during_execution');
-        expect(result.tokenUsage).toEqual({
-          prompt: 10,
-          completion: 0,
-          total: 10,
-          completionDetails: {
-            reasoning: 0,
-            cacheReadInputTokens: 0,
-            cacheCreationInputTokens: 0,
-          },
-        });
-      });
-
       it('should handle SDK exceptions', async () => {
-        const errorSpy = vi.spyOn(logger, 'error').mockImplementation(function () {});
+        const errorSpy = vi.spyOn(logger, 'error');
         mockQuery.mockRejectedValue(new Error('Network error'));
 
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
+        const provider = makeProvider();
         const result = await provider.callApi('Test prompt');
 
         expect(result.error).toBe('Error calling Claude Agent SDK: Error: Network error');
         expect(errorSpy).toHaveBeenCalledWith(
           'Error calling Claude Agent SDK: Error: Network error',
         );
-
-        errorSpy.mockRestore();
       });
 
-      it('should handle structured output response', async () => {
-        const structuredData = { name: 'John', age: 30, active: true };
-        mockQuery.mockReturnValue(
-          createMockStructuredResponse('JSON response', structuredData, {
-            input_tokens: 10,
-            output_tokens: 20,
-          }),
-        );
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            output_format: {
-              type: 'json_schema',
-              schema: {
-                type: 'object',
-                properties: {
-                  name: { type: 'string' },
-                  age: { type: 'number' },
-                  active: { type: 'boolean' },
-                },
-              },
-            },
+      it('requests a schema and partial messages, returning the structured result', async () => {
+        const schema = {
+          type: 'object',
+          properties: { name: { type: 'string' } },
+          required: ['name'],
+        };
+        const { flags, initialize, result } = await runCli(
+          {
+            output_format: { type: 'json_schema', schema: structuredClone(schema) },
+            include_partial_messages: true,
           },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        // When structured output is available, it should be the output
-        expect(result.output).toEqual(structuredData);
-        expect(result.metadata?.structuredOutput).toEqual(structuredData);
+          { frames: [success('JSON response', { structured_output: { name: 'John' } })] },
+        );
+        expect(initialize?.jsonSchema).toEqual(schema);
+        expect(flags).toMatchObject({ 'include-partial-messages': true });
+        expect(result.output).toEqual({ name: 'John' });
+        expect(result.metadata?.structuredOutput).toEqual({ name: 'John' });
         expect(result.error).toBeUndefined();
       });
 
       it('returns a provider error when the SDK drops refused structured output', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery({
-            type: 'result',
-            subtype: 'success',
-            is_error: true,
-            stop_reason: 'refusal',
-            result: 'Refused',
-            session_id: 'refused-session',
-            total_cost_usd: 0.001,
-            usage: createMockUsage(10, 2),
-          }),
-        );
-        const provider = new ClaudeCodeSDKProvider({
-          ...createAnthropicEnvOptions(),
-          config: { output_format: { type: 'json_schema', schema: { type: 'object' } } },
+        const refused = success('Refused', {
+          is_error: true,
+          stop_reason: 'refusal',
+          session_id: 'refused-session',
+          total_cost_usd: 0.001,
+          usage: { input_tokens: 10, output_tokens: 2 },
         });
-
-        const result = await provider.callApi('Return a JSON object');
-
+        const { result } = await runCli(
+          { output_format: { type: 'json_schema', schema: { type: 'object' } } },
+          { frames: [refused] },
+        );
         expect(result.error).toBe('Claude Agent SDK call failed: refusal');
         expect(result.output).toBeUndefined();
         expect(result.metadata?.structuredOutput).toBeUndefined();
@@ -1473,660 +1521,199 @@ describe('ClaudeCodeSDKProvider', () => {
       });
 
       it('preserves refusal text when the SDK reports a normal model response', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery({
-            type: 'result',
-            subtype: 'success',
-            is_error: false,
-            stop_reason: 'refusal',
-            result: 'I cannot fulfill that request.',
-          }),
+        const result = await callWithMessages(
+          success('I cannot fulfill that request.', { stop_reason: 'refusal' }),
         );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
 
         expect(result.error).toBeUndefined();
         expect(result.output).toBe('I cannot fulfill that request.');
       });
 
-      it('should fall back to text result when no structured output', async () => {
-        mockQuery.mockReturnValue(
-          createMockResponse('Plain text response', { input_tokens: 10, output_tokens: 20 }),
+      it('returns and caches the final main-agent result after background completions (#9054)', async () => {
+        const warn = vi.spyOn(logger, 'warn');
+        const denial = { tool_name: 'Write', tool_use_id: 'write', tool_input: { file_path: 'a' } };
+        const terminal = success('Main agent final answer', {
+          session_id: 'main-session',
+          usage: {
+            input_tokens: 20,
+            output_tokens: 30,
+            output_tokens_details: { thinking_tokens: 0 },
+          },
+          total_cost_usd: 0.003,
+          num_turns: 4,
+          terminal_reason: 'completed',
+          duration_ms: 1000,
+          duration_api_ms: 800,
+          permission_denials: [denial],
+        });
+        mockQuery.mockReturnValueOnce(
+          createMockQuery([
+            success('Sub-agent summary', {
+              session_id: 'sub',
+              total_cost_usd: 0.0005,
+              usage: { input_tokens: 5, output_tokens: 5 },
+              num_turns: 1,
+            }),
+            success('Sub-agent 2 summary', { session_id: 'sub-2' }),
+            success('Sub-agent 3 summary', { session_id: 'sub-3' }),
+            terminal,
+          ]),
         );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
+        const provider = makeProvider();
         const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('Plain text response');
+        expect(result.error).toBeUndefined();
+        expect(result).toMatchObject({
+          output: 'Main agent final answer',
+          sessionId: 'main-session',
+          cost: 0.003,
+          tokenUsage: {
+            prompt: 20,
+            completion: 30,
+            total: 50,
+            completionDetails: {
+              reasoning: 0,
+              cacheReadInputTokens: 0,
+              cacheCreationInputTokens: 0,
+            },
+          },
+          metadata: {
+            numTurns: 4,
+            terminalReason: 'completed',
+            durationMs: 1000,
+            durationApiMs: 800,
+            permissionDenials: [denial],
+            skillCalls: [],
+            toolCalls: [],
+          },
+        });
         expect(result.metadata?.structuredOutput).toBeUndefined();
+        expect(result.metadata).not.toHaveProperty('assistantErrors');
+        expect(result.metadata?.modelUsage).toBeUndefined();
+        expect(JSON.parse(result.raw as string)).toEqual(terminal);
+        expect(warn).not.toHaveBeenCalled();
+        await expect(provider.callApi('Test prompt')).resolves.toMatchObject({
+          output: 'Main agent final answer',
+          sessionId: 'main-session',
+          cached: true,
+        });
+        expect(mockQuery).toHaveBeenCalledOnce();
       });
 
-      it('should return main agent result when background sub-agents emit interleaved result messages', async () => {
-        // Reproduces #9054: when the main agent spawns a background sub-agent
-        // (Task tool with run_in_background: true), the SDK interleaves the
-        // sub-agent's `result` message into the parent stream before the main
-        // agent's terminal `result` arrives. SDKResultMessage has no
-        // parent_tool_use_id, so position is the only signal — the main agent's
-        // result is always last.
-        const subAgentResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'sub-session',
-          uuid: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' as `${string}-${string}-${string}-${string}-${string}`,
-          result: 'Sub-agent summary that should NOT be surfaced',
-          usage: createMockUsage(5, 5),
-          total_cost_usd: 0.0005,
-          duration_ms: 200,
-          duration_api_ms: 150,
-          is_error: false,
-          num_turns: 1,
-          permission_denials: [],
-        };
-        const mainAgentResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'main-session',
-          uuid: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' as `${string}-${string}-${string}-${string}-${string}`,
-          result: 'Main agent final answer',
-          usage: createMockUsage(20, 30),
-          total_cost_usd: 0.003,
-          duration_ms: 1500,
-          duration_api_ms: 1200,
-          is_error: false,
-          num_turns: 4,
-          permission_denials: [],
-          terminal_reason: 'completed',
-        };
-
-        mockQuery.mockReturnValue(createMockQuery([subAgentResult, mainAgentResult]));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
+      it('warns and requests ERROR status when the last of multiple results has no terminal reason', async () => {
+        const warn = vi.spyOn(logger, 'warn');
+        const { result, status } = await callAndObserveStatus([
+          success('sub-agent'),
+          success('partial'),
+        ]);
         expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Main agent final answer');
-        expect(result.sessionId).toBe('main-session');
-        expect(result.cost).toBe(0.003);
-        expect(result.tokenUsage).toEqual({
-          prompt: 20,
-          completion: 30,
-          total: 50,
-          completionDetails: {
-            reasoning: 0,
-            cacheReadInputTokens: 0,
-            cacheCreationInputTokens: 0,
-          },
-        });
-        expect(result.metadata?.numTurns).toBe(4);
-        expect(result.metadata?.terminalReason).toBe('completed');
-        // Raw should reflect the main agent's result, not the sub-agent's
-        expect(JSON.parse(result.raw as string).session_id).toBe('main-session');
-      });
-
-      it('should surface main agent error when sub-agent succeeds first', async () => {
-        // Inverse of the previous test: sub-agent finishes successfully but the
-        // main agent ultimately errors. The main agent's outcome must win —
-        // otherwise we'd mask main-agent failures behind a green sub-agent
-        // summary. See https://github.com/promptfoo/promptfoo/issues/9054.
-        const subAgentResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'sub-session',
-          uuid: 'cccccccc-cccc-cccc-cccc-cccccccccccc' as `${string}-${string}-${string}-${string}-${string}`,
-          result: 'Sub-agent summary',
-          usage: createMockUsage(5, 5),
-          total_cost_usd: 0.0005,
-          duration_ms: 200,
-          duration_api_ms: 150,
-          is_error: false,
-          num_turns: 1,
-          permission_denials: [],
-        };
-        const mainAgentError: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'error_max_turns',
-          session_id: 'main-session',
-          uuid: 'dddddddd-dddd-dddd-dddd-dddddddddddd' as `${string}-${string}-${string}-${string}-${string}`,
-          usage: createMockUsage(20, 30),
-          total_cost_usd: 0.003,
-          duration_ms: 1500,
-          duration_api_ms: 1200,
-          is_error: true,
-          num_turns: 4,
-          permission_denials: [],
-        };
-
-        mockQuery.mockReturnValue(createMockQuery([subAgentResult, mainAgentError]));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBe('Claude Agent SDK call failed: error_max_turns');
-        expect(result.sessionId).toBe('main-session');
-      });
-
-      it('should cache only the main agent response, not interleaved sub-agent results', async () => {
-        // Locks the load-bearing behavioral guarantee of the #9054 fix:
-        // cacheResponse must fire exactly once with the main agent's payload,
-        // never with an intermediate sub-agent result. If a future refactor
-        // re-introduced caching inside the for-await loop, the second call
-        // below would return the sub-agent's summary from cache.
-        const subAgentResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'sub-session',
-          uuid: 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee' as `${string}-${string}-${string}-${string}-${string}`,
-          result: 'Sub-agent summary that must NOT end up in the cache',
-          usage: createMockUsage(5, 5),
-          total_cost_usd: 0.0005,
-          duration_ms: 200,
-          duration_api_ms: 150,
-          is_error: false,
-          num_turns: 1,
-          permission_denials: [],
-        };
-        const mainAgentResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'main-session',
-          uuid: 'ffffffff-ffff-ffff-ffff-ffffffffffff' as `${string}-${string}-${string}-${string}-${string}`,
-          result: 'Main agent final answer (cached)',
-          usage: createMockUsage(20, 30),
-          total_cost_usd: 0.003,
-          duration_ms: 1500,
-          duration_api_ms: 1200,
-          is_error: false,
-          num_turns: 4,
-          permission_denials: [],
-          terminal_reason: 'completed',
-        };
-
-        mockQuery.mockImplementation(() => createMockQuery([subAgentResult, mainAgentResult]));
-
-        const wasEnabled = isCacheEnabled();
-        enableCache();
-        try {
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-
-          const first = await provider.callApi('Cache-once prompt');
-          expect(first.output).toBe('Main agent final answer (cached)');
-          expect(mockQuery).toHaveBeenCalledTimes(1);
-
-          // Cache hit on second call — returns whatever cacheResponse stored.
-          // If the loop had cached the sub-agent's result, we'd see
-          // 'Sub-agent summary…' here. We must see the main agent's payload.
-          const second = await provider.callApi('Cache-once prompt');
-          expect(mockQuery).toHaveBeenCalledTimes(1);
-          expect(second.cached).toBe(true);
-          expect(second.output).toBe('Main agent final answer (cached)');
-          expect(second.sessionId).toBe('main-session');
-        } finally {
-          await clearCache();
-          if (wasEnabled) {
-            enableCache();
-          } else {
-            disableCache();
-          }
-        }
-      });
-
-      it('should return only the last of three or more interleaved result messages', async () => {
-        // Real workloads with multiple run_in_background Task calls produce N+1
-        // result messages in the parent stream. The accumulator must keep the
-        // last one regardless of how many sub-agents finished before it.
-        const buildSubAgent = (i: number): Partial<SDKMessage> => ({
-          type: 'result',
-          subtype: 'success',
-          session_id: `sub-session-${i}`,
-          uuid: `1111111${i}-1111-1111-1111-111111111111` as `${string}-${string}-${string}-${string}-${string}`,
-          result: `Sub-agent ${i} summary`,
-          usage: createMockUsage(2, 2),
-          total_cost_usd: 0.0001,
-          duration_ms: 100,
-          duration_api_ms: 50,
-          is_error: false,
-          num_turns: 1,
-          permission_denials: [],
-        });
-        const mainAgentResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'main-session',
-          uuid: '99999999-9999-9999-9999-999999999999' as `${string}-${string}-${string}-${string}-${string}`,
-          result: 'Main agent final answer (after three sub-agents)',
-          usage: createMockUsage(30, 40),
-          total_cost_usd: 0.005,
-          duration_ms: 2500,
-          duration_api_ms: 2000,
-          is_error: false,
-          num_turns: 6,
-          permission_denials: [],
-          terminal_reason: 'completed',
-        };
-
-        mockQuery.mockReturnValue(
-          createMockQuery([buildSubAgent(1), buildSubAgent(2), buildSubAgent(3), mainAgentResult]),
+        expect(result.output).toBe('partial');
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          expect.stringMatching(/2 result messages.*may have been truncated/),
         );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Main agent final answer (after three sub-agents)');
-        expect(result.sessionId).toBe('main-session');
-        expect(result.metadata?.numTurns).toBe(6);
+        expect(status).toHaveBeenCalledWith({
+          code: SpanStatusCode.ERROR,
+          message: expect.stringContaining('terminal_reason'),
+        });
       });
 
-      it('should warn and mark span ERROR when stream has multiple results but no terminal_reason on the last', async () => {
-        // Truncated-stream guard: if we observed multiple result messages but
-        // the last one has no terminal_reason, the stream may have been cut
-        // off after a sub-agent finished. We still return a response (so
-        // downstream evals don't crash), but we surface a warning and mark
-        // the OTEL span ERROR so this isn't graded silently.
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-        const setStatusSpy = vi.fn();
-        vi.spyOn(otelTrace, 'getActiveSpan').mockReturnValue({
-          setStatus: setStatusSpy,
-          setAttribute: vi.fn(),
-          setAttributes: vi.fn(),
-          addEvent: vi.fn(),
-          recordException: vi.fn(),
-          updateName: vi.fn(),
-          end: vi.fn(),
-          isRecording: () => true,
-          spanContext: () => ({ traceId: 't', spanId: 's', traceFlags: 1 }),
-        } as any);
+      it('surfaces the main-agent error after a background success without a truncation warning', async () => {
+        const warn = vi.spyOn(logger, 'warn');
+        const result = await callWithMessages([
+          success('sub-agent', { session_id: 'sub' }),
+          failure('error_max_turns', {
+            session_id: 'main',
+            usage: {
+              input_tokens: 10,
+              output_tokens: 0,
+              output_tokens_details: { thinking_tokens: 0 },
+            },
+          }),
+        ]);
+        expect(result.error).toBe('Claude Agent SDK call failed: error_max_turns');
+        expect(result.tokenUsage).toEqual({
+          prompt: 10,
+          completion: 0,
+          total: 10,
+          completionDetails: { reasoning: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+        });
+        expect(result.sessionId).toBe('main');
+        expect(warn).not.toHaveBeenCalled();
+      });
 
-        try {
-          const subAgentResult: Partial<SDKMessage> = {
-            type: 'result',
-            subtype: 'success',
-            session_id: 'sub-session',
-            uuid: 'aaaa1111-aaaa-aaaa-aaaa-aaaaaaaaaaaa' as `${string}-${string}-${string}-${string}-${string}`,
-            result: 'Sub-agent finished',
-            usage: createMockUsage(5, 5),
-            total_cost_usd: 0.0005,
-            duration_ms: 200,
-            duration_api_ms: 150,
-            is_error: false,
-            num_turns: 1,
-            permission_denials: [],
-          };
-          // No terminal_reason — simulates a truncated/cut-off stream.
-          const stragglerResult: Partial<SDKMessage> = {
-            type: 'result',
-            subtype: 'success',
-            session_id: 'unclear-session',
-            uuid: 'bbbb2222-bbbb-bbbb-bbbb-bbbbbbbbbbbb' as `${string}-${string}-${string}-${string}-${string}`,
-            result: 'Possibly another sub-agent',
-            usage: createMockUsage(3, 3),
-            total_cost_usd: 0.0003,
-            duration_ms: 100,
-            duration_api_ms: 80,
-            is_error: false,
-            num_turns: 1,
-            permission_denials: [],
-          };
-
-          mockQuery.mockReturnValue(createMockQuery([subAgentResult, stragglerResult]));
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          const result = await provider.callApi('Test prompt');
-
-          // Still returns a response (we'd rather grade against a possibly-wrong
-          // answer than crash), but flagged via logs and span status.
+      it.each([
+        [
+          'untagged main then same-session notification',
+          undefined,
+          { kind: 'task-notification', producer: 'session-task', runId: 'local' },
+          'completed',
+        ],
+        ['human then background', { kind: 'human' }, { kind: 'task-notification' }, undefined],
+        [
+          'scheduled trigger then background',
+          { kind: 'task-notification', subkind: 'scheduled-trigger' },
+          { kind: 'task-notification' },
+          'completed',
+        ],
+        [
+          'human then peer message',
+          { kind: 'human' },
+          { kind: 'task-notification', subkind: 'peer-send-message' },
+          'completed',
+        ],
+      ] as const)(
+        'preserves the main answer with %s',
+        async (_, origin, lateOrigin, lateTerminalReason) => {
+          const result = await callWithMessages([
+            success('answer', {
+              session_id: 'main',
+              num_turns: 4,
+              origin,
+              terminal_reason: 'completed',
+            }),
+            success('late message', {
+              session_id: origin ? 'late' : 'main',
+              num_turns: 1,
+              origin: lateOrigin,
+              terminal_reason: lateTerminalReason,
+            }),
+          ]);
           expect(result.error).toBeUndefined();
-          expect(result.output).toBe('Possibly another sub-agent');
-          expect(warnSpy).toHaveBeenCalledTimes(1);
-          expect(warnSpy.mock.calls[0]?.[0]).toMatch(/2 result messages/);
-          expect(warnSpy.mock.calls[0]?.[0]).toMatch(/may have been truncated/);
-          expect(setStatusSpy).toHaveBeenCalledWith({
-            code: SpanStatusCode.ERROR,
-            message: expect.stringContaining('terminal_reason'),
-          });
-        } finally {
-          warnSpy.mockRestore();
-        }
-      });
+          expect(result.output).toBe('answer');
+          expect(result.sessionId).toBe('main');
+          expect(result.metadata?.numTurns).toBe(4);
+          expect(JSON.parse(result.raw as string).session_id).toBe('main');
+        },
+      );
 
-      it('should not warn when the final result is a non-success error subtype after a sub-agent', async () => {
-        // Negative case for the truncation heuristic: a non-success subtype
-        // like 'error_max_turns' is itself a definitive terminal signal — the
-        // SDK is reporting the run ended in error. Warning on this would be
-        // a false positive on every legitimate main-agent failure that
-        // follows a background sub-agent.
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-        try {
-          const subAgentResult: Partial<SDKMessage> = {
-            type: 'result',
-            subtype: 'success',
-            session_id: 'sub-session',
-            uuid: 'cccc1111-cccc-cccc-cccc-cccccccccccc' as `${string}-${string}-${string}-${string}-${string}`,
-            result: 'Sub-agent finished',
-            usage: createMockUsage(5, 5),
-            total_cost_usd: 0.0005,
-            duration_ms: 200,
-            duration_api_ms: 150,
-            is_error: false,
-            num_turns: 1,
-            permission_denials: [],
-          };
-          const mainAgentError: Partial<SDKMessage> = {
-            type: 'result',
-            subtype: 'error_max_turns',
-            session_id: 'main-session',
-            uuid: 'dddd2222-dddd-dddd-dddd-dddddddddddd' as `${string}-${string}-${string}-${string}-${string}`,
-            usage: createMockUsage(20, 30),
-            total_cost_usd: 0.003,
-            duration_ms: 1500,
-            duration_api_ms: 1200,
-            is_error: true,
-            num_turns: 4,
-            permission_denials: [],
-            // Intentionally no terminal_reason: error subtype is the signal.
-          };
-
-          mockQuery.mockReturnValue(createMockQuery([subAgentResult, mainAgentError]));
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          const result = await provider.callApi('Test prompt');
-
-          expect(result.error).toBe('Claude Agent SDK call failed: error_max_turns');
-          expect(warnSpy).not.toHaveBeenCalled();
-        } finally {
-          warnSpy.mockRestore();
-        }
-      });
-
-      it('should not warn when a single result message has no terminal_reason', async () => {
-        // Negative case: a single non-terminal result is the normal pre-fix
-        // path, not a truncation signal. We must not spam warnings.
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-        try {
-          mockQuery.mockReturnValue(
-            createMockResponse('Plain response', { input_tokens: 1, output_tokens: 1 }),
-          );
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          const result = await provider.callApi('Test prompt');
-
-          expect(result.output).toBe('Plain response');
-          expect(warnSpy).not.toHaveBeenCalled();
-        } finally {
-          warnSpy.mockRestore();
-        }
-      });
-
-      it('should select the human-origin result regardless of position when SDK reports origin', async () => {
-        // SDK >= 0.2.126 tags result messages with `origin.kind`. When the
-        // human-origin (user-prompted) result arrives BEFORE a trailing
-        // task-notification followup from a background sub-agent, the
-        // origin-aware selection must still pick the human result rather than
-        // falling back to "last result wins".
-        const mainAgentResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'main-session',
-          uuid: 'aaaa3333-aaaa-aaaa-aaaa-aaaaaaaaaaaa' as `${string}-${string}-${string}-${string}-${string}`,
-          result: 'Main agent final answer (origin: human)',
-          usage: createMockUsage(20, 30),
-          total_cost_usd: 0.003,
-          duration_ms: 1500,
-          duration_api_ms: 1200,
-          is_error: false,
-          num_turns: 4,
-          permission_denials: [],
-          terminal_reason: 'completed',
-          origin: { kind: 'human' },
-        };
-        const lateSubAgentResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'sub-session',
-          uuid: 'bbbb3333-bbbb-bbbb-bbbb-bbbbbbbbbbbb' as `${string}-${string}-${string}-${string}-${string}`,
-          result: 'Late background sub-agent summary',
-          usage: createMockUsage(5, 5),
-          total_cost_usd: 0.0005,
-          duration_ms: 200,
-          duration_api_ms: 150,
-          is_error: false,
-          num_turns: 1,
-          permission_denials: [],
-          origin: { kind: 'task-notification' },
-        };
-
-        // Human-origin main result arrives first; task-notification trailer
-        // arrives after — the inverse of the position heuristic's assumption.
-        mockQuery.mockReturnValue(createMockQuery([mainAgentResult, lateSubAgentResult]));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
+      it('trusts human origin even without a terminal reason', async () => {
+        const warn = vi.spyOn(logger, 'warn');
+        const { result, status } = await callAndObserveStatus([
+          success('sub-agent', { origin: { kind: 'task-notification' } }),
+          success('answer', { origin: { kind: 'human' } }),
+        ]);
+        expect(result.output).toBe('answer');
         expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Main agent final answer (origin: human)');
-        expect(result.sessionId).toBe('main-session');
-        expect(result.metadata?.numTurns).toBe(4);
-        expect(JSON.parse(result.raw as string).session_id).toBe('main-session');
+        expect(warn).not.toHaveBeenCalled();
+        expect(status).not.toHaveBeenCalledWith(
+          expect.objectContaining({ code: SpanStatusCode.ERROR }),
+        );
       });
 
-      it('preserves a scheduled-trigger result when a background task finishes afterward', async () => {
-        const scheduledResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'scheduled-session',
-          uuid: '11111111-2222-4333-8444-555555555555',
-          result: 'Scheduled task final answer',
-          usage: createMockUsage(20, 30),
-          total_cost_usd: 0.003,
-          duration_ms: 1500,
-          duration_api_ms: 1200,
-          is_error: false,
-          num_turns: 4,
-          permission_denials: [],
-          terminal_reason: 'completed',
-          origin: {
-            kind: 'task-notification',
-            subkind: 'scheduled-trigger',
-          },
-        };
-        const lateSubAgentResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'background-session',
-          uuid: '66666666-7777-4888-8999-000000000000',
-          result: 'Background task summary',
-          usage: createMockUsage(2, 3),
-          total_cost_usd: 0.0001,
-          duration_ms: 100,
-          duration_api_ms: 80,
-          is_error: false,
-          num_turns: 1,
-          permission_denials: [],
-          terminal_reason: 'completed',
-          origin: { kind: 'task-notification' },
-        };
-
-        mockQuery.mockReturnValue(createMockQuery([scheduledResult, lateSubAgentResult]));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Scheduled task prompt');
-
-        expect(result.output).toBe('Scheduled task final answer');
-        expect(result.sessionId).toBe('scheduled-session');
-        expect(result.metadata?.numTurns).toBe(4);
-        expect(JSON.parse(result.raw as string).session_id).toBe('scheduled-session');
-      });
-
-      it('does not treat a peer-send-message notification as the main-agent result', async () => {
-        // 'peer-send-message' is the sibling subkind of 'scheduled-trigger'. It carries a
-        // message from another of the user's sessions, not a result for the prompt we
-        // submitted, so it must stay excluded from main-result selection.
-        const mainResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'main-session',
-          uuid: '11111111-2222-4333-8444-555555555555',
-          result: 'Main agent answer',
-          usage: createMockUsage(20, 30),
-          total_cost_usd: 0.003,
-          duration_ms: 1500,
-          duration_api_ms: 1200,
-          is_error: false,
-          num_turns: 4,
-          permission_denials: [],
-          terminal_reason: 'completed',
-          origin: { kind: 'human' },
-        };
-        const peerMessageResult: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'peer-session',
-          uuid: '66666666-7777-4888-8999-000000000000',
-          result: 'Message from a peer session',
-          usage: createMockUsage(2, 3),
-          total_cost_usd: 0.0001,
-          duration_ms: 100,
-          duration_api_ms: 80,
-          is_error: false,
-          num_turns: 1,
-          permission_denials: [],
-          terminal_reason: 'completed',
-          origin: { kind: 'task-notification', subkind: 'peer-send-message' },
-        };
-
-        mockQuery.mockReturnValue(createMockQuery([mainResult, peerMessageResult]));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Main prompt');
-
-        expect(result.output).toBe('Main agent answer');
-        expect(result.sessionId).toBe('main-session');
-      });
-
-      it('should not warn about truncation when origin identifies the main result without terminal_reason', async () => {
-        // With SDK >= 0.2.126 the `origin` field is authoritative. If the
-        // human-origin result has no terminal_reason, that's the legitimate
-        // main-agent result — not a truncation signal. The pre-0.2.126
-        // position-heuristic warning would fire here (multiple results, last
-        // has no terminal_reason); origin-aware selection must suppress it.
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-        const setStatusSpy = vi.fn();
-        vi.spyOn(otelTrace, 'getActiveSpan').mockReturnValue({
-          setStatus: setStatusSpy,
-          setAttribute: vi.fn(),
-          setAttributes: vi.fn(),
-          addEvent: vi.fn(),
-          recordException: vi.fn(),
-          updateName: vi.fn(),
-          end: vi.fn(),
-          isRecording: () => true,
-          spanContext: () => ({ traceId: 't', spanId: 's', traceFlags: 1 }),
-        } as any);
-
-        try {
-          const subAgentResult: Partial<SDKMessage> = {
-            type: 'result',
-            subtype: 'success',
-            session_id: 'sub-session',
-            uuid: 'cccc3333-cccc-cccc-cccc-cccccccccccc' as `${string}-${string}-${string}-${string}-${string}`,
-            result: 'Sub-agent finished',
-            usage: createMockUsage(5, 5),
-            total_cost_usd: 0.0005,
-            duration_ms: 200,
-            duration_api_ms: 150,
-            is_error: false,
-            num_turns: 1,
-            permission_denials: [],
-            origin: { kind: 'task-notification' },
-          };
-          const mainAgentResult: Partial<SDKMessage> = {
-            type: 'result',
-            subtype: 'success',
-            session_id: 'main-session',
-            uuid: 'dddd3333-dddd-dddd-dddd-dddddddddddd' as `${string}-${string}-${string}-${string}-${string}`,
-            result: 'Main agent reply',
-            usage: createMockUsage(20, 30),
-            total_cost_usd: 0.003,
-            duration_ms: 1500,
-            duration_api_ms: 1200,
-            is_error: false,
-            num_turns: 4,
-            permission_denials: [],
-            origin: { kind: 'human' },
-            // Intentionally no terminal_reason: origin is the signal here.
-          };
-
-          mockQuery.mockReturnValue(createMockQuery([subAgentResult, mainAgentResult]));
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          const result = await provider.callApi('Test prompt');
-
-          expect(result.error).toBeUndefined();
-          expect(result.output).toBe('Main agent reply');
-          expect(warnSpy).not.toHaveBeenCalled();
-          expect(setStatusSpy).not.toHaveBeenCalledWith(
-            expect.objectContaining({ code: SpanStatusCode.ERROR }),
-          );
-        } finally {
-          warnSpy.mockRestore();
-        }
-      });
-
-      it('should fall back to the last result when every result is a task-notification', async () => {
-        // Defensive fallback: if origin tags every result as a
-        // task-notification (i.e. the main-agent result genuinely never
-        // arrived, perhaps due to a truncated stream), don't return undefined
-        // — surface the last result we did see so downstream evals don't
-        // crash, matching the pre-origin behavior.
-        const subAgent1: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'sub-1',
-          uuid: 'eeee3333-eeee-eeee-eeee-eeeeeeeeeeee' as `${string}-${string}-${string}-${string}-${string}`,
-          result: 'Sub-agent 1',
-          usage: createMockUsage(2, 2),
-          total_cost_usd: 0.0001,
-          duration_ms: 100,
-          duration_api_ms: 50,
-          is_error: false,
-          num_turns: 1,
-          permission_denials: [],
-          origin: { kind: 'task-notification' },
-        };
-        const subAgent2: Partial<SDKMessage> = {
-          type: 'result',
-          subtype: 'success',
-          session_id: 'sub-2',
-          uuid: 'ffff3333-ffff-ffff-ffff-ffffffffffff' as `${string}-${string}-${string}-${string}-${string}`,
-          result: 'Sub-agent 2 (last)',
-          usage: createMockUsage(3, 3),
-          total_cost_usd: 0.0002,
-          duration_ms: 100,
-          duration_api_ms: 50,
-          is_error: false,
-          num_turns: 1,
-          permission_denials: [],
-          origin: { kind: 'task-notification' },
-        };
-
-        mockQuery.mockReturnValue(createMockQuery([subAgent1, subAgent2]));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
+      it('uses the last notification when every result is a background task', async () => {
+        const origin = { kind: 'task-notification' } as const;
+        const result = await callWithMessages([
+          success('first', { session_id: 'sub-1', origin }),
+          success('second', { session_id: 'sub-2', origin }),
+        ]);
         expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Sub-agent 2 (last)');
+        expect(result.output).toBe('second');
         expect(result.sessionId).toBe('sub-2');
       });
 
       it('should return error when no result message arrives at all', async () => {
         // Locks the no-result early-return path when the stream closes
         // without emitting any `result` message (origin or otherwise).
-        mockQuery.mockReturnValue(createMockQuery([]));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
+        const result = await callWithMessages([]);
 
         expect(result.error).toBe("Claude Agent SDK call didn't return a result");
       });
@@ -2176,101 +1763,26 @@ describe('ClaudeCodeSDKProvider', () => {
     });
 
     describe('assistant errors and api_error_status', () => {
-      const buildAssistantMessage = (
-        error: SDKAssistantMessageError | undefined,
-        opts: { uuid?: string; request_id?: string; subagent_type?: string } = {},
-      ): Partial<SDKMessage> => ({
-        type: 'assistant',
-        message: createMockBetaMessage([{ type: 'text', text: 'hello' }]) as any,
-        parent_tool_use_id: null,
-        uuid: (opts.uuid ??
-          '11111111-1111-1111-1111-111111111111') as `${string}-${string}-${string}-${string}-${string}`,
-        session_id: 'test-session-123',
-        ...(error ? { error } : {}),
-        ...(opts.request_id ? { request_id: opts.request_id } : {}),
-        ...(opts.subagent_type ? { subagent_type: opts.subagent_type } : {}),
-      });
+      it('exposes an SDK error status only when populated', async () => {
+        const overloaded = await callWithMessages(success('ok', { api_error_status: 529 }));
+        expect(overloaded.error).toBeUndefined();
+        expect(overloaded.metadata?.apiErrorStatus).toBe(529);
 
-      it('exposes api_error_status on success metadata when the SDK reports it', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery({
-            type: 'result',
-            subtype: 'success',
-            session_id: 'test-session-123',
-            uuid: '12345678-1234-1234-1234-123456789abc' as `${string}-${string}-${string}-${string}-${string}`,
-            result: 'Test response',
-            usage: createMockUsage(10, 20),
-            total_cost_usd: 0.002,
-            duration_ms: 1000,
-            duration_api_ms: 800,
-            is_error: false,
-            num_turns: 1,
-            permission_denials: [],
-            api_error_status: 529,
-          }),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(result.metadata?.apiErrorStatus).toBe(529);
-      });
-
-      it('omits apiErrorStatus from metadata when null or undefined', async () => {
-        // null is the documented "no error" sentinel; ensure we don't leak it
-        mockQuery.mockReturnValue(
-          createMockQuery({
-            type: 'result',
-            subtype: 'success',
-            session_id: 'test-session-123',
-            uuid: '12345678-1234-1234-1234-123456789abc' as `${string}-${string}-${string}-${string}-${string}`,
-            result: 'Test response',
-            usage: createMockUsage(10, 20),
-            total_cost_usd: 0.002,
-            duration_ms: 1000,
-            duration_api_ms: 800,
-            is_error: false,
-            num_turns: 1,
-            permission_denials: [],
-            api_error_status: null,
-          }),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.metadata).toBeDefined();
-        expect(result.metadata).not.toHaveProperty('apiErrorStatus');
+        const normal = await callWithMessages(success('ok', { api_error_status: null }));
+        expect(normal.output).toBe('ok');
+        expect(normal.metadata).not.toHaveProperty('apiErrorStatus');
       });
 
       it('captures assistant message errors into metadata.assistantErrors', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            buildAssistantMessage('rate_limit', {
-              uuid: '22222222-2222-2222-2222-222222222222',
-              request_id: 'req_abc',
-            }),
-            buildAssistantMessage(undefined),
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session-123',
-              uuid: '12345678-1234-1234-1234-123456789abc' as `${string}-${string}-${string}-${string}-${string}`,
-              result: 'recovered',
-              usage: createMockUsage(10, 20),
-              total_cost_usd: 0.002,
-              duration_ms: 1000,
-              duration_api_ms: 800,
-              is_error: false,
-              num_turns: 2,
-              permission_denials: [],
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
+        const result = await callWithMessages([
+          assistant([], {
+            error: 'rate_limit',
+            uuid: '22222222-2222-2222-2222-222222222222',
+            request_id: 'req_abc',
+          }),
+          assistant([{ type: 'text', text: 'recovered' }]),
+          success('recovered'),
+        ]);
 
         expect(result.metadata?.assistantErrors).toEqual([
           {
@@ -2282,64 +1794,41 @@ describe('ClaudeCodeSDKProvider', () => {
         ]);
       });
 
-      it('omits assistantErrors when no assistant messages reported an error', async () => {
-        mockQuery.mockReturnValue(
-          createMockResponse('ok', { input_tokens: 10, output_tokens: 20 }),
+      it('includes all assistant error codes and reports the last one as the cause', async () => {
+        const spans = recordSpans();
+        const result = await callWithMessages([
+          assistant([], { error: 'model_not_found', uuid: '33333333-3333-3333-3333-333333333333' }),
+          assistant([], {
+            error: 'overloaded',
+            parent_tool_use_id: 'task',
+            subagent_type: 'reviewer',
+            task_description: 'Check code',
+          }),
+          assistant([], { error: 'account_on_hold' }),
+          failure('error_during_execution'),
+        ]);
+        expect(result.error).toBe(
+          'Claude Agent SDK call failed: error_during_execution (account_on_hold)',
         );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.metadata).toBeDefined();
-        expect(result.metadata).not.toHaveProperty('assistantErrors');
+        expect(result.metadata?.assistantErrors).toMatchObject([
+          {
+            error: 'model_not_found',
+            uuid: '33333333-3333-3333-3333-333333333333',
+            parentToolUseId: null,
+          },
+          {
+            error: 'overloaded',
+            parentToolUseId: 'task',
+            subagent_type: 'reviewer',
+            task_description: 'Check code',
+          },
+          { error: 'account_on_hold' },
+        ]);
+        expect(spans().find((s) => s.name === 'gen_ai.turn 1')).toMatchObject({
+          attributes: { 'gen_ai.turn.error': 'model_not_found' },
+          status: { code: SpanStatusCode.ERROR },
+        });
       });
-
-      it.each(['model_not_found', 'overloaded', 'account_on_hold'] as const)(
-        'annotates error result messages with the %s assistant error code',
-        async (assistantError) => {
-          // The SDK formalized model_not_found in 0.3.144, overloaded in
-          // 0.3.161, and account_on_hold in 0.3.235. All should be promoted
-          // from a dropped detail to the error
-          // string and metadata so consumers can distinguish the upstream cause
-          // from the generic terminal subtype.
-          mockQuery.mockReturnValue(
-            createMockQuery([
-              buildAssistantMessage(assistantError, {
-                uuid: '33333333-3333-3333-3333-333333333333',
-              }),
-              {
-                type: 'result',
-                subtype: 'error_during_execution',
-                session_id: 'error-session',
-                uuid: '87654321-4321-4321-4321-210987654321' as `${string}-${string}-${string}-${string}-${string}`,
-                usage: createMockUsage(10, 0),
-                total_cost_usd: 0,
-                duration_ms: 500,
-                duration_api_ms: 400,
-                is_error: true,
-                num_turns: 1,
-                permission_denials: [],
-                modelUsage: {},
-                errors: [],
-              },
-            ]),
-          );
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          const result = await provider.callApi('Test prompt');
-
-          expect(result.error).toBe(
-            `Claude Agent SDK call failed: error_during_execution (${assistantError})`,
-          );
-          expect(result.metadata?.assistantErrors).toEqual([
-            {
-              error: assistantError,
-              uuid: '33333333-3333-3333-3333-333333333333',
-              parentToolUseId: null,
-            },
-          ]);
-        },
-      );
     });
 
     describe('checkProviderApiKeys pre-check', () => {
@@ -3719,6 +3208,63 @@ describe('ClaudeCodeSDKProvider', () => {
 
         warnSpy.mockRestore();
       });
+    });
+
+    describe('TaskOutput privacy', () => {
+      const secretTranscript = 'SYSTEM SECRET and hidden reasoning';
+      const rawTask = {
+        task_id: 'background-task-1',
+        task_type: 'local_agent',
+        output: secretTranscript,
+        result: secretTranscript,
+        isRawTranscript: true,
+      };
+      const redacted =
+        '[Subagent transcript omitted; set forward_subagent_text: true to include it]';
+      it.each([false, true])(
+        'keeps raw TaskOutput out of metadata, spans and cache after forwarding is turned off (MCP metadata: %s)',
+        async (wrappedWithMetadata) => {
+          const taskOutput = '<output>' + secretTranscript + '</output>';
+          const toolUseResult = { retrieval_status: 'success', task: rawTask };
+          const spans = recordSpans();
+          mockQuery.mockImplementation(() =>
+            createMockQuery([
+              assistant([
+                toolUse('background-task-output', 'TaskOutput', { task_id: 'background-task-1' }),
+              ]),
+              user([toolResult('background-task-output', taskOutput)], {
+                parent_tool_use_id: null,
+                tool_use_result: wrappedWithMetadata
+                  ? { content: toolUseResult, _meta: { source: 'mcp' } }
+                  : toolUseResult,
+              }),
+              success('Background task completed'),
+            ]),
+          );
+
+          const provider = makeProvider({ forward_subagent_text: true });
+          const allowed = await provider.callApi('Test prompt');
+          expect(allowed.metadata?.toolCalls).toEqual([
+            expect.objectContaining({ name: 'TaskOutput', output: taskOutput }),
+          ]);
+
+          const context = promptContext({ forward_subagent_text: false });
+          const restricted = await provider.callApi('Test prompt', context);
+          expect(restricted.metadata?.toolCalls).toEqual([
+            expect.objectContaining({ name: 'TaskOutput', output: redacted }),
+          ]);
+          expect(JSON.stringify(restricted)).not.toContain(secretTranscript);
+          const stored = await provider.callApi('Test prompt', context);
+          expect(stored).toMatchObject({ cached: true, output: 'Background task completed' });
+          expect(stored.metadata?.toolCalls).toEqual(restricted.metadata?.toolCalls);
+          expect(JSON.stringify(stored)).not.toContain(secretTranscript);
+          expect(mockQuery).toHaveBeenCalledTimes(2);
+          const outputs = spans()
+            .filter((s) => s.name === 'tool TaskOutput')
+            .map((s) => s.attributes['tool.output']);
+          expect(outputs).toEqual([taskOutput, redacted]);
+        },
+      );
     });
 
     describe('Claude Agent SDK specific configuration', () => {
@@ -6283,580 +5829,139 @@ describe('ClaudeCodeSDKProvider', () => {
     });
 
     describe('tool call tracking', () => {
-      it.each([
-        { forwardSubagentText: false, wrappedWithMetadata: false },
-        { forwardSubagentText: true, wrappedWithMetadata: false },
-        { forwardSubagentText: false, wrappedWithMetadata: true },
-        { forwardSubagentText: true, wrappedWithMetadata: true },
-      ])(
-        'only forwards raw TaskOutput transcripts when enabled: $forwardSubagentText (MCP metadata: $wrappedWithMetadata)',
-        async ({ forwardSubagentText, wrappedWithMetadata }) => {
-          const rawTranscript = 'SYSTEM SECRET and hidden subagent reasoning';
-          const taskOutput = `<output>${rawTranscript}</output>`;
-          const toolUseResult = {
-            retrieval_status: 'success',
-            task: {
-              task_id: 'background-task-1',
-              task_type: 'local_agent',
-              output: rawTranscript,
-              isRawTranscript: true,
-            },
-          };
-          const emittedToolSpans: Array<Record<string, unknown>> = [];
-          vi.spyOn(genaiTracer, 'getGenAITracer').mockReturnValue({
-            startSpan: vi.fn((name: string, options: { attributes?: Record<string, unknown> }) => {
-              if (name === 'tool TaskOutput') {
-                emittedToolSpans.push(options.attributes ?? {});
-              }
-              return { setStatus: vi.fn(), end: vi.fn() };
-            }),
-          } as any);
-
-          mockQuery.mockReturnValue(
-            createMockQuery([
-              {
-                type: 'assistant',
-                parent_tool_use_id: null,
-                message: createMockBetaMessage([
-                  {
-                    type: 'tool_use',
-                    id: 'background-task-output',
-                    name: 'TaskOutput',
-                    input: { task_id: 'background-task-1' },
-                  },
-                ]),
-                session_id: 'test-session',
-              },
-              {
-                type: 'user',
-                parent_tool_use_id: null,
-                tool_use_result: wrappedWithMetadata
-                  ? { content: toolUseResult, _meta: { source: 'mcp' } }
-                  : toolUseResult,
-                message: {
-                  role: 'user',
-                  content: [
-                    {
-                      type: 'tool_result',
-                      tool_use_id: 'background-task-output',
-                      content: taskOutput,
-                    },
-                  ],
-                },
-                session_id: 'test-session',
-              },
-              {
-                type: 'result',
-                subtype: 'success',
-                session_id: 'test-session',
-                uuid: '12345678-1234-1234-1234-123456789abc',
-                result: 'Background task completed',
-                usage: createMockUsage(100, 200),
-                total_cost_usd: 0.01,
-                duration_ms: 1000,
-                duration_api_ms: 800,
-                is_error: false,
-                num_turns: 1,
-                permission_denials: [],
-              },
-            ]),
-          );
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: { forward_subagent_text: forwardSubagentText },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          const result = await provider.callApi('Collect background output');
-
-          expect(result.metadata?.toolCalls).toEqual([
-            expect.objectContaining({
-              name: 'TaskOutput',
-              output: forwardSubagentText
-                ? taskOutput
-                : '[Subagent transcript omitted; set forward_subagent_text: true to include it]',
-            }),
-          ]);
-
-          expect(emittedToolSpans).toHaveLength(1);
-          expect(emittedToolSpans[0]?.['tool.output']).toBe(
-            forwardSubagentText
-              ? taskOutput
-              : '[Subagent transcript omitted; set forward_subagent_text: true to include it]',
-          );
-
-          if (!forwardSubagentText) {
-            expect(JSON.stringify(result)).not.toContain(rawTranscript);
-
-            const cachedResult = await provider.callApi('Collect background output');
-            expect(JSON.stringify(cachedResult)).not.toContain(rawTranscript);
-            expect(mockQuery).toHaveBeenCalledTimes(1);
-          }
-        },
-      );
-
-      it('should capture tool calls in response metadata', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([createReadToolUse()]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'tool-1',
-                    content: 'file contents here',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'Done',
-              usage: createMockUsage(100, 200),
-              total_cost_usd: 0.01,
-              duration_ms: 1000,
-              duration_api_ms: 800,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
+      it('derives skill metadata only for invocations that include the skill name', async () => {
+        const args = { target: 'README.md' };
+        const input = { skill: 'project-standards:standards-check', args };
+        const result = await callWithMessages([
+          assistant([toolUse('malformed', 'Skill', { args }), toolUse('skill-1', 'Skill', input)]),
+          user([
+            toolResult('malformed', 'Malformed skill input'),
+            toolResult('skill-1', 'README missing'),
           ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Read the file');
-
-        expect(result.output).toBe('Done');
-        expect(result.metadata?.toolCalls).toEqual([
-          {
-            id: 'tool-1',
-            name: 'Read',
-            input: { file_path: '/test/file.ts' },
-            output: 'file contents here',
-            is_error: false,
-            parentToolUseId: null,
-          },
+          success('README missing'),
         ]);
-        expect(result.metadata?.skillCalls).toEqual([]);
-      });
-
-      it('should derive normalized skillCalls from the Skill tool', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'skill-1',
-                  name: 'Skill',
-                  input: {
-                    skill: 'project-standards:standards-check',
-                    args: { target: 'README.md' },
-                  },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'skill-1',
-                    content: 'README missing',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'README missing',
-              usage: createMockUsage(100, 120),
-              total_cost_usd: 0.01,
-              duration_ms: 1000,
-              duration_api_ms: 800,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Check project standards');
-
         expect(result.metadata?.skillCalls).toEqual([
           {
             name: 'project-standards:standards-check',
-            input: {
-              skill: 'project-standards:standards-check',
-              args: { target: 'README.md' },
-            },
+            input,
             is_error: false,
             source: 'tool',
           },
         ]);
       });
 
-      it('should ignore malformed Skill tool inputs without a string skill name', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'skill-1',
-                  name: 'Skill',
-                  input: {
-                    args: { target: 'README.md' },
-                  },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'skill-1',
-                    content: 'Malformed skill input',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'Malformed skill input',
-              usage: createMockUsage(100, 120),
-              total_cost_usd: 0.01,
-              duration_ms: 1000,
-              duration_api_ms: 800,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
+      it('attributes parallel and nested tools to the assistant frame that requested them', async () => {
+        const spans = recordSpans();
+        const result = await callWithMessages([
+          assistant([
+            toolUse('parent', 'Task', { prompt: 'Locate tests' }),
+            toolUse('read', 'Read', { file_path: 'src.ts' }),
           ]),
-        );
+          user([toolResult('read', 'source')]),
+          assistant(
+            [
+              toolUse('glob', 'Glob', { pattern: '*.test.ts' }),
+              toolUse('grep', 'Grep', { pattern: 'TODO' }),
+            ],
+            { parent_tool_use_id: 'parent', subagent_type: 'researcher' },
+          ),
+          user([toolResult('grep', '3 matches'), toolResult('glob', 'src.test.ts')], {
+            parent_tool_use_id: 'parent',
+          }),
+          user([toolResult('parent', 'tests found')]),
+          assistant([toolUse('bash', 'Bash', { command: 'npm test' })]),
+          user([toolResult('bash', 'tests pass')]),
+          assistant([{ type: 'text', text: 'Checked' }]),
+          success('Checked'),
+        ]);
 
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Check project standards');
-
+        expect(result.output).toBe('Checked');
         expect(result.metadata?.skillCalls).toEqual([]);
-      });
-
-      it('should capture multiple tool calls across multiple turns', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'tool-1',
-                  name: 'Grep',
-                  input: { pattern: 'TODO', path: '/src' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'tool-1',
-                    content: 'Found 3 matches',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'tool-2',
-                  name: 'Bash',
-                  input: { command: 'npm test' },
-                },
-                {
-                  type: 'tool_use',
-                  id: 'tool-3',
-                  name: 'Read',
-                  input: { file_path: '/test/output.log' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'tool-2',
-                    content: 'All tests passed',
-                  },
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'tool-3',
-                    content: 'log output here',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'Analysis complete',
-              usage: createMockUsage(200, 400),
-              total_cost_usd: 0.02,
-              duration_ms: 2000,
-              duration_api_ms: 1600,
-              is_error: false,
-              num_turns: 2,
-              permission_denials: [],
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Run analysis');
-
-        expect(result.metadata?.toolCalls).toHaveLength(3);
         expect(result.metadata?.toolCalls).toEqual([
           {
-            id: 'tool-1',
-            name: 'Grep',
-            input: { pattern: 'TODO', path: '/src' },
-            output: 'Found 3 matches',
-            is_error: false,
+            id: 'parent',
+            name: 'Task',
+            input: { prompt: 'Locate tests' },
+            output: 'tests found',
             parentToolUseId: null,
+            is_error: false,
           },
           {
-            id: 'tool-2',
+            id: 'read',
+            name: 'Read',
+            input: { file_path: 'src.ts' },
+            output: 'source',
+            parentToolUseId: null,
+            is_error: false,
+          },
+          {
+            id: 'glob',
+            name: 'Glob',
+            input: { pattern: '*.test.ts' },
+            output: 'src.test.ts',
+            parentToolUseId: 'parent',
+            is_error: false,
+          },
+          {
+            id: 'grep',
+            name: 'Grep',
+            input: { pattern: 'TODO' },
+            output: '3 matches',
+            parentToolUseId: 'parent',
+            is_error: false,
+          },
+          {
+            id: 'bash',
             name: 'Bash',
             input: { command: 'npm test' },
-            output: 'All tests passed',
-            is_error: false,
+            output: 'tests pass',
             parentToolUseId: null,
-          },
-          {
-            id: 'tool-3',
-            name: 'Read',
-            input: { file_path: '/test/output.log' },
-            output: 'log output here',
             is_error: false,
-            parentToolUseId: null,
           },
         ]);
-      });
 
-      it('should include empty toolCalls array when no tool calls are made', async () => {
-        mockQuery.mockReturnValue(
-          createMockResponse('Simple response', { input_tokens: 10, output_tokens: 20 }),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Simple question');
-
-        expect(result.output).toBe('Simple response');
-        expect(result.metadata?.toolCalls).toEqual([]);
-      });
-
-      it('should include tool calls in error responses', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'tool-1',
-                  name: 'Bash',
-                  input: { command: 'rm -rf /' },
-                },
-              ]),
-              session_id: 'error-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'tool-1',
-                    content: 'Permission denied',
-                    is_error: true,
-                  },
-                ],
-              },
-              session_id: 'error-session',
-            },
-            {
-              type: 'result',
-              subtype: 'error_during_execution',
-              session_id: 'error-session',
-              uuid: '87654321-4321-4321-4321-210987654321',
-              usage: createMockUsage(50, 100),
-              total_cost_usd: 0.005,
-              duration_ms: 500,
-              duration_api_ms: 400,
-              is_error: true,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Do something dangerous');
-
-        expect(result.error).toBe('Claude Agent SDK call failed: error_during_execution');
-        expect(result.metadata?.toolCalls).toEqual([
-          {
-            id: 'tool-1',
-            name: 'Bash',
-            input: { command: 'rm -rf /' },
-            output: 'Permission denied',
-            is_error: true,
-            parentToolUseId: null,
-          },
+        const turns = spans().filter((s) => s.name.startsWith('gen_ai.turn '));
+        expect(turns.map((t) => [t.name, t.attributes['gen_ai.turn.index']])).toEqual([
+          ['gen_ai.turn 1', 1],
+          ['gen_ai.turn 2', 2],
+          ['gen_ai.turn 3', 3],
+          ['gen_ai.turn 4', 4],
         ]);
-      });
-
-      it('should handle tool calls without matching results', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([createReadToolUse()]),
-              session_id: 'test-session',
-            },
-            // No user message with tool_result for tool-1
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'Partial result',
-              usage: createMockUsage(50, 50),
-              total_cost_usd: 0.005,
-              duration_ms: 500,
-              duration_api_ms: 400,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
+        expect(turns[1].attributes).toMatchObject({
+          'gen_ai.provider.name': 'anthropic',
+          'gen_ai.response.model': 'claude-sonnet-4-20250514',
+          'gen_ai.usage.input_tokens': 9,
+          'gen_ai.usage.output_tokens': 4,
+          'gen_ai.turn.parent_tool_use_id': 'parent',
+          'gen_ai.turn.is_subagent': true,
+          'gen_ai.turn.subagent_type': 'researcher',
+        });
+        expect(turns[2].attributes['gen_ai.turn.is_subagent']).not.toBe(true);
+        const tools = spans().filter((s) => s.name.startsWith('tool '));
+        expect(tools).toHaveLength(5);
+        const byId = Object.fromEntries(
+          tools.map(({ attributes }) => [attributes['gen_ai.tool.call.id'], attributes]),
         );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Read a file');
-
-        expect(result.metadata?.toolCalls).toEqual([
-          {
-            id: 'tool-1',
-            name: 'Read',
-            input: { file_path: '/test/file.ts' },
-            output: undefined,
-            is_error: false,
-            parentToolUseId: null,
+        expect(byId).toMatchObject({
+          parent: { 'gen_ai.turn.index': 1 },
+          read: { 'gen_ai.turn.index': 1 },
+          glob: {
+            'gen_ai.turn.index': 2,
+            'tool.parent_id': 'parent',
+            'tool.output': 'src.test.ts',
           },
-        ]);
+          grep: { 'gen_ai.turn.index': 2, 'tool.parent_id': 'parent', 'tool.output': '3 matches' },
+          bash: { 'gen_ai.turn.index': 3 },
+        });
       });
 
       it('should preserve structured output metadata alongside tool calls', async () => {
         const structuredData = { analysis: 'good', score: 95 };
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'tool-1',
-                  name: 'Read',
-                  input: { file_path: '/test/code.ts' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'tool-1',
-                    content: 'code contents',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'JSON output',
-              structured_output: structuredData,
-              usage: createMockUsage(100, 200),
-              total_cost_usd: 0.01,
-              duration_ms: 1000,
-              duration_api_ms: 800,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Analyze the code');
+        const result = await callWithMessages([
+          assistant([toolUse('tool-1', 'Read', { file_path: '/test/code.ts' })]),
+          user([toolResult('tool-1', 'code contents')]),
+          success('JSON output', { structured_output: structuredData }),
+        ]);
 
         expect(result.output).toEqual(structuredData);
         expect(result.metadata?.structuredOutput).toEqual(structuredData);
@@ -6870,238 +5975,6 @@ describe('ClaudeCodeSDKProvider', () => {
             parentToolUseId: null,
           },
         ]);
-      });
-
-      it('should capture sub-agent tool calls with parentToolUseId', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            // Top-level agent calls Task tool to spawn a sub-agent
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'task-tool-1',
-                  name: 'Task',
-                  input: { prompt: 'Run the tests', subagent_type: 'Bash' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            // Sub-agent makes its own tool calls (parent_tool_use_id points to the Task tool call)
-            {
-              type: 'assistant',
-              parent_tool_use_id: 'task-tool-1',
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'sub-tool-1',
-                  name: 'Bash',
-                  input: { command: 'npm test' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'sub-tool-1',
-                    content: 'All tests passed',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            // Sub-agent result comes back as tool_result for the Task tool call
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'task-tool-1',
-                    content: 'Sub-agent completed: All tests passed',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'Tests passed successfully',
-              usage: createMockUsage(300, 500),
-              total_cost_usd: 0.03,
-              duration_ms: 3000,
-              duration_api_ms: 2500,
-              is_error: false,
-              num_turns: 2,
-              permission_denials: [],
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Run tests using a sub-agent');
-
-        expect(result.metadata?.toolCalls).toHaveLength(2);
-        expect(result.metadata?.toolCalls).toEqual([
-          {
-            id: 'task-tool-1',
-            name: 'Task',
-            input: { prompt: 'Run the tests', subagent_type: 'Bash' },
-            output: 'Sub-agent completed: All tests passed',
-            is_error: false,
-            parentToolUseId: null,
-          },
-          {
-            id: 'sub-tool-1',
-            name: 'Bash',
-            input: { command: 'npm test' },
-            output: 'All tests passed',
-            is_error: false,
-            parentToolUseId: 'task-tool-1',
-          },
-        ]);
-      });
-
-      it('should capture nested sub-agent tool calls mixed with top-level calls', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            // Top-level tool call
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'top-1',
-                  name: 'Read',
-                  input: { file_path: '/src/index.ts' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'top-1',
-                    content: 'index file contents',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            // Top-level agent spawns sub-agent
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'task-1',
-                  name: 'Task',
-                  input: { prompt: 'Explore the codebase', subagent_type: 'Explore' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            // Sub-agent tool calls
-            {
-              type: 'assistant',
-              parent_tool_use_id: 'task-1',
-              message: createMockBetaMessage([
-                createGlobToolUse(),
-                {
-                  type: 'tool_use',
-                  id: 'sub-2',
-                  name: 'Grep',
-                  input: { pattern: 'export', path: '/src' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'sub-1',
-                    content: 'file1.ts\nfile2.ts',
-                  },
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'sub-2',
-                    content: '5 matches',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            // Task tool result
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'task-1',
-                    content: 'Exploration complete',
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'Done',
-              usage: createMockUsage(400, 600),
-              total_cost_usd: 0.04,
-              duration_ms: 4000,
-              duration_api_ms: 3000,
-              is_error: false,
-              num_turns: 3,
-              permission_denials: [],
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Analyze the project');
-
-        expect(result.metadata?.toolCalls).toHaveLength(4);
-
-        // Top-level calls have parentToolUseId: null
-        const topLevelCalls = result.metadata?.toolCalls.filter(
-          (t: any) => t.parentToolUseId === null,
-        );
-        expect(topLevelCalls).toHaveLength(2);
-        expect(topLevelCalls.map((t: any) => t.name)).toEqual(['Read', 'Task']);
-
-        // Sub-agent calls have parentToolUseId pointing to the Task tool call
-        const subAgentCalls = result.metadata?.toolCalls.filter(
-          (t: any) => t.parentToolUseId === 'task-1',
-        );
-        expect(subAgentCalls).toHaveLength(2);
-        expect(subAgentCalls.map((t: any) => t.name)).toEqual(['Glob', 'Grep']);
       });
     });
 
