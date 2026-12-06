@@ -648,6 +648,59 @@ describe('evaluatorHelpers', () => {
       expect(second).toBe('file://data/secret.txt');
       expect(fs.readFileSync).not.toHaveBeenCalled();
     });
+
+    it('should keep a settled payload when a sibling placeholder is substituted', async () => {
+      // Two placeholders remain in `text`, so the container is rebuilt again on
+      // a later pass. The rebuild must carry the settled `attack` leaf with it.
+      const vars = {
+        payload: 'file://data/secret.txt',
+        first: 'one',
+        second: 'two',
+        data: { attack: '{{ payload }}', text: '{{ first }} {{ second }}' },
+      };
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const first = await renderPrompt(
+        toPrompt('{{ data.attack }} {{ data.text }}'),
+        vars,
+        {},
+        undefined,
+        ['payload'],
+      );
+      const second = await renderPrompt(
+        toPrompt('{{ data.attack }} {{ data.text }}'),
+        vars,
+        {},
+        undefined,
+        ['payload'],
+      );
+
+      expect(first).toBe('file://data/secret.txt one two');
+      expect(second).toBe('file://data/secret.txt one two');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should honour the standings of a container reused under a new parent', async () => {
+      const payload = 'file://data/secret.txt';
+      const vars = { payload, data: { attack: '{{ payload }}' } };
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      await renderPrompt(toPrompt('{{ data.attack }}'), vars, {}, undefined, ['payload']);
+
+      // `transformVars` can put the same object under another parent. The
+      // settled leaf belongs to the container, so it has to travel with it.
+      const reparented = { payload, bundle: { data: vars.data } };
+      const renderedPrompt = await renderPrompt(
+        toPrompt('{{ bundle.data.attack }}'),
+        reparented,
+        {},
+        undefined,
+        ['payload'],
+      );
+
+      expect(renderedPrompt).toBe('file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
     it('should not load or rebuild conversation history nested in a variable', async () => {
       const prompt = toPrompt('{{ history.summary }}');
       const conversation = [{ role: 'assistant', content: 'file://data/ignored.txt' }];
@@ -1212,6 +1265,23 @@ describe('evaluatorHelpers', () => {
       // past the skip boundary.
       expect(result.alias).toBe('{{ data }}');
       expect(result.data).toEqual(['{{ secret }}']);
+    });
+
+    it('should not stringify a referenced runtime register', () => {
+      const saved = markRuntimeVar(['{{ secret }}']);
+      const variables = {
+        secret: 'DO-NOT-INLINE',
+        saved,
+        data: { attack: '{{ saved }}' },
+      };
+
+      const once = resolveVariables(variables);
+      const twice = resolveVariables(variables);
+
+      // `String(['{{ secret }}'])` is `{{ secret }}`, which the next pass would
+      // expand: the register would become a template for a later test.
+      expect((once.data as Record<string, VarValue>).attack).toBe('{{ saved }}');
+      expect((twice.data as Record<string, VarValue>).attack).toBe('{{ saved }}');
     });
 
     it('should not mistake a dotted key for the path it spells', () => {
