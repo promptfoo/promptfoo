@@ -124,6 +124,47 @@ it('passes parsed cookie pairs to the browser and returns its validation error',
   ]);
 });
 
+it('reads a templated URL in the existing CDP context and closes only its new tab', async () => {
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ Browser: 'Chrome' }));
+  onTestFinished(() => {
+    fetch.mockRestore();
+    document.body.replaceChildren();
+  });
+  const tab = {
+    ...page,
+    goto: vi.fn(() => {
+      document.body.innerHTML = '<main><h1>Results</h1><li>A</li><li>B</li></main>';
+    }),
+    $eval: (selector: string, fn: (element: Element) => unknown) =>
+      fn(document.querySelector(selector)!),
+    evaluate: (fn: (script: string) => unknown, script: string) => fn(script),
+    close: vi.fn(),
+  };
+  const caller = { contexts: () => [{ newPage: () => tab }], newContext: vi.fn(), close: vi.fn() };
+  chromium.connectOverCDP.mockResolvedValueOnce(caller);
+  const target = create(
+    [
+      { action: 'navigate', args: { url: 'https://search.example/{{prompt}}' } },
+      { action: 'extract', name: 'heading', args: { selector: 'h1' } },
+      {
+        action: 'extract',
+        name: 'count',
+        args: { script: 'return document.querySelectorAll("li").length' },
+      },
+    ],
+    { connectOptions: { debuggingPort: 9333 }, transformResponse: 'extracted' },
+  );
+
+  expect(await target.callApi('books')).toEqual({ output: { heading: 'Results', count: 2 } });
+  expect(chromium.connectOverCDP).toHaveBeenCalledWith('http://localhost:9333');
+  expect(tab.goto).toHaveBeenCalledWith('https://search.example/books');
+  expect(caller.newContext).not.toHaveBeenCalled();
+  expect(tab.close).toHaveBeenCalledOnce();
+  expect(caller.close).not.toHaveBeenCalled();
+});
+
 it('explains how to start Chrome when the debugging endpoint is unreachable or returns HTML', async () => {
   const target = create([], { connectOptions: { debuggingPort: 9333 } });
   const fetch = vi.spyOn(globalThis, 'fetch');
