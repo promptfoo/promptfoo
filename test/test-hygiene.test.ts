@@ -129,7 +129,6 @@ const legacySleepPromiseFiles = new Set<string>([
 
 const legacyModuleScopePersistentMockFiles = new Set<string>([
   'assertions/runAssertion.test.ts',
-  'assertions/runAssertions.test.ts',
   'external/assertions.test.ts',
   'external/conversationRelevancy.test.ts',
   'providers/anthropic/completion.test.ts',
