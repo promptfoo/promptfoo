@@ -319,7 +319,7 @@ function removeDerivedRedactions(saved: unknown, supplied: unknown): void {
   }
   const authored = asRecord(supplied);
   for (const [key, value] of Object.entries(config)) {
-    if (value === REDACTED && !Object.hasOwn(authored ?? {}, key)) {
+    if (value === REDACTED && !Object.prototype.hasOwnProperty.call(authored ?? {}, key)) {
       delete config[key];
     } else if (asRecord(value)) {
       removeDerivedRedactions(value, authored?.[key]);
