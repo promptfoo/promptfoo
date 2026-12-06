@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createResponseMessage } from '../../../factories/literalFixtures';
-import { reply, responses, sentBody } from './responsePeer';
+import { reply, responses, sentBody } from './setup';
 
 import type { OpenAiWebSearchTool } from '../../../../src/providers/openai/types';
 

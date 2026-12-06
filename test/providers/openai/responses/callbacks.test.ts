@@ -6,7 +6,7 @@ import cliState from '../../../../src/cliState';
 import logger from '../../../../src/logger';
 import { createResponseMessage } from '../../../factories/literalFixtures';
 import { createTempDir, removeTempDir } from '../../../util/utils';
-import { http, reply, responses } from './responsePeer';
+import { http, reply, responses } from './setup';
 
 const call = { type: 'function_call', name: 'lookup', arguments: '{"city":"Paris"}' };
 const lookup = async (args: string) => 'Weather for ' + JSON.parse(args).city;

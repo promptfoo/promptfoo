@@ -111,10 +111,6 @@ export const createPassingGrade = (score = 0.8, reason = 'test reason') => ({
   reason,
 });
 
-export const createStreamingOptions = () => ({
-  config: { apiKey: 'test-key', stream: true },
-});
-
 export const createAnthropicEnvOptions = () => ({
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
 });

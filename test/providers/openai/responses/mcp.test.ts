@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../../../src/assertions/index';
 import { createResponseMessage } from '../../../factories/literalFixtures';
-import { reply, responses, sentBody } from './responsePeer';
+import { reply, responses, sentBody } from './setup';
 
 const mcp = {
   type: 'mcp' as const,

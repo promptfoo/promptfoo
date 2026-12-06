@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BedrockOpenAiResponsesProvider } from '../../../../src/providers/bedrock/openaiResponses';
 import { createResponseMessage as message } from '../../../factories/literalFixtures';
 import { withCompletedCache } from '../shared';
-import { http, reply, responses, sentBody } from './responsePeer';
+import { http, reply, responses, sentBody } from './setup';
 
 import type { OpenAiResponsesConfig } from '../../../../src/providers/openai/config';
 import type { ProviderResponse } from '../../../../src/types/providers';
