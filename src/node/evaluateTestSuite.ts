@@ -1,4 +1,5 @@
 import { evaluate as evaluateWithRuntime } from '../evaluator/engine';
+import { isCliEventSource } from '../types/eventSource';
 import { nodeEvaluatorRuntime } from './evaluatorRuntime';
 
 import type {
@@ -34,10 +35,20 @@ export function evaluate<
   options: InternalEvaluateOptions,
   runtime?: EvaluatorRuntime<TEvaluation, TResult>,
 ): Promise<TEvaluation> {
+  if (!runtime && isCliEventSource(options)) {
+    return import('./evaluateForCli').then(({ evaluateForCli }) =>
+      evaluateForCli(testSuite, evalRecord as unknown as Eval, options),
+    ) as Promise<TEvaluation>;
+  }
+  const { selectPrompt, ...engineOptions } = options;
+  const defaultRuntime =
+    options.eventSource === 'library' && typeof selectPrompt === 'function'
+      ? { ...nodeEvaluatorRuntime, selectPrompt }
+      : nodeEvaluatorRuntime;
   return evaluateWithRuntime(
     testSuite,
     evalRecord,
-    options,
-    runtime ?? (nodeEvaluatorRuntime as unknown as EvaluatorRuntime<TEvaluation, TResult>),
+    engineOptions,
+    runtime ?? (defaultRuntime as unknown as EvaluatorRuntime<TEvaluation, TResult>),
   );
 }
