@@ -1,6 +1,6 @@
 # provider-amazon-sagemaker (Amazon SageMaker AI Provider)
 
-This example demonstrates how to evaluate models deployed on Amazon SageMaker AI endpoints using promptfoo.
+Evaluate models deployed on Amazon SageMaker AI endpoints using promptfoo.
 
 You can run this example with:
 

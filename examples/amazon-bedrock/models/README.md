@@ -294,7 +294,7 @@ The frontier example (`promptfooconfig.openai-frontier.yaml`) demonstrates these
 - **Prompt caching and streaming**: The example marks its stable system instructions with an explicit cache breakpoint, uses a stable `prompt_cache_key`, and enables streaming for Luna. Cache reads receive a 90% discount; cache writes cost 1.25x the uncached input rate.
 - **Region-gated**: Request model access in a [supported region](https://developers.openai.com/api/docs/guides/amazon-bedrock#endpoint-differences) before running.
 
-The providers use different reasoning efforts, output limits, and streaming settings to demonstrate the available controls. Use matching settings when comparing model performance.
+The providers use different reasoning efforts, output limits, and streaming settings. Use matching settings when comparing model performance.
 
 From this example directory, run:
 

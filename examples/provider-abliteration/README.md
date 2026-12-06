@@ -22,5 +22,5 @@ export ABLIT_KEY=your-key-here
 npx promptfoo@latest eval --no-cache
 ```
 
-See the [provider docs](https://www.promptfoo.dev/docs/providers/abliteration/)
+See the [Abliteration provider documentation](https://www.promptfoo.dev/docs/providers/abliteration/) for configuration details.
 for reasoning settings and the base model's image example.

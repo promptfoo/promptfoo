@@ -19,7 +19,7 @@ Each non-empty text output is sent in full to `https://api.ismalicious.com/gate/
 
 ## Reading results
 
-The assertion passes only for a valid `allow` response with no truncated link inspection. `warn`, `block`, timeout, missing credentials, HTTP errors, malformed responses and unsupported outputs fail the assertion. The complete serialized request must fit within 1 MiB; the example rejects larger inputs without truncation.
+Only a valid `allow` response without truncated link inspection passes. `warn`, `block`, missing credentials, timeout, HTTP errors, malformed responses, and unsupported output fail. The complete serialized request must fit within 1 MiB; the example rejects larger inputs without truncation.
 
 The score is a policy result (1 or 0), not the detector's confidence or an indicator risk score. `allow` means the gate did not block under its current rules. It does not prove the text or its links are benign. The reason reports the number of links with unknown reputation.
 
