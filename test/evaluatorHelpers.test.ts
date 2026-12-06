@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type AfterEachExtensionHookContext,
   carryRuntimeVars,
-  copySettledLeaves,
   collectFileMetadata,
+  copySettledLeaves,
   extractTextFromPDF,
   getExtensionHookName,
   markRuntimeVar,
@@ -18,6 +18,7 @@ import {
 import logger from '../src/logger';
 import { AIStudioChatProvider } from '../src/providers/google/ai.studio';
 import { runPython } from '../src/python/pythonUtils';
+import { getLoadedFileMimeType } from '../src/util/file';
 import { transform } from '../src/util/transform';
 import { createMockProvider } from './factories/provider';
 import { mockProcessEnv } from './util/utils';
@@ -2644,6 +2645,22 @@ describe('evaluatorHelpers', () => {
         });
       },
     );
+
+    it('should publish MIME provenance of a nested M4A load onto the caller vars', async () => {
+      // The nested loader gets a throwaway holder, so its MIME map landed there
+      // and an alias to the loaded bytes could not be typed later.
+      vi.spyOn(fs, 'readFileSync').mockReturnValue(Buffer.from('test-audio-content'));
+      const googleProvider = {
+        ...createMockProvider({ id: 'google:gemini-2.5-pro' }),
+        getAudioInputFormat: () => 'google' as const,
+      };
+
+      const vars: Record<string, VarValue> = { nested: { clip: 'file://test-audio.m4a' } };
+      await renderPrompt(toPrompt('{{ nested.clip }}'), vars, undefined, googleProvider);
+
+      const base64 = Buffer.from('test-audio-content').toString('base64');
+      expect(getLoadedFileMimeType(vars, base64)).toBe('audio/mp4');
+    });
 
     it.each(['https://example.com/api', 'file://custom-provider.js', 'openai:gpt-5.6'])(
       'keeps M4A variables as raw base64 for %s',

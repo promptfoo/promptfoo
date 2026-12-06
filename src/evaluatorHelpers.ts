@@ -1098,6 +1098,12 @@ export async function renderPrompt(
               }
             : undefined,
         );
+        // The nested loader runs against a throwaway holder, and MIME
+        // provenance is published onto whichever variable map it was given, so
+        // surface the merged map on the caller's variables: an alias to the
+        // loaded bytes (`audio: '{{ clips }}'`) is only typed correctly if
+        // `getLoadedFileMimeType(vars, audio)` can find it.
+        setLoadedFileMimeTypes(vars, loadedMimeTypes);
       }
       continue;
     }
