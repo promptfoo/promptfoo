@@ -146,7 +146,14 @@ export function resolveVariables(
   do {
     resolved = true;
     for (const key of Object.keys(variables)) {
-      if (skipResolveVars?.includes(key) || varsResolvedFromSkipped?.has(key)) {
+      if (
+        // Conversation history is runtime data. It keeps its placeholders, and
+        // the relevance grader must see them unrendered (see renderVarsInObject
+        // and test/smoke/advanced-features.test.ts).
+        key === '_conversation' ||
+        skipResolveVars?.includes(key) ||
+        varsResolvedFromSkipped?.has(key)
+      ) {
         continue;
       }
       const result = resolveValue(variables[key], new WeakSet());
