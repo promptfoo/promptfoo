@@ -1,130 +1,51 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { getOtelConfigFromEnv } from '../../src/tracing/otelConfig';
+import { mockProcessEnv } from '../util/utils';
 
-// Mock envars module
-vi.mock('../../src/envars', () => ({
-  getEnvBool: vi.fn(),
-  getEnvString: vi.fn(),
-}));
+function config(env: Record<string, string>) {
+  const restore = mockProcessEnv(env, { clearPrefixes: ['OTEL_', 'PROMPTFOO_OTEL_'] });
+  try {
+    return getOtelConfigFromEnv();
+  } finally {
+    restore();
+  }
+}
 
-import { getEnvBool, getEnvString } from '../../src/envars';
-
-const mockedGetEnvBool = vi.mocked(getEnvBool);
-const mockedGetEnvString = vi.mocked(getEnvString);
-
-describe('otelConfig', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+it('defaults to local export with tracing disabled', () => {
+  expect(config({})).toEqual({
+    enabled: false,
+    serviceName: 'promptfoo',
+    endpoint: undefined,
+    localExport: true,
+    debug: false,
   });
+});
 
-  afterEach(() => {
-    vi.resetAllMocks();
+it('prefers the promptfoo endpoint and allows external-only tracing', () => {
+  expect(
+    config({
+      PROMPTFOO_OTEL_ENABLED: 'true',
+      PROMPTFOO_OTEL_SERVICE_NAME: 'my-service',
+      PROMPTFOO_OTEL_LOCAL_EXPORT: 'false',
+      PROMPTFOO_OTEL_ENDPOINT: 'http://custom:4318',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://standard:4318',
+    }),
+  ).toEqual({
+    enabled: true,
+    serviceName: 'my-service',
+    endpoint: 'http://custom:4318',
+    localExport: false,
+    debug: false,
   });
+});
 
-  describe('getOtelConfigFromEnv', () => {
-    it('should return default config when no env vars are set', () => {
-      mockedGetEnvBool.mockImplementation((_key, defaultVal) => defaultVal ?? false);
-      mockedGetEnvString.mockImplementation((_key, defaultVal) => defaultVal);
-
-      const config = getOtelConfigFromEnv();
-
-      expect(config).toEqual({
-        enabled: false,
-        serviceName: 'promptfoo',
-        endpoint: undefined,
-        localExport: true,
-        debug: false,
-      });
-    });
-
-    it('should read PROMPTFOO_OTEL_ENABLED', () => {
-      mockedGetEnvBool.mockImplementation((key, defaultVal) => {
-        if (key === 'PROMPTFOO_OTEL_ENABLED') {
-          return true;
-        }
-        return defaultVal ?? false;
-      });
-      mockedGetEnvString.mockImplementation((_key, defaultVal) => defaultVal);
-
-      const config = getOtelConfigFromEnv();
-
-      expect(config.enabled).toBe(true);
-    });
-
-    it('should read PROMPTFOO_OTEL_SERVICE_NAME', () => {
-      mockedGetEnvBool.mockImplementation((_key, defaultVal) => defaultVal ?? false);
-      mockedGetEnvString.mockImplementation((key, defaultVal) => {
-        if (key === 'PROMPTFOO_OTEL_SERVICE_NAME') {
-          return 'my-service';
-        }
-        return defaultVal;
-      });
-
-      const config = getOtelConfigFromEnv();
-
-      expect(config.serviceName).toBe('my-service');
-    });
-
-    it('should prefer PROMPTFOO_OTEL_ENDPOINT over OTEL_EXPORTER_OTLP_ENDPOINT', () => {
-      mockedGetEnvBool.mockImplementation((_key, defaultVal) => defaultVal ?? false);
-      mockedGetEnvString.mockImplementation((key, defaultVal) => {
-        if (key === 'PROMPTFOO_OTEL_ENDPOINT') {
-          return 'http://custom:4318';
-        }
-        if (key === 'OTEL_EXPORTER_OTLP_ENDPOINT') {
-          return 'http://standard:4318';
-        }
-        return defaultVal;
-      });
-
-      const config = getOtelConfigFromEnv();
-
-      expect(config.endpoint).toBe('http://custom:4318');
-    });
-
-    it('should fall back to OTEL_EXPORTER_OTLP_ENDPOINT', () => {
-      mockedGetEnvBool.mockImplementation((_key, defaultVal) => defaultVal ?? false);
-      mockedGetEnvString.mockImplementation(((key: string, defaultVal?: string) => {
-        if (key === 'PROMPTFOO_OTEL_ENDPOINT') {
-          return defaultVal;
-        }
-        if (key === 'OTEL_EXPORTER_OTLP_ENDPOINT') {
-          return 'http://standard:4318';
-        }
-        return defaultVal;
-      }) as typeof getEnvString);
-
-      const config = getOtelConfigFromEnv();
-
-      expect(config.endpoint).toBe('http://standard:4318');
-    });
-
-    it('should read PROMPTFOO_OTEL_LOCAL_EXPORT', () => {
-      mockedGetEnvBool.mockImplementation((key, defaultVal) => {
-        if (key === 'PROMPTFOO_OTEL_LOCAL_EXPORT') {
-          return false;
-        }
-        return defaultVal ?? false;
-      });
-      mockedGetEnvString.mockImplementation((_key, defaultVal) => defaultVal);
-
-      const config = getOtelConfigFromEnv();
-
-      expect(config.localExport).toBe(false);
-    });
-
-    it('should read PROMPTFOO_OTEL_DEBUG', () => {
-      mockedGetEnvBool.mockImplementation((key, defaultVal) => {
-        if (key === 'PROMPTFOO_OTEL_DEBUG') {
-          return true;
-        }
-        return defaultVal ?? false;
-      });
-      mockedGetEnvString.mockImplementation((_key, defaultVal) => defaultVal);
-
-      const config = getOtelConfigFromEnv();
-
-      expect(config.debug).toBe(true);
-    });
+it('supports the standard endpoint and independent debug setting', () => {
+  expect(
+    config({ OTEL_EXPORTER_OTLP_ENDPOINT: 'http://standard:4318', PROMPTFOO_OTEL_DEBUG: '1' }),
+  ).toMatchObject({
+    enabled: false,
+    endpoint: 'http://standard:4318',
+    localExport: true,
+    debug: true,
   });
 });
