@@ -1,30 +1,20 @@
 import path from 'path';
 
-import { describe, expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { parseXlsxFile } from '../../src/util/xlsx';
 
-// Exercise the real parser because versions 9.3.0-9.3.2 left XML entities escaped.
-const FIXTURE = path.join(__dirname, '../fixtures/xlsx-xml-entities.xlsx');
+// read-excel-file 9.3.0–9.3.2 left XML entities escaped in both headers and values.
+it('decodes the entity-bearing workbook into literal headers and values', async () => {
+  const file = path.join(__dirname, '../fixtures/xlsx-xml-entities.xlsx');
+  expect(await parseXlsxFile(file)).toEqual([
+    { 'q&a': 'Does AT&T <b> work?', expected: `5 > 3 && "quoted" 'ok'` },
+  ]);
+});
 
-describe('parseXlsxFile XML entity decoding', () => {
-  it('decodes XML character entities in cell values', async () => {
-    const rows = await parseXlsxFile(FIXTURE);
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0]['q&a']).toBe('Does AT&T <b> work?');
-    expect(rows[0].expected).toBe(`5 > 3 && "quoted" 'ok'`);
+it('explains how to install the optional reader when its import fails', async () => {
+  vi.doMock('read-excel-file/node', () => {
+    throw new Error('unavailable');
   });
-
-  it('decodes XML character entities in column headers', async () => {
-    const rows = await parseXlsxFile(FIXTURE);
-
-    expect(Object.keys(rows[0]).sort()).toEqual(['expected', 'q&a']);
-  });
-
-  it('leaves no escaped entities anywhere in the parsed output', async () => {
-    const rows = await parseXlsxFile(FIXTURE);
-
-    const serialized = JSON.stringify(rows);
-    expect(serialized).not.toMatch(/&(amp|lt|gt|quot|apos);/);
-  });
+  onTestFinished(() => vi.doUnmock('read-excel-file/node'));
+  await expect(parseXlsxFile('book.xlsx')).rejects.toThrow('npm install read-excel-file');
 });

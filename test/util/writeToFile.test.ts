@@ -1,176 +1,89 @@
-import { EventEmitter } from 'events';
-import type { WriteStream } from 'fs';
+import { once } from 'node:events';
+import { Writable } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { JsonlFileWriter } from '../../src/util/exportToFile/writeToFile';
 
-const mocks = vi.hoisted(() => ({
-  createWriteStream: vi.fn(),
-}));
-
+const createStream = vi.hoisted(() => vi.fn());
 vi.mock('fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('fs')>()),
-  createWriteStream: mocks.createWriteStream,
+  createWriteStream: createStream,
 }));
 
-function createMockWriteStream({ destroyed = false }: { destroyed?: boolean } = {}) {
-  const stream = Object.assign(new EventEmitter(), {
-    closed: false,
-    destroyed,
-    end: vi.fn(),
-    // Mirror Node semantics: destroy() marks the stream destroyed and emits 'close'.
-    destroy: vi.fn(() => {
-      stream.destroyed = true;
-      stream.emit('close');
-      return stream;
-    }),
-    write: vi.fn((_data: string, callback?: (error?: Error | null) => void) => {
-      callback?.();
-      return true;
-    }),
+async function writerWithHeldClose() {
+  let release!: (error: Error | null) => void;
+  const stream = new Writable({
+    write(_chunk, _encoding, done) {
+      done();
+    },
+    destroy(_error, done) {
+      release = done;
+    },
   });
-  mocks.createWriteStream.mockReturnValue(stream as unknown as WriteStream);
-  return stream;
+  createStream.mockReturnValueOnce(stream);
+  const writer = new JsonlFileWriter('out.jsonl');
+  await writer.write({ row: 1 });
+  return { stream, writer, release: (error: Error | null) => release(error) };
 }
 
-describe('JsonlFileWriter', () => {
-  afterEach(() => {
-    vi.resetAllMocks();
+it.each(['finished', 'destroyed'] as const)(
+  'waits for a %s stream to release its handle',
+  async (state) => {
+    const { writer, stream, release } = await writerWithHeldClose();
+    if (state === 'destroyed') {
+      stream.destroy();
+    }
+    const settled = vi.fn();
+    const closing = writer.close().then(settled);
+    await setImmediate();
+    expect(stream.destroyed).toBe(true);
+    expect(stream.closed).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    release(null);
+    await closing;
+    expect(stream.closed).toBe(true);
+  },
+);
+
+it('reports a late file descriptor error after flushing all rows', async () => {
+  const { writer, stream, release } = await writerWithHeldClose();
+  const finish = once(stream, 'finish');
+  const closing = writer.close();
+  await finish;
+  const cause = new Error('disk full');
+  release(cause);
+  await expect(closing).rejects.toMatchObject({
+    message: 'Failed to close JSONL output out.jsonl: disk full',
+    cause,
   });
+});
 
-  it('opens the stream lazily and truncates by default, appending only when requested', async () => {
-    createMockWriteStream();
-    const writer = new JsonlFileWriter('/tmp/results.jsonl');
-    // Constructing the writer must not open (and thus truncate) the destination file.
-    expect(mocks.createWriteStream).not.toHaveBeenCalled();
-
-    await writer.write({ a: 1 });
-    expect(mocks.createWriteStream).toHaveBeenCalledWith('/tmp/results.jsonl', { flags: 'w' });
-
-    mocks.createWriteStream.mockClear();
-    createMockWriteStream();
-    const appender = new JsonlFileWriter('/tmp/results.jsonl', { append: true });
-    await appender.write({ a: 1 });
-    expect(mocks.createWriteStream).toHaveBeenCalledWith('/tmp/results.jsonl', { flags: 'a' });
+it('retains the first failure between writes through a subsequent write and close', async () => {
+  const { writer, stream, release } = await writerWithHeldClose();
+  const cause = new Error('bad descriptor');
+  stream.destroy();
+  release(cause);
+  await setImmediate();
+  expect(stream.closed).toBe(true);
+  stream.emit('error', new Error('late error'));
+  await expect(writer.write({ row: 2 })).rejects.toMatchObject({
+    message: 'Failed to write JSONL output out.jsonl: bad descriptor',
+    cause,
   });
-
-  it('leaves the destination untouched when nothing is written', async () => {
-    createMockWriteStream();
-    await expect(new JsonlFileWriter('/tmp/results.jsonl').close()).resolves.toBeUndefined();
-    expect(mocks.createWriteStream).not.toHaveBeenCalled();
+  await expect(writer.close()).rejects.toMatchObject({
+    message: 'Failed to close JSONL output out.jsonl: bad descriptor',
+    cause,
   });
+});
 
-  it('waits for the underlying file descriptor to close', async () => {
-    const stream = createMockWriteStream();
-    stream.end.mockImplementation(() => stream);
-
-    const writer = new JsonlFileWriter('/tmp/results.jsonl');
-    await writer.write({ a: 1 });
-    const closePromise = writer.close();
-    let settled = false;
-    closePromise.finally(() => {
-      settled = true;
-    });
-
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(settled).toBe(false);
-
-    stream.emit('close');
-    await expect(closePromise).resolves.toBeUndefined();
-    // Only the persistent recorder remains; close()'s temporary error listener was removed.
-    expect(stream.listenerCount('error')).toBe(1);
+it('destroys the stream after a synchronous end failure', async () => {
+  const { writer, stream, release } = await writerWithHeldClose();
+  vi.spyOn(stream, 'end').mockImplementationOnce(() => {
+    throw new Error('end failed');
   });
-
-  it('rejects errors emitted while the file descriptor is closing', async () => {
-    const stream = createMockWriteStream();
-    stream.end.mockImplementation(() => stream);
-
-    const writer = new JsonlFileWriter('/tmp/results.jsonl');
-    await writer.write({ a: 1 });
-    const closePromise = writer.close();
-
-    stream.emit('error', new Error('late close error'));
-    stream.emit('close');
-
-    await expect(closePromise).rejects.toThrow(
-      'Failed to close JSONL output /tmp/results.jsonl: late close error',
-    );
-  });
-
-  it('resolves immediately when the stream already closed cleanly', async () => {
-    const stream = createMockWriteStream();
-    const writer = new JsonlFileWriter('/tmp/results.jsonl');
-    await writer.write({ a: 1 });
-
-    stream.closed = true;
-    await expect(writer.close()).resolves.toBeUndefined();
-    expect(stream.end).not.toHaveBeenCalled();
-  });
-
-  it('rejects with a previously recorded error when the stream already closed', async () => {
-    const stream = createMockWriteStream();
-    const writer = new JsonlFileWriter('/tmp/results.jsonl');
-    await writer.write({ a: 1 });
-
-    // A real stream that fails mid-run auto-destroys: 'error' and 'close' fire
-    // before close() is ever called. The recorded error must still reject close()
-    // rather than be swallowed (the output file is truncated/incomplete).
-    stream.emit('error', new Error('EBADF: bad file descriptor'));
-    stream.closed = true;
-
-    await expect(writer.close()).rejects.toThrow(
-      'Failed to close JSONL output /tmp/results.jsonl: EBADF: bad file descriptor',
-    );
-    expect(stream.end).not.toHaveBeenCalled();
-  });
-
-  it('waits for a destroyed stream to close without calling end()', async () => {
-    const stream = createMockWriteStream();
-    const writer = new JsonlFileWriter('/tmp/results.jsonl');
-    await writer.write({ a: 1 });
-
-    stream.destroyed = true;
-    const closePromise = writer.close();
-    let settled = false;
-    closePromise.finally(() => {
-      settled = true;
-    });
-
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(settled).toBe(false);
-    expect(stream.end).not.toHaveBeenCalled();
-
-    stream.emit('close');
-    await expect(closePromise).resolves.toBeUndefined();
-  });
-
-  it('destroys the stream and rejects when end() throws synchronously', async () => {
-    const stream = createMockWriteStream();
-    stream.end.mockImplementation(() => {
-      throw new Error('end failed');
-    });
-
-    const writer = new JsonlFileWriter('/tmp/results.jsonl');
-    await writer.write({ a: 1 });
-
-    await expect(writer.close()).rejects.toThrow(
-      'Failed to close JSONL output /tmp/results.jsonl: end failed',
-    );
-    expect(stream.destroy).toHaveBeenCalledTimes(1);
-  });
-
-  it('rejects final flush errors with the output path', async () => {
-    const stream = createMockWriteStream();
-    stream.end.mockImplementation(() => {
-      stream.emit('error', new Error('disk full'));
-      stream.emit('close');
-      return stream;
-    });
-
-    const writer = new JsonlFileWriter('/tmp/results.jsonl');
-    await writer.write({ a: 1 });
-    await expect(writer.close()).rejects.toThrow(
-      'Failed to close JSONL output /tmp/results.jsonl: disk full',
-    );
-  });
+  const closing = writer.close();
+  expect(stream.destroyed).toBe(true);
+  release(null);
+  await expect(closing).rejects.toThrow('Failed to close JSONL output out.jsonl: end failed');
 });

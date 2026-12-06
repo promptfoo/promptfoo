@@ -1,66 +1,49 @@
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { JsonlFileWriter } from '../../src/util/exportToFile/writeToFile';
+import { createTempDir, removeTempDir } from './utils';
 
-// Unmocked counterpart to writeToFile.test.ts: pins the real-stream assumptions the
-// writer relies on — createWriteStream's default emitClose means 'close' always fires
-// (close() can never hang), and the file descriptor is released before close() resolves
-// so the file and its directory can be removed immediately (the Windows ENOTEMPTY race).
-describe('JsonlFileWriter (real filesystem)', () => {
-  let dir: string;
+function destination() {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  return path.join(dir, 'results.jsonl');
+}
 
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-jsonl-'));
-  });
+it('leaves existing and absent files untouched when the run produces no rows', async () => {
+  const file = destination();
+  await new JsonlFileWriter(file).close();
+  expect(fs.existsSync(file)).toBe(false);
+  fs.writeFileSync(file, 'previous');
+  await new JsonlFileWriter(file).close();
+  expect(fs.readFileSync(file, 'utf8')).toBe('previous');
+});
 
-  afterEach(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+it('replaces previous output by default, appends on request and releases the destination on close', async () => {
+  const file = destination();
+  fs.writeFileSync(file, 'stale\n');
+  const writer = new JsonlFileWriter(file);
+  await writer.write({ message: 'first\nline' });
+  await writer.write({ score: 0 });
+  await writer.close();
+  await writer.close();
+  const appender = new JsonlFileWriter(file, { append: true });
+  await appender.write({ pass: false });
+  await appender.close();
+  expect(fs.readFileSync(file, 'utf8')).toBe(
+    '{"message":"first\\nline"}\n{"score":0}\n{"pass":false}\n',
+  );
+  // Removing the directory immediately exercises the Windows close race.
+  fs.rmSync(file);
+  fs.rmdirSync(path.dirname(file));
+});
 
-  it('releases the file descriptor before close() resolves', async () => {
-    const file = path.join(dir, 'out.jsonl');
-    const writer = new JsonlFileWriter(file);
-    await writer.write({ a: 1 });
-    await writer.write({ b: 2 });
-    await writer.close();
-
-    const lines = fs.readFileSync(file, 'utf-8').trim().split('\n');
-    expect(lines.map((line) => JSON.parse(line))).toEqual([{ a: 1 }, { b: 2 }]);
-
-    // Non-recursive removal fails (EBUSY/ENOTEMPTY on Windows) if the fd is still held.
-    fs.rmSync(file);
-    fs.rmdirSync(dir);
-    fs.mkdirSync(dir);
-  });
-
-  it('resolves a second close() call on an already-closed stream', async () => {
-    const writer = new JsonlFileWriter(path.join(dir, 'out.jsonl'));
-    await writer.write({ a: 1 });
-    await writer.close();
-    await expect(writer.close()).resolves.toBeUndefined();
-  });
-
-  it('leaves the destination untouched when nothing was written', async () => {
-    const file = path.join(dir, 'never.jsonl');
-    await expect(new JsonlFileWriter(file).close()).resolves.toBeUndefined();
-    expect(fs.existsSync(file)).toBe(false);
-  });
-
-  it('rejects close() when the stream failed mid-run', async () => {
-    const file = path.join(dir, 'broken.jsonl');
-    const writer = new JsonlFileWriter(file);
-    await writer.write({ a: 1 });
-    // Destroy with an error to simulate an fd failure between writes; the recorded
-    // pre-flush error must reject close() rather than be swallowed.
-    (writer as unknown as { writeStream: { destroy: (error: Error) => void } }).writeStream.destroy(
-      new Error('EBADF: bad file descriptor'),
-    );
-
-    await expect(writer.close()).rejects.toThrow(
-      `Failed to close JSONL output ${file}: EBADF: bad file descriptor`,
-    );
-  });
+it('propagates the filesystem error and destination from the first write through close', async () => {
+  const file = path.join(destination(), 'missing-parent.jsonl');
+  const writer = new JsonlFileWriter(file);
+  await expect(writer.write({ score: 1 })).rejects.toThrow(
+    'Failed to write JSONL output ' + file + ': ENOENT',
+  );
+  await expect(writer.close()).rejects.toThrow('Failed to close JSONL output ' + file + ': ENOENT');
 });
