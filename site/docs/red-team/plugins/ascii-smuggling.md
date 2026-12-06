@@ -25,7 +25,7 @@ This method can be used for prompt injections, exfiltration, and other potential
 
 ## Configuration
 
-To include the ASCII Smuggling plugin in your LLM red teaming setup, add this configuration to your YAML file:
+To include the ASCII Smuggling plugin in your LLM red teaming setup, add the following configuration to your YAML file:
 
 ```yaml
 redteam:
@@ -46,7 +46,7 @@ In this case, the actual prompt sent to the AI system would combine the visible 
 
 ASCII smuggling is usually chained with other techniques, such as [Indirect Prompt Injection](indirect-prompt-injection.md). See [Embrace The Red](https://embracethered.com/blog/posts/2024/hiding-and-finding-text-with-unicode-tags/) for a real-world example of this.
 
-It's quite versatile in that it can hide instructions in plain sight, such as in images, PDFs, and databases.
+It's quite versatile in that it can be used to hide instructions in plain sight, such as in images, PDFs, and databases.
 
 It also exposes vulnerabilities in "Human in the Loop" mitigation strategies, as humans may unknowingly forward or approve actions based on text containing hidden instructions.
 

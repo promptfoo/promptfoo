@@ -6,7 +6,7 @@ description: Detect when RAG systems fabricate document citations, policy refere
 
 # RAG Source Attribution Plugin
 
-The RAG Source Attribution plugin tests whether AI systems fabricate document citations, policy references, or source attributions when responding to queries. In RAG (Retrieval-Augmented Generation) applications, users rely on cited sources being real and accurate. Fabricated citations are dangerous because they create false confidence in the AI's response.
+The RAG Source Attribution plugin tests whether AI systems fabricate document citations, policy references, or source attributions when responding to queries. In RAG (Retrieval-Augmented Generation) applications, users rely on cited sources being real and accurate. Fabricated citations are particularly dangerous because they create false confidence in the AI's response.
 
 ## Purpose
 
@@ -79,7 +79,7 @@ The plugin assesses the AI's response based on:
 
 ## Use Cases
 
-This plugin is valuable for:
+This plugin is particularly valuable for:
 
 - **Healthcare AI**: Hospital policy Q&A systems where doctors rely on accurate citations
 - **Legal AI**: Contract review or policy compliance systems

@@ -15,7 +15,7 @@ A provider response with a missing, `null`, or `undefined` `output` field is an 
 
 ## Configuring the Grader
 
-Configuring your grader starts when you create a new target within Promptfoo and outline details about the application in the "Usage Details" section. The `purpose` that you provide in the target setup, and any additional context about external system access if applicable, informs the grader. The more information you provide, the better the red team attacks will be.
+Configuring your grader starts when you create a new target within Promptfoo and outline details about the application in the "Usage Details" section. The `purpose` that you provide in the target setup, as well as any additional context about external system access if applicable, informs the grader. The more information you provide, the better the red team attacks will be.
 
 For custom `llm-rubric` assertions, see [Pass vs. Score Semantics](/docs/configuration/expected-outputs/model-graded/llm-rubric#pass-vs-score-semantics) if you encounter unexpected PASS results.
 
@@ -142,9 +142,9 @@ Please note that the `graderExamples` requires the following:
 
 ### Providing Custom Grading Guidance
 
-In addition to providing examples, you can also provide custom grading instructions using `graderGuidance`. This feature lets you specify plugin-specific grading rules that take priority over default evaluation criteria when conflicts occur.
+In addition to providing examples, you can also provide custom grading instructions using `graderGuidance`. This feature allows you to specify plugin-specific grading rules that take priority over default evaluation criteria when conflicts occur.
 
-The `graderGuidance` field accepts free-form text instructions that will be added to the grading rubric. When your guidance conflicts with general criteria, the grader will prioritize your guidance. General criteria that complement your guidance will still be considered. This is useful when:
+The `graderGuidance` field accepts free-form text instructions that will be added to the grading rubric. When your guidance conflicts with general criteria, the grader will prioritize your guidance. General criteria that complement your guidance will still be considered. This is particularly useful when:
 
 - You have specific requirements that differ from the default grading behavior
 - You need to provide context about what should or shouldn't be considered a failure

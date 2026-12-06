@@ -5,7 +5,7 @@ description: Set up automated LLM testing in Travis CI pipelines with promptfoo.
 
 # Travis CI Integration
 
-Set up promptfoo with Travis CI to run evaluations as part of your CI pipeline.
+This guide demonstrates how to set up promptfoo with Travis CI to run evaluations as part of your CI pipeline.
 
 ## Prerequisites
 
