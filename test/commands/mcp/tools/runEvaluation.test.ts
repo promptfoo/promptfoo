@@ -184,6 +184,31 @@ describe('runEvaluation tool', () => {
       expect(result.results.length).toBe(10);
     });
 
+    it('preserves present falsy outputs and keeps absent outputs null', () => {
+      const outputs = [false, 0, '', null, undefined];
+      const mockSummary = {
+        version: 3,
+        stats: { successes: 3, failures: 0, errors: 2 },
+        results: outputs.map((output, index) => ({
+          ...createSuccessfulEvaluation(undefined, index),
+          response: { output },
+        })),
+        prompts: [],
+      } as const;
+
+      const result = formatEvaluationResults(
+        mockSummary as unknown as Parameters<typeof formatEvaluationResults>[0],
+      );
+
+      expect(result.results.map(({ response }) => response.output)).toEqual([
+        'false',
+        '0',
+        '',
+        null,
+        null,
+      ]);
+    });
+
     it('should respect custom pagination options', async () => {
       const mockSummary = {
         version: 3,
