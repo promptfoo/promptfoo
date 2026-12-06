@@ -667,20 +667,13 @@ export const providerMap: ProviderFactory[] = [
         return new AzureImageProvider(deploymentName, providerOptions);
       }
       if (modelType === 'transcription') {
-        // MAI-Transcribe runs on the Azure Speech transcription route, selected per
-        // request by model name. Azure OpenAI transcription deployments use a different
-        // API, so reject other names instead of sending them to Speech.
+        // MAI-Transcribe runs on Azure Speech, not Azure OpenAI.
         if (providerPath.startsWith('azureopenai:')) {
           throw new Error(
             'azureopenai:transcription is not supported. MAI-Transcribe models run on Azure Speech — use azure:transcription:<model> instead.',
           );
         }
         requirePathSegment('transcription', 'a model name', 'model');
-        if (!/^mai-transcribe-/i.test(deploymentName)) {
-          throw new Error(
-            `azure:transcription supports Microsoft MAI-Transcribe models, such as azure:transcription:MAI-Transcribe-2.5. "${deploymentName}" is not a MAI-Transcribe model.`,
-          );
-        }
         return new AzureTranscriptionProvider(deploymentName, providerOptions);
       }
       if (modelType === 'embedding' || modelType === 'embeddings') {
