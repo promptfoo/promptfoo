@@ -1,74 +1,51 @@
-import path from 'path';
+// @vitest-environment node
+import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
-import {
-  browserModuleReplacements,
-  browserModulesPlugin,
-  vendorCodeSplittingGroups,
-} from './vite.shared';
+import { build, normalizePath } from 'vite';
+import { expect, it } from 'vitest';
+import { vendorCodeSplittingGroups } from './vite.shared';
 
-const plugin = browserModulesPlugin();
-const resolveId =
-  typeof plugin.resolveId === 'function' ? plugin.resolveId : plugin.resolveId?.handler;
-
-describe('browserModulesPlugin', () => {
-  it('replaces logger imports with the browser logger', async () => {
-    const loggerReplacement = browserModuleReplacements.find((replacement) =>
-      replacement.browserPath.endsWith('logger.browser.ts'),
-    );
-
-    expect(loggerReplacement).toBeDefined();
-    expect(resolveId).toBeDefined();
-
-    const resolvedId = await resolveId?.(
-      './logger',
-      path.resolve(path.dirname(loggerReplacement!.nodePath), 'remoteScoring.ts'),
-    );
-
-    expect(resolvedId).toBe(loggerReplacement?.browserPath);
+it('selects the browser implementations only for their corresponding backend modules', async () => {
+  const src = (file: string) =>
+    normalizePath(fileURLToPath(new URL(`../${file}`, import.meta.url)));
+  const resolved: (string | undefined)[] = [];
+  await build({
+    root: src('app'),
+    logLevel: 'silent',
+    build: { write: false, lib: { entry: src('util/createHash.browser.ts'), formats: ['es'] } },
+    plugins: [
+      {
+        name: 'probe',
+        async buildStart() {
+          for (const [source, importer] of [
+            ['./logger', 'remoteScoring.ts'],
+            ['./createHash', 'util/database.ts'],
+            ['./logger', 'util/database.ts'],
+          ]) {
+            resolved.push((await this.resolve(source, src(importer)))?.id);
+          }
+        },
+      },
+    ],
   });
-
-  it('replaces createHash imports with the browser implementation', async () => {
-    const createHashReplacement = browserModuleReplacements.find((replacement) =>
-      replacement.browserPath.endsWith('createHash.browser.ts'),
-    );
-
-    expect(createHashReplacement).toBeDefined();
-    expect(resolveId).toBeDefined();
-
-    const resolvedId = await resolveId?.(
-      './createHash',
-      path.resolve(path.dirname(createHashReplacement!.nodePath), 'database.ts'),
-    );
-
-    expect(resolvedId).toBe(createHashReplacement?.browserPath);
-  });
-
-  it('ignores unrelated imports', async () => {
-    expect(resolveId).toBeDefined();
-
-    const resolvedId = await resolveId?.(
-      './other-util',
-      path.resolve(path.dirname(browserModuleReplacements[1].nodePath), 'database.ts'),
-    );
-
-    expect(resolvedId).toBeNull();
-  });
+  expect(resolved).toEqual([
+    src('logger.browser.ts'),
+    src('util/createHash.browser.ts'),
+    undefined,
+  ]);
 });
 
-describe('vendorCodeSplittingGroups', () => {
-  it('uses stable vendor chunk groups for supported heavy dependencies', () => {
-    expect(vendorCodeSplittingGroups.map((group) => group.name)).toEqual([
-      'vendor-react',
-      'vendor-charts',
-      'vendor-markdown',
-      'vendor-utils',
-    ]);
-  });
-
-  it('does not isolate prismjs into its own chunk', () => {
-    expect(
-      vendorCodeSplittingGroups.some((group) => group.test.test('/node_modules/prismjs/prism.js')),
-    ).toBe(false);
-  });
+it('groups heavy dependencies while leaving Prism with its consumers', () => {
+  const group = (pkg: string) =>
+    vendorCodeSplittingGroups.find(({ test }) => test.test(`/node_modules/${pkg}/index.js`))?.name;
+  for (const [left, right] of [
+    ['react', 'react-dom'],
+    ['recharts', 'chart.js'],
+    ['react-markdown', 'remark-gfm'],
+    ['js-yaml', 'diff'],
+  ]) {
+    expect(group(left)).toBeDefined();
+    expect(group(right)).toBe(group(left));
+  }
+  expect(group('prismjs')).toBeUndefined();
 });
