@@ -14,6 +14,7 @@ import {
   getXAIReasoningOption,
   getXAIRequestModel,
   getXAIRequestSettings,
+  isNativeXAIEndpoint,
   normalizeXAIConfig,
   omitUnsupportedXAISampling,
   XAI_CHAT_MODELS,
@@ -38,14 +39,9 @@ const responsesModels = new Set(
 const chatOptions = [...sharedChatOnlyOptions, 'search_parameters', 'top_logprobs', 'organization'];
 
 function canUseResponses(modelName: string, config: Record<string, any>) {
-  const url = URL.parse(config.apiBaseUrl ?? 'https://api.x.ai/v1');
   return (
     responsesModels.has(modelName) &&
-    url?.protocol === 'https:' &&
-    /^(?:[\w-]+\.)?api\.x\.ai$/.test(url.host) &&
-    /^\/v1\/?$/.test(url.pathname) &&
-    !url.search &&
-    !url.hash &&
+    isNativeXAIEndpoint(config.apiBaseUrl ?? 'https://api.x.ai/v1') &&
     !config.mcp?.enabled &&
     config.apiKeyRequired !== false &&
     config.passthrough?.response_format === undefined &&

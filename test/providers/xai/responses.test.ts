@@ -71,6 +71,16 @@ describe('XAIResponsesProvider', () => {
         config: { apiKey: 'test-key', ...config },
       });
 
+    it('protects requested history when the prompt requires Chat', async () => {
+      const provider = create({ previous_response_id: 'resp_1' });
+      const result = await provider.callApi('hello', {
+        prompt: { raw: 'hello', label: 'test', config: { seed: 42 } },
+        vars: {},
+      });
+      expect(result.error).toContain('xai:responses:');
+      expect(mockFetchWithCache).not.toHaveBeenCalled();
+    });
+
     it('translates function calls and their results for Responses', async () => {
       const fn = { name: 'get_weather', arguments: '{"location":"Paris"}' };
       const messages = [

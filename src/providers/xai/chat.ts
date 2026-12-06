@@ -4,6 +4,7 @@ import { preserveResponseHeadersObserverErrorResponse } from '../../util/fetch/r
 import { renderVarsInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
+import { assertChatHasNoResponseHistory } from '../openai/routing';
 import { serializeProvider } from '../serialization';
 import {
   clampCachedTokens,
@@ -801,6 +802,17 @@ export function getXAIChatApiUrl(config?: Pick<XAIConfig, 'apiHost' | 'apiBaseUr
   );
 }
 
+export function isNativeXAIEndpoint(baseUrl: string) {
+  const url = URL.parse(baseUrl);
+  return (
+    url?.protocol === 'https:' &&
+    /^(?:[\w-]+\.)?api\.x\.ai$/.test(url.host) &&
+    /^\/v1\/?$/.test(url.pathname) &&
+    !url.search &&
+    !url.hash
+  );
+}
+
 export function normalizeXAIConfig(options: ProviderOptions['config']): Record<string, unknown> {
   const { config: nested, ...outer } = options ?? {};
   const config: Record<string, unknown> = { ...outer, ...nested };
@@ -955,6 +967,9 @@ class XAIProvider extends OpenAiChatCompletionProvider {
   async getOpenAiBody(prompt: string, context?: any, callApiOptions?: any) {
     const settings = getXAIRequestSettings(this.modelName, this.config, context);
     const { config, model, scopes } = settings;
+    if (!this.explicitChat && isNativeXAIEndpoint(this.getApiUrl())) {
+      assertChatHasNoResponseHistory(config, 'xai');
+    }
     const supportsEffort = GROK_REASONING_EFFORT_MODELS.includes(model);
     const scopedEffort =
       supportsEffort &&
