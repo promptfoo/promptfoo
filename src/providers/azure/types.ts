@@ -154,10 +154,11 @@ export interface AzureChatResponsesOptions extends AzureCompletionOptions {
  * Options specific to the Azure Responses provider.
  */
 export interface AzureResponsesOptions
-  extends Omit<AzureChatResponsesOptions, 'response_format' | 'prompt_cache_options'> {
-  store?: AzureResponsesConfigInput['store'];
-  prompt_cache_options?: AzureResponsesConfigInput['prompt_cache_options'];
-  reasoning?: AzureResponsesConfigInput['reasoning'];
+  extends Omit<AzureChatResponsesOptions, 'response_format' | 'prompt_cache_options'>,
+    Pick<
+      AzureResponsesConfigInput,
+      'max_output_tokens' | 'prompt_cache_options' | 'reasoning' | 'store'
+    > {
   response_format?:
     | AzureResponsesConfigInput['response_format']
     | AzureCompletionOptions['response_format']
