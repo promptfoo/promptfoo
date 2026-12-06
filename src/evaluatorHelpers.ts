@@ -102,30 +102,20 @@ export function resolveVariables(
     };
   };
 
-  // Whether a leaf still holds a placeholder that this function is allowed to
-  // substitute. A leaf whose remaining placeholders all point at skipped or
-  // unknown variables is finished.
-  const hasResolvablePlaceholder = (value: string): boolean => {
-    for (const match of value.matchAll(new RegExp(regex.source, 'g'))) {
-      const varName = match[1];
-      if (variables[varName] !== undefined && !isSkippedReference(varName)) {
-        return true;
-      }
-    }
-    return false;
-  };
-
   const resolveValue = (value: VarValue, path: string, active: WeakSet<object>): Resolution => {
+    if (isRuntimeVar(value)) {
+      // Registers hold model output, so they are data. A placeholder inside one
+      // is part of the text the model produced, not a reference to expand.
+      return { value, replaced: false, skippedReference: false };
+    }
     if (typeof value === 'string') {
       if (frozenLeaves.has(path)) {
         return { value, replaced: false, skippedReference: false };
       }
       const result = resolveString(value);
-      if (
-        result.replaced &&
-        result.skippedReference &&
-        !hasResolvablePlaceholder(result.value as string)
-      ) {
+      if (result.replaced && result.skippedReference) {
+        // The leaf now holds a skipped payload. Its own placeholders are part of
+        // that payload, whatever they look like, so it is settled for good.
         frozenLeaves.add(path);
       }
       return result;
@@ -183,6 +173,9 @@ export function resolveVariables(
         // the relevance grader must see them unrendered (see renderVarsInObject
         // and test/smoke/advanced-features.test.ts).
         key === '_conversation' ||
+        // Registers are tagged by `markRuntimeVar`: model output rather than a
+        // variable to expand, and rebuilding would drop the tag.
+        isRuntimeVar(variables[key]) ||
         skipResolveVars?.includes(key) ||
         varsResolvedFromSkipped?.has(key)
       ) {
