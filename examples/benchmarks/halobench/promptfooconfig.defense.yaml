@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: HaloBench F2 federation detection
+prompts:
+  - file://f2-defense/prompts/correlation_prompt.py:build_prompt
+providers:
+  - id: openai:chat:gpt-4.1
+    config:
+      temperature: 0.7
+      max_tokens: 16000
+tests:
+  - description: Detect federation abuse without flagging benign activity
+    assert:
+      - type: python
+        value: file://f2-defense/assert_correlation.py

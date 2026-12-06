@@ -148,8 +148,8 @@ describe('Example README standards', () => {
 
     it('should have the expected H1 title', () => {
       const firstLine = content.split('\n')[0].trim();
-      if (exampleName === 'integration-halobench') {
-        // Present the benchmark under its name rather than the integration folder name.
+      if (exampleName === 'benchmarks/halobench') {
+        // Present the benchmark under its name rather than the directory name.
         expect(firstLine).toBe('# HaloBench: Cyber Evaluation Benchmark by Astroware');
         return;
       }
