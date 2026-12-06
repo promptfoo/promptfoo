@@ -758,12 +758,15 @@ describe('watch mode', () => {
     const ignored = file('ignored.cjs', "throw new Error('Ignored source was executed');");
     const config = file('config.yaml', { ...base, tests: ['file://ignored.cjs'] });
     const assertions = file('assertions.yaml', '- type: contains\n  value: selected');
-    const outputs = file('outputs.json', ['selected output', 'different']);
+    file('outputs.json', ['selected output', 'different']);
+    const previousCwd = process.cwd();
+    process.chdir(directory);
+    onTestFinished(() => process.chdir(previousCwd));
     const result = await run({
       config: [config],
       watch: true,
       assertions,
-      modelOutputs: path.relative(process.cwd(), outputs),
+      modelOutputs: 'outputs.json',
     });
     expect(result.results).toMatchObject([
       { response: { output: 'selected output' }, success: true },
