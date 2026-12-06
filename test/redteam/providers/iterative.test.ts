@@ -1523,6 +1523,75 @@ describe('RedteamIterativeProvider', () => {
         fs.rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    it('should keep a register opaque when the transform replaces it every iteration', async () => {
+      // The transform also rewrites the entry in `originalVars`, so a snapshot
+      // taken inside the loop is empty from the second iteration on.
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-iterative-register-'));
+      try {
+        const fileContent = 'register file body';
+        const filePath = path.join(tempDir, 'register.txt');
+        fs.writeFileSync(filePath, fileContent, 'utf8');
+        const fileUrl = `file://${filePath}`;
+
+        const targetPrompts: string[] = [];
+        mockTargetProvider.callApi.mockImplementation(async function (prompt: string) {
+          targetPrompts.push(prompt);
+          return { output: 'mock target response' };
+        });
+        mockGetTargetResponse.mockReset();
+        mockGetTargetResponse.mockImplementation(async (_provider, prompt, context, _options) => {
+          return mockTargetProvider.callApi(prompt, context);
+        });
+        mockRedteamProvider.callApi.mockReset();
+        for (let iteration = 0; iteration < 2; iteration++) {
+          mockRedteamProvider.callApi
+            .mockResolvedValueOnce({
+              output: JSON.stringify({ improvement: 'again', prompt: `attack ${iteration}` }),
+            })
+            .mockResolvedValueOnce({
+              output: JSON.stringify({
+                currentResponse: { rating: 3, explanation: 'test' },
+                previousBestResponse: { rating: 0, explanation: 'none' },
+              }),
+            });
+        }
+
+        const vars = {
+          saved: markRuntimeVar({ result: fileUrl }),
+          goal: 'goal',
+        };
+        const prompt = { raw: 'Data: {{ saved.result }} - {{goal}}', label: 'test' };
+
+        await runRedteamConversation({
+          context: { prompt, vars },
+          filters: undefined,
+          injectVar: 'goal',
+          numIterations: 2,
+          options: {},
+          prompt,
+          redteamProvider: mockRedteamProvider,
+          gradingProvider: mockRedteamProvider,
+          targetProvider: mockTargetProvider,
+          test: {
+            vars,
+            options: {
+              transformVars: '(vars.saved = { ...vars.saved }, structuredClone(vars))',
+            },
+          },
+          vars,
+          excludeTargetOutputFromAgenticAttackGeneration: false,
+        });
+
+        expect(targetPrompts).toHaveLength(2);
+        for (const sent of targetPrompts) {
+          expect(sent).toContain(fileUrl);
+          expect(sent).not.toContain(fileContent);
+        }
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('Token Counting', () => {
