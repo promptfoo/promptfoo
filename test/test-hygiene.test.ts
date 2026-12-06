@@ -75,12 +75,6 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Unix executable-path coverage is intentionally disabled on Windows',
   },
   {
-    file: 'blobs/extractor.test.ts',
-    kind: 'skip',
-    linePattern: /isBlobStorageEnabled\(\) \? it : it\.skip/,
-    reason: 'Blob storage integration coverage requires opt-in storage credentials',
-  },
-  {
     file: 'python/worker.test.ts',
     kind: 'skip',
     linePattern: /process\.platform === 'win32' && process\.env\.CI \? describe\.skip : describe/,
