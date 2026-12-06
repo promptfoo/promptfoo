@@ -1,7 +1,7 @@
-import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { aroundEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createXAIImageProvider, type XAIImageProvider } from '../../../src/providers/xai/image';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache } from '../openai/shared';
 
@@ -195,9 +195,22 @@ describe('xAI image', () => {
   );
 
   it('aborts a stalled image request at the configured timeout', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     mockProcessEnv({ REQUEST_TIMEOUT_MS: '10' });
-    send.mockImplementationOnce(() => new Promise(() => {}));
-    const result = await withFetchRetryContext(0, () => provider(legacy).callApi('Cat'));
+    const started = createDeferred<void>();
+    send.mockImplementationOnce(() => {
+      started.resolve();
+      return new Promise(() => {});
+    });
+    const pending = withFetchRetryContext(0, () => provider(legacy).callApi('Cat'));
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(9);
+    expect(request().signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await pending;
     expect(result.error).toMatch(/API call error.*timed out after 10 ms/);
     expect(request().signal.aborted).toBe(true);
   });
