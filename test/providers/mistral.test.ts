@@ -847,8 +847,8 @@ describe('Mistral', () => {
 
     it('should preserve all choices in metadata when n returns multiple completions', async () => {
       const choices = [
-        { index: 0, message: { content: 'First response' } },
-        { index: 1, message: { content: 'Second response' } },
+        { index: 0, message: { content: 'First response' }, finish_reason: 'length' },
+        { index: 1, message: { content: 'Second response' }, finish_reason: 'stop' },
       ];
       vi.mocked(fetchWithCache).mockResolvedValueOnce(
         createMockFetchResponse({
@@ -860,6 +860,7 @@ describe('Mistral', () => {
       const result = await provider.callApi('Test prompt');
 
       expect(result.output).toBe('First response');
+      expect(result.finishReason).toBe('length');
       expect(result.metadata?.choices).toEqual(choices);
     });
 
