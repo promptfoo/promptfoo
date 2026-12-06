@@ -144,9 +144,11 @@ describe('assertion generation', () => {
       ).rejects.toThrow('Unsupported output file type: output.txt');
     });
 
-    it('should write to config file when write option is true', async () => {
-      const configPath = 'config.yaml';
-
+    it.each(['config.yaml', 'config.json'])('appends to %s', async (configPath) => {
+      const vars = { name: 'Grace' };
+      const assertion = { type: 'contains', value: 'Hello' };
+      vi.mocked(loadYaml).mockReturnValue({ defaultTest: { vars, assert: [assertion] } });
+      const expected = { defaultTest: { vars, assert: [assertion, ...mockResults] } };
       await doGenerateAssertions({
         cache: true,
         config: configPath,
@@ -154,10 +156,17 @@ describe('assertion generation', () => {
         type: 'pi',
         write: true,
         defaultConfig: {},
-        defaultConfigPath: configPath,
+        defaultConfigPath: undefined,
       });
 
-      expect(fs.writeFileSync).toHaveBeenCalledWith(configPath, expect.any(String));
+      const [path, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
+      expect(path).toBe(configPath);
+      if (configPath.endsWith('.json')) {
+        expect(JSON.parse(String(content))).toEqual(expected);
+      } else {
+        expect(yaml.dump).toHaveBeenLastCalledWith(expected);
+        expect(content).toBe('yaml content');
+      }
     });
 
     it('should throw error when no config file found', async () => {
