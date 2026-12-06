@@ -16,7 +16,7 @@ import {
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
   claudeThinkingConsumesTokens,
-  getClaudeRefusalMetadata,
+  getRefusalDetails,
   getTokenUsage,
   isClaudeThinkingEnabled,
   isSamplingParamsDeprecatedClaudeModel,
@@ -513,13 +513,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
           model: this.modelName,
           cacheKey,
         });
-        const response = JSON.parse(cachedResponse as string) as ProviderResponse;
-        // Older caches retain the normalized stop reason. Of Claude's native stop
-        // reasons, only 'refusal' maps to 'content_filter'.
-        if (response.finishReason === 'content_filter' && response.isRefusal === undefined) {
-          Object.assign(response, getClaudeRefusalMetadata({ stop_reason: 'refusal' }));
-        }
-        return withResponseCacheMetadata(response, true);
+        return withResponseCacheMetadata(
+          JSON.parse(cachedResponse as string) as ProviderResponse,
+          true,
+        );
       }
     }
 
@@ -599,7 +596,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         output,
         tokenUsage,
         ...(finishReason && { finishReason }),
-        ...getClaudeRefusalMetadata(data),
+        ...getRefusalDetails(data),
         cost: calculateAnthropicCost(
           pricingModelName,
           effectivePricingConfig,

@@ -3,7 +3,6 @@ import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
-import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { DefaultEmbeddingProvider } from '../../src/providers/openai/defaults';
 import { fetchWithRetries } from '../../src/util/fetch/index';
@@ -2038,18 +2037,39 @@ describe('runAssertion', () => {
     });
   });
 
-  it('uses a configured Claude grader on the assertion ahead of the test grader', async () => {
-    const grader = new AnthropicMessagesProvider('claude-sonnet-5', { config: { apiKey: 'test' } });
-    const grade = { pass: true, score: 1, reason: 'Claude verdict' };
-    vi.spyOn(grader, 'callApi').mockResolvedValue({ output: JSON.stringify(grade) });
-    const assertion: Assertion = { type: 'llm-rubric', value: 'Expected output', provider: grader };
-    const result = await runAssertion({
+  it('should use the provider from the assertion if it exists', async () => {
+    // Assertion grader passes
+    const output = 'Expected output';
+    const assertion: Assertion = {
+      type: 'llm-rubric',
+      value: 'Expected output',
+      provider: Grader,
+    };
+
+    // Test grader fails
+    const BogusGrader = createMockProvider({
+      id: 'BogusGrader',
+      callApi: vi.fn<ApiProvider['callApi']>().mockRejectedValue(new Error('Should not be called')),
+    });
+    const test: AtomicTestCase = {
+      assert: [assertion],
+      options: {
+        provider: BogusGrader,
+      },
+    };
+
+    // Expect test to pass because assertion grader takes priority
+    const result: GradingResult = await runAssertion({
       prompt: 'Some prompt',
       assertion,
-      test: { assert: [assertion], options: { provider: Grader } },
-      providerResponse: { output: 'Expected output' },
+      test,
+      providerResponse: { output },
+      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
     });
-    expect(result).toMatchObject(grade);
+    expect(result).toMatchObject({
+      pass: true,
+      reason: 'Test grading output',
+    });
   });
 
   // Test for levenshtein assertion

@@ -37,8 +37,8 @@ import {
   clampMaxTokensForThinkingBudget,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
-  getClaudeRefusalMetadata,
   getFileReferences,
+  getRefusalDetails,
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isBetweenToolsLowestThinkingClaudeModel,
@@ -853,7 +853,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
    * the `cached` marker is set. Keeping one builder is what stops the two paths drifting —
    * they have diverged before, which is why the cached-refusal regression test exists.
    */
-  protected buildMessageResponse(
+  private buildMessageResponse(
     message: CachedAnthropicMessage,
     config: AnthropicMessageOptions,
     processedOutputFormat: { type?: string } | undefined,
@@ -861,8 +861,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   ): ProviderResponse {
     const finishReason = normalizeFinishReason(message.stop_reason);
     let output = outputFromMessage(message, config.showThinking ?? true);
-    const refusal = getClaudeRefusalMetadata(message);
-    const isStructuredOutput = processedOutputFormat?.type === 'json_schema' && !refusal;
+    const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
     if (isStructuredOutput) {
@@ -885,6 +884,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
     }
 
+    const refusal = getRefusalDetails(message);
     if (refusal && !cached) {
       logger.warn(refusal.guardrails.reason);
     }

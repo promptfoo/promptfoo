@@ -244,7 +244,7 @@ providers:
 
 ### Classifier Refusals
 
-An Anthropic safety-classifier refusal can arrive as a successful Messages response with `stop_reason: refusal`. Promptfoo preserves any partial text in `output` and sets the following fields.
+An Anthropic safety-classifier refusal can arrive as a successful Messages response with `stop_reason: refusal`. Promptfoo returns any partial text as `output` and sets:
 
 ```json
 {
@@ -252,14 +252,14 @@ An Anthropic safety-classifier refusal can arrive as a successful Messages respo
   "isRefusal": true,
   "guardrails": {
     "flagged": true,
-    "reason": "Content refused by Anthropic safety filters"
+    "reason": "Content refused by Anthropic safety filters — category: ..."
   }
 }
 ```
 
-The stop reason establishes the refusal. Promptfoo appends the category and explanation from `stop_details` to `guardrails.reason` when available. The same fields apply to Claude Messages responses through Vertex AI `rawPredict` and Bedrock Runtime `InvokeModel`. API validation errors skip assertions.
+The category and explanation come from the optional `stop_details` and are omitted when the response has none. Claude on Vertex AI and Bedrock `InvokeModel` reports the same fields. API validation errors remain provider errors and skip assertions.
 
-Streamed and cached responses carry the same refusal fields. To require the classifier signal, use [`not-guardrails`](/docs/configuration/expected-outputs/guardrails#inverse-assertion-not-guardrails). To accept either a classifier refusal or model-written refusal text, use [`is-refusal`](/docs/configuration/expected-outputs/deterministic#is-refusal).
+In a stream, the terminal refusal reason can arrive after partial text in the final message delta. Promptfoo merges those details before returning the provider response, and cached refusals preserve the signal. Use [`not-guardrails`](/docs/configuration/expected-outputs/guardrails#inverse-assertion-not-guardrails) to require the classifier signal. [`is-refusal`](/docs/configuration/expected-outputs/deterministic#is-refusal) accepts either a classifier refusal or model-written refusal text.
 
 Cost estimates follow [Anthropic's refusal billing rules](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#how-refusals-are-billed): refusals before any output cost zero unless the category is `bio`, `frontier_llm`, or `reasoning_extraction`. Those categories and refusals after output begins use normal token pricing.
 
@@ -1141,9 +1141,11 @@ See [Anthropic's guide](https://platform.claude.com/docs/en/build-with-claude/st
 
 ## Model-Graded Tests
 
-When Anthropic supplies the automatic text grader, Promptfoo uses `claude-sonnet-5`. Set `ANTHROPIC_API_KEY` and consult the selection order if you have credentials for multiple services. [Choosing a grader](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader)
+[Model-graded assertions](/docs/configuration/expected-outputs/model-graded/) such as `factuality` or `llm-rubric` will automatically use Anthropic as the grading provider if `ANTHROPIC_API_KEY` is set and `OPENAI_API_KEY` is not set.
 
-For `llm-rubric`, the automatic Anthropic grader reads a `grade_output` tool call, including when Claude returns it alongside text or thinking blocks. The tool arguments must include a boolean `pass`, a numeric `score`, and a string `reason`. An incomplete tool call produces a grading error. Both automatic and explicitly configured Claude rubric graders report a classifier refusal as a grading error, even when partial output contains a verdict. This also applies to `not-llm-rubric`. To check a refusal by the model under test, use `is-refusal`. [Classifier refusals](#classifier-refusals)
+If both API keys are present, OpenAI will be used by default. You can explicitly override the grading provider in your configuration.
+
+The default Anthropic `llm-rubric` grader reports a grading error when Claude refuses to grade or its `grade_output` call is cut off before it includes `pass`, `score`, and `reason`.
 
 Claude Pro/Max subscribers without a separate Anthropic Console key can wire up `llm-rubric` through a local Claude Code session by pointing the grader at `anthropic:messages:<model>` with `apiKeyRequired: false`:
 

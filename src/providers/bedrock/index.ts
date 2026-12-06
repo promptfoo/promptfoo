@@ -7,7 +7,7 @@ import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
   formatLegacyCompletionPrompt,
-  getClaudeRefusalMetadata,
+  getRefusalDetails,
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isClaudeThinkingEnabled,
@@ -629,7 +629,6 @@ export interface IBedrockModel {
     vars?: Record<string, VarValue>,
   ) => Promise<any>;
   output: (config: BedrockOptions, responseJson: any) => any;
-  refusalMetadata?: typeof getClaudeRefusalMetadata;
   tokenUsage?: (responseJson: any, promptText: string) => TokenUsage;
 }
 
@@ -1526,7 +1525,6 @@ export const BEDROCK_MODEL = {
     },
   },
   CLAUDE_MESSAGES: {
-    refusalMetadata: getClaudeRefusalMetadata,
     params: async (
       config: BedrockClaudeMessagesCompletionOptions,
       prompt: string,
@@ -2846,7 +2844,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         const data = JSON.parse(cachedResponse as string);
         return {
           output: model.output(mergedConfig, data),
-          ...model.refusalMetadata?.(data),
+          ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(data)),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
         };
@@ -2999,7 +2997,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
               },
             }
           : {}),
-        ...model.refusalMetadata?.(output),
+        ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };
     } catch (err) {
       logger.error('Bedrock API response error', { error: String(err), response });

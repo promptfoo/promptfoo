@@ -1056,8 +1056,11 @@ export function calculateAnthropicCost(
   );
 }
 
-/** Describe a classifier refusal, including its optional stop_details. */
-export function getClaudeRefusalMetadata(data: {
+/**
+ * Provider response fields for a Claude classifier refusal (`stop_reason: refusal`), or
+ * undefined otherwise. The optional stop_details add the category and explanation.
+ */
+export function getRefusalDetails(data: {
   stop_reason: string | null;
   stop_details?: Anthropic.Messages.Message['stop_details'];
 }) {
@@ -1073,8 +1076,8 @@ export function getClaudeRefusalMetadata(data: {
     parts.push(`explanation: ${details.explanation}`);
   }
   return {
-    isRefusal: true,
     finishReason: 'content_filter',
+    isRefusal: true,
     guardrails: { flagged: true, reason: parts.join(' — ') },
   };
 }

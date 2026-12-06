@@ -3918,19 +3918,6 @@ describe('VertexChatProvider.callClaudeApi', () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
-  it('recognizes a Claude refusal from the normalized stop reason in an older cache', async () => {
-    mockCacheGet.mockResolvedValue(
-      JSON.stringify({ output: 'Partial response', finishReason: 'content_filter' }),
-    );
-    provider = new VertexChatProvider('claude-sonnet-4-6');
-    await expect(provider.callClaudeApi('Hello')).resolves.toMatchObject({
-      output: 'Partial response',
-      isRefusal: true,
-      guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
-      cached: true,
-    });
-  });
-
   it('rejects a Claude response without a content array', async () => {
     const data = { id: 'test-id', type: 'message', role: 'assistant', stop_reason: 'end_turn' };
     mockVertexRequest(data);

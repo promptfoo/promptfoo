@@ -449,9 +449,7 @@ async function runAssertionInternal({
   const { cost, logProbs, output: originalOutput } = providerResponse;
   let output = originalOutput;
 
-  // Snapshot enumerable assertion properties before dispatch (including getter-backed thresholds).
-  const { provider: _provider, ...details } = assertion;
-  invariant(assertion.type, () => `Assertion must have a type: ${JSON.stringify(details)}`);
+  invariant(assertion.type, `Assertion must have a type: ${JSON.stringify(assertion)}`);
 
   if (assertion.transform) {
     output = await transform(assertion.transform, output, {
