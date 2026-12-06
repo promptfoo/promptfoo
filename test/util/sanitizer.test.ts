@@ -1460,6 +1460,16 @@ describe('sanitizeObject', () => {
         });
       });
 
+      // ElevenLabs streaming TTS sends the key as an `xi_api_key` field in the WebSocket
+      // init message, which is debug-logged. `sk_…` keys shorter than 64 characters are not
+      // caught by looksLikeSecret, so only the field name can catch them.
+      it.each(['xi_api_key', 'xi-api-key'])('should redact %s', (field) => {
+        const apiKey = `sk_${'0123456789abcdef'.repeat(3)}`;
+        const output = sanitizeObject({ text: ' ', [field]: apiKey });
+        expect(output).toEqual({ text: ' ', [field]: '[REDACTED]' });
+        expect(JSON.stringify(output)).not.toContain(apiKey);
+      });
+
       it('should redact ANTHROPIC_API_KEY', () => {
         expect(sanitizeObject({ ANTHROPIC_API_KEY: 'anthropic-key' })).toEqual({
           ANTHROPIC_API_KEY: '[REDACTED]',
