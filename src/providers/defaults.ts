@@ -40,7 +40,7 @@ function getDefaultCredentials(env?: EnvOverrides) {
     (setting('AZURE_CLIENT_ID') && setting('AZURE_CLIENT_SECRET') && setting('AZURE_TENANT_ID'));
   let adc: Promise<boolean> | undefined;
   return {
-    hasAdc: () => (adc ??= hasGoogleDefaultCredentials()),
+    hasAdc: () => (adc ??= hasGoogleDefaultCredentials(env)),
     openAi: hasKey('OPENAI_API_KEY'),
     azureText:
       hasAzure && setting('AZURE_DEPLOYMENT_NAME') && setting('AZURE_OPENAI_DEPLOYMENT_NAME'),

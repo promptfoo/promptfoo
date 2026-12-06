@@ -82,6 +82,9 @@ describe('matchesSearchRubric', () => {
 
   it('uses configured providers that already support web search', async () => {
     vi.mocked(loadApiProvider).mockResolvedValue(searchGrader);
+    searchGrader.callApi.mockResolvedValue({
+      output: { pass: true, score: 1, reason: 'verified', searchResults: ['source'] },
+    });
 
     const result = await matchesSearchRubric('Confirm current facts', 'output', {
       provider: 'openai:responses:gpt-5.5-2026-04-23',
@@ -91,7 +94,7 @@ describe('matchesSearchRubric', () => {
     expect(searchGrader.callApi).toHaveBeenCalledTimes(1);
     expect(result.metadata).toEqual({
       searchProvider: 'openai:gpt-5.5-2026-04-23',
-      searchResults: [],
+      searchResults: ['source'],
     });
   });
 
@@ -129,7 +132,7 @@ describe('matchesSearchRubric', () => {
         reason: 'Search rubric evaluation failed: search unavailable',
         // Tagged so inverse-aware callers propagate the failure verbatim
         // instead of flipping a transport error into a spurious pass.
-        metadata: { graderError: true },
+        metadata: { graderError: true, searchProvider: searchGrader.id() },
       }),
     );
   });
@@ -153,7 +156,7 @@ describe('matchesSearchRubric', () => {
         score: 0,
         reason:
           'Search rubric evaluation failed: Expected a JSON object with a boolean "pass" field',
-        metadata: { graderError: true },
+        metadata: { graderError: true, searchProvider: searchGrader.id() },
         tokensUsed: { total: 5, prompt: 3, completion: 2 },
       }),
     );

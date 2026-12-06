@@ -61,7 +61,7 @@ Set `provider` on a single assertion or `defaultTest.options.provider` for the s
 
 For automatic selection, Promptfoo checks credentials for OpenAI, Anthropic, Google AI Studio, Vertex AI, xAI, Perplexity, and the Codex SDK with a local login, in that order. For example, with Mistral and xAI keys, text grading uses Mistral and search grading uses Grok. [Text grader defaults](./index.md#overriding-the-llm-grader)
 
-Promptfoo logs a warning if it switches from a configured grader to an automatic one. In a parsed verdict, `metadata.searchProvider` identifies the grader. Run `promptfoo eval -o results.json` and look for `searchProvider` in the assertion results.
+Promptfoo logs a warning if it switches from a configured grader to an automatic one. Run `promptfoo eval -o results.json` and look for `metadata.searchProvider` in the assertion results to identify the grader, including when it returns an error or an unreadable verdict.
 
 ### 1. Anthropic Claude
 

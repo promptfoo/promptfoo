@@ -2,9 +2,8 @@ import logger from '../logger';
 import { DEFAULT_WEB_SEARCH_PROMPT } from '../prompts/grading';
 import { getDefaultWebSearchProvider } from '../providers/defaults';
 import { hasWebSearchCapability } from '../providers/webSearchUtils';
-import { extractFirstJsonObject } from '../util/json';
 import { callProviderWithContext, getGradingProvider } from './providers';
-import { loadRubricPrompt, renderLlmRubricPrompt } from './rubric';
+import { loadRubricPrompt, parseJsonGradingResponse, renderLlmRubricPrompt } from './rubric';
 import { graderFail, tryParse } from './shared';
 
 import type {
@@ -66,59 +65,31 @@ export async function matchesSearchRubric(
     providerCallContext,
   );
 
+  const providerId = searchProvider.id();
+  const fail = (reason: string) => {
+    const failure = graderFail(`Search rubric evaluation failed: ${reason}`, resp.tokenUsage);
+    return { ...failure, assertion, metadata: { ...failure.metadata, searchProvider: providerId } };
+  };
   if (resp.error || !resp.output) {
-    // A provider that errored gave no verdict to invert on; `graderFail` tags it
-    // so not-search-rubric never flips a transport failure into a pass.
-    return {
-      ...graderFail(
-        `Search rubric evaluation failed: ${resp.error || 'No output'}`,
-        resp.tokenUsage,
-      ),
-      assertion,
-    };
+    return fail(resp.error || 'No output');
   }
 
-  try {
-    const result = extractFirstJsonObject(String(resp.output)) as {
-      pass?: boolean;
-      score?: number;
-      reason?: string;
-      searchResults?: unknown;
-    };
-
-    if (typeof result.pass !== 'boolean') {
-      throw new Error('Missing boolean search verdict');
-    }
-
-    // Apply threshold if specified
-    let pass = result.pass;
-    const score = typeof result.score === 'number' ? result.score : pass ? 1 : 0;
-
-    if (assertion?.threshold !== undefined) {
-      pass = pass && score >= assertion.threshold;
-    }
-
-    return {
-      pass,
-      score,
-      reason: result.reason || 'No reason provided',
-      tokensUsed: resp.tokenUsage,
-      assertion,
-      metadata: {
-        searchResults: result.searchResults || [],
-        searchProvider: searchProvider.id(),
-      },
-    };
-  } catch {
+  const { parsed } = parseJsonGradingResponse('Search rubric', resp);
+  if (typeof parsed?.pass !== 'boolean') {
     logger.warn('[search-rubric] Could not parse a grading verdict from provider response');
-
     return {
-      pass: false,
-      score: 0,
-      reason: 'Search rubric evaluation failed: Expected a JSON object with a boolean "pass" field',
+      ...fail('Expected a JSON object with a boolean "pass" field'),
       tokensUsed: resp.tokenUsage,
-      assertion,
-      metadata: { graderError: true },
     };
   }
+
+  const score = typeof parsed.score === 'number' ? parsed.score : Number(parsed.pass);
+  return {
+    pass: parsed.pass && (assertion?.threshold === undefined || score >= assertion.threshold),
+    score,
+    reason: parsed.reason || 'No reason provided',
+    tokensUsed: resp.tokenUsage,
+    assertion,
+    metadata: { searchResults: parsed.searchResults || [], searchProvider: providerId },
+  };
 }

@@ -633,10 +633,17 @@ describe('Provider override tests', () => {
     );
 
     it('uses a Vertex Express key for text without ADC or AI Studio', async () => {
-      const defaults = await getDefaultProviders({ VERTEX_API_KEY: 'text' });
+      const env = { VERTEX_API_KEY: 'text', GOOGLE_APPLICATION_CREDENTIALS: 'scoped.json' };
+      const defaults = await getDefaultProviders(env);
       expect(defaults.gradingProvider).toBeInstanceOf(VertexChatProvider);
       expect((defaults.gradingProvider as VertexChatProvider).getApiKey()).toBe('text');
+      expect(defaults.gradingProvider.config?.keyFilename).toBeUndefined();
       expect(hasGoogleDefaultCredentials).not.toHaveBeenCalled();
+
+      vi.mocked(hasGoogleDefaultCredentials).mockResolvedValue(true);
+      const oauth = await getDefaultProviders({ ...env, VERTEX_API_KEY: '' });
+      expect(oauth.gradingProvider.config?.keyFilename).toBe('scoped.json');
+      expect(oauth.embeddingProvider.config?.keyFilename).toBe('scoped.json');
     });
   });
 

@@ -298,7 +298,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   }
 
   hasWebSearchCapability(): boolean {
-    return hasAnthropicSearchTool(this.config);
+    return hasAnthropicSearchTool({ ...this.config, ...this.config.extra_body });
   }
 
   declare config: AnthropicMessageOptions;

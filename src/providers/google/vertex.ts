@@ -1594,13 +1594,19 @@ const DEFAULT_VERTEX_REGION = 'global';
 const DEFAULT_VERTEX_EMBEDDING_MODEL = 'gemini-embedding-001';
 
 export function getGoogleVertexEmbeddingProvider(env?: EnvOverrides) {
-  return new VertexEmbeddingProvider(DEFAULT_VERTEX_EMBEDDING_MODEL, { env });
+  return new VertexEmbeddingProvider(DEFAULT_VERTEX_EMBEDDING_MODEL, {
+    env,
+    config: { keyFilename: GoogleAuthManager.getAdcFilename(env) },
+  });
 }
 
 export function getGoogleVertexProviders(env?: EnvOverrides) {
+  const keyFilename = GoogleAuthManager.getApiKey({}, env, true).apiKey
+    ? undefined
+    : GoogleAuthManager.getAdcFilename(env);
   const gradingProvider = new VertexChatProvider(DEFAULT_VERTEX_MODEL, {
     env,
-    config: { region: DEFAULT_VERTEX_REGION },
+    config: { region: DEFAULT_VERTEX_REGION, keyFilename },
   });
   return {
     embeddingProvider: getGoogleVertexEmbeddingProvider(env),
@@ -1610,7 +1616,7 @@ export function getGoogleVertexProviders(env?: EnvOverrides) {
     synthesizeProvider: gradingProvider,
     webSearchProvider: new VertexChatProvider(DEFAULT_VERTEX_MODEL, {
       env,
-      config: { region: DEFAULT_VERTEX_REGION, tools: [{ googleSearch: {} }] },
+      config: { region: DEFAULT_VERTEX_REGION, keyFilename, tools: [{ googleSearch: {} }] },
     }),
   };
 }
