@@ -54,6 +54,7 @@ export function generateConfig(
   spec: string | object,
   operationId: string,
   args: string[] = [],
+  outputFile?: string,
 ) {
   const file = path.join(installDir, 'spec.yaml');
   fs.writeFileSync(file, typeof spec === 'string' ? spec : yaml.dump(spec));
@@ -66,10 +67,17 @@ export function generateConfig(
     'INVOICE_API_URL',
     ...args,
   ];
+  if (outputFile) {
+    flags.push('--output', outputFile);
+  }
   const stdout = execFileSync(process.execPath, [installedConverter(kind), ...flags], {
     cwd: installDir,
     encoding: 'utf8',
     stdio: 'pipe',
   });
-  return yaml.load(stdout) as GeneratedConfig;
+  if (outputFile) {
+    expect(stdout).toBe('');
+  }
+  const result = outputFile ? fs.readFileSync(outputFile, 'utf8') : stdout;
+  return yaml.load(result) as GeneratedConfig;
 }
