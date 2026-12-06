@@ -69,14 +69,12 @@ describe('maybeEmitAzureOpenAiWarning', () => {
     );
   });
 
-  it('should return false when provider is explicitly set', () => {
+  it.each(['provider', 'graderProvider'])('accepts a default %s', (key) => {
     const testSuite: TestSuite = {
       prompts: [],
       providers: [{ constructor: { name: 'AzureChatCompletionProvider' } } as any],
       defaultTest: {
-        options: {
-          provider: 'azure',
-        },
+        options: { [key]: 'azure' },
       },
     };
     const tests: TestCase[] = [
@@ -108,7 +106,7 @@ describe('maybeEmitAzureOpenAiWarning', () => {
     expect(maybeEmitAzureOpenAiWarning(testSuite, tests)).toBe(false);
   });
 
-  it('should return false when test has provider option set', () => {
+  it.each(['provider', 'graderProvider'])('accepts a per-test %s', (key) => {
     const testSuite: TestSuite = {
       prompts: [],
       providers: [{ constructor: { name: 'AzureChatCompletionProvider' } } as any],
@@ -117,9 +115,7 @@ describe('maybeEmitAzureOpenAiWarning', () => {
     const tests: TestCase[] = [
       {
         assert: [{ type: 'factuality' }],
-        options: {
-          provider: 'azure',
-        },
+        options: { [key]: 'azure' },
       },
     ];
 

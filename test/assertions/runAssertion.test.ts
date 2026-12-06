@@ -3,6 +3,7 @@ import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
+import cliState from '../../src/cliState';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { DefaultEmbeddingProvider } from '../../src/providers/openai/defaults';
 import { fetchWithRetries } from '../../src/util/fetch/index';
@@ -2071,6 +2072,31 @@ describe('runAssertion', () => {
       reason: 'Test grading output',
     });
   });
+
+  it.each(['test', 'defaultTest'])(
+    'reads %s grading aliases in direct assertions',
+    async (scope) => {
+      const callApi = vi.fn<ApiProvider['callApi']>(async () => ({
+        output: JSON.stringify({ pass: true, score: 1, reason: 'Alias grader used' }),
+      }));
+      const options = { graderProvider: createMockProvider({ id: 'judge', callApi }) };
+      const previous = cliState.config;
+      cliState.config = scope === 'defaultTest' ? { defaultTest: { options } } : {};
+      try {
+        const result = await runAssertion({
+          prompt: 'Some prompt',
+          assertion: { type: 'llm-rubric', value: 'Expected output' },
+          test: scope === 'test' ? { options } : {},
+          providerResponse: { output: 'Expected output' },
+          provider: createMockProvider(),
+        });
+        expect(result).toMatchObject({ pass: true, reason: 'Alias grader used' });
+        expect(callApi).toHaveBeenCalledOnce();
+      } finally {
+        cliState.config = previous;
+      }
+    },
+  );
 
   // Test for levenshtein assertion
   const levenshteinAssertion: Assertion = {

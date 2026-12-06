@@ -4,26 +4,27 @@ import path from 'path';
 import Clone from 'rfdc';
 import cliState from '../cliState';
 import { importModule } from '../esm';
-import { type Assertion, type TestCase } from '../types/index';
+import { normalizeGraderProvider } from '../types/providers';
 import { loadYaml } from '../util/yamlLoad';
+
+import type { Assertion, TestCase } from '../types/index';
 
 const clone = Clone();
 
+export function getDefaultGradingTest() {
+  const test = cliState.config?.defaultTest;
+  if (typeof test !== 'object' || test?.options?.graderProvider === undefined) {
+    return test;
+  }
+  return { ...test, options: normalizeGraderProvider(test.options, 'defaultTest.options') };
+}
+
 export function getFinalTest(test: TestCase, assertion: Assertion) {
-  // Deep copy
-  const ret = clone({
-    ...test,
-    ...(test.options &&
-      test.options.provider && {
-        options: {
-          ...test.options,
-          provider: undefined,
-        },
-      }),
-    ...(test.provider && {
-      provider: undefined,
-    }),
-  });
+  // Keep live providers out of the deep copy: their clients can contain cycles.
+  const { provider: target, ...fields } = test;
+  const { provider: grader, ...options } =
+    normalizeGraderProvider(test.options, 'test.options') ?? {};
+  const ret = clone({ ...fields, options }) as TestCase;
 
   // rfdc omits symbol keys, including loaded-media metadata used by graders.
   // Clone their values too so assertions retain independent variable ownership.
@@ -40,14 +41,14 @@ export function getFinalTest(test: TestCase, assertion: Assertion) {
     }
   }
 
-  // Assertion provider overrides test provider
-  ret.options = ret.options || {};
-  // NOTE: Clone does not copy functions so we set the provider again
-  if (test.provider) {
-    ret.provider = test.provider;
+  if (target) {
+    ret.provider = target;
   }
-  ret.options.provider = assertion.provider || test?.options?.provider;
-  ret.options.rubricPrompt = assertion.rubricPrompt || ret.options.rubricPrompt;
+  ret.options = {
+    ...ret.options,
+    provider: assertion.provider || grader,
+    rubricPrompt: assertion.rubricPrompt || ret.options?.rubricPrompt,
+  };
   return Object.freeze(ret);
 }
 

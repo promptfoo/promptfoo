@@ -236,18 +236,21 @@ override the grader. There are several ways to do this, depending on your prefer
    promptfoo eval --grader openai:gpt-6-sol
    ```
 
-2. Using `test.options` or `defaultTest.options` on a per-test or testsuite basis:
+2. Choosing a grader for an individual test or the entire suite with `options.graderProvider`.
 
    ```yaml
    defaultTest:
      options:
-       provider: openai:gpt-6-sol
+       graderProvider: openai:gpt-6-sol
    tests:
      - description: Use LLM to evaluate output
        assert:
          - type: llm-rubric
            value: Is spoken like a pirate
    ```
+
+   `options.graderProvider` and `options.provider` are aliases. Use only one per `options`
+   block. A test can override the suite default using either name.
 
 3. Using `assertion.provider` on a per-assertion basis:
 
@@ -260,50 +263,21 @@ override the grader. There are several ways to do this, depending on your prefer
            provider: openai:gpt-6-sol
    ```
 
-:::caution `defaultTest.provider` also sets the grader for output-based assertions
+:::caution The target can also grade its own output
 
-`defaultTest.provider` is the field that pins the **target model** for every test in a suite.
-For output-based model-graded assertions (`llm-rubric`, `factuality`, `g-eval`,
-`model-graded-closedqa`, `answer-relevance`, etc.) it is also consulted as a grader fallback when
-no explicit grader is configured — **after** `--grader`, `assertion.provider`, and
-`test.options.provider` / `defaultTest.options.provider` have all been checked and found absent.
+`defaultTest.provider` sets the target model. Without an explicit grader, output-based assertions
+such as `llm-rubric`, `factuality`, `g-eval`, `model-graded-closedqa` and `answer-relevance` can
+fall back to that target. `agent-rubric` and `search-rubric` select providers by capability.
 
-In practice this means the following config generates responses **and** grades them with `gpt-4.1`:
-
-```yaml
-defaultTest:
-  provider: openai:gpt-4.1 # ← also becomes the judge when no grader is set
-tests:
-  - assert:
-      - type: llm-rubric
-        value: Answers the question accurately
-```
-
-To use a dedicated judge while still pinning the target, set `defaultTest.options.provider`
-(option 2 above) or pass `--grader` on the CLI:
+To pin the target and choose a separate judge, set `defaultTest.options.graderProvider`
+(or its alias `defaultTest.options.provider`) or pass `--grader`. In red team runs, the explicit
+text grader also takes precedence over `defaultTest.provider`.
 
 ```yaml
 defaultTest:
-  provider: openai:gpt-4.1 # target model
+  provider: openai:gpt-4.1 # Target
   options:
-    provider: openai:gpt-6-sol # explicit judge — takes precedence over the fallback
-```
-
-**Notes:**
-
-- This fallback applies to the output-based assertions listed above. `agent-rubric` and
-  `search-rubric` use capability-specific provider selection and are not affected.
-  **Red-team runs (`promptfoo redteam run`):** `RedteamProviderManager` selects `defaultTest.provider`
-  _before_ `defaultTest.options.provider`, so setting `defaultTest.options.provider` alone does not
-  override the judge. The reliable pattern is to move the target to the top-level `providers` list
-  and reserve `defaultTest.options.provider` for the judge:
-
-```yaml
-providers:
-  - openai:gpt-4.1 # target — no longer in defaultTest.provider
-defaultTest:
-  options:
-    provider: openai:gpt-6-sol # judge — now effective in both standard and red-team grading
+    graderProvider: openai:gpt-6-sol # Judge
 ```
 
 :::

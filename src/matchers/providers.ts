@@ -1,3 +1,4 @@
+import { getDefaultGradingTest } from '../assertions/utils';
 import cliState from '../cliState';
 import logger from '../logger';
 import { loadApiProvider } from '../providers/index';
@@ -238,7 +239,7 @@ export async function getGradingProvider(
     }
   } else {
     // No provider specified - check defaultTest providers as fallback
-    const defaultTest = cliState.config?.defaultTest;
+    const defaultTest = getDefaultGradingTest();
     const defaultTestObj = typeof defaultTest === 'object' ? (defaultTest as TestCase) : null;
     const fallbackProviders = [
       defaultTestObj?.provider || undefined,

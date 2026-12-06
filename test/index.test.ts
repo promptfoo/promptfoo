@@ -344,6 +344,40 @@ describe('evaluate function', () => {
     );
   });
 
+  it('should resolve graderProvider as the grading provider alias', async () => {
+    const testSuite = {
+      prompts: ['test prompt'],
+      providers: [],
+      tests: [{ options: { graderProvider: 'openai:gpt-4.1-mini' } }],
+    };
+
+    await evaluate(testSuite);
+
+    const options = vi.mocked(doEvaluate).mock.calls.at(-1)?.[0].tests?.[0].options;
+    expect(options?.provider).toBeDefined();
+    expect(options).not.toHaveProperty('graderProvider');
+    expect(testSuite.tests[0].options).toEqual({
+      graderProvider: 'openai:gpt-4.1-mini',
+    });
+  });
+
+  it('should reject ambiguous grading provider aliases', async () => {
+    await expect(
+      evaluate({
+        prompts: ['test prompt'],
+        providers: [],
+        tests: [
+          {
+            options: {
+              provider: 'openai:gpt-4.1-mini',
+              graderProvider: 'openai:gpt-4.1',
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow('Specify only one of test.options.provider or test.options.graderProvider');
+  });
+
   it('should resolve provider configuration in defaultTest', async () => {
     const testSuite = {
       prompts: ['test prompt'],
@@ -1848,7 +1882,7 @@ describe('evaluate with external defaultTest', () => {
       createEvalSpy.mockRestore();
     });
 
-    it('serializes live ApiProvider references before persisting the Eval config', async () => {
+    it.each(['provider', 'graderProvider'])('serializes live %s for persistence', async (key) => {
       const cyclicClient: Record<string, unknown> = {};
       cyclicClient.self = cyclicClient;
       const liveProvider = createMockProvider({
@@ -1868,13 +1902,13 @@ describe('evaluate with external defaultTest', () => {
         defaultTest: {
           provider: liveProvider,
           options: {
-            provider: liveProvider,
+            [key]: liveProvider,
           },
         },
         tests: [
           {
             options: {
-              provider: liveProvider,
+              [key]: liveProvider,
             },
             assert: [
               {
@@ -1891,7 +1925,7 @@ describe('evaluate with external defaultTest', () => {
             tests: [
               {
                 options: {
-                  provider: liveProvider,
+                  [key]: liveProvider,
                 },
               },
             ],

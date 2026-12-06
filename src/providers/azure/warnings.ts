@@ -21,18 +21,17 @@ export function maybeEmitAzureOpenAiWarning(testSuite: TestSuite, tests: TestCas
       p.constructor.name === 'OpenAiAssistantProvider',
   );
 
-  if (
-    hasAzure &&
-    !hasOpenAi &&
-    !(typeof testSuite.defaultTest === 'object' && testSuite.defaultTest?.options?.provider)
-  ) {
+  const defaults =
+    typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest?.options : undefined;
+  if (hasAzure && !hasOpenAi && !defaults?.provider && !defaults?.graderProvider) {
     const modelGradedAsserts = tests.flatMap((t) =>
       (t.assert || []).filter(
         (a) =>
           a.type !== 'assert-set' &&
           MODEL_GRADED_ASSERTION_TYPES.has(a.type) &&
           !a.provider &&
-          !t.options?.provider,
+          !t.options?.provider &&
+          !t.options?.graderProvider,
       ),
     );
     if (modelGradedAsserts.length > 0) {

@@ -1,59 +1,21 @@
-import { type ApiProvider, isApiProvider, type ProviderTypeMap } from '../types/providers';
+import {
+  type ApiProvider,
+  buildConfiguredProviderMap,
+  GRADING_PROVIDER_TYPE_KEYS,
+  isApiProvider,
+  isProviderTypeMap,
+  normalizeGraderProvider,
+  type ProviderTypeMap,
+} from '../types/providers';
+
+export {
+  buildConfiguredProviderMap,
+  GRADING_PROVIDER_TYPE_KEYS,
+  isProviderTypeMap,
+  normalizeGraderProvider,
+};
 
 type ProviderTypeValue = NonNullable<ProviderTypeMap[keyof ProviderTypeMap]>;
-
-export const GRADING_PROVIDER_TYPE_KEYS = [
-  'text',
-  'embedding',
-  'classification',
-  'moderation',
-] as const;
-
-function isTypedProviderValue(value: unknown): boolean {
-  if (typeof value === 'string') {
-    return value.length > 0;
-  }
-  if (isApiProvider(value)) {
-    return true;
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const id = (value as { id?: unknown }).id;
-  return typeof id === 'string' && id.length > 0;
-}
-
-export function isProviderTypeMap(provider: unknown): provider is ProviderTypeMap {
-  return Boolean(
-    provider &&
-      typeof provider === 'object' &&
-      !Array.isArray(provider) &&
-      !isApiProvider(provider) &&
-      !Object.prototype.hasOwnProperty.call(provider, 'id') &&
-      GRADING_PROVIDER_TYPE_KEYS.some(
-        (providerType) =>
-          Object.prototype.hasOwnProperty.call(provider, providerType) &&
-          isTypedProviderValue((provider as Record<string, unknown>)[providerType]),
-      ),
-  );
-}
-
-// Build a lookup of configured providers by both id() and label, with a
-// null prototype so '__proto__'/'constructor' keys cannot pollute lookups.
-// IDs are added first; labels only fill keys an ID has not already claimed,
-// so a label collision can never silently shadow another provider's ID.
-export function buildConfiguredProviderMap(providers: ApiProvider[]): Record<string, ApiProvider> {
-  const providerMap: Record<string, ApiProvider> = Object.create(null);
-  for (const provider of providers) {
-    providerMap[provider.id()] = provider;
-  }
-  for (const provider of providers) {
-    if (provider.label && !Object.prototype.hasOwnProperty.call(providerMap, provider.label)) {
-      providerMap[provider.label] = provider;
-    }
-  }
-  return providerMap;
-}
 
 function getConfiguredProvider(
   id: string,

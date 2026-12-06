@@ -823,6 +823,7 @@ async function doEvalWithEnv(
         }
         cliState.config.defaultTest = cliState.config.defaultTest || {};
         cliState.config.defaultTest.options = cliState.config.defaultTest.options || {};
+        delete cliState.config.defaultTest.options.graderProvider;
         cliState.config.defaultTest.options.provider = testSuite.defaultTest.options.provider;
       }
     }

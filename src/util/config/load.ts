@@ -34,7 +34,7 @@ import {
   type UnifiedConfig,
   UnifiedConfigSchema,
 } from '../../types/index';
-import { isApiProvider } from '../../types/providers';
+import { isApiProvider, normalizeGraderProvider } from '../../types/providers';
 import { maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
@@ -856,7 +856,10 @@ async function prepareCombinedConfig(
         ...currDefaultTest,
         vars: { ...prevObj?.vars, ...currDefaultTest?.vars },
         assert: [...(prevObj?.assert || []), ...(currDefaultTest?.assert || [])],
-        options: { ...prevObj?.options, ...currDefaultTest?.options },
+        options: {
+          ...prevObj?.options,
+          ...normalizeGraderProvider(currDefaultTest?.options, 'defaultTest.options'),
+        },
         metadata: { ...prevObj?.metadata, ...currDefaultTest?.metadata },
       };
     }, undefined) as UnifiedConfig['defaultTest'],
@@ -1281,7 +1284,7 @@ async function resolveLoadedConfig(
       prefix: cmdObj.promptPrefix,
       suffix: cmdObj.promptSuffix,
       provider: cmdObj.grader,
-      ...parsedDefaultTest?.options,
+      ...normalizeGraderProvider(parsedDefaultTest?.options, 'defaultTest.options'),
     },
   };
 
