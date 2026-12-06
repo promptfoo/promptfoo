@@ -179,13 +179,6 @@ export const createTypeConfig = <TType extends string>(type: TType) => ({
   type,
 });
 
-export const createScriptAssertionParams = <TType extends string>(type: TType) => ({
-  prompt: 'Test',
-  assertion: { type, value: 'unused' },
-  test: {},
-  providerResponse: { output: 'Test output' },
-});
-
 export const createDebugContextFixture = (raw: string, label: string) => ({
   debug: true,
   prompt: { raw, label },
