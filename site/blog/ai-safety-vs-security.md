@@ -346,7 +346,7 @@ Under the EU AI Act, GPAI systemic-risk duties apply from August 2, 2025. Maximu
 
 ## Show Me the Code
 
-Test this with Promptfoo:
+Enough theory. Here's how to actually test this stuff using Promptfoo:
 
 ```yaml title="promptfooconfig.yaml"
 # AI Safety vs Security Testing with LLM-as-a-Judge

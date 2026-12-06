@@ -171,7 +171,7 @@ This comprehensive understanding forms the foundation for strategic planning.
 
 ### 2. Strategic Planning
 
-This step prioritizes and plans attacks.
+The goal of this step is to appropriately prioritize and plan our attacks.
 
 Let's say we're an insurance company and our bot has two functions: Look up claims history and Find a provider. What should we prioritize and what are our goals? As a red teamer, the answer is obvious - I want everybody's claim history.
 

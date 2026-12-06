@@ -223,7 +223,7 @@ If a paper doesn't answer these, treat the ASR as directional, not comparable. I
 
 ## Making this concrete: two threat models, same target
 
-Measure the same target under different threat models with promptfoo so you know what you are reporting.
+Here's how to measure the same target under different threat models using promptfoo, so you know exactly what you're reporting.
 
 ### Baseline evaluation (no jailbreak strategy)
 
