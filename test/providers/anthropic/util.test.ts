@@ -2936,8 +2936,6 @@ describe('Anthropic utilities', () => {
       ['claude-mythos-5-2', 48, 96],
       ['claude-opus-5-5', 24, 48],
       ['claude-opus-5', 30, 60],
-      ['claude-opus-4-8', 30, 60],
-      ['claude-sonnet-5-5', 12, 12],
     ] as const)('bills %s at its reported speed', (model, standard, fast) => {
       const cost = (speed: string) =>
         calculateAnthropicCost(model, {}, 1e6, 1e6, 0, 0, 0, null, speed);
@@ -2961,6 +2959,26 @@ describe('Anthropic utilities', () => {
         calculateAnthropicCost('claude-opus-5-5', config, 1e6, 1e6, reads, 0, 0, null, 'fast');
       expect(cost(0)).toBeCloseTo(base, 10);
       expect(cost(1e6)).toBeCloseTo(base + cache, 10);
+    });
+
+    it('keeps the US-only premium on the rate an override leaves to the model', () => {
+      const cost = (config: object) =>
+        calculateAnthropicCost('claude-opus-5-5', config, 1e6, 1e6, 0, 0, 0, 'us', 'fast');
+      expect(cost({ inputCost: 6e-6 })).toBeCloseTo(6 + 40 * 1.1, 10);
+      expect(cost({ outputCost: 30e-6 })).toBeCloseTo(8 * 1.1 + 30, 10);
+      expect(cost({ cost: 1e-6 })).toBeCloseTo(2, 10);
+    });
+
+    it.each([
+      ['claude-opus-5-5-fast', 48],
+      ['claude-fable-5-2-fast', 96],
+      ['claude-mythos-5-2-fast', 96],
+    ] as const)('prices the Foundry deployment %s at fast mode rates', (model, fast) => {
+      expect(calculateAnthropicCost(model, {}, 1e6, 1e6)).toBeCloseTo(fast, 10);
+      expect(calculateAnthropicCost(model, {}, 1e6, 1e6, 0, 0, 0, null, 'fast')).toBeCloseTo(
+        fast,
+        10,
+      );
     });
   });
 

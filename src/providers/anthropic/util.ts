@@ -42,8 +42,7 @@ export const ANTHROPIC_MODELS = [
     output: 0.5 / 1e6,
     longContext: { threshold: 100_000, input: 0.5 / 1e6, output: 2.5 / 1e6 },
   }),
-  // Claude Opus 5.5 — 1M context billed at a flat rate. Fast mode ($8/$40, Claude API only)
-  // doubles these rates (see `fastModePriceMultiplier`).
+  // Claude Opus 5.5 — 1M context billed at a flat rate.
   ...modelsWithCost(['claude-opus-5-5'], {
     input: 4 / 1e6, // $4 / MTok
     output: 20 / 1e6, // $20 / MTok
@@ -51,7 +50,7 @@ export const ANTHROPIC_MODELS = [
   // Claude Opus 5 — the Opus-tier Claude 5 model. 1M context window (both the default
   // and the maximum) with the full low→max effort ladder, at the same list pricing as
   // Opus 4.8 ($5/$25), so it is a drop-in cost swap. The full 1M context bills at this
-  // flat rate. Fast mode ($10/$50, Claude API only) doubles these rates.
+  // flat rate.
   ...modelsWithCost(['claude-opus-5'], {
     input: 5 / 1e6, // $5 / MTok
     output: 25 / 1e6, // $25 / MTok
@@ -254,8 +253,6 @@ interface ClaudeModelFamily {
   regionalPremium?: boolean;
   /** Cache-read price as a fraction of the input rate, when it differs from the usual 0.1. */
   cacheReadMultiplier?: number;
-  /** Fast mode (`usage.speed: 'fast'`) price as a multiple of the standard rates. */
-  fastModePriceMultiplier?: number;
 }
 
 /**
@@ -286,7 +283,6 @@ const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
   // sampling params and forced `tool_choice` return 400, and cache reads cost 0.025x input.
   {
     match: CLAUDE_FABLE_MYTHOS_52_PATTERN,
-    fastModePriceMultiplier: 2,
     warningName: 'Claude Fable 5.2 and Claude Mythos 5.2',
     samplingParamsDeprecated: true,
     alwaysOnAdaptiveThinking: true,
@@ -315,7 +311,6 @@ const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
   // live). Unlike Opus 5, lowering `effort` is the only way to reduce thinking.
   {
     match: CLAUDE_OPUS_55_PATTERN,
-    fastModePriceMultiplier: 2,
     warningName: 'Claude Opus 5.5',
     samplingParamsDeprecated: true,
     alwaysOnAdaptiveThinking: true,
@@ -327,7 +322,6 @@ const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
   // still accepts `disabled`, but only at effort `high` or below.
   {
     match: CLAUDE_OPUS_5_PATTERN,
-    fastModePriceMultiplier: 2,
     warningName: 'Claude Opus 5',
     samplingParamsDeprecated: true,
     thinkingOnByDefault: true,
@@ -360,7 +354,6 @@ const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
   // Opus 4.7 and 4.8 share behavior and warning wording.
   {
     match: CLAUDE_OPUS_48_PATTERN,
-    fastModePriceMultiplier: 2,
     warningName: 'Claude Opus 4.7 and 4.8',
     samplingParamsDeprecated: true,
     regionalPremium: true,
@@ -704,6 +697,8 @@ export function normalizeClaudeThinkingConfig<
 // the global endpoint (see isClaudeRegionalPremiumModel).
 export const CLAUDE_REGIONAL_ENDPOINT_PREMIUM = 1.1;
 const CLAUDE_US_INFERENCE_GEO_MULTIPLIER = 1.1;
+// Every model that offers fast mode bills it at twice its standard rates.
+const CLAUDE_FAST_MODE_MULTIPLIER = 2;
 const CLAUDE_46_OR_LATER_MODEL_PATTERN =
   /^claude-(?:(?:opus|sonnet)-4-(?:6|7|8)(?:-|$)|(?:fable|mythos|opus|sonnet|haiku)-5(?:-|$))/;
 
@@ -973,7 +968,9 @@ export function calculateAnthropicCost(
   reportedInferenceGeo?: string | null,
   reportedSpeed?: string | null,
 ): number | undefined {
-  const pricingModelName = normalizeAnthropicModelName(modelName);
+  const normalizedModelName = normalizeAnthropicModelName(modelName);
+  // Foundry serves fast mode as separate `-fast` deployments of the same model.
+  const pricingModelName = normalizedModelName.replace(/-fast$/, '');
   const hasExplicitPricing =
     config.cost != null || config.inputCost != null || config.outputCost != null;
   const registeredModel =
@@ -983,49 +980,45 @@ export function calculateAnthropicCost(
       : undefined);
   const totalInputTokens =
     (promptTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreationTokens ?? 0);
-  let modelInfo =
+  const tierModel =
     registeredModel?.cost.longContext &&
     totalInputTokens > registeredModel.cost.longContext.threshold
       ? { ...registeredModel, cost: registeredModel.cost.longContext }
       : registeredModel;
-  // Adjust the model rates before applying either per-direction override.
-  if (reportedSpeed === 'fast' && modelInfo) {
-    const multiplier = CLAUDE_MODEL_FAMILIES.find((family) =>
-      family.match.test(pricingModelName),
-    )?.fastModePriceMultiplier;
-    if (multiplier) {
-      modelInfo = {
-        id: modelInfo.id,
-        cost: {
-          input: modelInfo.cost.input * multiplier,
-          output: modelInfo.cost.output * multiplier,
-        },
-      };
-    }
-  }
-
   // A model name that normalizeAnthropicModelName rewrote carries a Bedrock
   // prefix. Bare and geo-prefixed Bedrock IDs bill at the regional premium;
   // only the `global.` endpoint bills at base rate.
   const usesRegionalBedrockPricing =
-    pricingModelName !== modelName && !modelName.startsWith('global.');
+    normalizedModelName !== modelName && !modelName.startsWith('global.');
   const effectiveConfig = usesRegionalBedrockPricing
     ? applyClaudeRegionalPremium(modelName, config)
     : config;
   // Apply the regional endpoint premium (if any) as a flat multiplier on the final cost, so it
   // composes with long-context and cache pricing rather than overriding either.
   const regionalPremiumMultiplier: number = effectiveConfig.regionalPremiumMultiplier ?? 1;
-  const inferenceGeo = reportedInferenceGeo ?? effectiveConfig?.extra_body?.inference_geo;
-  const usesUsInferenceGeo =
-    pricingModelName === modelName &&
-    inferenceGeo === 'us' &&
-    CLAUDE_46_OR_LATER_MODEL_PATTERN.test(pricingModelName) &&
-    effectiveConfig.cost == null &&
-    effectiveConfig.inputCost == null &&
-    effectiveConfig.outputCost == null;
-  const inferenceGeoMultiplier = usesUsInferenceGeo ? CLAUDE_US_INFERENCE_GEO_MULTIPLIER : 1;
   const withPricingMultipliers = (cost: number | undefined): number | undefined =>
-    cost == null ? cost : cost * regionalPremiumMultiplier * inferenceGeoMultiplier;
+    cost == null ? cost : cost * regionalPremiumMultiplier;
+  // Fast mode and US-only inference scale the model's own rates, so an explicit `inputCost`
+  // or `outputCost` replaces only its own direction.
+  const usesFastMode = reportedSpeed === 'fast' || pricingModelName !== normalizedModelName;
+  const inferenceGeo = reportedInferenceGeo ?? config.extra_body?.inference_geo;
+  const usesUsInferenceGeo =
+    normalizedModelName === modelName &&
+    inferenceGeo === 'us' &&
+    CLAUDE_46_OR_LATER_MODEL_PATTERN.test(pricingModelName);
+  const rateMultiplier =
+    (usesFastMode ? CLAUDE_FAST_MODE_MULTIPLIER : 1) *
+    (usesUsInferenceGeo ? CLAUDE_US_INFERENCE_GEO_MULTIPLIER : 1);
+  const modelInfo =
+    tierModel && rateMultiplier !== 1
+      ? {
+          id: tierModel.id,
+          cost: {
+            input: tierModel.cost.input * rateMultiplier,
+            output: tierModel.cost.output * rateMultiplier,
+          },
+        }
+      : tierModel;
 
   // An explicit flat `cost` (with no separate input/output rates) intentionally overrides
   // tier-specific and cache pricing, so it short-circuits straight to the base calculation.

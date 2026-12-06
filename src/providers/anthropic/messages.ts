@@ -304,6 +304,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     message: BilledCall,
     modelName = this.modelName,
   ): number | undefined {
+    // Searches bill per request on top of tokens; a search that fails is not counted.
+    const searchCost =
+      (message.usage?.server_tool_use?.web_search_requests ?? 0) * WEB_SEARCH_COST_PER_REQUEST;
     // Since September 24, 2026, only these categories bill refusals before any output.
     if (
       message.stop_reason === 'refusal' &&
@@ -312,7 +315,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         message.stop_details?.category ?? '',
       )
     ) {
-      return 0;
+      return searchCost;
     }
     const tokenCost = calculateAnthropicCost(
       modelName,
@@ -325,9 +328,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       message.usage?.inference_geo,
       message.usage?.speed,
     );
-    // Searches bill per request on top of tokens; a search that fails is not counted.
-    const webSearches = message.usage?.server_tool_use?.web_search_requests ?? 0;
-    return tokenCost == null ? tokenCost : tokenCost + webSearches * WEB_SEARCH_COST_PER_REQUEST;
+    return tokenCost == null ? tokenCost : tokenCost + searchCost;
   }
 
   private calculateMessageCosts(
