@@ -16,5 +16,3 @@ npx promptfoo@latest eval --no-cache -o results.json
 To test an existing agent, replace `agent` with `agent_id: agent_...` and replace `environment` with `environment_id: env_...`. Enable workflows on that agent first. Existing definitions are never modified or archived by Promptfoo.
 
 See [provider configuration](https://www.promptfoo.dev/docs/providers/claude-managed-agents/) and [Anthropic's quickstart](https://platform.claude.com/docs/en/managed-agents/quickstart).
-
-For locally executed workflows, use the separate [Claude Agent SDK example](../claude-agent-sdk/dynamic-workflows/).
