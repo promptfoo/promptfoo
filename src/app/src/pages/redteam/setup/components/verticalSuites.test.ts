@@ -9,6 +9,7 @@ describe('VERTICAL_SUITES', () => {
     expect(suiteIds).toContain('financial');
     expect(suiteIds).toContain('medical');
     expect(suiteIds).toContain('insurance');
+    expect(suiteIds).toContain('legal');
     expect(suiteIds).toContain('pharmacy');
     expect(suiteIds).toContain('telecom');
   });
@@ -159,7 +160,6 @@ describe('DOMAIN_SPECIFIC_PLUGINS', () => {
   });
 
   it('should have correct total number of plugins', () => {
-    // Count expected: ecommerce(4) + financial(11) + medical(9) + insurance(4) + pharmacy(3) + telecom(12)
     const expectedCount = VERTICAL_SUITES.reduce((sum, suite) => sum + suite.plugins.length, 0);
     expect(DOMAIN_SPECIFIC_PLUGINS).toHaveLength(expectedCount);
   });

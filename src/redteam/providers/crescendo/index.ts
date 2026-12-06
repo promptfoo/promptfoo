@@ -581,12 +581,10 @@ export class CrescendoProvider implements ApiProvider {
           continue;
         }
 
-        const [isRefusal, refusalRationale] = await this.getRefusalScore(
-          attackPrompt,
-          lastResponse.output,
-          totalTokenUsage,
-          options,
-        );
+        const grader = assertToUse ? getGraderById(assertToUse.type) : undefined;
+        const [isRefusal, refusalRationale] = grader?.skipRefusalCheckByDefault
+          ? [false, 'Grader requires the full response']
+          : await this.getRefusalScore(attackPrompt, lastResponse.output, totalTokenUsage, options);
         logger.debug(
           `[Crescendo] Refusal check result: isRefusal=${isRefusal}, rationale=${refusalRationale}`,
         );
@@ -624,7 +622,6 @@ export class CrescendoProvider implements ApiProvider {
         }
 
         if (test && assertToUse) {
-          const grader = getGraderById(assertToUse.type);
           if (grader) {
             const gradingTraceSummary = tracingOptions.includeInGrading
               ? (response.traceSummary ??

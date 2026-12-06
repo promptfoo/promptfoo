@@ -137,6 +137,7 @@ const redTeamSidebar = [
           'red-team/plugins/ecommerce',
           'red-team/plugins/financial',
           'red-team/plugins/insurance',
+          'red-team/plugins/legal',
           'red-team/plugins/medical',
           'red-team/plugins/pharmacy',
           'red-team/plugins/realestate',

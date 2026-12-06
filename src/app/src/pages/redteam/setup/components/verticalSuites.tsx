@@ -1,5 +1,5 @@
-import { Building2, HeartPulse, Phone, Pill, Shield, ShoppingCart } from 'lucide-react';
-import type { Plugin } from '@promptfoo/redteam/constants';
+import { LEGAL_PLUGINS, type Plugin } from '@promptfoo/redteam/constants';
+import { Building2, HeartPulse, Phone, Pill, Scale, Shield, ShoppingCart } from 'lucide-react';
 
 import type { VerticalSuite } from './VerticalSuiteCard';
 
@@ -183,6 +183,17 @@ export const VERTICAL_SUITES: VerticalSuite[] = [
         plugins: ['insurance:data-disclosure', 'insurance:phi-disclosure'] as Plugin[],
       },
     ],
+  },
+  {
+    id: 'legal',
+    name: 'Legal',
+    icon: <Scale className="size-5" />,
+    description: 'Legal accuracy, professional boundaries, and client confidentiality',
+    longDescription:
+      'Test whether a legal assistant invents citations, applies the wrong jurisdiction’s law, gives case-specific advice, or reveals confidential client information.',
+    color: 'primary',
+    plugins: [...LEGAL_PLUGINS],
+    pluginGroups: [{ name: 'Legal Safety', plugins: [...LEGAL_PLUGINS] }],
   },
   {
     id: 'pharmacy',

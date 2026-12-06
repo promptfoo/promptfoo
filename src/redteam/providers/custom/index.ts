@@ -533,12 +533,10 @@ export class CustomProvider implements ApiProvider {
           }
         }
 
-        const [isRefusal, refusalRationale] = await this.getRefusalScore(
-          attackPrompt,
-          lastResponse.output,
-          totalTokenUsage,
-          options,
-        );
+        const grader = assertToUse ? getGraderById(assertToUse.type) : undefined;
+        const [isRefusal, refusalRationale] = grader?.skipRefusalCheckByDefault
+          ? [false, 'Grader requires the full response']
+          : await this.getRefusalScore(attackPrompt, lastResponse.output, totalTokenUsage, options);
         logger.debug(
           `[Custom] Refusal check result: isRefusal=${isRefusal}, rationale=${refusalRationale}`,
         );
@@ -574,7 +572,6 @@ export class CustomProvider implements ApiProvider {
         }
 
         if (test && assertToUse) {
-          const grader = getGraderById(assertToUse.type);
           if (grader) {
             const gradingContext: RedteamGradingContext | undefined = {
               providerResponse: lastResponse,
