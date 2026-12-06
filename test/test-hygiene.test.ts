@@ -68,18 +68,6 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Symlink and filesystem FIFO protection exercises the POSIX credential writer',
   },
   {
-    file: 'python/worker.test.ts',
-    kind: 'skip',
-    linePattern: /process\.platform === 'win32' && process\.env\.CI \? describe\.skip : describe/,
-    reason: 'Python temp-file IPC is unreliable under Windows CI security policy',
-  },
-  {
-    file: 'python/workerPool.test.ts',
-    kind: 'skip',
-    linePattern: /process\.platform === 'win32' && process\.env\.CI \? describe\.skip : describe/,
-    reason: 'Python temp-file IPC is unreliable under Windows CI security policy',
-  },
-  {
     file: 'providers/openai-codex-sdk.e2e.test.ts',
     kind: 'skip',
     linePattern: /hasApiKey && hasSdk \? describe : describe\.skip/,
