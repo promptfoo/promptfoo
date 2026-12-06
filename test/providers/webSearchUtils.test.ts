@@ -54,6 +54,13 @@ describe('hasWebSearchCapability', () => {
     ['google:interactions:gemini-4-argon', { tools: [{ google_search: {} }] }, false],
     ['google:gemini-3.8-flash', { tools: [{ type: 'web_search' }] }, false],
     ['openai:chat:gpt-4o', { tools: [{ type: 'web_search' }] }, false],
+    ['openai:responses:gpt-5.5', { tools: [{ type: 'web_search_2025_08_26' }] }, true],
+    ['openai:responses:gpt-5.5', { tools: [{ type: 'web_search_preview_2025_03_11' }] }, true],
+    [
+      'anthropic:claude-sonnet-5',
+      { extra_body: { tools: [{ type: 'web_search_20260209' }] } },
+      true,
+    ],
     [
       'openai:responses:gpt-5.5',
       { tools: [{ type: 'web_search' }], passthrough: { tools: [] } },

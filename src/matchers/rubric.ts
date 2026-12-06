@@ -756,10 +756,13 @@ async function buildGradingProviderPrompt(
   };
 }
 
-function parseJsonGradingResponse(
+export function parseJsonGradingResponse(
   label: string,
   resp: ProviderResponse,
-): { parsed?: Partial<GradingResult>; failure?: Omit<GradingResult, 'assertion'> } {
+): {
+  parsed?: Partial<GradingResult> & Record<string, unknown>;
+  failure?: Omit<GradingResult, 'assertion'>;
+} {
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
 
   let jsonObjects: unknown[] = [];

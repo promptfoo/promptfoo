@@ -311,7 +311,7 @@ providers:
 
 ### Using a custom provider as a grader
 
-For `search-rubric`, implement `hasWebSearchCapability()` and return `true` when your provider can search the web with its current configuration. Promptfoo then calls your grader using its configured ID. [Search rubric](../configuration/expected-outputs/model-graded/search-rubric.md)
+For `search-rubric`, implement `hasWebSearchCapability()` and return `true` when your provider can search the web with its current configuration. Return the verdict from `callApi` as an object in `output` or as JSON text. The verdict must include a boolean `pass` and can include `score`, `reason`, and `searchResults`. [Search rubric](../configuration/expected-outputs/model-graded/search-rubric.md)
 
 For image grading with `llm-rubric`, implement `getImageInputFormat()` to select the image blocks that `callApi` receives. Return `'anthropic'` for `image`, `'google'` for `inlineData`, `'responses'` for `input_image`, or `'openai'` for `image_url`. [LLM rubric](../configuration/expected-outputs/model-graded/llm-rubric.md)
 

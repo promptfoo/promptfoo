@@ -1583,7 +1583,7 @@ export function getGoogleVertexProviders(env?: EnvOverrides) {
     synthesizeProvider: gradingProvider,
     webSearchProvider: new VertexChatProvider(DEFAULT_VERTEX_MODEL, {
       env,
-      config: { region: DEFAULT_VERTEX_REGION, tools: [{ googleSearch: {} }] },
+      config: { region: DEFAULT_VERTEX_REGION, keyFilename, tools: [{ googleSearch: {} }] },
     }),
   };
 }

@@ -22,10 +22,24 @@ export function hasAnthropicSearchTool(config?: SearchConfig): boolean {
   return hasToolType(config?.tools, /^web_search_\d{8}$/);
 }
 
+export function getOpenAiSearchToolType(tools: unknown) {
+  if (hasToolType(tools, /^web_search(?:_2025_08_26)?$/)) {
+    return 'web_search';
+  }
+  if (hasToolType(tools, /^web_search_preview(?:_2025_03_11)?$/)) {
+    return 'web_search_preview';
+  }
+  return undefined;
+}
+
 export function hasResponsesSearchTool(config?: SearchConfig, system = 'openai'): boolean {
   const { tools, tool_choice } = { ...config, ...config?.passthrough };
-  const pattern = system === 'xai' ? /^web_search$/ : /^web_search(?:_preview)?$/;
-  return tool_choice !== 'none' && hasToolType(tools, pattern);
+  return (
+    tool_choice !== 'none' &&
+    (system === 'xai'
+      ? hasToolType(tools, /^web_search$/)
+      : Boolean(getOpenAiSearchToolType(tools)))
+  );
 }
 
 export function isChatSearchModel(model: string, passthrough?: object): boolean {
