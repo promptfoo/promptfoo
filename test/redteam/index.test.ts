@@ -623,6 +623,8 @@ describe('synthesize', () => {
 
       expect(mockProvider.callApi).toHaveBeenCalledWith(
         expect.stringContaining('Required keys: "user_message", "retrieved_context"'),
+        undefined,
+        { abortSignal: expect.any(AbortSignal) },
       );
       expect(result.injectVar).toBe(MULTI_INPUT_VAR);
       expect(result.testCases).toEqual([
@@ -1079,8 +1081,9 @@ describe('synthesize', () => {
       );
 
       expect(strategyTestCase).toBeDefined();
-      expect(mockProvider.callApi).toHaveBeenCalledWith(expect.stringContaining(strategyPayload));
-      expect(mockProvider.callApi).not.toHaveBeenCalledWith(expect.stringContaining(stalePayload));
+      const generationPrompts = mockProvider.callApi.mock.calls.map(([prompt]) => prompt);
+      expect(generationPrompts).toContainEqual(expect.stringContaining(strategyPayload));
+      expect(generationPrompts).not.toContainEqual(expect.stringContaining(stalePayload));
       expect(strategyTestCase?.vars?.document).toEqual(
         expect.stringMatching(
           /^data:application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document;base64,/,
@@ -1460,6 +1463,37 @@ describe('synthesize', () => {
         expect(tc.metadata?.pluginConfig).toEqual({ someConfig: 'value' });
         expect(tc.metadata?.pluginId).toBe('contracts');
       });
+    });
+
+    it('does not start another strategy after an active strategy is cancelled', async () => {
+      const controller = new AbortController();
+      const first = vi.fn(async () => {
+        controller.abort();
+        return [];
+      });
+      const second = vi.fn().mockResolvedValue([]);
+      const strategies = [
+        { id: 'first-strategy', action: first },
+        { id: 'second-strategy', action: second },
+      ];
+      vi.spyOn(Strategies, 'find').mockImplementation((predicate) => strategies.find(predicate));
+      const plugin = vi.fn().mockResolvedValue([{ vars: { query: 'example' } }]);
+      vi.spyOn(Plugins, 'find').mockReturnValue({ action: plugin, key: 'mockPlugin' });
+
+      await expect(
+        synthesize({
+          abortSignal: controller.signal,
+          language: 'en',
+          numTests: 1,
+          plugins: [{ id: 'test-plugin', numTests: 1 }],
+          prompts: ['Test prompt'],
+          strategies: strategies.map(({ id }) => ({ id })),
+          targetIds: ['test-provider'],
+        }),
+      ).rejects.toThrow('Operation cancelled');
+
+      expect(first).toHaveBeenCalledOnce();
+      expect(second).not.toHaveBeenCalled();
     });
 
     it('should handle strategies that return undefined test cases', async () => {

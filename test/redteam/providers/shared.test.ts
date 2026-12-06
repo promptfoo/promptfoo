@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
+import { withProviderCleanup } from '../../../src/providers/lifecycle';
 import { PromptfooChatCompletionProvider } from '../../../src/providers/promptfoo';
 import {
   ATTACKER_MODEL,
@@ -245,6 +246,45 @@ describe('shared redteam provider utilities', () => {
       expect(mockedLoadApiProviders).toHaveBeenCalledWith(['test-provider']);
     });
 
+    it.each(['getProvider', 'getGradingProvider'] as const)(
+      'cleans newly configured %s providers after success and failure',
+      async (method) => {
+        for (const fail of [false, true]) {
+          const provider = createMockProvider({ cleanup: true });
+          const unused = createMockProvider({ cleanup: true });
+          mockedLoadApiProviders.mockResolvedValue([provider, unused]);
+          const operation = withProviderCleanup(async () => {
+            expect(await redteamProviderManager[method]({ provider: 'owned' })).toBe(provider);
+            expect(provider.cleanup).not.toHaveBeenCalled();
+            if (fail) {
+              throw new Error('evaluation failed');
+            }
+          });
+          if (fail) {
+            await expect(operation).rejects.toThrow('evaluation failed');
+          } else {
+            await operation;
+          }
+          expect(provider.cleanup).toHaveBeenCalledOnce();
+          expect(unused.cleanup).toHaveBeenCalledOnce();
+        }
+      },
+    );
+
+    it.each([
+      ['setProvider', 'getProvider'],
+      ['setGradingProvider', 'getGradingProvider'],
+    ] as const)('keeps supplied and %s cached providers caller-owned', async (setter, getter) => {
+      const provider = createMockProvider({ cleanup: true });
+      mockedLoadApiProviders.mockResolvedValue([provider]);
+      await redteamProviderManager[setter]('cached');
+      await withProviderCleanup(async () => {
+        expect(await redteamProviderManager[getter]({ provider })).toBe(provider);
+        expect(await redteamProviderManager[getter]({})).toBe(provider);
+      });
+      expect(provider.cleanup).not.toHaveBeenCalled();
+    });
+
     it('loads configured providers through an injected provider loader', async () => {
       const injectedLoader = vi.fn().mockResolvedValue([mockApiProvider]);
       const restoreLoader = setRedteamProviderLoader(injectedLoader);
@@ -434,26 +474,41 @@ describe('shared redteam provider utilities', () => {
       });
     });
 
-    it('does not replace a working cache when preloading a new variant fails', async () => {
-      const oldProvider = createMockProvider({ id: 'old-provider' });
-      const newProvider = createMockProvider({ id: 'new-provider' });
-      mockedLoadApiProviders
-        .mockResolvedValueOnce([oldProvider])
-        .mockResolvedValueOnce([oldProvider])
-        .mockResolvedValueOnce([newProvider])
-        .mockRejectedValueOnce(new Error('json-only load failed'));
+    it.each([
+      ['setProvider', 'getProvider'],
+      ['setGradingProvider', 'getGradingProvider'],
+    ] as const)(
+      '%s cleans discarded providers and preserves both cached variants after failure',
+      async (setter, getter) => {
+        const oldProvider = createMockProvider({ cleanup: true });
+        const oldJsonProvider = createMockProvider({ cleanup: true });
+        const newProvider = createMockProvider({ cleanup: true });
+        const unused = createMockProvider({ cleanup: true });
+        const preloadError = new Error('json-only load failed');
+        newProvider.cleanup!.mockRejectedValueOnce(new Error('cleanup failed'));
+        mockedLoadApiProviders
+          .mockResolvedValueOnce([oldProvider])
+          .mockResolvedValueOnce([oldJsonProvider])
+          .mockResolvedValueOnce([newProvider, unused, newProvider, unused])
+          .mockRejectedValueOnce(preloadError);
 
-      await redteamProviderManager.setProvider('old-provider');
-      await expect(redteamProviderManager.setProvider('new-provider')).rejects.toThrow(
-        'json-only load failed',
-      );
+        await redteamProviderManager[setter]('old-provider');
+        await expect(redteamProviderManager[setter]('new-provider')).rejects.toBe(preloadError);
 
-      expect(await redteamProviderManager.getProviderSelection()).toMatchObject({
-        provider: oldProvider,
-        source: 'cache',
-        persistableId: 'old-provider',
-      });
-    });
+        expect(newProvider.cleanup).toHaveBeenCalledOnce();
+        expect(unused.cleanup).toHaveBeenCalledOnce();
+        expect(await redteamProviderManager[getter]({})).toBe(oldProvider);
+        expect(await redteamProviderManager[getter]({ jsonOnly: true })).toBe(oldJsonProvider);
+        expect(oldProvider.cleanup).not.toHaveBeenCalled();
+        expect(oldJsonProvider.cleanup).not.toHaveBeenCalled();
+        if (setter === 'setProvider') {
+          expect(await redteamProviderManager.getProviderSelection()).toMatchObject({
+            source: 'cache',
+            persistableId: 'old-provider',
+          });
+        }
+      },
+    );
 
     it('loads the built-in default without consulting stale cliState', async () => {
       setCliStateConfig({ redteam: { provider: 'stale-provider' } });

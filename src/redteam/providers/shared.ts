@@ -5,6 +5,7 @@ import { shouldAttemptRemoteBlobUpload } from '../../blobs/remoteUpload';
 import cliState from '../../cliState';
 import { getEnvBool } from '../../envars';
 import logger from '../../logger';
+import { cleanupProvider, trackProvider } from '../../providers/lifecycle';
 import { OpenAiChatCompletionProvider } from '../../providers/openai/chat';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
 import {
@@ -137,36 +138,69 @@ export function resetRedteamProviderLoader(): void {
   redteamProviderLoader = defaultRedteamProviderLoader;
 }
 
+async function cleanupDiscardedProvider(provider: ApiProvider): Promise<void> {
+  try {
+    await cleanupProvider(provider);
+  } catch (error) {
+    logger.warn('Failed to clean up a discarded provider', { error });
+  }
+}
+
 async function loadRedteamProvider({
   provider,
   jsonOnly = false,
   preferSmallModel = false,
   purpose = 'redteam',
+  cache = false,
 }: {
+  cache?: boolean;
   provider?: RedteamFileConfig['provider'];
   jsonOnly?: boolean;
   preferSmallModel?: boolean;
   purpose?: 'redteam' | 'grading';
 } = {}) {
-  let ret;
-  const redteamProvider = provider;
-  if (isApiProvider(redteamProvider)) {
-    logger.debug(`Using ${purpose} provider: ${redteamProvider}`);
-    ret = redteamProvider;
-  } else if (typeof redteamProvider === 'string' || isProviderOptions(redteamProvider)) {
-    logger.debug(`Loading ${purpose} provider`, { provider: redteamProvider });
-    ret = (await redteamProviderLoader([redteamProvider]))[0];
-  } else {
-    const defaultModel = preferSmallModel ? ATTACKER_MODEL_SMALL : ATTACKER_MODEL;
-    logger.debug(`Using default ${purpose} provider: ${defaultModel}`);
-    ret = new OpenAiChatCompletionProvider(defaultModel, {
-      config: {
-        temperature: TEMPERATURE,
-        response_format: jsonOnly ? { type: 'json_object' } : undefined,
-      },
-    });
+  if (isApiProvider(provider)) {
+    logger.debug(`Using ${purpose} provider: ${provider}`);
+    return provider;
   }
-  return ret;
+  if (typeof provider === 'string' || isProviderOptions(provider)) {
+    logger.debug(`Loading ${purpose} provider`, { provider });
+    const [first, ...rest] = await redteamProviderLoader([provider]);
+    invariant(first, `No ${purpose} provider was loaded`);
+    // A provider file may instantiate multiple entries even though only the first is selected.
+    const selected = cache ? first : trackProvider(first);
+    const unused = new Set(rest);
+    unused.delete(first);
+    await Promise.all([...unused].map(cleanupDiscardedProvider));
+    return selected;
+  }
+
+  const defaultModel = preferSmallModel ? ATTACKER_MODEL_SMALL : ATTACKER_MODEL;
+  logger.debug(`Using default ${purpose} provider: ${defaultModel}`);
+  const loaded = new OpenAiChatCompletionProvider(defaultModel, {
+    config: {
+      temperature: TEMPERATURE,
+      response_format: jsonOnly ? { type: 'json_object' } : undefined,
+    },
+  });
+  return cache ? loaded : trackProvider(loaded);
+}
+
+async function loadCachedProviderVariants(
+  provider: RedteamFileConfig['provider'],
+  purpose: 'redteam' | 'grading',
+): Promise<[ApiProvider, ApiProvider]> {
+  if (isApiProvider(provider)) {
+    return [provider, provider];
+  }
+  const options = { cache: true, provider, purpose };
+  const loaded = await loadRedteamProvider(options);
+  try {
+    return [loaded, await loadRedteamProvider({ ...options, jsonOnly: true })];
+  } catch (error) {
+    await cleanupDiscardedProvider(loaded);
+    throw error;
+  }
 }
 
 class RedteamProviderManager {
@@ -212,8 +246,10 @@ class RedteamProviderManager {
     // Do not publish a partially replaced cache. Both variants and the spec must
     // describe the same provider selection or callers can route different phases
     // of one generation run to different backends.
-    const loadedProvider = await loadRedteamProvider({ provider });
-    const loadedJsonOnlyProvider = await loadRedteamProvider({ provider, jsonOnly: true });
+    const [loadedProvider, loadedJsonOnlyProvider] = await loadCachedProviderVariants(
+      provider,
+      'redteam',
+    );
 
     this.providerSpec =
       typeof provider === 'string' || isProviderOptions(provider) ? provider : undefined;
@@ -377,16 +413,18 @@ class RedteamProviderManager {
 
   async setMultilingualProvider(provider: RedteamFileConfig['provider']) {
     // For multilingual, prefer a provider configured for structured JSON output
-    this.multilingualProvider = await loadRedteamProvider({ provider, jsonOnly: true });
+    this.multilingualProvider = await loadRedteamProvider({
+      cache: true,
+      provider,
+      jsonOnly: true,
+    });
   }
 
   async setGradingProvider(provider: RedteamFileConfig['provider']) {
-    this.gradingProvider = await loadRedteamProvider({ provider, purpose: 'grading' });
-    this.gradingJsonOnlyProvider = await loadRedteamProvider({
+    [this.gradingProvider, this.gradingJsonOnlyProvider] = await loadCachedProviderVariants(
       provider,
-      jsonOnly: true,
-      purpose: 'grading',
-    });
+      'grading',
+    );
   }
 
   async getProvider({
