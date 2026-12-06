@@ -1,142 +1,46 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { getDb } from '../../../src/database';
+import { evalsTable } from '../../../src/database/tables';
+import { runDbMigrations } from '../../../src/migrate';
 import { createApp } from '../../../src/server/server';
+import { getTraceStore } from '../../../src/tracing/store';
 import { setupTestServer } from '../../util/testServer';
 
-// Mock dependencies
-vi.mock('../../../src/tracing/store');
+const api = setupTestServer(createApp, runDbMigrations);
+const root = '/api/traces/';
+afterEach(() => vi.restoreAllMocks());
 
-// Import after mocking
-import { getTraceStore } from '../../../src/tracing/store';
+it('lists only the selected evaluation’s traces and fetches the requested trace with its spans', async () => {
+  const store = getTraceStore();
+  const db = await getDb();
+  await db
+    .insert(evalsTable)
+    .values(['target', 'other'].map((id) => ({ id, config: {}, results: {} })));
+  const chosen = { traceId: 'chosen', evaluationId: 'target', testCaseId: 'test-2' };
+  const sibling = { ...chosen, traceId: 'sibling', testCaseId: 'test-1' };
+  const span = { spanId: 'request', name: 'api-call', startTime: 1000, endTime: 1100 };
+  await store.createTrace({ ...chosen, traceId: 'unrelated', evaluationId: 'other' });
+  await store.createTrace(sibling);
+  await store.createTrace(chosen);
+  await store.addSpans(chosen.traceId, [span]);
+  const list = await api.get(root + 'evaluation/target').expect(200);
+  expect(list.body.traces).toHaveLength(2);
+  expect(list.body.traces).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ ...sibling, spans: [] }),
+      expect.objectContaining({ ...chosen, spans: [expect.objectContaining(span)] }),
+    ]),
+  );
+  const detail = await api.get(root + 'chosen').expect(200);
+  expect(detail.body.trace).toMatchObject({ ...chosen, spans: [span] });
+  await api.get(root + 'evaluation/unknown').expect(200, { traces: [] });
+  await api.get(root + 'unknown').expect(404, { error: 'Trace not found' });
+});
 
-const mockedGetTraceStore = vi.mocked(getTraceStore);
-
-describe('Traces Routes', () => {
-  let mockGetTracesByEvaluation: ReturnType<typeof vi.fn>;
-  let mockGetTrace: ReturnType<typeof vi.fn>;
-
-  const api = setupTestServer(createApp);
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-
-    // Setup mock trace store methods
-    mockGetTracesByEvaluation = vi.fn();
-    mockGetTrace = vi.fn();
-
-    mockedGetTraceStore.mockReturnValue({
-      getTracesByEvaluation: mockGetTracesByEvaluation,
-      getTrace: mockGetTrace,
-    } as any);
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  describe('GET /api/traces/evaluation/:evaluationId', () => {
-    it('should return traces array when traces exist', async () => {
-      const mockTraces = [
-        {
-          id: '1',
-          traceId: 'trace-1',
-          evaluationId: 'eval-123',
-          testCaseId: 'test-1',
-          spans: [],
-        },
-        {
-          id: '2',
-          traceId: 'trace-2',
-          evaluationId: 'eval-123',
-          testCaseId: 'test-2',
-          spans: [],
-        },
-      ];
-
-      mockGetTracesByEvaluation.mockResolvedValue(mockTraces);
-
-      const response = await api.get('/api/traces/evaluation/eval-123');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        traces: mockTraces,
-      });
-      expect(mockGetTracesByEvaluation).toHaveBeenCalledWith('eval-123');
-    });
-
-    it('should return empty array when no traces found', async () => {
-      mockGetTracesByEvaluation.mockResolvedValue([]);
-
-      const response = await api.get('/api/traces/evaluation/eval-456');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        traces: [],
-      });
-      expect(mockGetTracesByEvaluation).toHaveBeenCalledWith('eval-456');
-    });
-
-    it('should return 500 on database error', async () => {
-      mockGetTracesByEvaluation.mockRejectedValue(new Error('Database connection failed'));
-
-      const response = await api.get('/api/traces/evaluation/eval-789');
-
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({
-        error: 'Failed to fetch traces',
-      });
-    });
-  });
-
-  describe('GET /api/traces/:traceId', () => {
-    it('should return trace when found', async () => {
-      const mockTrace = {
-        id: '1',
-        traceId: 'trace-abc',
-        evaluationId: 'eval-123',
-        testCaseId: 'test-1',
-        spans: [
-          {
-            id: 'span-1',
-            spanId: 'span-123',
-            name: 'api-call',
-            startTime: 1234567890,
-            endTime: 1234567900,
-          },
-        ],
-      };
-
-      mockGetTrace.mockResolvedValue(mockTrace);
-
-      const response = await api.get('/api/traces/trace-abc');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        trace: mockTrace,
-      });
-      expect(mockGetTrace).toHaveBeenCalledWith('trace-abc');
-    });
-
-    it('should return 404 when trace not found', async () => {
-      mockGetTrace.mockResolvedValue(null);
-
-      const response = await api.get('/api/traces/trace-nonexistent');
-
-      expect(response.status).toBe(404);
-      expect(response.body).toEqual({
-        error: 'Trace not found',
-      });
-      expect(mockGetTrace).toHaveBeenCalledWith('trace-nonexistent');
-    });
-
-    it('should return 500 on database error', async () => {
-      mockGetTrace.mockRejectedValue(new Error('Database connection failed'));
-
-      const response = await api.get('/api/traces/trace-error');
-
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({
-        error: 'Failed to fetch trace',
-      });
-    });
-  });
+it('reports lookup failures without exposing database details', async () => {
+  const error = new Error('private database details');
+  vi.spyOn(getTraceStore(), 'getTracesByEvaluation').mockRejectedValue(error);
+  vi.spyOn(getTraceStore(), 'getTrace').mockRejectedValue(error);
+  await api.get(root + 'evaluation/target').expect(500, { error: 'Failed to fetch traces' });
+  await api.get(root + 'chosen').expect(500, { error: 'Failed to fetch trace' });
 });
