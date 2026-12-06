@@ -99,10 +99,12 @@ function normalizeFilePath(filePath: string): string {
   return filePath;
 }
 
+const ASSERTION_METHOD = new RegExp(`\\.(?:${JAVASCRIPT_EXTENSIONS.join('|')}|py|rb):(.*)`, 'is');
+
 /**
  * Extracts the file path and optional function name from a `file://` URL.
  *
- * Splits at the **last** `:` rather than the first so Windows drive-letter
+ * By default, splits at the **last** `:` rather than the first so Windows drive-letter
  * prefixes (`C:`, `D:`, ...) are preserved in `filePath`. The `lastColonIndex
  * > 1` guard prevents splitting at a leading drive-letter colon (`file://C:`
  * with no function name) or at the empty-path edge case (`file://:fn`). Only
@@ -117,15 +119,29 @@ function normalizeFilePath(filePath: string): string {
  *   `file://2026-05-27T12:00:00.js`   → `{ filePath: '2026-05-27T12:00:00.js' }` (colon is part of path)
  *
  * @param fileUrl The `file://` URL.
+ * @param context Assertions also accept Ruby files and method names containing colons.
  * @returns The file path and optional function name.
  * @throws If `fileUrl` does not start with `file://`.
  */
-export function parseFileUrl(fileUrl: string): { filePath: string; functionName?: string } {
+export function parseFileUrl(
+  fileUrl: string,
+  context?: 'assertion',
+): { filePath: string; functionName?: string } {
   if (!fileUrl.startsWith('file://')) {
     throw new Error('URL must start with file://');
   }
 
   const urlWithoutProtocol = fileUrl.slice('file://'.length);
+  if (context === 'assertion') {
+    // Split after the script extension to keep names like MyModule::Nested.grade intact.
+    const functionName = ASSERTION_METHOD.exec(path.basename(urlWithoutProtocol))?.[1];
+    if (functionName !== undefined) {
+      const filePath = urlWithoutProtocol.slice(0, -(functionName.length + 1));
+      return { filePath: normalizeFilePath(filePath), functionName };
+    }
+    return { filePath: normalizeFilePath(urlWithoutProtocol) };
+  }
+
   const lastColonIndex = urlWithoutProtocol.lastIndexOf(':');
 
   if (lastColonIndex > 1) {
