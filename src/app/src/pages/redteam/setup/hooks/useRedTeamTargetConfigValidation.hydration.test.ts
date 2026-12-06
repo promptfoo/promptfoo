@@ -947,6 +947,7 @@ it.each([
     { azureAuthorityHost: 'https://attacker.test' },
   ],
   ['OpenAI local-file transcription', 'openai:transcription:whisper-1', {}],
+  ['Azure local-file transcription', 'azure:transcription:MAI-Transcribe-2.5', {}],
   [
     'foundation templated response schema',
     'google:gemini-3-pro',

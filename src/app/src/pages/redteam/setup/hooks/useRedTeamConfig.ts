@@ -1076,6 +1076,7 @@ const hasExecutableTargetConfig = (target: Config['target'] | undefined): boolea
     target.config.tool_resources !== undefined ||
     (STRUCTURED_FOUNDATION_PROVIDER_TYPES.includes(getProviderType(target.id) ?? '') &&
       (target.id.startsWith('openai:transcription') ||
+        target.id.startsWith('azure:transcription') ||
         [
           'apiBaseUrl',
           'apiHost',
