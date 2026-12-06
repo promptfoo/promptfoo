@@ -119,7 +119,9 @@ export default function ModelAuditResult() {
   }, [scan]);
 
   const severityCounts = useSeverityCounts(scan?.results?.issues);
-  const hasFindings = scan ? scan.hasErrors || hasModelAuditFindings(scan.results) : false;
+  const hasFindings = scan
+    ? scan.hasErrors || hasModelAuditFindings(scan.results, scan.failedChecks)
+    : false;
 
   if (isLoading) {
     return (
