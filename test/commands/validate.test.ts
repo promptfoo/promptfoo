@@ -105,7 +105,9 @@ it('validates the default file and honors an explicit file without calling the t
     code: 0,
     info: expect.stringContaining('Configuration is valid'),
   });
-  const invalid = config({ ...cfg, evaluateOptions: { maxConcurrency: 'wrong' } }, 'bad.json');
+  const invalid = config({ ...cfg, evaluateOptions: { maxConcurrency: 'wrong' } }, 'bad.json')
+    .split(path.sep)
+    .join('/');
   const result = await run('config', '-c', invalid);
   expect(result.code).toBe(1);
   expect(result.error).toContain('Configuration validation error');

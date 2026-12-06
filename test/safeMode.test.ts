@@ -79,9 +79,11 @@ it('blocks inline assertions while allowing functions and actual file callbacks'
     expect(result.reason).toContain('file://');
     expect(await transform((output) => String(output) + '!', 'test', context)).toBe('test!');
     const direct = (output: string) => output === 'correct';
-    for (const callback of [direct, 'file://' + file]) {
-      expect((await grade(callback)).pass).toBe(true);
-      expect((await grade(callback, 'wrong')).pass).toBe(false);
-    }
+    await cliState.withBasePath(dir, async () => {
+      for (const callback of [direct, 'file://grader.cjs']) {
+        expect((await grade(callback)).pass).toBe(true);
+        expect((await grade(callback, 'wrong')).pass).toBe(false);
+      }
+    });
   });
 });
