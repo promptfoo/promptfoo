@@ -14,7 +14,7 @@ import {
 } from '../database/tables';
 import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
-import Eval, { createEvalId, insertEvalDatasetAndTags, insertEvalPrompts } from '../models/eval';
+import Eval, { insertEval, insertEvalDatasetAndTags, insertEvalPrompts } from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
 import { getStripFlags } from '../models/evalResult';
 import {
@@ -51,30 +51,24 @@ export async function writeResultsToDatabase(
   createdAt: Date = new Date(),
 ): Promise<string> {
   createdAt = createdAt || (results.timestamp ? new Date(results.timestamp) : new Date());
-  const evalId = createEvalId(createdAt);
   const db = await getDb();
 
-  await db.transaction(async (tx) => {
-    await tx
-      .insert(evalsTable)
-      .values({
-        id: evalId,
-        createdAt: createdAt.getTime(),
-        author: getAuthor(),
-        description: config.description,
-        config: sanitizeTracingConfigForPersistence(config),
-        results,
-        isRedteam: config.redteam !== undefined,
-      })
-      .onConflictDoNothing()
-      .run();
+  const evalId = await db.transaction(async (tx) => {
+    const id = await insertEval(tx, {
+      createdAt: createdAt.getTime(),
+      author: getAuthor(),
+      description: config.description,
+      config: sanitizeTracingConfigForPersistence(config),
+      results,
+      isRedteam: config.redteam !== undefined,
+    });
 
-    logger.debug(`Inserting eval ${evalId}`);
+    logger.debug(`Inserting eval ${id}`);
 
     // Record prompt relation
     invariant(results.table, 'Table is required');
 
-    await insertEvalPrompts(tx, evalId, results.table.head.prompts);
+    await insertEvalPrompts(tx, id, results.table.head.prompts);
 
     // Record dataset relation
     const datasetId = sha256(JSON.stringify(config.tests || []));
@@ -90,7 +84,8 @@ export async function writeResultsToDatabase(
       );
     }
 
-    await insertEvalDatasetAndTags(tx, evalId, { id: datasetId, tests: testsForStorage }, config);
+    await insertEvalDatasetAndTags(tx, id, { id: datasetId, tests: testsForStorage }, config);
+    return id;
   });
 
   notifyEvaluationChanged(evalId);
