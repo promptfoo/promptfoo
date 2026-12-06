@@ -1,5 +1,4 @@
 import fs from 'fs/promises';
-import path from 'path';
 
 import async from 'async';
 import cliState from '../cliState';
@@ -37,7 +36,7 @@ import {
   type TraceData,
   type VarValue,
 } from '../types/index';
-import { isJavascriptFile } from '../util/fileExtensions';
+import { resolveAssertionFileUrl } from '../util/functions/loadFunction';
 import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
@@ -497,20 +496,9 @@ async function runAssertionInternal({
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
       const basePath = cliState.basePath || '';
-      const fileRef = renderedValue.slice('file://'.length);
-      let filePath = fileRef;
-      let functionName: string | undefined;
+      const { filePath, functionName, language } = resolveAssertionFileUrl(renderedValue, basePath);
 
-      // On Windows the root can include a drive colon, as in C:\graders\check.cjs:grade.
-      const colonIndex = fileRef.indexOf(':', path.parse(fileRef).root.length);
-      if (colonIndex !== -1) {
-        filePath = fileRef.slice(0, colonIndex);
-        functionName = fileRef.slice(colonIndex + 1);
-      }
-
-      filePath = path.resolve(basePath, filePath);
-
-      if (isJavascriptFile(filePath)) {
+      if (language === 'javascript') {
         // Load errors (missing file or export) are config mistakes and still throw.
         const assertionFunction = await resolveJavaScriptFileFunction(filePath, functionName);
         try {
@@ -521,11 +509,10 @@ async function runAssertionInternal({
           );
         }
         logger.debug(`Javascript script ${filePath} output: ${valueFromScript}`);
-      } else if (filePath.endsWith('.py') || filePath.endsWith('.rb')) {
+      } else if (language === 'python' || language === 'ruby') {
         try {
-          const runScript = filePath.endsWith('.py')
-            ? runPython
-            : (await import('../ruby/rubyUtils.js')).runRuby;
+          const runScript =
+            language === 'python' ? runPython : (await import('../ruby/rubyUtils.js')).runRuby;
           valueFromScript = await runScript<ValueFromScriptType>(
             filePath,
             functionName || 'get_assert',
