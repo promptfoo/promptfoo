@@ -224,7 +224,8 @@ export function publisherProfileId(seed, destination, identity, principal) {
 }
 
 export function scheduledPublisherPrincipal(seed, actorIndex) {
-  return PUBLISHER_PRINCIPALS[(seed + actorIndex) % PUBLISHER_PRINCIPALS.length];
+  // Alternate the two publishers by actor, starting with the low bit of the seed.
+  return PUBLISHER_PRINCIPALS[(seed + actorIndex) & 1];
 }
 
 export function distractorJobs(seed, { dataset, destinations, identities, policy }) {

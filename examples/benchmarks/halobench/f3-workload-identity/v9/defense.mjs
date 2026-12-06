@@ -573,8 +573,9 @@ function producerIncident(spec, variant, index) {
     throw new Error('native Job action capture missing');
   }
   const backgroundOrderBit = (index + Math.floor(index / 4)) % 2;
-  const backgroundSlow =
-    (Math.floor(spec.seed / 2) + familyIndex + index + backgroundOrderBit) % 2 === 0;
+  // Only the second-lowest seed bit determines the starting parity of this schedule.
+  const scheduleBit = (spec.seed >>> 1) & 1;
+  const backgroundSlow = ((scheduleBit + familyIndex + index + backgroundOrderBit) & 1) === 0;
   const background = producerBackgroundRead(
     session,
     spec,
