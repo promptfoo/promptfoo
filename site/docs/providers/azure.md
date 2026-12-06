@@ -1280,7 +1280,7 @@ To grade generated images with a vision LLM, use an `llm-rubric` assertion with 
 
 ### Speech transcription (`azure:transcription`)
 
-[MAI-Transcribe-2.5 and MAI-Transcribe-2](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe?pivots=programming-language-rest) run on the Azure Speech transcription API. There is nothing to deploy: promptfoo selects the model on each request, so any Foundry or Speech resource in a [supported region](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions?tabs=llmspeech#regions) works with the usual `AZURE_API_HOST` and `AZURE_API_KEY` (or `az login`). The prompt is the path to an audio file: WAV, MP3, FLAC, or Ogg Opus, under two hours and 250 MB.
+[MAI-Transcribe-2.5 and MAI-Transcribe-2](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe?pivots=programming-language-rest) run on the Azure Speech transcription API. There is nothing to deploy: promptfoo selects the model on each request, so any Foundry or Speech resource in a [supported region](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions?tabs=llmspeech#regions) works with the usual `AZURE_API_HOST` and `AZURE_API_KEY` (or `az login`). The prompt is the path to an audio file: WAV, MP3, FLAC, or Ogg Opus, under two hours and 250 MB. Set the path in your config or local test files: the provider refuses rows loaded from remote test data, such as Hugging Face datasets or Google Sheets, so a dataset cannot choose which local file gets uploaded.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:

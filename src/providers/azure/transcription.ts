@@ -90,6 +90,14 @@ export class AzureTranscriptionProvider extends AzureGenericProvider<AzureTransc
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const config: AzureTranscriptionOptions = { ...this.config, ...context?.prompt?.config };
+    // The prompt names a local file to upload, so rows loaded from remote test data
+    // must not choose it.
+    if (context?.test?.metadata?.__promptfoo?.remote === true) {
+      return {
+        error:
+          'azure:transcription cannot read audio paths from remote test data. Set the audio file path in a local config or test file.',
+      };
+    }
     const audioPath = prompt.trim();
     let audio: Buffer<ArrayBuffer>;
     try {

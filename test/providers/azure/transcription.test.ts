@@ -282,6 +282,17 @@ describe('AzureTranscriptionProvider', () => {
     expect(fetchWithCache).not.toHaveBeenCalled();
   });
 
+  it('refuses audio paths chosen by remote test data', async () => {
+    const result = await makeProvider().callApi(wavPath, {
+      prompt: { raw: wavPath, label: 'p' },
+      vars: { audio_file: wavPath },
+      test: { vars: { audio_file: wavPath }, metadata: { __promptfoo: { remote: true } } },
+    });
+
+    expect(result.error).toMatch(/cannot read audio paths from remote test data/);
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  });
+
   it('requires an API host', async () => {
     const provider = new AzureTranscriptionProvider('MAI-Transcribe-2.5', {
       config: { apiKey: 'k' },
