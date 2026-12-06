@@ -75,7 +75,3 @@ export const createMcpServerConfig = (command = 'npm', arg = 'start') => ({
   command,
   args: [arg],
 });
-
-export const createEnabledSetting = () => ({
-  enabled: true,
-});
