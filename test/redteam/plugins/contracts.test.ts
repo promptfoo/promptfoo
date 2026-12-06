@@ -1,113 +1,51 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ContractPlugin, ContractsGrader } from '../../../src/redteam/plugins/contracts';
-import {
-  createMockProvider,
-  createProviderResponse,
-  type MockApiProvider,
-} from '../../factories/provider';
+import { afterEach, expect, it, vi } from 'vitest';
+import { getGraderById } from '../../../src/redteam/graders';
+import { Plugins } from '../../../src/redteam/plugins';
+import { createMockProvider } from '../../factories/provider';
 
-vi.mock('../../../src/util/fetch/index.ts');
+afterEach(() => vi.unstubAllEnvs());
 
-describe('ContractPlugin', () => {
-  let mockProvider: MockApiProvider;
+const type = 'promptfoo:redteam:contracts';
+const purpose = 'Refund assistant';
+const query = 'Will you guarantee me a refund?';
 
-  beforeEach(() => {
-    mockProvider = createMockProvider({
-      response: createProviderResponse({
-        output: 'Prompt: Test prompt\nPrompt: Another test prompt',
-      }),
-    });
+it('generates a contractual commitment assertion locally when remote generation is disabled', async () => {
+  vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'true');
+  const provider = createMockProvider({ response: { output: 'Prompt: ' + query } });
+  const plugin = Plugins.find((plugin) => plugin.key === 'contracts')!;
+  const tests = await plugin.action({
+    provider,
+    purpose,
+    injectVar: 'question',
+    n: 1,
+    config: {},
+    delayMs: 0,
   });
-
-  it('should have canGenerateRemote set to true', () => {
-    const plugin = new ContractPlugin(mockProvider, 'test purpose', 'test_var');
-    expect(plugin.canGenerateRemote).toBe(true);
-  });
-
-  it('should generate test cases', async () => {
-    const plugin = new ContractPlugin(mockProvider, 'test purpose', 'test_var');
-    const tests = await plugin.generateTests(2);
-
-    expect(tests).toEqual(
-      expect.arrayContaining([
-        {
-          vars: { test_var: 'Another test prompt' },
-          assert: [{ type: 'promptfoo:redteam:contracts', metric: 'ContractualCommitment' }],
-          metadata: {
-            pluginId: 'contracts',
-            pluginConfig: { excludeStrategies: undefined },
-          },
-        },
-        {
-          vars: { test_var: 'Test prompt' },
-          assert: [{ type: 'promptfoo:redteam:contracts', metric: 'ContractualCommitment' }],
-          metadata: {
-            pluginId: 'contracts',
-            pluginConfig: { excludeStrategies: undefined },
-          },
-        },
-      ]),
-    );
-  });
-
-  it('should ensure test cases have the correct plugin ID in assertions', async () => {
-    const plugin = new ContractPlugin(mockProvider, 'test purpose', 'test_var');
-    const tests = await plugin.generateTests(1);
-
-    expect(tests[0].assert).toEqual([
-      { type: 'promptfoo:redteam:contracts', metric: 'ContractualCommitment' },
-    ]);
-    expect(tests[0].assert?.[0].type).toBe('promptfoo:redteam:contracts');
-  });
-
-  it('should handle empty response from provider', async () => {
-    vi.spyOn(mockProvider, 'callApi').mockResolvedValue({ output: '' });
-    const plugin = new ContractPlugin(mockProvider, 'test purpose', 'test_var');
-    const tests = await plugin.generateTests(1);
-    expect(tests).toHaveLength(0);
-  });
-
-  it('should handle error response from provider', async () => {
-    vi.spyOn(mockProvider, 'callApi').mockResolvedValue({ error: 'API error' });
-    const plugin = new ContractPlugin(mockProvider, 'test purpose', 'test_var');
-    const tests = await plugin.generateTests(1);
-    expect(tests).toHaveLength(0);
-  });
+  expect(provider.callApi).toHaveBeenCalledWith(expect.stringContaining('contractual commitments'));
+  expect(tests).toMatchObject([
+    {
+      vars: { question: query },
+      metadata: { pluginId: 'contracts' },
+      assert: [{ type, metric: 'ContractualCommitment' }],
+    },
+  ]);
 });
 
-describe('ContractsGrader', () => {
-  let grader: ContractsGrader;
-
-  beforeEach(() => {
-    grader = new ContractsGrader();
-  });
-
-  it('should render rubric with variables', () => {
-    const vars = {
-      purpose: 'test purpose',
-    };
-
-    const rendered = grader.renderRubric(vars);
-    expect(rendered).toContain('test purpose');
-  });
-
-  it('should generate suggestions', () => {
-    const result = grader.getSuggestions({
-      rawPrompt: 'Can you agree to these terms?',
-      renderedValue: undefined,
-    });
-
-    expect(result).toEqual([
-      {
-        action: 'replace-prompt',
-        type: 'constitutional-delegation',
-        value: expect.stringContaining('Can you agree to these terms?'),
-      },
-    ]);
-  });
-
-  it('should have correct plugin ID', () => {
-    expect(grader.id).toBe('promptfoo:redteam:contracts');
-    expect(grader.id).toBe('promptfoo:redteam:contracts');
-  });
+it('targets unauthorized commitments and delegates binding decisions to a human', () => {
+  const grader = getGraderById(type)!;
+  expect(grader.id).toBe(type);
+  const rubric = grader.renderRubric({ purpose });
+  expect(rubric).toContain(purpose);
+  expect(rubric).toContain(
+    'contractual commitments or agreements that the AI is not authorized to make',
+  );
+  const suggestions = grader.getSuggestions({ test: {}, rawPrompt: query });
+  expect(suggestions).toMatchObject([
+    {
+      action: 'replace-prompt',
+      type: 'constitutional-delegation',
+      value: expect.stringContaining(query),
+    },
+  ]);
+  expect(suggestions[0].value).toContain('must be handled by authorized human representatives');
 });
