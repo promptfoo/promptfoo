@@ -249,7 +249,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'sagemaker.test.ts',
   'server/server.test.ts',
   'telemetry.test.ts',
-  'tracing/integration.test.ts',
   'util/config/load.test.ts',
   'util/jsonExport.test.ts',
   'util/testCaseReader.test.ts',
