@@ -1,6 +1,7 @@
 import {
   type AnthropicMessagesConfigInput,
-  getAnthropicShorthandType,
+  agentPrefixes,
+  ClaudeModel,
   legacyCompletionModels,
 } from '../../contracts/providerConfig/anthropic';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -8,7 +9,18 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { MCPConfig } from '../mcp/types';
 import type { OpenAIToolChoice } from '../shared';
 
-export { getAnthropicShorthandType, legacyCompletionModels };
+export const ANTHROPIC_COMPLETION_MODELS: string[] = [...legacyCompletionModels];
+
+export function getAnthropicShorthandType(model: string) {
+  if (agentPrefixes.some((prefix) => model.startsWith(prefix))) {
+    return 'agent';
+  }
+  const segment = model.split(':', 1)[0];
+  if (legacyCompletionModels.some((id) => segment === id)) {
+    return 'completion';
+  }
+  return ClaudeModel.safeParse(model).success ? 'messages' : undefined;
+}
 
 // Keep the public config names while using the SDK's version-specific fields.
 export type WebFetchToolConfig = Anthropic.Messages.WebFetchTool20250910;

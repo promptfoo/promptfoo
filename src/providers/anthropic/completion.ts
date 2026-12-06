@@ -9,7 +9,7 @@ import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
-import { legacyCompletionModels } from './types';
+import { ANTHROPIC_COMPLETION_MODELS } from './types';
 import { formatLegacyCompletionPrompt } from './util';
 
 import type { ProviderResponse } from '../../types/index';
@@ -54,7 +54,7 @@ function getCompletionResponseMetadata(response: CompletionResponse) {
 
 export class AnthropicCompletionProvider extends AnthropicGenericProvider {
   // Anthropic retired these models on July 21, 2025. Keep routing for compatible gateways.
-  static ANTHROPIC_COMPLETION_MODELS: string[] = [...legacyCompletionModels];
+  static ANTHROPIC_COMPLETION_MODELS = ANTHROPIC_COMPLETION_MODELS;
 
   declare config: AnthropicCompletionOptions;
 

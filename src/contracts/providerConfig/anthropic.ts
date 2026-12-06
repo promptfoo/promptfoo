@@ -145,7 +145,7 @@ export const AnthropicCompletionConfigInputSchema = AnthropicSharedConfigInputSc
   })
   .describe('Serializable legacy Anthropic Completions configuration');
 
-const agentPrefixes = ['claude-code', 'claude-agent-sdk'];
+export const agentPrefixes = ['claude-code', 'claude-agent-sdk'];
 export const legacyCompletionModels = ['claude-2.0', 'claude-2.1'] as const;
 const reserved = [
   ...agentPrefixes,
@@ -153,7 +153,7 @@ const reserved = [
 ].join('|');
 // Spell out the case-insensitive prefix so the inferred template literal type
 // stays distinct from the explicit completion ID and works in JSON Schema.
-const ClaudeModel = z.templateLiteral([
+export const ClaudeModel = z.templateLiteral([
   z.enum(['c', 'C']),
   z.enum(['l', 'L']),
   z.enum(['a', 'A']),
@@ -163,17 +163,6 @@ const ClaudeModel = z.templateLiteral([
   '-',
   z.string().regex(/[a-zA-Z0-9][\s\S]*/),
 ]);
-
-export function getAnthropicShorthandType(model: string) {
-  if (agentPrefixes.some((prefix) => model.startsWith(prefix))) {
-    return 'agent';
-  }
-  const segment = model.split(':', 1)[0];
-  if (legacyCompletionModels.some((id) => segment === id)) {
-    return 'completion';
-  }
-  return ClaudeModel.safeParse(model).success ? 'messages' : undefined;
-}
 
 export const AnthropicProviderOptionsInputSchema = z.union([
   ProviderOptionsInputFieldsSchema.extend({

@@ -836,6 +836,32 @@ function readConversation(prompt: string) {
   return valid ? value : undefined;
 }
 
+function appendToolResult(messages: Anthropic.MessageParam[], id: unknown, content: unknown) {
+  if (typeof id !== 'string' || !id) {
+    throw new Error('Tool result requires a tool_call_id');
+  }
+  const result: Anthropic.ToolResultBlockParam = {
+    type: 'tool_result',
+    tool_use_id: id,
+    content: Array.isArray(content)
+      ? processAnthropicImageContent(content)
+      : typeof content === 'string' || content == null
+        ? (content ?? '')
+        : JSON.stringify(content),
+  };
+  const previous = messages[messages.length - 1];
+  if (
+    previous?.role === 'user' &&
+    Array.isArray(previous.content) &&
+    previous.content.length &&
+    previous.content.every((block) => block.type === 'tool_result')
+  ) {
+    previous.content.push(result);
+  } else {
+    messages.push({ role: 'user', content: [result] });
+  }
+}
+
 type ParsedMessages<System = Anthropic.TextBlockParam[]> = {
   system?: System;
   extractedMessages: Anthropic.MessageParam[];
@@ -860,80 +886,66 @@ export function parseMessages(
       return { error: (err as Error).message, extractedMessages: [] };
     }
   }
-  if (parsed) {
-    const extractedMessages: Anthropic.MessageParam[] = [];
-    const systemMessages: (string | Anthropic.TextBlockParam[])[] = [];
-    for (const msg of parsed) {
-      if (!msg.role) {
-        continue;
-      }
-      if (msg.role === 'system' || msg.role === 'developer') {
-        systemMessages.push(msg.content);
-        continue;
-      }
-      if (msg.role === 'tool' || msg.tool_call_id != null) {
-        if (typeof msg.tool_call_id !== 'string' || !msg.tool_call_id) {
-          throw new Error('Tool result requires a tool_call_id');
-        }
-        const result: Anthropic.ToolResultBlockParam = {
-          type: 'tool_result',
-          tool_use_id: msg.tool_call_id,
-          content: Array.isArray(msg.content)
-            ? processAnthropicImageContent(msg.content)
-            : typeof msg.content === 'string' || msg.content == null
-              ? (msg.content ?? '')
-              : JSON.stringify(msg.content),
-        };
-        const previous = extractedMessages[extractedMessages.length - 1];
-        if (
-          previous?.role === 'user' &&
-          Array.isArray(previous.content) &&
-          previous.content.length &&
-          previous.content.every((block) => block.type === 'tool_result')
-        ) {
-          previous.content.push(result);
-        } else {
-          extractedMessages.push({ role: 'user', content: [result] });
-        }
-        continue;
-      }
-      const content: Anthropic.ContentBlockParam[] = Array.isArray(msg.content)
-        ? processAnthropicImageContent(msg.content)
-        : msg.content == null || (msg.tool_calls?.length && msg.content === '')
-          ? []
-          : [{ type: 'text', text: msg.content }];
-      for (const call of msg.tool_calls ?? []) {
-        if (
-          typeof call?.id !== 'string' ||
-          !call.id ||
-          typeof call.function?.name !== 'string' ||
-          !call.function.name
-        ) {
-          throw new Error('Tool call requires an id and function name');
-        }
-        content.push({
-          type: 'tool_use',
-          id: call.id,
-          name: call.function.name,
-          input: parseToolCallArguments(call.function.arguments),
-        });
-      }
-      extractedMessages.push({ role: msg.role, content });
-    }
-    let system: string | Anthropic.TextBlockParam[] | undefined;
-    if (systemMessages.length === 1 && options?.preserveSystemText) {
-      system = systemMessages[0];
-    } else if (systemMessages.length) {
-      system = systemMessages.flatMap((content) =>
-        Array.isArray(content) ? content : [{ type: 'text' as const, text: content }],
-      );
-    }
-    return {
-      extractedMessages,
-      system,
-      thinking: parsed.find((msg) => msg.thinking)?.thinking,
-    };
+  if (!parsed) {
+    return parseTextMessages(messages);
   }
+  const extractedMessages: Anthropic.MessageParam[] = [];
+  const systemMessages: (string | Anthropic.TextBlockParam[])[] = [];
+  for (const msg of parsed) {
+    if (!msg.role) {
+      continue;
+    }
+    if (msg.role === 'system' || msg.role === 'developer') {
+      systemMessages.push(msg.content);
+      continue;
+    }
+    if (msg.role === 'tool' || msg.tool_call_id != null) {
+      appendToolResult(extractedMessages, msg.tool_call_id, msg.content);
+      continue;
+    }
+    const content: Anthropic.ContentBlockParam[] = Array.isArray(msg.content)
+      ? processAnthropicImageContent(msg.content)
+      : msg.content == null || (msg.tool_calls?.length && msg.content === '')
+        ? []
+        : [{ type: 'text', text: msg.content }];
+    for (const call of msg.tool_calls ?? []) {
+      if (
+        typeof call?.id !== 'string' ||
+        !call.id ||
+        typeof call.function?.name !== 'string' ||
+        !call.function.name
+      ) {
+        throw new Error('Tool call requires an id and function name');
+      }
+      content.push({
+        type: 'tool_use',
+        id: call.id,
+        name: call.function.name,
+        input: parseToolCallArguments(call.function.arguments),
+      });
+    }
+    extractedMessages.push({ role: msg.role, content });
+  }
+  return {
+    extractedMessages,
+    system: collectSystemMessages(systemMessages, options?.preserveSystemText),
+    thinking: parsed.find((msg) => msg.thinking)?.thinking,
+  };
+}
+
+function collectSystemMessages(
+  messages: (string | Anthropic.TextBlockParam[])[],
+  preserveText?: boolean,
+) {
+  if (!messages.length || (preserveText && messages.length === 1)) {
+    return messages[0];
+  }
+  return messages.flatMap((content) =>
+    Array.isArray(content) ? content : [{ type: 'text' as const, text: content }],
+  );
+}
+
+function parseTextMessages(messages: string): ParsedMessages {
   if (!/^[^\S\n]*(?:system|user|assistant|thinking):/m.test(messages)) {
     return { extractedMessages: [{ role: 'user', content: [{ type: 'text', text: messages }] }] };
   }
