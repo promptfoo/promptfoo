@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 function readRecord() {
-  const record = stream.read().toString();
+  const record = stream.read(stream.readableLength).toString();
   expect(record).not.toContain('secret-marker');
   return JSON.parse(record);
 }
@@ -344,7 +344,7 @@ it('sends compressed bytes while logging the readable request and response', asy
 });
 
 function readBatch() {
-  const raw = stream.read().toString();
+  const raw = stream.read(stream.readableLength).toString();
   expect(raw).not.toContain('secret-marker');
   return raw
     .trim()
