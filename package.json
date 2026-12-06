@@ -235,6 +235,7 @@
     "tsdown": "0.23.7",
     "typescript": "^7.0.0",
     "vitest": "^5.1.1",
+    "webpack": "5.113.0",
     "yaml": "^2.9.0"
   },
   "optionalDependencies": {
@@ -256,8 +257,6 @@
     "google-auth-library": "^11.3.4",
     "hono": "^4.13.19",
     "natural": "^8.2.6",
-    "node-sql-parser": "^5.4.0",
-    "pdf-parse": "^2.4.5",
     "read-excel-file": "^9.3.19",
     "sharp": "^0.35.5"
   },
@@ -370,6 +369,8 @@
     "@slack/web-api": "*",
     "ibm-cloud-sdk-core": "*",
     "jks-js": "^1.1.5",
+    "node-sql-parser": "*",
+    "pdf-parse": "*",
     "playwright": "*",
     "playwright-extra": "*",
     "puppeteer-extra-plugin-stealth": "*"
@@ -403,6 +404,12 @@
       "optional": true
     },
     "jks-js": {
+      "optional": true
+    },
+    "node-sql-parser": {
+      "optional": true
+    },
+    "pdf-parse": {
       "optional": true
     },
     "playwright": {
