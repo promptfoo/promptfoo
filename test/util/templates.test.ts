@@ -48,6 +48,16 @@ describe('extractVariablesFromTemplate', () => {
     expect(extractVariablesFromTemplate(template)).toEqual(['user.age', 'user.name']);
   });
 
+  it.each([
+    ['城市', '城市列表'],
+    ['城市', 'cities'],
+    ['city', '城市列表'],
+  ])('extracts the iterable from a loop binding %s in %s', (item, iterable) => {
+    const template = `{% for ${item} in ${iterable} %}{{ ${item} }}{% endfor %}`;
+
+    expect(extractVariablesFromTemplate(template)).toEqual([iterable]);
+  });
+
   it('should extract variables from for loops', () => {
     const template = '{% for item in items %}{{ item.name }}{% endfor %}';
     expect(extractVariablesFromTemplate(template)).toEqual(['item.name', 'items']);
