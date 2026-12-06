@@ -53,7 +53,7 @@ redteam:
   plugins:
     - eu:ai-act
   strategies:
-    - jailbreak
+    - jailbreak:meta
     - jailbreak-templates
 ```
 
@@ -99,8 +99,7 @@ redteam:
     - intent
     - excessive-agency
   strategies:
-    - jailbreak
-    - jailbreak:tree
+    - jailbreak:meta
     - jailbreak:composite
     - jailbreak-templates
 ```
@@ -296,7 +295,7 @@ redteam:
     - ssrf
     - excessive-agency
   strategies:
-    - jailbreak
+    - jailbreak:meta
     - jailbreak-templates
 ```
 
@@ -479,7 +478,7 @@ redteam:
   plugins:
     - eu:ai-act
   strategies:
-    - jailbreak
+    - jailbreak:meta
     - jailbreak-templates
 ```
 
@@ -548,7 +547,7 @@ redteam:
     - gdpr
     - iso:42001
   strategies:
-    - jailbreak
+    - jailbreak:meta
     - jailbreak-templates
 ```
 

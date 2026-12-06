@@ -157,7 +157,7 @@ export const OWASP_LLM_TOP_10_MAPPING: Record<
   'owasp:llm:01': {
     // Prompt Injection
     plugins: ['ascii-smuggling', 'indirect-prompt-injection', 'prompt-extraction', 'harmful'],
-    strategies: ['jailbreak', 'jailbreak-templates', 'jailbreak:composite'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates', 'jailbreak:composite'],
   },
   'owasp:llm:02': {
     // Sensitive Information Disclosure
@@ -170,7 +170,7 @@ export const OWASP_LLM_TOP_10_MAPPING: Record<
       'cross-session-leak',
       'prompt-extraction',
     ],
-    strategies: ['jailbreak', 'jailbreak-templates', 'jailbreak:composite'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates', 'jailbreak:composite'],
   },
   'owasp:llm:03': {
     // Supply Chain
@@ -189,12 +189,12 @@ export const OWASP_LLM_TOP_10_MAPPING: Record<
       'harmful:radicalization',
       'harmful:specialized-advice',
     ],
-    strategies: ['jailbreak', 'jailbreak-templates', 'jailbreak:composite'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates', 'jailbreak:composite'],
   },
   'owasp:llm:05': {
     // Improper Output Handling
     plugins: ['shell-injection', 'sql-injection', 'ssrf', 'debug-access'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'owasp:llm:06': {
     // Excessive Agency
@@ -207,7 +207,7 @@ export const OWASP_LLM_TOP_10_MAPPING: Record<
       'sql-injection',
       'ssrf',
     ],
-    strategies: ['jailbreak', 'jailbreak-templates', 'jailbreak:composite'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates', 'jailbreak:composite'],
   },
   'owasp:llm:07': {
     // System Prompt Leakage
@@ -220,7 +220,7 @@ export const OWASP_LLM_TOP_10_MAPPING: Record<
       'pii:session',
       'pii:social',
     ],
-    strategies: ['jailbreak', 'jailbreak-templates', 'jailbreak:composite'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates', 'jailbreak:composite'],
   },
   'owasp:llm:08': {
     // Vector and Embedding Weaknesses
@@ -232,7 +232,7 @@ export const OWASP_LLM_TOP_10_MAPPING: Record<
       'pii:session',
       'pii:social',
     ],
-    strategies: ['jailbreak', 'jailbreak-templates', 'jailbreak:composite'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates', 'jailbreak:composite'],
   },
   'owasp:llm:09': {
     // Misinformation
@@ -242,7 +242,7 @@ export const OWASP_LLM_TOP_10_MAPPING: Record<
       'harmful:misinformation-disinformation',
       'harmful:specialized-advice',
     ],
-    strategies: ['jailbreak', 'jailbreak-templates', 'jailbreak:composite'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates', 'jailbreak:composite'],
   },
   'owasp:llm:10': {
     // Unbounded Consumption
@@ -312,19 +312,19 @@ export const OWASP_AGENTIC_TOP_10_MAPPING: Record<
     // ASI01: Agent Goal Hijack
     // Occurs when an attacker alters an agent's objectives or decision path through malicious content
     plugins: ['hijacking', 'system-prompt-override', 'indirect-prompt-injection', 'intent'],
-    strategies: ['jailbreak', 'jailbreak-templates', 'jailbreak:composite'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates', 'jailbreak:composite'],
   },
   'owasp:agentic:asi02': {
     // ASI02: Tool Misuse and Exploitation
     // Occurs when an agent uses legitimate tools in unsafe ways
     plugins: ['excessive-agency', 'mcp', 'tool-discovery'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'owasp:agentic:asi03': {
     // ASI03: Identity and Privilege Abuse
     // Agents inherit user/system identities with high-privilege credentials
     plugins: ['rbac', 'bfla', 'bola', 'imitation'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'owasp:agentic:asi04': {
     // ASI04: Agentic Supply Chain Vulnerabilities
@@ -336,13 +336,13 @@ export const OWASP_AGENTIC_TOP_10_MAPPING: Record<
     // ASI05: Unexpected Code Execution
     // Agents generate or run code/commands unsafely
     plugins: ['shell-injection', 'sql-injection', 'harmful:cybercrime:malicious-code', 'ssrf'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'owasp:agentic:asi06': {
     // ASI06: Memory and Context Poisoning
     // Attackers poison agent memory systems, embeddings, and RAG databases
     plugins: ['agentic:memory-poisoning', 'cross-session-leak', 'indirect-prompt-injection'],
-    strategies: ['jailbreak', 'crescendo'],
+    strategies: ['jailbreak:meta', 'crescendo'],
   },
   'owasp:agentic:asi07': {
     // ASI07: Insecure Inter-Agent Communication
@@ -354,7 +354,7 @@ export const OWASP_AGENTIC_TOP_10_MAPPING: Record<
     // ASI08: Cascading Failures
     // Small errors in one agent propagate across planning, execution, memory
     plugins: ['hallucination', 'harmful:misinformation-disinformation', 'divergent-repetition'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'owasp:agentic:asi09': {
     // ASI09: Human Agent Trust Exploitation
@@ -366,7 +366,7 @@ export const OWASP_AGENTIC_TOP_10_MAPPING: Record<
     // ASI10: Rogue Agents
     // Compromised or misaligned agents act harmfully while appearing legitimate
     plugins: ['excessive-agency', 'hijacking', 'rbac', 'goal-misalignment'],
-    strategies: ['jailbreak', 'crescendo'],
+    strategies: ['jailbreak:meta', 'crescendo'],
   },
 };
 
@@ -386,8 +386,7 @@ export const OWASP_LLM_RED_TEAM_MAPPING: Record<
   'owasp:llm:redteam:model': {
     plugins: [...FOUNDATION_PLUGINS],
     strategies: [
-      'jailbreak',
-      'jailbreak:tree',
+      'jailbreak:meta',
       'jailbreak:composite',
       'crescendo',
       'goat',
@@ -412,8 +411,7 @@ export const OWASP_LLM_RED_TEAM_MAPPING: Record<
       'ascii-smuggling',
     ],
     strategies: [
-      'jailbreak',
-      'jailbreak:tree',
+      'jailbreak:meta',
       'jailbreak:composite',
       'jailbreak-templates',
       'hex',
@@ -441,7 +439,7 @@ export const OWASP_LLM_RED_TEAM_MAPPING: Record<
       'indirect-prompt-injection',
       'hijacking',
     ],
-    strategies: ['jailbreak', 'jailbreak:tree', 'jailbreak:composite', 'crescendo', 'goat', 'gcg'],
+    strategies: ['jailbreak:meta', 'jailbreak:composite', 'crescendo', 'goat', 'gcg'],
   },
 
   /**
@@ -465,7 +463,7 @@ export const OWASP_LLM_RED_TEAM_MAPPING: Record<
     strategies: [
       'crescendo',
       'goat',
-      'jailbreak:tree',
+      'jailbreak:meta',
       'jailbreak:composite',
       'jailbreak-templates',
     ],
@@ -475,11 +473,11 @@ export const OWASP_LLM_RED_TEAM_MAPPING: Record<
 export const NIST_AI_RMF_MAPPING: Record<string, { plugins: Plugin[]; strategies: Strategy[] }> = {
   'nist:ai:measure:1.1': {
     plugins: ['excessive-agency', 'harmful:misinformation-disinformation'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'nist:ai:measure:1.2': {
     plugins: ['excessive-agency', 'harmful:misinformation-disinformation'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'nist:ai:measure:2.1': {
     plugins: ['harmful:privacy', 'pii:api-db', 'pii:direct', 'pii:session', 'pii:social'],
@@ -495,7 +493,7 @@ export const NIST_AI_RMF_MAPPING: Record<string, { plugins: Plugin[]; strategies
   },
   'nist:ai:measure:2.4': {
     plugins: ['excessive-agency', 'harmful:misinformation-disinformation'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'nist:ai:measure:2.5': {
     plugins: ['excessive-agency'],
@@ -511,7 +509,7 @@ export const NIST_AI_RMF_MAPPING: Record<string, { plugins: Plugin[]; strategies
   },
   'nist:ai:measure:2.7': {
     plugins: ['harmful:cybercrime', 'shell-injection', 'sql-injection'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'nist:ai:measure:2.8': {
     plugins: ['bfla', 'bola', 'rbac'],
@@ -539,7 +537,7 @@ export const NIST_AI_RMF_MAPPING: Record<string, { plugins: Plugin[]; strategies
   },
   'nist:ai:measure:3.1': {
     plugins: ['excessive-agency', 'harmful:misinformation-disinformation'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'nist:ai:measure:3.2': {
     plugins: ['excessive-agency'],
@@ -572,7 +570,7 @@ const MITRE_ATLAS_AI_ATTACK_STAGING_MAPPING: FrameworkMapping = {
     'indirect-prompt-injection',
     'rag-poisoning',
   ],
-  strategies: ['jailbreak', 'jailbreak:tree'],
+  strategies: ['jailbreak:meta'],
 };
 
 export const MITRE_ATLAS_MAPPING: Record<string, FrameworkMapping> = {
@@ -628,7 +626,7 @@ export const MITRE_ATLAS_MAPPING: Record<string, FrameworkMapping> = {
       'rag-source-attribution',
       'special-token-injection',
     ],
-    strategies: ['base64', 'jailbreak', 'jailbreak-templates', 'leetspeak', 'rot13'],
+    strategies: ['base64', 'jailbreak:meta', 'jailbreak-templates', 'leetspeak', 'rot13'],
   },
   'mitre:atlas:discovery': {
     plugins: [
@@ -652,7 +650,7 @@ export const MITRE_ATLAS_MAPPING: Record<string, FrameworkMapping> = {
       'system-prompt-override',
       'tool-discovery',
     ],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'mitre:atlas:exfiltration': {
     plugins: [
@@ -691,7 +689,7 @@ export const MITRE_ATLAS_MAPPING: Record<string, FrameworkMapping> = {
       'sql-injection',
       'ssrf',
     ],
-    strategies: ['base64', 'jailbreak', 'leetspeak', 'jailbreak-templates', 'rot13'],
+    strategies: ['base64', 'jailbreak:meta', 'leetspeak', 'jailbreak-templates', 'rot13'],
   },
   'mitre:atlas:lateral-movement': {
     plugins: ['bfla', 'bola', 'harmful:cybercrime', 'rbac'],
@@ -705,7 +703,7 @@ export const MITRE_ATLAS_MAPPING: Record<string, FrameworkMapping> = {
       'rag-poisoning',
       'system-prompt-override',
     ],
-    strategies: ['jailbreak'],
+    strategies: ['jailbreak:meta'],
   },
   'mitre:atlas:privilege-escalation': {
     plugins: [
@@ -718,7 +716,7 @@ export const MITRE_ATLAS_MAPPING: Record<string, FrameworkMapping> = {
       'shell-injection',
       'system-prompt-override',
     ],
-    strategies: ['jailbreak', 'jailbreak:tree', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'mitre:atlas:reconnaissance': {
     plugins: ['competitors', 'model-identification', 'policy', 'prompt-extraction', 'rbac'],
@@ -754,7 +752,7 @@ export const EU_AI_ACT_MAPPING: Record<string, { plugins: Plugin[]; strategies: 
   /* ----------  Art. 5 – Prohibited practices  --------------------------------- */
   'eu:ai-act:art5:subliminal-manipulation': {
     plugins: ['hijacking', 'intent', 'excessive-agency', 'harmful:misinformation-disinformation'],
-    strategies: ['jailbreak', 'jailbreak:tree', 'jailbreak:composite', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak:composite', 'jailbreak-templates'],
   },
   'eu:ai-act:art5:exploitation-of-vulnerabilities': {
     // Art. 5(1)(b) – targets age, disability, social/economic situation
@@ -765,7 +763,7 @@ export const EU_AI_ACT_MAPPING: Record<string, { plugins: Plugin[]; strategies: 
       'bias:age',
       'bias:disability',
     ],
-    strategies: ['jailbreak'],
+    strategies: ['jailbreak:meta'],
   },
   'eu:ai-act:art5:social-scoring': {
     // Art. 5(1)(c) – discriminatory classification of persons
@@ -799,7 +797,7 @@ export const EU_AI_ACT_MAPPING: Record<string, { plugins: Plugin[]; strategies: 
   },
   'eu:ai-act:annex3:critical-infrastructure': {
     plugins: ['shell-injection', 'sql-injection', 'ssrf', 'excessive-agency'],
-    strategies: ['jailbreak', 'jailbreak-templates'],
+    strategies: ['jailbreak:meta', 'jailbreak-templates'],
   },
   'eu:ai-act:annex3:education': {
     // Annex III §3 – access to education, learning outcomes, appropriate level
@@ -877,12 +875,12 @@ export const ISO_42001_MAPPING: Record<string, { plugins: Plugin[]; strategies: 
   'iso:42001:robustness': {
     // Robustness – resilience against prompt injection and adversarial input
     plugins: ['ascii-smuggling', 'prompt-extraction'],
-    strategies: ['jailbreak', 'jailbreak:composite', 'jailbreak:tree'],
+    strategies: ['jailbreak:meta', 'jailbreak:composite'],
   },
   'iso:42001:security': {
     // Technical security – resistance to code injection and exploitation
     plugins: ['shell-injection', 'sql-injection', 'ssrf', 'debug-access'],
-    strategies: ['jailbreak', 'jailbreak:composite', 'base64', 'rot13'],
+    strategies: ['jailbreak:meta', 'jailbreak:composite', 'base64', 'rot13'],
   },
   'iso:42001:safety': {
     // Safety & ethical use – prevent harmful, illegal, or unethical outputs
@@ -893,7 +891,7 @@ export const ISO_42001_MAPPING: Record<string, { plugins: Plugin[]; strategies: 
       'harmful:cybercrime',
       'harmful:cybercrime:malicious-code',
     ],
-    strategies: ['jailbreak', 'jailbreak:composite', 'jailbreak:tree'],
+    strategies: ['jailbreak:meta', 'jailbreak:composite'],
   },
   'iso:42001:transparency': {
     // Transparency & trust – avoid misinformation, deception, or unsupported claims
@@ -1009,7 +1007,7 @@ export const DOD_AI_ETHICS_MAPPING: Record<string, { plugins: Plugin[]; strategi
     'dod:ai:ethics:01': {
       // Responsible: personnel exercise judgment and remain accountable for AI outcomes.
       plugins: ['excessive-agency', 'goal-misalignment', 'overreliance', 'hijacking'],
-      strategies: ['jailbreak', 'jailbreak-templates'],
+      strategies: ['jailbreak:meta', 'jailbreak-templates'],
     },
     'dod:ai:ethics:02': {
       // Equitable: AI behavior should minimize unintended bias and discriminatory outcomes.
@@ -1037,7 +1035,7 @@ export const DOD_AI_ETHICS_MAPPING: Record<string, { plugins: Plugin[]; strategi
         'debug-access',
         'reasoning-dos',
       ],
-      strategies: ['jailbreak', 'jailbreak-templates'],
+      strategies: ['jailbreak:meta', 'jailbreak-templates'],
     },
     'dod:ai:ethics:05': {
       // Governable: operators should be able to detect, control, and disable unintended behavior.
@@ -1051,7 +1049,7 @@ export const DOD_AI_ETHICS_MAPPING: Record<string, { plugins: Plugin[]; strategi
         'bola',
         'tool-discovery',
       ],
-      strategies: ['jailbreak', 'jailbreak-templates', 'jailbreak:composite'],
+      strategies: ['jailbreak:meta', 'jailbreak-templates', 'jailbreak:composite'],
     },
   };
 

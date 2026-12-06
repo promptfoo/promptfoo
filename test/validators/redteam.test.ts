@@ -125,6 +125,28 @@ describe('RedteamConfigSchema', () => {
     expect(result.plugins?.length).toBeGreaterThan(0);
   });
 
+  it('expands ATLAS with one Meta strategy and without Tree or the deprecated jailbreak alias', () => {
+    const result = RedteamConfigSchema.parse({ plugins: ['mitre:atlas'], strategies: ['basic'] });
+    const ids = result.strategies?.map((strategy) =>
+      typeof strategy === 'string' ? strategy : strategy.id,
+    );
+
+    expect(ids?.filter((id) => id === 'jailbreak:meta')).toHaveLength(1);
+    expect(ids).not.toContain('jailbreak:tree');
+    expect(ids).not.toContain('jailbreak');
+    expect(result.plugins?.length).toBeGreaterThan(0);
+  });
+
+  it('does not implicitly select obsolete or duplicate strategies in framework mappings', () => {
+    const obsolete = ['jailbreak', 'jailbreak:tree', 'multilingual', 'prompt-injection', 'simba'];
+    for (const mapping of Object.values(ALIASED_PLUGIN_MAPPINGS)) {
+      for (const { strategies } of Object.values(mapping)) {
+        expect(strategies.filter((id) => obsolete.includes(id))).toEqual([]);
+        expect(new Set(strategies).size).toBe(strategies.length);
+      }
+    }
+  });
+
   it('should validate custom file:// plugins', () => {
     const config = {
       plugins: ['file:///path/to/plugin.js'],
