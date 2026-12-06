@@ -20,11 +20,7 @@ aroundEach(withoutCache);
 beforeEach(() => {
   vi.spyOn(logger, 'warn');
   vi.spyOn(logger, 'debug');
-  return mockProcessEnv({
-    GOOGLE_APPLICATION_CREDENTIALS: undefined,
-    gcloud_project: undefined,
-    google_cloud_project: undefined,
-  });
+  return mockProcessEnv({ GOOGLE_APPLICATION_CREDENTIALS: undefined });
 });
 afterEach(() => {
   vi.restoreAllMocks();
