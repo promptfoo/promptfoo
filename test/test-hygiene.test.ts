@@ -127,7 +127,6 @@ const legacySleepPromiseFiles = new Set<string>([
 ]);
 
 const legacyModuleScopePersistentMockFiles = new Set<string>([
-  'providers/google/gemini-mcp-integration.test.ts',
   'providers/google/live.test.ts',
   'providers/index.test.ts',
 ]);
