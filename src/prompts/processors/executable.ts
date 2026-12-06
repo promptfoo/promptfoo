@@ -3,7 +3,13 @@ import { stat as fsStat, readFile } from 'fs/promises';
 
 import { getCache, isCacheEnabled } from '../../cache';
 import { getProcessEnv } from '../../envars';
-import { getFileHashes, parseScriptParts, stripText } from '../../providers/scriptCompletion';
+import {
+  EXEC_CACHE_VERSION,
+  getFileHashes,
+  parseScriptCommand,
+  parseScriptParts,
+  stripText,
+} from '../../providers/scriptCompletion';
 import invariant from '../../util/invariant';
 import { safeJsonStringify } from '../../util/json';
 
@@ -39,10 +45,11 @@ export const executablePromptFunction = async (
     config: context.config ?? {},
   };
 
-  const scriptParts = parseScriptParts(scriptPath);
-  const fileHashes = getFileHashes(scriptParts);
+  const { parts: scriptParts, unsafeToHash } = parseScriptCommand(scriptPath);
+  const fileHashes =
+    !unsafeToHash && isCacheEnabled() ? getFileHashes(scriptParts, context.config?.basePath) : [];
 
-  const cacheKey = `exec-prompt:${scriptPath}:${fileHashes.join(':')}:${safeJsonStringify(transformedContext)}`;
+  const cacheKey = `exec-prompt:${EXEC_CACHE_VERSION}:${scriptPath}:${fileHashes.join(':')}:${safeJsonStringify(transformedContext)}`;
 
   let cachedResult;
   if (fileHashes.length > 0 && isCacheEnabled()) {
