@@ -11,16 +11,12 @@ vi.mock('@app/hooks/useApiHealth', () => ({ useApiHealth: vi.fn() }));
 const title = 'Generate SQL Injection test';
 const invalid = 'Invalid JSON configuration';
 
-it.each([
-  ['caller', 'Generate a test case', 'Generate test case'],
-  ['cloud', title, 'Requires Promptfoo Cloud connection'],
-  ['target', invalid, invalid],
-])('prevents generation when blocked by %s', async (source, name, tooltip) => {
+function renderButton(source?: string) {
   const generate = vi.fn();
   const user = userEvent.setup();
-  useRedTeamTargetConfigValidation
-    .getState()
-    .setTargetConfigError(source === 'target' ? invalid : null);
+  useRedTeamTargetConfigValidation.setState({
+    targetConfigError: source === 'target' ? invalid : null,
+  });
   vi.mocked(useApiHealth, { partial: true }).mockReturnValue({
     data: { status: source === 'cloud' ? 'blocked' : 'connected', message: '' },
   });
@@ -33,10 +29,34 @@ it.each([
       />
     </TooltipProvider>,
   );
+  return { generate, user };
+}
+
+it.each([
+  ['caller', 'Generate a test case', 'Generate test case'],
+  ['cloud', title, 'Requires Promptfoo Cloud connection'],
+  ['target', invalid, invalid],
+])('prevents generation when blocked by %s', async (source, name, tooltip) => {
+  const { generate, user } = renderButton(source);
   const button = screen.getByRole('button', { name });
   expect(button).toBeDisabled();
   await user.hover(button);
   expect(screen.getByRole('tooltip')).toHaveTextContent(tooltip);
   await user.click(button);
   expect(generate).not.toHaveBeenCalled();
+});
+
+it('dismisses the generation hint when the pointer leaves or the preview opens', async () => {
+  const { generate, user } = renderButton();
+  const button = screen.getByRole('button', { name: title });
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  await user.hover(button);
+  expect(screen.getByRole('tooltip')).toHaveTextContent(title);
+  await user.unhover(button);
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  await user.hover(button);
+  expect(screen.getByRole('tooltip')).toBeVisible();
+  await user.click(button);
+  expect(generate).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
 });
