@@ -216,6 +216,57 @@ function formatDiarizedPhrase(phrase: SpeechPhrase): string {
   return `[${formatSeconds(start)}s - ${formatSeconds(end)}s] ${speaker}: ${phrase.text ?? ''}`;
 }
 
+/**
+ * Turn a successful transcription body into the transcript, cost, and metadata.
+ * Diarized responses become one speaker-labeled line per phrase.
+ */
+function parseTranscription(
+  model: string,
+  config: AzureTranscriptionOptions,
+  data: Record<string, unknown>,
+  headers: Record<string, string> | undefined,
+): Pick<ProviderResponse, 'output' | 'cost' | 'metadata'> {
+  const phrases = (Array.isArray(data.phrases) ? data.phrases : []).filter(
+    isRecord,
+  ) as SpeechPhrase[];
+  const speakers = new Set(
+    phrases.map((phrase) => phrase.speaker).filter((speaker) => typeof speaker === 'number'),
+  );
+  const output =
+    speakers.size > 0
+      ? phrases.map(formatDiarizedPhrase).join('\n')
+      : (Array.isArray(data.combinedPhrases) ? data.combinedPhrases : [])
+          .map((phrase) => (isRecord(phrase) && typeof phrase.text === 'string' ? phrase.text : ''))
+          .join('\n');
+
+  const durationMs =
+    typeof data.durationMilliseconds === 'number' ? data.durationMilliseconds : undefined;
+  const locales = [
+    ...new Set(
+      phrases.map((phrase) => phrase.locale).filter((locale) => typeof locale === 'string'),
+    ),
+  ];
+  const servedModel = headers?.['ms-azure-ai-mai-model'];
+  const includePhrases =
+    config.timestamps === 'word' ||
+    config.timestamps === 'segment' ||
+    (config.diarization !== undefined && config.diarization !== false);
+  const cost = calculateMaiTranscribeCost(model, durationMs);
+
+  return {
+    output,
+    ...(cost === undefined ? {} : { cost }),
+    metadata: {
+      model,
+      ...(servedModel ? { servedModel } : {}),
+      ...(durationMs === undefined ? {} : { durationMs }),
+      ...(locales.length > 0 ? { locales } : {}),
+      ...(speakers.size > 0 ? { speakers: speakers.size } : {}),
+      ...(includePhrases ? { phrases } : {}),
+    },
+  };
+}
+
 async function readAudioFile(
   audioPath: string,
   basePath: string | undefined,
@@ -329,7 +380,9 @@ export class AzureTranscriptionProvider extends AzureGenericProvider<AzureTransc
       JSON.stringify(buildTranscribeDefinition(this.deploymentName, config)),
     );
     const customHeaders = Object.fromEntries(
-      Object.entries(config.headers ?? {}).filter(([name]) => name.toLowerCase() !== 'content-type'),
+      Object.entries(config.headers ?? {}).filter(
+        ([name]) => name.toLowerCase() !== 'content-type',
+      ),
     );
 
     let responseText: string;
@@ -396,52 +449,16 @@ export class AzureTranscriptionProvider extends AzureGenericProvider<AzureTransc
       };
     }
 
-    const phrases = (Array.isArray(data.phrases) ? data.phrases : []).filter(
-      isRecord,
-    ) as SpeechPhrase[];
-    const speakers = new Set(
-      phrases.map((phrase) => phrase.speaker).filter((speaker) => typeof speaker === 'number'),
-    );
-    const output =
-      speakers.size > 0
-        ? phrases.map(formatDiarizedPhrase).join('\n')
-        : data.combinedPhrases
-            .map((phrase) => (isRecord(phrase) && typeof phrase.text === 'string' ? phrase.text : ''))
-            .join('\n');
-
-    const durationMs =
-      typeof data.durationMilliseconds === 'number' ? data.durationMilliseconds : undefined;
-    const locales = [
-      ...new Set(
-        phrases.map((phrase) => phrase.locale).filter((locale) => typeof locale === 'string'),
-      ),
-    ];
-    const servedModel = headers?.['ms-azure-ai-mai-model'];
-    const includePhrases =
-      config.timestamps === 'word' ||
-      config.timestamps === 'segment' ||
-      (config.diarization !== undefined && config.diarization !== false);
-    const cost = calculateMaiTranscribeCost(this.deploymentName, durationMs);
-
     logger.debug('[Azure Transcription] Transcribed audio', {
       model: this.deploymentName,
-      durationMs,
+      durationMs: data.durationMilliseconds,
       cached,
     });
 
     return withResponseCacheMetadata(
       {
-        output,
-        ...(cost === undefined ? {} : { cost }),
+        ...parseTranscription(this.deploymentName, config, data, headers),
         ...(latencyMs === undefined ? {} : { latencyMs }),
-        metadata: {
-          model: this.deploymentName,
-          ...(servedModel ? { servedModel } : {}),
-          ...(durationMs === undefined ? {} : { durationMs }),
-          ...(locales.length > 0 ? { locales } : {}),
-          ...(speakers.size > 0 ? { speakers: speakers.size } : {}),
-          ...(includePhrases ? { phrases } : {}),
-        },
       },
       cached,
     );

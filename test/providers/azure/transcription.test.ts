@@ -113,7 +113,7 @@ const DIARIZED_RESPONSE = {
 async function parseRequestBody() {
   const [url, options] = vi.mocked(fetchWithCache).mock.calls[0];
   const headers = options?.headers as Record<string, string>;
-  const form = await new Response(options?.body as Buffer, {
+  const form = await new Response(options?.body as BodyInit, {
     headers: { 'content-type': headers['Content-Type'] },
   }).formData();
   return {
@@ -134,9 +134,7 @@ describe('calculateMaiTranscribeCost', () => {
   });
 
   it('bills the list rate after the promotion ends', () => {
-    expect(calculateMaiTranscribeCost('MAI-Transcribe-2.5', 3_600_000, AFTER_PROMO_END)).toBe(
-      0.54,
-    );
+    expect(calculateMaiTranscribeCost('MAI-Transcribe-2.5', 3_600_000, AFTER_PROMO_END)).toBe(0.54);
   });
 
   it('returns undefined for unpriced models and missing durations', () => {
@@ -175,12 +173,12 @@ describe('buildTranscribeDefinition', () => {
   });
 
   it('enables diarization objects unless they opt out, and omits false', () => {
-    expect(
-      buildTranscribeDefinition('m', { diarization: { maxSpeakers: 3 } }).diarization,
-    ).toEqual({ enabled: true, maxSpeakers: 3 });
-    expect(
-      buildTranscribeDefinition('m', { diarization: { enabled: false } }).diarization,
-    ).toEqual({ enabled: false });
+    expect(buildTranscribeDefinition('m', { diarization: { maxSpeakers: 3 } }).diarization).toEqual(
+      { enabled: true, maxSpeakers: 3 },
+    );
+    expect(buildTranscribeDefinition('m', { diarization: { enabled: false } }).diarization).toEqual(
+      { enabled: false },
+    );
     expect(buildTranscribeDefinition('m', { diarization: false })).not.toHaveProperty(
       'diarization',
     );
@@ -303,9 +301,9 @@ describe('AzureTranscriptionProvider', () => {
     const provider = makeProvider();
     expect(provider.id()).toBe('azure:transcription:MAI-Transcribe-2.5');
     expect(provider.toString()).toBe('[Azure Transcription Provider MAI-Transcribe-2.5]');
-    expect(
-      new AzureTranscriptionProvider('MAI-Transcribe-2.5', { id: 'custom-id' }).id(),
-    ).toBe('custom-id');
+    expect(new AzureTranscriptionProvider('MAI-Transcribe-2.5', { id: 'custom-id' }).id()).toBe(
+      'custom-id',
+    );
   });
 
   it('posts the audio and definition to the Speech route with a subscription key', async () => {
@@ -420,7 +418,9 @@ describe('AzureTranscriptionProvider', () => {
   });
 
   it('returns an empty transcript for silent audio', async () => {
-    mockResponse({ data: { durationMilliseconds: 2000, combinedPhrases: [{ text: '' }], phrases: [] } });
+    mockResponse({
+      data: { durationMilliseconds: 2000, combinedPhrases: [{ text: '' }], phrases: [] },
+    });
 
     const result = await makeProvider({ diarization: true }).callApi(wavPath);
 
