@@ -781,6 +781,26 @@ type NestedWalk = {
 };
 
 /**
+ * Hands the settled-leaf standings of a container to its rebuilt copy.
+ *
+ * Rebuilding a container makes a new object, and a later render keys the
+ * standings by identity: without this, a container that holds both a settled
+ * payload leaf and a real file reference would forget the settled leaf as soon
+ * as the reference was loaded.
+ */
+function carrySettledLeaves(source: VarValue, rebuilt: VarValue | undefined): VarValue {
+  if (rebuilt === undefined) {
+    return source;
+  }
+  const settled =
+    source !== null && typeof source === 'object' ? settledLeaves.get(source) : undefined;
+  if (settled) {
+    settledLeaves.set(rebuilt as object, settled);
+  }
+  return rebuilt;
+}
+
+/**
  * Walks a nested object or array and resolves every `file://` string inside it
  * with the same rules as a top-level variable, so a structured variable renders
  * file content instead of the literal path (see #1613).
@@ -832,7 +852,7 @@ async function resolveNestedReferences(
     // Entries of `active` are the containers currently being walked, not every
     // container seen: a value referenced twice is resolved both times.
     active.delete(array);
-    return changed ? resolved : value;
+    return carrySettledLeaves(value, changed ? resolved : undefined);
   }
   if (isPlainContainer(value)) {
     const container = value as Record<string, VarValue> & object;
@@ -866,7 +886,7 @@ async function resolveNestedReferences(
       view.set(key, next);
     }
     active.delete(container);
-    return changed ? Object.fromEntries(entries) : value;
+    return carrySettledLeaves(value, changed ? Object.fromEntries(entries) : undefined);
   }
   if (typeof value === 'string' && value.startsWith('file://')) {
     // Reuse the top-level loader through a throwaway holder keyed by the nested
