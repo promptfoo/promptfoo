@@ -19,8 +19,8 @@ uv sync
 # Seed the database with demo data
 uv run python scripts/seed_database.py
 
-# Start the server (in a separate terminal)
-uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
+# Start the demo on the loopback interface (in a separate terminal)
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 # Generate a fresh JWT token and update promptfooconfig.yaml
 curl -s -X POST http://localhost:8000/auth/login \
