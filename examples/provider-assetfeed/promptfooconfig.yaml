@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Check receipt text with AssetFeed OCR and embeddings
+
+prompts:
+  - |
+    [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "{{image}}"}}]}]
+
+providers:
+  - id: openai:chat:assetfeed/assetfeed-ocr-v1
+    config: &assetfeed
+      apiBaseUrl: https://api.assetfeed.com/api/v1/models
+      apiKeyEnvar: ASSETFEED_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      omitDefaults: true
+
+defaultTest:
+  options:
+    provider:
+      embedding:
+        id: openai:embedding:assetfeed/assetfeed-embed-v1
+        config: *assetfeed
+
+tests:
+  - vars:
+      image: https://assetfeed.github.io/samples/receipt.png
+    assert:
+      - type: regex
+        value: '\b7\.70\b'
+      - type: similar
+        value: |
+          CORNER CAFE
+          Latte 4.50
+          Croissant 3.20
+          TOTAL 7.70
+        threshold: 0.8
