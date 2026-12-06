@@ -69,3 +69,24 @@ it.runIf(process.platform === 'win32')(
     );
   },
 );
+
+it.runIf(process.platform === 'win32').each(['new', 'existing'])(
+  'rejects %s dataset output in a resolved system directory',
+  (state) => {
+    const { shortDir } = createShortDirectory();
+    const outputPath = path.join(shortDir, 'cases.yaml');
+    const protectedDir = 'C:\\ProgramData\\promptfoo';
+    const existing = state === 'existing';
+    if (existing) {
+      fs.writeFileSync(outputPath, '');
+    }
+    // Keep the fixtures in the temp directory while exercising both resolution branches.
+    const realpath = vi
+      .spyOn(fs.realpathSync, 'native')
+      .mockReturnValueOnce(existing ? path.join(protectedDir, 'cases.yaml') : protectedDir);
+    onTestFinished(() => realpath.mockRestore());
+    expect(() => validateFilePath(outputPath)).toThrow(
+      'Access to system directories is not allowed',
+    );
+  },
+);
