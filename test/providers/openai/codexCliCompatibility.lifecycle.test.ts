@@ -3,63 +3,66 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkCodexCliCompatibility } from '../../../src/providers/openai/codexCliCompatibility';
 
-const childScript = `
-  import fs from 'node:fs';
-  import path from 'node:path';
-  const directory = process.env.CODEX_PREFLIGHT_TEST_DIR;
-  const mode = process.env.CODEX_PREFLIGHT_TEST_MODE;
-  const timer = setInterval(() => {
-    fs.writeFileSync(path.join(directory, 'heartbeat'), String(Date.now()));
-    if (fs.existsSync(path.join(directory, 'release'))) {
-      if (mode.startsWith('drain-')) {
-        clearInterval(timer);
-        const output = Buffer.concat([
-          Buffer.alloc(256 * 1024, 'x'),
-          Buffer.from(String.fromCharCode(10) + 'codex-cli 0.130.0' + String.fromCharCode(10)),
-        ]);
-        process[mode.slice('drain-'.length)].write(output, () => {
-          fs.writeFileSync(path.join(directory, 'write-done'), String(output.length));
-          process.exit(0);
-        });
-        return;
-      }
-      process.stdout.write('codex-cli 0.130.0' + String.fromCharCode(10));
-      process.exit(0);
-    }
-  }, 20);
+// This executable runs directly under the probe or as the child of a Node wrapper.
+const worker = `
+import fs from 'node:fs';
+import path from 'node:path';
+const directory = process.env.CODEX_PREFLIGHT_TEST_DIR;
+const mode = process.env.CODEX_PREFLIGHT_TEST_MODE;
+// The worker publishes its complete PID record as its readiness signal.
+const parents = process.env.CODEX_PREFLIGHT_PARENTS;
+const pids = parents
+  ? { ...JSON.parse(parents), child: process.pid }
+  : { wrapper: process.pid, supervisor: process.ppid };
+fs.writeFileSync(path.join(directory, 'pids.tmp'), JSON.stringify(pids));
+fs.renameSync(path.join(directory, 'pids.tmp'), path.join(directory, 'pids.json'));
+const version = 'codex-cli 0.130.0' + String.fromCharCode(10);
+const timer = setInterval(() => {
+  if (!fs.existsSync(path.join(directory, 'release'))) return;
+  clearInterval(timer);
+  if (mode.startsWith('direct-overflow-')) {
+    process[mode.slice('direct-overflow-'.length)].write('x'.repeat(2 * 1024 * 1024));
+    setInterval(() => {}, 1000);
+  } else if (mode.startsWith('drain-')) {
+    const output = 'x'.repeat(256 * 1024) + String.fromCharCode(10) + version;
+    process[mode.slice('drain-'.length)].write(output, () => process.exit(0));
+  } else {
+    process.stdout.write(version, () => process.exit(0));
+  }
+}, 20);
+await new Promise(() => {});
 `;
+
 const preload = `
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 const directory = process.env.CODEX_PREFLIGHT_TEST_DIR;
 const mode = process.env.CODEX_PREFLIGHT_TEST_MODE;
-const child = spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(childScript)}],
-  { env: { ...process.env, NODE_OPTIONS: '' }, stdio: 'inherit' });
-fs.writeFileSync(path.join(directory, 'pids.tmp'), JSON.stringify({ wrapper: process.pid, child: child.pid, supervisor: process.ppid }));
-fs.renameSync(path.join(directory, 'pids.tmp'), path.join(directory, 'pids.json'));
+const child = spawn(process.execPath, [path.join(directory, '..', 'worker.mjs')],
+  {
+    env: {
+      ...process.env,
+      NODE_OPTIONS: '',
+      CODEX_PREFLIGHT_PARENTS: JSON.stringify({ wrapper: process.pid, supervisor: process.ppid }),
+    },
+    stdio: 'inherit',
+  });
 process.on('SIGTERM', () => child.kill('SIGTERM'));
 child.on('exit', (code) => process.exit(code ?? 1));
-if (mode === 'overflow') {
+if (mode === 'overflow' || mode === 'early-exit') {
   const timer = setInterval(() => {
-    if (fs.existsSync(path.join(directory, 'heartbeat'))) {
-      clearInterval(timer);
+    if (!fs.existsSync(path.join(directory, 'pids.json'))) return;
+    clearInterval(timer);
+    if (mode === 'overflow') {
       process.stdout.write('x'.repeat(2 * 1024 * 1024));
-    }
-  }, 10);
-}
-if (mode === 'early-exit') {
-  const timer = setInterval(() => {
-    if (fs.existsSync(path.join(directory, 'heartbeat'))) {
-      clearInterval(timer);
-      process.stdout.write('codex-cli 0.130.0' + String.fromCharCode(10));
-      process.exit(0);
+    } else {
+      process.stdout.write('codex-cli 0.130.0' + String.fromCharCode(10), () => process.exit(0));
     }
   }, 10);
 }
@@ -71,34 +74,13 @@ if (mode.startsWith('drain-') && process.platform !== 'win32') {
 await new Promise(() => {});
 `;
 
-const directPreload = `
-import fs from 'node:fs';
-import path from 'node:path';
-const directory = process.env.CODEX_PREFLIGHT_TEST_DIR;
-const mode = process.env.CODEX_PREFLIGHT_TEST_MODE;
-fs.writeFileSync(path.join(directory, 'pids.tmp'), JSON.stringify({ wrapper: process.pid, supervisor: process.ppid }));
-fs.renameSync(path.join(directory, 'pids.tmp'), path.join(directory, 'pids.json'));
-const timer = setInterval(() => {
-  fs.writeFileSync(path.join(directory, 'heartbeat'), String(Date.now()));
-  if (!fs.existsSync(path.join(directory, 'release'))) return;
-  clearInterval(timer);
-  if (mode.startsWith('direct-overflow-')) {
-    process[mode.slice('direct-overflow-'.length)].write('x'.repeat(2 * 1024 * 1024));
-    setInterval(() => {}, 1000);
-  } else {
-    process.stdout.write('codex-cli 0.130.0' + String.fromCharCode(10), () => process.exit(0));
-  }
-}, 20);
-await new Promise(() => {});
-`;
-
 type OwnedPids = { wrapper: number; child?: number; supervisor: number };
 
 describe('Codex compatibility probe process ownership', () => {
   let directory: string;
   let sdkEntryPoint: string;
   let preloadPath: string;
-  let directPreloadPath: string;
+  let workerPath: string;
   const calls: Promise<unknown>[] = [];
   const cases: string[] = [];
   const owners: ChildProcess[] = [];
@@ -114,8 +96,8 @@ describe('Codex compatibility probe process ownership', () => {
     );
     preloadPath = path.join(directory, 'preload.mjs');
     fs.writeFileSync(preloadPath, preload);
-    directPreloadPath = path.join(directory, 'direct-preload.mjs');
-    fs.writeFileSync(directPreloadPath, directPreload);
+    workerPath = path.join(directory, 'worker.mjs');
+    fs.writeFileSync(workerPath, worker);
   });
 
   function isPresent(pid: number | undefined) {
@@ -134,14 +116,25 @@ describe('Codex compatibility probe process ownership', () => {
     }
   }
 
-  async function waitUntil(condition: () => boolean) {
-    const end = Date.now() + 5_000;
-    while (!condition()) {
-      if (Date.now() >= end) {
-        throw new Error('Owned process fixture did not reach its expected state');
-      }
-      await sleep(20);
-    }
+  function waitUntil(condition: () => boolean, timeout = 5_000) {
+    return vi.waitUntil(condition, { timeout, interval: 20 });
+  }
+
+  async function expectPromptSettlement(result: Promise<void>) {
+    // Natural EOF and abort should finish before the full ten-second deadline.
+    const settled = vi.fn();
+    void result.then(settled, settled);
+    await waitUntil(() => settled.mock.calls.length > 0);
+  }
+
+  async function expectTreeGone(pids: OwnedPids) {
+    expect(pids.child).toBeGreaterThan(1);
+    await expect
+      .poll(() => ({ wrapper: isPresent(pids.wrapper), child: isPresent(pids.child) }), {
+        timeout: 5_000,
+        interval: 20,
+      })
+      .toEqual({ wrapper: false, child: false });
   }
 
   function pids(caseDirectory: string): OwnedPids {
@@ -156,7 +149,7 @@ describe('Codex compatibility probe process ownership', () => {
       Object.entries({
         PATH: process.env.PATH,
         SystemRoot: process.env.SystemRoot,
-        NODE_OPTIONS: `--import=${pathToFileURL(mode.startsWith('direct-') ? directPreloadPath : preloadPath).href}`,
+        NODE_OPTIONS: `--import=${pathToFileURL(mode.startsWith('direct-') ? workerPath : preloadPath).href}`,
         CODEX_PREFLIGHT_TEST_DIR: caseDirectory,
         CODEX_PREFLIGHT_TEST_MODE: mode,
       }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
@@ -171,20 +164,14 @@ describe('Codex compatibility probe process ownership', () => {
       codexPathOverride: process.execPath,
       env,
       signal,
-    }).then(
-      () => ({ success: true as const }),
-      (error: unknown) => ({ error }),
-    );
+    });
+    void result.catch(() => {});
     calls.push(result);
     return { caseDirectory, result };
   }
 
   async function ready(caseDirectory: string) {
-    await waitUntil(
-      () =>
-        fs.existsSync(path.join(caseDirectory, 'pids.json')) &&
-        fs.existsSync(path.join(caseDirectory, 'heartbeat')),
-    );
+    await waitUntil(() => fs.existsSync(path.join(caseDirectory, 'pids.json')));
     return pids(caseDirectory);
   }
 
@@ -228,13 +215,42 @@ describe('Codex compatibility probe process ownership', () => {
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  it('reaps a successful direct CLI with no descendants', async () => {
-    const probe = start('direct-success', 'direct-success');
-    const owned = await ready(probe.caseDirectory);
-    expect(owned.child).toBeUndefined();
-    fs.writeFileSync(path.join(probe.caseDirectory, 'release'), 'release');
-    await expect(probe.result).resolves.toEqual({ success: true });
-    expect(isPresent(owned.wrapper)).toBe(false);
+  it.each([
+    ['absolute path', process.execPath],
+    ['PATH command', path.basename(process.execPath)],
+  ])('rechecks the custom %s after errors and version changes', async (_, codexPathOverride) => {
+    const { env, caseDirectory } = createCase('version', 'direct-version');
+    env.PATH = path.dirname(process.execPath);
+    const record = path.join(caseDirectory, 'received.json');
+    env.CODEX_HOME = caseDirectory;
+    const launch = (version: string, diagnostic = '') => {
+      fs.writeFileSync(
+        workerPath,
+        `
+import fs from 'node:fs';
+import path from 'node:path';
+const args = [path.basename(process.argv[1]), ...process.argv.slice(2)];
+fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ args, home: process.env.CODEX_HOME }));
+fs.writeSync(1, 'codex-cli-exec ' + ${JSON.stringify(version)});
+fs.writeSync(2, ${JSON.stringify(diagnostic)});
+process.exit(${diagnostic ? 2 : 0});
+`,
+      );
+      return checkCodexCliCompatibility({ sdkEntryPoint, codexPathOverride, env });
+    };
+    await expect(launch('0.130.0', 'JSON mode unavailable')).rejects.toThrow(
+      'exited with 2: JSON mode unavailable',
+    );
+    expect(JSON.parse(fs.readFileSync(record, 'utf8'))).toEqual({
+      args: ['exec', '--experimental-json', '--version'],
+      home: caseDirectory,
+    });
+    await expect(launch('0.130.0')).resolves.toBeUndefined();
+    await expect(launch('0.142.3')).rejects.toThrow(
+      '@openai/codex-sdk supports Codex CLI/event schema 0.130.0, but ' +
+        codexPathOverride +
+        ' reports 0.142.3',
+    );
   });
 
   it('reaps a direct CLI before an aborted call settles without stopping another probe', async () => {
@@ -245,25 +261,20 @@ describe('Codex compatibility probe process ownership', () => {
       ready(aborted.caseDirectory),
       ready(survivor.caseDirectory),
     ]);
+    expect(survivorPids.child).toBeUndefined();
     controller.abort();
-    expect(await aborted.result).toMatchObject({
-      error: expect.objectContaining({ name: 'AbortError' }),
-    });
+    await expect(aborted.result).rejects.toMatchObject({ name: 'AbortError' });
     expect(isPresent(abortedPids.wrapper)).toBe(false);
     expect(isPresent(survivorPids.wrapper)).toBe(true);
     fs.writeFileSync(path.join(survivor.caseDirectory, 'release'), 'release');
-    await expect(survivor.result).resolves.toEqual({ success: true });
+    await expect(survivor.result).resolves.toBeUndefined();
     expect(isPresent(survivorPids.wrapper)).toBe(false);
   });
 
   it('reaps a direct CLI before the ten-second deadline error settles', async () => {
     const probe = start('direct-timeout', 'direct-stall');
     const owned = await ready(probe.caseDirectory);
-    expect(await probe.result).toMatchObject({
-      error: expect.objectContaining({
-        message: expect.stringContaining('timed out after 10000ms'),
-      }),
-    });
+    await expect(probe.result).rejects.toThrow('timed out after 10000ms');
     expect(isPresent(owned.wrapper)).toBe(false);
   });
 
@@ -273,26 +284,31 @@ describe('Codex compatibility probe process ownership', () => {
       const probe = start(`direct-overflow-${stream}`, `direct-overflow-${stream}`);
       const owned = await ready(probe.caseDirectory);
       fs.writeFileSync(path.join(probe.caseDirectory, 'release'), 'overflow');
-      expect(await probe.result).toMatchObject({
-        error: expect.objectContaining({ message: expect.stringContaining(`${stream} exceeded`) }),
-      });
+      await expect(probe.result).rejects.toThrow(`${stream} exceeded`);
       expect(isPresent(owned.wrapper)).toBe(false);
     },
   );
 
-  it('accepts a successful owned wrapper and descendant', async () => {
-    const probe = start('successful');
+  it('stops the owned tree when the root probe process dies before reporting a version', async () => {
+    const probe = start('root-exit');
     const owned = await ready(probe.caseDirectory);
-    fs.writeFileSync(path.join(probe.caseDirectory, 'release'), 'release');
-    await expect(probe.result).resolves.toEqual({ success: true });
-    await waitUntil(() => !isPresent(owned.wrapper) && !isPresent(owned.child));
+    expect(isPresent(owned.wrapper)).toBe(true);
+    expect(isPresent(owned.child)).toBe(true);
+    // POSIX loses the guardian and its private status pipe. Windows owns a direct wrapper.
+    const rootPid = process.platform === 'win32' ? owned.wrapper : owned.supervisor;
+    expect(rootPid).toBeGreaterThan(1);
+    expect(rootPid).not.toBe(process.pid);
+    process.kill(rootPid, 'SIGKILL');
+
+    await expect(probe.result).rejects.toThrow();
+    await expectTreeGone(owned);
   });
 
   it('closes inherited pipes when a successful Node wrapper exits before its child', async () => {
     const probe = start('early-exit', 'early-exit');
     const owned = await ready(probe.caseDirectory);
-    await expect(probe.result).resolves.toEqual({ success: true });
-    await waitUntil(() => !isPresent(owned.wrapper) && !isPresent(owned.child));
+    await expect(probe.result).resolves.toBeUndefined();
+    await expectTreeGone(owned);
   });
 
   it.each(['stdout', 'stderr'] as const)(
@@ -311,17 +327,9 @@ describe('Codex compatibility probe process ownership', () => {
       }
       expect(isPresent(owned.child)).toBe(true);
       fs.writeFileSync(path.join(probe.caseDirectory, 'release'), 'write');
-      let settled = false;
-      void probe.result.then(() => {
-        settled = true;
-      });
-      // Natural EOF must complete promptly, rather than waiting the full 10s.
-      await waitUntil(() => settled);
-      await expect(probe.result).resolves.toEqual({ success: true });
-      expect(Number(fs.readFileSync(path.join(probe.caseDirectory, 'write-done'), 'utf8'))).toBe(
-        256 * 1024 + Buffer.byteLength('\ncodex-cli 0.130.0\n'),
-      );
-      await waitUntil(() => !isPresent(owned.wrapper) && !isPresent(owned.child));
+      await expectPromptSettlement(probe.result);
+      await expect(probe.result).resolves.toBeUndefined();
+      await expectTreeGone(owned);
     },
   );
 
@@ -331,8 +339,11 @@ describe('Codex compatibility probe process ownership', () => {
       '../../../src/providers/openai/codexCliCompatibility.ts',
       import.meta.url,
     );
+    const imported = path.join(caseDirectory, 'owner-ready');
     const ownerScript = `
+      import { writeFileSync } from 'node:fs';
       const { checkCodexCliCompatibility } = await import(${JSON.stringify(helper.href)});
+      writeFileSync(${JSON.stringify(imported)}, '');
       await checkCodexCliCompatibility(${JSON.stringify({
         sdkEntryPoint,
         codexPathOverride: process.execPath,
@@ -346,7 +357,19 @@ describe('Codex compatibility probe process ownership', () => {
     });
     owners.push(owner);
     owner.stdout?.resume();
-    owner.stderr?.resume();
+    let stderr = '';
+    owner.stderr?.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    // Start the usual probe readiness check after the extra Node process has loaded the helper.
+    await waitUntil(() => {
+      if (owner.exitCode !== null || owner.signalCode !== null) {
+        throw new Error(
+          `Probe owner exited (${owner.signalCode ?? owner.exitCode}) before startup: ${stderr}`,
+        );
+      }
+      return fs.existsSync(imported);
+    }, 10_000);
     const owned = await ready(caseDirectory);
     const exited = once(owner, 'exit');
     if (process.platform === 'win32') {
@@ -355,22 +378,14 @@ describe('Codex compatibility probe process ownership', () => {
       process.kill(-owner.pid!, 'SIGKILL');
     }
     await exited;
-    await waitUntil(() => !isPresent(owned.wrapper) && !isPresent(owned.child));
-    const stoppedAt = fs.readFileSync(path.join(caseDirectory, 'heartbeat'), 'utf8');
-    await sleep(50);
-    expect(fs.readFileSync(path.join(caseDirectory, 'heartbeat'), 'utf8')).toBe(stoppedAt);
+    await expectTreeGone(owned);
   });
 
   it('terminates the wrapper and its descendant at the ten-second deadline', async () => {
     const probe = start('timeout');
     const owned = await ready(probe.caseDirectory);
-    const result = await probe.result;
-    expect(result).toMatchObject({
-      error: expect.objectContaining({
-        message: expect.stringContaining('timed out after 10000ms'),
-      }),
-    });
-    await waitUntil(() => !isPresent(owned.wrapper) && !isPresent(owned.child));
+    await expect(probe.result).rejects.toThrow('timed out after 10000ms');
+    await expectTreeGone(owned);
   });
 
   it('aborts one probe without stopping a concurrent successful probe', async () => {
@@ -382,28 +397,20 @@ describe('Codex compatibility probe process ownership', () => {
       ready(successful.caseDirectory),
     ]);
     controller.abort();
-    let settled = false;
-    void aborted.result.then(() => {
-      settled = true;
-    });
-    await waitUntil(() => settled);
-    expect(await aborted.result).toMatchObject({
-      error: expect.objectContaining({ name: 'AbortError' }),
-    });
-    await waitUntil(() => !isPresent(abortedPids.wrapper) && !isPresent(abortedPids.child));
+    await expectPromptSettlement(aborted.result);
+    await expect(aborted.result).rejects.toMatchObject({ name: 'AbortError' });
+    await expectTreeGone(abortedPids);
     expect(isPresent(successfulPids.wrapper)).toBe(true);
     expect(isPresent(successfulPids.child)).toBe(true);
     fs.writeFileSync(path.join(successful.caseDirectory, 'release'), 'release');
-    await expect(successful.result).resolves.toEqual({ success: true });
-    await waitUntil(() => !isPresent(successfulPids.wrapper) && !isPresent(successfulPids.child));
+    await expect(successful.result).resolves.toBeUndefined();
+    await expectTreeGone(successfulPids);
   });
 
   it('terminates the owned tree when captured output exceeds the limit', async () => {
     const probe = start('overflow', 'overflow');
     const owned = await ready(probe.caseDirectory);
-    expect(await probe.result).toMatchObject({
-      error: expect.objectContaining({ message: expect.stringContaining('stdout exceeded') }),
-    });
-    await waitUntil(() => !isPresent(owned.wrapper) && !isPresent(owned.child));
+    await expect(probe.result).rejects.toThrow('stdout exceeded');
+    await expectTreeGone(owned);
   });
 });
