@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getDb } from '../src/database';
 import logger from '../src/logger';
 import { runDbMigrations } from '../src/migrate';
@@ -9,6 +9,7 @@ import { evaluate } from '../src/node/evaluate';
 import { ResultFailureReason } from '../src/types';
 import { sleepWithAbort } from '../src/util/time';
 import { createMockProvider } from './factories/provider';
+import { clearEvalTables } from './util/evalDb';
 import { createTempDir, mockProcessEnv, removeTempDir } from './util/utils';
 
 import type { EvaluateResult } from '../src/types';
@@ -56,6 +57,8 @@ describe('programmatic JSONL output', () => {
   beforeAll(async () => {
     await runDbMigrations();
   });
+
+  afterEach(() => clearEvalTables());
 
   it('includes synthetic timeout rows in the finalized artifact', async () => {
     const outputPath = artifact();
