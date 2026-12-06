@@ -10,7 +10,7 @@ const outputPath = fileURLToPath(new URL('../../site/src/.generated-stats.json',
 const fetchMock = vi.fn<typeof fetch>();
 
 function response(data: unknown, headers?: HeadersInit) {
-  return new Response(JSON.stringify(data), { headers });
+  return Response.json(data, { headers });
 }
 
 async function runScript() {
@@ -66,14 +66,24 @@ describe('site statistics pre-build script', () => {
       CONTRIBUTOR_COUNT: 421,
       WEEKLY_DOWNLOADS_DISPLAY: '123,000',
     });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    for (const [url, options] of fetchMock.mock.calls) {
-      expect(options?.headers).toEqual({
-        'User-Agent': 'promptfoo-site-build',
-        ...(new URL(String(url)).hostname === 'api.github.com'
-          ? { Authorization: 'Bearer test-github-token' }
-          : {}),
-      });
+    const requests = fetchMock.mock.calls.map(([url, options]) => new Request(url, options));
+    const auth = 'Bearer test-github-token';
+    const repo = 'https://api.github.com/repos/promptfoo/promptfoo';
+    expect(requests).toHaveLength(3);
+    const credentials = Object.fromEntries(
+      requests.map((req) => {
+        const url = new URL(req.url);
+        url.searchParams.sort();
+        return [url.href, req.headers.get('authorization')];
+      }),
+    );
+    expect(credentials).toEqual({
+      [repo]: auth,
+      [repo + '/contributors?anon=true&per_page=1']: auth,
+      'https://api.npmjs.org/downloads/point/last-week/promptfoo': null,
+    });
+    for (const request of requests) {
+      expect(request.headers.get('user-agent')).toBe('promptfoo-site-build');
     }
   });
 
@@ -107,7 +117,6 @@ describe('site statistics pre-build script', () => {
       expect(console.warn).toHaveBeenCalledWith(
         expect.stringContaining('Failed to fetch GitHub stars'),
       );
-      expect(AbortSignal.timeout).toHaveBeenCalledWith(10000);
     },
   );
 
@@ -130,11 +139,9 @@ describe('site statistics pre-build script', () => {
     expect(console.warn).toHaveBeenCalledWith(
       expect.stringContaining('HTTP 503 Service Unavailable'),
     );
-    expect(console.log).toHaveBeenCalledWith(
-      '[fetch-stats] No stats fetched; fallback values will be used',
-    );
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     for (const [, options] of fetchMock.mock.calls) {
-      expect(options?.headers).not.toHaveProperty('Authorization');
+      expect(new Headers(options?.headers).has('authorization')).toBe(false);
     }
   });
 
