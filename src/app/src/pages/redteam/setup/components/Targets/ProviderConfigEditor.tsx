@@ -454,7 +454,7 @@ function ProviderConfigEditor({
       const maxTokens = googleLimit ? googleLimit.value : provider.config?.max_tokens;
       if (maxTokens != null && maxTokens <= 0) {
         errors.push(
-          googleLimit
+          googleLimit && googleLimit.key !== 'max_tokens'
             ? 'Max output tokens must be greater than 0'
             : 'Max tokens must be greater than 0',
         );

@@ -90,7 +90,7 @@ In addition to authentication, you can configure:
 - `GOOGLE_API_HOST` - Override the Google API host (defaults to `generativelanguage.googleapis.com`)
 - `GOOGLE_API_BASE_URL` - Override the Google API base URL (defaults to `https://generativelanguage.googleapis.com`; a trailing slash is optional)
 
-For a custom AI Studio endpoint, set `config.apiBaseUrl` to the base URL. If you also set `config.apiHost`, the hostname takes precedence. The target editor saves **Max Output Tokens** as `config.maxOutputTokens` for new Gemini targets.
+For a custom AI Studio endpoint, set `config.apiBaseUrl` to the base URL. If you also set `config.apiHost`, the hostname takes precedence. Editing **API Base URL** in the target editor replaces both settings with `config.apiBaseUrl`. The editor saves **Max Output Tokens** as `config.maxOutputTokens` for new Gemini targets.
 
 ```yaml
 providers:

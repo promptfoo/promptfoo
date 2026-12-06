@@ -754,17 +754,18 @@ function savedConfig() {
   return JSON.parse(page.getByTestId('saved-target').element().textContent!).config;
 }
 
-it.each(['google:gemini-3.8-flash', 'vertex:gemini-3.8-flash'])(
-  'reopens a legacy cap on %s and writes the native field',
-  async (id) => {
-    renderEditor({ id, config: { max_tokens: 48 } });
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    const cap = page.getByLabelText('Max Output Tokens');
-    await expect.element(cap).toHaveValue(48);
-    await cap.fill('123');
-    expect(savedConfig()).toEqual({ maxOutputTokens: 123 });
-  },
-);
+it.each([
+  ['google:gemini-3.8-flash', 'max_tokens', 'maxOutputTokens'],
+  ['vertex:gemini-3.8-flash', 'max_tokens', 'maxOutputTokens'],
+  ['vertex:claude-sonnet-4-6', 'maxOutputTokens', 'max_tokens'],
+])('reopens a legacy cap on %s and writes the native field', async (id, alias, key) => {
+  renderEditor({ id, config: { [alias]: 48 } });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const cap = page.getByLabelText(key === 'max_tokens' ? 'Max Tokens' : 'Max Output Tokens');
+  await expect.element(cap).toHaveValue(48);
+  await cap.fill('123');
+  expect(savedConfig()).toEqual({ [key]: 123 });
+});
 
 it('edits and clears a cap in the effective generation config', async () => {
   renderEditor({
@@ -792,12 +793,19 @@ it('edits and clears a cap in the effective generation config', async () => {
   });
 });
 
-it('reopens and edits a Vertex Interactions base URL with a path', async () => {
-  const apiBaseUrl = 'https://gateway.example.com/project';
-  renderEditor({ id: 'vertex:interactions:gemini-omni-1.1-flash-preview', config: { apiBaseUrl } });
+const apiHost = 'proxy.example.com';
+const apiBaseUrl = 'https://gateway.example.com/project';
+const vertexInteraction = 'vertex:interactions:gemini-omni-1.1-flash-preview';
+
+it.each([
+  [vertexInteraction, { apiHost, apiBaseUrl }, apiBaseUrl],
+  [vertexInteraction, { apiHost }, 'https://proxy.example.com'],
+  ['google:gemini-3.8-flash', { apiHost, apiBaseUrl }, 'https://proxy.example.com'],
+] as const)('edits the effective URL on %s from %j', async (id, config, currentUrl) => {
+  renderEditor({ id, config });
   await page.getByRole('button', { name: /Advanced Configuration/ }).click();
   const endpoint = page.getByLabelText('API Base URL');
-  await expect.element(endpoint).toHaveValue(apiBaseUrl);
+  await expect.element(endpoint).toHaveValue(currentUrl);
   await endpoint.fill(`${apiBaseUrl}/v2`);
   expect(savedConfig()).toEqual({ apiBaseUrl: `${apiBaseUrl}/v2` });
 });

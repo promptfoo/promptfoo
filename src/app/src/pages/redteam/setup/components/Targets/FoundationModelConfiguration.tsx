@@ -201,6 +201,57 @@ const createDefaultMCPServer = (index: number): MCPServerConfig => ({
   args: [],
 });
 
+function getEndpointField(
+  providerType: FoundationModelConfigurationProps['providerType'],
+  limit: TokenLimit,
+  config: ProviderOptions['config'],
+  update: FoundationModelConfigurationProps['updateCustomTarget'],
+) {
+  const { apiHost, apiBaseUrl, ...other } = config ?? {};
+  const vertex = providerType === 'vertex';
+  if (vertex && limit.googleStyle !== 'interactions') {
+    return {
+      label: 'API Host',
+      type: 'text',
+      placeholder: 'aiplatform.googleapis.com',
+      help:
+        apiBaseUrl && !apiHost
+          ? 'Enter the host from your saved API Base URL here to use it with Vertex AI.'
+          : 'Enter a hostname for a custom Vertex AI endpoint. Promptfoo connects over HTTPS and appends the API path.',
+      value: apiHost,
+      save(value: string) {
+        const host = value
+          .trim()
+          .replace(/^https:\/\//i, '')
+          .replace(/([^:])\/+$/, '$1');
+        update('config', { ...other, apiHost: host || undefined });
+      },
+    };
+  }
+
+  const bedrock = providerType === 'bedrock';
+  const googleHost = limit.googleStyle && apiHost;
+  const hostUrl = googleHost && (/^https?:\/\//i.test(apiHost) ? apiHost : `https://${apiHost}`);
+  return {
+    label: 'API Base URL',
+    type: 'url',
+    placeholder: bedrock
+      ? 'Use the provider-selected Bedrock endpoint'
+      : 'https://api.openai.com/v1',
+    help: bedrock
+      ? 'Optional override for a trusted proxy or custom endpoint supporting the selected API. Bedrock credentials are sent to this URL.'
+      : 'For proxies, local models (Ollama, LMStudio), or custom API endpoints',
+    value: vertex ? apiBaseUrl || hostUrl : hostUrl || apiBaseUrl,
+    save(value: string) {
+      if (googleHost) {
+        update('config', { ...other, apiBaseUrl: value || undefined });
+      } else {
+        update('apiBaseUrl', value || undefined);
+      }
+    },
+  };
+}
+
 const FoundationModelConfiguration = ({
   selectedTarget,
   updateCustomTarget,
@@ -216,7 +267,7 @@ const FoundationModelConfiguration = ({
     getBedrockModelFromId(selectedTarget.id),
     selectedTarget.config,
   );
-  const useVertexHost = providerType === 'vertex' && limit.googleStyle !== 'interactions';
+  const endpoint = getEndpointField(providerType, limit, selectedTarget.config, updateCustomTarget);
   const lastEditedTarget = useRef<{ id: string; providerType: string } | undefined>(undefined);
   const isBedrockHttpApi =
     bedrockApiMode === 'responses' ||
@@ -841,48 +892,19 @@ const FoundationModelConfiguration = ({
               </div>
             )}
 
-            {useVertexHost && (
+            {(!isBedrock || isBedrockHttpApi) && (
               <div className="space-y-2">
-                <Label htmlFor="vertex-api-host">API Host</Label>
-                <Input
-                  id="vertex-api-host"
-                  value={selectedTarget.config?.apiHost ?? ''}
-                  onChange={(event) => {
-                    const host = event.target.value
-                      .trim()
-                      .replace(/^https:\/\//i, '')
-                      .replace(/([^:])\/+$/, '$1');
-                    const { apiBaseUrl: _legacyUrl, ...config } = selectedTarget.config;
-                    updateCustomTarget('config', { ...config, apiHost: host || undefined });
-                  }}
-                  placeholder="aiplatform.googleapis.com"
-                  aria-describedby="vertex-api-host-help"
-                />
-                <p id="vertex-api-host-help" className="text-sm text-muted-foreground">
-                  {selectedTarget.config?.apiBaseUrl && !selectedTarget.config?.apiHost
-                    ? 'Enter the host from your saved API Base URL here to use it with Vertex AI.'
-                    : 'Enter a hostname for a custom Vertex AI endpoint. Promptfoo connects over HTTPS and appends the API path.'}
-                </p>
-              </div>
-            )}
-            {!useVertexHost && (!isBedrock || isBedrockHttpApi) && (
-              <div className="space-y-2">
-                <Label htmlFor="api-base-url">API Base URL</Label>
+                <Label htmlFor="api-base-url">{endpoint.label}</Label>
                 <Input
                   id="api-base-url"
-                  type="url"
-                  value={selectedTarget.config?.apiBaseUrl ?? ''}
-                  onChange={(e) => updateCustomTarget('apiBaseUrl', e.target.value || undefined)}
-                  placeholder={
-                    isBedrock
-                      ? 'Use the provider-selected Bedrock endpoint'
-                      : 'https://api.openai.com/v1'
-                  }
+                  type={endpoint.type}
+                  value={endpoint.value ?? ''}
+                  onChange={(e) => endpoint.save(e.target.value)}
+                  placeholder={endpoint.placeholder}
+                  aria-describedby="api-endpoint-help"
                 />
-                <p className="text-sm text-muted-foreground">
-                  {isBedrock
-                    ? 'Optional override for a trusted proxy or custom endpoint supporting the selected API. Bedrock credentials are sent to this URL.'
-                    : 'For proxies, local models (Ollama, LMStudio), or custom API endpoints'}
+                <p id="api-endpoint-help" className="text-sm text-muted-foreground">
+                  {endpoint.help}
                 </p>
               </div>
             )}

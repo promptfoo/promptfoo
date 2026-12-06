@@ -15,7 +15,7 @@ export interface TokenLimit {
 }
 
 /** Identify where each Google text adapter reads the native maxOutputTokens field. */
-function getGoogleLimitStyle(id: string): LimitStyle | undefined {
+function getGoogleLimitStyle(id: string): LimitStyle | 'claude' | undefined {
   const match = /^(google|palm|vertex):(?:(chat|interactions):)?([^:]+)$/.exec(id);
   if (!match) {
     return undefined;
@@ -37,7 +37,7 @@ function getGoogleLimitStyle(id: string): LimitStyle | undefined {
   }
   if (provider === 'vertex') {
     if (model.includes('claude')) {
-      return undefined;
+      return 'claude';
     }
     if (model.includes('gemini')) {
       return 'generateContent';
@@ -74,6 +74,13 @@ export function resolveGoogleTokenLimit(id: string, config?: Config): TokenLimit
     };
   }
   const googleStyle = getGoogleLimitStyle(id);
+  if (googleStyle === 'claude') {
+    return {
+      key: 'max_tokens',
+      fields: ['max_tokens', 'maxOutputTokens'],
+      value: config?.max_tokens ?? config?.maxOutputTokens,
+    };
+  }
   if (!googleStyle) {
     return undefined;
   }
