@@ -27,7 +27,7 @@ describe('ConfigModal', () => {
       config: sampleConfig,
     } as ReturnType<typeof useTableStore>);
 
-    mockDocumentExecCommand();
+    mockDocumentExecCommand().mockReturnValue(true);
     mockObjectUrl('blob:mock-url');
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   });
@@ -113,6 +113,18 @@ describe('ConfigModal', () => {
     });
 
     expect(document.execCommand).toHaveBeenCalledWith('copy');
+  });
+
+  it('clears the copied state when a later copy fails', async () => {
+    const user = userEvent.setup();
+    vi.mocked(document.execCommand).mockReturnValueOnce(true).mockReturnValueOnce(false);
+    renderWithProviders(<ConfigModal open={true} onClose={mockOnClose} />);
+
+    await user.click(getCopyButton());
+    expect(getCopyButton().querySelector('.lucide-check')).toBeTruthy();
+
+    await user.click(getCopyButton());
+    expect(getCopyButton().querySelector('.lucide-check')).toBeNull();
   });
 
   it('downloads config as a YAML file with the expected filename', async () => {

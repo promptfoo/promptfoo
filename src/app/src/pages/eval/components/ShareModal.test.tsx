@@ -25,7 +25,7 @@ describe('ShareModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockClipboard();
-    mockDocumentExecCommand();
+    mockDocumentExecCommand().mockReturnValue(true);
     // Mock successful domain check by default
     mockCallApi.mockResolvedValue(
       Response.json({
@@ -95,6 +95,20 @@ describe('ShareModal', () => {
     await userEvent.click(copyButton);
 
     expect(document.execCommand).toHaveBeenCalledWith('copy');
+  });
+
+  it('does not indicate success when copying the share URL fails', async () => {
+    const testUrl = 'https://promptfoo.app/eval/test-id';
+    mockOnShare.mockResolvedValue(testUrl);
+    vi.mocked(document.execCommand).mockReturnValue(false);
+
+    render(<ShareModal {...defaultProps} />);
+    await screen.findByDisplayValue(testUrl);
+
+    const copyButton = screen.getByRole('button', { name: 'Copy share URL' });
+    await userEvent.click(copyButton);
+
+    expect(copyButton.querySelector('.lucide-check')).toBeNull();
   });
 
   it('displays error when domain check fails', async () => {
