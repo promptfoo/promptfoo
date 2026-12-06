@@ -756,6 +756,24 @@ describe('assertionFromString', () => {
     expect(result.threshold).toBe(5);
   });
 
+  it('should not inject a default threshold for a bare levenshtein assertion', () => {
+    // Without an explicit `levenshtein(N):`, the handler's own default of 5
+    // (maximum edit distance) must apply, matching the equivalent YAML form.
+    const result: Assertion = assertionFromString('levenshtein:Expected output');
+    expect(result.type).toBe('levenshtein');
+    expect(result.value).toBe('Expected output');
+    expect(result.threshold).toBeUndefined();
+    expect(result).not.toHaveProperty('threshold');
+  });
+
+  it('should not inject a default threshold for a bare not-levenshtein assertion', () => {
+    const result: Assertion = assertionFromString('not-levenshtein:Expected output');
+    expect(result.type).toBe('not-levenshtein');
+    expect(result.value).toBe('Expected output');
+    expect(result.threshold).toBeUndefined();
+    expect(result).not.toHaveProperty('threshold');
+  });
+
   it('should create a classifier assertion', () => {
     const expected = 'classifier(0.5):classA';
 
@@ -903,7 +921,6 @@ describe('assertionFromString', () => {
       'context-relevance',
       'cost',
       'latency',
-      'levenshtein',
       'perplexity-score',
       'perplexity',
       'rouge-l',
@@ -925,7 +942,7 @@ describe('assertionFromString', () => {
     // All three genuinely consume `threshold` in their handlers (unlike e.g.
     // starts-with, which receives the 0.75 default but ignores it), so the
     // parsed default is meaningful for these types.
-    const representativeAssertions = ['answer-relevance', 'levenshtein', 'rouge-n'];
+    const representativeAssertions = ['answer-relevance', 'rouge-n'];
 
     for (const type of representativeAssertions) {
       const expected = `${type}:Expected output`;
