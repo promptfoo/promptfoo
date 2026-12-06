@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { HttpProvider } from '../../../src/providers/http';
 import { createOAuthToken } from '../../factories/literalFixtures';
-import { createDeferred } from '../../util/utils';
+import { createDeferred, mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { configDirectory, receiveHttp } from './receiver';
 
@@ -46,6 +46,8 @@ function load(origin: string, config: Record<string, unknown>) {
     options: { config: { url: origin + '/api', ...post, ...config } },
   });
 }
+
+beforeEach(() => mockProcessEnv({}, { clearPrefixes: PROXY_ENV_KEYS }));
 
 afterEach(() => vi.restoreAllMocks());
 
