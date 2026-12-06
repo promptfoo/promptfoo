@@ -1,151 +1,163 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ElevenLabsTTSProvider } from '../../../../src/providers/elevenlabs/tts';
 import {
   createStreamingConnection,
   handleStreamingTTS,
 } from '../../../../src/providers/elevenlabs/tts/streaming';
-import { ElevenLabsWebSocketClient } from '../../../../src/providers/elevenlabs/websocket-client';
+import { connect, sockets } from '../../openai/realtimeSocket';
+import { audioFile } from '../fixtures';
 
-vi.mock('../../../../src/providers/elevenlabs/websocket-client');
-vi.mock('../../../../src/logger', () => ({
-  default: { debug: vi.fn(), error: vi.fn() },
-}));
+import type { ElevenLabsTTSConfig } from '../../../../src/providers/elevenlabs/tts/types';
+import type { StreamingMessage } from '../../../../src/providers/elevenlabs/websocket-client';
 
-beforeEach(() => vi.resetAllMocks());
-afterEach(() => {
-  vi.resetAllMocks();
-  vi.useRealTimers();
-});
+vi.mock('ws', async () => ({ default: (await import('../../openai/realtimeSocket')).Socket }));
 
-it.each([undefined, 'pcm_16000', 'ulaw_8000'] as const)(
-  'negotiates streaming output format %s in the WebSocket handshake',
-  async (outputFormat) => {
-    await createStreamingConnection('fixture-key', 'fixture-voice', {
-      modelId: 'eleven_multilingual_v2',
-      outputFormat,
-    });
-    const [endpoint, config] = vi.mocked(ElevenLabsWebSocketClient.prototype.connect).mock.calls[0];
-    const url = new URL(endpoint, 'wss://example.test');
-    expect(url.pathname).toBe('/v1/text-to-speech/fixture-voice/stream-input');
-    expect(url.searchParams.get('model_id')).toBe('eleven_multilingual_v2');
-    expect(url.searchParams.get('output_format')).toBe(outputFormat ?? null);
-    expect(config).not.toHaveProperty('output_format');
-  },
-);
+const apiKey = 'secret';
+const modelId = 'eleven_multilingual_v2';
+const text = ' \tHello.\n Goodbye  ';
+function stream(config: Partial<ElevenLabsTTSConfig> = {}) {
+  return new ElevenLabsTTSProvider('elevenlabs:tts:voice', {
+    config: { apiKey, streaming: true, ...config },
+  }).callApi(text);
+}
 
-it.each([42, 0, undefined])('preserves optional seed %s in the WebSocket query', async (seed) => {
-  await createStreamingConnection('fixture-key', 'fixture-voice', {
-    modelId: 'eleven_multilingual_v2',
-    outputFormat: 'pcm_16000',
-    seed,
+describe('ElevenLabs streaming speech', () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
-  const [endpoint, config] = vi.mocked(ElevenLabsWebSocketClient.prototype.connect).mock.calls[0];
-  const url = new URL(endpoint, 'wss://example.test');
-  expect(url.searchParams.get('seed')).toBe(seed === undefined ? null : String(seed));
-  expect(url.searchParams.get('model_id')).toBe('eleven_multilingual_v2');
-  expect(url.searchParams.get('output_format')).toBe('pcm_16000');
-  expect(config).not.toHaveProperty('seed');
-});
-
-it.each(['Hello. Goodbye', ' \tHello.\n Goodbye  ', 'Hello.'])(
-  'preserves the complete generation text %j before flushing',
-  async (text) => {
-    vi.useFakeTimers();
-    try {
-      const client = new ElevenLabsWebSocketClient({ apiKey: 'fixture-key' });
-      const pending = handleStreamingTTS(client, text);
-
-      await vi.advanceTimersByTimeAsync(5000);
-      const session = await pending;
-
-      const sentText = vi
-        .mocked(client.sendText)
-        .mock.calls.map(([chunk]) => chunk)
-        .join('');
-      expect(sentText).toBe(text);
-      expect(client.sendText).toHaveBeenCalledExactlyOnceWith(text, false);
-      expect(client.flush).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(client.sendText).mock.invocationCallOrder[0]).toBeLessThan(
-        vi.mocked(client.flush).mock.invocationCallOrder[0],
+  it.each([
+    [42, 'pcm_16000', 'pcm'],
+    [0, 'ulaw_8000', 'basic'],
+    [undefined, 'mp3_44100_128', 'mp3'],
+  ] as const)(
+    'negotiates seed %s and %s and joins %s chunks in arrival order',
+    async (seed, outputFormat, format) => {
+      const voiceSettings = { stability: 0.4, similarity_boost: 0.7 };
+      const pending = stream({
+        seed,
+        outputFormat,
+        voiceSettings,
+        pronunciationDictionaryId: 'terms',
+      });
+      const socket = await connect();
+      const url = new URL(socket.url);
+      expect(url.origin + url.pathname).toBe(
+        'wss://api.elevenlabs.io/v1/text-to-speech/voice/stream-input',
       );
-      expect(session.errors).toEqual([]);
-    } finally {
-      vi.clearAllTimers();
-      vi.useRealTimers();
-    }
-  },
-);
-
-it('closes the socket when connecting fails', async () => {
-  vi.mocked(ElevenLabsWebSocketClient.prototype.connect).mockRejectedValue(
-    new Error('connect failed'),
+      expect(url.searchParams.get('seed')).toBe(seed === undefined ? null : String(seed));
+      expect(url.searchParams.get('output_format')).toBe(outputFormat);
+      expect(url.searchParams.get('model_id')).toBe(modelId);
+      expect(socket.headers.get('xi-api-key')).toBe(apiKey);
+      expect(socket.sent).toEqual([
+        {
+          text: ' ',
+          xi_api_key: apiKey,
+          voice_settings: voiceSettings,
+          generation_config: { chunk_length_schedule: [120, 160, 250, 290] },
+          pronunciation_dictionary_locators: [{ pronunciation_dictionary_id: 'terms' }],
+        },
+        { text, try_trigger_generation: true, flush: false },
+        { text: '', flush: true },
+      ]);
+      await vi.advanceTimersByTimeAsync(100);
+      socket.receive('', { audio: 'YQ==' });
+      await vi.advanceTimersByTimeAsync(1999);
+      socket.receive('', { audio: 'Yg==' });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await pending).toMatchObject({
+        audio: { format, data: 'YWI=' },
+        metadata: { streaming: true, totalChunks: 2, firstChunkLatency: 100, totalLatency: 2099 },
+      });
+      expect(socket.readyState).toBe(2);
+      expect(vi.getTimerCount()).toBe(0);
+    },
   );
-  await expect(
-    createStreamingConnection('fixture-key', 'fixture-voice', {
-      modelId: 'eleven_multilingual_v2',
-    }),
-  ).rejects.toThrow('connect failed');
-  expect(ElevenLabsWebSocketClient.prototype.close).toHaveBeenCalledTimes(1);
-});
 
-it.each(['flush', 'error'] as const)(
-  'clears timers on %s and ignores late messages',
-  async (type) => {
-    vi.useFakeTimers();
-    const client = new ElevenLabsWebSocketClient({ apiKey: 'fixture-key' });
-    const pending = handleStreamingTTS(client, 'Hello');
-    const [onMessage] = vi.mocked(client.onMessage).mock.calls[0];
-    onMessage({ type, data: { message: 'stream failed' } });
-    if (type === 'error') {
-      await expect(pending).rejects.toThrow('stream failed');
-    } else {
-      expect((await pending).chunks).toEqual([]);
-    }
-    expect(vi.getTimerCount()).toBe(0);
-    onMessage({ type: 'audio', data: Buffer.from('late').toString('base64') });
-    expect(vi.getTimerCount()).toBe(0);
-  },
-);
-
-it.each(['flush', 'error'] as const)(
-  'does not create a timer after synchronous %s',
-  async (type) => {
-    vi.useFakeTimers();
-    const client = new ElevenLabsWebSocketClient({ apiKey: 'fixture-key' });
-    vi.mocked(client.flush).mockImplementation(() => {
-      const [onMessage] = vi.mocked(client.onMessage).mock.calls[0];
-      onMessage({ type, data: { message: 'stream failed' } });
-    });
-    const pending = handleStreamingTTS(client, 'Hello');
-    if (type === 'error') {
-      await expect(pending).rejects.toThrow('stream failed');
-    } else {
-      await pending;
-    }
-    expect(vi.getTimerCount()).toBe(0);
-  },
-);
-
-it('keeps one silence timer when sending synchronously produces audio', async () => {
-  vi.useFakeTimers();
-  const client = new ElevenLabsWebSocketClient({ apiKey: 'fixture-key' });
-  vi.mocked(client.sendText).mockImplementation(() => {
-    const [onMessage] = vi.mocked(client.onMessage).mock.calls[0];
-    onMessage({ type: 'audio', data: Buffer.from('audio').toString('base64') });
+  it('closes the socket when the handshake fails', async () => {
+    const pending = createStreamingConnection(apiKey, 'voice', { modelId });
+    const socket = sockets[0];
+    expect(new URL(socket.url).searchParams.has('output_format')).toBe(false);
+    socket.emit('error', new Error('handshake failed'));
+    await expect(pending).rejects.toThrow('handshake failed');
+    expect(socket.readyState).toBe(2);
   });
-  const pending = handleStreamingTTS(client, 'Hello');
-  expect(vi.getTimerCount()).toBe(1);
-  await vi.advanceTimersByTimeAsync(2000);
-  expect((await pending).chunks).toHaveLength(1);
-  expect(vi.getTimerCount()).toBe(0);
-});
 
-it('clears the timer when sending throws', async () => {
-  vi.useFakeTimers();
-  const client = new ElevenLabsWebSocketClient({ apiKey: 'fixture-key' });
-  vi.mocked(client.sendText).mockImplementation(() => {
-    throw new Error('send failed');
+  it('reports a server error, closes the stream and releases timers', async () => {
+    const pending = stream();
+    const socket = await connect();
+    socket.receive('', { error: { message: 'bad input' } });
+    expect((await pending).error).toContain('bad input');
+    expect(socket.readyState).toBe(2);
+    expect(socket.listenerCount('message')).toBe(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
-  await expect(handleStreamingTTS(client, 'Hello')).rejects.toThrow('send failed');
-  expect(vi.getTimerCount()).toBe(0);
+
+  it('closes the stream before saving even when the output directory is unavailable', async () => {
+    const pending = stream({ saveAudio: true, audioOutputPath: audioFile() });
+    const socket = await connect();
+    const close = vi.spyOn(socket, 'close');
+    const mkdir = vi.spyOn(fs, 'mkdir');
+    socket.receive('', { audio: 'YQ==' });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect((await pending).error).toContain('EEXIST');
+    expect(close).toHaveBeenCalledBefore(mkdir);
+  });
+
+  it('replaces the initial timeout when sending synchronously produces audio', async () => {
+    const connection = createStreamingConnection(apiKey, 'voice', { modelId });
+    const socket = await connect();
+    const client = await connection;
+    vi.spyOn(socket, 'send').mockImplementationOnce(() => socket.receive('', { audio: 'YQ==' }));
+    const pending = handleStreamingTTS(client, text);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect((await pending).chunks).toMatchObject([{ audio: 'YQ==', chunkIndex: 0 }]);
+    client.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['flush', 'error'] as const)(
+    'ignores late messages after a synchronous %s',
+    async (type) => {
+      const connection = createStreamingConnection(apiKey, 'voice', { modelId });
+      const socket = await connect();
+      const client = await connection;
+      let receive: (message: StreamingMessage) => void;
+      vi.spyOn(client, 'onMessage').mockImplementation((handler) => {
+        receive = handler;
+      });
+      vi.spyOn(socket, 'send').mockImplementationOnce(() => {
+        receive({ type, data: { message: 'failed' } });
+        receive({ type: 'audio', data: 'YQ==' });
+      });
+      const onChunk = vi.fn();
+      const pending = handleStreamingTTS(client, text, onChunk);
+      if (type === 'flush') {
+        expect((await pending).chunks).toEqual([]);
+      } else {
+        await expect(pending).rejects.toThrow('failed');
+      }
+      expect(onChunk).not.toHaveBeenCalled();
+      client.close();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('releases the initial timeout when sending fails on a disconnected socket', async () => {
+    const connection = createStreamingConnection(apiKey, 'voice', { modelId });
+    const socket = await connect();
+    const client = await connection;
+    socket.disconnect(1006, 'offline');
+    await expect(handleStreamingTTS(client, text)).rejects.toThrow('WebSocket not connected');
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
