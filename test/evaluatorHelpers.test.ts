@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type AfterEachExtensionHookContext,
   carryRuntimeVars,
+  copySettledLeaves,
   collectFileMetadata,
   extractTextFromPDF,
   getExtensionHookName,
@@ -538,6 +539,53 @@ describe('evaluatorHelpers', () => {
       );
 
       expect(renderedPrompt).toBe('file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should keep settled leaves when a transform copies the variable map', async () => {
+      // A `.py`/`.js` transform returns JSON, so the standings — keyed on the
+      // container that holds them — are gone. Without them the second render
+      // treats the payload text left in `data.attack` as a file to load.
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const vars: Record<string, VarValue> = {
+        payload: 'file://data/secret.txt',
+        data: { attack: '{{ payload }}' },
+      };
+
+      const first = resolveVariables(vars, ['payload']);
+      expect(first.data).toEqual({ attack: 'file://data/secret.txt' });
+
+      const copied = JSON.parse(JSON.stringify(first)) as Record<string, VarValue>;
+      copySettledLeaves(first, copied);
+
+      const rendered = await renderPrompt(toPrompt('Attack: {{ data.attack }}'), copied, {});
+
+      // The top-level `payload` is loaded by the file walk either way; what
+      // matters is that the settled leaf keeps its text instead of becoming the
+      // file's contents.
+      expect(rendered).toBe('Attack: file://data/secret.txt');
+    });
+
+    it('should keep aliased conversation history opaque', async () => {
+      // `transformVars` can hand the history back under a new name
+      // (`history: vars._conversation`). Skipping the reserved key only protects
+      // the key, so the tag has to sit on the value.
+      const conversation = [{ role: 'user', content: 'file://data/secret.txt' }];
+      const vars = {
+        _conversation: markRuntimeVar(conversation),
+        history: conversation,
+      };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const renderedPrompt = await renderPrompt(
+        toPrompt('History: {{ history[0].content }}'),
+        vars,
+        {},
+      );
+
+      expect(renderedPrompt).toBe('History: file://data/secret.txt');
       expect(fs.readFileSync).not.toHaveBeenCalled();
     });
 
