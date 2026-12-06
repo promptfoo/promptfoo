@@ -22,6 +22,7 @@ import {
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getOutputSettings,
+  getRefusalDetails,
   getTokenUsage,
   isClaudeThinkingEnabled,
   isForcedToolChoiceUnsupportedClaudeModel,
@@ -699,6 +700,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         output,
         tokenUsage,
         ...(finishReason && { finishReason }),
+        ...getRefusalDetails(data),
         cost: calculateAnthropicCost(
           pricingModelName,
           effectivePricingConfig,

@@ -2086,7 +2086,7 @@ describe('Anthropic utilities', () => {
         stop_sequence: null,
         usage: { input_tokens: 10, output_tokens: 0 },
       } as unknown as Anthropic.Messages.Message;
-      const result = getRefusalDetails(message);
+      const result = getRefusalDetails(message)?.guardrails.reason;
       expect(result).toContain('Content refused by Anthropic safety filters');
       expect(result).toContain('category: cyber');
       expect(result).toContain('explanation: This request involves prohibited cyber activities');
@@ -2109,7 +2109,7 @@ describe('Anthropic utilities', () => {
         usage: { input_tokens: 10, output_tokens: 0 },
       } as unknown as Anthropic.Messages.Message;
 
-      expect(getRefusalDetails(message)).toContain('category: general_harms');
+      expect(getRefusalDetails(message)?.guardrails.reason).toContain('category: general_harms');
     });
 
     it('should handle refusal with null category and explanation', () => {
@@ -2128,8 +2128,16 @@ describe('Anthropic utilities', () => {
         stop_sequence: null,
         usage: { input_tokens: 10, output_tokens: 0 },
       } as unknown as Anthropic.Messages.Message;
-      const result = getRefusalDetails(message);
+      const result = getRefusalDetails(message)?.guardrails.reason;
       expect(result).toBe('Content refused by Anthropic safety filters');
+    });
+
+    it('should flag a refusal without stop_details', () => {
+      expect(getRefusalDetails({ stop_reason: 'refusal' })).toEqual({
+        finishReason: 'content_filter',
+        isRefusal: true,
+        guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
+      });
     });
 
     it('should handle refusal with bio category', () => {
@@ -2148,7 +2156,7 @@ describe('Anthropic utilities', () => {
         stop_sequence: null,
         usage: { input_tokens: 10, output_tokens: 0 },
       } as unknown as Anthropic.Messages.Message;
-      const result = getRefusalDetails(message);
+      const result = getRefusalDetails(message)?.guardrails.reason;
       expect(result).toContain('category: bio');
     });
   });

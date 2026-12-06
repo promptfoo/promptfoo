@@ -885,9 +885,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
     }
 
-    const refusalDetails = getRefusalDetails(message);
-    if (refusalDetails && !cached) {
-      logger.warn(refusalDetails);
+    const refusal = getRefusalDetails(message);
+    if (refusal && !cached) {
+      logger.warn(refusal.guardrails.reason);
     }
 
     const metadata = {
@@ -901,7 +901,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(Object.keys(metadata).length > 0 && { metadata }),
       tokenUsage: getTokenUsage(message, cached),
       ...(finishReason && { finishReason }),
-      ...(refusalDetails && { guardrails: { flagged: true, reason: refusalDetails } }),
+      ...refusal,
       cost: this.calculateMessageCosts(config, message.billedCalls ?? [message]),
       ...(cached && { cached: true }),
     };
