@@ -463,11 +463,51 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    const config: DecisionsOptions = { ...this.config, ...context?.prompt?.config };
+    const promptConfig = context?.prompt?.config;
+    // Presence uses !== undefined, matching the merge clearers below, so an
+    // empty-string endpoint override still counts as prompt-selected and cannot
+    // fail open onto the ambient endpoint with the provider key.
+    const promptSelectsEndpoint =
+      promptConfig?.apiBaseUrl !== undefined || promptConfig?.apiHost !== undefined;
+    // Naming an environment variable does not supply a prompt-owned credential:
+    // a prompt-supplied apiKeyEnvar reads operator environment state, so it is
+    // honoured only alongside a trusted provider-level endpoint. With a
+    // prompt-level endpoint it is ignored, and only a literal prompt apiKey
+    // counts as the prompt's own credential.
+    const promptEnvSelectorTrusted = !promptSelectsEndpoint;
+    const config: DecisionsOptions = {
+      ...this.config,
+      ...(promptConfig?.apiBaseUrl !== undefined && { apiHost: undefined }),
+      ...(promptConfig?.apiHost !== undefined && { apiBaseUrl: undefined }),
+      ...(promptEnvSelectorTrusted &&
+        promptConfig?.apiKeyEnvar !== undefined && { apiKey: undefined }),
+      ...(promptConfig?.apiKey !== undefined && { apiKeyEnvar: undefined }),
+      ...promptConfig,
+    };
+    if (promptSelectsEndpoint && promptConfig?.apiKey === undefined) {
+      // Drop the prompt's env selector (spread above) so getApiKey cannot
+      // resolve arbitrary operator environment values for this endpoint.
+      config.apiKeyEnvar = this.config.apiKeyEnvar;
+    }
+    // A prompt-level endpoint selects this call's destination, so provider credential
+    // headers must not follow the request unless the prompt supplies its own headers.
+    // The sanitized object is always explicit: an explicit `headers: undefined` in
+    // the prompt config would otherwise clobber the merged headers and let
+    // getOpenAiRequestHeaders fall back to the provider headers.
+    if (promptSelectsEndpoint && promptConfig?.headers === undefined) {
+      config.headers = Object.fromEntries(
+        Object.entries(this.config.headers ?? {}).filter(
+          ([name, value]) => !isCredentialHeader(name, value),
+        ),
+      );
+    }
+    // Likewise, the provider or ambient API key is only sent to a prompt-level
+    // endpoint when the prompt supplies its own literal key for that endpoint.
+    const suppressApiKey = promptSelectsEndpoint && !promptConfig?.apiKey;
     const label = context?.prompt?.label;
     if (context?.isGrading) {
       if (label === 'llm-rubric') {
-        return this.grade(prompt, config, context, options);
+        return this.grade(prompt, config, context, options, suppressApiKey);
       }
       return {
         error: `OpenAI Decisions cannot grade \`${label}\` assertions. Use \`llm-rubric\` or \`classifier\`.`,
@@ -481,7 +521,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
         // Brackets also begin ordinary text, such as log prefixes and Markdown checklists.
       }
     }
-    return this.ask(input, config, context, options);
+    return this.ask(input, config, context, options, suppressApiKey);
   }
 
   async callClassificationApi(
@@ -535,6 +575,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     config: DecisionsOptions,
     context: CallApiContextParams,
     options?: CallApiOptionsParams,
+    suppressApiKey = false,
   ): Promise<ProviderResponse> {
     const rubric = readTextDecisionRubric(prompt, context.vars, 'OpenAI Decisions');
     if ('error' in rubric) {
@@ -556,7 +597,13 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     const question: z.infer<typeof questionSchema> = levels?.success
       ? { name: 'grade', type: 'score', instructions, levels: levels.data }
       : { name: 'grade', type: 'predicate', instructions };
-    const result = await this.ask(input, { ...config, questions: [question] }, context, options);
+    const result = await this.ask(
+      input,
+      { ...config, questions: [question] },
+      context,
+      options,
+      suppressApiKey,
+    );
     if (result.error) {
       return result;
     }
@@ -585,12 +632,16 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     config: DecisionsOptions,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
+    suppressApiKey = false,
   ): Promise<ProviderResponse> {
     options?.abortSignal?.throwIfAborted();
     const apiKey = this.getApiKey(config);
     if ((config.apiKeyRequired ?? true) && !apiKey) {
       throw new Error(this.getMissingApiKeyErrorMessage(config));
     }
+    // A prompt-level endpoint without its own key source still requires a configured
+    // key, but that key belongs to the provider endpoint and is not sent.
+    const sendApiKey = suppressApiKey ? undefined : apiKey;
 
     let body: z.infer<typeof requestSchema>;
     try {
@@ -626,7 +677,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
         traceparent: context?.traceparent,
         requestBody: typeof input === 'string' ? input : JSON.stringify(input),
       },
-      () => this.callDecisions(body, config, apiKey, context, options),
+      () => this.callDecisions(body, config, sendApiKey, context, options),
       extractProviderResponseAttributes,
     );
   }
