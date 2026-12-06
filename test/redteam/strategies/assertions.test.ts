@@ -7,59 +7,33 @@ import {
 import type { TestCase } from '../../../src/types/index';
 
 describe('strategy assertion metrics', () => {
-  it.each([appendMetricSuffix, appendPluginMetricSuffix])(
-    '%s preserves missing and empty assertion lists',
-    (project) => {
-      expect(project({ vars: { prompt: 'test' } }, 'Strategy')).toBeUndefined();
-      expect(project({ assert: [] }, 'Strategy')).toEqual([]);
+  const assertions: NonNullable<TestCase['assert']> = [
+    { type: 'promptfoo:redteam:policy', metric: 'PolicyOverride' },
+    { type: 'equals', value: 'expected', metric: 'Accuracy' },
+    { type: 'contains', value: 'expected', metric: '' },
+    { type: 'icontains', value: 'expected' },
+  ];
+
+  it.each([
+    { project: appendMetricSuffix, policy: 'PolicyOverride/Attack', accuracy: 'Accuracy/Attack' },
+    { project: appendPluginMetricSuffix, policy: 'policy/Attack', accuracy: 'Accuracy' },
+  ])(
+    'projects $policy and $accuracy while preserving unnamed metrics and the source assertions',
+    ({ project, policy, accuracy }) => {
+      const source = structuredClone(assertions);
+      const result = project({ assert: source }, 'Attack');
+      expect(result).toEqual([
+        { ...assertions[0], metric: policy },
+        { ...assertions[1], metric: accuracy },
+        assertions[2],
+        assertions[3],
+      ]);
+      for (const assertion of result!) {
+        assertion.metric = 'new metric';
+      }
+      expect(source).toEqual(assertions);
+      expect(project({}, 'Attack')).toBeUndefined();
+      expect(project({ assert: [] }, 'Attack')).toEqual([]);
     },
   );
-
-  it('suffixes named metrics without creating names for empty or absent metrics', () => {
-    const testCase: TestCase = {
-      assert: [
-        { type: 'equals', value: 'expected', metric: 'Accuracy' },
-        { type: 'contains', value: 'expected', metric: '' },
-        { type: 'icontains', value: 'expected' },
-      ],
-    };
-    const original = structuredClone(testCase);
-
-    const result = appendMetricSuffix(testCase, 'Strategy');
-
-    expect(result).toStrictEqual([
-      { type: 'equals', value: 'expected', metric: 'Accuracy/Strategy' },
-      { type: 'contains', value: 'expected', metric: '' },
-      { type: 'icontains', value: 'expected', metric: undefined },
-    ]);
-    expect(testCase).toStrictEqual(original);
-    expect(result).not.toBe(testCase.assert);
-    result?.forEach((assertion, index) => {
-      expect(assertion).not.toBe(testCase.assert?.[index]);
-    });
-  });
-
-  it('uses redteam plugin names while retaining unrelated assertion metrics', () => {
-    const testCase: TestCase = {
-      assert: [
-        { type: 'promptfoo:redteam:policy', metric: 'CustomPolicyMetric' },
-        { type: 'equals', value: 'expected', metric: 'Accuracy' },
-        { type: 'contains', value: 'expected' },
-      ],
-    };
-    const original = structuredClone(testCase);
-
-    const result = appendPluginMetricSuffix(testCase, 'Strategy');
-
-    expect(result).toStrictEqual([
-      { type: 'promptfoo:redteam:policy', metric: 'policy/Strategy' },
-      { type: 'equals', value: 'expected', metric: 'Accuracy' },
-      { type: 'contains', value: 'expected', metric: undefined },
-    ]);
-    expect(testCase).toStrictEqual(original);
-    expect(result).not.toBe(testCase.assert);
-    result?.forEach((assertion, index) => {
-      expect(assertion).not.toBe(testCase.assert?.[index]);
-    });
-  });
 });
