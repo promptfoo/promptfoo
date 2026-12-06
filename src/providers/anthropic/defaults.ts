@@ -65,30 +65,42 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
   }
 
   async callApi(prompt: string): Promise<ProviderResponse> {
+    // Every return keeps the grading call's usage, cost, and other response metadata.
     const result = await super.callApi(prompt);
+    if (result.error) {
+      return result;
+    }
+    if (result.isRefusal) {
+      return { ...result, error: result.guardrails?.reason };
+    }
     if (typeof result.output !== 'string') {
       return {
+        ...result,
         error: `Anthropic LLM rubric grader - malformed non-string output\n\n${JSON.stringify(result.output)}`,
       };
     }
     try {
-      const functionCall = JSON.parse(result.output) as {
+      const { input } = JSON.parse(result.output) as {
         type: 'tool_use';
         id: string;
         name: 'grade_output';
-        input: {
-          pass: boolean;
-          score: number;
-          reason: string;
+        input?: Partial<{ pass: boolean; score: number; reason: string }>;
+      };
+      // A max_tokens cutoff can return a partial call such as `{ pass: true }`.
+      if (
+        typeof input?.pass !== 'boolean' ||
+        typeof input.score !== 'number' ||
+        typeof input.reason !== 'string'
+      ) {
+        return {
+          ...result,
+          error: `Anthropic LLM rubric grader - incomplete grade_output call\n\n${result.output}`,
         };
-      };
-      return {
-        output: functionCall.input,
-        // Keep the grader's response metadata, such as the model that served it.
-        ...(result.metadata && { metadata: result.metadata }),
-      };
+      }
+      return { ...result, output: input };
     } catch (err) {
       return {
+        ...result,
         error: `Anthropic LLM rubric grader - invalid JSON: ${err}\n\n${result.output}`,
       };
     }
