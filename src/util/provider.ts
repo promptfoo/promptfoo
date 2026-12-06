@@ -1,6 +1,7 @@
 import { isApiProvider, isProviderOptions, type TestCase } from '../types';
+import { providerReferences } from './gradingProvider';
 import { createReferenceMatcher } from './promptMatching';
-import { canonicalizeProviderId, configuredProviderIds, normalizeProviderRef } from './providerRef';
+import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
 import { sanitizeUrl } from './sanitizer';
 
 import type { ApiProvider } from '../types/providers';
@@ -83,9 +84,9 @@ export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolea
     return true;
   }
   const canonicalRef = canonicalizeProviderId(ref);
-  return [provider.id(), configuredProviderIds.get(provider)].some(
-    (id) => id !== undefined && (matches(id) || matches(canonicalizeProviderId(id), canonicalRef)),
-  );
+  const matchesId = (id: string) =>
+    matches(id) || matches(canonicalizeProviderId(id), canonicalRef);
+  return matchesId(provider.id()) || !!providerReferences.get(provider)?.ids.some(matchesId);
 }
 
 /**

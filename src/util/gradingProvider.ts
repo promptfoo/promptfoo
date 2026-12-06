@@ -1,5 +1,8 @@
 import { type ApiProvider, isApiProvider, type ProviderTypeMap } from '../types/providers';
 
+/** Keep the load path for replay and its resolved names for matching within the suite. */
+export const providerReferences = new WeakMap<ApiProvider, { path: string; ids: string[] }>();
+
 type ProviderTypeValue = NonNullable<ProviderTypeMap[keyof ProviderTypeMap]>;
 
 export const GRADING_PROVIDER_TYPE_KEYS = [
@@ -38,18 +41,20 @@ export function isProviderTypeMap(provider: unknown): provider is ProviderTypeMa
   );
 }
 
-// Build a lookup of configured providers by both id() and label, with a
-// null prototype so '__proto__'/'constructor' keys cannot pollute lookups.
-// IDs are added first; labels only fill keys an ID has not already claimed,
-// so a label collision can never silently shadow another provider's ID.
+// Resolve runtime IDs first, then labels, then declared paths such as model shorthand.
 export function buildConfiguredProviderMap(providers: ApiProvider[]): Record<string, ApiProvider> {
   const providerMap: Record<string, ApiProvider> = Object.create(null);
   for (const provider of providers) {
     providerMap[provider.id()] = provider;
   }
   for (const provider of providers) {
-    if (provider.label && !Object.prototype.hasOwnProperty.call(providerMap, provider.label)) {
-      providerMap[provider.label] = provider;
+    if (provider.label) {
+      providerMap[provider.label] ??= provider;
+    }
+  }
+  for (const provider of providers) {
+    for (const id of providerReferences.get(provider)?.ids ?? []) {
+      providerMap[id] ??= provider;
     }
   }
   return providerMap;

@@ -10,10 +10,10 @@ import {
   isCloudProvider,
   validateLinkedTargetId,
 } from '../util/cloud';
+import { providerReferences } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import {
-  configuredProviderIds,
   isProviderConfigFileReference,
   loadProviderConfigsFromFile,
   normalizeProviderRef,
@@ -130,6 +130,10 @@ async function createApiProvider(
   // like {{ vars.* }} for per-test customization at callApi() time
   const renderedConfig = options.config ? renderTemplate(options.config) : undefined;
   const renderedId = options.id ? renderTemplate(options.id) : undefined;
+  const ids =
+    renderedId && renderedId !== renderedProviderPath
+      ? [renderedProviderPath, renderedId]
+      : [renderedProviderPath];
   const mergedEnv = mergeProviderEnv(
     { id: renderedProviderPath, config: renderedConfig },
     env,
@@ -227,6 +231,10 @@ async function createApiProvider(
     // Preserve the target already fetched above for per-evaluation grading context.
     provider.config ??= {};
     provider.config.linkedTargetId ??= renderedProviderPath;
+    providerReferences.set(provider, {
+      path: providerPath,
+      ids: ids.concat(providerReferences.get(provider)?.ids ?? []),
+    });
     return provider;
   }
 
@@ -293,7 +301,7 @@ async function createApiProvider(
       const ret = await cliState.withEnv(mergedEnv, () =>
         factory.create(renderedProviderPath, providerOptions, { ...context, env: mergedEnv }),
       );
-      configuredProviderIds.set(ret, renderedId ?? renderedProviderPath);
+      providerReferences.set(ret, { path: providerPath, ids });
       ret.transform = options.transform;
       ret.delay = options.delay;
       ret.inputs = options.inputs;

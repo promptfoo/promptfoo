@@ -13,6 +13,7 @@ import * as remoteGeneration from '../../src/redteam/remoteGeneration';
 import { withCloudProviderResolver } from '../../src/util/cloud';
 import { resolveConfigs } from '../../src/util/config/load';
 import { fetchWithProxy } from '../../src/util/fetch/index';
+import { buildConfiguredProviderMap } from '../../src/util/gradingProvider';
 import { sanitizeConfigForOutput } from '../../src/util/sanitizer';
 import { ApiProviderSchema } from '../../src/validators/providers';
 
@@ -246,6 +247,39 @@ it('keeps authored selectors literal while rendering the saved provider label', 
   ]);
   expect(saved.prompts).toEqual([literalPrompt]);
   expect(fetchWithProxy).not.toHaveBeenCalled();
+});
+
+it('resolves a saved target by its cloud path and underlying model ID', async () => {
+  const id = 'meta:muse-spark-1.3';
+  await withCloudProviderResolver(
+    () => ({ id }),
+    async () => {
+      const { testSuite } = await resolveConfigs(
+        {},
+        {
+          providers: [cloudPath],
+          prompts,
+          tests: [{ providers: [cloudPath, id], vars: {} }],
+        },
+      );
+      const graders = buildConfiguredProviderMap(testSuite.providers);
+      expect(graders[cloudPath]).toBe(testSuite.providers[0]);
+      expect(graders[id]).toBe(graders[cloudPath]);
+    },
+  );
+});
+
+it('replays a loaded model selected by its source path or its result ID', async () => {
+  const id = 'portkey:gpt-4o';
+  const providers = await loadApiProviders([id]);
+  const tests = [id, 'gpt-4o'].map((ref) => ({ providers: [ref], providerOutput: 'ok' }));
+  const config = { providers, prompts: ['first'], tests, writeLatestResults: false };
+  const original = await evaluate(config);
+  const replay = await evaluate(JSON.parse(JSON.stringify(original.config)));
+  for (const result of [original, replay]) {
+    const { results } = await result.toEvaluateSummary();
+    expect(results.map((row) => row.provider.id)).toEqual(['gpt-4o', 'gpt-4o']);
+  }
 });
 
 it('keeps duplicate native IDs independent when their labels differ', async () => {

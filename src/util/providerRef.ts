@@ -5,10 +5,7 @@ import { maybeLoadConfigFromExternalFile } from './file';
 import invariant from './invariant';
 import { loadYaml } from './yamlLoad';
 
-import type { ApiProvider, ProviderOptions, ProviderOptionsMap } from '../types/providers';
-
-/** A loaded adapter's runtime id() may expand shorthand or omit the provider namespace. */
-export const configuredProviderIds = new WeakMap<ApiProvider, string>();
+import type { ProviderOptions, ProviderOptionsMap } from '../types/providers';
 
 // Keys belonging to the ProviderOptions interface (src/types/providers.ts).
 // When an object's first key matches one of these, it is NOT treated as a
