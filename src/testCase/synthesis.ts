@@ -239,26 +239,23 @@ export async function synthesize({
   const batchSize = 20;
   const totalTestCases = numPersonas * numTestCasesPerPersona;
 
+  let batch = 0;
   const generateTestCasesForPersona = async (
     currentTestCases: VarMapping[],
   ): Promise<VarMapping[]> => {
     const remainingCount = totalTestCases - currentTestCases.length;
     const currentBatchSize = Math.min(remainingCount, batchSize);
 
-    const persona = personas[currentTestCases.length % personas.length];
-    logger.debug(
-      `Generating ${currentBatchSize} test cases for persona ${
-        (currentTestCases.length % personas.length) + 1
-      } of ${personas.length}...`,
-    );
-
+    const persona = personas[batch % personas.length];
+    batch++;
+    // Give each batch and deduplication retry a distinct, repeatable cache key.
     const personaPrompt = testCasesPrompt(
       prompts,
       persona,
       tests,
       currentBatchSize,
       variables,
-      instructions,
+      batch === 1 ? instructions : `For batch ${batch}, generate new cases. ${instructions ?? ''}`,
     );
     logger.debug(`Generated persona prompt:\n${personaPrompt}`);
 
