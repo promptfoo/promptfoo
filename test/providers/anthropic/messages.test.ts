@@ -1534,6 +1534,42 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.cost).toBeCloseTo(33, 10);
     });
 
+    it.each([
+      ['standard', 24],
+      ['fast', 48],
+    ] as const)('prices web searches separately at reported speed %s', async (speed, tokens) => {
+      const provider = createProvider('claude-opus-5-5', {
+        config: { extra_body: { speed: 'fast' } },
+      });
+      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+        content: [{ type: 'text', text: 'Searched' }],
+        stop_reason: 'end_turn',
+        usage: {
+          input_tokens: 1_000_000,
+          output_tokens: 1_000_000,
+          speed,
+          server_tool_use: { web_search_requests: 3, web_fetch_requests: 2 },
+        },
+      } as Anthropic.Messages.Message);
+
+      const result = await provider.callApi('Search the web');
+      expect(result.cost).toBeCloseTo(tokens + 0.03, 10);
+    });
+
+    it('prices a Foundry fast deployment at fast mode rates and sends its own ID', async () => {
+      const provider = createProvider('claude-opus-5-5-fast');
+      const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+        content: [{ type: 'text', text: 'Fast' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1_000_000, output_tokens: 1_000_000 },
+      } as Anthropic.Messages.Message);
+
+      const result = await provider.callApi('Hello');
+
+      expect(create.mock.calls[0][0]).toMatchObject({ model: 'claude-opus-5-5-fast' });
+      expect(result.cost).toBeCloseTo(48, 10);
+    });
+
     it('should forward cache tokens from cached responses', async () => {
       const provider = createProvider('claude-3-5-sonnet-20241022');
 
@@ -4932,6 +4968,25 @@ describe('AnthropicMessagesProvider', () => {
         expect(result.tokenUsage?.prompt).toBe(1000);
       },
     );
+
+    it('bills completed web searches on an otherwise unbilled refusal', async () => {
+      const provider = createProvider('claude-opus-5-5', { config: {} });
+      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+        content: [],
+        model: 'claude-opus-5-5',
+        stop_reason: 'refusal',
+        stop_details: { type: 'refusal', category: 'cyber', explanation: null },
+        usage: {
+          input_tokens: 1000,
+          output_tokens: 0,
+          server_tool_use: { web_search_requests: 1 },
+        },
+      } as unknown as Anthropic.Messages.Message);
+
+      const result = await provider.callApi('Refused request');
+
+      expect(result.cost).toBeCloseTo(0.01, 10);
+    });
 
     it('should include guardrails in response when stop_reason is refusal', async () => {
       const provider = createProvider('claude-sonnet-4-6', { config: {} });
