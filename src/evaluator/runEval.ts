@@ -373,6 +373,11 @@ function attachConversationVar({
     usesConversation
   ) {
     vars._conversation = conversations?.[conversationKey] || [];
+    // Skipping the reserved key is not enough: a per-turn `transformVars` can
+    // alias the same array (`history: vars._conversation`), and the alias is
+    // walked as ordinary configuration. The history is model output, so tag the
+    // value itself rather than its name.
+    markRuntimeVar(vars._conversation);
   }
 }
 
