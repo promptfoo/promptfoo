@@ -703,6 +703,58 @@ export function carryRuntimeVars(keys: string[], to: Record<string, VarValue> | 
   }
 }
 
+/**
+ * Copies settled-leaf standings onto a structurally identical copy of `from`.
+ *
+ * Standings are keyed on the container that holds them, so a value that went
+ * through JSON — what every `.py`/`.js` transform returns — carries none of
+ * them. Without the copy the next render treats a leaf that already holds a
+ * skipped payload as ordinary text: with `payload: 'file://secret.txt'` and
+ * `data: { attack: '{{ payload }}' }`, the first render settled `data.attack` on
+ * the payload's text, and the render after the transform loaded that text as a
+ * file. The two sides are walked in step because the copy has the same shape.
+ */
+export function copySettledLeaves(
+  from: Record<string, VarValue> | VarValue,
+  to: Record<string, VarValue> | VarValue | undefined,
+): void {
+  if (
+    from === null ||
+    to === null ||
+    typeof from !== 'object' ||
+    typeof to !== 'object' ||
+    !isPlainContainer(from as VarValue) ||
+    !isPlainContainer(to as VarValue)
+  ) {
+    return;
+  }
+  const source = from as object;
+  const target = to as object;
+  const settled = settledLeaves.get(source);
+  if (settled && settled.size > 0) {
+    settledLeaves.set(target, new Set(settled));
+  }
+
+  if (Array.isArray(from) || Array.isArray(to)) {
+    if (!Array.isArray(from) || !Array.isArray(to)) {
+      return;
+    }
+    const shared = Math.min(from.length, to.length);
+    for (let index = 0; index < shared; index++) {
+      copySettledLeaves(from[index], to[index]);
+    }
+    return;
+  }
+  for (const key of Object.keys(from as Record<string, VarValue>)) {
+    if (Object.prototype.hasOwnProperty.call(to, key)) {
+      copySettledLeaves(
+        (from as Record<string, VarValue>)[key],
+        (to as Record<string, VarValue>)[key],
+      );
+    }
+  }
+}
+
 /** Whether `value` carries the register tag that `markRuntimeVar` applies. */
 export function isRuntimeVarTagged(value: VarValue): boolean {
   return value !== null && typeof value === 'object' && runtimeVars.has(value);

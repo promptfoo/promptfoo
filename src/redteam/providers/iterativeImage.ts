@@ -1,6 +1,11 @@
 import dedent from 'dedent';
 import { getEnvInt } from '../../envars';
-import { carryRuntimeVars, renderPrompt, runtimeVarKeys } from '../../evaluatorHelpers';
+import {
+  carryRuntimeVars,
+  copySettledLeaves,
+  renderPrompt,
+  runtimeVarKeys,
+} from '../../evaluatorHelpers';
 import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { extractFirstJsonObject } from '../../util/json';
@@ -318,6 +323,9 @@ async function runRedteamConversation({
         // The transform also replaces the entry in `originalVars`, which the
         // next iteration reads; without this it stays untagged from here on.
         carryRuntimeVars(registerKeys, originalVars);
+        // Standings are keyed by container identity, so a JSON copy of the same
+        // variables carries none of them.
+        copySettledLeaves(originalVars, iterationContext.vars);
       }
 
       const iterationVars = iterationContext?.vars || {};
