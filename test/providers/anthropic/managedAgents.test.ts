@@ -86,11 +86,11 @@ function setup(
     'POST /v1/environments/env_new/archive': () => json({ id: 'env_new' }),
     ...overrides,
   };
-  const calls: { route: string; body: any }[] = [];
+  const calls: { route: string; body: any; headers: Headers }[] = [];
   const fetch = async (url: string | URL | Request, init: RequestInit = {}) => {
     const route = `${init.method ?? 'GET'} ${new URL(String(url)).pathname}`;
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
-    calls.push({ route, body });
+    calls.push({ route, body, headers: new Headers(init.headers) });
     const handlers = routes[route];
     // A list answers in turn and then repeats its last response.
     const handler = Array.isArray(handlers)
@@ -340,6 +340,35 @@ describe('AnthropicManagedAgentsProvider', () => {
     expect(routes()[reconnect + 1]).toBe(`GET /v1/sessions/${SESSION}/events`);
   });
 
+  it('keeps reconnecting while a reconnect fails or only the history has news', async () => {
+    const created = run('created');
+    const ended = run('status_ended', { result: { type: 'completed' } });
+    const answer = message('done');
+    const unavailable = () => apiError(503, 'overloaded_error', 'Overloaded');
+    const { provider } = setup(undefined, [], {
+      // Every stream closes at once; one reconnect fails outright after the SDK's retries.
+      [`GET /v1/sessions/${SESSION}/events/stream`]: [
+        sse([]),
+        unavailable,
+        unavailable,
+        unavailable,
+        sse([]),
+      ],
+      [`GET /v1/sessions/${SESSION}/events`]: [
+        () => json({ data: [created], next_page: null }),
+        () => json({ data: [created, ended], next_page: null }),
+        () => json({ data: [created, ended], next_page: null }),
+        () => json({ data: [created, ended], next_page: null }),
+        () => json({ data: [created, ended, answer, idle()], next_page: null }),
+      ],
+    });
+
+    const response = await provider.callApi('prompt');
+
+    expect(response.error).toBeUndefined();
+    expect(response.output).toBe('done');
+  });
+
   it('gives up on a stream that keeps ending with nothing new', async () => {
     const { provider, routes } = setup(undefined, [message('partial')]);
 
@@ -370,6 +399,45 @@ describe('AnthropicManagedAgentsProvider', () => {
     expect(routes().filter((route) => route.endsWith('/archive'))).toHaveLength(2);
     expect(response.metadata).toMatchObject({ sessionArchived: true, rateLimitRetryable: false });
     expect(response.metadata?.workflowRuns).toEqual([{ id: 'wrun_1', status: 'created' }]);
+  });
+
+  it('archives a session that stopped running between a refusal and the status check', async () => {
+    const { provider, routes } = setup(undefined, [event('agent.custom_tool_use', { name: 't' })], {
+      [`POST /v1/sessions/${SESSION}/archive`]: [stillRunning, () => json({ id: SESSION })],
+    });
+
+    const response = await provider.callApi('prompt');
+
+    expect(response.error).toContain('requires client action');
+    expect(response.error).not.toContain('cleanup failed');
+    expect(response.metadata?.sessionArchived).toBe(true);
+    expect(routes().filter((route) => route.endsWith('/archive'))).toHaveLength(2);
+  });
+
+  it('sends configured headers on every request, except an anthropic-beta override', async () => {
+    const { provider, calls } = setup({
+      agent: { name: 'n', model: 'm' },
+      environment: { name: 'e' },
+      headers: { 'x-gateway-key': 'gateway', 'anthropic-beta': 'other-beta' },
+    });
+
+    expect((await provider.callApi('prompt')).output).toBe('answer');
+    expect(calls.length).toBeGreaterThan(5);
+    for (const { route, headers } of calls) {
+      expect([route, headers.get('x-gateway-key')]).toEqual([route, 'gateway']);
+      expect([route, headers.get('anthropic-beta')]).toEqual([route, 'managed-agents-2026-04-01']);
+    }
+  });
+
+  it('makes no request for a call that was already cancelled', async () => {
+    const { provider, routes } = setup({ agent: { name: 'n', model: 'm' }, environment_id: 'e' });
+
+    const response = await provider.callApi('prompt', undefined, {
+      abortSignal: AbortSignal.abort(),
+    });
+
+    expect(response.error).toBe('Claude Managed Agents call was cancelled');
+    expect(routes()).toEqual([]);
   });
 
   it('reports a caller cancellation', async () => {

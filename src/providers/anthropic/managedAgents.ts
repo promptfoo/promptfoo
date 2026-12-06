@@ -42,11 +42,18 @@ type WorkflowRun = {
 
 type Resources = { agentId?: string; environmentId?: string; sessionId?: string };
 
-type RequestOptions = { signal: AbortSignal; maxRetries: number };
+type RequestOptions = {
+  signal: AbortSignal;
+  maxRetries: number;
+  headers?: Record<string, string>;
+};
 
 const CREATE_TIMEOUT_MS = 60_000;
 // Reconnects in a row that bring no new event before the session is given up on.
 const MAX_IDLE_RECONNECTS = 3;
+// A stream that stayed open this long was being served, as by a gateway that caps a
+// response's duration, even if the session was quiet.
+const STREAM_SERVED_MS = 5_000;
 
 /** Tracks one session's events until it produces the final answer or fails. */
 class SessionState {
@@ -57,6 +64,8 @@ class SessionState {
   readonly runs = new Map<string, WorkflowRun>();
   readonly openRuns = new Set<string>();
   readonly toolCalls: { id: string; name: string; is_error?: boolean }[] = [];
+  /** How many persisted events have been recorded. A reconnect can replay them. */
+  recorded = 0;
   private refusedStart?: string;
   private sessionError?: string;
   private readonly seen = new Set<string>();
@@ -67,14 +76,15 @@ class SessionState {
     return this.completed || this.failure !== undefined;
   }
 
-  /** Records an event. Returns false for one already recorded, which a reconnect can replay. */
-  record(event: SessionEvent): boolean {
+  /** Records an event, skipping one a reconnect delivers again. */
+  record(event: SessionEvent): void {
     const id = 'id' in event ? event.id : undefined;
     if (id) {
       if (this.seen.has(id)) {
-        return false;
+        return;
       }
       this.seen.add(id);
+      this.recorded++;
     }
     switch (event.type) {
       case 'agent.message':
@@ -130,7 +140,6 @@ class SessionState {
         }
         break;
     }
-    return Boolean(id);
   }
 
   private recordRun(
@@ -196,6 +205,20 @@ class SessionState {
   }
 }
 
+/** Records events until the session is done. Returns whether it is. */
+async function recordUntilDone(
+  state: SessionState,
+  events: AsyncIterable<SessionEvent>,
+): Promise<boolean> {
+  for await (const event of events) {
+    state.record(event);
+    if (state.done) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Reports Anthropic's own reason for a failed request. A transport error can quote
  * request header values, so only its kind is reported.
@@ -236,6 +259,8 @@ function applyUsage(response: ProviderResponse, usage: BetaManagedAgentsSessionU
 /** Every call runs in a fresh hosted session; responses are deliberately not cached. */
 export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
   declare config: ManagedAgentsOptions;
+  /** Configured headers. Each Managed Agents method sets its own `anthropic-beta`. */
+  private readonly headers: Record<string, string>;
 
   constructor(
     options: {
@@ -258,6 +283,11 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
     if (config.agent_version !== undefined && !config.agent_id) {
       throw new Error('Claude Managed Agents agent_version requires agent_id');
     }
+    this.headers = Object.fromEntries(
+      Object.entries(config.headers ?? {}).filter(
+        ([name]) => name.toLowerCase() !== 'anthropic-beta',
+      ),
+    );
   }
 
   id(): string {
@@ -307,10 +337,12 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
     // Abandoning a create in flight would lose the id of a resource the server still
     // makes, leaving nothing to archive. Creates are bounded by their own timeout, and
     // the call's deadline or cancellation is honoured once they return.
-    const createOptions = { maxRetries: 0, timeout: CREATE_TIMEOUT_MS };
+    const { headers } = this;
+    const createOptions = { maxRetries: 0, timeout: CREATE_TIMEOUT_MS, headers };
     let promptSent = false;
 
     try {
+      signal.throwIfAborted();
       if (config.agent) {
         resources.agentId = (await beta.agents.create(config.agent, createOptions)).id;
         signal.throwIfAborted();
@@ -336,13 +368,17 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
       signal.throwIfAborted();
 
       // A stream does not replay earlier events, so subscribe before sending the prompt.
-      const stream = await beta.sessions.events.stream(session.id, {}, { signal: streamSignal });
+      const stream = await beta.sessions.events.stream(
+        session.id,
+        {},
+        { signal: streamSignal, headers },
+      );
       promptSent = true;
       await beta.sessions.events
         .send(
           session.id,
           { events: [{ type: 'user.message', content: [{ type: 'text', text: prompt }] }] },
-          { signal, maxRetries: 0 },
+          { signal, maxRetries: 0, headers },
         )
         .catch((error: unknown) => {
           // A 429 refused the message, so nothing ran and the call can be retried.
@@ -392,40 +428,47 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
    */
   private async followSession(
     sessionId: string,
-    stream: AsyncIterable<SessionEvent>,
+    first: AsyncIterable<SessionEvent>,
     state: SessionState,
     signal: AbortSignal,
     streamSignal: AbortSignal,
   ): Promise<void> {
     const { events } = this.anthropic.beta.sessions;
+    const { headers } = this;
+    let stream: AsyncIterable<SessionEvent> | undefined = first;
+    let lastError: unknown;
     for (let idleReconnects = 0; ; ) {
-      let fresh = false;
+      const recorded = state.recorded;
+      let servedSince: number | undefined;
       try {
-        for await (const event of stream) {
-          fresh = state.record(event) || fresh;
-          if (state.done) {
+        if (!stream) {
+          stream = await events.stream(sessionId, {}, { signal: streamSignal, headers });
+          if (await recordUntilDone(state, events.list(sessionId, {}, { signal, headers }))) {
             return;
           }
+        }
+        servedSince = Date.now();
+        if (await recordUntilDone(state, stream)) {
+          return;
         }
       } catch (error) {
         if (signal.aborted) {
           throw error;
         }
+        lastError = error;
         logger.debug(`[anthropic:managed-agents] Event stream dropped: ${describeError(error)}`);
       }
       signal.throwIfAborted();
-      idleReconnects = fresh ? 0 : idleReconnects + 1;
+      stream = undefined;
+      const served = servedSince !== undefined && Date.now() - servedSince >= STREAM_SERVED_MS;
+      idleReconnects = state.recorded > recorded || served ? 0 : idleReconnects + 1;
       if (idleReconnects >= MAX_IDLE_RECONNECTS) {
-        throw new Error('Claude Managed Agents event stream ended before the session completed');
+        // An HTTP refusal, such as a revoked key, explains the failure better than the drop.
+        throw lastError instanceof Anthropic.APIError && lastError.status !== undefined
+          ? lastError
+          : new Error('Claude Managed Agents event stream ended before the session completed');
       }
       await sleepWithAbort(100 * 2 ** idleReconnects, signal);
-      stream = await events.stream(sessionId, {}, { signal: streamSignal });
-      for await (const event of events.list(sessionId, {}, { signal })) {
-        state.record(event);
-        if (state.done) {
-          return;
-        }
-      }
     }
   }
 
@@ -439,7 +482,11 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
     const metadata = response.metadata!;
     const cleanupTimeoutMs = config.cleanupTimeoutMs ?? 10_000;
     // Archiving an archived resource succeeds, so archival and reads can be retried.
-    const options = { signal: AbortSignal.timeout(cleanupTimeoutMs), maxRetries: 2 };
+    const options = {
+      signal: AbortSignal.timeout(cleanupTimeoutMs),
+      maxRetries: 2,
+      headers: this.headers,
+    };
     const errors: string[] = [];
     const attempt = async (label: string, run: () => Promise<unknown>): Promise<boolean> => {
       try {
@@ -447,7 +494,9 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
         return true;
       } catch (error) {
         errors.push(
-          `${label}: ${options.signal.aborted ? `not archived within the ${cleanupTimeoutMs}ms cleanup deadline` : describeError(error)}`,
+          this.redact(
+            `${label}: ${options.signal.aborted ? `not archived within the ${cleanupTimeoutMs}ms cleanup deadline` : describeError(error)}`,
+          ),
         );
         return false;
       }
@@ -464,7 +513,7 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
       try {
         applyUsage(response, (await beta.sessions.retrieve(sessionId, {}, options)).usage);
       } catch (error) {
-        metadata.usageError = describeError(error);
+        metadata.usageError = this.redact(describeError(error));
       }
     }
     // Definitions are kept while their session is, so it can still be inspected.
@@ -481,11 +530,12 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
     if (errors.length > 0) {
       metadata.cleanupErrors = errors;
       metadata.rateLimitRetryable = false;
-      response.error = this.redact(
-        [response.error, `Claude Managed Agents cleanup failed: ${errors.join('; ')}`]
-          .filter(Boolean)
-          .join('. '),
-      );
+      response.error = [
+        response.error,
+        `Claude Managed Agents cleanup failed: ${errors.join('; ')}`,
+      ]
+        .filter(Boolean)
+        .join('. ');
     }
   }
 
@@ -508,6 +558,7 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
           logger.debug(`[anthropic:managed-agents] Interrupt failed: ${describeError(error)}`);
         });
     }
+    let refusedWhileSettled = false;
     for (let delayMs = 250; ; delayMs = Math.min(delayMs * 2, 2_000)) {
       try {
         await sessions.archive(sessionId, {}, options);
@@ -516,10 +567,16 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
         if (!(error instanceof Anthropic.APIError && error.status === 400)) {
           throw error;
         }
-        // Refused for another reason, such as a workflow run an interrupt does not end.
         const { status } = await sessions.retrieve(sessionId, {}, options);
         if (status !== 'running' && status !== 'rescheduling') {
-          throw error;
+          // The session may have stopped since the refusal, so it gets one more attempt.
+          // A second refusal has another cause, such as a workflow run that an interrupt
+          // does not end.
+          if (refusedWhileSettled) {
+            throw error;
+          }
+          refusedWhileSettled = true;
+          continue;
         }
       }
       await sleepWithAbort(delayMs, options.signal);

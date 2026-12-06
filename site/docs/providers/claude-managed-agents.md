@@ -81,7 +81,7 @@ Enabling workflows gives the agent access to them; your prompt should ask it to 
 | `session`                        | Session `title`, `metadata`, `resources`, `vault_ids`, and `budget`.                                                                                                                                                                   |
 | `apiKey`                         | Overrides `ANTHROPIC_API_KEY`. Claude Code subscription OAuth is not supported by this hosted API.                                                                                                                                     |
 | `apiBaseUrl`                     | Overrides `ANTHROPIC_BASE_URL`; defaults to the Anthropic API.                                                                                                                                                                         |
-| `headers`                        | Additional request headers. Promptfoo sets the Managed Agents `anthropic-beta` header itself.                                                                                                                                          |
+| `headers`                        | Additional headers sent with every request. An `anthropic-beta` value is ignored, because each Managed Agents request sets its own.                                                                                                    |
 | `timeoutMs`                      | Deadline for the call; default `600000` (10 minutes). A request that creates the agent, environment, or session is allowed to finish, for up to 60 seconds, before a timeout or cancellation takes effect, so that it can be archived. |
 | `cleanupTimeoutMs`               | Separate deadline for stopping the session and archiving what the call created; default `10000`.                                                                                                                                       |
 | `retainSession`                  | Keep a successful session, and any agent or environment created for it, for inspection; default `false`. Failed calls are still cleaned up.                                                                                            |
@@ -96,7 +96,7 @@ These are reported as errors: a workflow run that fails or is interrupted, a wor
 
 This provider supports server-executed tools. Custom tools and permission confirmations need a client to act, so they fail the call instead of being granted automatically.
 
-Once the prompt has been sent, Promptfoo does not retry the call, because that would repeat paid hosted work and tool side effects. A rate limit before then can be retried. If the event stream drops, Promptfoo opens a new one and reads the session's history to fill the gap; it gives up after three reconnects in a row that bring nothing new.
+Once the prompt has been sent, Promptfoo does not retry the call, because that would repeat paid hosted work and tool side effects. A rate limit before then can be retried. If the event stream drops, Promptfoo opens a new one and reads the session's history to fill the gap; it gives up after three reconnects in a row that bring no new event and stay open for less than five seconds.
 
 ## Cleanup
 
