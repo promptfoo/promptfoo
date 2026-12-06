@@ -140,7 +140,7 @@ tests:
 - **No filter**: Without the `providers` field, the test runs against all providers (cross-product behavior)
 - **Empty array**: `providers: []` means the test runs on no providers and is effectively skipped
 - **Stacking with providerPromptMap**: When both `providers` and `providerPromptMap` are set, they filter together—a provider must match both to run
-- **CLI `--filter-providers`**: If you use `--filter-providers` to filter providers at the CLI level, validation only sees the filtered providers. Tests referencing providers excluded by `--filter-providers` will fail validation
+- **CLI `--filter-providers`**: Tests run on matching providers that remain after filtering. If the filter excludes all of a test’s providers, Promptfoo skips the test and reports the first five skipped test numbers in a warning. References must still match a configured provider.
 
 ### Filtering Tests by Prompt
 

@@ -76,7 +76,10 @@ export function sanitizeProviderIdForLog(providerId: string): string {
  * Checks if a provider reference matches a given provider.
  * Supports exact matching and wildcard patterns.
  */
-export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolean {
+export function doesProviderRefMatch(
+  ref: string,
+  provider: Pick<ApiProvider, 'id' | 'label'>,
+): boolean {
   const label = provider.label;
   const id = provider.id();
 
