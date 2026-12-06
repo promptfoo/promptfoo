@@ -241,6 +241,7 @@ describe('optional ADC probes', () => {
     GoogleAuthManager.clearCache();
     getClient.mockReset();
     vi.spyOn(GoogleAuth.prototype, 'getClient').mockImplementation(getClient);
+    vi.spyOn(GoogleAuth.prototype, 'getProjectId').mockResolvedValue('test-project');
   });
   afterEach(() => {
     GoogleAuthManager.clearCache();
