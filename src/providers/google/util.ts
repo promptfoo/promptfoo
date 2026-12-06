@@ -9,6 +9,7 @@ import { extractBase64FromDataUrl, isDataUrl, parseDataUrl } from '../../util/da
 import {
   getLoadedFileMimeType,
   maybeLoadFromExternalFile,
+  maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
 } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
@@ -16,6 +17,8 @@ import { parseFileUrl } from '../../util/functions/loadFunction';
 import { renderVarsInObject } from '../../util/index';
 import { getAjv } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
+import { resolveClaudeOutputConfig } from '../anthropic/outputConfig';
+import { processAnthropicTools } from '../anthropic/util';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { encodePcmToWav } from '../pcm';
@@ -513,7 +516,23 @@ export function stripExecutableToolFileReferences(
   return stripExecutableToolFileReferencesFromValue(renderVarsInObject(tools, vars));
 }
 
-/** Load and normalize configured tools using the shared file and variable handling. */
+/** Resolve each file reference in the scope that supplied it. */
+export async function loadVertexClaudeOptions(
+  provider: CompletionOptions,
+  prompt: Partial<CompletionOptions> | undefined,
+  vars: Record<string, VarValue> | undefined,
+  withBasePath: <T>(fromPrompt: boolean, load: () => T) => T,
+) {
+  const outputConfig = resolveClaudeOutputConfig(provider, prompt, (format, fromPrompt) =>
+    withBasePath(fromPrompt, () => maybeLoadResponseFormatFromExternalFile(format, vars)),
+  );
+  const toolsFromPrompt = prompt?.tools !== undefined;
+  const tools = await withBasePath(toolsFromPrompt, () =>
+    maybeLoadToolsFromExternalFile(toolsFromPrompt ? prompt.tools : provider.tools, vars),
+  );
+  return { outputConfig, ...processAnthropicTools(tools ?? []) };
+}
+
 export async function loadGoogleTools(
   tools: unknown,
   vars?: Record<string, VarValue>,

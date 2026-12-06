@@ -771,7 +771,43 @@ Llama Guard settings apply only to older Llama models. Omit them for Llama 4. Go
 
 ### Claude Model Features
 
-The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`. Use `systemInstruction` for a system message and `thinking` or `effort` where supported. The [Google-managed Claude model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude) lists features, endpoints, and quotas for each model.
+Promptfoo sends Claude Messages to Vertex `rawPredict`. Put generation defaults in the provider's `config`. Set a field in the prompt's `config` to override that default, including `max_tokens` (`maxOutputTokens`), `thinking`, and `stop_sequences` (`stopSequences`). [Code review example](https://github.com/promptfoo/promptfoo/blob/main/examples/google-vertex/promptfooconfig.claude.yaml) · [Endpoint and model availability](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude)
+
+Google supports structured output on Claude 4.5 and later. Your organization's `constraints/vertexai.allowedPartnerModelFeatures` policy must allow `structured_outputs`. Set `output_config.format` to a JSON schema and assert on the parsed object. [Google's structured output guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/structured-outputs)
+
+```yaml
+providers:
+  - id: vertex:claude-sonnet-5-5
+    config:
+      region: global
+      output_config:
+        effort: medium
+        format:
+          type: json_schema
+          schema:
+            type: object
+            properties:
+              city: { type: string }
+            required: [city]
+            additionalProperties: false
+
+prompts:
+  - raw: 'What is the capital of France?'
+    label: Capital
+    config:
+      output_config: { effort: low }
+
+tests:
+  - assert:
+      - type: javascript
+        value: output.city === 'Paris'
+```
+
+The prompt inherits the schema and sets the effort to `low`. Within each config, the nested fields take precedence over the `output_format` and `effort` aliases. For `schema: file://schema.json`, place the file alongside the config that declares it.
+
+Supply Claude tools or OpenAI functions through `tools`. Promptfoo translates both Chat Completions and Responses function declarations, preserving `strict` and named `tool_choice`. A pending tool call returns as text even with a response schema. For a single `tool_use` block, assert on `JSON.parse(output).name`. [Tool configuration](./anthropic.md#tool-calling) · [Vertex Claude search grading](../configuration/expected-outputs/model-graded/search-rubric.md#1-anthropic-claude)
+
+Set `max_tokens: 0` or `maxOutputTokens: 0` with a `cache_control` breakpoint to pre-warm Claude’s prompt cache. Promptfoo sends each zero-token request to Vertex. Local response caching for ordinary requests is scoped to the project and region. [Prompt cache pre-warming](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pre-warming-the-cache)
 
 ## Advanced Usage
 
@@ -878,7 +914,7 @@ You need to:
 
 ### Function Calling and Tools
 
-Gemini and Claude models support function calling and tool use. Configure tools in your provider:
+For Gemini, put `functionDeclarations` in `tools` and select a mode with `toolConfig`. Claude accepts a list of tool definitions with `tool_choice`. [Claude model features](#claude-model-features)
 
 ```yaml
 providers:

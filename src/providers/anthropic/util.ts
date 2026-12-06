@@ -1,12 +1,15 @@
 import { parseDataUrl } from '../../util/dataUrl';
 import {
   calculateCost as calculateCostBase,
+  convertOpenAiFunctionToAnthropic,
   type ModelCost,
   parseToolCallArguments,
+  transformToolChoice,
 } from '../shared';
 import type Anthropic from '@anthropic-ai/sdk';
 
 import type { TokenUsage } from '../../types/index';
+import type { OpenAITool } from '../shared';
 import type {
   AnthropicToolConfig,
   ClaudeEffort,
@@ -588,6 +591,43 @@ export interface ClaudeSamplingParams {
   top_k?: number;
 }
 
+/** Apply the sampling and tool-choice constraints for a Messages request. */
+export function resolveClaudeMessageParams(
+  config: ClaudeSamplingParams,
+  options: {
+    modelName: string;
+    thinking?: { type: string };
+    toolChoice?: unknown;
+    samplingParamsDeprecated: boolean;
+    defaultTemperature?: number;
+  },
+) {
+  const { modelName, thinking, toolChoice, ...samplingOptions } = options;
+  const { sampling, warnings } = resolveClaudeSamplingParams(config, {
+    ...samplingOptions,
+    thinkingEnabled:
+      isAlwaysOnAdaptiveThinkingClaudeModel(modelName) || isClaudeThinkingEnabled(thinking),
+  });
+  const named = toolChoice as { type?: string; name?: string } | undefined;
+  const choice =
+    named?.type === 'function' && typeof named.name === 'string'
+      ? { type: 'tool' as const, name: named.name }
+      : (transformToolChoice(toolChoice, 'anthropic') as Anthropic.Messages.ToolChoice | undefined);
+  const forced = choice?.type === 'any' || choice?.type === 'tool';
+  // Earlier adaptive models accept forced choices. Manual thinking rules them out.
+  const modelRejectsForced = isForcedToolChoiceUnsupportedClaudeModel(modelName);
+  if (forced && (modelRejectsForced || thinking?.type === 'enabled')) {
+    const name = getClaudeModelWarningName(modelName) ?? 'this Claude model';
+    warnings.unshift(
+      modelRejectsForced
+        ? `tool_choice type '${choice.type}' (forced tool use) is not supported on ${name} and will be omitted. Use 'auto' or 'none' instead.`
+        : `tool_choice type '${choice.type}' (forced tool use) is incompatible with extended thinking and will be omitted. Use 'auto' or remove tool_choice.`,
+    );
+    return { params: sampling, warnings };
+  }
+  return { params: { ...sampling, ...(choice && { tool_choice: choice }) }, warnings };
+}
+
 /**
  * The sampling controls Claude accepts for one request, shared by every provider that sends
  * Claude a Messages body (Anthropic, Vertex, Bedrock). Claude rejects `temperature` together
@@ -737,6 +777,34 @@ export function getFileReferences(
     return block.content.content.map(({ type, file_id }) => ({ type, file_id }));
   }
   return [];
+}
+
+export function claudeTextFromBlocks(blocks: { type: string; text?: string }[]) {
+  return blocks
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text)
+    .join('');
+}
+
+/** Parse completed answer text, preserving any unfinished tool turn in the formatted output. */
+export function parseStructuredClaudeOutput(
+  message: {
+    content: { type: string; text?: string }[];
+    finalText?: string;
+    stop_reason: string | null;
+  },
+  fallbackOutput: string,
+) {
+  if (
+    message.stop_reason === 'refusal' ||
+    message.stop_reason === 'pause_turn' ||
+    message.stop_reason === 'tool_use' ||
+    message.content.some((block) => block.type === 'tool_use')
+  ) {
+    return fallbackOutput;
+  }
+  const text = message.finalText ?? claudeTextFromBlocks(message.content);
+  return text ? JSON.parse(text) : fallbackOutput;
 }
 
 export function outputFromMessage(message: Anthropic.Messages.Message, showThinking: boolean) {
@@ -1221,7 +1289,12 @@ const SERVER_TOOL_SPECS = new Map<string, ServerToolSpec>([
  * Processes tools configuration to handle web fetch and web search tools
  */
 export function processAnthropicTools(
-  tools: (Anthropic.Messages.ToolUnion | AnthropicToolConfig)[] = [],
+  tools: (
+    | Anthropic.Messages.ToolUnion
+    | AnthropicToolConfig
+    | OpenAITool
+    | ({ type: 'function' } & OpenAITool['function'])
+  )[] = [],
 ): {
   processedTools: Anthropic.Messages.ToolUnion[];
   requiredBetaFeatures: string[];
@@ -1235,7 +1308,14 @@ export function processAnthropicTools(
     }
   };
 
-  for (const tool of tools) {
+  for (const declaration of tools) {
+    // A list may mix OpenAI functions with Claude-native tools.
+    const tool =
+      declaration.type === 'function'
+        ? convertOpenAiFunctionToAnthropic(
+            'function' in declaration ? declaration.function : declaration,
+          )
+        : declaration;
     // Server tools are rebuilt from a spec so the SDK object carries only the fields we
     // support, in a stable order. Everything else (memory, standard Anthropic tools) is
     // passed through untouched.

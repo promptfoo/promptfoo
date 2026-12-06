@@ -11,7 +11,10 @@ interface SearchConfig {
   passthrough?: object;
 }
 
-export function hasAnthropicSearchTool(config?: SearchConfig): boolean {
+export function hasAnthropicSearchTool(
+  config?: SearchConfig,
+  pattern = /^web_search_\d{8}$/,
+): boolean {
   const choice = config?.tool_choice;
   if (
     choice === 'none' ||
@@ -19,7 +22,7 @@ export function hasAnthropicSearchTool(config?: SearchConfig): boolean {
   ) {
     return false;
   }
-  return hasToolType(config?.tools, /^web_search_\d{8}$/);
+  return hasToolType(config?.tools, pattern);
 }
 
 export function getOpenAiSearchToolType(tools: unknown) {

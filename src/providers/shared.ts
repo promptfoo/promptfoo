@@ -436,6 +436,7 @@ export interface AnthropicTool {
   name: string;
   description?: string;
   input_schema: Record<string, unknown>;
+  strict?: boolean;
 }
 
 /**
@@ -486,12 +487,17 @@ export function isOpenAIToolArray(tools: unknown): tools is OpenAITool[] {
 /**
  * Transforms OpenAI-format tools to Anthropic format.
  */
+export function convertOpenAiFunctionToAnthropic(fn: OpenAITool['function']): AnthropicTool {
+  return {
+    name: fn.name,
+    ...(fn.description && { description: fn.description }),
+    input_schema: fn.parameters ?? { type: 'object', properties: {} },
+    ...(typeof fn.strict === 'boolean' && { strict: fn.strict }),
+  };
+}
+
 export function openaiToolsToAnthropic(tools: OpenAITool[]): AnthropicTool[] {
-  return tools.map((tool) => ({
-    name: tool.function.name,
-    ...(tool.function.description ? { description: tool.function.description } : {}),
-    input_schema: tool.function.parameters || { type: 'object', properties: {} },
-  }));
+  return tools.map((tool) => convertOpenAiFunctionToAnthropic(tool.function));
 }
 
 /**
