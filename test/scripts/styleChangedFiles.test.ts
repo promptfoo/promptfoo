@@ -10,6 +10,7 @@ const script = fileURLToPath(new URL('../../scripts/styleChangedFiles.ts', impor
 const source = 'export function get(){let value=1;return value}\n';
 const yaml = 'values: [1,2]\n';
 const base = 'refs/remotes/origin/main';
+const untouchedTs = 'notes-\uFFFD.ts';
 let cwd: string;
 
 const read = (name: string) => readFileSync(path.join(cwd, name), 'utf8');
@@ -26,7 +27,7 @@ beforeEach(() => {
     ),
   );
   git('init', '--quiet');
-  write('untouched.ts', source);
+  write(untouchedTs, source);
   write('untouched.yml', yaml);
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-m', 'base');
@@ -41,16 +42,17 @@ function run(mode: 'format' | 'lint', expectedStatus = 0) {
   if (error) {
     throw error;
   }
-  expect(status, stderr).toBe(expectedStatus);
-  expect(read('untouched.ts')).toBe(source);
+  expect(read(untouchedTs)).toBe(source);
   expect(read('untouched.yml')).toBe(yaml);
+  expect(status, stderr).toBe(expectedStatus);
+  return stderr;
 }
 
 it.each(['format', 'lint'] as const)('leaves files alone when the %s diff is empty', (mode) => {
   run(mode);
 });
 
-it.each(['changed.ts', "-Ada's notes λ.ts"])(
+it.each(['changed.ts', "-Ada's notes λ.ts", `\uFEFF${untouchedTs}`])(
   'formats a TypeScript-only diff containing %s',
   (file) => {
     write(file, source);
@@ -59,6 +61,26 @@ it.each(['changed.ts', "-Ada's notes λ.ts"])(
     expect(read(file)).toContain('const value = 1');
   },
 );
+
+it('rejects malformed Git filenames before editing any files', () => {
+  write('changed.ts', source);
+  git('add', 'changed.ts');
+  // Stage a raw filename in the index so the fixture works on filesystems requiring Unicode.
+  // Lossy UTF-8 decoding would turn the 0xff byte into the U+FFFD in untouchedTs.
+  const filename = Buffer.from('notes-\xff.ts\0', 'latin1');
+  const blob = git('rev-parse', `HEAD:${untouchedTs}`).toString().trim();
+  execFileSync('git', ['update-index', '-z', '--index-info'], {
+    cwd,
+    input: Buffer.concat([Buffer.from(`100644 ${blob}\t`), filename]),
+  });
+  execFileSync('git', ['update-index', '--skip-worktree', '-z', '--stdin'], {
+    cwd,
+    input: filename,
+  });
+
+  expect(run('format', 1)).toContain('UTF-8');
+  expect(read('changed.ts')).toBe(source);
+});
 
 it('leaves a YAML-only diff alone during lint and formats it with Prettier', () => {
   const file = 'notes [draft].yaml';

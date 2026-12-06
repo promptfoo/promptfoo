@@ -1,11 +1,19 @@
+import { isUtf8 } from 'node:buffer';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const changedFiles = execFileSync(
+const diff = execFileSync(
   'git',
   ['diff', '--name-only', '-z', '--diff-filter=ACMRTUXB', 'origin/main', '--'],
-  { encoding: 'utf8', maxBuffer: Infinity },
-).split('\0');
+  { maxBuffer: Infinity },
+);
+if (!isUtf8(diff)) {
+  console.error(
+    'Git returned a filename with invalid UTF-8. Rename it before running this command.',
+  );
+  process.exit(1);
+}
+const changedFiles = diff.toString('utf8').split('\0');
 
 function runOnChangedFiles(cli: string, args: string[], extensions: RegExp) {
   const files = changedFiles.filter((name) => extensions.test(name));
