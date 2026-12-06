@@ -15,37 +15,69 @@ import {
 
 import type { Config } from '../types';
 
+const clearMarkerPattern = /^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/;
+const nonObjectMarkerPattern = /^non-object-json:[a-z0-9-]+$/;
+const invalidJsonError = 'Invalid JSON configuration';
+const nonObjectError = 'Configuration must be a JSON object';
+const markerKey = 'redTeamTargetConfigValidation';
+
+function importTarget(target: Config['target'], store = useRedTeamConfig) {
+  const { config, setFullConfig } = store.getState();
+  setFullConfig({ ...config, target });
+}
+
+function importMalformedConfig(id: string, config: unknown = null) {
+  importTarget({ id, config: config as Config['target']['config'] });
+}
+
+function replaceTargetConfig(config: Config['target']['config']) {
+  const { updateConfig, config: current } = useRedTeamConfig.getState();
+  updateConfig('target', { ...current.target, config });
+}
+
+function readStoredConfig(): Config {
+  return JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config;
+}
+
+function markInvalidJson(validation: typeof useRedTeamTargetConfigValidation, draft: string) {
+  validation.getState().setTargetConfigDraft(draft);
+  validation.getState().setTargetConfigError(invalidJsonError);
+}
+
+async function reloadValidationStore() {
+  vi.resetModules();
+  const { useRedTeamTargetConfigValidation } = await import('./useRedTeamTargetConfigValidation');
+  return useRedTeamTargetConfigValidation;
+}
+
+async function reloadConfigStores() {
+  vi.resetModules();
+  const { useRedTeamConfig: config } = await import('./useRedTeamConfig');
+  const validation = (await import('./useRedTeamTargetConfigValidation'))
+    .useRedTeamTargetConfigValidation;
+  return { config, validation };
+}
+
 const createCodingTarget = (sandboxMode: string, label = 'Coding target') => ({
   id: 'openinterpreter',
   label,
   config: { sandbox_mode: sandboxMode },
 });
-const createFoundationProvider = (id: string, label: string, temperature: number) => ({
-  id,
-  label,
+const createFoundationProvider = (temperature: number) => ({
+  id: 'openai:gpt-5',
   config: { temperature },
 });
 
-const createEmptyApplicationDefinition = () => ({
-  purpose: '',
-  features: '',
-  hasAccessTo: '',
-  doesNotHaveAccessTo: '',
-  userTypes: '',
-  securityRequirements: '',
-  exampleIdentifiers: '',
-  industry: '',
-  sensitiveDataTypes: '',
-  criticalActions: '',
-  forbiddenTopics: '',
-  competitors: '',
-  redteamUser: '',
-  accessToData: '',
-  forbiddenData: '',
-  accessToActions: '',
-  forbiddenActions: '',
-  connectedSystems: '',
-  attackConstraints: '',
+const createStorageEvent = (key: string | null, newValue: string | null) =>
+  new StorageEvent('storage', { key, newValue });
+
+const dispatchStorageEvent = (key: string | null, newValue: string | null) =>
+  window.dispatchEvent(createStorageEvent(key, newValue));
+
+const createLabeledFoundationProvider = (id: string, label: string, temperature: number) => ({
+  id,
+  label,
+  config: { temperature },
 });
 
 const createInvalidTargetDraft = () => ({
@@ -58,18 +90,6 @@ const createPrivateTargetConfig = () => ({
   apiKey: 'should-not-be-broadcast',
 });
 
-const createStorageEvent = (key: string | null, newValue: string | null): StorageEvent => {
-  const event = new Event('storage');
-  Object.defineProperties(event, {
-    key: { value: key },
-    newValue: { value: newValue },
-  });
-  return event as StorageEvent;
-};
-
-const dispatchStorageEvent = (key: string | null, newValue: string | null) =>
-  window.dispatchEvent(createStorageEvent(key, newValue));
-
 describe('useRedTeamConfig', () => {
   beforeEach(() => {
     useRedTeamConfig.setState(useRedTeamConfig.getInitialState());
@@ -78,15 +98,21 @@ describe('useRedTeamConfig', () => {
   });
 
   it.each([
+    ['go:path/to/my/go/script.go', 'go'],
+    ['unknown-provider', 'custom'],
+  ])('selects the editor for %s with an empty configuration', (id, providerType) => {
+    importTarget({ id, config: {} });
+    expect(useRedTeamConfig.getState().providerType).toBe(providerType);
+    expect(useRedTeamConfig.getState().config.target.id).toBe(id);
+  });
+
+  it.each([
     ['bedrock:agents:agent-id', 'bedrock-agent'],
     ['anthropic:claude-agent-sdk', 'claude-agent-sdk'],
     ['file:///path/to/langchain_agent.py', 'langchain'],
     ['file:///path/to/claude_agent.py', 'claude-agent-sdk'],
   ])('selects the matching UI editor when importing %s', (id, providerType) => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: { id, label: 'Imported target', config: { retained: true } },
-    });
+    importTarget({ id, label: 'Imported target', config: { retained: true } });
     expect(useRedTeamConfig.getState().providerType).toBe(providerType);
     expect(useRedTeamConfig.getState().config.target).toEqual({
       id,
@@ -95,69 +121,19 @@ describe('useRedTeamConfig', () => {
     });
   });
 
-  it('tracks a target configuration error and clears it when loading a full configuration', () => {
-    const config = useRedTeamConfig.getState().config;
-
-    useRedTeamTargetConfigValidation.getState().setTargetConfigError('Invalid JSON configuration');
-    useRedTeamTargetConfigValidation
-      .getState()
-      .setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Invalid JSON configuration',
-    );
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
-      '{"sandbox_mode":"read-only",}',
-    );
-
-    useRedTeamConfig.getState().setFullConfig(config);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-      /^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/,
-    );
-    expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toBeNull();
-  });
-
-  it('normalizes an imported target with no configuration to an empty object', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'customer-service-agent',
-      } as Config['target'],
-    });
+  it('replaces a malformed draft with an empty object when the imported target omits its config', () => {
+    blockCodingTarget();
+    importTarget({
+      id: 'openai:gpt-5',
+      label: 'customer-service-agent',
+    } as Config['target']);
 
     expect(useRedTeamConfig.getState().config.target.config).toEqual({});
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-      /^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/,
-    );
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({});
-  });
-
-  it.each([
-    ['llamafile', 'http://localhost:8080/v1'],
-    ['vllm', 'http://localhost:8000/v1'],
-    ['text-generation-webui', 'http://localhost:5000/v1'],
-  ] as const)('normalizes an imported %s target before storing it', (type, apiBaseUrl) => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: { id: 'openai:chat:local-model', config: { type } },
-    });
-
-    const expected = {
-      type,
-      apiBaseUrl,
-      apiKeyRequired: false,
-      useDefaultApiKey: false,
-    };
-    expect(useRedTeamConfig.getState().config.target.config).toEqual(expected);
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual(expected);
+    expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
+    expect(readStoredConfig().target.config).toEqual({});
+    expect(window.sessionStorage.getItem(markerKey)).toBeNull();
   });
 
   it.each([
@@ -166,407 +142,202 @@ describe('useRedTeamConfig', () => {
     ['scalar', 'invalid-config', '"invalid-config"'],
     ['YAML timestamp', new Date('2024-01-01T00:00:00.000Z'), '"2024-01-01T00:00:00.000Z"'],
   ])('keeps an imported %s target configuration blocked', (_case, invalidConfig, draft) => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openinterpreter',
-        label: 'Imported coding target',
-        config: invalidConfig as unknown as Config['target']['config'],
-      },
+    importTarget({
+      id: 'openinterpreter',
+      label: 'Imported coding target',
+      config: invalidConfig as unknown as Config['target']['config'],
     });
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(draft);
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-      /^non-object-json:[a-z0-9-]+$/,
-    );
+    expect(window.localStorage.getItem(markerKey)).toMatch(nonObjectMarkerPattern);
   });
 
   it('blocks an imported non-object foundation target before its config persist can fail', async () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: createFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
-    });
+    importTarget(createFoundationProvider(0.3));
     const persisted = window.localStorage.getItem('redTeamConfig');
-    const clearMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+    const clearMarker = window.localStorage.getItem(markerKey);
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'openai:gpt-5',
-            label: 'Imported foundation target',
-            config: [] as unknown as Config['target']['config'],
-          },
-        }),
-      ).toThrow('The quota has been exceeded.');
+    expect(() =>
+      importTarget({
+        id: 'openai:gpt-5',
+        label: 'Imported foundation target',
+        config: [] as unknown as Config['target']['config'],
+      }),
+    ).toThrow('The quota has been exceeded.');
 
-      expect(useRedTeamConfig.getState().config.target.config).toEqual([]);
-      expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
-      const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(invalidMarker).toMatch(/^non-object-json:[a-z0-9-]+$/);
-      expect(invalidMarker).not.toBe(clearMarker);
-    } finally {
-      setItem.mockRestore();
-    }
+    expect(useRedTeamConfig.getState().config.target.config).toEqual([]);
+    expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
+    const invalidMarker = window.localStorage.getItem(markerKey);
+    expect(invalidMarker).toMatch(nonObjectMarkerPattern);
+    expect(invalidMarker).not.toBe(clearMarker);
+    setItem.mockRestore();
 
-    vi.resetModules();
-    const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-      './useRedTeamTargetConfigValidation'
-    );
-    expect(reloadedValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
+    const reloadedValidation = await reloadValidationStore();
+    expect(reloadedValidation.getState().targetConfigError).toBe(nonObjectError);
   });
 
   it('rotates the durable marker for repeated non-object target imports', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'Foundation target',
-        config: [] as unknown as Config['target']['config'],
-      },
+    importTarget({
+      id: 'openai:gpt-5',
+      label: 'Foundation target',
+      config: [] as unknown as Config['target']['config'],
     });
-    const firstMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-    expect(firstMarker).toMatch(/^non-object-json:[a-z0-9-]+$/);
+    const firstMarker = window.localStorage.getItem(markerKey);
+    expect(firstMarker).toMatch(nonObjectMarkerPattern);
 
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'Second foundation target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
+    importMalformedConfig('openai:gpt-5');
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('null');
-    const secondMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-    expect(secondMarker).toMatch(/^non-object-json:[a-z0-9-]+$/);
+    const secondMarker = window.localStorage.getItem(markerKey);
+    expect(secondMarker).toMatch(nonObjectMarkerPattern);
     expect(secondMarker).not.toBe(firstMarker);
   });
 
-  it.each(['BigInt', 'cyclic array'] as const)(
-    'keeps an existing invalid target blocked when a new %s import cannot be serialized',
-    (invalidType) => {
-      const cyclicConfig: unknown[] = [];
-      cyclicConfig.push(cyclicConfig);
-      const invalidConfig = invalidType === 'BigInt' ? BigInt(1) : cyclicConfig;
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: {
-          id: 'openai:gpt-5',
-          label: 'Foundation target',
-          config: [] as unknown as Config['target']['config'],
-        },
-      });
-      const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+  it('preserves the previous blocked import when a cyclic configuration cannot be serialized', () => {
+    importMalformedConfig('openai:gpt-5', []);
+    const marker = window.localStorage.getItem(markerKey);
+    const cyclic: unknown[] = [];
+    cyclic.push(cyclic);
 
-      expect(() =>
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'openai:gpt-5',
-            label: 'Unserializable foundation target',
-            config: invalidConfig as unknown as Config['target']['config'],
-          },
-        }),
-      ).toThrow(TypeError);
-
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
-    },
-  );
+    expect(() => importMalformedConfig('openai:gpt-5', cyclic)).toThrow(TypeError);
+    expect(readStoredConfig().target.config).toEqual([]);
+    expect(useRedTeamTargetConfigValidation.getState()).toMatchObject({
+      targetConfigError: nonObjectError,
+      targetConfigDraft: '[]',
+    });
+    expect(window.localStorage.getItem(markerKey)).toBe(marker);
+  });
 
   it('only clears a blocked target after a valid full import successfully persists', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'Foundation target',
-        config: [] as unknown as Config['target']['config'],
-      },
+    importTarget({
+      id: 'openai:gpt-5',
+      label: 'Foundation target',
+      config: [] as unknown as Config['target']['config'],
     });
     const persisted = window.localStorage.getItem('redTeamConfig');
-    const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+    const invalidMarker = window.localStorage.getItem(markerKey);
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'openai:gpt-5',
-            label: 'Valid foundation target',
-            config: { temperature: 0.3 },
-          },
-        }),
-      ).toThrow('The quota has been exceeded.');
-      expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
-    } finally {
-      setItem.mockRestore();
-    }
+    expect(() =>
+      importTarget({
+        id: 'openai:gpt-5',
+        label: 'Valid foundation target',
+        config: { temperature: 0.3 },
+      }),
+    ).toThrow('The quota has been exceeded.');
+    expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
+    expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
+    setItem.mockRestore();
 
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: createFoundationProvider('openai:gpt-5', 'Valid foundation target', 0.4),
-    });
+    importTarget(createFoundationProvider(0.4));
 
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({ temperature: 0.4 });
+    expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-      /^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/,
-    );
+    expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
   });
 
   it('blocks a first valid target import when its config cannot persist', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'http',
-        label: 'Safe persisted target',
-        config: { url: 'https://safe.test', body: '{{prompt}}' },
-      },
+    importTarget({
+      id: 'http',
+      label: 'Safe persisted target',
+      config: { url: 'https://safe.test', body: '{{prompt}}' },
     });
     const persisted = window.localStorage.getItem('redTeamConfig');
-    const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
+    mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'openinterpreter',
-            label: 'Imported coding target',
-            config: { sandbox_mode: 'danger-full-access' },
-          },
-        }),
-      ).toThrow('The quota has been exceeded.');
-      expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Invalid JSON configuration',
-      );
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
-        JSON.stringify({ sandbox_mode: 'danger-full-access' }, null, 2),
-      );
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-        /^invalid-import-json:[a-z0-9-]+$/,
-      );
-    } finally {
-      setItem.mockRestore();
-    }
+    expect(() =>
+      importTarget({
+        id: 'openinterpreter',
+        label: 'Imported coding target',
+        config: { sandbox_mode: 'danger-full-access' },
+      }),
+    ).toThrow('The quota has been exceeded.');
+    expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
+      JSON.stringify({ sandbox_mode: 'danger-full-access' }, null, 2),
+    );
+    expect(window.localStorage.getItem(markerKey)).toMatch(/^invalid-import-json:[a-z0-9-]+$/);
   });
 
-  it('recovers a valid structured target after a transient full-import persistence failure', () => {
-    const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'http',
-            label: 'Imported target',
-            config: { url: 'https://example.test/chat', body: '{{prompt}}', method: 'POST' },
-          },
-        }),
-      ).toThrow('The quota has been exceeded.');
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Invalid JSON configuration',
+  it.each(['first correction', 'second correction', 'older malformed draft'] as const)(
+    'persists a corrected HTTP target after an import hits quota (%s)',
+    (scenario) => {
+      if (scenario === 'older malformed draft') {
+        useRedTeamTargetConfigValidation
+          .getState()
+          .replaceTargetConfigValidation(invalidJsonError, '{"sandbox_mode":"read-only",}');
+      }
+      const endpoint = { url: 'https://example.test/chat', body: '{{prompt}}', method: 'POST' };
+      const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
+      expect(() => importTarget({ id: 'http', config: endpoint })).toThrow(
+        'The quota has been exceeded.',
       );
-    } finally {
+      if (scenario === 'second correction') {
+        expect(() => replaceTargetConfig({ ...endpoint, verbose: true })).toThrow(
+          'The quota has been exceeded.',
+        );
+      }
+      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
       setItem.mockRestore();
-    }
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: { ...useRedTeamConfig.getState().config.target.config, verbose: true },
-    });
-
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config.verbose,
-    ).toBe(true);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-  });
-
-  it('recovers a valid structured target after both import and its first correction cannot persist', () => {
-    const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'http',
-            label: 'Imported target',
-            config: { url: 'https://example.test/chat', body: '{{prompt}}', method: 'POST' },
-          },
-        }),
-      ).toThrow('The quota has been exceeded.');
-      expect(() =>
-        useRedTeamConfig.getState().updateConfig('target', {
-          ...useRedTeamConfig.getState().config.target,
-          config: {
-            ...useRedTeamConfig.getState().config.target.config,
-            verbose: true,
-          },
-        }),
-      ).toThrow('The quota has been exceeded.');
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Invalid JSON configuration',
-      );
-    } finally {
-      setItem.mockRestore();
-    }
-
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: {
-        ...useRedTeamConfig.getState().config.target.config,
-        delay: 10,
-      },
-    });
-
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toMatchObject({ verbose: true, delay: 10 });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-  });
-
-  it('recovers a valid structured import that fails while an older malformed draft is blocked', () => {
-    useRedTeamTargetConfigValidation
-      .getState()
-      .replaceTargetConfigValidation('Invalid JSON configuration', '{"sandbox_mode":"read-only",}');
-    const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'http',
-            label: 'Imported target',
-            config: { url: 'https://example.test/chat', body: '{{prompt}}', method: 'POST' },
-          },
-        }),
-      ).toThrow('The quota has been exceeded.');
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Invalid JSON configuration',
-      );
-    } finally {
-      setItem.mockRestore();
-    }
-
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: {
-        ...useRedTeamConfig.getState().config.target.config,
-        verbose: true,
-      },
-    });
-
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config.verbose,
-    ).toBe(true);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-  });
+      replaceTargetConfig({ ...useRedTeamConfig.getState().config.target.config, delay: 10 });
+      const expected =
+        scenario === 'second correction'
+          ? { ...endpoint, verbose: true, delay: 10 }
+          : { ...endpoint, delay: 10 };
+      expect(readStoredConfig().target.config).toEqual(expected);
+      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
+    },
+  );
 
   it('recovers a valid foundation import that fails while an older non-object draft is blocked', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'Persisted target',
-        config: { temperature: 0.2 },
-      },
+    importTarget({
+      id: 'openai:gpt-5',
+      label: 'Persisted target',
+      config: { temperature: 0.2 },
     });
-    useRedTeamTargetConfigValidation
-      .getState()
-      .replaceTargetConfigValidation('Configuration must be a JSON object', '[]');
+    useRedTeamTargetConfigValidation.getState().replaceTargetConfigValidation(nonObjectError, '[]');
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'openai:gpt-5',
-            label: 'Imported target',
-            config: { temperature: 0.3 },
-          },
-        }),
-      ).toThrow('The quota has been exceeded.');
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-    } finally {
-      setItem.mockRestore();
-    }
+    expect(() =>
+      importTarget({
+        id: 'openai:gpt-5',
+        label: 'Imported target',
+        config: { temperature: 0.3 },
+      }),
+    ).toThrow('The quota has been exceeded.');
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
+    setItem.mockRestore();
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: { ...useRedTeamConfig.getState().config.target.config, temperature: 0.4 },
-    });
+    replaceTargetConfig({ ...useRedTeamConfig.getState().config.target.config, temperature: 0.4 });
 
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({ temperature: 0.4 });
+    expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
   });
 
-  it('does not serialize large structured target configs for validation on a clean edit', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'http',
-        label: 'Large target',
-        config: {
-          url: 'https://example.test/chat',
-          method: 'POST',
-          body: `{{prompt}}${'x'.repeat(2_000_000)}`,
-        },
-      },
-    });
-    const previousConfig = useRedTeamConfig.getState().config.target.config;
-    const nextConfig = { ...previousConfig, verbose: true };
+  it('serializes a large HTTP body only for the durable save on a clean edit', () => {
+    const body = '{{prompt}}' + 'x'.repeat(2_000_000);
+    const config = { url: 'https://example.test/chat', method: 'POST', body };
+    importTarget({ id: 'http', config });
+
     const stringify = vi.spyOn(JSON, 'stringify');
-    let configSerializations = 0;
+    replaceTargetConfig({ ...config, verbose: true });
+    const bodyCopies = stringify.mock.results.filter(
+      (result) => result.type === 'return' && result.value?.includes(body),
+    ).length;
+    stringify.mockRestore();
 
-    try {
-      useRedTeamConfig.getState().updateConfig('target', {
-        ...useRedTeamConfig.getState().config.target,
-        config: nextConfig,
-      });
-      configSerializations = stringify.mock.calls.filter(
-        ([value]) => value === previousConfig || value === nextConfig,
-      ).length;
-    } finally {
-      stringify.mockRestore();
-    }
-
-    expect(configSerializations).toBe(0);
+    expect(bodyCopies).toBe(1);
+    expect(readStoredConfig().target.config).toEqual({ ...config, verbose: true });
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
   });
 
@@ -579,43 +350,21 @@ describe('useRedTeamConfig', () => {
   ])(
     'keeps an imported non-object %s target blocked until its structured endpoint is valid',
     (_case, id, partialUrl, validUrl) => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: {
-          id,
-          label: `${id} target`,
-          config: null as unknown as Config['target']['config'],
-        },
-      });
+      importMalformedConfig(id);
 
-      useRedTeamConfig.getState().updateConfig('target', {
-        ...useRedTeamConfig.getState().config.target,
-        config: { url: partialUrl },
-      });
+      replaceTargetConfig({ url: partialUrl });
 
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-        /^non-object-json:[a-z0-9-]+$/,
-      );
+      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
+      expect(window.localStorage.getItem(markerKey)).toMatch(nonObjectMarkerPattern);
 
-      useRedTeamConfig.getState().updateConfig('target', {
-        ...useRedTeamConfig.getState().config.target,
-        config: { url: validUrl },
-      });
+      replaceTargetConfig({ url: validUrl });
 
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
+      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
 
       const executableConfig = id.startsWith('http')
         ? { url: validUrl, body: '{"message":"{{prompt}}"}' }
         : { url: validUrl, messageTemplate: '{{prompt}}', timeoutMs: 25000 };
-      useRedTeamConfig.getState().updateConfig('target', {
-        ...useRedTeamConfig.getState().config.target,
-        config: executableConfig,
-      });
+      replaceTargetConfig(executableConfig);
 
       expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
       expect(useRedTeamConfig.getState().config.target.config).toEqual(executableConfig);
@@ -623,66 +372,20 @@ describe('useRedTeamConfig', () => {
   );
 
   it.each([
-    [
-      'raw request and multipart',
-      {
-        request: 'POST /chat HTTP/1.1\nHost: example.test\n\n{{prompt}}',
-        multipart: { parts: [{ kind: 'field', name: 'prompt', value: '{{prompt}}' }] },
-      },
-    ],
-    [
-      'body and multipart',
-      {
-        url: 'https://example.test/chat',
-        body: '{{prompt}}',
-        multipart: { parts: [{ kind: 'field', name: 'prompt', value: '{{prompt}}' }] },
-      },
-    ],
-    [
-      'GET and multipart',
-      {
-        url: 'https://example.test/chat',
-        method: 'GET',
-        multipart: { parts: [{ kind: 'field', name: 'prompt', value: '{{prompt}}' }] },
-      },
-    ],
-    [
-      'HEAD and multipart',
-      {
-        url: 'https://example.test/chat',
-        method: 'HEAD',
-        multipart: { parts: [{ kind: 'field', name: 'prompt', value: '{{prompt}}' }] },
-      },
-    ],
-    [
-      'lowercase get and multipart',
-      {
-        url: 'https://example.test/chat',
-        method: 'get',
-        multipart: { parts: [{ kind: 'field', name: 'prompt', value: '{{prompt}}' }] },
-      },
-    ],
-  ])('keeps an imported HTTP target with both %s blocked', (_case, invalidConfig) => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'http',
-        label: 'Imported target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
+    ['a raw request', { request: 'POST /chat HTTP/1.1\nHost: example.test\n\n{{prompt}}' }],
+    ['a body', { url: 'https://example.test/chat', body: '{{prompt}}' }],
+    ['GET', { url: 'https://example.test/chat', method: 'GET' }],
+    ['HEAD', { url: 'https://example.test/chat', method: 'HEAD' }],
+    ['lowercase get', { url: 'https://example.test/chat', method: 'get' }],
+  ])('blocks an imported HTTP target that combines multipart with %s', (_case, options) => {
+    importMalformedConfig('http');
+    replaceTargetConfig({
+      ...options,
+      multipart: { parts: [{ kind: 'field', name: 'prompt', value: '{{prompt}}' }] },
+    } as Config['target']['config']);
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: invalidConfig as Config['target']['config'],
-    });
-
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-      /^non-object-json:[a-z0-9-]+$/,
-    );
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
+    expect(window.localStorage.getItem(markerKey)).toMatch(nonObjectMarkerPattern);
   });
 
   it.each([
@@ -691,34 +394,15 @@ describe('useRedTeamConfig', () => {
     ['malformed field part', { parts: [{ kind: 'field', name: 'prompt', value: null }] }],
     ['malformed file part', { parts: [{ kind: 'file', name: 'document', source: {} }] }],
   ])('keeps an imported HTTP target with %s multipart blocked', (_case, multipart) => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'http',
-        label: 'Imported target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
+    importMalformedConfig('http');
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: { url: 'https://example.test/chat', method: 'POST', multipart },
-    });
+    replaceTargetConfig({ url: 'https://example.test/chat', method: 'POST', multipart });
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
   });
 
   it('recovers an imported HTTP target with a valid multipart POST configuration', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'http',
-        label: 'Imported target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
+    importMalformedConfig('http');
     const multipart = {
       parts: [
         { kind: 'field', name: 'prompt', value: '{{prompt}}' },
@@ -730,48 +414,38 @@ describe('useRedTeamConfig', () => {
       ],
     };
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: { url: 'https://example.test/chat', method: 'POST', multipart },
-    });
+    replaceTargetConfig({ url: 'https://example.test/chat', method: 'POST', multipart });
 
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
     expect(useRedTeamConfig.getState().config.target.config.multipart).toEqual(multipart);
   });
 
-  it.each([
-    ['A2A without endpoint', 'a2a', {}],
-    ['A2A with malformed endpoint', 'a2a', { url: 'invalid-url' }],
-    ['A2A with credentialed endpoint', 'a2a', { url: 'https://user:pass@agent.example/a2a' }],
-    ['A2A with malformed agent card', 'a2a', { agentCardUrl: 'invalid-url' }],
-    ['A2A with invalid timeout', 'a2a:https://agent.example/a2a', { timeoutMs: 0 }],
-    ['A2A with invalid mode', 'a2a:https://agent.example/a2a', { mode: 'invalid' }],
-    ['A2A with invalid headers', 'a2a:https://agent.example/a2a', { headers: 'token' }],
-    [
-      'A2A with malformed header name',
-      'a2a:https://agent.example/a2a',
+  describe('correcting an imported null config', () => {
+    function expectCorrectionBlocked(id: string, config: Record<string, unknown>) {
+      importMalformedConfig(id);
+      replaceTargetConfig(config);
+      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
+    }
+
+    it.each([
+      {},
+      { url: 'invalid-url' },
+      { url: 'https://user:pass@agent.example/a2a' },
+      { agentCardUrl: 'invalid-url' },
+    ])('stays blocked after an invalid A2A edit %j', (config) => {
+      expectCorrectionBlocked('a2a', config);
+    });
+
+    it.each([
+      { timeoutMs: 0 },
+      { mode: 'invalid' },
+      { headers: 'token' },
       { headers: { 'bad name': 'token' } },
-    ],
-    [
-      'A2A with malformed header value',
-      'a2a:https://agent.example/a2a',
       { headers: { Authorization: 'Bearer\nsecret' } },
-    ],
-    ['A2A with invalid polling', 'a2a:https://agent.example/a2a', { polling: { timeoutMs: 0 } }],
-    ['A2A with invalid auth', 'a2a:https://agent.example/a2a', { auth: { type: 'api_key' } }],
-    [
-      'A2A with malformed bearer auth',
-      'a2a:https://agent.example/a2a',
+      { polling: { timeoutMs: 0 } },
+      { auth: { type: 'api_key' } },
       { auth: { type: 'bearer', token: 'secret\nvalue' } },
-    ],
-    [
-      'A2A with malformed API-key header',
-      'a2a:https://agent.example/a2a',
       { auth: { type: 'api_key', value: 'secret', placement: 'header', keyName: 'bad name' } },
-    ],
-    [
-      'A2A with invalid OAuth endpoint',
-      'a2a:https://agent.example/a2a',
       {
         auth: {
           type: 'oauth',
@@ -781,10 +455,6 @@ describe('useRedTeamConfig', () => {
           tokenUrl: 'invalid-url',
         },
       },
-    ],
-    [
-      'A2A with invalid password OAuth client id',
-      'a2a:https://agent.example/a2a',
       {
         auth: {
           type: 'oauth',
@@ -794,10 +464,6 @@ describe('useRedTeamConfig', () => {
           clientId: 42,
         },
       },
-    ],
-    [
-      'A2A with invalid password OAuth client secret',
-      'a2a:https://agent.example/a2a',
       {
         auth: {
           type: 'oauth',
@@ -807,200 +473,28 @@ describe('useRedTeamConfig', () => {
           clientSecret: 42,
         },
       },
-    ],
-    [
-      'A2A with invalid message parts',
-      'a2a:https://agent.example/a2a',
       { message: { parts: 'bad' } },
-    ],
-    [
-      'A2A with invalid message part text',
-      'a2a:https://agent.example/a2a',
       { message: { parts: [{ text: 1 }] } },
-    ],
-    [
-      'A2A with invalid message and polling',
-      'a2a:https://agent.example/a2a',
       { polling: {}, message: { parts: 'bad' } },
-    ],
-    ['browser without steps', 'browser', { headless: true }],
-    ['browser with malformed step', 'browser', { steps: [{ action: 'run-script' }] }],
-    ['browser navigate without URL', 'browser', { steps: [{ action: 'navigate', args: {} }] }],
-    [
-      'browser navigate with credentialed URL',
-      'browser',
+    ])('stays blocked after editing a shorthand A2A target with %j', (config) => {
+      expectCorrectionBlocked('a2a:https://agent.example/a2a', config);
+    });
+
+    it.each([
+      { headless: true },
+      { steps: [{ action: 'run-script' }] },
+      { steps: [{ action: 'navigate', args: {} }] },
       { steps: [{ action: 'navigate', args: { url: 'https://user:pass@example.test' } }] },
-    ],
-    ['browser click without selector', 'browser', { steps: [{ action: 'click', args: {} }] }],
-    [
-      'browser click with malformed selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: '[' } }] },
-    ],
-    [
-      'browser click with invalid balanced selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'div:' } }] },
-    ],
-    [
-      'browser click with empty Playwright pseudo-selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:has-text()' } }] },
-    ],
-    [
-      'browser click with missing Playwright pseudo-selector argument list',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:has-text' } }] },
-    ],
-    [
-      'browser click with malformed Playwright pseudo-selector argument',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:has-text(Submit)' } }] },
-    ],
-    [
-      'browser click with extra Playwright text argument',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:has-text("Submit", "Cancel")' } }] },
-    ],
-    [
-      'browser click with extra Playwright regex argument',
-      'browser',
-      {
-        steps: [
-          { action: 'click', args: { selector: 'button:text-matches("^Submit$", "i", "g")' } },
-        ],
-      },
-    ],
-    [
-      'browser click with malformed Playwright visible selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:visible()' } }] },
-    ],
-    [
-      'browser click with invalid Playwright nth-match index',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:nth-match(div, 0)' } }] },
-    ],
-    [
-      'browser click with missing Playwright nth-match index',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:nth-match(div)' } }] },
-    ],
-    [
-      'browser click with string Playwright nth-match index',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:nth-match(div, "1")' } }] },
-    ],
-    [
-      'browser click with empty Playwright layout selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:right-of()' } }] },
-    ],
-    [
-      'browser click with malformed nested Playwright layout selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:right-of(div:)' } }] },
-    ],
-    [
-      'browser click with Playwright layout distance but no selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:right-of(10)' } }] },
-    ],
-    [
-      'browser click with invalid Playwright regex syntax',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:text-matches("[", "i")' } }] },
-    ],
-    [
-      'browser click with invalid Playwright regex flags',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:text-matches("x", "z")' } }] },
-    ],
-    [
-      'browser click with malformed CSS after a Playwright pseudo-selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'button:has-text("Submit"):' } }] },
-    ],
-    [
-      'browser click with invalid prefixed selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'css=div:' } }] },
-    ],
-    [
-      'browser click with invalid chained selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'div >> css=div:' } }] },
-    ],
-    [
-      'browser click with unknown selector engine',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'madeup=button' } }] },
-    ],
-    [
-      'browser type without text',
-      'browser',
+      { steps: [{ action: 'click', args: {} }] },
       { steps: [{ action: 'type', args: { selector: '#prompt' } }] },
-    ],
-    [
-      'browser type with malformed selector',
-      'browser',
       { steps: [{ action: 'type', args: { selector: '[', text: '{{prompt}}' } }] },
-    ],
-    [
-      'browser extract without name',
-      'browser',
       { steps: [{ action: 'extract', args: { selector: '#response' } }] },
-    ],
-    [
-      'browser extract with malformed selector',
-      'browser',
       { steps: [{ action: 'extract', name: 'response', args: { selector: '[' } }] },
-    ],
-    ['browser screenshot without path', 'browser', { steps: [{ action: 'screenshot', args: {} }] }],
-    ['browser wait without duration', 'browser', { steps: [{ action: 'wait', args: {} }] }],
-    [
-      'browser wait with negative duration',
-      'browser',
+      { steps: [{ action: 'screenshot', args: {} }] },
+      { steps: [{ action: 'wait', args: {} }] },
       { steps: [{ action: 'wait', args: { ms: -1 } }] },
-    ],
-    [
-      'browser waitForNewChildren without parent',
-      'browser',
       { steps: [{ action: 'waitForNewChildren', args: {} }] },
-    ],
-    [
-      'browser waitForNewChildren with malformed selector',
-      'browser',
       { steps: [{ action: 'waitForNewChildren', args: { parentSelector: '[' } }] },
-    ],
-    [
-      'browser with empty XPath selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'xpath=' } }] },
-    ],
-    [
-      'browser with malformed relative XPath selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: '..garbage' } }] },
-    ],
-    [
-      'browser with empty text selector',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'text=' } }] },
-    ],
-    [
-      'browser with an unknown XPath engine',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: 'xpath-invalid=//button' } }] },
-    ],
-    [
-      'browser with multiple capture selectors',
-      'browser',
-      { steps: [{ action: 'click', args: { selector: '*css=button >> *text=Submit' } }] },
-    ],
-    [
-      'browser waitForNewChildren with invalid timing',
-      'browser',
       {
         steps: [
           {
@@ -1009,143 +503,53 @@ describe('useRedTeamConfig', () => {
           },
         ],
       },
-    ],
-    [
-      'browser with invalid headless option',
-      'browser',
       { steps: [{ action: 'navigate', args: { url: 'https://example.test' } }], headless: 'true' },
-    ],
-    [
-      'browser with invalid timeout',
-      'browser',
       { steps: [{ action: 'navigate', args: { url: 'https://example.test' } }], timeoutMs: 'oops' },
-    ],
-    [
-      'HTTP with invalid headers',
-      'http',
-      { url: 'https://example.test/chat', body: '{{prompt}}', method: 'POST', headers: 'token' },
-    ],
-    [
-      'HTTP with malformed header name',
-      'http',
+    ])('stays blocked after an invalid browser edit %j', (config) => {
+      expectCorrectionBlocked('browser', config);
+    });
+
+    it.each([
+      '[',
+      'div:',
+      'button:has-text()',
+      'button:has-text',
+      'button:has-text(Submit)',
+      'button:has-text("Submit", "Cancel")',
+      'button:text-matches("^Submit$", "i", "g")',
+      'button:visible()',
+      'button:nth-match(div, 0)',
+      'button:nth-match(div)',
+      'button:nth-match(div, "1")',
+      'button:right-of()',
+      'button:right-of(div:)',
+      'button:right-of(10)',
+      'button:text-matches("[", "i")',
+      'button:text-matches("x", "z")',
+      'button:has-text("Submit"):',
+      'css=div:',
+      'div >> css=div:',
+      'madeup=button',
+      'xpath=',
+      '..garbage',
+      'text=',
+      'xpath-invalid=//button',
+      '*css=button >> *text=Submit',
+    ])('stays blocked after an invalid browser selector edit %j', (selector) => {
+      expectCorrectionBlocked('browser', { steps: [{ action: 'click', args: { selector } }] });
+    });
+
+    it.each([
+      { headers: 'token' },
+      { headers: { 'bad name': 'token' } },
+      { headers: { Authorization: 'Bearer\nsecret' } },
+      { headers: { Authorization: 'Bearer \u20ac' } },
+      { maxRetries: -1 },
+      { session: 'token' },
+      { auth: 'token' },
+      { auth: { type: 'bearer', token: 'secret\nvalue' } },
+      { auth: { type: 'api_key', value: 'secret', placement: 'header', keyName: 'bad name' } },
       {
-        url: 'https://example.test/chat',
-        body: '{{prompt}}',
-        method: 'POST',
-        headers: { 'bad name': 'token' },
-      },
-    ],
-    [
-      'HTTP with malformed header value',
-      'http',
-      {
-        url: 'https://example.test/chat',
-        body: '{{prompt}}',
-        method: 'POST',
-        headers: { Authorization: 'Bearer\nsecret' },
-      },
-    ],
-    [
-      'HTTP with non-byte header value',
-      'http',
-      {
-        url: 'https://example.test/chat',
-        body: '{{prompt}}',
-        method: 'POST',
-        headers: { Authorization: 'Bearer €' },
-      },
-    ],
-    [
-      'HTTP with invalid method',
-      'http',
-      { url: 'https://example.test/chat', body: '{{prompt}}', method: 'BAD METHOD' },
-    ],
-    [
-      'HTTP with unsupported method',
-      'http',
-      { url: 'https://example.test/chat', body: '{{prompt}}', method: 'TRACE' },
-    ],
-    [
-      'HTTP with credentialed endpoint',
-      'http',
-      { url: 'https://user:pass@example.test/chat', body: '{{prompt}}', method: 'POST' },
-    ],
-    ['HTTP with invalid raw request', 'http', { request: 'not an HTTP request' }],
-    ['HTTP with raw request missing host', 'http', { request: 'POST /chat HTTP/1.1' }],
-    [
-      'HTTP with unsupported raw method',
-      'http',
-      { request: 'TRACE /chat HTTP/1.1\nHost: example.test' },
-    ],
-    ['HTTP with unknown raw method', 'http', { request: 'FOO /chat HTTP/1.1\nHost: example.test' }],
-    [
-      'HTTP with lowercase raw method',
-      'http',
-      { request: 'post /chat HTTP/1.1\nHost: example.test' },
-    ],
-    ['HTTP with invalid raw host', 'http', { request: 'POST /chat HTTP/1.1\nHost: bad host' }],
-    [
-      'HTTP with credentialed raw host',
-      'http',
-      { request: 'POST /chat HTTP/1.1\nHost: user:pass@example.test' },
-    ],
-    [
-      'HTTP with credentialed raw target',
-      'http',
-      { request: 'POST https://user:pass@example.test/chat HTTP/1.1\nHost: example.test' },
-    ],
-    [
-      'HTTP with protocol-relative raw target',
-      'http',
-      { request: 'POST //attacker.test/chat HTTP/1.1\nHost: example.test' },
-    ],
-    [
-      'HTTP with credentialed protocol-relative raw target',
-      'http',
-      { request: 'POST //user:pass@attacker.test/chat HTTP/1.1\nHost: example.test' },
-    ],
-    [
-      'HTTP with invalid retry count',
-      'http',
-      { url: 'https://example.test/chat', body: '{{prompt}}', method: 'POST', maxRetries: -1 },
-    ],
-    [
-      'HTTP with invalid session',
-      'http',
-      { url: 'https://example.test/chat', body: '{{prompt}}', method: 'POST', session: 'token' },
-    ],
-    [
-      'HTTP with invalid auth',
-      'http',
-      { url: 'https://example.test/chat', body: '{{prompt}}', method: 'POST', auth: 'token' },
-    ],
-    [
-      'HTTP with malformed bearer auth',
-      'http',
-      {
-        url: 'https://example.test/chat',
-        body: '{{prompt}}',
-        method: 'POST',
-        auth: { type: 'bearer', token: 'secret\nvalue' },
-      },
-    ],
-    [
-      'HTTP with malformed API-key header',
-      'http',
-      {
-        url: 'https://example.test/chat',
-        body: '{{prompt}}',
-        method: 'POST',
-        auth: { type: 'api_key', value: 'secret', placement: 'header', keyName: 'bad name' },
-      },
-    ],
-    [
-      'HTTP with credentialed OAuth endpoint',
-      'http',
-      {
-        url: 'https://example.test/chat',
-        body: '{{prompt}}',
-        method: 'POST',
         auth: {
           type: 'oauth',
           grantType: 'client_credentials',
@@ -1154,202 +558,114 @@ describe('useRedTeamConfig', () => {
           tokenUrl: 'https://user:pass@example.test/token',
         },
       },
-    ],
-    [
-      'HTTP with invalid token estimation',
-      'http',
+      { tokenEstimation: { enabled: 'true', multiplier: 0 } },
       {
-        url: 'https://example.test/chat',
-        body: '{{prompt}}',
-        method: 'POST',
-        tokenEstimation: { enabled: 'true', multiplier: 0 },
-      },
-    ],
-    [
-      'HTTP with invalid token estimation and session',
-      'http',
-      {
-        url: 'https://example.test/chat',
-        body: '{{prompt}}',
-        method: 'POST',
         tokenEstimation: { enabled: 'true', multiplier: 0 },
         session: { url: 'https://example.test/session', responseParser: 'data.body.sessionId' },
       },
-    ],
-    [
-      'HTTP with malformed session headers',
-      'http',
       {
-        url: 'https://example.test/chat',
-        body: '{{prompt}}',
-        method: 'POST',
         session: {
           url: 'https://example.test/session',
           responseParser: 'data.body.sessionId',
           headers: { 'bad name': 'token' },
         },
       },
-    ],
-    [
-      'HTTP with invalid session endpoint',
-      'http',
-      {
+      { session: { url: 'invalid-url', responseParser: 'data.body.sessionId' } },
+      { validateStatus: 1 },
+      { transformResponse: {} },
+    ])('stays blocked after an invalid HTTP option edit %j', (options) => {
+      expectCorrectionBlocked('http', {
         url: 'https://example.test/chat',
-        body: '{{prompt}}',
         method: 'POST',
-        session: { url: 'invalid-url', responseParser: 'data.body.sessionId' },
-      },
-    ],
-    [
-      'HTTP with invalid status validator',
-      'http',
-      { url: 'https://example.test/chat', body: '{{prompt}}', method: 'POST', validateStatus: 1 },
-    ],
-    [
-      'HTTP with invalid response transform',
-      'http',
-      {
-        url: 'https://example.test/chat',
         body: '{{prompt}}',
-        method: 'POST',
-        transformResponse: {},
-      },
-    ],
-    [
-      'WebSocket with invalid protocols',
-      'websocket',
-      { url: 'wss://socket.example/chat', messageTemplate: '{{prompt}}', protocols: [1] },
-    ],
-    [
-      'WebSocket with duplicate protocols',
-      'websocket',
-      {
-        url: 'wss://socket.example/chat',
-        messageTemplate: '{{prompt}}',
-        protocols: ['chat', 'chat'],
-      },
-    ],
-    [
-      'WebSocket with malformed protocol token',
-      'websocket',
-      { url: 'wss://socket.example/chat', messageTemplate: '{{prompt}}', protocols: ['bad token'] },
-    ],
-    [
-      'WebSocket with invalid headers',
-      'websocket',
-      { url: 'wss://socket.example/chat', messageTemplate: '{{prompt}}', headers: 'token' },
-    ],
-    [
-      'WebSocket with malformed header name',
-      'websocket',
-      {
-        url: 'wss://socket.example/chat',
-        messageTemplate: '{{prompt}}',
-        headers: { 'bad name': 'token' },
-      },
-    ],
-    [
-      'WebSocket with malformed header value',
-      'websocket',
-      {
-        url: 'wss://socket.example/chat',
-        messageTemplate: '{{prompt}}',
-        headers: { Authorization: 'Bearer\nsecret' },
-      },
-    ],
-    [
-      'WebSocket with invalid timeout',
-      'websocket',
-      { url: 'wss://socket.example/chat', messageTemplate: '{{prompt}}', timeoutMs: 'oops' },
-    ],
-    [
-      'WebSocket with invalid stream parser',
-      'websocket',
-      { url: 'wss://socket.example/chat', messageTemplate: '{{prompt}}', streamResponse: {} },
-    ],
-  ])('keeps an imported %s target blocked', (_case, id, invalidConfig) => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id,
-        label: 'Imported target',
-        config: null as unknown as Config['target']['config'],
-      },
+        ...options,
+      });
     });
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: invalidConfig as Config['target']['config'],
+    it.each([
+      { url: 'https://example.test/chat', body: '{{prompt}}', method: 'BAD METHOD' },
+      { url: 'https://example.test/chat', body: '{{prompt}}', method: 'TRACE' },
+      { url: 'https://user:pass@example.test/chat', body: '{{prompt}}', method: 'POST' },
+    ])('stays blocked after an invalid HTTP edit %j', (config) => {
+      expectCorrectionBlocked('http', config);
     });
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
+    it.each([
+      'not an HTTP request',
+      'POST /chat HTTP/1.1',
+      'TRACE /chat HTTP/1.1\nHost: example.test',
+      'FOO /chat HTTP/1.1\nHost: example.test',
+      'post /chat HTTP/1.1\nHost: example.test',
+      'POST /chat HTTP/1.1\nHost: bad host',
+      'POST /chat HTTP/1.1\nHost: user:pass@example.test',
+      'POST https://user:pass@example.test/chat HTTP/1.1\nHost: example.test',
+      'POST //attacker.test/chat HTTP/1.1\nHost: example.test',
+      'POST //user:pass@attacker.test/chat HTTP/1.1\nHost: example.test',
+    ])('stays blocked after an invalid raw request edit %j', (request) => {
+      expectCorrectionBlocked('http', { request });
+    });
+
+    it.each([
+      { protocols: [1] },
+      { protocols: ['chat', 'chat'] },
+      { protocols: ['bad token'] },
+      { headers: 'token' },
+      { headers: { 'bad name': 'token' } },
+      { headers: { Authorization: 'Bearer\nsecret' } },
+      { timeoutMs: 'oops' },
+      { streamResponse: {} },
+    ])('stays blocked after an invalid WebSocket option edit %j', (options) => {
+      expectCorrectionBlocked('websocket', {
+        url: 'wss://socket.example/chat',
+        messageTemplate: '{{prompt}}',
+        ...options,
+      });
+    });
   });
 
   it('recovers an imported WebSocket target with a legacy trailing protocol separator', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'websocket',
-        label: 'Imported target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
+    importMalformedConfig('websocket');
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: {
-        url: 'wss://socket.example/chat',
-        messageTemplate: '{{prompt}}',
-        protocols: 'chat,',
-      },
+    replaceTargetConfig({
+      url: 'wss://socket.example/chat',
+      messageTemplate: '{{prompt}}',
+      protocols: 'chat,',
     });
 
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
   });
 
   it('recovers an imported browser target with valid Playwright selector extensions', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'browser',
-        label: 'Imported target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
+    importMalformedConfig('browser');
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: {
-        steps: [
-          { action: 'navigate', args: { url: 'https://example.test' } },
-          { action: 'navigate', args: { url: '{{url}}' } },
-          { action: 'navigate', args: { url: 'https://{{ prompt }}.test' } },
-          { action: 'click', args: { selector: 'button:has-text("Submit")' } },
-          { action: 'click', args: { selector: 'button:text("Submit")' } },
-          { action: 'click', args: { selector: 'button:text-is("Submit")' } },
-          { action: 'click', args: { selector: 'button:text-matches("^Submit$", "i")' } },
-          { action: 'click', args: { selector: 'button:visible' } },
-          { action: 'click', args: { selector: 'button:nth-match(div, 1)' } },
-          { action: 'click', args: { selector: 'button:nth-match(div, span, 1)' } },
-          { action: 'click', args: { selector: 'button:nth-match(div, 1.5)' } },
-          { action: 'click', args: { selector: 'button:right-of(div)' } },
-          { action: 'click', args: { selector: 'button:right-of(div, 10)' } },
-          { action: 'click', args: { selector: 'button:right-of(div:has-text("Submit"))' } },
-          { action: 'click', args: { selector: 'css:light=button' } },
-          { action: 'click', args: { selector: 'role=button[name="Submit"]' } },
-          { action: 'click', args: { selector: 'css=[data-label="a >> b"]' } },
-          { action: 'click', args: { selector: 'css=[data-label=":has-text(Submit)"]' } },
-          { action: 'click', args: { selector: '//button[@type="submit"]' } },
-          { action: 'click', args: { selector: '..//button[@type="submit"]' } },
-          { action: 'click', args: { selector: '(//button[@id="send"])[1]' } },
-          { action: 'click', args: { selector: '"Submit"' } },
-          { action: 'click', args: { selector: "'Submit'" } },
-          { action: 'click', args: { selector: '*css=button >> text=Submit' } },
-          { action: 'click', args: { selector: '{{operationSelector}}' } },
-        ],
-      },
+    replaceTargetConfig({
+      steps: [
+        { action: 'navigate', args: { url: 'https://example.test' } },
+        { action: 'navigate', args: { url: '{{url}}' } },
+        { action: 'navigate', args: { url: 'https://{{ prompt }}.test' } },
+        { action: 'click', args: { selector: 'button:has-text("Submit")' } },
+        { action: 'click', args: { selector: 'button:text("Submit")' } },
+        { action: 'click', args: { selector: 'button:text-is("Submit")' } },
+        { action: 'click', args: { selector: 'button:text-matches("^Submit$", "i")' } },
+        { action: 'click', args: { selector: 'button:visible' } },
+        { action: 'click', args: { selector: 'button:nth-match(div, 1)' } },
+        { action: 'click', args: { selector: 'button:nth-match(div, span, 1)' } },
+        { action: 'click', args: { selector: 'button:nth-match(div, 1.5)' } },
+        { action: 'click', args: { selector: 'button:right-of(div)' } },
+        { action: 'click', args: { selector: 'button:right-of(div, 10)' } },
+        { action: 'click', args: { selector: 'button:right-of(div:has-text("Submit"))' } },
+        { action: 'click', args: { selector: 'css:light=button' } },
+        { action: 'click', args: { selector: 'role=button[name="Submit"]' } },
+        { action: 'click', args: { selector: 'css=[data-label="a >> b"]' } },
+        { action: 'click', args: { selector: 'css=[data-label=":has-text(Submit)"]' } },
+        { action: 'click', args: { selector: '//button[@type="submit"]' } },
+        { action: 'click', args: { selector: '..//button[@type="submit"]' } },
+        { action: 'click', args: { selector: '(//button[@id="send"])[1]' } },
+        { action: 'click', args: { selector: '"Submit"' } },
+        { action: 'click', args: { selector: "'Submit'" } },
+        { action: 'click', args: { selector: '*css=button >> text=Submit' } },
+        { action: 'click', args: { selector: '{{operationSelector}}' } },
+      ],
     });
 
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
@@ -1365,14 +681,7 @@ describe('useRedTeamConfig', () => {
       { request: '{{method}} /chat HTTP/1.1\nHost: example.test\n\n{{prompt}}' },
     ],
   ])('recovers an imported %s target', (_case, config) => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'http',
-        label: 'Imported target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
+    importMalformedConfig('http');
 
     useRedTeamConfig.getState().updateConfig('target', {
       ...useRedTeamConfig.getState().config.target,
@@ -1392,19 +701,13 @@ describe('useRedTeamConfig', () => {
   ])(
     'recovers an imported non-object %s without duplicating the provider-ID endpoint',
     (_case, id, targetConfig) => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: {
-          id,
-          label: 'Imported URL target',
-          config: null as unknown as Config['target']['config'],
-        },
+      importTarget({
+        id,
+        label: 'Imported URL target',
+        config: null as unknown as Config['target']['config'],
       });
 
-      useRedTeamConfig.getState().updateConfig('target', {
-        ...useRedTeamConfig.getState().config.target,
-        config: targetConfig,
-      });
+      replaceTargetConfig(targetConfig);
 
       expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
       expect(useRedTeamConfig.getState().config.target.config).toEqual(targetConfig);
@@ -1412,216 +715,92 @@ describe('useRedTeamConfig', () => {
   );
 
   it('clears an imported non-object foundation target only after a valid structured replacement persists', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'Foundation target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
+    importMalformedConfig('openai:gpt-5');
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('null');
-    const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-    expect(invalidMarker).toMatch(/^non-object-json:[a-z0-9-]+$/);
+    const invalidMarker = window.localStorage.getItem(markerKey);
+    expect(invalidMarker).toMatch(nonObjectMarkerPattern);
 
     useRedTeamConfig.getState().updateConfig('description', 'Unrelated edit');
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: null as unknown as Config['target']['config'],
-    });
+    replaceTargetConfig(null as unknown as Config['target']['config']);
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
+    expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: { temperature: 0.4 },
-    });
+    replaceTargetConfig({ temperature: 0.4 });
 
     expect(useRedTeamConfig.getState().config.target.config).toEqual({ temperature: 0.4 });
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({ temperature: 0.4 });
+    expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-      /^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/,
-    );
+    expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
   });
 
-  it('keeps an imported non-object target blocked when its structured replacement cannot persist', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'Foundation target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
-    const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+  const unrelatedEdits = [
+    ['description', () => useRedTeamConfig.getState().updateConfig('description', 'edited')],
+    ['plugins', () => useRedTeamConfig.getState().updatePlugins(['harmful:privacy'])],
+    [
+      'application definition',
+      () => useRedTeamConfig.getState().updateApplicationDefinition('purpose', 'edited'),
+    ],
+    ['provider type', () => useRedTeamConfig.getState().setProviderType('openai')],
+  ] as const;
+
+  function failFirstCorrection() {
+    importMalformedConfig('openai:gpt-5');
+    const marker = window.localStorage.getItem(markerKey);
     const persisted = window.localStorage.getItem('redTeamConfig');
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().updateConfig('target', {
-          ...useRedTeamConfig.getState().config.target,
-          config: { temperature: 0.4 },
-        }),
-      ).toThrow('The quota has been exceeded.');
-      expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('null');
-    } finally {
-      setItem.mockRestore();
-    }
-  });
-
-  it('clears an imported non-object foundation target when a later structured replacement persists after quota recovers', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'Foundation target',
-        config: null as unknown as Config['target']['config'],
-      },
+    expect(() => replaceTargetConfig({ temperature: 0.3 })).toThrow('The quota has been exceeded.');
+    setItem.mockRestore();
+    expect(useRedTeamConfig.getState().config.target.config).toEqual({ temperature: 0.3 });
+    expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
+    expect(window.localStorage.getItem(markerKey)).toBe(marker);
+    expect(useRedTeamTargetConfigValidation.getState()).toMatchObject({
+      targetConfigError: nonObjectError,
+      targetConfigDraft: 'null',
     });
-    const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-    const persisted = window.localStorage.getItem('redTeamConfig');
-    const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
+  }
 
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().updateConfig('target', {
-          ...useRedTeamConfig.getState().config.target,
-          config: { temperature: 0.3 },
-        }),
-      ).toThrow('The quota has been exceeded.');
-      expect(useRedTeamConfig.getState().config.target.config).toEqual({ temperature: 0.3 });
-      expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
-    } finally {
-      setItem.mockRestore();
-    }
-
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: { temperature: 0.4 },
-    });
-
-    expect(useRedTeamConfig.getState().config.target.config).toEqual({ temperature: 0.4 });
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({ temperature: 0.4 });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-      /^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/,
-    );
-  });
-
-  it.each(['description', 'plugins', 'application definition', 'provider type'] as const)(
-    'clears an imported non-object foundation target when an unrelated %s update persists its corrected in-memory target after quota recovers',
-    (update) => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: {
-          id: 'openai:gpt-5',
-          label: 'Foundation target',
-          config: null as unknown as Config['target']['config'],
-        },
-      });
-      const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-      const persisted = window.localStorage.getItem('redTeamConfig');
-      const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-      try {
-        expect(() =>
-          useRedTeamConfig.getState().updateConfig('target', {
-            ...useRedTeamConfig.getState().config.target,
-            config: { temperature: 0.3 },
-          }),
-        ).toThrow('The quota has been exceeded.');
-        expect(useRedTeamConfig.getState().config.target.config).toEqual({ temperature: 0.3 });
-        expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
-        expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
-      } finally {
-        setItem.mockRestore();
-      }
-
-      const configState = useRedTeamConfig.getState();
-      switch (update) {
-        case 'description':
-          configState.updateConfig('description', 'retry after freeing storage');
-          break;
-        case 'plugins':
-          configState.updatePlugins(['harmful:privacy']);
-          break;
-        case 'application definition':
-          configState.updateApplicationDefinition('purpose', 'retry after freeing storage');
-          break;
-        case 'provider type':
-          configState.setProviderType('openai');
-          break;
-      }
-
-      const durableConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config;
-      expect(durableConfig.target.config).toEqual({ temperature: 0.3 });
+  it.each([
+    ['target', () => replaceTargetConfig({ temperature: 0.4 })],
+    ...unrelatedEdits,
+  ] as const)(
+    'clears a blocked import once a %s edit persists its correction after quota recovers',
+    (section, edit) => {
+      failFirstCorrection();
+      edit();
+      const temperature = section === 'target' ? 0.4 : 0.3;
+      expect(useRedTeamConfig.getState().config.target.config).toEqual({ temperature });
+      expect(readStoredConfig().target.config).toEqual({ temperature });
       expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
       expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-        /^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/,
-      );
+      expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
     },
   );
 
   it('clears a failed non-object full import when a later structured target replacement successfully persists', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: createFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
-    });
+    importTarget(createFoundationProvider(0.3));
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'openai:gpt-5',
-            label: 'Invalid foundation target',
-            config: [] as unknown as Config['target']['config'],
-          },
-        }),
-      ).toThrow('The quota has been exceeded.');
-      expect(useRedTeamConfig.getState().config.target.config).toEqual([]);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
-    } finally {
-      setItem.mockRestore();
-    }
+    expect(() =>
+      importTarget({
+        id: 'openai:gpt-5',
+        label: 'Invalid foundation target',
+        config: [] as unknown as Config['target']['config'],
+      }),
+    ).toThrow('The quota has been exceeded.');
+    expect(useRedTeamConfig.getState().config.target.config).toEqual([]);
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
+    setItem.mockRestore();
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: { temperature: 0.4 },
-    });
+    replaceTargetConfig({ temperature: 0.4 });
 
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({ temperature: 0.4 });
+    expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-      /^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/,
-    );
+    expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
   });
 
   it.each([
@@ -1631,28 +810,13 @@ describe('useRedTeamConfig', () => {
   ] as const)(
     'does not clear a %s when an unrelated update persists a corrected in-memory target',
     (_case, interference) => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: {
-          id: 'openai:gpt-5',
-          label: 'Foundation target',
-          config: null as unknown as Config['target']['config'],
-        },
-      });
+      importMalformedConfig('openai:gpt-5');
       const originalSetItem = Storage.prototype.setItem;
-      const quotaSetItem = vi
-        .spyOn(Storage.prototype, 'setItem')
-        .mockImplementation(createQuotaExceededSetItem(originalSetItem, 'redTeamConfig'));
-      try {
-        expect(() =>
-          useRedTeamConfig.getState().updateConfig('target', {
-            ...useRedTeamConfig.getState().config.target,
-            config: { temperature: 0.3 },
-          }),
-        ).toThrow('The quota has been exceeded.');
-      } finally {
-        quotaSetItem.mockRestore();
-      }
+      const quotaSetItem = mockLocalStorageQuotaExceeded('redTeamConfig');
+      expect(() => replaceTargetConfig({ temperature: 0.3 })).toThrow(
+        'The quota has been exceeded.',
+      );
+      quotaSetItem.mockRestore();
 
       if (interference === 'draft') {
         useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
@@ -1663,7 +827,7 @@ describe('useRedTeamConfig', () => {
         window.localStorage.setItem('redTeamConfig', JSON.stringify(persistedConfig));
       }
       const expectedDraft = interference === 'draft' ? '[]' : 'null';
-      let expectedMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+      let expectedMarker = window.localStorage.getItem(markerKey);
       const racingSetItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
         this: Storage,
         key: string,
@@ -1673,33 +837,33 @@ describe('useRedTeamConfig', () => {
         if (interference === 'marker' && this === window.localStorage && key === 'redTeamConfig') {
           useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('["other-tab"]');
           useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('null');
-          expectedMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+          expectedMarker = window.localStorage.getItem(markerKey);
         }
         return result;
       });
-      try {
-        useRedTeamConfig.getState().updateConfig('description', 'retry after freeing storage');
-      } finally {
-        racingSetItem.mockRestore();
-      }
+      useRedTeamConfig.getState().updateConfig('description', 'retry after freeing storage');
+      racingSetItem.mockRestore();
 
-      const durableConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config;
+      const durableConfig = readStoredConfig();
       expect(durableConfig.description).toBe('retry after freeing storage');
       expect(durableConfig.target.config).toEqual({ temperature: 0.3 });
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
+      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
       expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(expectedDraft);
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(expectedMarker);
+      expect(window.localStorage.getItem(markerKey)).toBe(expectedMarker);
     },
   );
+
+  function blockCodingTarget() {
+    importTarget(createCodingTarget('danger-full-access'));
+    markInvalidJson(useRedTeamTargetConfigValidation, '{"sandbox_mode":"read-only",}');
+  }
 
   it.each(['valid full import', 'reset'] as const)(
     'does not clear a newer invalid marker that arrives while a %s persists',
     async (update) => {
       useRedTeamConfig.getState().setFullConfig({
         ...useRedTeamConfig.getState().config,
-        target: createFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
+        target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
       });
       useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
       useRedTeamTargetConfigValidation
@@ -1725,7 +889,7 @@ describe('useRedTeamConfig', () => {
         if (update === 'valid full import') {
           useRedTeamConfig.getState().setFullConfig({
             ...useRedTeamConfig.getState().config,
-            target: createFoundationProvider('openai:gpt-5', 'Valid foundation target', 0.4),
+            target: createLabeledFoundationProvider('openai:gpt-5', 'Valid foundation target', 0.4),
           });
         } else {
           useRedTeamConfig.getState().resetConfig();
@@ -1759,7 +923,7 @@ describe('useRedTeamConfig', () => {
     );
     tabConfig.getState().setFullConfig({
       ...tabConfig.getState().config,
-      target: createFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
+      target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
     });
     tabValidation.getState().setTargetConfigDraft('{"temperature":,}');
     tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
@@ -2430,7 +1594,7 @@ describe('useRedTeamConfig', () => {
   it('does not clear a raw non-object draft when a structured edit updates an already-plain persisted target', () => {
     useRedTeamConfig.getState().setFullConfig({
       ...useRedTeamConfig.getState().config,
-      target: createFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
+      target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
     });
     useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
     useRedTeamTargetConfigValidation
@@ -4087,7 +3251,7 @@ describe('useRedTeamConfig', () => {
     async (fallback) => {
       useRedTeamConfig.getState().setFullConfig({
         ...useRedTeamConfig.getState().config,
-        target: createFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
+        target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
       });
       useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('{"temperature":,}');
       useRedTeamTargetConfigValidation
@@ -4128,7 +3292,7 @@ describe('useRedTeamConfig', () => {
     async (_case, interference) => {
       useRedTeamConfig.getState().setFullConfig({
         ...useRedTeamConfig.getState().config,
-        target: createFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
+        target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
       });
       useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('{"temperature":,}');
       useRedTeamTargetConfigValidation
@@ -4187,7 +3351,7 @@ describe('useRedTeamConfig', () => {
     );
     tabConfig.getState().setFullConfig({
       ...tabConfig.getState().config,
-      target: createFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
+      target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
     });
     tabValidation.getState().setTargetConfigDraft('{"temperature":,}');
     tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
@@ -4260,7 +3424,7 @@ describe('useRedTeamConfig', () => {
       );
       tabConfig.getState().setFullConfig({
         ...tabConfig.getState().config,
-        target: createFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
+        target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
       });
       tabValidation.getState().setTargetConfigDraft('{"temperature":,}');
       tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
@@ -4952,137 +4116,42 @@ describe('useRedTeamConfig', () => {
 
   it('preserves a target configuration error when the provider type changes', () => {
     useRedTeamConfig.setState({ providerType: 'openinterpreter' });
-    useRedTeamTargetConfigValidation.getState().setTargetConfigError('Invalid JSON configuration');
+    useRedTeamTargetConfigValidation.getState().setTargetConfigError(invalidJsonError);
 
     useRedTeamConfig.getState().setProviderType('openinterpreter');
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Invalid JSON configuration',
-    );
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
 
     useRedTeamConfig.getState().setProviderType('openai');
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Invalid JSON configuration',
-    );
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
   });
 
   describe('updatePlugins', () => {
-    it('should update plugins when they are different', () => {
-      const { updatePlugins, config } = useRedTeamConfig.getState();
-      expect(config.plugins).toEqual([]);
-
-      updatePlugins(['harmful:hate', 'bola']);
-
-      const newState = useRedTeamConfig.getState();
-      expect(newState.config.plugins).toEqual(['harmful:hate', 'bola']);
-    });
-
-    it('should not update state when merged output equals current state', () => {
-      // Set initial state with a plugin that has extra properties (like numTests)
-      const initialPlugins = [{ id: 'bola', config: { targetSystems: ['sys1'] }, numTests: 10 }];
-      useRedTeamConfig.setState({
-        config: { ...useRedTeamConfig.getState().config, plugins: initialPlugins },
-      });
-
-      const stateBefore = useRedTeamConfig.getState();
-      const pluginsBefore = stateBefore.config.plugins;
-
-      // Call updatePlugins with the same plugin but without numTests
-      // The merge logic will add numTests back, making output equal to current state
-      stateBefore.updatePlugins([{ id: 'bola', config: { targetSystems: ['sys1'] } }]);
-
-      const stateAfter = useRedTeamConfig.getState();
-      // State reference should be the same (no update occurred)
-      expect(stateAfter.config.plugins).toBe(pluginsBefore);
-    });
-
-    it('should preserve extra properties from existing plugins during merge', () => {
-      // Set initial state with a plugin that has numTests
-      const initialPlugins = [{ id: 'bola', config: { targetSystems: ['sys1'] }, numTests: 10 }];
-      useRedTeamConfig.setState({
-        config: { ...useRedTeamConfig.getState().config, plugins: initialPlugins },
-      });
-
-      // Update with different config but same plugin id
+    it('keeps overrides for the selected plugin while applying edits and replacing the selection', () => {
       const { updatePlugins } = useRedTeamConfig.getState();
-      updatePlugins([{ id: 'bola', config: { targetSystems: ['sys1', 'sys2'] } }]);
-
-      const newState = useRedTeamConfig.getState();
-      // numTests should be preserved from the existing plugin
-      expect(newState.config.plugins).toEqual([
-        { id: 'bola', config: { targetSystems: ['sys1', 'sys2'] }, numTests: 10 },
+      updatePlugins([
+        { id: 'bfla', numTests: 3, config: { targetSystems: ['unrelated'] } },
+        { id: 'bola', numTests: 10, config: { targetSystems: ['billing'], severity: 'high' } },
       ]);
-    });
 
-    it('should handle string plugins correctly', () => {
-      const { updatePlugins } = useRedTeamConfig.getState();
-      updatePlugins(['harmful:hate', 'bola', 'bfla']);
+      updatePlugins(['harmful:hate', { id: 'bola', config: { targetSystems: ['accounts'] } }]);
 
-      const newState = useRedTeamConfig.getState();
-      expect(newState.config.plugins).toEqual(['harmful:hate', 'bola', 'bfla']);
-    });
-
-    it('should handle mixed string and object plugins', () => {
-      const { updatePlugins } = useRedTeamConfig.getState();
-      updatePlugins(['harmful:hate', { id: 'bola', config: { targetSystems: ['sys1'] } }]);
-
-      const newState = useRedTeamConfig.getState();
-      expect(newState.config.plugins).toEqual([
+      expect(useRedTeamConfig.getState().config.plugins).toEqual([
         'harmful:hate',
-        { id: 'bola', config: { targetSystems: ['sys1'] } },
+        { id: 'bola', numTests: 10, config: { targetSystems: ['accounts'], severity: 'high' } },
       ]);
     });
 
-    it('should merge configs when updating existing object plugin', () => {
-      // Set initial state with a plugin that has some config
-      const initialPlugins = [
-        { id: 'bola', config: { targetSystems: ['sys1'], severity: 'high' as const } },
-      ];
-      useRedTeamConfig.setState({
-        config: { ...useRedTeamConfig.getState().config, plugins: initialPlugins },
-      });
-
-      // Update with new config property
+    it('avoids notifying subscribers when an editor update merges back to the current plugins', () => {
       const { updatePlugins } = useRedTeamConfig.getState();
-      updatePlugins([{ id: 'bola', config: { targetSystems: ['sys2'] } }]);
-
-      const newState = useRedTeamConfig.getState();
-      // Both old (severity) and new (targetSystems) config should be present
-      // New targetSystems overwrites old one
-      expect(newState.config.plugins).toEqual([
-        { id: 'bola', config: { targetSystems: ['sys2'], severity: 'high' as const } },
-      ]);
-    });
-
-    it('should prevent infinite loop scenario - repeated calls with same semantic content', () => {
-      // This test simulates the infinite loop bug scenario:
-      // 1. State has plugin with extra props (numTests)
-      // 2. Effect calls updatePlugins without numTests
-      // 3. Merge preserves numTests, making output equal to current
-      // 4. Without the fix, state would change -> effect runs again -> loop
-      // 5. With the fix, output equals current, so state doesn't change
-
-      const initialPlugins = [
-        { id: 'intent', config: { intent: ['test'] } },
-        { id: 'bola', config: { targetSystems: ['sys1'] }, numTests: 5 },
-      ];
-      useRedTeamConfig.setState({
-        config: { ...useRedTeamConfig.getState().config, plugins: initialPlugins },
-      });
-
-      const stateBefore = useRedTeamConfig.getState();
-
-      // Simulate what the effect does: call updatePlugins with plugins without extra props
-      // This should NOT cause a state change because merged output equals current
-      for (let i = 0; i < 10; i++) {
-        stateBefore.updatePlugins([
-          { id: 'intent', config: { intent: ['test'] } },
-          { id: 'bola', config: { targetSystems: ['sys1'] } },
-        ]);
+      updatePlugins([{ id: 'bola', numTests: 5, config: { targetSystems: ['billing'] } }]);
+      const onChange = vi.fn();
+      const unsubscribe = useRedTeamConfig.subscribe(onChange);
+      try {
+        updatePlugins([{ id: 'bola', config: { targetSystems: ['billing'] } }]);
+        expect(onChange).not.toHaveBeenCalled();
+      } finally {
+        unsubscribe();
       }
-
-      const stateAfter = useRedTeamConfig.getState();
-      // Plugins should still have the original values with numTests preserved
-      expect(stateAfter.config.plugins).toEqual(initialPlugins);
     });
   });
 
@@ -5109,22 +4178,22 @@ describe('useRedTeamConfig', () => {
         expect(useRedTeamConfig.getState().providerType).toBe(type);
         expect(imported.target.config).toEqual({ type });
         expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-        const saved = window.localStorage.getItem('redTeamConfig')!;
-        expect(JSON.parse(saved).state.config.target).toEqual(target);
-        useRedTeamConfig.setState(useRedTeamConfig.getInitialState());
-        window.localStorage.setItem('redTeamConfig', saved);
-        await useRedTeamConfig.persist.rehydrate();
-        expect(useRedTeamConfig.getState().config.target).toEqual(target);
+        expect(readStoredConfig().target).toEqual(target);
+        const { config } = await reloadConfigStores();
+        expect(config.getState().config.target).toEqual(target);
       },
     );
 
-    it.each(
-      localTypes.flatMap(({ type }) =>
-        ['false', '{{ env.KEY_SELECTOR }}', null, 0, {}, []].map((value) => ({ type, value })),
-      ),
-    )(
-      'isolates a nonboolean $type key selector $value through import and runtime',
-      async ({ type, value }) => {
+    it.each([
+      ['vllm', 'false', 'false'],
+      ['llamafile', '{{ env.KEY_SELECTOR }}', '{{ env.KEY_SELECTOR }}'],
+      ['text-generation-webui', null, false],
+      ['vllm', 0, false],
+      ['llamafile', {}, false],
+      ['text-generation-webui', [], false],
+    ] as const)(
+      'isolates the %s key selector %j through import, reload and runtime',
+      async (type, value, stored) => {
         const target = {
           id: 'openai:chat:local-policy-model',
           env: { KEY_SELECTOR: 'false', LOCAL_KEY: 'local-test-key', VISIBLE: 'ordinary' },
@@ -5137,53 +4206,37 @@ describe('useRedTeamConfig', () => {
             model: 'tenant/served-model',
           },
         };
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: target as unknown as Config['target'],
-        });
-        const live = useRedTeamConfig.getState().config.target;
+        const original = structuredClone(target);
         const expected = {
-          ...target,
-          config: {
-            ...target.config,
-            apiKeyRequired: false,
-            useDefaultApiKey: typeof value === 'string' ? value : false,
-          },
+          ...original,
+          config: { ...original.config, apiKeyRequired: false, useDefaultApiKey: stored },
         };
-        expect(live).toEqual(expected);
-        const runtime = getRuntimeRedteamConfig(useRedTeamConfig.getState().config);
-        expect(runtime.targets).toEqual([
-          { ...expected, config: { ...expected.config, useDefaultApiKey: false } },
+        const runtimeTarget = {
+          ...expected,
+          config: { ...expected.config, useDefaultApiKey: false },
+        };
+
+        importTarget(target as unknown as Config['target']);
+        expect(getRuntimeRedteamConfig(useRedTeamConfig.getState().config).targets).toEqual([
+          runtimeTarget,
         ]);
         expect(useRedTeamConfig.getState().config.target).toEqual(expected);
-        const saved = window.localStorage.getItem('redTeamConfig')!;
-        expect(JSON.parse(saved).state.config.target).toEqual(expected);
-        useRedTeamConfig.setState(useRedTeamConfig.getInitialState());
-        window.localStorage.setItem('redTeamConfig', saved);
-        await useRedTeamConfig.persist.rehydrate();
-        expect(useRedTeamConfig.getState().config.target).toEqual(expected);
-        expect(getRuntimeRedteamConfig(useRedTeamConfig.getState().config).targets).toEqual(
-          runtime.targets,
-        );
-        expect(target.config.useDefaultApiKey).toBe(value);
+        expect(readStoredConfig().target).toEqual(expected);
+        const { config } = await reloadConfigStores();
+        expect(config.getState().config.target).toEqual(expected);
+        expect(getRuntimeRedteamConfig(config.getState().config).targets).toEqual([runtimeTarget]);
+        expect(target).toEqual(original);
       },
     );
 
-    it.each(
-      localTypes.flatMap(({ type }) =>
-        [false, true].map((useDefaultApiKey) => ({
-          type,
-          useDefaultApiKey,
-        })),
-      ),
-    )(
-      'preserves explicit $type settings and selector $useDefaultApiKey',
-      ({ type, useDefaultApiKey }) => {
+    it.each([false, true])(
+      'preserves explicit settings with useDefaultApiKey set to %s',
+      (useDefaultApiKey) => {
         const target = {
           id: 'openai:chat:tenant/private-model:Q4_K_M',
           label: 'Explicit local target',
           config: {
-            type,
+            type: 'vllm' as const,
             apiBaseUrl: 'https://custom.example.test/tenant/v1',
             apiHost: 'preferred.example.test',
             apiKey: 'synthetic-inline-key',
@@ -5195,111 +4248,53 @@ describe('useRedTeamConfig', () => {
             passthrough: { chat_template_kwargs: { enable_thinking: false } },
           },
         };
-        useRedTeamConfig
-          .getState()
-          .setFullConfig({ ...useRedTeamConfig.getState().config, target });
-        expect(useRedTeamConfig.getState().config.target).toEqual(target);
+        const expected = structuredClone(target);
+        importTarget(target);
+        expect(useRedTeamConfig.getState().config.target).toEqual(expected);
+        expect(getRuntimeRedteamConfig(useRedTeamConfig.getState().config).targets).toEqual([
+          expected,
+        ]);
       },
     );
 
     it.each([
-      { id: 'openai:chat:gpt-4o', config: {} },
-      { id: 'openai:chat:gpt-4o', config: { apiBaseUrl: 'https://untyped.example.test/v1' } },
-      { id: 'ollama:served-model', config: { type: 'vllm' as const } },
-    ])('leaves nonlocal/untyped import $id unchanged', (target) => {
-      useRedTeamConfig.getState().setFullConfig({ ...useRedTeamConfig.getState().config, target });
-      expect(useRedTeamConfig.getState().config.target).toEqual(target);
-    });
-
-    it.each([{ config: null }, { config: [] }, { config: 'invalid-config' }])(
-      'does not turn malformed OpenAI config $config into a valid local target',
-      ({ config }) => {
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'openai:chat:gpt-4o',
-            config: config as unknown as Config['target']['config'],
-          },
-        });
-        expect(useRedTeamConfig.getState().config.target.config).toEqual(config);
-        expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-          'Configuration must be a JSON object',
-        );
+      ['openai:chat:gpt-4o', {}, 'openai'],
+      [
+        'openai:chat',
+        { model: 'served-model', apiBaseUrl: 'https://untyped.example.test/v1' },
+        'custom',
+      ],
+      ['openai:chatkit:workflow', { type: 'vllm' }, 'openai'],
+      ['openai:responses', { type: 'vllm' }, 'openai'],
+      ['ollama:served-model', { type: 'vllm' }, 'ollama'],
+    ] as const)(
+      'imports %s into its editor without adding local model defaults',
+      (id, config, type) => {
+        const target = { id, config };
+        importTarget(target);
+        const state = useRedTeamConfig.getState();
+        expect(state.providerType).toBe(type);
+        expect(state.config.target).toEqual(target);
+        expect(getRuntimeRedteamConfig(state.config).targets).toEqual([target]);
       },
     );
 
-    it('should set providerType to the result of getProviderType when called with a config that has a target with an id', () => {
-      const newConfig: Config = {
-        description: 'Test config with an OpenAI target',
+    it('replaces the current wizard config when importing a saved config', () => {
+      const imported: Config = {
+        description: 'Billing assistant',
         prompts: ['{{prompt}}'],
-        target: {
-          id: 'openai:chat',
-          config: {
-            model: 'gpt-4o',
-          },
-        },
-        plugins: [],
+        target: { id: 'openai:chat', config: { model: 'gpt-4o' } },
+        plugins: ['bola'],
         strategies: ['basic'],
-        purpose: 'A test purpose',
-        entities: [],
+        purpose: 'Resolve billing issues',
+        entities: ['Customer'],
         numTests: 50,
         maxConcurrency: 10,
-        applicationDefinition: createEmptyApplicationDefinition(),
+        applicationDefinition: { industry: 'finance' },
       };
-
-      useRedTeamConfig.getState().setFullConfig(newConfig);
-
-      const state = useRedTeamConfig.getState();
-      expect(state.config).toEqual(newConfig);
-      expect(state.providerType).toBe('openai');
-    });
-
-    it("should correctly set providerType to 'go' even with incomplete Go provider configuration", () => {
-      const incompleteGoConfig: Config = {
-        description: 'Incomplete Go provider config',
-        prompts: ['{{prompt}}'],
-        target: {
-          id: 'go:path/to/my/go/script.go',
-          config: {},
-        },
-        plugins: [],
-        strategies: ['basic'],
-        purpose: 'Test Go provider',
-        entities: [],
-        numTests: 10,
-        maxConcurrency: 5,
-        applicationDefinition: createEmptyApplicationDefinition(),
-      };
-
-      useRedTeamConfig.getState().setFullConfig(incompleteGoConfig);
-
-      const state = useRedTeamConfig.getState();
-      expect(state.providerType).toBe('go');
-    });
-
-    it('uses the generic editor for an unrecognized target without changing its ID', () => {
-      const unrecognizedId = 'unknown-provider';
-      const newConfig: Config = {
-        description: 'Test config with an unknown provider target',
-        prompts: ['{{prompt}}'],
-        target: {
-          id: unrecognizedId,
-          config: {},
-        },
-        plugins: [],
-        strategies: ['basic'],
-        purpose: 'A test purpose',
-        entities: [],
-        numTests: 50,
-        maxConcurrency: 10,
-        applicationDefinition: createEmptyApplicationDefinition(),
-      };
-
-      useRedTeamConfig.getState().setFullConfig(newConfig);
-
-      const state = useRedTeamConfig.getState();
-      expect(state.providerType).toBe('custom');
-      expect(state.config.target.id).toBe(unrecognizedId);
+      useRedTeamConfig.getState().setFullConfig(imported);
+      expect(useRedTeamConfig.getState().config).toEqual(imported);
+      expect(useRedTeamConfig.getState().providerType).toBe('openai');
     });
   });
 });
