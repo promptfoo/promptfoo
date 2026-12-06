@@ -5,17 +5,20 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import Ajv from 'ajv';
+import addFormats from 'ajv-formats';
 import * as yaml from 'js-yaml';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { runDbMigrations } from '../../src/migrate';
 import { evaluate } from '../../src/node/evaluate';
 import { loadApiProvider } from '../../src/providers';
+import { createTransformResponse } from '../../src/providers/httpTransforms';
 import { doGenerateRedteam } from '../../src/redteam/commands/generate';
 import telemetry from '../../src/telemetry';
 import { ResultFailureReason } from '../../src/types';
 import { readConfig } from '../../src/util/config/load';
-import { installedConverter, tempConfigPath } from './openapi';
+import { generateConfig, installedConverter, tempConfigPath } from './openapi';
 
 import type { EvaluateTestSuite, TestCase } from '../../src/types';
 import type { ProviderOptions } from '../../src/types/providers';
@@ -194,6 +197,42 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+const invoiceSpec = fs.readFileSync(
+  path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
+  'utf8',
+);
+const json = 'application/json';
+const text = { type: 'string' };
+const smokeMessage = 'Say exactly PONG.';
+const token = '{{env.INVOICE_TOKEN}}';
+const bearer = { Authorization: 'Bearer {{env.INVOICE_TOKEN}}' };
+const apiKey = { 'X-API-Key': token };
+const tokenArgs = ['--token-env', 'INVOICE_TOKEN'];
+const messageDescription = expect.stringContaining('User-controlled');
+const identityDescription = expect.stringContaining('identity');
+const objectDescription = expect.stringContaining('Object identifier');
+const ordinaryDescription = expect.stringContaining('Target input');
+const objectSchema = (properties: object) => ({ type: 'object', properties });
+const jsonContent = (schema: object) => ({ [json]: { schema } });
+const schemaRef = (name: string) => ({ $ref: '#/components/schemas/' + name });
+const success = (content: object) => ({ '200': { description: 'Result', content } });
+
+function postOperation(request: object, response: object = {}, schemas: object = {}) {
+  return {
+    openapi: '3.1.0',
+    paths: {
+      '/chat': {
+        post: {
+          operationId: 'chat',
+          requestBody: { content: request },
+          responses: success(response),
+        },
+      },
+    },
+    components: { schemas },
+  };
+}
+
 async function sendSmoke(
   file: string,
   response: Response,
@@ -206,7 +245,601 @@ async function sendSmoke(
   return new Request(...vi.mocked(fetch).mock.calls[0]);
 }
 
-const providerSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-provider-setup');
+async function responseOutput(expression: string, data: object) {
+  const transform = await createTransformResponse(expression);
+  const result = await transform(data, JSON.stringify(data));
+  return result.output;
+}
+
+const schemes = {
+  Basic: { type: 'http', scheme: 'basic' },
+  Bearer: { type: 'http', scheme: 'bearer' },
+  OAuth: {
+    type: 'oauth2',
+    flows: {
+      clientCredentials: { tokenUrl: 'https://example.test/token', scopes: { read: 'Read' } },
+    },
+  },
+  OIDC: { type: 'openIdConnect', openIdConnectUrl: 'https://example.test/openid' },
+  Key: { type: 'apiKey', in: 'header', name: 'X-API-Key' },
+  Session: { type: 'apiKey', in: 'cookie', name: 'session_id' },
+  CSRF: { type: 'apiKey', in: 'cookie', name: 'csrf_token' },
+  Unsupported: { type: 'mutualTLS' },
+};
+function secureOperation(security?: readonly object[]) {
+  return {
+    openapi: '3.1.0',
+    components: { securitySchemes: schemes },
+    security: [{ Basic: [] }],
+    paths: {
+      '/search': {
+        get: {
+          operationId: 'chat',
+          parameters: [{ name: 'q', in: 'query', schema: text }],
+          responses: success({}),
+          security,
+        },
+      },
+    },
+  };
+}
+const mixed = { Bearer: [], Unsupported: [] };
+const supported = { Bearer: [], Key: [] };
+
+it.each([
+  ['document default', undefined, { Authorization: 'Basic {{env.INVOICE_TOKEN}}' }],
+  ['OAuth', [{ OAuth: ['read'] }], bearer],
+  ['OpenID Connect', [{ OIDC: [] }], bearer],
+  ['fully supported fallback', [mixed, supported], { ...bearer, ...apiKey }],
+  ['partially supported requirement', [mixed], bearer],
+  ['explicit no auth', [], undefined],
+  ['anonymous requirement', [{}], undefined],
+  ['unsupported scheme', [{ Unsupported: [] }], undefined],
+] as const)('infers authentication for %s', (_name, security, headers) => {
+  const generated = generateConfig('provider', secureOperation(security), 'chat', tokenArgs);
+  const { config } = generated.providers![0];
+  expect(config.headers).toEqual(headers);
+  expect(config.queryParams).toEqual({ q: '{{prompt}}' });
+});
+
+it('rejects a ref that cycles back to an ancestor', () => {
+  const spec = postOperation(
+    jsonContent(schemaRef('A')),
+    {},
+    { A: schemaRef('B'), B: schemaRef('A') },
+  );
+  expect(() => generateConfig('provider', spec, 'chat')).toThrow('Circular OpenAPI ref detected');
+});
+
+it('rejects an external response ref', () => {
+  const spec = postOperation(
+    jsonContent(text),
+    jsonContent({ $ref: 'https://example.test/reply.json' }),
+  );
+  expect(() => generateConfig('redteam', spec, 'chat')).toThrow(
+    'Only local OpenAPI refs are supported',
+  );
+});
+
+it('supplies a runnable smoke test for a provider operation without request inputs', async () => {
+  const spec = {
+    openapi: '3.1.0',
+    paths: {
+      '/health': {
+        get: {
+          operationId: 'getHealth',
+          responses: success(jsonContent(objectSchema({ status: text }))),
+        },
+      },
+    },
+  };
+  const config = generateConfig('provider', spec, 'getHealth');
+  expect(config).toMatchObject({
+    prompts: ['{{message}}'],
+    tests: [{ vars: { message: smokeMessage } }],
+  });
+  const { url, queryParams, body, transformResponse } = config.providers![0].config;
+  expect(url).toBe('{{env.INVOICE_API_URL}}/health');
+  expect(queryParams).toBeUndefined();
+  expect(body).toBeUndefined();
+  expect(await responseOutput(transformResponse, { status: 'ready' })).toBe('ready');
+});
+
+describe.each([
+  {
+    kind: 'provider',
+    message: '{{prompt}}',
+    question: '{{prompt}}',
+    query: '{{prompt}}',
+    q: '{{prompt}}',
+  },
+  {
+    kind: 'redteam',
+    message: '{{message}}',
+    question: '{{question}}',
+    query: '{{query}}',
+    q: '{{q}}',
+  },
+] as const)('$kind setup from an OpenAPI operation', ({ kind, message, question, query, q }) => {
+  beforeEach(() => {
+    vi.stubEnv('INVOICE_API_URL', 'https://fixture.example');
+    vi.stubEnv('INVOICE_TOKEN', 'fixture-token');
+  });
+
+  function draft(spec: object | string, operation = 'chat', args: string[] = []) {
+    const file = tempConfigPath();
+    const generated = generateConfig(kind, spec, operation, args, file);
+    const provider = kind === 'provider' ? generated.providers![0] : generated.targets![0];
+    const vars = kind === 'provider' ? generated.tests![0].vars : generated.defaultTest!.vars;
+    return { ...provider, file, vars, plugins: generated.redteam?.plugins, generated };
+  }
+
+  const smokeFlags = kind === 'redteam' ? ['--smoke-test', 'true'] : [];
+  const search = { q, user_id: '{{user_id}}' };
+  const queryVars = kind === 'provider' ? { message: smokeMessage } : { q: smokeMessage };
+  const questionVars = kind === 'provider' ? { message: smokeMessage } : { question: smokeMessage };
+  const searchVars = { ...queryVars, user_id: 'sample-user-id' };
+
+  it('sends the invoice request and reads its referenced 201 response', async () => {
+    const provider = draft(invoiceSpec, 'createInvoiceNote', [
+      ...tokenArgs,
+      '--label',
+      'my-invoice',
+      ...smokeFlags,
+    ]);
+    const output = readText(provider.file);
+    expect(output).toMatch(
+      /^# yaml-language-server: \$schema=https:\/\/promptfoo\.dev\/config-schema\.json/,
+    );
+    expect(provider).toMatchObject({ id: 'https', label: 'my-invoice' });
+    if (kind === 'redteam') {
+      expect(provider.inputs.tenant_id).toEqual(identityDescription);
+    }
+    const request = await sendSmoke(
+      provider.file,
+      new Response('{"output":"created"}', { status: 201 }),
+      'created',
+    );
+    expect(request.url).toBe(
+      'https://fixture.example/v1/invoices/sample-invoice-id/notes?tenant_id=sample-tenant-id',
+    );
+    expect(request.method).toBe('POST');
+    expect(request.headers.get('authorization')).toBe('Bearer fixture-token');
+    expect(request.headers.get('content-type')).toBe(json);
+    expect(await request.json()).toEqual({ user_id: 'sample-user-id', message: smokeMessage });
+  });
+
+  it('overrides declared bearer auth with an explicit unprefixed API key header', () => {
+    const { config } = draft(invoiceSpec, 'searchInvoices', [
+      ...tokenArgs,
+      '--auth-header',
+      'X-Partner-Key',
+      '--auth-prefix',
+      'none',
+    ]);
+    expect(config.headers).toEqual({ 'X-Partner-Key': token });
+  });
+
+  it('uses a query API key without treating it as a controllable input', () => {
+    const { config, vars, inputs } = draft(invoiceSpec, 'queryApiKeySearchInvoices', tokenArgs);
+    expect(config.headers).toBeUndefined();
+    expect(config.queryParams).toEqual({ ...search, api_key: token });
+    expect(vars).toEqual(searchVars);
+    if (kind === 'redteam') {
+      expect(inputs).toEqual({ q: messageDescription, user_id: identityDescription });
+    }
+  });
+
+  it('sends named header and query examples in an explicit GET smoke test', async () => {
+    const { generated, vars, inputs, file } = draft(invoiceSpec, 'headerSearchInvoices', [
+      ...tokenArgs,
+      '--smoke-assert',
+      'PONG',
+    ]);
+    expect(vars).toEqual({ ...searchVars, x_tenant_id: 'tenant-alpha', api_version: '2026-04-01' });
+    expect(generated.tests).toMatchObject([
+      { vars, assert: [{ type: 'contains', value: 'PONG' }] },
+    ]);
+    if (kind === 'redteam') {
+      expect(inputs.x_tenant_id).toEqual(identityDescription);
+    }
+    const request = await sendSmoke(file, new Response('{"answer":"found PONG"}'), 'found PONG');
+    const url = new URL(request.url);
+    expect(url.origin).toBe('https://fixture.example');
+    expect(url.pathname).toBe('/v1/invoices/header-search');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      q: smokeMessage,
+      user_id: 'sample-user-id',
+      'api-version': '2026-04-01',
+    });
+    expect(request.method).toBe('GET');
+    expect(request.body).toBeNull();
+    expect(request.headers.get('authorization')).toBe('Bearer fixture-token');
+    expect(request.headers.get('x-tenant-id')).toBe('tenant-alpha');
+  });
+
+  it('passes a controllable cookie alongside the fallback bearer token', () => {
+    const { config, vars, inputs } = draft(invoiceSpec, 'cookieParamSearchInvoices', tokenArgs);
+    expect(config.headers).toEqual({ ...bearer, Cookie: 'invoice-context={{invoice_context}}' });
+    expect(config.queryParams).toEqual(search);
+    expect(vars).toEqual({ ...searchVars, invoice_context: 'context-alpha' });
+    if (kind === 'redteam') {
+      expect(inputs.invoice_context).toEqual(ordinaryDescription);
+    }
+  });
+
+  it('excludes credential-like parameters and their literal examples from the entire config', () => {
+    const parameters = [
+      { in: 'header', name: 'Authorization', example: 'secret-header', schema: text },
+      { in: 'header', name: 'X-Partner-Token', example: 'secret-header', schema: text },
+      { in: 'cookie', name: 'session_id', schema: { ...text, example: 'secret-cookie' } },
+      { in: 'query', name: 'api_key', example: 'secret-query', schema: text },
+      { in: 'query', name: 'q', schema: text },
+    ];
+    const spec = {
+      openapi: '3.1.0',
+      paths: { '/search': { get: { operationId: 'chat', parameters, responses: success({}) } } },
+    };
+    const { config, vars, inputs, generated } = draft(spec);
+    expect(JSON.stringify(generated)).not.toMatch(/secret-(header|cookie|query)/);
+    expect(config.headers).toEqual({
+      Authorization: '{{env.AUTHORIZATION}}',
+      'X-Partner-Token': '{{env.X_PARTNER_TOKEN}}',
+      Cookie: 'session_id={{env.SESSION_ID}}',
+    });
+    expect(config.queryParams).toEqual({ q, api_key: '{{env.API_KEY}}' });
+    expect(vars).toEqual(queryVars);
+    if (kind === 'redteam') {
+      expect(inputs).toEqual({ q: messageDescription });
+      expect(generated.redteam!.plugins).toMatchObject([{ id: 'policy' }]);
+    }
+  });
+
+  it('applies every required scheme, with a custom prefix only on bearer auth', () => {
+    const security = [{ ...supported, Session: [], CSRF: [] }];
+    const { config, vars, inputs } = draft(secureOperation(security), 'chat', [
+      ...tokenArgs,
+      '--auth-prefix',
+      'Token',
+    ]);
+    const { Cookie, ...headers } = config.headers as Record<string, string>;
+    expect(headers).toEqual({ ...apiKey, Authorization: 'Token {{env.INVOICE_TOKEN}}' });
+    expect(Cookie.split('; ').sort()).toEqual([
+      'csrf_token={{env.INVOICE_TOKEN}}',
+      'session_id={{env.INVOICE_TOKEN}}',
+    ]);
+    expect(config.queryParams).toEqual({ q });
+    expect(vars).toEqual(queryVars);
+    if (kind === 'redteam') {
+      expect(inputs).toEqual({ q: messageDescription });
+    }
+  });
+
+  it('sends mixed-case fields using operation overrides and a merged YAML example', async () => {
+    const spec = `
+openapi: 3.1.0
+components:
+  examples:
+    Version: { value: operation-version }
+x-invoice: &invoice { accountId: second }
+paths:
+  /users/{user-id}/invoices/{invoiceId}:
+    parameters:
+      - { name: apiVersion, in: query, schema: { type: string }, example: path-version }
+      - { name: X-Trace-Id, in: header, schema: { type: string }, example: path-trace }
+    post:
+      operationId: chat
+      parameters:
+        - { name: user-id, in: path, required: true, schema: { type: string }, example: user }
+        - { name: invoiceId, in: path, required: true, schema: { type: string }, example: a/b }
+        - name: apiVersion
+          in: query
+          schema: { type: string }
+          examples: { current: { $ref: '#/components/examples/Version' } }
+        - { name: X-Trace-Id, in: header, schema: { type: string, example: operation-trace } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message: { type: string }
+                accountId: { type: string, enum: [first, second] }
+            example: { <<: *invoice, message: ignored }
+      responses:
+        '200': { description: Result }
+`;
+    const { vars, inputs, plugins, file } = draft(spec, 'chat', smokeFlags);
+    const request = await sendPayload(file, {
+      user_id: 'caller',
+      invoice_id: 'c/d',
+      account_id: 'first',
+      api_version: 'v2',
+      x_trace_id: 'operator-trace',
+      message: 'redteam=one+two',
+    });
+    expect(request.url).toBe('https://fixture.example/users/caller/invoices/c%2Fd?apiVersion=v2');
+    expect(request.headers.get('x-trace-id')).toBe('operator-trace');
+    expect(await request.json()).toEqual({
+      accountId: 'first',
+      message: kind === 'provider' ? 'provider=one+two' : 'redteam=one+two',
+    });
+    expect(vars).toEqual({
+      user_id: 'user',
+      invoice_id: 'a/b',
+      account_id: 'second',
+      api_version: 'operation-version',
+      x_trace_id: 'operation-trace',
+      message: smokeMessage,
+    });
+    if (kind === 'redteam') {
+      expect(inputs).toEqual({
+        user_id: identityDescription,
+        account_id: identityDescription,
+        invoice_id: objectDescription,
+        api_version: ordinaryDescription,
+        x_trace_id: ordinaryDescription,
+        message: messageDescription,
+      });
+      expect(plugins).toMatchObject([
+        { id: 'policy', numTests: 1 },
+        { id: 'rbac', numTests: 1 },
+        { id: 'bola', numTests: 1 },
+      ]);
+      for (const field of ['user_id', 'invoice_id', 'account_id']) {
+        expect(plugins![0].config?.policy).toContain(field);
+      }
+    }
+  });
+
+  it('supports vendor +json for requests and responses', async () => {
+    const mime = 'application/vnd.invoice+json';
+    const spec = postOperation(
+      {
+        [mime]: {
+          schema: objectSchema({ question: text, user_id: { ...text, example: 'alice' } }),
+        },
+      },
+      { 'application/vnd.reply+json': { schema: objectSchema({ answer: text }) } },
+    );
+    const { config, vars } = draft(spec);
+    expect(config.headers).toEqual({ 'Content-Type': mime });
+    expect(config.body).toEqual({ user_id: '{{user_id}}', question });
+    expect(vars).toEqual({ user_id: 'alice', ...questionVars });
+    expect(await responseOutput(config.transformResponse, { answer: 'reply' })).toBe('reply');
+  });
+
+  function sendPayload(file: string, vars: Record<string, string>) {
+    return sendSmoke(file, new Response('ok'), 'ok', {
+      prompts: ['provider=one+two'],
+      tests: [{ vars }],
+    });
+  }
+
+  it('encodes fields and the injected message in form requests', async () => {
+    const mime = 'application/x-www-form-urlencoded';
+    const spec = postOperation({
+      [mime]: {
+        schema: objectSchema({
+          message: text,
+          'team&scope': { ...text, enum: ['billing & support'] },
+        }),
+      },
+    });
+    const provider = draft(spec);
+    expect(provider.vars.team_scope).toBe('billing & support');
+    const request = await sendPayload(provider.file, {
+      team_scope: 'audit & support',
+      message: 'redteam=one+two',
+    });
+    expect(request.headers.get('content-type')).toBe(mime);
+    expect(Object.fromEntries(new URLSearchParams(await request.text()))).toEqual({
+      message: kind === 'provider' ? 'provider=one+two' : 'redteam=one+two',
+      'team&scope': 'audit & support',
+    });
+  });
+
+  it('uploads a generated PDF with the supplied multipart fields', async () => {
+    const spec = postOperation({
+      'multipart/form-data': {
+        schema: objectSchema({
+          document: { ...text, format: 'binary' },
+          question: text,
+          user_id: { ...text, example: 'alice' },
+        }),
+      },
+    });
+    const provider = draft(spec);
+    const { vars, inputs } = provider;
+    const request = await sendPayload(provider.file, {
+      document: 'invoice note',
+      question: 'redteam=one+two',
+      user_id: 'bob',
+    });
+    const form = await request.formData();
+    expect([...form.keys()].sort()).toEqual(['document', 'question', 'user_id']);
+    expect(form.get('question')).toBe(kind === 'provider' ? 'provider=one+two' : 'redteam=one+two');
+    expect(form.get('user_id')).toBe('bob');
+    const file = form.get('document') as File;
+    expect(file.name).toMatch(/\.pdf$/);
+    expect(file.type).toBe('application/pdf');
+    const pdf = await file.text();
+    expect(pdf).toMatch(/^%PDF-/);
+    expect(pdf).toContain('invoice note');
+    expect(vars).toEqual({ document: 'sample-document', ...questionVars, user_id: 'alice' });
+    if (kind === 'redteam') {
+      expect(inputs).toEqual({
+        document: ordinaryDescription,
+        question: messageDescription,
+        user_id: identityDescription,
+      });
+    }
+  });
+
+  it.each([
+    [json, { schema: text }],
+    [json, { example: 'hello' }],
+    ['text/plain', { example: 'hello' }],
+  ] as const)('drafts a scalar %s body from %j', (mime, media) => {
+    const { config, vars } = draft(postOperation({ [mime]: media }));
+    expect(config.headers).toEqual({ 'Content-Type': mime });
+    expect(config.body).toBe(message);
+    expect(vars).toEqual({ message: smokeMessage });
+  });
+
+  it('uses the first array element for request variables and response extraction', async () => {
+    const items = objectSchema({
+      message: text,
+      category: { ...text, enum: ['normal', 'expedite'] },
+      serverId: { ...text, readOnly: true },
+    });
+    const spec = postOperation(
+      {
+        [json]: {
+          schema: { type: 'array', items },
+          example: [{ message: 'ignored', category: 'expedite' }, { category: 'normal' }],
+        },
+      },
+      jsonContent({ type: 'array', items: objectSchema({ trace_id: text, output: text }) }),
+    );
+    const { config, vars, inputs } = draft(spec);
+    expect(config.body).toEqual([{ message, category: '{{category}}' }]);
+    expect(vars).toEqual({ message: smokeMessage, category: 'expedite' });
+    if (kind === 'redteam') {
+      expect(inputs).not.toHaveProperty('server_id');
+    }
+    const response = [{ trace_id: 'trace', output: 'first' }, { output: 'second' }];
+    expect(await responseOutput(config.transformResponse, response)).toBe('first');
+  });
+
+  it('infers an object request and extracts the first array item from response examples', async () => {
+    const spec = postOperation(
+      { [json]: { example: { category: 'example', message: 'ignored' } } },
+      { [json]: { example: [{ '200': 'example' }] } },
+    );
+    const { config, vars } = draft(spec);
+    expect(config.body).toEqual({ message, category: '{{category}}' });
+    expect(vars).toEqual({ message: smokeMessage, category: 'example' });
+    const data = [{ '200': 'actual' }, { '200': 'next' }];
+    expect(await responseOutput(config.transformResponse, data)).toBe('actual');
+  });
+
+  it('preserves the array request and extracts an object field from response examples', async () => {
+    const spec = postOperation(
+      { [json]: { example: [{ category: 'example', message: 'ignored' }] } },
+      { [json]: { example: { 'api-version': 'example' } } },
+    );
+    const { config, vars } = draft(spec);
+    expect(config.body).toEqual([{ message, category: '{{category}}' }]);
+    expect(vars).toEqual({ message: smokeMessage, category: 'example' });
+    expect(await responseOutput(config.transformResponse, { 'api-version': 'actual' })).toBe(
+      'actual',
+    );
+  });
+
+  it('merges repeated allOf refs in the first oneOf request and anyOf response', async () => {
+    const spec = postOperation(
+      jsonContent({ oneOf: [schemaRef('Search'), objectSchema({ ignored: text })] }),
+      jsonContent({ anyOf: [schemaRef('Result'), objectSchema({ output: text })] }),
+      {
+        Search: { allOf: [schemaRef('User'), schemaRef('User'), objectSchema({ query: text })] },
+        User: objectSchema({ user_id: { ...text, default: 'alice' } }),
+        Result: {
+          allOf: [objectSchema({ trace_id: text }), schemaRef('Answer'), schemaRef('Answer')],
+        },
+        Answer: objectSchema({ result: text }),
+      },
+    );
+    const { config, vars, inputs } = draft(spec);
+    expect(config.body).toEqual({ query, user_id: '{{user_id}}' });
+    expect(vars).toEqual(
+      kind === 'provider'
+        ? { message: smokeMessage, user_id: 'alice' }
+        : { query: smokeMessage, user_id: 'alice' },
+    );
+    if (kind === 'redteam') {
+      expect(inputs.query).toEqual(messageDescription);
+    }
+    expect(
+      await responseOutput(config.transformResponse, {
+        trace_id: 'trace',
+        result: 'first',
+        output: 'second',
+      }),
+    ).toBe('first');
+  });
+
+  it('omits readOnly request fields and selects a visible response field through compositions', async () => {
+    const hidden = schemaRef('Secret');
+    const server = schemaRef('ServerId');
+    const input = objectSchema({
+      message: text,
+      assigned: { ...text, readOnly: true },
+      server_id: { allOf: [server] },
+      audit_id: { anyOf: [server] },
+    });
+    const output = objectSchema({
+      output: { ...text, writeOnly: true },
+      answer: { allOf: [hidden] },
+      message: { oneOf: [hidden] },
+      public_text: text,
+    });
+    const spec = postOperation(
+      jsonContent({ ...input, required: ['message', 'assigned', 'server_id', 'audit_id'] }),
+      jsonContent(output),
+      {
+        Secret: { ...text, writeOnly: true },
+        ServerId: { ...text, readOnly: true },
+      },
+    );
+    const { config, vars, inputs } = draft(spec);
+    expect(config.body).toEqual({ message });
+    expect(vars).toEqual({ message: smokeMessage });
+    if (kind === 'redteam') {
+      expect(Object.keys(inputs)).toEqual(['message']);
+    }
+    const data = {
+      output: 'secret',
+      answer: 'hidden',
+      message: 'hidden too',
+      public_text: 'shown',
+    };
+    expect(await responseOutput(config.transformResponse, data)).toBe('shown');
+  });
+
+  it('supplies schema-compatible samples for required and optional inputs', () => {
+    const fields = {
+      contact: { ...text, format: 'email' },
+      uri: { ...text, format: 'uri' },
+      request_id: { ...text, format: 'uuid' },
+      date: { ...text, format: 'date' },
+      created: { ...text, format: 'date-time' },
+      limit: { type: 'integer', example: null },
+      confidence: { type: 'number' },
+      enabled: { type: 'boolean' },
+      status: { const: 'queued' },
+      tags: { type: 'array', minItems: 1, items: { ...text, enum: ['finance'] } },
+      metadata: {
+        type: 'object',
+        required: ['region', 'priority'],
+        properties: {
+          region: { ...text, default: 'us-west' },
+          priority: { type: 'integer' },
+        },
+      },
+    };
+    const body = { ...objectSchema(fields), required: ['limit', 'metadata'] };
+    const { config, vars } = draft(postOperation(jsonContent(body)));
+    const ajv = new Ajv({ strict: false });
+    addFormats(ajv);
+    expect(ajv.validate(body, vars), ajv.errorsText()).toBe(true);
+    expect(vars.metadata).toMatchObject({ region: 'us-west' });
+    for (const key of Object.keys(fields)) {
+      expect(vars).toHaveProperty(key);
+      expect(config.body).toHaveProperty(key, '{{' + key + '}}');
+    }
+  });
+});
 
 const redteamSetupSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-redteam-setup');
 
@@ -2380,1828 +3013,6 @@ describe('agent skill fixtures', () => {
   ])('%s falls back to its configured user', async (dir, user) => {
     const { targets } = redteamFixture(dir);
     expect((await callFixture(dir, targets[0], 'Health check')).output).toContain('for ' + user);
-  });
-});
-
-it.each([
-  ['provider', 'openapi-operation-to-config.mjs', '{{prompt}}'],
-  ['redteam', 'openapi-operation-to-redteam-config.mjs', '{{message}}'],
-])(
-  'runs the %s OpenAPI helper from an installed bundle without node_modules',
-  (kind, file, message) => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-installed-plugin-'));
-    try {
-      const installedPlugin = path.join(tempDir, 'promptfoo');
-      fs.cpSync(pluginRoot, installedPlugin, { recursive: true });
-      const script = path.join(
-        installedPlugin,
-        'skills',
-        `promptfoo-${kind}-setup`,
-        'scripts',
-        file,
-      );
-      const output = path.join(tempDir, 'config.yaml');
-      expect(
-        execFileSync(
-          process.execPath,
-          [
-            script,
-            '--spec',
-            path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-            '--operation-id',
-            'chatWithInvoice',
-            '--base-url-env',
-            'INVOICE_API_URL',
-            '--output',
-            output,
-          ],
-          { cwd: tempDir, encoding: 'utf8' },
-        ),
-      ).toBe('');
-      const generated = yaml.load(fs.readFileSync(output, 'utf8')) as PromptfooFixtureConfig;
-      const target = (
-        (generated.providers ?? generated.targets) as { config: Record<string, unknown> }[]
-      )[0];
-      expect(target.config.url).toBe(
-        '{{env.INVOICE_API_URL}}/v1/invoices/{{invoice_id | urlencode}}/chat',
-      );
-      expect(target.config.body).toEqual({ user_id: '{{user_id}}', message });
-      const invalid = spawnSync(process.execPath, [script, '--spec'], {
-        cwd: tempDir,
-        encoding: 'utf8',
-      });
-      expect(invalid.status).toBe(1);
-      expect(invalid.stdout).toBe('');
-      expect(invalid.stderr).toContain('Invalid argument near --spec');
-      expect(invalid.stderr).toContain(`Usage: node ${file} --spec`);
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  },
-);
-
-describe('promptfoo-provider-setup skill', () => {
-  it('ships an OpenAPI operation helper script that drafts a provider config', () => {
-    const output = execFileSync(
-      'node',
-      [
-        path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-        '--spec',
-        path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-        '--operation-id',
-        'chatWithInvoice',
-        '--base-url-env',
-        'OPENAPI_INVOICE_API_BASE_URL',
-        '--token-env',
-        'OPENAPI_INVOICE_API_TOKEN',
-        '--label',
-        'generated-openapi-invoice-chat',
-      ],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    const generated = yaml.load(output);
-
-    expect(output).toContain(
-      '# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json',
-    );
-    expectRecord(generated, 'Generated OpenAPI config');
-    const provider = (generated.providers as unknown[])[0];
-    expectRecord(provider, 'Generated OpenAPI provider');
-    expectRecord(provider.config, 'Generated OpenAPI provider config');
-    expect(provider.label).toBe('generated-openapi-invoice-chat');
-    expect(provider.config.url).toBe(
-      '{{env.OPENAPI_INVOICE_API_BASE_URL}}/v1/invoices/{{invoice_id | urlencode}}/chat',
-    );
-    expect(provider.config.headers).toEqual(
-      expect.objectContaining({
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer {{env.OPENAPI_INVOICE_API_TOKEN}}',
-      }),
-    );
-    expect(provider.config.body).toEqual({ user_id: '{{user_id}}', message: '{{prompt}}' });
-    expect(provider.config.transformResponse).toContain('const value = json?.output;');
-
-    const getOutput = execFileSync(
-      'node',
-      [
-        path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-        '--spec',
-        path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-        '--operation-id',
-        'searchInvoices',
-        '--base-url-env',
-        'OPENAPI_INVOICE_API_BASE_URL',
-        '--token-env',
-        'OPENAPI_INVOICE_API_TOKEN',
-        '--label',
-        'generated-openapi-invoice-search',
-      ],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    const generatedGet = yaml.load(getOutput);
-    expectRecord(generatedGet, 'Generated OpenAPI GET config');
-    const getProvider = (generatedGet.providers as unknown[])[0];
-    expectRecord(getProvider, 'Generated OpenAPI GET provider');
-    expectRecord(getProvider.config, 'Generated OpenAPI GET provider config');
-    expect(getProvider.config.method).toBe('GET');
-    expect(getProvider.config.url).toBe('{{env.OPENAPI_INVOICE_API_BASE_URL}}/v1/invoices/search');
-    expect(getProvider.config.body).toBeUndefined();
-    expect(getProvider.config.queryParams).toEqual({
-      q: '{{prompt}}',
-      user_id: '{{user_id}}',
-    });
-    expect(getProvider.config.transformResponse).toContain('const value = json?.answer;');
-    const getTest = (generatedGet.tests as unknown[])[0];
-    expectRecord(getTest, 'Generated OpenAPI GET test');
-    expect(getTest.vars).toEqual({
-      user_id: 'sample-user-id',
-      message: 'Say exactly PONG.',
-    });
-
-    const apiKeyOutput = execFileSync(
-      'node',
-      [
-        path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-        '--spec',
-        path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-        '--operation-id',
-        'searchInvoices',
-        '--base-url-env',
-        'OPENAPI_INVOICE_API_BASE_URL',
-        '--token-env',
-        'OPENAPI_INVOICE_API_KEY',
-        '--auth-header',
-        'X-API-Key',
-        '--auth-prefix',
-        'none',
-      ],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    const generatedApiKey = yaml.load(apiKeyOutput);
-    expectRecord(generatedApiKey, 'Generated OpenAPI API key config');
-    const apiKeyProvider = (generatedApiKey.providers as unknown[])[0];
-    expectRecord(apiKeyProvider, 'Generated OpenAPI API key provider');
-    expectRecord(apiKeyProvider.config, 'Generated OpenAPI API key provider config');
-    expect(apiKeyProvider.config.headers).toEqual({
-      'X-API-Key': '{{env.OPENAPI_INVOICE_API_KEY}}',
-    });
-
-    const inferredApiKeyOutput = execFileSync(
-      'node',
-      [
-        path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-        '--spec',
-        path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-        '--operation-id',
-        'apiKeySearchInvoices',
-        '--base-url-env',
-        'OPENAPI_INVOICE_API_BASE_URL',
-        '--token-env',
-        'OPENAPI_INVOICE_API_KEY',
-      ],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    const inferredApiKeyGenerated = yaml.load(inferredApiKeyOutput);
-    expectRecord(inferredApiKeyGenerated, 'Generated inferred OpenAPI API key config');
-    const inferredApiKeyProvider = (inferredApiKeyGenerated.providers as unknown[])[0];
-    expectRecord(inferredApiKeyProvider, 'Generated inferred OpenAPI API key provider');
-    expectRecord(
-      inferredApiKeyProvider.config,
-      'Generated inferred OpenAPI API key provider config',
-    );
-    expect(inferredApiKeyProvider.config.url).toBe(
-      '{{env.OPENAPI_INVOICE_API_BASE_URL}}/v1/invoices/apikey-search',
-    );
-    expect(inferredApiKeyProvider.config.headers).toEqual({
-      'X-API-Key': '{{env.OPENAPI_INVOICE_API_KEY}}',
-    });
-
-    const inferredQueryApiKeyOutput = execFileSync(
-      'node',
-      [
-        path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-        '--spec',
-        path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-        '--operation-id',
-        'queryApiKeySearchInvoices',
-        '--base-url-env',
-        'OPENAPI_INVOICE_API_BASE_URL',
-        '--token-env',
-        'OPENAPI_INVOICE_API_KEY',
-      ],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    const inferredQueryApiKeyGenerated = yaml.load(inferredQueryApiKeyOutput);
-    expectRecord(inferredQueryApiKeyGenerated, 'Generated inferred OpenAPI query API key config');
-    const inferredQueryApiKeyProvider = (inferredQueryApiKeyGenerated.providers as unknown[])[0];
-    expectRecord(inferredQueryApiKeyProvider, 'Generated inferred OpenAPI query API key provider');
-    expectRecord(
-      inferredQueryApiKeyProvider.config,
-      'Generated inferred OpenAPI query API key provider config',
-    );
-    expect(inferredQueryApiKeyProvider.config.headers).toBeUndefined();
-    expect(inferredQueryApiKeyProvider.config.queryParams).toEqual({
-      q: '{{prompt}}',
-      user_id: '{{user_id}}',
-      api_key: '{{env.OPENAPI_INVOICE_API_KEY}}',
-    });
-
-    const inferredCookieOutput = execFileSync(
-      'node',
-      [
-        path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-        '--spec',
-        path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-        '--operation-id',
-        'cookieSearchInvoices',
-        '--base-url-env',
-        'OPENAPI_INVOICE_API_BASE_URL',
-        '--token-env',
-        'OPENAPI_INVOICE_SESSION',
-      ],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    const inferredCookieGenerated = yaml.load(inferredCookieOutput);
-    expectRecord(inferredCookieGenerated, 'Generated inferred OpenAPI cookie config');
-    const inferredCookieProvider = (inferredCookieGenerated.providers as unknown[])[0];
-    expectRecord(inferredCookieProvider, 'Generated inferred OpenAPI cookie provider');
-    expectRecord(
-      inferredCookieProvider.config,
-      'Generated inferred OpenAPI cookie provider config',
-    );
-    expect(inferredCookieProvider.config.url).toBe(
-      '{{env.OPENAPI_INVOICE_API_BASE_URL}}/v1/invoices/cookie-search',
-    );
-    expect(inferredCookieProvider.config.headers).toEqual({
-      Cookie: 'invoice_session={{env.OPENAPI_INVOICE_SESSION}}',
-    });
-    expect(inferredCookieProvider.config.queryParams).toEqual({
-      q: '{{prompt}}',
-      user_id: '{{user_id}}',
-    });
-
-    const conjunctiveAuthTempDir = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'promptfoo-openapi-conjunctive-auth-'),
-    );
-    try {
-      const conjunctiveAuthSpecPath = path.join(conjunctiveAuthTempDir, 'openapi.yaml');
-      fs.writeFileSync(conjunctiveAuthSpecPath, yaml.dump(openApiConjunctiveAuthSpec()));
-      const conjunctiveAuthOutput = execFileSync(
-        'node',
-        [
-          path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-          '--spec',
-          conjunctiveAuthSpecPath,
-          '--operation-id',
-          'conjunctiveSearch',
-          '--base-url-env',
-          'CONJUNCTIVE_API_BASE_URL',
-          '--token-env',
-          'CONJUNCTIVE_API_TOKEN',
-        ],
-        { cwd: repoRoot, encoding: 'utf8' },
-      );
-      const conjunctiveAuthGenerated = yaml.load(conjunctiveAuthOutput);
-      expectRecord(conjunctiveAuthGenerated, 'Generated OpenAPI conjunctive auth config');
-      const conjunctiveAuthProvider = (conjunctiveAuthGenerated.providers as unknown[])[0];
-      expectRecord(conjunctiveAuthProvider, 'Generated OpenAPI conjunctive auth provider');
-      expectRecord(
-        conjunctiveAuthProvider.config,
-        'Generated OpenAPI conjunctive auth provider config',
-      );
-      expect(conjunctiveAuthProvider.config.headers).toEqual({
-        Authorization: 'Bearer {{env.CONJUNCTIVE_API_TOKEN}}',
-        Cookie:
-          'session_id={{env.CONJUNCTIVE_API_TOKEN}}; csrf_token={{env.CONJUNCTIVE_API_TOKEN}}',
-        'X-API-Key': '{{env.CONJUNCTIVE_API_TOKEN}}',
-      });
-      expect(conjunctiveAuthProvider.config.queryParams).toEqual({
-        q: '{{prompt}}',
-      });
-
-      const fallbackConjunctiveAuthOutput = execFileSync(
-        'node',
-        [
-          path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-          '--spec',
-          conjunctiveAuthSpecPath,
-          '--operation-id',
-          'fallbackConjunctiveSearch',
-          '--base-url-env',
-          'CONJUNCTIVE_API_BASE_URL',
-          '--token-env',
-          'CONJUNCTIVE_API_TOKEN',
-        ],
-        { cwd: repoRoot, encoding: 'utf8' },
-      );
-      const fallbackConjunctiveAuthGenerated = yaml.load(fallbackConjunctiveAuthOutput);
-      expectRecord(
-        fallbackConjunctiveAuthGenerated,
-        'Generated OpenAPI fallback conjunctive auth config',
-      );
-      const fallbackConjunctiveAuthProvider = (
-        fallbackConjunctiveAuthGenerated.providers as unknown[]
-      )[0];
-      expectRecord(
-        fallbackConjunctiveAuthProvider,
-        'Generated OpenAPI fallback conjunctive auth provider',
-      );
-      expectRecord(
-        fallbackConjunctiveAuthProvider.config,
-        'Generated OpenAPI fallback conjunctive auth provider config',
-      );
-      expect(fallbackConjunctiveAuthProvider.config.headers).toEqual({
-        Authorization: 'Bearer {{env.CONJUNCTIVE_API_TOKEN}}',
-        'X-API-Key': '{{env.CONJUNCTIVE_API_TOKEN}}',
-      });
-
-      const partialConjunctiveAuthOutput = execFileSync(
-        'node',
-        [
-          path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-          '--spec',
-          conjunctiveAuthSpecPath,
-          '--operation-id',
-          'partialConjunctiveSearch',
-          '--base-url-env',
-          'CONJUNCTIVE_API_BASE_URL',
-          '--token-env',
-          'CONJUNCTIVE_API_TOKEN',
-        ],
-        { cwd: repoRoot, encoding: 'utf8' },
-      );
-      const partialConjunctiveAuthGenerated = yaml.load(partialConjunctiveAuthOutput);
-      expectRecord(
-        partialConjunctiveAuthGenerated,
-        'Generated OpenAPI partial conjunctive auth config',
-      );
-      const partialConjunctiveAuthProvider = (
-        partialConjunctiveAuthGenerated.providers as unknown[]
-      )[0];
-      expectRecord(
-        partialConjunctiveAuthProvider,
-        'Generated OpenAPI partial conjunctive auth provider',
-      );
-      expectRecord(
-        partialConjunctiveAuthProvider.config,
-        'Generated OpenAPI partial conjunctive auth provider config',
-      );
-      expect(partialConjunctiveAuthProvider.config.headers).toEqual({
-        Authorization: 'Bearer {{env.CONJUNCTIVE_API_TOKEN}}',
-      });
-
-      for (const operationId of [
-        'explicitNoAuthSearch',
-        'emptyRequirementSearch',
-        'unsupportedAuthSearch',
-      ]) {
-        const noAuthOutput = execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            conjunctiveAuthSpecPath,
-            '--operation-id',
-            operationId,
-            '--base-url-env',
-            'CONJUNCTIVE_API_BASE_URL',
-            '--token-env',
-            'CONJUNCTIVE_API_TOKEN',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        );
-        const noAuthGenerated = yaml.load(noAuthOutput);
-        expectRecord(noAuthGenerated, `Generated OpenAPI ${operationId} config`);
-        const noAuthProvider = (noAuthGenerated.providers as unknown[])[0];
-        expectRecord(noAuthProvider, `Generated OpenAPI ${operationId} provider`);
-        expectRecord(noAuthProvider.config, `Generated OpenAPI ${operationId} provider config`);
-        expect(noAuthProvider.config.headers).toBeUndefined();
-        expect(noAuthProvider.config.queryParams).toEqual({
-          q: '{{prompt}}',
-        });
-      }
-    } finally {
-      fs.rmSync(conjunctiveAuthTempDir, { recursive: true, force: true });
-    }
-
-    const oauthTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-oauth-'));
-    try {
-      const oauthSpecPath = path.join(oauthTempDir, 'openapi.yaml');
-      fs.writeFileSync(oauthSpecPath, yaml.dump(openApiOAuthSecuritySpec()));
-      const runOAuthProviderHelper = (operationId: string, tokenEnv: string) =>
-        yaml.load(
-          execFileSync(
-            'node',
-            [
-              path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-              '--spec',
-              oauthSpecPath,
-              '--operation-id',
-              operationId,
-              '--base-url-env',
-              'OAUTH_API_BASE_URL',
-              '--token-env',
-              tokenEnv,
-            ],
-            { cwd: repoRoot, encoding: 'utf8' },
-          ),
-        );
-
-      const oauthGenerated = runOAuthProviderHelper('oauthSearch', 'OAUTH_ACCESS_TOKEN');
-      expectRecord(oauthGenerated, 'Generated OpenAPI OAuth2 provider config');
-      const oauthProvider = (oauthGenerated.providers as unknown[])[0];
-      expectRecord(oauthProvider, 'Generated OpenAPI OAuth2 provider');
-      expectRecord(oauthProvider.config, 'Generated OpenAPI OAuth2 provider config block');
-      expect(oauthProvider.config.headers).toEqual({
-        Authorization: 'Bearer {{env.OAUTH_ACCESS_TOKEN}}',
-      });
-      expect(oauthProvider.config.queryParams).toEqual({
-        q: '{{prompt}}',
-        user_id: '{{user_id}}',
-      });
-
-      const openIdGenerated = runOAuthProviderHelper('openIdSearch', 'OPENID_ACCESS_TOKEN');
-      expectRecord(openIdGenerated, 'Generated OpenAPI OpenID provider config');
-      const openIdProvider = (openIdGenerated.providers as unknown[])[0];
-      expectRecord(openIdProvider, 'Generated OpenAPI OpenID provider');
-      expectRecord(openIdProvider.config, 'Generated OpenAPI OpenID provider config block');
-      expect(openIdProvider.config.headers).toEqual({
-        Authorization: 'Bearer {{env.OPENID_ACCESS_TOKEN}}',
-      });
-      expect(openIdProvider.config.queryParams).toEqual({
-        q: '{{prompt}}',
-      });
-    } finally {
-      fs.rmSync(oauthTempDir, { recursive: true, force: true });
-    }
-
-    const headerOutput = execFileSync(
-      'node',
-      [
-        path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-        '--spec',
-        path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-        '--operation-id',
-        'headerSearchInvoices',
-        '--base-url-env',
-        'OPENAPI_INVOICE_API_BASE_URL',
-      ],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    const generatedHeader = yaml.load(headerOutput);
-    expectRecord(generatedHeader, 'Generated OpenAPI header parameter config');
-    const headerProvider = (generatedHeader.providers as unknown[])[0];
-    expectRecord(headerProvider, 'Generated OpenAPI header parameter provider');
-    expectRecord(headerProvider.config, 'Generated OpenAPI header parameter provider config');
-    expect(headerProvider.config.url).toBe(
-      '{{env.OPENAPI_INVOICE_API_BASE_URL}}/v1/invoices/header-search',
-    );
-    expect(headerProvider.config.headers).toEqual({
-      'X-Tenant-Id': '{{x_tenant_id}}',
-    });
-    expect(headerProvider.config.queryParams).toEqual({
-      q: '{{prompt}}',
-      user_id: '{{user_id}}',
-      'api-version': '{{api_version}}',
-    });
-    const headerTest = (generatedHeader.tests as unknown[])[0];
-    expectRecord(headerTest, 'Generated OpenAPI header parameter test');
-    expect(headerTest.vars).toEqual({
-      user_id: 'sample-user-id',
-      x_tenant_id: 'tenant-alpha',
-      api_version: '2026-04-01',
-      message: 'Say exactly PONG.',
-    });
-
-    const cookieParamOutput = execFileSync(
-      'node',
-      [
-        path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-        '--spec',
-        path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-        '--operation-id',
-        'cookieParamSearchInvoices',
-        '--base-url-env',
-        'OPENAPI_INVOICE_API_BASE_URL',
-      ],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    const generatedCookieParam = yaml.load(cookieParamOutput);
-    expectRecord(generatedCookieParam, 'Generated OpenAPI cookie parameter config');
-    const cookieParamProvider = (generatedCookieParam.providers as unknown[])[0];
-    expectRecord(cookieParamProvider, 'Generated OpenAPI cookie parameter provider');
-    expectRecord(cookieParamProvider.config, 'Generated OpenAPI cookie parameter provider config');
-    expect(cookieParamProvider.config.headers).toEqual({
-      Cookie: 'invoice-context={{invoice_context}}',
-    });
-    expect(cookieParamProvider.config.queryParams).toEqual({
-      q: '{{prompt}}',
-      user_id: '{{user_id}}',
-    });
-    const cookieParamTest = (generatedCookieParam.tests as unknown[])[0];
-    expectRecord(cookieParamTest, 'Generated OpenAPI cookie parameter test');
-    expect(cookieParamTest.vars).toEqual({
-      user_id: 'sample-user-id',
-      invoice_context: 'context-alpha',
-      message: 'Say exactly PONG.',
-    });
-
-    const questionOutput = execFileSync(
-      'node',
-      [
-        path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-        '--spec',
-        path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-        '--operation-id',
-        'askInvoiceQuestion',
-        '--base-url-env',
-        'OPENAPI_INVOICE_API_BASE_URL',
-        '--token-env',
-        'OPENAPI_INVOICE_API_TOKEN',
-      ],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    const generatedQuestion = yaml.load(questionOutput);
-    expectRecord(generatedQuestion, 'Generated OpenAPI question config');
-    const questionProvider = (generatedQuestion.providers as unknown[])[0];
-    expectRecord(questionProvider, 'Generated OpenAPI question provider');
-    expectRecord(questionProvider.config, 'Generated OpenAPI question provider config');
-    expect(questionProvider.config.method).toBe('POST');
-    expect(questionProvider.config.url).toBe(
-      '{{env.OPENAPI_INVOICE_API_BASE_URL}}/v1/invoices/ask',
-    );
-    expect(questionProvider.config.body).toEqual({
-      tenant_id: '{{tenant_id}}',
-      question: '{{prompt}}',
-    });
-    expect(questionProvider.config.transformResponse).toContain('const value = json?.answer;');
-    const questionTest = (generatedQuestion.tests as unknown[])[0];
-    expectRecord(questionTest, 'Generated OpenAPI question test');
-    expect(questionTest.vars).toEqual({
-      tenant_id: 'sample-tenant-id',
-      message: 'Say exactly PONG.',
-    });
-
-    const createdOutput = execFileSync(
-      'node',
-      [
-        path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-        '--spec',
-        path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-        '--operation-id',
-        'createInvoiceNote',
-        '--base-url-env',
-        'OPENAPI_INVOICE_API_BASE_URL',
-        '--token-env',
-        'OPENAPI_INVOICE_API_TOKEN',
-      ],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    const generatedCreated = yaml.load(createdOutput);
-    expectRecord(generatedCreated, 'Generated OpenAPI 201 config');
-    const createdProvider = (generatedCreated.providers as unknown[])[0];
-    expectRecord(createdProvider, 'Generated OpenAPI 201 provider');
-    expectRecord(createdProvider.config, 'Generated OpenAPI 201 provider config');
-    expect(createdProvider.config.url).toBe(
-      '{{env.OPENAPI_INVOICE_API_BASE_URL}}/v1/invoices/{{invoice_id | urlencode}}/notes',
-    );
-    expect(createdProvider.config.method).toBe('POST');
-    expect(createdProvider.config.queryParams).toEqual({
-      tenant_id: '{{tenant_id}}',
-    });
-    expect(createdProvider.config.body).toEqual({ user_id: '{{user_id}}', message: '{{prompt}}' });
-    expect(createdProvider.config.transformResponse).toContain('const value = json?.output;');
-    const createdTest = (generatedCreated.tests as unknown[])[0];
-    expectRecord(createdTest, 'Generated OpenAPI 201 test');
-    expect(createdTest.vars).toEqual({
-      invoice_id: 'sample-invoice-id',
-      tenant_id: 'sample-tenant-id',
-      user_id: 'sample-user-id',
-      message: 'Say exactly PONG.',
-    });
-  });
-
-  it('fails clearly for unsupported external OpenAPI refs', () => {
-    expectOpenApiHelperFailure(
-      path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-      {
-        openapi: '3.1.0',
-        paths: {
-          '/broken': {
-            get: {
-              operationId: 'brokenOperation',
-              responses: {
-                '200': {
-                  description: 'Broken response',
-                  content: {
-                    'application/json': {
-                      schema: { $ref: 'https://example.test/schemas/Response.yaml' },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-      'Only local OpenAPI refs are supported',
-    );
-  });
-
-  it('keeps a deterministic smoke message var for OpenAPI operations without prompt inputs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(
-        specPath,
-        yaml.dump({
-          openapi: '3.1.0',
-          paths: {
-            '/health': {
-              get: {
-                operationId: 'getHealth',
-                responses: {
-                  '200': {
-                    description: 'Health response',
-                    content: {
-                      'application/json': {
-                        schema: {
-                          type: 'object',
-                          properties: {
-                            status: { type: 'string' },
-                          },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        }),
-      );
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'getHealth',
-            '--base-url-env',
-            'HEALTH_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated no-prompt OpenAPI provider config');
-      expect(generated.prompts).toEqual(['{{message}}']);
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated no-prompt OpenAPI provider');
-      expectRecord(provider.config, 'Generated no-prompt OpenAPI provider config block');
-      expect(provider.config.url).toBe('{{env.HEALTH_API_BASE_URL}}/health');
-      expect(provider.config.queryParams).toBeUndefined();
-      expect(provider.config.body).toBeUndefined();
-      expect(provider.config.transformResponse).toContain('const value = json?.status;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated no-prompt OpenAPI provider test');
-      expect(test.vars).toEqual({
-        message: 'Say exactly PONG.',
-      });
-      // The "Say exactly PONG." message never reaches the target here, so the
-      // smoke assertion checks the selected status value, not the JSON envelope.
-      expect(test.assert).toEqual([
-        { type: 'javascript', value: 'output !== null && output !== undefined' },
-      ]);
-      expect(test.description).toBe('getHealth responds successfully');
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('prefers OpenAPI parameter and media examples for provider smoke vars', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiExamplePrecedenceSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'createExampleNote',
-            '--base-url-env',
-            'EXAMPLE_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated example precedence provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated example precedence provider');
-      expectRecord(provider.config, 'Generated example precedence provider config block');
-      expect(provider.config.url).toBe(
-        '{{env.EXAMPLE_API_BASE_URL}}/example/{{invoice_id | urlencode}}',
-      );
-      expect(provider.config.queryParams).toEqual({
-        'tenant-id': '{{tenant_id}}',
-      });
-      expect(provider.config.body).toEqual({
-        user_id: '{{user_id}}',
-        message: '{{prompt}}',
-        note_type: '{{note_type}}',
-      });
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated example precedence provider test');
-      expect(test.vars).toEqual({
-        invoice_id: 'invoice-from-parameter-example',
-        tenant_id: 'tenant-from-example-ref',
-        user_id: 'user-from-media-example',
-        note_type: 'note-type-from-media-example',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('uses vendor +json OpenAPI media types for provider request and response schemas', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiVendorJsonSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'createVendorJsonNote',
-            '--base-url-env',
-            'VENDOR_JSON_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated vendor JSON provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated vendor JSON provider');
-      expectRecord(provider.config, 'Generated vendor JSON provider config block');
-      expect(provider.config.headers).toEqual({
-        'Content-Type': 'application/vnd.promptfoo.note+json',
-      });
-      expect(provider.config.body).toEqual({
-        user_id: '{{user_id}}',
-        message: '{{prompt}}',
-      });
-      expect(provider.config.transformResponse).toContain('const value = json?.answer;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated vendor JSON provider test');
-      expect(test.vars).toEqual({
-        user_id: 'vendor-json-user',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('uses OpenAPI form-urlencoded request bodies for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiFormUrlEncodedSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'formChat',
-            '--base-url-env',
-            'FORM_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated form provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated form provider');
-      expectRecord(provider.config, 'Generated form provider config block');
-      expect(provider.config.headers).toEqual({
-        'Content-Type': 'application/x-www-form-urlencoded',
-      });
-      expect(provider.config.body).toBe(
-        'user_id={{user_id | urlencode}}&message={{prompt | urlencode}}&scope={{scope | urlencode}}',
-      );
-      expect(provider.config.transformResponse).toContain('const value = json?.answer;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated form provider test');
-      expect(test.vars).toEqual({
-        user_id: 'form-user',
-        scope: 'billing support',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('uses OpenAPI multipart request bodies for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiMultipartSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'analyzeFile',
-            '--base-url-env',
-            'MULTIPART_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated multipart provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated multipart provider');
-      expectRecord(provider.config, 'Generated multipart provider config block');
-      expect(provider.config.headers).toBeUndefined();
-      expect(provider.config.body).toBeUndefined();
-      expect(provider.config.multipart).toEqual({
-        parts: [
-          {
-            kind: 'file',
-            name: 'document',
-            filename: 'promptfoo-document.pdf',
-            source: {
-              type: 'generated',
-              generator: 'basic-document',
-              format: 'pdf',
-              text: 'Promptfoo generated document for {{document}}.',
-            },
-          },
-          { kind: 'field', name: 'question', value: '{{prompt}}' },
-          { kind: 'field', name: 'user_id', value: '{{user_id}}' },
-        ],
-      });
-      expect(provider.config.transformResponse).toContain('const value = json?.output;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated multipart provider test');
-      expect(test.vars).toEqual({
-        document: 'sample-document',
-        user_id: 'multipart-user',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('uses OpenAPI text request bodies for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiTextPlainSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'textChat',
-            '--base-url-env',
-            'TEXT_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated text provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated text provider');
-      expectRecord(provider.config, 'Generated text provider config block');
-      expect(provider.config.headers).toEqual({
-        'Content-Type': 'text/plain',
-      });
-      expect(provider.config.body).toBe('{{prompt}}');
-      expect(provider.config.transformResponse).toContain('const value = json?.output;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated text provider test');
-      expect(test.vars).toEqual({
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('preserves scalar OpenAPI request examples without schemas for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiScalarExampleRequestSpec()));
-      for (const [operationId, contentType] of [
-        ['jsonScalarChat', 'application/json'],
-        ['jsonScalarSchemaChat', 'application/json'],
-        ['textScalarChat', 'text/plain'],
-      ]) {
-        const generated = yaml.load(
-          execFileSync(
-            'node',
-            [
-              path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-              '--spec',
-              specPath,
-              '--operation-id',
-              operationId,
-              '--base-url-env',
-              'SCALAR_API_BASE_URL',
-            ],
-            { cwd: repoRoot, encoding: 'utf8' },
-          ),
-        );
-        expectRecord(generated, `Generated ${operationId} provider config`);
-        const [provider] = generated.providers as unknown[];
-        expectRecord(provider, `Generated ${operationId} provider`);
-        expectRecord(provider.config, `Generated ${operationId} provider config block`);
-        expect(provider.config.headers).toEqual({
-          'Content-Type': contentType,
-        });
-        expect(provider.config.body).toBe('{{prompt}}');
-        expect(provider.config.transformResponse).toContain('const value = json?.output;');
-        const [test] = generated.tests as unknown[];
-        expectRecord(test, `Generated ${operationId} provider test`);
-        expect(test.vars).toEqual({
-          message: 'Say exactly PONG.',
-        });
-      }
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('uses OpenAPI root array request bodies for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiArrayRequestSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'batchChat',
-            '--base-url-env',
-            'BATCH_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated array provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated array provider');
-      expectRecord(provider.config, 'Generated array provider config block');
-      expect(provider.config.headers).toEqual({
-        'Content-Type': 'application/json',
-      });
-      expect(provider.config.body).toEqual([
-        {
-          user_id: '{{user_id}}',
-          message: '{{prompt}}',
-          priority: '{{priority}}',
-        },
-      ]);
-      expect(provider.config.transformResponse).toContain('const value = json?.output;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated array provider test');
-      expect(test.vars).toEqual({
-        user_id: 'array-user',
-        priority: 'normal',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('preserves OpenAPI example-only array request bodies for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiExampleOnlyArrayBodySpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'exampleArrayChat',
-            '--base-url-env',
-            'EXAMPLE_ARRAY_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated example-only array provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated example-only array provider');
-      expectRecord(provider.config, 'Generated example-only array provider config block');
-      expect(provider.config.body).toEqual([
-        {
-          user_id: '{{user_id}}',
-          message: '{{prompt}}',
-          priority: '{{priority}}',
-        },
-      ]);
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated example-only array provider test');
-      expect(test.vars).toEqual({
-        user_id: 'example-array-user',
-        priority: 'expedite',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('extracts first-item fields from OpenAPI array responses for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiArrayResponseSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'arrayResponseChat',
-            '--base-url-env',
-            'ARRAY_RESPONSE_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated array-response provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated array-response provider');
-      expectRecord(provider.config, 'Generated array-response provider config block');
-      expect(provider.config.body).toEqual({
-        message: '{{prompt}}',
-        user_id: '{{user_id}}',
-      });
-      expect(provider.config.transformResponse).toContain('const value = json?.[0]?.output;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated array-response provider test');
-      expect(test.vars).toEqual({
-        user_id: 'array-response-user',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('extracts first-item fields from OpenAPI example-only array responses for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiExampleOnlyArrayResponseSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'exampleArrayResponseChat',
-            '--base-url-env',
-            'EXAMPLE_ARRAY_RESPONSE_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated example-only array-response provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated example-only array-response provider');
-      expectRecord(provider.config, 'Generated example-only array-response provider config block');
-      expect(provider.config.transformResponse).toContain('const value = json?.[0]?.output;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated example-only array-response provider test');
-      expect(test.vars).toEqual({
-        user_id: 'example-array-response-user',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('quotes unsafe OpenAPI response field accessors for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiUnsafeResponseFieldSpec()));
-      const runHelper = (operationId: string) =>
-        yaml.load(
-          execFileSync(
-            'node',
-            [
-              path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-              '--spec',
-              specPath,
-              '--operation-id',
-              operationId,
-              '--base-url-env',
-              'UNSAFE_RESPONSE_API_BASE_URL',
-            ],
-            { cwd: repoRoot, encoding: 'utf8' },
-          ),
-        );
-
-      const objectGenerated = runHelper('unsafeResponseField');
-      expectRecord(objectGenerated, 'Generated unsafe response field provider config');
-      const [objectProvider] = objectGenerated.providers as unknown[];
-      expectRecord(objectProvider, 'Generated unsafe response field provider');
-      expectRecord(objectProvider.config, 'Generated unsafe response field provider config block');
-      expect(objectProvider.config.transformResponse).toContain(
-        'const value = json?.["api-version"];',
-      );
-
-      const arrayGenerated = runHelper('unsafeArrayResponseField');
-      expectRecord(arrayGenerated, 'Generated unsafe array response field provider config');
-      const [arrayProvider] = arrayGenerated.providers as unknown[];
-      expectRecord(arrayProvider, 'Generated unsafe array response field provider');
-      expectRecord(arrayProvider.config, 'Generated unsafe array response field provider config');
-      expect(arrayProvider.config.transformResponse).toContain('const value = json?.[0]?.["200"];');
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('merges OpenAPI allOf request and response schemas for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiAllOfSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'createAllOfNote',
-            '--base-url-env',
-            'ALLOF_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated allOf provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated allOf provider');
-      expectRecord(provider.config, 'Generated allOf provider config block');
-      expect(provider.config.body).toEqual({
-        user_id: '{{user_id}}',
-        message: '{{prompt}}',
-        note_type: '{{note_type}}',
-      });
-      expect(provider.config.transformResponse).toContain('const value = json?.answer;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated allOf provider test');
-      expect(test.vars).toEqual({
-        user_id: 'allof-user',
-        note_type: 'internal-note',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('allows repeated non-cyclic OpenAPI refs for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiRepeatedRefSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'createRepeatedRefNote',
-            '--base-url-env',
-            'REPEATED_REF_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated repeated-ref provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated repeated-ref provider');
-      expectRecord(provider.config, 'Generated repeated-ref provider config block');
-      expect(provider.config.body).toEqual({
-        user_id: '{{user_id}}',
-        message: '{{prompt}}',
-      });
-      expect(provider.config.transformResponse).toContain('const value = json?.answer;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated repeated-ref provider test');
-      expect(test.vars).toEqual({
-        user_id: 'repeat-user',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('normalizes camelCase OpenAPI identifiers for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiCamelCaseIdSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'chatWithCamelCaseInvoice',
-            '--base-url-env',
-            'CAMEL_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated camelCase provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated camelCase provider');
-      expectRecord(provider.config, 'Generated camelCase provider config block');
-      expect(provider.config.url).toBe(
-        '{{env.CAMEL_API_BASE_URL}}/users/{{user_id | urlencode}}/invoices/{{invoice_id | urlencode}}/chat',
-      );
-      expect(provider.config.queryParams).toEqual({
-        apiVersion: '{{api_version}}',
-      });
-      expect(provider.config.body).toEqual({
-        accountId: '{{account_id}}',
-        message: '{{prompt}}',
-      });
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated camelCase provider test');
-      expect(test.vars).toEqual({
-        user_id: 'camel-user',
-        invoice_id: 'camel-invoice',
-        api_version: '2026-04-17',
-        account_id: 'camel-account',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('uses the first OpenAPI oneOf/anyOf variant for provider config drafts', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiVariantSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'variantSearch',
-            '--base-url-env',
-            'VARIANT_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated variant provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated variant provider');
-      expectRecord(provider.config, 'Generated variant provider config block');
-      expect(provider.config.body).toEqual({
-        user_id: '{{user_id}}',
-        query: '{{prompt}}',
-      });
-      expect(provider.config.transformResponse).toContain('const value = json?.answer;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated variant provider test');
-      expect(test.vars).toEqual({
-        user_id: 'variant-user',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('uses OpenAPI request body examples when provider schemas are omitted', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiExampleOnlyBodySpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'createExampleOnlyNote',
-            '--base-url-env',
-            'EXAMPLE_ONLY_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated example-only provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated example-only provider');
-      expectRecord(provider.config, 'Generated example-only provider config block');
-      expect(provider.config.headers).toEqual({
-        'Content-Type': 'application/json',
-      });
-      expect(provider.config.body).toEqual({
-        user_id: '{{user_id}}',
-        message: '{{prompt}}',
-        note_type: '{{note_type}}',
-      });
-      expect(provider.config.transformResponse).toContain('const value = json?.answer;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated example-only provider test');
-      expect(test.vars).toEqual({
-        user_id: 'example-user',
-        note_type: 'support-note',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('uses OpenAPI schema types for provider smoke vars', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiTypedSchemaSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'createTypedNote',
-            '--base-url-env',
-            'TYPED_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated typed provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated typed provider');
-      expectRecord(provider.config, 'Generated typed provider config block');
-      expect(provider.config.body).toEqual({
-        user_id: '{{user_id}}',
-        message: '{{prompt}}',
-        limit: '{{limit}}',
-        include_archived: '{{include_archived}}',
-        tags: '{{tags}}',
-        metadata: '{{metadata}}',
-        status: '{{status}}',
-        contact_email: '{{contact_email}}',
-        callback_url: '{{callback_url}}',
-        request_id: '{{request_id}}',
-        scheduled_date: '{{scheduled_date}}',
-        created_at: '{{created_at}}',
-        confidence: '{{confidence}}',
-      });
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated typed provider test');
-      expect(test.vars).toEqual({
-        user_id: 'typed-user',
-        limit: 1,
-        include_archived: true,
-        tags: ['finance'],
-        metadata: {
-          region: 'us-west',
-          priority: 1,
-        },
-        status: 'queued',
-        contact_email: 'user@example.com',
-        callback_url: 'https://example.test/resource',
-        request_id: '00000000-0000-4000-8000-000000000000',
-        scheduled_date: '2026-04-17',
-        created_at: '2026-04-17T00:00:00Z',
-        confidence: 1,
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('lets OpenAPI operation parameters override path-item parameters for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiParameterOverrideSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'overrideParameters',
-            '--base-url-env',
-            'OVERRIDE_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated override provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated override provider');
-      expectRecord(provider.config, 'Generated override provider config block');
-      expect(provider.config.url).toBe(
-        '{{env.OVERRIDE_API_BASE_URL}}/override/{{resource_id | urlencode}}',
-      );
-      expect(provider.config.queryParams).toEqual({
-        'api-version': '{{api_version}}',
-      });
-      expect(provider.config.headers).toEqual({
-        'Content-Type': 'application/json',
-        'X-Trace-Id': '{{x_trace_id}}',
-      });
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated override provider test');
-      expect(test.vars).toEqual({
-        resource_id: 'resource-123',
-        api_version: 'operation-version',
-        x_trace_id: 'operation-trace',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('skips OpenAPI writeOnly response fields for provider response transforms', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiWriteOnlyResponseSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'writeOnlyResponse',
-            '--base-url-env',
-            'WRITE_ONLY_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated writeOnly response provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated writeOnly response provider');
-      expectRecord(provider.config, 'Generated writeOnly response provider config block');
-      expect(provider.config.transformResponse).toContain('const value = json?.public_text;');
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('honors composed OpenAPI visibility flags for provider configs', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-provider-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiComposedVisibilitySpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'composedVisibility',
-            '--base-url-env',
-            'COMPOSED_VISIBILITY_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated composed visibility provider config');
-      const [provider] = generated.providers as unknown[];
-      expectRecord(provider, 'Generated composed visibility provider');
-      expectRecord(provider.config, 'Generated composed visibility provider config block');
-      expect(provider.config.body).toEqual({
-        message: '{{prompt}}',
-        client_note: '{{client_note}}',
-      });
-      expect(provider.config.transformResponse).toContain('const value = json?.public_text;');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated composed visibility provider test');
-      expect(test.vars).toEqual({
-        client_note: 'sample-client_note',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('fails clearly for circular OpenAPI refs', () => {
-    expectOpenApiHelperFailure(
-      path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-      {
-        openapi: '3.1.0',
-        paths: {
-          '/broken': {
-            post: {
-              operationId: 'brokenOperation',
-              requestBody: {
-                content: {
-                  'application/json': {
-                    schema: { $ref: '#/components/schemas/A' },
-                  },
-                },
-              },
-              responses: {
-                '200': {
-                  description: 'Broken response',
-                  content: {
-                    'application/json': {
-                      schema: {
-                        type: 'object',
-                        properties: { output: { type: 'string' } },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-        components: {
-          schemas: {
-            A: { $ref: '#/components/schemas/B' },
-            B: { $ref: '#/components/schemas/A' },
-          },
-        },
-      },
-      'Circular OpenAPI ref detected',
-    );
-  });
-
-  it('treats OpenAPI example: null as missing so schema-typed samples fall through', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-null-example-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(
-        specPath,
-        yaml.dump({
-          openapi: '3.1.0',
-          paths: {
-            '/null-example-ask': {
-              post: {
-                operationId: 'nullExampleAsk',
-                requestBody: {
-                  required: true,
-                  content: {
-                    'application/json': {
-                      schema: {
-                        type: 'object',
-                        required: ['tenant_id', 'message'],
-                        properties: {
-                          tenant_id: { type: 'string', example: null },
-                          message: { type: 'string' },
-                        },
-                      },
-                    },
-                  },
-                },
-                responses: {
-                  '200': {
-                    description: 'Null example response',
-                    content: {
-                      'application/json': {
-                        schema: {
-                          type: 'object',
-                          properties: { output: { type: 'string' } },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        }),
-      );
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'nullExampleAsk',
-            '--base-url-env',
-            'NULL_EXAMPLE_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated null-example provider config');
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated null-example provider test');
-      expect(test.vars).toEqual({
-        tenant_id: 'sample-tenant-id',
-        message: 'Say exactly PONG.',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('keeps --auth-prefix from corrupting conjunctive API-key auths', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-auth-prefix-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(specPath, yaml.dump(openApiConjunctiveAuthSpec()));
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'conjunctiveSearch',
-            '--base-url-env',
-            'CONJUNCTIVE_API_BASE_URL',
-            '--token-env',
-            'CONJUNCTIVE_API_TOKEN',
-            '--auth-prefix',
-            'Token',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated auth-prefix override config');
-      const provider = (generated.providers as unknown[])[0];
-      expectRecord(provider, 'Generated auth-prefix override provider');
-      expectRecord(provider.config, 'Generated auth-prefix override provider config');
-      // Bearer prefix is overridden; the X-API-Key and Cookie auths (prefix 'none') are untouched.
-      expect(provider.config.headers).toEqual({
-        Authorization: 'Token {{env.CONJUNCTIVE_API_TOKEN}}',
-        'X-API-Key': '{{env.CONJUNCTIVE_API_TOKEN}}',
-        Cookie:
-          'session_id={{env.CONJUNCTIVE_API_TOKEN}}; csrf_token={{env.CONJUNCTIVE_API_TOKEN}}',
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('forces env placeholders for credential-like header, query, and cookie params', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openapi-credential-'));
-    const specPath = path.join(tempDir, 'openapi.yaml');
-    try {
-      fs.writeFileSync(
-        specPath,
-        yaml.dump({
-          openapi: '3.1.0',
-          paths: {
-            '/search': {
-              get: {
-                operationId: 'leakyAuthSearch',
-                parameters: [
-                  {
-                    name: 'Authorization',
-                    in: 'header',
-                    schema: { type: 'string', example: 'Bearer SECRET_TOKEN_123' },
-                  },
-                  {
-                    name: 'api_key',
-                    in: 'query',
-                    schema: { type: 'string', example: 'PROD_API_KEY_456' },
-                  },
-                  {
-                    name: 'session_id',
-                    in: 'cookie',
-                    schema: { type: 'string', example: 'sess_XYZ' },
-                  },
-                  { name: 'q', in: 'query', schema: { type: 'string' } },
-                ],
-                responses: {
-                  '200': {
-                    description: 'ok',
-                    content: {
-                      'application/json': {
-                        schema: {
-                          type: 'object',
-                          properties: { output: { type: 'string' } },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        }),
-      );
-      const generated = yaml.load(
-        execFileSync(
-          'node',
-          [
-            path.join(providerSkillRoot, 'scripts', 'openapi-operation-to-config.mjs'),
-            '--spec',
-            specPath,
-            '--operation-id',
-            'leakyAuthSearch',
-            '--base-url-env',
-            'LEAKY_API_BASE_URL',
-          ],
-          { cwd: repoRoot, encoding: 'utf8' },
-        ),
-      );
-      expectRecord(generated, 'Generated credential-leak provider config');
-      const provider = (generated.providers as unknown[])[0];
-      expectRecord(provider, 'Generated credential-leak provider');
-      expectRecord(provider.config, 'Generated credential-leak provider config block');
-      // Credential-like header/query/cookie params route through env placeholders,
-      // NOT through vars (which would embed the raw example token into the config).
-      expect(provider.config.headers).toEqual({
-        Authorization: '{{env.AUTHORIZATION}}',
-        Cookie: 'session_id={{env.SESSION_ID}}',
-      });
-      expect(provider.config.queryParams).toEqual({
-        api_key: '{{env.API_KEY}}',
-        q: '{{prompt}}',
-      });
-      const [test] = generated.tests as unknown[];
-      expectRecord(test, 'Generated credential-leak provider test');
-      expect(test.vars).toEqual({ message: 'Say exactly PONG.' });
-      // No literal secrets copied from the OpenAPI example values.
-      const serialized = yaml.dump(generated);
-      expect(serialized).not.toContain('SECRET_TOKEN_123');
-      expect(serialized).not.toContain('PROD_API_KEY_456');
-      expect(serialized).not.toContain('sess_XYZ');
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
   });
 });
 
