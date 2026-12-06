@@ -21,15 +21,6 @@ export const createFileUtilitiesFactory = (): MockModuleFactory => async (import
   };
 };
 
-export const createWarningOrderedLoggerFactory = (): MockModuleFactory => () => ({
-  default: {
-    debug: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-  },
-});
-
 export const createExecFileFactory =
   (mockExecFile: Mock): MockModuleFactory =>
   async (importOriginal) => {
