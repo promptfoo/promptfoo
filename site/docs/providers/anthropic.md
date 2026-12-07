@@ -180,6 +180,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | service_tier    | -                     | Priority tier: `auto` (default) or `standard_only`                                                                                                                                    |
 | beta            | -                     | Array of `anthropic-beta` feature flags to send with the request                                                                                                                      |
 | headers         | -                     | Additional headers to be sent with the API request                                                                                                                                    |
+| openTelemetry   | -                     | The Anthropic SDK's own tracing: `true` or an object adds the SDK's spans, `false` also stops sending trace context. See [Tracing](#tracing)                                          |
 | extra_body      | -                     | Additional parameters to be included in the API request body                                                                                                                          |
 
 For [MCP tools](#model-context-protocol-mcp), set `mcp.enabled: true`. The
@@ -1144,6 +1145,57 @@ providers:
 
 See [Anthropic's guide](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) and the [structured outputs example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs).
 
+### Tracing
+
+When [tracing](/docs/tracing/) is enabled, each call gets a `chat <model>` span with token usage,
+the request parameters as sent, `gen_ai.response.id`, `gen_ai.response.model`,
+`anthropic.message.stop_reason`, and `anthropic.request.id`. The request ID is the API's
+`request-id` header, which Anthropic support asks for; failed requests record it too.
+
+For a traced test case, promptfoo sends the span's W3C trace context (`traceparent`, and
+`tracestate` when set, never baggage) with each Messages API request. Trace context that you set
+yourself, in `headers` or `ANTHROPIC_CUSTOM_HEADERS`, is sent as set instead. If your organization exports
+[Claude API traces](https://platform.claude.com/docs/en/manage-claude/opentelemetry/api) to an
+OpenTelemetry backend, the API's spans, such as its model requests and server tool runs like
+`web_search`, land in the eval's trace under promptfoo's span instead of in a trace of their own.
+The API skips requests whose trace context is not sampled. To assert on these spans, pull them from
+that backend with a [trace provider](/docs/tracing/#pulling-traces-from-another-service), and set
+`tracing.queryDelay` long enough for the API to deliver them.
+
+The `openTelemetry` option controls the Anthropic SDK's own
+[OpenTelemetry tracing](https://platform.claude.com/docs/en/manage-claude/opentelemetry/sdk):
+
+| `openTelemetry` | SDK spans                                                                   | Trace context sent                                              |
+| --------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Not set         | Off, since promptfoo's span covers each call                                | Promptfoo's span                                                |
+| `true`          | On, configured by the SDK's `ANTHROPIC_OPEN_TELEMETRY*` variables           | The SDK's span; promptfoo's if `ANTHROPIC_OPEN_TELEMETRY=false` |
+| An object       | Configured by the object, which the SDK takes as its `openTelemetry` option | The SDK's span; promptfoo's if the object turns SDK spans off   |
+| `false`         | Off                                                                         | None                                                            |
+
+The SDK's spans are named `anthropic.messages.create`, one per request under promptfoo's span, with
+retries recorded on it as `http.request.resend_count`. They count in
+[trace assertions](/docs/tracing/#4-assert-on-traced-workflows), and they carry token usage too, so a
+backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
+context the same way as its own: W3C trace context only, and trace context that you set wins.
+
+To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
+content with the trace, up to `maxContentBytes` per span (default 750,000):
+
+```yaml
+providers:
+  - id: anthropic:messages:claude-sonnet-5-5
+    config:
+      openTelemetry:
+        traces:
+          contentMode: content
+```
+
+Promptfoo reads the SDK's variables from the environment or the config's `env`. Set
+`ANTHROPIC_OPEN_TELEMETRY_PROPAGATION=false` to stop sending trace context; an `openTelemetry`
+object can set `propagation` itself. Do this when an HTTP client instrumentation, such as
+OpenTelemetry's undici instrumentation, already sends trace context: a request with two
+`traceparent` values links to neither.
+
 ## Model-Graded Tests
 
 [Model-graded assertions](/docs/configuration/expected-outputs/model-graded/) such as `factuality` or `llm-rubric` will automatically use Anthropic as the grading provider if `ANTHROPIC_API_KEY` is set and `OPENAI_API_KEY` is not set.
@@ -1242,7 +1294,7 @@ We provide several example implementations demonstrating Claude's capabilities:
 
 - [Tool Use Example](https://github.com/promptfoo/promptfoo/tree/main/examples/eval-tool-use) - Shows how to use Claude's tool calling capabilities
 - [MCP Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/mcp) - Connect Claude to a Model Context Protocol server and let it execute the discovered tools
-- [Structured Outputs Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs) - Demonstrates JSON outputs and strict tool use for guaranteed schema compliance
+- [Structured Outputs Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs) - shows JSON outputs and strict tool use for guaranteed schema compliance
 - [Vision Example](https://github.com/promptfoo/promptfoo/tree/main/examples/claude-vision) - Demonstrates using Claude's vision capabilities
 
 #### Model Comparisons & Evaluations

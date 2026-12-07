@@ -8,6 +8,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 
 import type { TokenUsage } from '../../types/index';
 import type {
+  AnthropicMessageOptions,
   AnthropicToolConfig,
   ClaudeEffort,
   WebFetchToolConfig,
@@ -576,6 +577,16 @@ export function isSamplingParamsDeprecatedClaudeModel(
 /** Whether a Claude thinking config turns extended thinking on. */
 export function isClaudeThinkingEnabled(thinking: { type?: string } | undefined): boolean {
   return thinking?.type === 'enabled' || thinking?.type === 'adaptive';
+}
+
+/** Within one config scope, native `output_config` fields win over the aliases. */
+export function getOutputSettings(
+  config?: Pick<AnthropicMessageOptions, 'effort' | 'output_config' | 'output_format'>,
+) {
+  return {
+    format: config?.output_config?.format ?? config?.output_format,
+    effort: config?.output_config?.effort ?? config?.effort,
+  };
 }
 
 export interface ClaudeSamplingParams {
