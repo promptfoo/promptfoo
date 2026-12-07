@@ -57,7 +57,7 @@ mockProcessEnv(
     OPENAI_API_KEY: 'test-openai-api-key',
     ENABLE_ENHANCED_TELEMETRY_BETA: undefined,
   },
-  { clearPrefixes: ['PROMPTFOO_', 'OPENAI_', 'CLAUDE_CODE_', 'OTEL_', 'DOTENV_'] },
+  { clearPrefixes: ['PROMPTFOO_', 'OPENAI_', 'CLAUDE_CODE_', 'OTEL_', 'DOTENV_', 'TURSO_'] },
 );
 
 /**

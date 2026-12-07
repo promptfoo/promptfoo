@@ -91,6 +91,18 @@ async function timeAsyncPhase<T>(name: string, operation: () => Promise<T>): Pro
   }
 }
 
+function artifactEnv(overrides: NodeJS.ProcessEnv) {
+  return {
+    ...process.env,
+    NODE_PATH: '',
+    npm_config_audit: 'false',
+    npm_config_fund: 'false',
+    TURSO_CONNECTION_URL: undefined,
+    TURSO_AUTH_TOKEN: undefined,
+    ...overrides,
+  };
+}
+
 function run(
   command: string,
   args: string[],
@@ -101,13 +113,7 @@ function run(
     return execFileSync(command, args, {
       cwd,
       encoding: 'utf8',
-      env: {
-        ...process.env,
-        NODE_PATH: '',
-        npm_config_audit: 'false',
-        npm_config_fund: 'false',
-        ...envOverrides,
-      },
+      env: artifactEnv(envOverrides),
       maxBuffer: 128 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -144,13 +150,7 @@ async function runAsync(
       {
         cwd,
         encoding: 'utf8',
-        env: {
-          ...process.env,
-          NODE_PATH: '',
-          npm_config_audit: 'false',
-          npm_config_fund: 'false',
-          ...envOverrides,
-        },
+        env: artifactEnv(envOverrides),
         maxBuffer: 128 * 1024 * 1024,
         timeout: 60_000,
       },

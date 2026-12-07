@@ -20,6 +20,8 @@ it('starts clean while retaining executable selections and unrelated environment
   for (const key of [
     'PROMPTFOO_DISABLE_REMOTE_GENERATION',
     'OPENAI_API_BASE_URL',
+    'TURSO_CONNECTION_URL',
+    'TURSO_AUTH_TOKEN',
     'CLAUDE_CODE_ENABLE_TELEMETRY',
     'OTEL_RESOURCE_ATTRIBUTES',
     'ENABLE_ENHANCED_TELEMETRY_BETA',
@@ -70,6 +72,7 @@ it.each([false, true])('isolates child processes unless a fixture is selected (%
         '--input-type=module',
         '--eval',
         `await import(${JSON.stringify(envarsUrl)});
+         if (process.env.TURSO_CONNECTION_URL || process.env.TURSO_AUTH_TOKEN) process.exit(1);
          process.stdout.write(process.env.PROMPTFOO_DOTENV_PROBE ?? 'missing');`,
       ],
       {
