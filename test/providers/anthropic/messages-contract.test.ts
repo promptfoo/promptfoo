@@ -22,19 +22,22 @@ const gateway = { accountId: 'account', gatewayId: 'gateway' };
 const verdict = { pass: true, score: 0.85, reason: 'Mentions the refund window' };
 const grade = { type: 'tool_use', id: 'grade-id', name: 'grade_output', input: verdict };
 const text = (text: string) => ({ type: 'text', text });
-const send = vi.fn<(request: Request) => Promise<Response>>();
+
+function sentRequest(index = 0) {
+  return new Request(...vi.mocked(fetch).mock.calls[index]);
+}
 
 function reply(
-  content: object,
+  content: { type: string }[],
   overrides: { model?: string; stop_reason?: string; stop_details?: object | null } = {},
 ) {
-  send.mockResolvedValueOnce(
+  vi.mocked(fetch).mockResolvedValueOnce(
     Response.json({
       id: 'msg_test',
       type: 'message',
       role: 'assistant',
       model: servedModel,
-      content: Array.isArray(content) ? content : [content],
+      content,
       stop_reason: 'end_turn',
       stop_sequence: null,
       usage: { input_tokens: 4, output_tokens: 1 },
@@ -61,10 +64,9 @@ beforeEach(() => {
     { ANTHROPIC_API_KEY: apiKey },
     { clearPrefixes: ['ANTHROPIC_', 'CLAUDE_', 'CLOUDFLARE_', 'OPENAI_', 'AZURE_'] },
   );
-  send.mockReset().mockImplementation(async () => Response.json({}, { status: 400 }));
   const fetch = vi
     .spyOn(globalThis, 'fetch')
-    .mockImplementation((url, init) => send(new Request(url, init)));
+    .mockImplementation(async () => Response.json({}, { status: 400 }));
   return () => {
     fetch.mockRestore();
     restoreEnv();
@@ -78,9 +80,9 @@ it.each([
   '[{"role":"user","content":"sample"},{"score":2}]',
 ])('sends %j verbatim as one user message', async (prompt) => {
   const provider = new AnthropicMessagesProvider(alias);
-  reply(text('OK'));
+  reply([text('OK')]);
   expect((await provider.callApi(prompt)).output).toBe('OK');
-  const body = await send.mock.calls[0][0].json();
+  const body = await sentRequest().json();
   expect(body.messages).toEqual([{ role: 'user', content: [text(prompt)] }]);
   expect(body).not.toHaveProperty('system');
 });
@@ -95,13 +97,13 @@ it('prefers native output settings within the provider and prompt aliases on the
       thinking: { type: 'disabled' },
     },
   });
-  reply(text('{"name":"Ada"}'));
+  reply([text('{"name":"Ada"}')]);
   expect((await provider.callApi('Extract the name')).output).toEqual({ name: 'Ada' });
-  const first = await send.mock.calls[0][0].json();
+  const first = await sentRequest().json();
   expect(first.output_config).toEqual(native);
   expect(first).not.toHaveProperty('thinking');
 
-  reply(text('{"status":"ok"}'));
+  reply([text('{"status":"ok"}')]);
   const result = await provider.callApi('Report status', {
     prompt: {
       raw: 'Report status',
@@ -111,7 +113,7 @@ it('prefers native output settings within the provider and prompt aliases on the
     vars: {},
   });
   expect(result.output).toEqual({ status: 'ok' });
-  const second = await send.mock.calls[1][0].json();
+  const second = await sentRequest(1).json();
   expect(second.output_config).toEqual({ format: format('status'), effort: 'low' });
   expect(second.thinking).toEqual({ type: 'disabled' });
 });
@@ -131,19 +133,19 @@ it('uses the same Claude Messages body and structured output through Cloudflare 
     config: { ...gateway, ...config, cfAigToken: 'gateway-token' },
   });
   for (const provider of [direct, proxied]) {
-    reply(text('{"answer":"Ready"}'));
+    reply([text('{"answer":"Ready"}')]);
     expect((await provider.callApi('Look up the answer')).output).toEqual({ answer: 'Ready' });
   }
 
-  expect(send).toHaveBeenCalledTimes(2);
-  const [[native], [request]] = send.mock.calls;
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const request = sentRequest(1);
   expect(request.url).toBe(
     'https://gateway.ai.cloudflare.com/v1/account/gateway/anthropic/v1/messages',
   );
   expect(request.headers.get('x-api-key')).toBe(apiKey);
   expect(request.headers.get('cf-aig-authorization')).toBe('Bearer gateway-token');
   const body = await request.json();
-  expect(body).toEqual(await native.json());
+  expect(body).toEqual(await sentRequest().json());
   expect(body).toMatchObject({
     tools: [{ name: 'lookup', input_schema: outputFormat.schema }],
     thinking: { type: 'adaptive' },
@@ -166,7 +168,7 @@ it('requires an API key before sending a gateway request with a saved Claude Cod
   expect(provider.usingClaudeCodeOAuth).toBe(false);
   expect(provider.requiresApiKey()).toBe(true);
   await expect(provider.callApi('Hello')).rejects.toThrow('Anthropic API key is not set');
-  expect(send).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 const refusal = 'Content refused by Anthropic safety filters';
@@ -190,7 +192,7 @@ it.each([
   'keeps the text, served model and $stop_reason signals on a cache hit',
   async ({ stop_reason, output, expected }) => {
     const provider = new AnthropicMessagesProvider(alias, { config: { stream: false } });
-    reply(text(output), { stop_reason, stop_details: null });
+    reply([text(output)], { stop_reason, stop_details: null });
     await withCacheNamespace(randomUUID(), () =>
       withCacheEnabled(true, async () => {
         const fresh = await provider.callApi('Capital of France?');
@@ -202,28 +204,28 @@ it.each([
         }
       }),
     );
-    expect(send).toHaveBeenCalledOnce();
-    expect(await send.mock.calls[0][0].json()).toMatchObject({ model: alias, stream: false });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(await sentRequest().json()).toMatchObject({ model: alias, stream: false });
   },
 );
 
 it.each([undefined, ''])('omits metadata when the served model is %j', async (model) => {
   const provider = new AnthropicMessagesProvider(alias);
-  reply(text('Paris'), { model });
+  reply([text('Paris')], { model });
   const response = await provider.callApi('Capital of France?');
   expect(response.output).toBe('Paris');
   expect(response.metadata).toBeUndefined();
 });
 
 it('keeps the served model when the default Claude grader returns a tool verdict', async () => {
-  reply(grade, { stop_reason: 'tool_use' });
+  reply([grade], { stop_reason: 'tool_use' });
   const result = await matchesLlmRubric(
     'Mentions the refund window',
     'Refunds are accepted within 30 days of purchase.',
     {},
   );
-  expect(send).toHaveBeenCalledOnce();
-  expect(await send.mock.calls[0][0].json()).toMatchObject({
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(await sentRequest().json()).toMatchObject({
     model: DEFAULT_ANTHROPIC_MODEL,
     tool_choice: { type: 'tool', name: 'grade_output' },
   });
@@ -246,12 +248,12 @@ const partialGrade = { ...grade, input: { pass: true } };
 it.each([
   {
     stop_reason: 'tool_use',
-    content: grade,
+    content: [grade],
     expected: { output: verdict },
   },
   {
     stop_reason: 'max_tokens',
-    content: partialGrade,
+    content: [partialGrade],
     expected: {
       output: JSON.stringify(partialGrade),
       error: expect.stringContaining('incomplete grade_output call'),

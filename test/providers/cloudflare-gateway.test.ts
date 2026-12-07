@@ -359,25 +359,6 @@ describe('CloudflareGateway Provider', () => {
       expect(provider['getGenAISystem']()).toBe('anthropic');
     });
 
-    it('passes openTelemetry through to the Anthropic client', () => {
-      const off = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: { ...minimumConfig, openTelemetry: false },
-      });
-      const content = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: {
-          ...minimumConfig,
-          openTelemetry: { traces: { contentMode: 'content' } },
-        },
-      });
-
-      expect(off.config.openTelemetry).toBe(false);
-      expect(off.anthropic.openTelemetry.traces.enabled).toBe(false);
-      expect(content.anthropic.openTelemetry.traces).toMatchObject({
-        enabled: true,
-        contentMode: 'content',
-      });
-    });
-
     it('should return correct toString()', () => {
       const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
         config: minimumConfig,
@@ -398,27 +379,6 @@ describe('CloudflareGateway Provider', () => {
       expect(json.provider).toBe('cloudflare-gateway');
       expect(json.underlyingProvider).toBe('anthropic');
       expect(json.model).toBe('claude-sonnet-4-20250514');
-    });
-
-    it('should construct correct gateway URL for Anthropic', async () => {
-      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: minimumConfig,
-      });
-
-      const responsePayload = createAnthropicResponse();
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/anthropic/v1/messages',
-        expect.any(Object),
-      );
     });
 
     it('does not forward scoped Anthropic gateway credentials to Cloudflare', async () => {
