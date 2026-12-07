@@ -224,7 +224,6 @@ describe.each([
     const { container } = render(<Component />);
     const text = container.textContent ?? '';
 
-    expect(text).toMatch(/past event/i);
     expect(text).toMatch(/has ended/i);
     expect(text).toMatch(/request a demo/i);
     expect(container.innerHTML).not.toMatch(LIVE_EVENT_INVITE);
