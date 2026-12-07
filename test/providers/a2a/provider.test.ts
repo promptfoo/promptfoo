@@ -1160,6 +1160,72 @@ describe('A2AProvider', () => {
     expect(result.output).not.toContain('stale draft');
   });
 
+  it('preserves contextId from streaming artifactUpdate events', async () => {
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
+      sseResponse([
+        {
+          artifactUpdate: {
+            append: false,
+            contextId: 'a2a-artifact-context',
+            taskId: 'task-1',
+            artifact: { artifactId: 'artifact-1', parts: [{ text: 'hello ' }] },
+          },
+        },
+        {
+          artifactUpdate: {
+            append: true,
+            contextId: 'a2a-later-context',
+            taskId: 'task-1',
+            artifact: { artifactId: 'artifact-1', parts: [{ text: 'world' }] },
+          },
+        },
+        createCompletedStatusEvent(),
+      ]),
+    );
+
+    const result = await provider({ mode: 'stream' }).callApi('hi');
+
+    expect(result.output).toBe('hello world');
+    expect(result.sessionId).toBe('a2a-artifact-context');
+    expect(result.metadata?.a2a).toMatchObject({
+      contextId: 'a2a-artifact-context',
+      mode: 'stream',
+      taskId: 'task-1',
+      taskState: 'TASK_STATE_COMPLETED',
+    });
+  });
+
+  it('populates contextId from artifactUpdate when earlier task frame omits it', async () => {
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
+      sseResponse([
+        createWorkingTaskEvent(),
+        {
+          artifactUpdate: {
+            contextId: 'a2a-artifact-context',
+            taskId: 'task-1',
+            artifact: { artifactId: 'artifact-1', parts: [{ text: 'artifact result' }] },
+          },
+        },
+        {
+          task: {
+            id: 'task-1',
+            status: { state: 'TASK_STATE_COMPLETED' },
+          },
+        },
+      ]),
+    );
+
+    const result = await provider({ mode: 'stream' }).callApi('hi');
+
+    expect(result.output).toBe('artifact result');
+    expect(result.sessionId).toBe('a2a-artifact-context');
+    expect(result.metadata?.a2a).toMatchObject({
+      contextId: 'a2a-artifact-context',
+      taskId: 'task-1',
+      taskState: 'TASK_STATE_COMPLETED',
+    });
+  });
+
   it('returns a provider error for malformed SSE events', async () => {
     const encoder = new TextEncoder();
     vi.mocked(fetchWithTimeout).mockResolvedValueOnce(

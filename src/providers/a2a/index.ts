@@ -467,7 +467,9 @@ function mergeArtifactUpdate(
   event: NonNullable<A2AStreamResponse['artifactUpdate']>,
   currentTask?: A2ATask,
 ): A2ATask {
-  const existingTask = currentTask ?? { id: event.taskId };
+  const baseTask = currentTask ?? { id: event.taskId };
+  const contextId = nonEmptyString(baseTask.contextId) ?? nonEmptyString(event.contextId);
+  const existingTask = contextId ? { ...baseTask, contextId } : baseTask;
   const artifact = event.artifact;
   if (!artifact) {
     return existingTask;
