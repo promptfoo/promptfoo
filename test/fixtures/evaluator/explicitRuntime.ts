@@ -19,6 +19,7 @@ registerHooks({
 
 const { evaluate } = await import('../../../src/evaluator/engine');
 const { InMemoryEvaluationStore } = await import('../../../src/evaluator/inMemoryStore');
+const { getProviderTokenUsage } = await import('../../../src/util/tokenUsage');
 
 function record(id: string): InMemoryEvaluation {
   return {
@@ -74,7 +75,10 @@ function suite(id: string): TestSuite {
             await firstStarted;
             releaseBoth?.();
           }
-          return { output: prompt };
+          return {
+            output: prompt,
+            tokenUsage: { total: id === 'first' ? 7 : id === 'second' ? 11 : 3 },
+          };
         },
       },
     ],
@@ -98,8 +102,31 @@ for (const evaluation of [first, second]) {
   assert.equal(evaluation.results[0].score, 1);
   assert.equal(evaluation.results[0].error, undefined);
   assert.equal(written[evaluation.id].length, 1);
+  assert.deepEqual(
+    Array.from(getProviderTokenUsage(evaluation).values(), (usage) => usage.total),
+    [evaluation.id === 'first' ? 7 : 11],
+  );
 }
 assert.deepEqual(closed.sort(), ['first', 'second']);
+
+// The direct engine entry point must also isolate nested explicit runtimes.
+const parent = record('parent');
+const child = record('child');
+const parentSuite = suite('parent');
+parentSuite.providers[0].callApi = async (prompt) => {
+  await evaluate(suite('child'), child, { eventSource: 'library' }, runtime('child'));
+  return { output: prompt, tokenUsage: { total: 2 } };
+};
+await evaluate(parentSuite, parent, { eventSource: 'library' }, runtime('parent'));
+for (const [evaluation, expectedTokens] of [
+  [parent, 2],
+  [child, 3],
+] as const) {
+  assert.deepEqual(
+    Array.from(getProviderTokenUsage(evaluation).values(), (usage) => usage.total),
+    [expectedTokens],
+  );
+}
 
 // A runtime resolver owns suite resolution; the original suite/config retain their values.
 const original = suite('resolved');
@@ -147,5 +174,6 @@ console.log(
     databaseFiles: 0,
     resolverIsolation: true,
     errorIdentity: true,
+    tokenIsolation: true,
   }),
 );

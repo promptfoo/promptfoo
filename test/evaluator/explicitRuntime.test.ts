@@ -28,6 +28,7 @@ it('runs explicit runtimes in a fresh process without Node fallback or migration
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('"standalone":true');
     expect(result.stdout).toContain('"databaseFiles":0');
+    expect(result.stdout).toContain('"tokenIsolation":true');
   } finally {
     rmSync(configDir, { recursive: true, force: true });
   }

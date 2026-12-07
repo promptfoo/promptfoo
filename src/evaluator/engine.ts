@@ -97,6 +97,7 @@ import {
   sanitizeUrl,
 } from '../util/sanitizer';
 import { sleep } from '../util/time';
+import { withTokenUsageTracking } from '../util/tokenUsage';
 import {
   accumulateAssertionTokenUsage,
   accumulateGradingRequest,
@@ -4357,7 +4358,8 @@ export function evaluate<
           // Capture this entry point's policy for providers and graders loaded
           // through another package copy, including extension-hook imports.
           return withCacheEnabled(options.cache === false ? false : isCacheEnabled(), () =>
-            ev.evaluate(),
+            // Include direct engine callers while keeping setup errors above synchronous.
+            withTokenUsageTracking(() => ev.evaluate()),
           );
         },
         testSuite.providers.map((provider) => ({ id: provider.id(), config: provider.config })),
