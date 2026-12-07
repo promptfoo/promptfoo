@@ -39,6 +39,7 @@ import {
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getFileReferences,
+  getOutputSettings,
   getRefusalDetails,
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
@@ -301,14 +302,6 @@ type CachedAnthropicMessage = Anthropic.Messages.Message & {
   finalText?: string;
   fileReferences?: ReturnType<typeof getFileReferences>;
 };
-
-/** Within one config scope, native `output_config` fields win over the aliases. */
-function getOutputSettings(config?: AnthropicMessageOptions) {
-  return {
-    format: config?.output_config?.format ?? config?.output_format,
-    effort: config?.output_config?.effort ?? config?.effort,
-  };
-}
 
 function toCachedMessage(
   message: Anthropic.Messages.Message,
