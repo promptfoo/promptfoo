@@ -4,7 +4,6 @@ import {
   HuggingfaceFeatureExtractionProvider,
   HuggingfaceSentenceSimilarityProvider,
   HuggingfaceTextClassificationProvider,
-  HuggingfaceTextGenerationProvider,
   HuggingfaceTokenExtractionProvider,
 } from '../../src/providers/huggingface';
 import {
@@ -18,11 +17,6 @@ vi.mock('../../src/providers/openai/chat', () => ({ OpenAiChatCompletionProvider
 afterEach(() => vi.resetAllMocks());
 
 const cases = [
-  {
-    name: 'text generation',
-    data: [{ generated_text: 'answer' }],
-    invoke: () => new HuggingfaceTextGenerationProvider('fixture/model').callApi('hello'),
-  },
   {
     name: 'text classification',
     data: [{ label: 'positive', score: 0.9 }],

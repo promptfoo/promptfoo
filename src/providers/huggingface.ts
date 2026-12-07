@@ -291,7 +291,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
         };
       }
 
-      return withResponseCacheMetadata({ output }, response.cached);
+      return { output };
     } catch (err) {
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,

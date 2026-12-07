@@ -339,10 +339,10 @@ describe('HuggingfaceTextGenerationProvider inference responses', () => {
   });
 
   it.each([
-    [{ generated_text: '' }, { output: '', cached: false }],
-    [[{ generated_text: '' }], { output: '', cached: false }],
-    [{ generated_text: 'Output' }, { output: 'Output', cached: false }],
-    [[{ generated_text: 'Output' }], { output: 'Output', cached: false }],
+    [{ generated_text: '' }, { output: '' }],
+    [[{ generated_text: '' }], { output: '' }],
+    [{ generated_text: 'Output' }, { output: 'Output' }],
+    [[{ generated_text: 'Output' }], { output: 'Output' }],
     [
       { error: 'Model unavailable', generated_text: '' },
       { error: 'API call error: Model unavailable' },
