@@ -1,7 +1,15 @@
 import { getResolvedRelativePath, localFilePath } from '../util/file';
+import { parsePathOrGlob } from '../util/index';
+import { relativeFilePath } from '../util/pathUtils';
 
 import type { LoadApiProviderContext } from '../types/index';
 import type { ApiProvider, ProviderOptions } from '../types/providers';
+
+/** Keeps provider IDs relative to their config where the path is representable. */
+export function parseProviderScript(basePath: string, reference: string) {
+  const { filePath, functionName } = parsePathOrGlob(basePath, reference);
+  return { scriptPath: relativeFilePath(basePath, filePath), functionName };
+}
 
 /**
  * Creates a factory for script-based providers (exec, golang, python)

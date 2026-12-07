@@ -17,7 +17,7 @@ import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
 import { isJavascriptFile } from './fileExtensions';
 import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
-import { safeJoin, safeResolve } from './pathUtils';
+import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
 
@@ -373,7 +373,7 @@ export function parsePathOrGlob(basePath: string, promptPath: string, labelBaseP
   const sourcePath = localFilePath(promptPath);
   const resolved = path.resolve(basePath, sourcePath);
   const { filePath: filename, functionName } = parsePromptScriptPath(
-    path.relative(basePath, resolved),
+    relativeFilePath(basePath, resolved),
   );
   // Across Windows drives, path.relative returns the absolute target.
   const filePath = safeJoin(basePath, filename);

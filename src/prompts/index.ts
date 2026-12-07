@@ -4,7 +4,7 @@ import path from 'path';
 import { globSync } from 'glob/raw';
 import logger from '../logger';
 import { isJavascriptFile } from '../util/fileExtensions';
-import { parsePathOrGlob } from '../util/index';
+import { parsePathOrGlob, relativeFilePath } from '../util/index';
 import invariant from '../util/invariant';
 import { PromptSchema } from '../validators/prompts';
 import { processCsvPrompts } from './processors/csv';
@@ -137,7 +137,7 @@ async function processPrompt(
       // The match already includes the base, so resolve it before the base is applied again.
       const matchedPath = path.resolve(globbedFilePath);
       const rawPath = functionName ? `${matchedPath}:${functionName}` : matchedPath;
-      const relativePath = path.relative(basePath, matchedPath).replace(/\\/g, '/');
+      const relativePath = relativeFilePath(basePath, matchedPath).replace(/\\/g, '/');
       const processedPrompts = await processPrompt(
         {
           ...prompt,
@@ -198,7 +198,9 @@ export async function readPrompts(
       prompt,
       sourceBasePath ?? basePath,
       1,
-      sourceBasePath === undefined ? labelBasePath : path.relative(process.cwd(), sourceBasePath),
+      sourceBasePath === undefined
+        ? labelBasePath
+        : relativeFilePath(process.cwd(), sourceBasePath),
     );
     if (promptBatch.length === 0) {
       throw new Error(`There are no prompts in ${JSON.stringify(prompt.raw)}`);

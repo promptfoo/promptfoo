@@ -6,8 +6,8 @@ import logger from '../logger';
 import { runRuby } from '../ruby/rubyUtils';
 import { sha256 } from '../util/createHash';
 import { processConfigFileReferences } from '../util/fileReference';
-import { parsePathOrGlob } from '../util/index';
 import { safeJsonStringify } from '../util/json';
+import { parseProviderScript } from './scriptBasedProvider';
 import { sanitizeScriptContext } from './scriptContext';
 import {
   applyCachedCallApiMetadata,
@@ -67,11 +67,11 @@ export class RubyProvider implements ApiProvider {
     runPath: string,
     private options?: ProviderOptions,
   ) {
-    const { filePath: providerPath, functionName } = parsePathOrGlob(
+    const { scriptPath, functionName } = parseProviderScript(
       options?.config.basePath || '',
       runPath,
     );
-    this.scriptPath = path.relative(options?.config.basePath || '', providerPath);
+    this.scriptPath = scriptPath;
     this.functionName = functionName || null;
     this.label = options?.label;
     this.config = options?.config ?? {};

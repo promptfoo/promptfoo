@@ -10,8 +10,8 @@ import { getWrapperDir } from '../esm';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
 import { pathExists } from '../util/file';
-import { parsePathOrGlob } from '../util/index';
 import { safeJsonStringify } from '../util/json';
+import { parseProviderScript } from './scriptBasedProvider';
 
 import type {
   ApiProvider,
@@ -41,11 +41,11 @@ export class GolangProvider implements ApiProvider {
     runPath: string,
     private options?: ProviderOptions,
   ) {
-    const { filePath: providerPath, functionName } = parsePathOrGlob(
+    const { scriptPath, functionName } = parseProviderScript(
       options?.config?.basePath || '',
       runPath,
     );
-    this.scriptPath = path.relative(options?.config?.basePath || '', providerPath);
+    this.scriptPath = scriptPath;
     this.functionName = functionName || null;
     this.id = () => options?.id ?? `golang:${this.scriptPath}:${this.functionName || 'default'}`;
     this.label = options?.label;
