@@ -150,6 +150,8 @@ it('uses all results and a static target label for a single reported prompt', as
   expect(screen.queryByRole('combobox')).toBeNull();
   expect(screen.getByText('(0/2 tests defended)')).toBeVisible();
   expect(strategyCard('basic')).toHaveTextContent('2 / 2 attacks succeeded');
+  const sqlRow = screen.getByRole('row', { name: /SQL Injection/ });
+  expect(sqlRow).not.toHaveTextContent('with mitigation');
 });
 
 it('loads a new evaluation by ID when the previous target index no longer exists', async () => {
