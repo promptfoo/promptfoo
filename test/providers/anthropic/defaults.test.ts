@@ -118,6 +118,7 @@ it.each([
     metadata: { model: served.model },
   });
   expect(send).toHaveBeenCalledOnce();
+  expect((await request().json()).tool_choice).toEqual({ type: 'tool', name: 'grade_output' });
 });
 
 it.each([
