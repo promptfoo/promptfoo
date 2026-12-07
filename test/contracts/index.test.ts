@@ -18,6 +18,7 @@ import {
   normalizeInputDefinition,
   normalizeInputs,
   PromptConfigSchema,
+  ProviderEnvOverridesSchema,
   StringOrFunctionSchema,
 } from '../../src/contracts';
 
@@ -50,6 +51,17 @@ describe('contracts leaf surface', () => {
       const privateUser = { ...login.user, apiKey: 'private' };
       expect(LoginResponseSchema.parse({ ...login, user: privateUser })).toEqual(login);
       expect(LoginResponseSchema.safeParse({ ...login, success: false }).success).toBe(false);
+    });
+
+    it("preserves the Anthropic SDK's OpenTelemetry settings", () => {
+      const env = {
+        ANTHROPIC_OPEN_TELEMETRY: 'true',
+        ANTHROPIC_OPEN_TELEMETRY_PROPAGATION: 'false',
+        ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE: 'content',
+        ANTHROPIC_OPEN_TELEMETRY_TRACES_MAX_CONTENT_BYTES: '100000',
+      };
+
+      expect(ProviderEnvOverridesSchema.parse(env)).toEqual(env);
     });
 
     it('accepts an installation without an email and retains its user ID', () => {

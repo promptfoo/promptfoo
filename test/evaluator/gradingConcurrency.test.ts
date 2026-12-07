@@ -46,9 +46,10 @@ it('drains asynchronous judges by id across rows and nested assertions', async (
       createMockProvider({
         id,
         callApi: async (_prompt, ctx) => {
-          order.push(id + ':' + ctx?.vars.output);
+          const reason = id + ':' + ctx?.vars.output;
+          order.push(reason);
           await tick();
-          return success();
+          return success(reason);
         },
       }),
     );
@@ -77,6 +78,21 @@ it('drains asynchronous judges by id across rows and nested assertions', async (
   expect(result.getStats().successes).toBe(3);
   expect(order).toEqual(['one:alpha', 'one:beta', 'one:gamma', 'two:alpha', 'two:beta']);
   expect(saved.mock.calls.map(([row]) => row.testIdx)).toEqual([0, 1, 2]);
+  const betaGrades = [{ reason: 'one:beta' }, { reason: 'two:beta' }];
+  expect(await result.getResults()).toMatchObject([
+    {
+      testCase: { vars: { topic: 'alpha' } },
+      gradingResult: { componentResults: [{ reason: 'one:alpha' }, { reason: 'two:alpha' }] },
+    },
+    {
+      testCase: { vars: { topic: 'beta' } },
+      gradingResult: { componentResults: [{ componentResults: betaGrades }, ...betaGrades] },
+    },
+    {
+      testCase: { vars: { topic: 'gamma' } },
+      gradingResult: { componentResults: [{ reason: 'one:gamma' }] },
+    },
+  ]);
   expect(info).toHaveBeenCalledWith(expect.stringContaining('Grouping model-graded'));
 });
 

@@ -314,7 +314,12 @@ describe('tokenUsageUtils', () => {
         1,
       ],
       ['a partial cache hit', { total: 9, cached: 3, numRequests: 0 }, undefined, 1],
-      ['a full cache hit', { total: 9, cached: 9, numRequests: 0 }, undefined, 0],
+      [
+        'a full cache hit without a response cache flag',
+        { total: 40, cached: 40, numRequests: 0 },
+        undefined,
+        0,
+      ],
     ] as const)('counts requests for %s', (_condition, usage, options, numRequests) => {
       const assertions = createEmptyAssertions();
       accumulateGradingRequest(assertions, usage, options);

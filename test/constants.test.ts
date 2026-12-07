@@ -26,11 +26,13 @@ it('keeps upload, signup and shared link destinations independent', () => {
   expect(getShareApiBaseUrl()).toBe('https://api.example');
 });
 
-it('falls back to the standard viewer port when API_PORT is missing or invalid', () => {
-  onTestFinished(mockProcessEnv({ API_PORT: undefined }));
-  expect(getDefaultPort()).toBe(15500);
-  onTestFinished(mockProcessEnv({ API_PORT: 'invalid' }));
-  expect(getDefaultPort()).toBe(15500);
+it.each([
+  [undefined, 15500],
+  ['invalid', 15500],
+  ['3000', 3000],
+] as const)('resolves the viewer port for API_PORT=%s', (port, expected) => {
+  onTestFinished(mockProcessEnv({ API_PORT: port }));
+  expect(getDefaultPort()).toBe(expected);
 });
 
 it('defaults to 100 recent evaluations and ten red team tests with four concurrent calls', () => {
