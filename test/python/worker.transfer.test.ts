@@ -18,46 +18,39 @@ def render(value):
     return {'value': value, 'calls': calls, 'encoding': sys.stdout.encoding}
 `;
 
-const directories = ['temp-café'];
-if (process.platform !== 'win32') {
-  directories.push('temp|folder', 'temp\nfolder');
-}
+it('recovers from a serialization error with special characters in the temp path', async () => {
+  const name = process.platform === 'win32' ? 'temp-café' : 'temp-café|line\nbreak';
+  const root = createTempDir();
+  const dir = path.join(root, name);
+  const script = path.join(root, 'provider.py');
+  const worker = new PythonWorker(script, 'render', undefined, 5000);
+  const restoreEnv = mockProcessEnv({
+    TMPDIR: dir,
+    TEMP: dir,
+    TMP: dir,
+    PYTHONIOENCODING: 'ascii',
+    LC_ALL: 'C',
+    PYTHONUTF8: '0',
+    PYTHONCOERCECLOCALE: '0',
+    PYTHONLEGACYWINDOWSFSENCODING: '1',
+  });
+  try {
+    await fs.mkdir(dir);
+    await fs.writeFile(script, provider);
+    await worker.initialize();
+    await expect(worker.call('render', [null])).rejects.toThrow('not JSON serializable');
+    expect(await fs.readdir(dir)).toEqual([]);
 
-it.each(directories)(
-  'recovers from a serialization error in the temporary directory %j',
-  async (name) => {
-    const root = createTempDir();
-    const dir = path.join(root, name);
-    const script = path.join(root, 'provider.py');
-    const worker = new PythonWorker(script, 'render', undefined, 5000);
-    const restoreEnv = mockProcessEnv({
-      TMPDIR: dir,
-      TEMP: dir,
-      TMP: dir,
-      PYTHONIOENCODING: 'ascii',
-      LC_ALL: 'C',
-      PYTHONUTF8: '0',
-      PYTHONCOERCECLOCALE: '0',
-      PYTHONLEGACYWINDOWSFSENCODING: '1',
+    const value = 'Renée | 東京\nnext line';
+    await expect(worker.call('render', [value])).resolves.toEqual({
+      value,
+      calls: 2,
+      encoding: 'ascii',
     });
-    try {
-      await fs.mkdir(dir);
-      await fs.writeFile(script, provider);
-      await worker.initialize();
-      await expect(worker.call('render', [null])).rejects.toThrow('not JSON serializable');
-      expect(await fs.readdir(dir)).toEqual([]);
-
-      const value = 'Renée | 東京\nnext line';
-      await expect(worker.call('render', [value])).resolves.toEqual({
-        value,
-        calls: 2,
-        encoding: 'ascii',
-      });
-      expect(await fs.readdir(dir)).toEqual([]);
-    } finally {
-      restoreEnv();
-      await worker.shutdown();
-      removeTempDir(root);
-    }
-  },
-);
+    expect(await fs.readdir(dir)).toEqual([]);
+  } finally {
+    restoreEnv();
+    await worker.shutdown();
+    removeTempDir(root);
+  }
+});

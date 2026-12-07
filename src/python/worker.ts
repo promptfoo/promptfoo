@@ -39,6 +39,20 @@ function describeExit(pythonProcess: PythonShell): string {
     : `exit code ${pythonProcess.exitCode ?? 'unknown'}`;
 }
 
+// Python closes the call file before sending DONE. Retry transient lookup failures at the reader.
+async function readCallFile(file: string, signal: AbortSignal): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fs.readFile(file, { encoding: 'utf-8', signal });
+    } catch (error) {
+      if (attempt >= 16 || (error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw error;
+      }
+      await sleep(Math.min(2 ** (attempt - 1), 5000), undefined, { signal });
+    }
+  }
+}
+
 export class PythonWorker {
   private process: PythonShell | null = null;
   private ready: boolean = false;
@@ -336,49 +350,10 @@ export class PythonWorker {
         pythonProcess.send(`CALL_FILE|${fileId}`);
       });
 
-      // Read response with exponential backoff retry.
-      // Python verifies file readability before sending DONE, but OS-level delays may still occur.
-      let responseData: string | undefined;
-      let lastError: unknown;
-
-      // Exponential backoff: 1ms, 2ms, 4ms, 8ms, 16ms, 32ms, 64ms, 128ms, 256ms, 512ms, 1024ms, 2048ms, 4096ms, 5000ms (capped)...
-      // Total max wait: ~18 seconds (handles severe filesystem delays)
-      for (let attempt = 0, delay = 1; attempt < 16; attempt++, delay = Math.min(delay * 2, 5000)) {
-        try {
-          responseData = await fs.readFile(responseFile, { encoding: 'utf-8', signal });
-          if (attempt > 0) {
-            logger.debug(`Response file read succeeded on attempt ${attempt + 1}`);
-          }
-          break;
-        } catch (error: unknown) {
-          lastError = error;
-          if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-            // File doesn't exist yet, wait and retry with exponential backoff.
-            await sleep(delay, undefined, { signal });
-            continue;
-          }
-          // Non-ENOENT error, don't retry.
-          throw error;
-        }
-      }
-
-      // If we exhausted all retries, throw with debugging info
+      const responseData = await readCallFile(responseFile, signal);
       if (!responseData) {
-        try {
-          const files = await fs.readdir(tempDirectory);
-          logger.error(
-            `Failed to read response file after 16 attempts (~18s). Expected: ${path.basename(responseFile)}, Found in temporary directory: ${files.join(', ')}`,
-          );
-        } catch {
-          logger.error(
-            `Failed to read Python worker response file: ${path.basename(responseFile)}`,
-          );
-        }
-        throw lastError instanceof Error
-          ? lastError
-          : new Error('Python worker response file was empty after completion signal');
+        throw new Error('Python worker response file was empty after completion signal');
       }
-
       const response = JSON.parse(responseData);
 
       if (response.type === 'error') {
