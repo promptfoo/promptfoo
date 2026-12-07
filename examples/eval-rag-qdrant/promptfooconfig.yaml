@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare dense and hybrid retrieval in Qdrant
+
+prompts:
+  - '{{query}}'
+
+providers:
+  - id: file://retrieve.py
+    label: qdrant-dense
+    config:
+      mode: dense
+      topK: 2
+  - id: file://retrieve.py
+    label: qdrant-hybrid
+    config:
+      mode: hybrid
+      topK: 2
+
+tests:
+  - description: Natural question about an error code
+    vars:
+      query: What does E-417 mean?
+    assert:
+      - type: starts-with
+        value: '[error-codes#E-417]'
+  - description: Pasted error code only
+    vars:
+      query: E-101
+    assert:
+      - type: starts-with
+        value: '[error-codes#E-101]'
+  - description: Exact keyword from the docs
+    vars:
+      query: checksum
+    assert:
+      - type: starts-with
+        value: '[error-codes#E-214]'
+  - description: Paraphrase without shared words
+    vars:
+      query: How do I let visitors use the internet without seeing my camera?
+    assert:
+      - type: starts-with
+        value: '[setup#Guest network]'
+  - description: Symptom instead of an error code
+    vars:
+      query: The router feels hot and Wi-Fi got weaker
+    assert:
+      - type: starts-with
+        value: '[error-codes#E-503]'
+  - vars:
+      query: How do I wipe all settings?
+    assert:
+      - type: starts-with
+        value: '[troubleshooting#Factory reset]'
+  - vars:
+      query: Can I send the router back after two weeks?
+    assert:
+      - type: starts-with
+        value: '[warranty#Returns]'
+      - type: contains
+        value: 30 days

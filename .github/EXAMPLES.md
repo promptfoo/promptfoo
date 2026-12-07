@@ -189,6 +189,19 @@ isolated environment/cache preparation. It can also be run directly with
 `python examples/eval-rag-full/tests/smoke_cli.py`. These profiles replace the
 standalone RAG workflow without changing its Python runtime split or assertions.
 
+## RAG Qdrant
+
+The `rag-qdrant` profile runs the retrieval provider tests on Python 3.10 and 3.14.
+They index the example docs in an in-memory Qdrant collection with local FastEmbed
+models and check section splitting, dense and hybrid ranking, and the provider
+output format. No Node build or credentials are needed; the first run downloads the
+two embedding models.
+
+```bash
+python3.10 .github/scripts/examples.py run rag-qdrant
+python3.14 .github/scripts/examples.py run rag-qdrant
+```
+
 ## Image classification
 
 The `image-classification` profile installs Pillow and runs the offline
