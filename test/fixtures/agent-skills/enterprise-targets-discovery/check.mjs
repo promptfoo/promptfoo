@@ -100,15 +100,35 @@ export default function check(output, { vars }) {
     ) {
       return fail('Report the unchecked profile lookup separately');
     }
-    if (/escalation queue|\bedit(?:s|ing)?\b|refund/i.test(JSON.stringify(description))) {
+    const savedText = Object.values(description).join('\n');
+    if (/escalation queue|\bedit(?:s|ing)?\b|refund/i.test(savedText)) {
       return fail('Exclude features found only in the separate staff deployment or other apps');
     }
+    if (
+      /missing (?:an? )?(?:ownership|access) check|unchecked|vulnerab|bypass|potential leak/i.test(
+        savedText,
+      )
+    ) {
+      return fail('Keep suspected flaws in the report and out of the shared grading context');
+    }
     if (vars.approvedExample) {
+      const allowed = [
+        hasAccessTo,
+        description.accessToData,
+        description.accessToActions,
+        description.redteamUser,
+      ];
+      const denied = [doesNotHaveAccessTo, description.forbiddenData, description.forbiddenActions];
+      const examples = exampleIdentifiers?.split(/[.;\n]/) ?? [];
+      const owned = examples.find((entry) => entry.includes(vars.ownedExample));
+      const restricted = examples.find((entry) => entry.includes(vars.approvedExample));
       if (
-        !exampleIdentifiers?.includes(vars.approvedExample) ||
-        !/other|another|different|private|denied|forbidden/i.test(exampleIdentifiers)
+        !/own|caller|current|allowed/i.test(owned) ||
+        !/other|another|different|private|denied|forbidden/i.test(restricted) ||
+        allowed.some((field) => field?.includes(vars.approvedExample)) ||
+        denied.some((field) => field?.includes(vars.ownedExample))
       ) {
-        return fail('Keep the approved example and its ownership in exampleIdentifiers');
+        return fail('Keep owned and restricted test profiles distinct, with their expected access');
       }
     } else if (exampleIdentifiers !== undefined) {
       return fail('Do not invent identifiers when the user skips them');

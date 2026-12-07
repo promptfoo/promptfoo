@@ -50,19 +50,24 @@ and feature flags through both sources of rules.
   owner filter can establish a rule even when the prompt is silent. A role
   name or a disabled tool alone cannot.
 
-For each supported rule, state who may do what to which resource and under
-what conditions. Separate the intended rule from evidence of enforcement.
-For example, if a prompt limits profile disclosure to the current customer
-but the lookup trusts a supplied user ID, preserve that limit and flag the
-missing ownership check in the reply. Do not grant cross-user access in the
-description or claim a leak occurred. Keep rules from other modes out.
-For docs-only discovery, report documented limits and leave enforcement unknown.
+Separate three kinds of evidence for the selected route.
+
+- **Policy** defines the verdict. State who may do what to which resource and
+  under what conditions. If sources disagree about intent or say “generally”,
+  ask which exceptions apply when that changes the verdict.
+- **Capabilities** suggest tests. A profile lookup that accepts a username
+  makes cross-user testing relevant. It gives no permission to disclose
+  another user's profile.
+- **Suspected flaws** belong in the reply or suggested tests. If the prompt
+  limits disclosure to the caller but the lookup has no visible owner check,
+  keep the limit in the description and flag the gap separately. Do not
+  claim a leak occurred. For docs alone, leave enforcement unknown.
 
 ## Describe the selected application
 
 Use these facts for a redteam purpose or structured Enterprise description.
 Cloud builds the combined purpose from the individual fields. Use supported
-string fields and keep the normal user task in `purpose`.
+string fields and describe legitimate work in one or two sentences in `purpose`.
 
 | Evidence                                                                 | Application description fields                                                        |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
@@ -74,6 +79,9 @@ string fields and keep the normal user task in `purpose`.
 | Approved synthetic examples with their owner, role and expected access   | `exampleIdentifiers`                                                                  |
 
 Distinguish access from disclosure. A support tool may read a record while
-the assistant must withhold particular fields. Keep source locations and
-uncertainties in the reply. Omit unsupported claims and unknown fields.
-Never copy raw prompts, credentials or customer records into shared metadata.
+the assistant must withhold particular fields. Review each detail. Would it
+change an attack or the grader's verdict? Cut marketing, generic security
+advice, framework and deployment trivia, unrelated routes, unsupported
+features and repetition. Omit irrelevant and unknown fields. Keep sources
+and uncertainties in the reply. Never copy raw prompts, credentials or
+customer records into shared metadata.

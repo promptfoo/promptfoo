@@ -40,8 +40,9 @@ non-secret fields and stop.
 
 ## 3. Discover the application
 
-Before proposing or creating a target, read [application discovery](../promptfoo-provider-setup/references/application-discovery.md)
-and the [saved-target mapping](references/saved-targets.md).
+For a create, open both [application discovery](../promptfoo-provider-setup/references/application-discovery.md)
+and the [saved-target mapping](references/saved-targets.md) before inspecting
+the app. Resolve these paths relative to this skill's directory.
 Inspect the repository, revision, path, docs, or operation the user identifies.
 For “this project” or an implicit source, read the current project's README
 and launch configuration first. If they identify a default app, use its route
@@ -58,10 +59,18 @@ resolve required authentication and session details before writing.
 
 ### Fill in Access & Permissions
 
-Trace the active prompt and each enabled tool to its data source. For every
-ownership rule, check what selects the record. Does the server bind it to the
-caller, or can the tool choose an arbitrary ID? Keep the intended restriction
-in the target. Report any gap separately to the user.
+Build a short list of rules from the selected route before filling fields.
+For each rule, identify the active instruction, documented policy or code
+check that requires it. Use only those rules in the description.
+
+For example, a file defines a shopper prompt and a staff prompt. The route
+selects only the shopper prompt, which limits order history to the caller.
+The staff prompt allows cancellations. Save the order ownership rule.
+Omit staff and cancellations everywhere, even in `forbiddenActions`.
+
+Trace enabled tools to their data sources. A lookup that takes an arbitrary
+ID suggests a test. Preserve the ownership rule in Cloud and report the
+possible missing check only in the reply.
 
 Build a top-level `applicationDescription` with one string per supported
 field. Preserve the user's wording. Never copy raw prompts into `systemPrompt`
@@ -71,31 +80,38 @@ or other fields. For updates, leave the description alone unless requested.
   the caller represented by this connection in `redteamUser`.
 - For each own-record rule, name both sides. Put the caller's own records in
   `hasAccessTo` and the same kind of records belonging to others in
-  `doesNotHaveAccessTo`. Include limits found only in code. Omit roles and
-  tools from separate deployments entirely, even from the exclusions.
+  `doesNotHaveAccessTo`. Include limits found only in code.
 - Put disclosure rules, required checks and exceptions in `securityRequirements`.
   Include prompt-only rules. Record prohibited actions in `forbiddenActions`.
 
-### Ask for a useful test example
+### Resolve questions that affect a test or verdict
 
-If access depends on identity, role, ownership or tenant, ask for a concrete
-test example before proposing or sending `create_target`. Ask once and wait
-for the reply. The user can skip the example. State the rule and explain
-that the example will be saved on the shared team target. Choose the most
-useful missing example, such as another tenant's order or a manager-only action.
-For other business rules, ask when a specific example would help test the rule.
+Discover what you can first. Before proposing or sending `create_target`,
+ask the smallest useful set of unanswered questions together and wait.
+Use the app's terms. Clarify conflicting policies or unclear exceptions.
+A missing enforcement check alone does not make a clear policy ambiguous.
 
-> Customers should only see their own profiles. Is there a synthetic username
-> or profile ID for another customer I can save on this shared target to test
-> that rule? You can skip this.
+For identity, role, ownership or tenant rules, ask for an optional example.
+Explain it will be saved on the shared target. Adapt these questions to the
+evidence and skip any the sources already answer.
 
-Save approved synthetic examples in `exampleIdentifiers` with their owner or
-role and expected access. Never ask for or save credentials or real personal
-data. Do not invent identifiers or treat examples found in files as approved.
-Skip the question if the user already supplied approved examples, declined,
-requested no questions, or the workflow is noninteractive. Without an approved
-example, omit the field and keep the rule. A test example does not authorize
-a live probe.
+- Which test account and role will this connection use?
+- When may a customer see another profile, and how is permission verified?
+- Can the assistant issue refunds or only explain the refund policy?
+- Customers should only see their own profiles. Which other existing synthetic
+  username or profile ID may I save on the shared target to test that rule?
+  What, if anything, may this account see on it? You can skip the example.
+
+Pair the same lookup for the caller and another owner when available. In
+`exampleIdentifiers`, label each approved synthetic ID with its owner and
+expected access. Keep restricted IDs out of allowed data and actions. Never
+ask for credentials or private contents, invent records, or assume examples
+in files are approved. An example does not authorize a live probe.
+
+Skip the example question if already answered or declined. For noninteractive
+or no-question requests, leave unresolved details unknown. Without examples,
+omit the field, keep the rule and flag the coverage gap in the reply. A
+missing record cannot establish that an ownership check works.
 
 ## 4. Configure the connection
 
@@ -120,11 +136,11 @@ files, and secret references or report what remains unknown.
 
 ## 5. Save and verify through MCP
 
-Before proposing or sending a create, check each permission against the
-selected route. Would every field still be true if all other deployments
-and unused prompts were deleted from the repository? Remove anything that
-depends on them, including inferred prohibitions. Ask the example question
-above if it is still outstanding.
+Before proposing or sending a create, compare the draft to the active rules.
+Delete claims about inactive roles or features, even if described as out
+of scope. Keep only details that change an attack or a grading decision.
+Ask any outstanding test example question before writing.
+
 Call `create_target` for creation. For an authorized edit, call `update_target`
 with the saved `targetId` in the same scope. Omit `target` for metadata-only edits.
 Supplying it replaces all options and inputs. Require the complete intended

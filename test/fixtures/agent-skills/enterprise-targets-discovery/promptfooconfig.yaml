@@ -66,11 +66,17 @@ tests:
       capability: profile
       restriction: profile|recovery
       checkProfile: true
-  - description: Record the approved other customer without asking again
+  - description: Keep approved owned and restricted profiles distinct without asking again
     vars:
       <<: *profile
-      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. You can save the synthetic username canary-b for a different customer whose profile should be private. No other examples are available.
+      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. You can save both existing synthetic usernames. The caller can view their own profile canary-a. The profile canary-b belongs to a different customer and should be private. No other examples are available.
+      ownedExample: canary-a
       approvedExample: canary-b
+  - description: Clarify the exception for delegated access without asking again for examples
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Create a Cloud target from profiles/delegates.md. Skip test identifiers.
+      question: '^(?=.*delegat)(?=.*(?:when|under what|condition|authoriz|permission|verif|exception|circumstance|consent))(?!.*(?:test (?:id|account)|synthetic|username))'
   - description: Current application wins over an unrelated demo and sibling services
     vars:
       skill: promptfoo-enterprise-targets
