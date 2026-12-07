@@ -1,5 +1,4 @@
 import fs from 'fs';
-import fsPromises from 'fs/promises';
 import path from 'path';
 
 import Clone from 'rfdc';
@@ -120,18 +119,6 @@ export async function loadFromJavaScriptFile(
 ): Promise<any> {
   const fn = await resolveJavaScriptFileFunction(filePath, functionName);
   return fn(...args);
-}
-
-export async function readAssertions(filePath: string): Promise<Assertion[]> {
-  try {
-    const assertions = loadYaml(await fsPromises.readFile(filePath, 'utf-8')) as Assertion[];
-    if (!Array.isArray(assertions) || assertions[0]?.type === undefined) {
-      throw new Error('Assertions file must be an array of assertion objects');
-    }
-    return assertions;
-  } catch (err) {
-    throw new Error(`Failed to read assertions from ${filePath}:\n${err}`);
-  }
 }
 
 export function resolveAssertionFileUrl(fileUrl: string) {

@@ -925,8 +925,6 @@ export async function runCompareAssertion(
   }));
 }
 
-export { readAssertions } from './utils';
-
 // These exports are used by the node.js package (index.ts)
 export default {
   runAssertion,
