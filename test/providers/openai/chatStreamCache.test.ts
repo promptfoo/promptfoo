@@ -12,14 +12,12 @@ class CacheableChatStream extends OpenAiChatCompletionProvider {
     return 'text' as const;
   }
 
-  protected parseChatResponse(data: string) {
-    return collectBedrockChatStream(data);
-  }
+  parseChatResponse = vi.fn(collectBedrockChatStream);
 }
 
 afterEach(() => vi.restoreAllMocks());
 
-it('keeps a truncated stream out of the cache and reuses the complete retry', async () => {
+it('parses each stream once and caches only the complete retry', async () => {
   const fetch = vi
     .spyOn(globalThis, 'fetch')
     .mockRejectedValue(new Error('Unexpected third request'))
@@ -40,8 +38,11 @@ it('keeps a truncated stream out of the cache and reuses the complete retry', as
       const first = await provider.callApi('hello');
       expect(first.error).toContain('before a complete response');
       expect(write).not.toHaveBeenCalled();
+      expect(provider.parseChatResponse).toHaveBeenCalledTimes(1);
       expect(await provider.callApi('hello')).toMatchObject({ output: 'recovered', cached: false });
+      expect(provider.parseChatResponse).toHaveBeenCalledTimes(2);
       expect(await provider.callApi('hello')).toMatchObject({ output: 'recovered', cached: true });
+      expect(provider.parseChatResponse).toHaveBeenCalledTimes(3);
       expect(write).toHaveBeenCalledOnce();
     }),
   );
