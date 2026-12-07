@@ -1458,7 +1458,7 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(fresh.requests('turn/start')[0].params.threadId).toBe('fresh');
   });
 
-  it('keeps unrelated and future turns on a shared process when a thread start aborts', async () => {
+  it.each(['result', 'error'])('survives a cancelled thread/start with a late %s', async (type) => {
     const server = enqueueServer();
     const controller = new AbortController();
     const provider = createProvider();
@@ -1471,8 +1471,21 @@ describe('OpenAICodexAppServerProvider', () => {
     const pending = await server.next('thread/start');
     controller.abort();
     expect((await aborted).error).toBe('OpenAI Codex app-server call aborted');
-    server.send({ id: pending.id, result: { thread: { id: 'late' } } });
-    await unsubscribe(server, 'late');
+    if (type === 'result') {
+      server.send({ id: pending.id, result: { thread: { id: 'late' } } });
+      await unsubscribe(server, 'late');
+    } else {
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      try {
+        server.send({ id: pending.id, error: { code: -32000, message: 'late failure' } });
+        await flushRequests();
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandled);
+      }
+      expect(server.requests('thread/unsubscribe')).toHaveLength(0);
+    }
     expect(server.requests('turn/start')).toHaveLength(1);
 
     finishActive('Survived');
