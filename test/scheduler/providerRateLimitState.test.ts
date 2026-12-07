@@ -26,24 +26,37 @@ describe('ProviderRateLimitState', () => {
     return listener;
   }
 
-  it('reports the waiting depth before dispatching the next call on slot release', async () => {
+  it('reports the waiting depth at each slot acquisition and release', async () => {
     const pool = new ProviderRateLimitState({
       rateLimitKey: 'serial',
       maxConcurrency: 1,
       minConcurrency: 1,
     });
-    const released = vi.fn();
-    pool.on('slot:released', released);
+    const events: [string, string, number][] = [];
+    for (const event of ['slot:acquired', 'slot:released']) {
+      pool.on(event, ({ rateLimitKey, queueDepth }) =>
+        events.push([event, rateLimitKey, queueDepth]),
+      );
+    }
     const held = createDeferred<string>();
     const first = pool.executeWithRetry('first', () => held.promise, {});
     const second = pool.executeWithRetry('second', async () => 'second', {});
     const third = pool.executeWithRetry('third', async () => 'third', {});
     try {
       held.resolve('first');
-      await first;
-      expect(released).toHaveBeenNthCalledWith(1, { rateLimitKey: 'serial', queueDepth: 2 });
-      await expect(Promise.all([second, third])).resolves.toEqual(['second', 'third']);
-      expect(released).toHaveBeenCalledTimes(3);
+      await expect(Promise.all([first, second, third])).resolves.toEqual([
+        'first',
+        'second',
+        'third',
+      ]);
+      expect(events).toEqual([
+        ['slot:acquired', 'serial', 0],
+        ['slot:released', 'serial', 2],
+        ['slot:acquired', 'serial', 1],
+        ['slot:released', 'serial', 1],
+        ['slot:acquired', 'serial', 0],
+        ['slot:released', 'serial', 0],
+      ]);
     } finally {
       pool.dispose();
     }
