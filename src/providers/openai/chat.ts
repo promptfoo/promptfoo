@@ -933,6 +933,18 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     try {
       // Streaming deadlines and latency include body consumption, not just headers.
       const responseFormat = this.getChatResponseFormat(body);
+      const bustCache = this.shouldBustCache(context);
+      let streamFailure: { error: unknown } | undefined;
+      const canCacheStream = (raw: unknown) => {
+        try {
+          preparedCompletion = { data: this.parseChatResponse(raw, body) };
+          return !preparedCompletion.data?.error;
+        } catch (error) {
+          // Report the failure once the caller has the HTTP metadata.
+          streamFailure = { error };
+          return false;
+        }
+      };
       const streamStartTime = responseFormat === 'text' ? Date.now() : undefined;
       const streamController = responseFormat === 'text' ? new AbortController() : undefined;
       const timeout = getRequestTimeoutMs();
@@ -972,7 +984,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           },
           timeout,
           responseFormat,
-          this.shouldBustCache(context),
+          responseFormat === 'text' && !bustCache
+            ? { canCacheResponse: canCacheStream }
+            : bustCache,
           this.config.maxRetries,
           (response) => {
             status = response.status;
@@ -982,7 +996,12 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
               if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
                 callApiOptions?.onResponseHeaders?.(response.headers);
               }
-              const data = this.parseChatResponse(response.data, body);
+              if (streamFailure) {
+                throw streamFailure.error;
+              }
+              const data = preparedCompletion
+                ? preparedCompletion.data
+                : this.parseChatResponse(response.data, body);
               const refusal = getRefusalResponse({
                 ...response,
                 data,
@@ -1006,7 +1025,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
 
       if (status >= 200 && status < 300) {
-        // Fresh responses were parsed before cache publication. Cache hits skip that callback.
+        // Fresh responses were parsed in the transport path. Cache hits skip that callback.
         data = preparedCompletion ? preparedCompletion.data : this.parseChatResponse(data, body);
       } else if (typeof data === 'string') {
         try {
