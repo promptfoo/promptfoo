@@ -145,6 +145,14 @@ it('runs grading and live search in an isolated, read-only workspace with the re
   expect(effectiveConfig(search.args)).toEqual(
     expect.arrayContaining(['sandbox_workspace_write.network_access=true', 'web_search="live"']),
   );
+
+  clearCodexDefaultProvidersForTesting();
+  const fresh = get();
+  expect(fresh).not.toBe(bundle);
+  expect((await fresh.gradingProvider.callApi('fresh')).output).toBe('fresh');
+  const [freshDir] = flags(requests.at(-1)!.args, '--cd');
+  expect(path.dirname(freshDir)).toBe(codexHome);
+  expect(freshDir).not.toBe(dir);
 });
 
 function fill() {
@@ -202,6 +210,20 @@ describe('default provider eviction', () => {
     expect(registered(bundle)).toEqual([true, true, true]);
     await vi.runOnlyPendingTimersAsync();
     expect(registered(bundle)).toEqual([false, false, false]);
+  });
+
+  it('leaves no shutdown timer when an evicted call finishes after cache cleanup', async () => {
+    const held = holdReply('grade');
+    const pending = get().gradingProvider.callApi('grade');
+    await held.started;
+    try {
+      fill();
+      clearCodexDefaultProvidersForTesting();
+    } finally {
+      held.resolve();
+    }
+    expect((await pending).output).toBe('grade');
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('waits for an in-progress shutdown before starting a turn through a retained reference', async () => {

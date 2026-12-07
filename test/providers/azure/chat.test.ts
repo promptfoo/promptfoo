@@ -106,6 +106,13 @@ describe('Azure chat requests', () => {
     expect((await provider.callApi('hello', json)).output).toBe('incomplete');
   });
 
+  it('parses JSON from a provider-level response format without a prompt override', async () => {
+    reply({ content: '{"answer":"yes"}' });
+    const result = await chat('writer', { response_format: format }).callApi('hello');
+    expect(await http.mock.calls[0][0].json()).toMatchObject({ response_format: format });
+    expect(result.output).toEqual({ answer: 'yes' });
+  });
+
   it.each([
     [
       'dataSources',

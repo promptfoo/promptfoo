@@ -114,6 +114,16 @@ describe('Azure realtime handshakes', () => {
     ]);
   });
 
+  it('lets prompt modalities override provider modalities in the session', async () => {
+    const { ws } = await turn(
+      provider({ modalities: ['audio'] }),
+      context('one', 'chat', { modalities: ['text'] }),
+    );
+    expect(ws.events('session.update')).toMatchObject([
+      { session: { output_modalities: ['text'] } },
+    ]);
+  });
+
   it('sends the Entra token as a bearer credential', async () => {
     vi.spyOn(AzureCliCredential.prototype, 'getToken').mockResolvedValue({
       token: 'entra',

@@ -1,5 +1,5 @@
 import { ClientSecretCredential } from '@azure/identity';
-import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
 import { createDeferred } from '../../util/utils';
@@ -32,8 +32,10 @@ const success = { output: 'ok' };
 describe('Foundry client lifecycle', () => {
   const { lookup, respond, getToken } = mockFoundry();
   aroundEach(withoutCache);
-  afterEach(() => {
+  beforeEach(() => {
     principals.mockReset();
+  });
+  afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     vi.useRealTimers();

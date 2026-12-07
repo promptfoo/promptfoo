@@ -110,6 +110,19 @@ it('sends the native POST Request body when signal: null clears an inherited abo
 const { cert, key } = identity;
 const secure = (name: string) => createSecureServer({ cert, key }, reply(Buffer.from(name)));
 
+it('decodes gzip and strips compressed headers through the HTTP provider TLS dispatcher', async () => {
+  const url = await listen(createSecureServer({ cert, key }, reply(gzip, 'gzip')), 'https');
+  const provider = new HttpProvider(url, {
+    config: { method: 'GET', tls: { ca: cert }, maxRetries: 0 },
+  });
+  const result = await provider.callApi('unused');
+
+  expect(result.output).toEqual(payload);
+  expect(result.metadata).toHaveProperty('http.headers.x-request-id', 'receipt');
+  expect(result.metadata).not.toHaveProperty('http.headers.content-encoding');
+  expect(result.metadata).not.toHaveProperty('http.headers.content-length');
+});
+
 async function tunnel(target: Server, encrypted = false) {
   const authorizations: (string | undefined)[] = [];
   const proxy = encrypted ? createSecureServer({ cert, key }) : createServer();
