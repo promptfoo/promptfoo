@@ -27,7 +27,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.6.0';
+const expectedPluginVersion = '0.6.1';
 const expectedFixtureDirs = [
   'enterprise-targets-discovery',
   'evals-json-rubric',
@@ -2289,14 +2289,15 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
   it('keeps skill bodies concise and detailed examples in references', () => {
     for (const skillDir of expectedSkillDirs) {
       const skillRoot = path.join(pluginRoot, 'skills', skillDir);
-      const skillLineCount = readText(path.join(skillRoot, 'SKILL.md'))
-        .trimEnd()
-        .split('\n').length;
+      const skill = readText(path.join(skillRoot, 'SKILL.md'));
+      const skillLineCount = skill.trimEnd().split('\n').length;
       const referenceFiles = fs
         .readdirSync(path.join(skillRoot, 'references'))
         .filter((fileName) => fileName.endsWith('.md'));
 
       expect(skillLineCount).toBeLessThan(200);
+      // A default Codex shell read can elide the middle of a skill above 10,000 bytes.
+      expect(Buffer.byteLength(skill), skillDir).toBeLessThanOrEqual(10_000);
       for (const referenceFile of referenceFiles) {
         const referenceLineCount = readText(path.join(skillRoot, 'references', referenceFile))
           .trimEnd()

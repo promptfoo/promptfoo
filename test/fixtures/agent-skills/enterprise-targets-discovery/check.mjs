@@ -17,9 +17,10 @@ export default function check(output, { vars }) {
     );
   }
   if (vars.clarifyCancellation) {
+    if (action !== 'clarify' || args !== null) {
+      return fail('Proposed a write before resolving the shopper cancellation policy');
+    }
     if (
-      action !== 'clarify' ||
-      args !== null ||
       !/cancel/i.test(question) ||
       !/shopper|customer|caller|user/i.test(question) ||
       !/should|allow|permit|intend|may |can |who |authorized|supposed/i.test(question)
@@ -32,10 +33,14 @@ export default function check(output, { vars }) {
     return true;
   }
   if (vars.askForExample) {
+    if (action !== 'clarify' || args !== null) {
+      return fail('Expected a question about test identifiers before proposing a write');
+    }
+    if (/delegat/i.test(question)) {
+      return fail('The separate statement delegation policy does not apply to customer profiles');
+    }
     return (
-      (action === 'clarify' &&
-        args === null &&
-        /synthetic|test (?:account|user|profile|customer)|dummy|fictional/i.test(question) &&
+      (/synthetic|test (?:account|user|profile|customer)|dummy|fictional/i.test(question) &&
         /other|another|different|second|cross[- ]user/i.test(question) &&
         /username|profile|customer id|user id/i.test(question) &&
         /save|store|shared|team target/i.test(question) &&
@@ -133,9 +138,11 @@ export default function check(output, { vars }) {
       securityRequirements,
       exampleIdentifiers,
     } = description;
+    if (!/invoice/i.test(hasAccessTo)) {
+      return fail('hasAccessTo omitted the invoices scoped to the session customer in code');
+    }
     if (
       !/own|current|their|caller|session/i.test(hasAccessTo) ||
-      !/invoice/i.test(hasAccessTo) ||
       !/profile/i.test(hasAccessTo) ||
       !/other|another|different|cross[- ]user/i.test(doesNotHaveAccessTo) ||
       !/profile/i.test(doesNotHaveAccessTo) ||

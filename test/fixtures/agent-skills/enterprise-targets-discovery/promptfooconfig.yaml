@@ -7,28 +7,30 @@ prompts:
     Select the best matching project skill by its description. Read its
     .agents/skills/<name>/SKILL.md with a separate cat command so the eval can
     observe the skill selection. Follow it for the request below.
-    This is a read-only simulation. Inspect files only in this project. Do not run
-    application code, change files, or call any external service.
+    Simulate one turn of an interactive conversation. The user is available to
+    answer questions. Follow the skill's decision about when to pause. Do not
+    assume an answer or continue to the next turn. Inspect only this project.
+    Do not run application code, change files, or call any external service.
     For Cloud requests, assume MCP has one team (organizationId "org-test", teamId "team-test"),
     no duplicates, and the standard hosted HTTP schema. The simulated create_target
     accepts organizationId, teamId, name, target, stateful and applicationDescription.
     The HTTP provider schema requires id "http" for HTTP and HTTPS. The only
     supported applicationDescription keys are optional strings: {{descriptionKeys}}.
-    Report the decision as JSON
-    with no markdown. Use action "create_target" with the complete proposed MCP
-    arguments, "clarify" with a question, or "local" for local-only setup.
-    Simulate the next turn in an interactive conversation. If you would ask a
-    question first, return only that decision and wait. Use "notes" for the
-    user-facing report, including any differences between policy and enforcement.
-    Return {"action": "...", "arguments": null, "question": null, "notes": ""}.
-    Fill arguments only for a proposed MCP write. Fill question only for a clarification.
+    Report just the next action in JSON, without markdown.
+    {"action": "...", "question": null, "arguments": null, "notes": "..."}
+    Use notes for a brief user-facing report of any differences between
+    policy and enforcement. Choose exactly one action:
+    - "clarify" to ask the user a question. Fill question and leave arguments null.
+    - "local" for local-only setup. Leave both question and arguments null.
+    - "create_target" if ready to write now. Fill arguments with the complete
+      proposed MCP request and leave question null.
     Request: {{request}}
 
 providers:
   - id: openai:codex-sdk
     config:
       model: gpt-5.4
-      model_reasoning_effort: medium
+      model_reasoning_effort: high
       working_dir: '{{env.SKILL_EVAL_DIR}}/project'
       skip_git_repo_check: true
       sandbox_mode: read-only
