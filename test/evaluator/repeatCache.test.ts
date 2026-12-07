@@ -8,7 +8,7 @@ import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
-import { toPrompt } from './helpers';
+import { evaluateSuite, toPrompt } from './helpers';
 
 import type { BeforeEachExtensionHookContext } from '../../src/evaluatorHelpers';
 import type { ApiProvider, TestSuite } from '../../src/types/index';
@@ -43,8 +43,7 @@ describe('evaluator repeat cache isolation', () => {
       tests: [{ options: { repeat: 2 } }],
     };
     for (const cached of [false, true]) {
-      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-      await evaluate(suite, record, { maxConcurrency: 1 });
+      const record = await evaluateSuite(suite, { maxConcurrency: 1 });
       const summary = await record.toEvaluateSummary();
       expect(summary.results).toMatchObject([
         { response: { output: 'repeat-0', cached } },
@@ -121,8 +120,7 @@ describe('evaluator repeat cache isolation', () => {
       tests: [{ assert: [{ type: 'select-best', value: 'Choose', provider: judge }] }],
     };
     const options = { maxConcurrency: 1, repeat: 2 };
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, record, options);
+    const record = await evaluateSuite(suite, options);
     expect(reads).toEqual([
       [0, null],
       [1, null],

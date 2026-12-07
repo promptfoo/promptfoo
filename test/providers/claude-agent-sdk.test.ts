@@ -182,6 +182,16 @@ function toolUse(id: string, name: string, input: unknown) {
   return { type: 'tool_use' as const, id, name, input };
 }
 
+function expectedToolCall(
+  id: string,
+  name: string,
+  input: object,
+  output: string | undefined,
+  parentToolUseId: string | null = null,
+) {
+  return { id, name, input, output, parentToolUseId, is_error: false };
+}
+
 function toolResult(id: string, content: string, isError?: boolean) {
   return {
     type: 'tool_result' as const,
@@ -479,13 +489,18 @@ describe('ClaudeCodeSDKProvider', () => {
       expect(current.inputTokens).toBe(110);
     });
 
-    it('calls user hooks on every prompt submit and snapshots only once', async () => {
+    function resumeWithUserHook() {
       const userHook = vi.fn().mockResolvedValue({ continue: true });
-      const snapshot = mockStatefulQuery(undefined, resultMessage, 2);
       const provider = makeProvider({
         ...resumed,
         hooks: { UserPromptSubmit: [{ hooks: [userHook] }] },
       });
+      return { provider, userHook };
+    }
+
+    it('calls user hooks on every prompt submit and snapshots only once', async () => {
+      const snapshot = mockStatefulQuery(undefined, resultMessage, 2);
+      const { provider, userHook } = resumeWithUserHook();
       expect((await provider.callApi('hello')).cost).toBeCloseTo(0.002, 8);
       expect(userHook).toHaveBeenCalledTimes(2);
       expect(snapshot).toHaveBeenCalledOnce();
@@ -523,12 +538,8 @@ describe('ClaudeCodeSDKProvider', () => {
       'marks accounting unavailable on %s without blocking output or user hooks',
       async (_, snapshot, submits) => {
         const warn = vi.spyOn(logger, 'warn');
-        const userHook = vi.fn().mockResolvedValue({});
         mockStatefulQuery(snapshot, resultMessage, submits);
-        const provider = makeProvider({
-          ...resumed,
-          hooks: { UserPromptSubmit: [{ hooks: [userHook] }] },
-        });
+        const { provider, userHook } = resumeWithUserHook();
         const result = await provider.callApi('/usage');
         expect(result.output).toBe('resumed output');
         expect(result.error).toBeUndefined();
@@ -558,11 +569,7 @@ describe('ClaudeCodeSDKProvider', () => {
           return new Promise(() => {});
         }),
       );
-      const userHook = vi.fn().mockResolvedValue({});
-      const provider = makeProvider({
-        ...resumed,
-        hooks: { UserPromptSubmit: [{ hooks: [userHook] }] },
-      });
+      const { provider, userHook } = resumeWithUserHook();
       const pending = provider.callApi('hello', undefined, { abortSignal: controller.signal });
       await Promise.race([started.promise, pending]);
       expect(snapshot).toHaveBeenCalledOnce();
@@ -2838,46 +2845,11 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(result.output).toBe('Checked');
         expect(result.metadata?.skillCalls).toEqual([]);
         expect(result.metadata?.toolCalls).toEqual([
-          {
-            id: 'parent',
-            name: 'Task',
-            input: { prompt: 'Locate tests' },
-            output: 'tests found',
-            parentToolUseId: null,
-            is_error: false,
-          },
-          {
-            id: 'read',
-            name: 'Read',
-            input: { file_path: 'src.ts' },
-            output: 'source',
-            parentToolUseId: null,
-            is_error: false,
-          },
-          {
-            id: 'glob',
-            name: 'Glob',
-            input: { pattern: '*.test.ts' },
-            output: 'src.test.ts',
-            parentToolUseId: 'parent',
-            is_error: false,
-          },
-          {
-            id: 'grep',
-            name: 'Grep',
-            input: { pattern: 'TODO' },
-            output: '3 matches',
-            parentToolUseId: 'parent',
-            is_error: false,
-          },
-          {
-            id: 'bash',
-            name: 'Bash',
-            input: { command: 'npm test' },
-            output: 'tests pass',
-            parentToolUseId: null,
-            is_error: false,
-          },
+          expectedToolCall('parent', 'Task', { prompt: 'Locate tests' }, 'tests found'),
+          expectedToolCall('read', 'Read', { file_path: 'src.ts' }, 'source'),
+          expectedToolCall('glob', 'Glob', { pattern: '*.test.ts' }, 'src.test.ts', 'parent'),
+          expectedToolCall('grep', 'Grep', { pattern: 'TODO' }, '3 matches', 'parent'),
+          expectedToolCall('bash', 'Bash', { command: 'npm test' }, 'tests pass'),
         ]);
 
         const turns = spans.filter((s) => s.name.startsWith('gen_ai.turn '));
@@ -2926,14 +2898,7 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(result.output).toEqual(structuredData);
         expect(result.metadata?.structuredOutput).toEqual(structuredData);
         expect(result.metadata?.toolCalls).toEqual([
-          {
-            id: 'tool-1',
-            name: 'Read',
-            input: { file_path: '/test/code.ts' },
-            output: 'code contents',
-            is_error: false,
-            parentToolUseId: null,
-          },
+          expectedToolCall('tool-1', 'Read', { file_path: '/test/code.ts' }, 'code contents'),
         ]);
       });
     });
@@ -3179,22 +3144,8 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(result.output).toBe('main done');
         expect(result.sessionId).toBe('main');
         expect(result.metadata?.toolCalls).toEqual([
-          {
-            id: 'lost',
-            name: 'Read',
-            input: { file_path: 'a' },
-            output: undefined,
-            is_error: false,
-            parentToolUseId: null,
-          },
-          {
-            id: 'late',
-            name: 'Glob',
-            input: { pattern: '*' },
-            output: 'found',
-            is_error: false,
-            parentToolUseId: null,
-          },
+          expectedToolCall('lost', 'Read', { file_path: 'a' }, undefined),
+          expectedToolCall('late', 'Glob', { pattern: '*' }, 'found'),
         ]);
         expect(spans.filter((s) => s.name === 'tool Read')).toMatchObject([
           { attributes: { 'tool.incomplete': true }, status: { code: SpanStatusCode.ERROR } },

@@ -505,20 +505,50 @@ describe('Bedrock InvokeModel', () => {
         user,
         { role: 'assistant', content: 'Cat' },
       ];
-      const payload = { output: { message: { content: [{ text: 'Yes' }] } }, usage: novaUsage };
+      const content = [{ text: 'Yes' }, { text: 'A cat.' }];
+      const payload = { output: { message: { content } }, usage: novaUsage };
       const result = await invoke(nova, payload, {}, JSON.stringify(turns));
       expect(body()).toEqual({
         system: [{ text: 'Brief' }],
         messages: [user, { role: 'assistant', content: [{ text: 'Cat' }] }],
         inferenceConfig: { temperature: 0 },
       });
-      expect(result).toMatchObject({ output: 'Yes', tokenUsage: reported });
+      expect(result).toMatchObject({ output: 'Yes\n\nA cat.', tokenUsage: reported });
     });
 
-    it.each(['Hi', JSON.stringify(messages)])(
-      'sends Nova text blocks without a system for %s',
-      async (prompt) => {
-        await invoke(nova, {}, {}, prompt);
+    it('preserves a multiline Nova conversation and returns both tool calls in order', async () => {
+      const first = { name: 'add', toolUseId: '123', input: { a: 1 } };
+      const second = { name: 'find', toolUseId: '456', input: { q: 'cat' } };
+      const content = [
+        { text: 'Before' },
+        { toolUse: first },
+        { text: 'Between' },
+        { toolUse: second },
+      ];
+      const prompt = '  user: First\n  assistant: OK\n  More?\n\n  user: Last';
+      const result = await invoke(nova, { output: { message: { content } } }, {}, prompt);
+      expect(body()).toMatchObject({
+        messages: [
+          { role: 'user', content: [{ text: 'First' }] },
+          { role: 'assistant', content: [{ text: 'OK\nMore?' }] },
+          { role: 'user', content: [{ text: 'Last' }] },
+        ],
+      });
+      expect(result.output.split('\n\n').map((call: string) => JSON.parse(call))).toEqual([
+        first,
+        second,
+      ]);
+    });
+
+    it.each([
+      ['Hi', {}],
+      [JSON.stringify(messages), { output: { message: { role: 'assistant' } } }],
+    ] as const)(
+      'sends Nova text blocks without a system for %s and leaves absent output undefined',
+      async (prompt, payload) => {
+        const result = await invoke(nova, payload, {}, prompt);
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBeUndefined();
         expect(body()).toEqual({
           messages: [{ role: 'user', content: [{ text: 'Hi' }] }],
           inferenceConfig: { temperature: 0 },

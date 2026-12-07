@@ -1,6 +1,7 @@
 import { ShiftKeyProvider } from '@app/contexts/ShiftKeyContext';
 import EvalCreatorPage from '@app/pages/eval-creator/page';
 import { useStore as useEditorStore } from '@app/stores/evalConfig';
+import { deferred } from '@app/tests/apiMocks';
 import { mockDocumentExecCommand, mockWindowOpen } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, waitFor, within } from '@testing-library/react';
@@ -177,10 +178,7 @@ it('requires login before sharing publicly without a cloud account', async () =>
 
 it('shares the active eval even when saved with sharing disabled', async () => {
   mockDocumentExecCommand();
-  let resolve!: (response: Response) => void;
-  const pending = new Promise<Response>((done) => {
-    resolve = done;
-  });
+  const { promise: pending, resolve } = deferred<Response>();
   const url = 'https://team.example/current';
   renderForSharing(
     Response.json({ domain: 'https://team.example', isCloudEnabled: false }),
@@ -400,12 +398,8 @@ describe('delete', () => {
   });
 
   it('locks the dialog until deletion finishes, then selects the next eval', async () => {
-    let finish!: (value: Response) => void;
-    request.mockReturnValue(
-      new Promise<Response>((resolve) => {
-        finish = resolve;
-      }),
-    );
+    const { promise, resolve: finish } = deferred<Response>();
+    request.mockReturnValue(promise);
     renderView();
     await action('Delete');
     await confirm();

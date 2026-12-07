@@ -6,6 +6,10 @@ import type { GoogleLiveProvider } from '../../../src/providers/google/live';
 
 export const flushAsyncEvents = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+export function outputTranscript(text: string, fields: object = {}) {
+  return { serverContent: { outputTranscription: { text }, ...fields } };
+}
+
 // One connection per mock. Dispatch frames like ws, without awaiting its message handler.
 export function mockLiveSocket() {
   const connected = createDeferred<void>();
@@ -19,10 +23,12 @@ export function mockLiveSocket() {
     close: vi.fn<() => void>(),
     sent: () => socket.send.mock.calls.map(([payload]) => JSON.parse(payload)),
     open: () => socket.onopen?.({ type: 'open' } as WebSocket.Event),
-    emit: (frame: object) => {
-      const data = Buffer.isBuffer(frame) ? frame : JSON.stringify(frame);
-      socket.onmessage?.({ data } as WebSocket.MessageEvent);
-      return flushAsyncEvents();
+    async emit(...frames: object[]) {
+      for (const frame of frames) {
+        const data = Buffer.isBuffer(frame) ? frame : JSON.stringify(frame);
+        socket.onmessage?.({ data } as WebSocket.MessageEvent);
+        await flushAsyncEvents();
+      }
     },
     async start(provider: GoogleLiveProvider, prompt = 'Hello') {
       const response = provider.callApi(prompt);
@@ -34,10 +40,7 @@ export function mockLiveSocket() {
     respond(...frames: object[]) {
       void connected.promise.then(async () => {
         socket.open();
-        await socket.emit({ setupComplete: {} });
-        for (const frame of frames) {
-          await socket.emit(frame);
-        }
+        await socket.emit({ setupComplete: {} }, ...frames);
       });
     },
   };
