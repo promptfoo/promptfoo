@@ -1710,7 +1710,7 @@ describe('JavaScript file references', () => {
             return 0.7;
           },
         },
-        test: {},
+        test: {} as AtomicTestCase,
         providerResponse: { output: '' },
       });
       expect(result).toMatchObject({
