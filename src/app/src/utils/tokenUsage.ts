@@ -39,8 +39,11 @@ export function getIncurredTokenAccounting(
   }
 
   const incurredTokens = getCombinedTokenUsageTotal(usage.incurredTokenUsage);
-  const cachedSavings = Math.max(getCombinedTokenUsageTotal(usage) - incurredTokens, 0);
-  return cachedSavings > 0
+  const generationDelta =
+    getTokenUsageTotal(usage.generation) - getTokenUsageTotal(usage.incurredTokenUsage.generation);
+  const evaluationDelta = getCombinedTokenUsageTotal(usage) - incurredTokens - generationDelta;
+  const cachedSavings = Math.max(evaluationDelta, 0) + Math.max(generationDelta, 0);
+  return cachedSavings > 0 || generationDelta < 0
     ? {
         incurredTokens,
         cachedSavings,

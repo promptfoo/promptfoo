@@ -743,10 +743,12 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                                 <strong>Incurred Tokens:</strong>{' '}
                                 {incurredAccounting.incurredTokens.toLocaleString()}
                               </span>
-                              <span>
-                                <strong>Cached Savings:</strong>{' '}
-                                {incurredAccounting.cachedSavings.toLocaleString()}
-                              </span>
+                              {incurredAccounting.cachedSavings > 0 && (
+                                <span>
+                                  <strong>Cached Savings:</strong>{' '}
+                                  {incurredAccounting.cachedSavings.toLocaleString()}
+                                </span>
+                              )}
                               <span>
                                 <strong>Actual Target Requests:</strong>{' '}
                                 {incurredAccounting.actualRequests.toLocaleString()}

@@ -32,6 +32,15 @@ describe('token usage helpers', () => {
     ).toEqual({ incurredTokens: 37, cachedSavings: 295, actualRequests: 0 });
   });
 
+  it.each([0, 20])('reports billed generation separately from %i cached target tokens', (total) => {
+    expect(
+      getIncurredTokenAccounting({
+        total,
+        incurredTokenUsage: { total: 0, generation: { total: 12 } },
+      }),
+    ).toEqual({ incurredTokens: 12, cachedSavings: total, actualRequests: 0 });
+  });
+
   it('omits redundant details when every provider request was fresh', () => {
     expect(
       getIncurredTokenAccounting({
