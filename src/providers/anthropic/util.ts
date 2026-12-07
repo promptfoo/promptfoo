@@ -2,6 +2,7 @@ import { parseDataUrl } from '../../util/dataUrl';
 import {
   calculateCost as calculateCostBase,
   type ModelCost,
+  parseChatPrompt,
   parseToolCallArguments,
 } from '../shared';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -817,9 +818,10 @@ export function parseMessages(messages: string): {
 } {
   let parsed;
   try {
-    parsed = JSON.parse(messages);
+    // Accepts JSON and `- role:` YAML chat prompts, like other chat providers.
+    parsed = parseChatPrompt<unknown>(messages, undefined);
   } catch {
-    // Not JSON, parse as plain text below.
+    // Not JSON or a YAML chat, parse as plain text below.
   }
   // Treat a JSON array as a conversation only when every entry is a message (or a thinking
   // config); any other array is prompt data and is sent verbatim below.

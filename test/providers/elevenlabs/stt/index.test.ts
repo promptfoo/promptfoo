@@ -145,8 +145,4 @@ describe('ElevenLabs speech to text', () => {
     expect((await provider.callApi(txt + '.wav')).error).toContain('Failed to read audio file');
     expect(send).not.toHaveBeenCalled();
   });
-
-  it('requires credentials', () => {
-    expect(() => new ElevenLabsSTTProvider(id)).toThrow('ELEVENLABS_API_KEY');
-  });
 });

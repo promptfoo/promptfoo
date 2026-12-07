@@ -45,6 +45,7 @@ beforeEach(() =>
   mockProcessEnv({
     AWS_CONFIG_FILE: devNull,
     AWS_SHARED_CREDENTIALS_FILE: devNull,
+    AWS_ENDPOINT_URL: undefined,
     AWS_ENDPOINT_URL_BEDROCK_RUNTIME: undefined,
   }),
 );

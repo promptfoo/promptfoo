@@ -529,16 +529,19 @@ describe('Vertex Gemini', () => {
     expect(result.cost).toBeCloseTo(price, 10);
   });
 
-  it.each(['gemini-flash-latest', 'gemini-flash-lite-latest'])(
-    'uses the global endpoint for %s even with a key configured',
-    async (model) => {
-      provider = new VertexChatProvider(model, { config: { apiKey: 'key', expressMode: false } });
-      await provider.callApi('question');
-      expect(lastRequest().url).toBe(
-        `https://aiplatform.googleapis.com/v1/projects/detected/locations/global/publishers/google/models/${model}:generateContent`,
-      );
-    },
-  );
+  it.each([
+    'gemini-4-argon',
+    'gemini-4-argon-cyber-permissive',
+    'gemini-4-hydrogen',
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest',
+  ])('uses the global endpoint for %s even with a key configured', async (model) => {
+    provider = new VertexChatProvider(model, { config: { apiKey: 'key', expressMode: false } });
+    await provider.callApi('question');
+    expect(lastRequest().url).toBe(
+      `https://aiplatform.googleapis.com/v1/projects/detected/locations/global/publishers/google/models/${model}:generateContent`,
+    );
+  });
 
   it('treats debug as a cache bypass unless bustCache is explicitly false', async () => {
     expect(await provider.callApi('question')).toEqual({

@@ -3,7 +3,7 @@ import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 
-import type { Assertion, GradingResult } from '../../src/types/index';
+import type { Assertion, AtomicTestCase, GradingResult } from '../../src/types/index';
 
 function grade(value: Assertion['value'], options: Partial<Assertion> = {}) {
   return runAssertion({
@@ -476,6 +476,35 @@ describe('JavaScript errors', () => {
       reason: expect.stringContaining('finite'),
     });
   });
+
+  it.each(['javascript', 'not-javascript'] as const)(
+    'reads the threshold after %s returns its score',
+    async (type) => {
+      let scored = false;
+      const result = await runAssertion({
+        assertion: {
+          type,
+          value: () => {
+            scored = true;
+            return 0.6;
+          },
+          get threshold() {
+            if (!scored) {
+              throw new Error('Threshold is available after scoring');
+            }
+            return 0.7;
+          },
+        },
+        test: {} as AtomicTestCase,
+        providerResponse: { output: '' },
+      });
+      expect(result).toMatchObject({
+        pass: type === 'not-javascript',
+        score: 0.6,
+        assertion: { threshold: 0.7 },
+      });
+    },
+  );
 
   it('records a finite getter value in the serialized report', async () => {
     let reads = 0;

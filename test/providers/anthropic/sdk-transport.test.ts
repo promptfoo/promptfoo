@@ -330,6 +330,61 @@ describe('Anthropic Messages SDK transport', () => {
     return spans.find((span) => span.name === 'anthropic.messages.create');
   }
 
+  it.each([
+    ['Chat Completions', { type: 'function', function: { name: 'weather' } }, 'weather'],
+    ['Responses', { type: 'function', name: 'search' }, 'search'],
+  ])('sends a named %s choice with strict and native tools', async (api, toolChoice, name) => {
+    const location = {
+      type: 'object',
+      properties: { city: { type: 'string' } },
+      required: ['city'],
+      additionalProperties: false,
+    };
+    const query = {
+      type: 'object',
+      properties: { term: { type: 'string' } },
+      required: ['term'],
+      additionalProperties: false,
+    };
+    const native = { name: 'lookup', input_schema: location };
+    const server = { type: 'web_search_20250305', name: 'web_search' };
+    const firstPair = (weather: object) =>
+      api === 'Chat Completions' ? [weather, native] : [native, weather];
+    const tools = [
+      ...firstPair({
+        type: 'function',
+        function: { name: 'weather', description: 'Forecast', parameters: location, strict: true },
+      }),
+      { type: 'function', name: 'search', description: 'Find', parameters: query, strict: true },
+      server,
+      { type: 'function', function: { name: 'clock', strict: true } },
+      { type: 'function', name: 'suggest', parameters: query },
+    ];
+    const { requests, result } = await callProvider({
+      tools: structuredClone(tools),
+      tool_choice: toolChoice,
+    } as unknown as AnthropicMessageOptions);
+    expect(result.output).toBe('pong');
+    expect(requests).toHaveLength(1);
+    expect(requests[0].body.tool_choice).toEqual({ type: 'tool', name });
+    expect(requests[0].body.tools).toEqual([
+      ...firstPair({
+        name: 'weather',
+        description: 'Forecast',
+        input_schema: location,
+        strict: true,
+      }),
+      { name: 'search', description: 'Find', input_schema: query, strict: true },
+      server,
+      {
+        name: 'clock',
+        input_schema: { type: 'object', properties: {}, additionalProperties: false },
+        strict: true,
+      },
+      { name: 'suggest', input_schema: query },
+    ]);
+  });
+
   it('sends a request and parses a response through the installed SDK', async () => {
     const { chatSpan, provider, requests, result, spans } = await callProvider();
 

@@ -608,20 +608,14 @@ describe('Provider Registry', () => {
       });
     });
 
-    it('fails fast for xAI embedding aliases since xAI has no public embeddings API', async () => {
-      const embeddingAliases = [
-        'xai:embedding:v1',
-        'xai:embeddings:v1',
-        'xai:embedding',
-        'xai:embeddings',
-      ];
-
-      for (const alias of embeddingAliases) {
+    it.each(['xai:embedding:v1', 'xai:embeddings:v1', 'xai:embedding', 'xai:embeddings'])(
+      'reports unsupported xAI embeddings for %s',
+      async (alias) => {
         await expect(loadApiProvider(alias)).rejects.toThrow(
-          /xAI does not currently expose a public embeddings API/,
+          'xAI does not currently expose a public embeddings API',
         );
-      }
-    });
+      },
+    );
 
     it.each(['llamaapi:vendor:model', 'llamaapi:chat:vendor:model'])(
       'routes %s uniquely to the Llama API provider',
@@ -634,49 +628,36 @@ describe('Provider Registry', () => {
       },
     );
 
-    it('retains caller options and Meta credentials on the shorthand Responses route', async () => {
-      const provider = await loadApiProvider('meta:muse-spark-1.3-contributor', {
-        options: { config: { temperature: 0.42, apiKey: 'meta-test-key' } },
-      });
-      expect(provider.id()).toBe('meta:responses:muse-spark-1.3-contributor');
-      expect(provider.config).toMatchObject({
-        temperature: 0.42,
-        apiKey: 'meta-test-key',
-        apiBaseUrl: 'https://api.meta.ai/v1',
-        apiKeyEnvar: 'MODEL_API_KEY',
-      });
+    it.each([
+      [
+        'meta:muse-spark-1.3-contributor',
+        'meta:responses:muse-spark-1.3-contributor',
+        'https://api.meta.ai/v1',
+        'MODEL_API_KEY',
+      ],
+      [
+        'moonshot:moonshot-v1-8k',
+        'moonshot:moonshot-v1-8k',
+        'https://api.moonshot.ai/v1',
+        'MOONSHOT_API_KEY',
+      ],
+    ])('combines %s defaults and caller options', async (route, id, apiBaseUrl, apiKeyEnvar) => {
+      const config = { temperature: 0.42, apiKey: 'test-key' };
+      const provider = await loadApiProvider(route, { options: { config: { ...config } } });
+      expect(provider.id()).toBe(id);
+      expect(provider.config).toMatchObject({ ...config, apiBaseUrl, apiKeyEnvar });
     });
 
-    it('sets Moonshot credentials and preserves caller options', async () => {
-      const provider = await loadApiProvider('moonshot:moonshot-v1-8k', {
-        options: { config: { temperature: 0.42, apiKey: 'moonshot-test-key' } },
-      });
-      expect(provider.id()).toBe('moonshot:moonshot-v1-8k');
-      expect(provider.config).toMatchObject({
-        temperature: 0.42,
-        apiKey: 'moonshot-test-key',
-        apiBaseUrl: 'https://api.moonshot.ai/v1',
-        apiKeyEnvar: 'MOONSHOT_API_KEY',
-      });
-    });
-
-    it('should pass Snowflake provider options without nesting the config', async () => {
-      const provider = await loadApiProvider('snowflake:mistral-large2', {
-        options: {
-          config: {
-            accountIdentifier: 'myorg-myaccount',
-            apiBaseUrl: 'https://custom.snowflakecomputing.com',
-            apiKey: 'snowflake-test-key',
-          },
-        },
-      });
-
-      expect(provider.id()).toBe('snowflake:mistral-large2');
-      expect(provider.config).toMatchObject({
+    it('passes Snowflake provider options without nesting the config', async () => {
+      const id = 'snowflake:mistral-large2';
+      const config = {
         accountIdentifier: 'myorg-myaccount',
         apiBaseUrl: 'https://custom.snowflakecomputing.com',
         apiKey: 'snowflake-test-key',
-      });
+      };
+      const provider = await loadApiProvider(id, { options: { config: { ...config } } });
+      expect(provider.id()).toBe(id);
+      expect(provider.config).toMatchObject(config);
     });
 
     it('should route Moonshot chat prefixes and Kimi defaults correctly', async () => {
@@ -1006,23 +987,19 @@ describe('Provider Registry', () => {
       expect(provider.id()).toBe(id);
     });
 
-    it.each([
-      ['bedrock:nova-sonic', 'amazon.nova-sonic-v1:0'],
-      ['bedrock:nova-sonic:', 'amazon.nova-sonic-v1:0'],
-      ['bedrock:amazon.nova-sonic-v1:0', 'amazon.nova-sonic-v1:0'],
-      ['bedrock:nova-sonic:amazon.nova-sonic-v1:0', 'amazon.nova-sonic-v1:0'],
-      ['bedrock:nova-2-5-sonic', 'amazon.nova-2-5-sonic'],
-      ['bedrock:nova-2-5-sonic:', 'amazon.nova-2-5-sonic'],
-      ['bedrock:amazon.nova-2-5-sonic', 'amazon.nova-2-5-sonic'],
-      ['bedrock:nova-2-5-sonic:amazon.nova-2-5-sonic', 'amazon.nova-2-5-sonic'],
-      ['bedrock:nova-2-sonic', 'amazon.nova-2-sonic-v1:0'],
-      ['bedrock:nova-2-sonic:', 'amazon.nova-2-sonic-v1:0'],
-      ['bedrock:amazon.nova-2-sonic-v1:0', 'amazon.nova-2-sonic-v1:0'],
-      ['bedrock:nova-2-sonic:amazon.nova-2-sonic-v1:0', 'amazon.nova-2-sonic-v1:0'],
-    ])('should route %s through the Nova Sonic bidirectional provider', async (path, modelName) => {
-      const provider = await loadApiProvider(path);
-      expect(provider.constructor.name).toBe('NovaSonicProvider');
-      expect(provider).toHaveProperty('modelName', modelName);
+    describe.each([
+      ['nova-sonic', 'amazon.nova-sonic-v1:0'],
+      ['nova-2-sonic', 'amazon.nova-2-sonic-v1:0'],
+      ['nova-2-5-sonic', 'amazon.nova-2-5-sonic'],
+    ])('%s bidirectional routing', (alias, modelName) => {
+      it.each([alias, alias + ':', modelName, alias + ':' + modelName])(
+        'accepts bedrock:%s',
+        async (path) => {
+          const provider = await loadApiProvider('bedrock:' + path);
+          expect(provider.constructor.name).toBe('NovaSonicProvider');
+          expect(provider).toHaveProperty('modelName', modelName);
+        },
+      );
     });
 
     it.each([
@@ -1230,10 +1207,6 @@ describe('Provider Registry', () => {
       ['palm:chat-bison', AIStudioChatProvider],
       ['vertex:gemini-3.8-flash', VertexChatProvider],
       ['vertex:chat:gemini-2.5-flash', VertexChatProvider],
-      ['vertex:chat:gemini-omni-flash-preview', GoogleInteractionsProvider],
-      ['vertex:chat:gemini-robotics-er-2-preview', GoogleInteractionsProvider],
-      ['vertex:gemini-omni-flash-preview', GoogleInteractionsProvider],
-      ['vertex:gemini-robotics-er-2-preview', GoogleInteractionsProvider],
       ['vertex:embedding:gemini-embedding-001', VertexEmbeddingProvider],
       ['vertex:embeddings:gemini-embedding-001', VertexEmbeddingProvider],
       ['google:custom-model.ts', AIStudioChatProvider],
@@ -1261,74 +1234,45 @@ describe('Provider Registry', () => {
       },
     );
 
-    it.each([
-      'google:gemini-robotics-er-2-streaming-preview',
-      'google:gemini-3.5-live-translate-preview',
-      'vertex:gemini-robotics-er-2-streaming-preview',
-      'vertex:gemini-3.5-live-translate-preview',
-    ])(
-      'rejects bare Live-only model route %s with explicit routing guidance',
-      async (providerPath) => {
-        const modelName = providerPath.slice(providerPath.indexOf(':') + 1);
+    const mediaPrefixes = [
+      'google:video',
+      'google:embedding',
+      'google:embeddings',
+      'vertex:image',
+      'vertex:video',
+      'vertex:embedding',
+      'vertex:embeddings',
+    ];
 
-        await expect(loadApiProvider(providerPath, { basePath: '/test' })).rejects.toThrow(
-          `Use google:live:${modelName}`,
+    describe.each(['gemini-robotics-er-2-streaming-preview', 'gemini-3.5-live-translate-preview'])(
+      'Live-only model %s',
+      (model) => {
+        it('routes through the Vertex Live transport', async () => {
+          const route = 'vertex:live:' + model;
+          const provider = await loadApiProvider(route);
+          expect(provider.id()).toBe(route);
+          expect(provider).toBeInstanceOf(VertexLiveProvider);
+        });
+
+        it.each(['google', 'vertex', ...mediaPrefixes])(
+          'suggests a Live route for %s',
+          async (prefix) => {
+            await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
+              'Use google:live:' + model,
+            );
+          },
         );
       },
     );
 
-    it.each([
-      'vertex:live:gemini-robotics-er-2-streaming-preview',
-      'vertex:live:gemini-3.5-live-translate-preview',
-    ])('routes Vertex Live models through the Vertex transport for %s', async (providerPath) => {
-      const provider = await loadApiProvider(providerPath, { basePath: '/test' });
-      expect(provider.id()).toBe(providerPath);
-      expect(provider.toString()).toBe(
-        `[Vertex Live Provider ${providerPath.slice('vertex:live:'.length)}]`,
-      );
-    });
-
-    it.each([
-      'google:video:gemini-robotics-er-2-streaming-preview',
-      'google:embedding:gemini-robotics-er-2-streaming-preview',
-      'google:embeddings:gemini-robotics-er-2-streaming-preview',
-      'vertex:image:gemini-robotics-er-2-streaming-preview',
-      'vertex:video:gemini-robotics-er-2-streaming-preview',
-      'vertex:embedding:gemini-robotics-er-2-streaming-preview',
-      'vertex:embeddings:gemini-robotics-er-2-streaming-preview',
-      'google:video:gemini-3.5-live-translate-preview',
-      'google:embedding:gemini-3.5-live-translate-preview',
-      'google:embeddings:gemini-3.5-live-translate-preview',
-      'vertex:image:gemini-3.5-live-translate-preview',
-      'vertex:video:gemini-3.5-live-translate-preview',
-      'vertex:embedding:gemini-3.5-live-translate-preview',
-      'vertex:embeddings:gemini-3.5-live-translate-preview',
-    ])(
-      'rejects incompatible Live-only model route %s before provider dispatch',
-      async (providerPath) => {
-        const modelName = providerPath.split(':').slice(2).join(':');
-
-        await expect(loadApiProvider(providerPath, { basePath: '/test' })).rejects.toThrow(
-          `Use google:live:${modelName}`,
+    it.each(['google:live', 'vertex:live', ...mediaPrefixes])(
+      'rejects incompatible standard Robotics ER 2 prefix %s',
+      async (prefix) => {
+        await expect(loadApiProvider(prefix + ':gemini-robotics-er-2-preview')).rejects.toThrow(
+          'Use google:gemini-robotics-er-2-preview',
         );
       },
     );
-
-    it.each([
-      'google:live:gemini-robotics-er-2-preview',
-      'google:video:gemini-robotics-er-2-preview',
-      'google:embedding:gemini-robotics-er-2-preview',
-      'google:embeddings:gemini-robotics-er-2-preview',
-      'vertex:live:gemini-robotics-er-2-preview',
-      'vertex:image:gemini-robotics-er-2-preview',
-      'vertex:video:gemini-robotics-er-2-preview',
-      'vertex:embedding:gemini-robotics-er-2-preview',
-      'vertex:embeddings:gemini-robotics-er-2-preview',
-    ])('rejects incompatible standard Robotics ER 2 route %s', async (providerPath) => {
-      await expect(loadApiProvider(providerPath, { basePath: '/test' })).rejects.toThrow(
-        'Use google:gemini-robotics-er-2-preview',
-      );
-    });
 
     it('rejects unsupported Vertex image generation with Google AI Studio guidance', async () => {
       const providerPath = 'vertex:image:imagen-4.0-generate-001';
@@ -1346,28 +1290,9 @@ describe('Provider Registry', () => {
       );
     });
 
-    it.each(['google', 'palm'])(
-      'preserves the standard Robotics model and options for explicit %s:interactions:',
-      async (prefix) => {
-        const providerPath = `${prefix}:interactions:gemini-robotics-er-2-preview`;
-        const provider = await loadApiProvider(providerPath, { basePath: '/test' });
-        expect(provider).toBeInstanceOf(GoogleInteractionsProvider);
-        expect(provider).toHaveProperty('modelName', 'gemini-robotics-er-2-preview');
-        expect(provider.config.basePath).toBe('/test');
-        const explicit = await loadApiProvider(providerPath, {
-          basePath: '/test',
-          options: { id: 'robotics', config: { basePath: '/explicit', apiKey: 'test-key' } },
-        });
-        expect(explicit.id()).toBe('robotics');
-        expect(provider.id()).toBe(providerPath);
-        expect(explicit.config).toMatchObject({
-          basePath: '/explicit',
-          apiKey: 'test-key',
-        });
-      },
-    );
-
     it.each([
+      ['google:interactions:gemini-robotics-er-2-preview', true],
+      ['palm:interactions:gemini-robotics-er-2-preview', true],
       ['google:interactions:gemini-omni-flash-preview', true],
       ['palm:interactions:gemini-omni-flash-preview', true],
       ['google:interactions:gemini-4-argon', true],
@@ -1389,9 +1314,11 @@ describe('Provider Registry', () => {
         expect(provider).toHaveProperty('config.vertexai', vertexai);
         expect(provider).toHaveProperty('config.basePath', '/test');
         const configured = await loadApiProvider(providerPath, {
-          options: { id: 'configured-omni' },
+          basePath: '/test',
+          options: { id: 'configured', config: { basePath: '/explicit', apiKey: 'test-key' } },
         });
-        expect(configured.id()).toBe('configured-omni');
+        expect(configured.id()).toBe('configured');
+        expect(configured.config).toMatchObject({ basePath: '/explicit', apiKey: 'test-key' });
         expect(provider.id()).toBe(providerPath);
       },
     );
@@ -1450,68 +1377,46 @@ describe('Provider Registry', () => {
       'vertex:chat:gemini-omni-flash-preview',
       'vertex:gemini-robotics-er-2-preview',
       'vertex:chat:gemini-robotics-er-2-preview',
-    ])('applies vertexai config and provider id for %s', async (providerPath) => {
-      const provider = await loadApiProvider(providerPath, { basePath: '/test' });
-      expect(provider.config?.vertexai).toBe(true);
-      expect(provider.id()).toBe(providerPath);
-
-      const expressOptions: ProviderOptions = {
-        config: { apiKey: 'vertex-express-key', expressMode: true },
+    ])('preserves Vertex Interactions option precedence for %s', async (providerPath) => {
+      const context = {
+        basePath: '/context-base',
+        env: { GOOGLE_CLOUD_PROJECT: 'context-project' },
       };
-      const expressProvider = await loadApiProvider(providerPath, {
-        basePath: '/test',
-        options: expressOptions,
+      const provider = await loadApiProvider(providerPath, {
+        ...context,
+        options: { config: { region: 'us-central1' } },
       });
-      expect(expressProvider.config).toMatchObject({
+      expect(provider).toBeInstanceOf(GoogleInteractionsProvider);
+      expect(provider.id()).toBe(providerPath);
+      expect(provider).toHaveProperty('env', context.env);
+      expect(provider.config).toMatchObject({
+        basePath: '/context-base',
+        region: 'us-central1',
+        vertexai: true,
+      });
+
+      const options: ProviderOptions = {
+        id: 'configured-id',
+        env: { GOOGLE_CLOUD_PROJECT: 'configured-project' },
+        config: {
+          basePath: '/configured-base',
+          region: 'us-west1',
+          vertexai: false,
+          apiKey: 'vertex-express-key',
+          expressMode: true,
+        },
+      };
+      const configured = await loadApiProvider(providerPath, { ...context, options });
+      expect(configured.id()).toBe(providerPath);
+      expect(configured).toHaveProperty('env', options.env);
+      expect(configured.config).toMatchObject({
+        basePath: '/configured-base',
+        region: 'us-west1',
         vertexai: true,
         apiKey: 'vertex-express-key',
         expressMode: true,
       });
-      expect(expressProvider.id()).toBe(providerPath);
     });
-
-    it.each(['vertex:gemini-robotics-er-2-preview', 'vertex:chat:gemini-robotics-er-2-preview'])(
-      'preserves Interactions option and context precedence for %s',
-      async (providerPath) => {
-        const providerOptions: ProviderOptions = {
-          id: 'configured-id',
-          env: { GOOGLE_CLOUD_PROJECT: 'configured-project' },
-          config: {
-            basePath: '/configured-base',
-            region: 'us-west1',
-            vertexai: false,
-          },
-        };
-        const provider = await loadApiProvider(providerPath, {
-          basePath: '/context-base',
-          env: { GOOGLE_CLOUD_PROJECT: 'context-project' },
-          options: providerOptions,
-        });
-
-        expect(provider.config).toMatchObject({
-          basePath: '/configured-base',
-          region: 'us-west1',
-          vertexai: true,
-        });
-        expect(provider).toHaveProperty('env', providerOptions.env);
-        expect(provider.id()).toBe(providerPath);
-
-        const contextOnlyProvider = await loadApiProvider(providerPath, {
-          basePath: '/context-base',
-          env: { GOOGLE_CLOUD_PROJECT: 'context-project' },
-          options: { config: { region: 'us-central1' } },
-        });
-        expect(contextOnlyProvider.config).toMatchObject({
-          basePath: '/context-base',
-          region: 'us-central1',
-          vertexai: true,
-        });
-        expect(contextOnlyProvider).toHaveProperty('env', {
-          GOOGLE_CLOUD_PROJECT: 'context-project',
-        });
-        expect(contextOnlyProvider.id()).toBe(providerPath);
-      },
-    );
 
     it.each([
       ['google:embedding:gemini-embedding-001', 'google:embedding:gemini-embedding-001'],

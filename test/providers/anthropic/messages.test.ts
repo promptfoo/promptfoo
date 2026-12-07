@@ -206,14 +206,9 @@ function mcpProvider(config?: AnthropicMessageOptions, model?: string) {
 }
 
 describe('AnthropicMessagesProvider', () => {
-  let restoreEnv: () => void;
-
   beforeEach(() => {
     http.mockImplementation(async () => Response.json(textResponse()));
-    restoreEnv = mockProcessEnv(
-      { ANTHROPIC_API_KEY: TEST_API_KEY },
-      { clearPrefixes: ['ANTHROPIC_'] },
-    );
+    mockProcessEnv({ ANTHROPIC_API_KEY: TEST_API_KEY });
     servers.length = 0;
     searchCompanies
       .mockReset()
@@ -226,7 +221,6 @@ describe('AnthropicMessagesProvider', () => {
     enableCache();
     vi.restoreAllMocks();
     await clearCache();
-    restoreEnv();
   });
 
   it('keeps cache policy independent of transport-managed authentication', async () => {
@@ -236,21 +230,17 @@ describe('AnthropicMessagesProvider', () => {
         return { ...options, authToken: 'managed-session' };
       }
     }
-    const restore = mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-    try {
-      enableCache();
-      const provider = new TransportAuthenticatedProvider('claude-3-5-sonnet-20241022', {
-        config: { stream: false },
-      });
-      reply(textResponse('Paris'));
-      await withCacheNamespace('transport-auth-policy', async () => {
-        expect((await provider.callApi('Capital?')).output).toBe('Paris');
-        expect((await provider.callApi('Capital?')).cached).toBe(true);
-      });
-      expect(http).toHaveBeenCalledTimes(1);
-    } finally {
-      restore();
-    }
+    mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
+    enableCache();
+    const provider = new TransportAuthenticatedProvider('claude-3-5-sonnet-20241022', {
+      config: { stream: false },
+    });
+    reply(textResponse('Paris'));
+    await withCacheNamespace('transport-auth-policy', async () => {
+      expect((await provider.callApi('Capital?')).output).toBe('Paris');
+      expect((await provider.callApi('Capital?')).cached).toBe(true);
+    });
+    expect(http).toHaveBeenCalledTimes(1);
   });
 
   it('still validates credentials when an adapter disables response caching', async () => {
@@ -259,13 +249,9 @@ describe('AnthropicMessagesProvider', () => {
         return false;
       }
     }
-    const restore = mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-    try {
-      const provider = new UncachedProvider('claude-3-5-sonnet-20241022');
-      await expect(provider.callApi('hello')).rejects.toThrow('Anthropic API key is not set');
-    } finally {
-      restore();
-    }
+    mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
+    const provider = new UncachedProvider('claude-3-5-sonnet-20241022');
+    await expect(provider.callApi('hello')).rejects.toThrow('Anthropic API key is not set');
   });
 
   describe('callApi', () => {
