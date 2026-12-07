@@ -984,7 +984,7 @@ describe('Runtime Chat streaming', () => {
         usage: {
           ...usage,
           prompt_tokens_details: { cached_tokens: read, cache_write_tokens: write },
-          completion_tokens_details: { reasoning_tokens: 3 },
+          completion_tokens_details: { reasoning_tokens: 20 },
         },
       });
       const result = await chat({ stream: false, passthrough: { model: 'us.moonshotai.kimi-k3' } });
@@ -997,8 +997,8 @@ describe('Runtime Chat streaming', () => {
         total: 120,
         completionDetails:
           cost === undefined
-            ? { reasoning: 3 }
-            : { reasoning: 3, cacheReadInputTokens: read, cacheCreationInputTokens: write },
+            ? { reasoning: 20 }
+            : { reasoning: 20, cacheReadInputTokens: read, cacheCreationInputTokens: write },
       });
     },
   );
@@ -1006,7 +1006,7 @@ describe('Runtime Chat streaming', () => {
   it.each([
     [
       { text_tokens: 100, cached_tokens_details: { text_tokens: 40 } },
-      { text_tokens: 20 },
+      { text_tokens: 20, accepted_prediction_tokens: 10, rejected_prediction_tokens: 10 },
       0.0007216,
     ],
     [{ cached_tokens_details: { text_tokens: 100 } }, {}, undefined],
@@ -1021,6 +1021,8 @@ describe('Runtime Chat streaming', () => {
     [{ text_tokens: 80, image_tokens: 21 }, {}, undefined],
     [{ text_tokens: 99 }, {}, undefined],
     [{}, { text_tokens: 19 }, undefined],
+    [{}, { reasoning_tokens: 21 }, undefined],
+    [{}, { accepted_prediction_tokens: 10, rejected_prediction_tokens: 11 }, undefined],
     [{}, { text_tokens: 1_000_000_000 }, undefined],
   ] as const)(
     'checks input %j and output %j before pricing a failure',

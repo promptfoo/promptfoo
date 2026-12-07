@@ -1426,14 +1426,19 @@ function cachedModalityTotal(usage: OpenAIBillingUsage) {
 
 export function hasValidOpenAITokenBreakdown(rawUsage: unknown) {
   const usage = extractOpenAIBillingUsage(rawUsage);
-  const { inputDetails } = getOpenAIUsageParts(rawUsage);
+  const { inputDetails, outputDetails } = getOpenAIUsageParts(rawUsage);
   const input = usage.textInputTokens + usage.audioInputTokens + usage.imageInputTokens;
   const output = usage.textOutputTokens + usage.audioOutputTokens + usage.imageOutputTokens;
+  const predictions =
+    getNumericValue(outputDetails.accepted_prediction_tokens) +
+    getNumericValue(outputDetails.rejected_prediction_tokens);
   const reads = cachedModalityTotal(usage);
   const writes30m = getNumericValue(inputDetails.cache_write_tokens_details?.ttl_30m_tokens);
   return (
     input === usage.totalInputTokens &&
     output === usage.totalOutputTokens &&
+    predictions <= output &&
+    getNumericValue(outputDetails.reasoning_tokens) <= output &&
     usage.cachedInputTokens + usage.cacheWriteInputTokens <= usage.totalInputTokens &&
     (reads === 0 || reads === usage.cachedInputTokens) &&
     usage.cachedTextInputTokens <= usage.textInputTokens &&
