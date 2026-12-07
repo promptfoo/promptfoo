@@ -34,6 +34,8 @@ import type {
 } from './types';
 
 const oauthRequestSignal = new AsyncLocalStorage<AbortSignal>();
+// The SDK's stdio transport gives the subprocess two seconds each for stdin EOF and SIGTERM.
+const MCP_CLOSE_TIMEOUT_MS = 5000;
 
 /**
  * Refresh tokens per request without reconnecting and aborting other tool calls.
@@ -200,7 +202,7 @@ export class MCPClient {
       }
       usedKeys.add(serverKey);
       logger.info(`connecting to server ${serverKey}`);
-      await this.connectToServer(server, serverKey, signal);
+      await waitForPromiseWithAbort(this.connectToServer(server, serverKey, signal), signal);
     }
   }
 
@@ -212,26 +214,21 @@ export class MCPClient {
     signal.throwIfAborted();
     const { Client } = await loadMcpClientSdk();
     signal.throwIfAborted();
-    const client = new Client({
-      name: 'promptfoo-MCP',
-      version: '1.0.0',
-      description: 'Promptfoo MCP client for connecting to MCP servers during LLM evaluations',
-    });
+    const createClient = () =>
+      new Client({
+        name: 'promptfoo-MCP',
+        version: '1.0.0',
+        description: 'Promptfoo MCP client for connecting to MCP servers during LLM evaluations',
+      });
+    let client = createClient();
 
     let transport:
       | StdioClientTransport
       | SSEClientTransport
       | StreamableHTTPClientTransport
       | undefined;
-    let closingTransport: typeof transport;
     let closePromise: Promise<void> | undefined;
-    const close = () => {
-      if (!closePromise || closingTransport !== transport) {
-        closingTransport = transport;
-        closePromise = this.closeConnection(client, transport);
-      }
-      return closePromise;
-    };
+    const close = () => (closePromise ??= this.closeConnection(client, transport));
     this.pendingConnections.add(close);
     try {
       const requestOptions = { ...getEffectiveRequestOptions(this.config), signal };
@@ -317,15 +314,12 @@ export class MCPClient {
           await client.connect(transport, requestOptions);
           logger.debug('Connected using Streamable HTTP transport');
         } catch (error) {
+          signal.throwIfAborted();
           logger.debug(
             `Failed to connect to MCP server with Streamable HTTP transport ${serverKey}: ${error}`,
           );
-          // The failed HTTP transport is not stored in the connection maps.
-          // Release it before replacing it with the fallback transport.
-          if (transport) {
-            await transport.close().catch(() => undefined);
-            transport = undefined;
-          }
+          // Cleanup can join this close while SSE fallback is waiting for it.
+          await close();
           signal.throwIfAborted();
           const { SSEClientTransport } = await import('@modelcontextprotocol/sdk/client/sse.js');
           signal.throwIfAborted();
@@ -333,6 +327,9 @@ export class MCPClient {
             new URL(serverUrl),
             hasOptions ? transportOptions : undefined,
           );
+          // Late callbacks from the HTTP transport still belong to its old client.
+          client = createClient();
+          closePromise = undefined;
           await client.connect(transport, requestOptions);
           logger.debug('Connected using SSE transport');
         }
@@ -353,6 +350,7 @@ export class MCPClient {
         }
       }
 
+      signal.throwIfAborted();
       // List available tools
       const toolsResult = await client.listTools(
         undefined, // no pagination params
@@ -396,6 +394,7 @@ export class MCPClient {
         this.tools.delete(serverKey);
       }
       await close();
+      signal.throwIfAborted();
       const errorMessage = error instanceof Error ? error.message : String(error);
       if (this.isDebugEnabled) {
         logger.error(`Failed to connect to MCP server ${serverKey}: ${errorMessage}`);
@@ -410,10 +409,14 @@ export class MCPClient {
     client: Client,
     transport?: StdioClientTransport | SSEClientTransport | StreamableHTTPClientTransport,
   ): Promise<void> {
-    // A transport close failure must not skip closing the client.
+    // Startup cancellation stops the handshake. Teardown keeps its own deadline.
+    const signal = AbortSignal.timeout(MCP_CLOSE_TIMEOUT_MS);
     for (const resource of [transport, client]) {
+      if (!resource) {
+        continue;
+      }
       try {
-        await resource?.close();
+        await waitForPromiseWithAbort(resource.close(), signal);
       } catch (error) {
         if (this.isDebugEnabled) {
           logger.error(
@@ -546,7 +549,8 @@ export class MCPClient {
 
   private async cleanupInternal(): Promise<void> {
     this.startupController.abort();
-    await Promise.all([...this.pendingConnections].map((close) => close()));
+    const pending = [...this.pendingConnections].map((close) => close());
+    this.pendingConnections.clear();
     const connections = [...this.clients].map(([serverKey, client]) => ({
       client,
       transport: this.transports.get(serverKey),
@@ -554,8 +558,9 @@ export class MCPClient {
     this.clients.clear();
     this.transports.clear();
     this.tools.clear();
-    for (const { client, transport } of connections) {
-      await this.closeConnection(client, transport);
-    }
+    await Promise.all([
+      ...pending,
+      ...connections.map(({ client, transport }) => this.closeConnection(client, transport)),
+    ]);
   }
 }

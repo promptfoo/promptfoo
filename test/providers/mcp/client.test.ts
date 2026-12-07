@@ -3,6 +3,7 @@ import path from 'path';
 import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMcpServerConfig, createMcpServerOptions } from '../../factories/literalFixtures';
+import { createDeferred } from '../../util/utils';
 
 function createSingleToolListResponse() {
   return {
@@ -258,30 +259,81 @@ describe('MCPClient', () => {
       expect(mcpClient.hasInitialized).toBe(false);
     });
 
-    it('closes an unpublished connection and rejects a late handshake', async () => {
-      let connected!: () => void;
-      let started!: () => void;
-      const ready = new Promise<void>((resolve) => {
-        started = resolve;
+    it.each(['settles', 'times out'])(
+      'waits to replace cancelled startup until close %s',
+      async (mode) => {
+        const handshake = createDeferred<void>();
+        const started = createDeferred<void>();
+        const closed = createDeferred<void>();
+        const deadline = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+        mockClient.connect.mockImplementationOnce(() => {
+          started.resolve();
+          return handshake.promise;
+        });
+        mockStdioTransport.close.mockReturnValueOnce(closed.promise);
+        if (mode === 'times out') {
+          mockClient.close.mockReturnValueOnce(closed.promise);
+        }
+        mcpClient = new MCPClient({ server: { command: 'node' } });
+        const rejected = expect(mcpClient.initialize()).rejects.toThrow();
+        await started.promise;
+        let cleaned = false;
+        const cleanup = mcpClient.cleanup().then(() => {
+          cleaned = true;
+        });
+        const restart = mcpClient.initialize();
+        try {
+          await rejected;
+          handshake.resolve();
+          await new Promise<void>((resolve) => setImmediate(resolve));
+
+          expect(cleaned).toBe(false);
+          expect(mockClient.connect).toHaveBeenCalledOnce();
+          expect(mockClient.listTools).not.toHaveBeenCalled();
+          expect(mockClient.close).not.toHaveBeenCalled();
+
+          if (mode === 'times out') {
+            deadline.abort();
+          } else {
+            closed.resolve();
+          }
+          await cleanup;
+          await restart;
+          expect(mockStdioTransport.close).toHaveBeenCalledOnce();
+          expect(mockClient.close).toHaveBeenCalledOnce();
+          expect(mockClient.connect).toHaveBeenCalledTimes(2);
+          expect(mockClient.listTools).toHaveBeenCalledOnce();
+          expect(mcpClient.hasInitialized).toBe(true);
+        } finally {
+          timeout.mockRestore();
+          closed.resolve();
+          await restart;
+          await mcpClient.cleanup();
+        }
+      },
+    );
+
+    it('shares HTTP teardown with cleanup when cancellation interrupts SSE fallback', async () => {
+      const closeStarted = createDeferred<void>();
+      const closed = createDeferred<void>();
+      mockClient.connect.mockRejectedValueOnce(new Error('HTTP initialization failed'));
+      mockStreamableHTTPTransport.close.mockImplementationOnce(() => {
+        closeStarted.resolve();
+        return closed.promise;
       });
-      mockClient.connect.mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            connected = resolve;
-            started();
-          }),
-      );
-      mcpClient = new MCPClient({ server: { command: 'node' } });
-      const startup = mcpClient.initialize();
-      const rejected = expect(startup).rejects.toThrow();
-      await ready;
-      await mcpClient.cleanup();
-      expect(mockStdioTransport.close).toHaveBeenCalledOnce();
-      expect(mockClient.close).toHaveBeenCalledOnce();
-      connected();
+      mcpClient = new MCPClient(createRemoteServerOptions());
+      const rejected = expect(mcpClient.initialize()).rejects.toThrow();
+      await closeStarted.promise;
+
+      const cleanup = mcpClient.cleanup();
+      closed.resolve();
       await rejected;
-      expect(mockClient.listTools).not.toHaveBeenCalled();
-      expect(mcpClient.hasInitialized).toBe(false);
+      await cleanup;
+
+      expect(mockStreamableHTTPTransport.close).toHaveBeenCalledOnce();
+      expect(mockClient.close).toHaveBeenCalledOnce();
+      expect(SSEClientTransport).not.toHaveBeenCalled();
     });
 
     it('aborts OAuth acquisition before any transport starts', async () => {
@@ -1222,6 +1274,22 @@ describe('MCPClient', () => {
   });
 
   describe('cleanup', () => {
+    it('starts closing other servers while the first transport is still closing', async () => {
+      mcpClient = new MCPClient(createMultipleServerOptions());
+      await mcpClient.initialize();
+      const closed = createDeferred<void>();
+      mockStdioTransport.close.mockReturnValueOnce(closed.promise);
+
+      const cleanup = mcpClient.cleanup();
+      try {
+        expect(mockStdioTransport.close).toHaveBeenCalledTimes(2);
+        expect(mcpClient.connectedServers).toEqual([]);
+      } finally {
+        closed.resolve();
+        await cleanup;
+      }
+    });
+
     it('should cleanup all clients', async () => {
       // Reset mocks for this test
       mockClient.connect.mockResolvedValueOnce(undefined);
@@ -1464,6 +1532,7 @@ describe('MCPClient', () => {
       const streamableFetch = vi.mocked(StreamableHTTPClientTransport).mock.calls[0][1]?.fetch;
       expect(streamableFetch).toEqual(expect.any(Function));
       expect(vi.mocked(SSEClientTransport).mock.calls[0][1]?.fetch).toBe(streamableFetch);
+      expect(Client).toHaveBeenCalledTimes(2);
     });
 
     it('returns tool failures without reconnecting or retrying the call', async () => {

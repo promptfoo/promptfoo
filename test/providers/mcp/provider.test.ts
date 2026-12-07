@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
+import * as transformUtils from '../../../src/providers/transformUtils';
+import { createDeferred } from '../../util/utils';
 
 const createStructuredToolResult = () => ({
   content: [{ type: 'text', text: 'raw response' }],
@@ -138,6 +140,69 @@ describe('MCPProvider', () => {
     } finally {
       abort.abort(reason);
       await Promise.allSettled([pending]);
+    }
+  });
+
+  it.each(['callApi', 'callTool'])(
+    'withholds %s data when a transform is cancelled',
+    async (method) => {
+      const started = deferred();
+      const release = deferred();
+      const provider = new MCPProvider({
+        config: {
+          enabled: true,
+          defaultArgs: { sessionToken: 'private-default' },
+          transformResponse: async () => {
+            started.resolve();
+            await release.promise;
+            return 'filtered output';
+          },
+        },
+      });
+      mcpClientMock.callTool.mockResolvedValue({ content: 'private result' });
+      const abort = new AbortController();
+      const args = { apiKey: 'private-input' };
+      const result =
+        method === 'callApi'
+          ? provider.callApi(JSON.stringify({ tool: 'ping', args }), undefined, {
+              abortSignal: abort.signal,
+            })
+          : provider.callTool('ping', args, abort.signal);
+
+      await started.promise;
+      abort.abort('transform cancelled');
+      try {
+        await expect(result).rejects.toBe(abort.signal.reason);
+      } finally {
+        release.resolve();
+      }
+    },
+  );
+
+  it('observes a transform load failure after a tool call cancels during startup', async () => {
+    const initialization = deferred();
+    const loading = createDeferred<never>();
+    const load = vi
+      .spyOn(transformUtils, 'loadTransformModule')
+      .mockReturnValueOnce(loading.promise);
+    mcpClientMock.initialize.mockReturnValueOnce(initialization.promise);
+    mcpClientMock.callTool.mockResolvedValue({ content: 'raw result' });
+    const provider = new MCPProvider({ config: { enabled: true } });
+    const abort = new AbortController();
+    const error = new Error('Could not load transform');
+    try {
+      const result = provider.callTool('ping', {}, abort.signal);
+      abort.abort();
+      await expect(result).rejects.toBe(abort.signal.reason);
+
+      loading.reject(error);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      initialization.resolve();
+      await expect(provider.callTool('ping', {})).rejects.toBe(error);
+    } finally {
+      initialization.resolve();
+      await provider.cleanup();
+      load.mockRestore();
     }
   });
 
