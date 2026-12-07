@@ -11,8 +11,13 @@ import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import type { AddressInfo, Socket } from 'node:net';
 
-import { onTestFinished } from 'vitest';
-import { createTempDir, removeTempDir } from '../../util/utils';
+import { aroundEach, onTestFinished } from 'vitest';
+import { createTempDir, mockProcessEnv, PROXY_ENV_KEYS, removeTempDir } from '../../util/utils';
+
+aroundEach((run) => {
+  const restoreEnv = mockProcessEnv({ NO_PROXY: '127.0.0.1' }, { clearPrefixes: PROXY_ENV_KEYS });
+  return run().finally(restoreEnv);
+});
 
 type Received = {
   url: string;
