@@ -1,240 +1,68 @@
-import chalk from 'chalk';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { TERMINAL_MAX_WIDTH } from '../src/constants';
+import { stripVTControlCharacters } from 'node:util';
+
+import { expect, it } from 'vitest';
 import { generateTable, wrapTable } from '../src/table';
-import { type EvaluateTable, ResultFailureReason } from '../src/types/index';
+import { ResultFailureReason } from '../src/types/index';
+import { convertResultsToTable } from '../src/util/convertEvalResultsToTable';
 import {
   createCompletedPrompt,
-  createEvaluateTable,
-  createEvaluateTableOutput,
-  createEvaluateTableRow,
+  createEvaluateResult,
+  createEvaluateSummaryV2,
 } from './factories/eval';
 
-// Track all created instances and constructor calls
-const mockTableInstances: any[] = [];
-const mockConstructorCalls: any[] = [];
+const { NONE, ASSERT, ERROR } = ResultFailureReason;
+const question = 'I want my user to sign NDA. How can I do that?';
 
-// Create a hoisted mock class for Table - must be an actual class to work with `new`
-const MockTable = vi.hoisted(() => {
-  return class MockTable {
-    push: ReturnType<typeof vi.fn>;
-    toString: ReturnType<typeof vi.fn>;
-    options: object;
-    width: number;
-    length: number;
-    pop: ReturnType<typeof vi.fn>;
+function report() {
+  const results = [
+    { conversation: 'request', output: 'approved', failureReason: NONE },
+    { conversation: [{ user: question }], output: 'reason---answer', failureReason: ASSERT },
+    { conversation: 'retry', output: 'timeout', failureReason: ERROR },
+  ].map(({ conversation, output, failureReason }, testIdx) =>
+    createEvaluateResult({
+      vars: { conversation },
+      response: { output },
+      testIdx,
+      success: failureReason === NONE,
+      failureReason,
+    }),
+  );
+  return convertResultsToTable({
+    version: 4,
+    createdAt: '2025-01-01',
+    config: {},
+    author: null,
+    prompts: [createCompletedPrompt('raw', { label: 'Greeting', provider: 'Echo' })],
+    results: createEvaluateSummaryV2({ results }),
+  });
+}
 
-    constructor(options: any) {
-      mockConstructorCalls.push(options);
-      this.push = vi.fn();
-      this.toString = vi.fn().mockReturnValue('mocked table string');
-      this.options = options || {};
-      this.width = 0;
-      this.length = 0;
-      this.pop = vi.fn();
-      mockTableInstances.push(this);
-    }
-  };
+it('prints each result status and structured conversation under the prompt label (#5886)', () => {
+  const text = stripVTControlCharacters(generateTable(report()));
+  expect(text).toMatch(/conversation.*\[Echo\] Greeting/);
+  expect(text).toMatch(/request.*\[PASS\] approved/);
+  expect(text).toMatch(/\[FAIL\] reason---answer/);
+  expect(text).toContain('"user": "I want my user');
+  expect(text).toMatch(/retry.*\[ERROR\] timeout/);
 });
 
-vi.mock('cli-table3', () => ({
-  default: MockTable,
-}));
+it('bounds headers, variables, outputs and the number of displayed rows', () => {
+  const text = stripVTControlCharacters(generateTable(report(), 6, 1));
+  expect(text).toContain('con...');
+  expect(text).toContain('[Ec...');
+  expect(text).toContain('req...');
+  expect(text).toContain('[PASS] app...');
+  expect(text).not.toContain('[FAIL]');
+});
 
-describe('table', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    mockTableInstances.length = 0;
-    mockConstructorCalls.length = 0;
-  });
-
-  describe('generateTable', () => {
-    const mockEvaluateTable: EvaluateTable = createEvaluateTable({
-      head: {
-        vars: ['var1', 'var2'],
-        prompts: [
-          createCompletedPrompt('test prompt', {
-            provider: 'test-provider',
-            label: 'test-label',
-            id: 'test-id',
-            display: 'test display',
-            config: {},
-            metrics: undefined,
-          }),
-        ],
-      },
-      body: [
-        createEvaluateTableRow({
-          vars: ['value1', 'value2'],
-          outputs: [createEvaluateTableOutput({ text: 'passing test' })],
-          testIdx: 0,
-        }),
-        createEvaluateTableRow({
-          vars: ['value3', 'value4'],
-          outputs: [
-            createEvaluateTableOutput({
-              pass: false,
-              score: 0,
-              text: 'failing test',
-              failureReason: ResultFailureReason.ASSERT,
-            }),
-          ],
-          testIdx: 1,
-        }),
-      ],
-    });
-
-    it('should generate table with correct headers', () => {
-      generateTable(mockEvaluateTable);
-
-      expect(mockConstructorCalls[0]).toEqual({
-        head: ['var1', 'var2', '[test-provider] test-label'],
-        colWidths: expect.any(Array),
-        wordWrap: true,
-        wrapOnWordBoundary: true,
-        style: { head: ['blue', 'bold'] },
-      });
-    });
-
-    it('should handle passing and failing rows correctly', () => {
-      generateTable(mockEvaluateTable);
-
-      const table = mockTableInstances[0];
-      expect(table.push).toHaveBeenCalledWith([
-        'value1',
-        'value2',
-        chalk.green('[PASS] ') + 'passing test',
-      ]);
-
-      expect(table.push).toHaveBeenCalledWith([
-        'value3',
-        'value4',
-        chalk.red('[FAIL] ') + chalk.red.bold('failing test'),
-      ]);
-    });
-
-    it('should respect maxRows parameter', () => {
-      generateTable(mockEvaluateTable, 250, 1);
-
-      const table = mockTableInstances[0];
-      expect(table.push).toHaveBeenCalledTimes(1);
-    });
-
-    it('should respect tableCellMaxLength parameter', () => {
-      const longText = 'a'.repeat(300);
-      const shortMaxLength = 10;
-
-      const testTable: EvaluateTable = createEvaluateTable({
-        head: { vars: [longText], prompts: [] },
-        body: [
-          createEvaluateTableRow({
-            vars: [longText],
-            outputs: [createEvaluateTableOutput({ text: 'test' })],
-          }),
-        ],
-      });
-
-      generateTable(testTable, shortMaxLength);
-
-      expect(mockConstructorCalls[0]).toEqual(
-        expect.objectContaining({
-          head: [expect.stringMatching(/^a{7}\.{3}$/)],
-        }),
-      );
-    });
-  });
-
-  describe('wrapTable', () => {
-    it('should return message when no rows provided', () => {
-      const result = wrapTable([]);
-      expect(result).toBe('No data to display');
-    });
-
-    it('should create table with correct headers and data', () => {
-      const rows = [
-        { col1: 'value1', col2: 'value2' },
-        { col1: 'value3', col2: 'value4' },
-      ];
-
-      wrapTable(rows);
-
-      expect(mockConstructorCalls[0]).toEqual({
-        head: ['col1', 'col2'],
-        colWidths: expect.any(Array),
-        wordWrap: true,
-        wrapOnWordBoundary: true,
-      });
-
-      const table = mockTableInstances[0];
-      expect(table.push).toHaveBeenCalledWith(['value1', 'value2']);
-      expect(table.push).toHaveBeenCalledWith(['value3', 'value4']);
-    });
-
-    it('should create table with custom column widths', () => {
-      const rows = [
-        { col1: 'value1', col2: 'value2', col3: 'value3' },
-        { col1: 'value4', col2: 'value5', col3: 'value6' },
-      ];
-      const columnWidths = {
-        col1: 10,
-        col2: 20,
-        col3: 15,
-      };
-
-      wrapTable(rows, columnWidths);
-
-      expect(mockConstructorCalls[0]).toEqual({
-        head: ['col1', 'col2', 'col3'],
-        colWidths: [10, 20, 15],
-        wordWrap: true,
-        wrapOnWordBoundary: true,
-      });
-
-      const table = mockTableInstances[0];
-      expect(table.push).toHaveBeenCalledWith(['value1', 'value2', 'value3']);
-      expect(table.push).toHaveBeenCalledWith(['value4', 'value5', 'value6']);
-    });
-
-    it('should use default width for columns not specified in columnWidths', () => {
-      const rows = [{ col1: 'value1', col2: 'value2', col3: 'value3' }];
-      const columnWidths = {
-        col1: 10,
-        // col2 not specified
-        col3: 15,
-      };
-
-      wrapTable(rows, columnWidths);
-
-      const defaultWidth = Math.floor(TERMINAL_MAX_WIDTH / 3); // 3 columns
-      expect(mockConstructorCalls[0]).toEqual({
-        head: ['col1', 'col2', 'col3'],
-        colWidths: [10, defaultWidth, 15],
-        wordWrap: true,
-        wrapOnWordBoundary: true,
-      });
-    });
-
-    it('should return a string representation of the table', () => {
-      const rows = [
-        { col1: 'value1', col2: 'value2' },
-        { col1: 'value3', col2: 'value4' },
-      ];
-
-      const result = wrapTable(rows);
-
-      expect(typeof result).toBe('string');
-      expect(result).toBe('mocked table string');
-      const table = mockTableInstances[0];
-      expect(table.toString).toHaveBeenCalled();
-    });
-
-    it('should return string for single row', () => {
-      const rows = [{ name: 'John', age: 30 }];
-
-      const result = wrapTable(rows);
-
-      expect(typeof result).toBe('string');
-      expect(result).toBe('mocked table string');
-    });
-  });
+it('wraps a narrow column at word boundaries while using the default width for its neighbor', () => {
+  const rows = [
+    { title: 'alpha bravo', other: 'unbroken phrase' },
+    { title: 'later', other: 42 },
+  ];
+  const text = stripVTControlCharacters(wrapTable(rows, { title: 10 }));
+  expect(text).toMatch(/title.*other/);
+  expect(text).toMatch(/alpha.*unbroken phrase.*\n.*bravo/);
+  expect(text).toMatch(/later.*42/);
+  expect(wrapTable([])).toBe('No data to display');
 });

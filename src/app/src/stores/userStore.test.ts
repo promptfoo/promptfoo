@@ -1,247 +1,91 @@
-import { callApi, fetchUserId } from '@app/utils/api';
-import { act } from '@testing-library/react';
-import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { useUserStore } from './userStore';
 
-vi.mock('@app/utils/api', () => ({
-  callApi: vi.fn(),
-  fetchUserEmail: vi.fn(() => Promise.resolve('test@example.com')),
-  fetchUserId: vi.fn(),
-  updateEvalAuthor: vi.fn(() => Promise.resolve({})),
-}));
+const state = useUserStore.getState;
+const account = { email: 'someone@example.com', userId: '00123' };
+const signedOut = { email: null, userId: null, isLoading: false };
 
-const mockedCallApi = callApi as Mock;
-const mockedFetchUserId = fetchUserId as Mock;
+afterEach(() => useUserStore.setState(useUserStore.getInitialState(), true));
 
-describe('useUserStore', () => {
-  const initialState = useUserStore.getState();
+it('loads and caches the email and user ID independently', async () => {
+  const fetchApi = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ id: account.userId }))
+    .mockResolvedValueOnce(Response.json({ email: account.email }));
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    useUserStore.setState(initialState, true);
-  });
+  expect(state()).toMatchObject({ email: null, userId: null, isLoading: true });
+  await state().fetchUserId();
+  expect(state()).toMatchObject({ email: null, userId: account.userId });
+  await state().fetchUserId();
+  await state().fetchEmail();
+  expect(state()).toMatchObject({ ...account, isLoading: false });
+  await state().fetchEmail();
 
-  const verifyInitialState = () => {
-    expect(useUserStore.getState().email).toBeNull();
-    expect(useUserStore.getState().isLoading).toBe(true);
-  };
+  expect(fetchApi.mock.calls).toEqual([
+    ['/api/user/id', { method: 'GET' }],
+    ['/api/user/email', { cache: 'no-store' }],
+  ]);
+  expect(state()).toMatchObject(account);
+});
 
-  const verifyEmailApiCall = () => {
-    expect(mockedCallApi).toHaveBeenCalledTimes(1);
-    expect(mockedCallApi).toHaveBeenCalledWith('/user/email', { cache: 'no-store' });
-  };
+it('finishes loading without requesting an email set by login', async () => {
+  const fetchApi = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+  state().setEmail(account.email);
+  await state().fetchEmail();
+  expect(fetchApi).not.toHaveBeenCalled();
+  expect(state()).toMatchObject({ email: account.email, isLoading: false });
+});
 
-  const verifyEmailState = (expectedEmail: string | null) => {
-    expect(useUserStore.getState().email).toBe(expectedEmail);
-  };
+it.each([
+  [
+    'HTTP error',
+    async () => Response.json({ email: account.email, id: account.userId }, { status: 403 }),
+  ],
+  ['invalid JSON', async () => new Response('invalid JSON')],
+  [
+    'network error',
+    async () => {
+      throw new Error('offline');
+    },
+  ],
+] as const)('finishes loading without identifying the user after %s', async (_failure, respond) => {
+  const fetchApi = vi.spyOn(globalThis, 'fetch').mockImplementation(respond);
+  await state().fetchEmail();
+  await state().fetchUserId();
+  expect(fetchApi).toHaveBeenCalledTimes(2);
+  expect(state()).toMatchObject(signedOut);
+});
 
-  const verifyUserIdState = (expectedUserId: string | null) => {
-    expect(useUserStore.getState().userId).toBe(expectedUserId);
-  };
+it('treats an empty user ID as unavailable', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ id: '' }));
+  await state().fetchUserId();
+  expect(state().userId).toBeNull();
+});
 
-  describe('fetchEmail', () => {
-    it.each([
-      {
-        name: 'successful response with email',
-        mockSetup: () => {
-          const testEmail = 'user@example.com';
-          mockedCallApi.mockResolvedValue({
-            ok: true,
-            json: vi.fn().mockResolvedValue({ email: testEmail }),
-          });
-          return { expectedEmail: testEmail };
-        },
-      },
-      {
-        name: 'non-200 status code (e.g. 500)',
-        mockSetup: () => {
-          mockedCallApi.mockResolvedValue({
-            ok: false,
-            status: 500,
-          });
-          return { expectedEmail: null };
-        },
-      },
-      {
-        name: 'successful response but with invalid JSON',
-        mockSetup: () => {
-          mockedCallApi.mockResolvedValue({
-            ok: true,
-            json: vi.fn().mockRejectedValue(new Error('Invalid JSON')),
-          });
-          return { expectedEmail: null };
-        },
-      },
-      {
-        name: 'non-404 error',
-        mockSetup: () => {
-          const errorMessage = 'Failed to fetch user email';
-          mockedCallApi.mockRejectedValue(new Error(errorMessage));
-          return { expectedEmail: null };
-        },
-      },
-    ])('should handle $name correctly', async ({ mockSetup }) => {
-      verifyInitialState();
-      const { expectedEmail } = mockSetup();
+it('clears the local identity synchronously', () => {
+  state().setEmail(account.email);
+  state().setUserId(account.userId);
+  expect(state()).toMatchObject(account);
+  state().clearUser();
+  expect(state()).toMatchObject(signedOut);
+});
 
-      await act(async () => {
-        await useUserStore.getState().fetchEmail();
-      });
-
-      const state = useUserStore.getState();
-      expect(state.email).toBe(expectedEmail);
-      expect(state.isLoading).toBe(false);
-      verifyEmailApiCall();
-    });
-
-    it('should return early when email is already set', async () => {
-      const initialEmail = 'existing@example.com';
-      useUserStore.setState({ email: initialEmail });
-      expect(useUserStore.getState().email).toBe(initialEmail);
-
-      await act(async () => {
-        await useUserStore.getState().fetchEmail();
-      });
-
-      expect(mockedCallApi).not.toHaveBeenCalled();
-      expect(useUserStore.getState().email).toBe(initialEmail);
-    });
-  });
-
-  describe('fetchUserId', () => {
-    it('should set userId when fetchUserId is called and fetchUserId resolves successfully', async () => {
-      verifyUserIdState(null);
-      const testUserId = 'test-user-id';
-      mockedFetchUserId.mockResolvedValue(testUserId);
-
-      await act(async () => {
-        await useUserStore.getState().fetchUserId();
-      });
-
-      verifyUserIdState(testUserId);
-    });
-
-    it('should not make an API call if userId is already present in the state', async () => {
-      const existingUserId = 'some-user-id';
-      useUserStore.setState({ userId: existingUserId });
-
-      await act(async () => {
-        await useUserStore.getState().fetchUserId();
-      });
-
-      expect(mockedFetchUserId).not.toHaveBeenCalled();
-    });
-
-    it('should set userId to null when fetchUserId resolves with an empty string', async () => {
-      verifyUserIdState(null);
-      mockedFetchUserId.mockResolvedValue('');
-
-      await act(async () => {
-        await useUserStore.getState().fetchUserId();
-      });
-
-      verifyUserIdState(null);
-    });
-  });
-
-  describe('setEmail', () => {
-    it('should update the email state when setEmail is called with a valid email string', () => {
-      const testEmail = 'test@example.com';
-
-      act(() => {
-        useUserStore.getState().setEmail(testEmail);
-      });
-
-      expect(useUserStore.getState().email).toBe(testEmail);
-    });
-  });
-
-  describe('setUserId', () => {
-    it('should update the userId state when setUserId is called with a valid userId string', () => {
-      const testUserId = 'test-user-id';
-
-      verifyUserIdState(null);
-
-      act(() => {
-        useUserStore.getState().setUserId(testUserId);
-      });
-
-      verifyUserIdState(testUserId);
-    });
-  });
-
-  describe('logout', () => {
-    it('should clear user state on successful logout', async () => {
-      // Set initial state
-      useUserStore.getState().setEmail('test@example.com');
-      useUserStore.getState().setUserId('test-user-id');
-
-      verifyEmailState('test@example.com');
-      verifyUserIdState('test-user-id');
-
-      mockedCallApi.mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ success: true }),
-      });
-
-      await act(async () => {
-        await useUserStore.getState().logout();
-      });
-
-      verifyEmailState(null);
-      verifyUserIdState(null);
-      expect(useUserStore.getState().isLoading).toBe(false);
-    });
-
-    it('should clear user state even on logout API failure', async () => {
-      // Set initial state
-      useUserStore.getState().setEmail('test@example.com');
-      useUserStore.getState().setUserId('test-user-id');
-
-      mockedCallApi.mockResolvedValue({
-        ok: false,
-        status: 500,
-      });
-
-      await act(async () => {
-        await useUserStore.getState().logout();
-      });
-
-      // Should still clear state even if API call fails
-      verifyEmailState(null);
-      verifyUserIdState(null);
-      expect(useUserStore.getState().isLoading).toBe(false);
-    });
-
-    it('should clear user state on logout network error', async () => {
-      // Set initial state
-      useUserStore.getState().setEmail('test@example.com');
-
-      mockedCallApi.mockRejectedValue(new Error('Network error'));
-
-      await act(async () => {
-        await useUserStore.getState().logout();
-      });
-
-      // Should clear state even on network error
-      verifyEmailState(null);
-      verifyUserIdState(null);
-    });
-  });
-
-  describe('clearUser', () => {
-    it('should immediately clear user state', () => {
-      // Set initial state
-      useUserStore.getState().setEmail('test@example.com');
-      useUserStore.getState().setUserId('test-user-id');
-
-      act(() => {
-        useUserStore.getState().clearUser();
-      });
-
-      verifyEmailState(null);
-      verifyUserIdState(null);
-      expect(useUserStore.getState().isLoading).toBe(false);
-    });
-  });
+it.each([
+  ['success', async () => new Response()],
+  ['HTTP error', async () => new Response(null, { status: 500 })],
+  [
+    'network error',
+    async () => {
+      throw new Error('offline');
+    },
+  ],
+] as const)('posts logout and clears both local identifiers on %s', async (_outcome, respond) => {
+  const fetchApi = vi.spyOn(globalThis, 'fetch').mockImplementation(respond);
+  useUserStore.setState(account);
+  await state().logout();
+  expect(fetchApi).toHaveBeenCalledExactlyOnceWith(
+    '/api/user/logout',
+    expect.objectContaining({ method: 'POST' }),
+  );
+  expect(state()).toMatchObject(signedOut);
 });

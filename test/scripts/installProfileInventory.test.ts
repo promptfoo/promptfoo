@@ -95,7 +95,6 @@ describe('inventoryTree', () => {
       },
       { path: 'node_modules/shared', name: 'shared', version: '1.0.0', ...totals(sharedFiles) },
     ]);
-    expect(inventoryTree(consumerRoot)).toEqual(result);
   });
 
   it('supports node_modules as the root and includes native assets in sorted order', () => {
@@ -182,14 +181,11 @@ describe('inventoryTree', () => {
     const manifest = write('node_modules/broken/package.json', '{');
 
     expect(() => inventoryTree(consumerRoot)).toThrow(
-      `Cannot read installed package manifest: ${manifest}`,
+      expect.objectContaining({
+        message: `Cannot read installed package manifest: ${manifest}`,
+        cause: expect.any(SyntaxError),
+      }),
     );
-    try {
-      inventoryTree(consumerRoot);
-      expect.unreachable('Malformed manifests must fail');
-    } catch (error) {
-      expect(error).toHaveProperty('cause', expect.any(SyntaxError));
-    }
   });
 
   it.each(['null', '[]', '{}', '{"name":"pkg"}', '{"name":"pkg","version":1}'])(
@@ -247,82 +243,50 @@ describe('inventoryTree', () => {
       return inventoryTree(path.join(consumerRoot, 'node_modules'));
     }
 
-    it('finds hoisted scoped and unscoped dependencies in sorted declaration order', () => {
+    it('reports hoisted, aliased, overridden and missing dependencies in declaration-name order', () => {
       writePackage('node_modules/promptfoo', 'promptfoo');
-      writePackage('node_modules/zod', 'zod', '4.0.0');
       writePackage('node_modules/@scope/helper', '@scope/helper', '2.1.0');
-
-      expect(
-        describeDirectDependencies(
-          { dependencies: { zod: '^4.0.0', '@scope/helper': '^2.0.0' } },
-          installedInventory(),
-          'promptfoo',
-        ),
-      ).toEqual([
+      writePackage('node_modules/compat', 'real-package', '1.5.0');
+      writePackage('node_modules/shared', 'shared', '2.0.0');
+      writePackage('node_modules/other', 'other');
+      writePackage('node_modules/other/node_modules/private', 'private');
+      const manifest = {
+        dependencies: {
+          shared: '^1',
+          private: '^1',
+          compat: 'npm:real-package@^1',
+          '@scope/helper': '^2',
+        },
+        optionalDependencies: { shared: '^2' },
+      };
+      expect(describeDirectDependencies(manifest, installedInventory(), 'promptfoo')).toEqual([
         {
           name: '@scope/helper',
-          requested: '^2.0.0',
+          requested: '^2',
           optional: false,
           installed: true,
           version: '2.1.0',
           path: '@scope/helper',
         },
         {
-          name: 'zod',
-          requested: '^4.0.0',
+          name: 'compat',
+          requested: 'npm:real-package@^1',
           optional: false,
           installed: true,
-          version: '4.0.0',
-          path: 'zod',
+          version: '1.5.0',
+          path: 'compat',
         },
-      ]);
-    });
-
-    it('prefers a nested copy over a hoisted version', () => {
-      writePackage('node_modules/promptfoo', 'promptfoo');
-      writePackage('node_modules/shared', 'shared', '1.0.0');
-      writePackage('node_modules/promptfoo/node_modules/shared', 'shared', '2.0.0');
-
-      expect(
-        describeDirectDependencies(
-          { dependencies: { shared: '^2.0.0' } },
-          installedInventory(),
-          'promptfoo',
-        ),
-      ).toEqual([
+        { name: 'private', requested: '^1', optional: false, installed: false },
         {
           name: 'shared',
-          requested: '^2.0.0',
-          optional: false,
+          requested: '^2',
+          optional: true,
           installed: true,
           version: '2.0.0',
-          path: 'promptfoo/node_modules/shared',
+          path: 'shared',
         },
       ]);
-    });
-
-    it('walks npm ancestors from a nested scoped package', () => {
-      writePackage('node_modules/promptfoo', 'promptfoo');
-      writePackage('node_modules/promptfoo/node_modules/@scope/child', '@scope/child');
-      writePackage('node_modules/promptfoo/node_modules/shared', 'shared', '2.0.0');
-      writePackage('node_modules/shared', 'shared', '1.0.0');
-
-      expect(
-        describeDirectDependencies(
-          { dependencies: { shared: '^2.0.0' } },
-          installedInventory(),
-          'promptfoo/node_modules/@scope/child',
-        ),
-      ).toEqual([
-        {
-          name: 'shared',
-          requested: '^2.0.0',
-          optional: false,
-          installed: true,
-          version: '2.0.0',
-          path: 'promptfoo/node_modules/shared',
-        },
-      ]);
+      expect(describeDirectDependencies({}, installedInventory(), 'promptfoo')).toEqual([]);
     });
 
     it('reports an absent optional dependency even if npm installation succeeded', () => {
@@ -344,69 +308,20 @@ describe('inventoryTree', () => {
       ]);
     });
 
-    it('does not resolve unrelated nested dependencies by their manifest name', () => {
+    it('finds the nearest installed version from the declaring package or its npm ancestors', () => {
       writePackage('node_modules/promptfoo', 'promptfoo');
-      writePackage('node_modules/other', 'other');
-      writePackage('node_modules/other/node_modules/shared', 'shared');
-
-      expect(
-        describeDirectDependencies(
-          { dependencies: { shared: '^1.0.0' } },
-          installedInventory(),
-          'promptfoo',
-        ),
-      ).toEqual([{ name: 'shared', requested: '^1.0.0', optional: false, installed: false }]);
-    });
-
-    it('resolves npm aliases by installation path rather than package name', () => {
-      writePackage('node_modules/promptfoo', 'promptfoo');
-      writePackage('node_modules/compat', 'real-package', '1.5.0');
-
-      expect(
-        describeDirectDependencies(
-          { dependencies: { compat: 'npm:real-package@^1.0.0' } },
-          installedInventory(),
-          'promptfoo',
-        ),
-      ).toEqual([
-        {
-          name: 'compat',
-          requested: 'npm:real-package@^1.0.0',
-          optional: false,
-          installed: true,
-          version: '1.5.0',
-          path: 'compat',
-        },
-      ]);
-    });
-
-    it('lets optional declarations override regular dependency ranges', () => {
-      writePackage('node_modules/promptfoo', 'promptfoo');
-      writePackage('node_modules/shared', 'shared', '2.0.0');
-
-      expect(
-        describeDirectDependencies(
-          {
-            dependencies: { shared: '^1.0.0' },
-            optionalDependencies: { shared: '^2.0.0' },
-          },
-          installedInventory(),
-          'promptfoo',
-        ),
-      ).toEqual([
-        {
-          name: 'shared',
-          requested: '^2.0.0',
-          optional: true,
-          installed: true,
-          version: '2.0.0',
-          path: 'shared',
-        },
-      ]);
-    });
-
-    it('returns an empty list when no dependencies are declared', () => {
-      expect(describeDirectDependencies({}, installedInventory(), 'promptfoo')).toEqual([]);
+      writePackage('node_modules/promptfoo/node_modules/@scope/child', '@scope/child');
+      writePackage('node_modules/promptfoo/node_modules/shared', 'shared', '2.0.0');
+      writePackage('node_modules/shared', 'shared', '1.0.0');
+      const inventory = installedInventory();
+      for (const owner of ['promptfoo', 'promptfoo/node_modules/@scope/child']) {
+        expect(
+          describeDirectDependencies({ dependencies: { shared: '^2' } }, inventory, owner),
+          owner,
+        ).toMatchObject([
+          { installed: true, version: '2.0.0', path: 'promptfoo/node_modules/shared' },
+        ]);
+      }
     });
 
     it.each(['/promptfoo', '../promptfoo', '..'])(

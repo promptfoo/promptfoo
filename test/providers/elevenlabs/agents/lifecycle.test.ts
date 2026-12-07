@@ -1,324 +1,219 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ElevenLabsAgentsProvider } from '../../../../src/providers/elevenlabs/agents';
-import { ElevenLabsAPIError } from '../../../../src/providers/elevenlabs/errors';
-import { ProviderRegistry, providerRegistry } from '../../../../src/providers/providerRegistry';
+import { ProviderRegistry } from '../../../../src/providers/providerRegistry';
+import { createDeferred } from '../../../util/utils';
+import { mockHttp } from '../../mockHttp';
 
-const client = vi.hoisted(() => ({ post: vi.fn(), delete: vi.fn() }));
-vi.mock('../../../../src/providers/elevenlabs/client', () => ({
-  ElevenLabsClient: class {
-    post = client.post;
-    delete = client.delete;
+// Process shutdown is terminal. Each test needs its own registry.
+let registry: ProviderRegistry;
+vi.mock('../../../../src/providers/providerRegistry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/providers/providerRegistry')>()),
+  get providerRegistry() {
+    return registry;
   },
 }));
-vi.mock('../../../../src/logger');
 
-beforeEach(() => {
-  let nextId = 0;
-  client.post
-    .mockReset()
-    .mockImplementation(async (path: string) =>
-      path.endsWith('/create')
-        ? { agent_id: `owned-${++nextId}` }
-        : { status: 'completed', simulated_conversation: [] },
-    );
-  client.delete.mockReset().mockResolvedValue(undefined);
-});
-afterEach(async () => {
-  await providerRegistry.shutdownAll();
-  vi.restoreAllMocks();
-});
-
-const createProvider = () =>
-  new ElevenLabsAgentsProvider('agent', {
-    config: { apiKey: 'fixture', agentConfig: { prompt: 'hello' } },
+function createProvider(agentId?: string) {
+  return new ElevenLabsAgentsProvider('agent', {
+    config: { apiKey: 'secret', agentId, agentConfig: { name: 'Desk', prompt: 'Give advice' } },
   });
+}
 
-describe('ephemeral agent lifecycle', () => {
-  it.each([
-    { recovered: true, terminal: true },
-    { recovered: false, terminal: true },
-    { recovered: false, terminal: false },
-  ])(
-    'retries failed idle deletion once at shutdown ($recovered, terminal=$terminal)',
-    async ({ recovered, terminal }) => {
-      const registry = new ProviderRegistry(false);
-      vi.spyOn(providerRegistry, 'register').mockImplementation(registry.register.bind(registry));
-      vi.spyOn(providerRegistry, 'unregister').mockImplementation(
-        registry.unregister.bind(registry),
+const root = '/v1/convai/agents/';
+function path(request: Request) {
+  return new URL(request.url).pathname.replace(root, '');
+}
+
+function untilAbort(request: Request) {
+  return new Promise<Response>((_, reject) => {
+    request.signal.throwIfAborted();
+    request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
+  });
+}
+
+describe('ephemeral ElevenLabs agents', () => {
+  const send = mockHttp('ELEVENLABS_');
+  let nextId: number;
+  const deleteAgent = vi.fn<(request: Request) => Promise<Response>>();
+  const simulate = vi.fn<(request: Request) => Promise<Response>>();
+  const create = vi.fn<(request: Request) => Promise<Response>>();
+  beforeEach(() => {
+    registry = new ProviderRegistry(false);
+    nextId = 0;
+    deleteAgent.mockReset().mockImplementation(async () => new Response(null, { status: 204 }));
+    simulate
+      .mockReset()
+      .mockImplementation(async () =>
+        Response.json({ status: 'completed', simulated_conversation: [] }),
       );
-      vi.spyOn(providerRegistry, 'useResource').mockImplementation(
-        registry.useResource.bind(registry),
-      );
-      vi.spyOn(providerRegistry, 'throwIfResourceUseAborted').mockImplementation(
-        registry.throwIfResourceUseAborted.bind(registry),
-      );
-      vi.spyOn(providerRegistry, 'retainForProcessShutdown').mockImplementation(
-        registry.retainForProcessShutdown.bind(registry),
-      );
-      client.delete.mockRejectedValue(new Error('unavailable'));
-      const provider = createProvider();
-      await registry.withEvaluation(() =>
-        registry.withProvider(provider, () => provider.callApi('hello')),
-      );
-      expect(client.delete).toHaveBeenCalledOnce();
-      if (recovered) {
-        client.delete.mockResolvedValue(undefined);
+    create
+      .mockReset()
+      .mockImplementation(async () => Response.json({ agent_id: 'owned-' + ++nextId }));
+    send.mockImplementation(async (request) => {
+      if (request.method === 'DELETE') {
+        return deleteAgent(request);
       }
-      await (terminal ? registry.shutdownForProcess() : registry.shutdownAll());
-      expect(client.delete.mock.calls.map(([path]) => path)).toEqual([
-        '/convai/agents/owned-1',
-        '/convai/agents/owned-1',
-      ]);
-      await (terminal ? registry.shutdownForProcess() : registry.shutdownAll());
-      expect(client.delete).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  it('aborts pending creation during cleanup and can create a new agent later', async () => {
-    let creationStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      creationStarted = resolve;
+      if (request.method === 'POST' && path(request) === 'create') {
+        return create(request);
+      }
+      if (request.method === 'POST' && path(request).endsWith('/simulate-conversation')) {
+        return simulate(request);
+      }
+      return new Response('unexpected route', { status: 400 });
     });
-    client.post.mockImplementationOnce(
-      (_path: string, _body: unknown, options: { signal: AbortSignal }) =>
-        new Promise((_resolve, reject) => {
-          creationStarted();
-          options.signal.addEventListener('abort', () => reject(options.signal.reason), {
-            once: true,
-          });
-        }),
-    );
-    const provider = createProvider();
-    const call = provider.callApi('hello');
-    await started;
-    await provider.cleanup();
-    expect((await call).error).toContain('aborted');
-    expect(client.delete).not.toHaveBeenCalled();
-
-    expect(
-      (
-        await providerRegistry.withEvaluation(() =>
-          providerRegistry.withProvider(provider, () => provider.callApi('again')),
-        )
-      ).error,
-    ).toBeUndefined();
-    expect(client.delete).toHaveBeenCalledOnce();
+  });
+  afterEach(async () => {
+    await registry.shutdownAll();
+    vi.restoreAllMocks();
   });
 
-  it('starts a fresh creation when a direct caller retries immediately after cancellation', async () => {
-    let started!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      started = resolve;
+  function deleted() {
+    return deleteAgent.mock.calls.map(([request]) => path(request));
+  }
+  function evaluate(provider: ElevenLabsAgentsProvider) {
+    return registry.withEvaluation(() =>
+      registry.withProvider(provider, () => provider.callApi('hello')),
+    );
+  }
+  function blockNext(target: typeof create) {
+    const started = createDeferred<Request>();
+    target.mockImplementationOnce((request) => {
+      started.resolve(request);
+      return untilAbort(request);
     });
-    client.post.mockImplementationOnce(
-      (_path, _body, options) =>
-        new Promise((_resolve, reject) => {
-          options.signal.addEventListener('abort', () => reject(options.signal.reason), {
-            once: true,
-          });
-          started();
-        }),
-    );
-    const provider = createProvider();
-    const controller = new AbortController();
-    const first = provider.callApi('first', undefined, { abortSignal: controller.signal });
-    await ready;
-    controller.abort();
-    expect((await first).error).toContain('aborted');
-    expect((await provider.callApi('replacement')).error).toBeUndefined();
-    expect(client.post.mock.calls.filter(([path]) => path.endsWith('/create'))).toHaveLength(2);
-  });
+    return started.promise;
+  }
 
-  it('creates a fresh agent after each evaluation, including with a new instance', async () => {
-    const provider = createProvider();
-    for (const current of [provider, provider, createProvider()]) {
-      const result = await providerRegistry.withEvaluation(() =>
-        providerRegistry.withProvider(current, () => current.callApi('hello')),
-      );
-      expect(result.error).toBeUndefined();
-    }
-    expect(client.delete.mock.calls.map(([path]) => path)).toEqual([
-      '/convai/agents/owned-1',
-      '/convai/agents/owned-2',
-      '/convai/agents/owned-3',
-    ]);
-    for (const [, options] of client.delete.mock.calls) {
-      expect(options.signal).toBeInstanceOf(AbortSignal);
-    }
-  });
-
-  it('coalesces creation within an instance but keeps different instances independent', async () => {
+  it('creates one agent per instance in an evaluation and releases it before reuse', async () => {
     const first = createProvider();
-    const second = createProvider();
-    await providerRegistry.withEvaluation(async () => {
+    await registry.withEvaluation(async () => {
       const results = await Promise.all([
         first.callApi('a'),
         first.callApi('b'),
-        second.callApi('c'),
+        createProvider().callApi('c'),
       ]);
       expect(results.map((result) => result.metadata?.agentId)).toEqual([
         'owned-1',
         'owned-1',
         'owned-2',
       ]);
+      expect(deleted()).toEqual([]);
     });
-    expect(client.delete).toHaveBeenCalledTimes(2);
-    expect(client.post.mock.calls.filter(([path]) => path.endsWith('/create'))).toHaveLength(2);
+    expect(await create.mock.calls[0][0].json()).toMatchObject({
+      name: 'Desk',
+      conversation_config: { agent: { prompt: { prompt: 'Give advice' } } },
+    });
+    expect(deleted().sort()).toEqual(['owned-1', 'owned-2']);
+    expect((await evaluate(first)).metadata?.agentId).toBe('owned-3');
+    expect((await evaluate(createProvider())).metadata?.agentId).toBe('owned-4');
+    expect(deleted().slice(2)).toEqual(['owned-3', 'owned-4']);
   });
 
-  it('does not delete a user supplied agent', async () => {
-    const provider = new ElevenLabsAgentsProvider('agent', {
-      config: { apiKey: 'fixture', agentId: 'user-owned' },
-    });
-    await providerRegistry.withEvaluation(() =>
-      providerRegistry.withProvider(provider, () => provider.callApi('hello')),
-    );
-    expect(client.delete).not.toHaveBeenCalled();
+  it('leaves a supplied agent in place after an evaluation', async () => {
+    expect((await evaluate(createProvider('supplied'))).metadata?.agentId).toBe('supplied');
+    expect(send).toHaveBeenCalledOnce();
+    expect(path(simulate.mock.calls[0][0])).toBe('supplied/simulate-conversation');
   });
 
-  it('retries creation after a failed request', async () => {
-    client.post.mockRejectedValueOnce(new Error('creation failed'));
+  it.each(['creation', 'simulation'] as const)(
+    'aborts active %s during cleanup and permits reuse',
+    async (stage) => {
+      const started = blockNext(stage === 'creation' ? create : simulate);
+      const provider = createProvider();
+      const pending = provider.callApi('hello');
+      const request = await started;
+      await provider.cleanup();
+      expect(request.signal.aborted).toBe(true);
+      expect((await pending).error).toContain('aborted');
+      expect(deleted()).toEqual(stage === 'creation' ? [] : ['owned-1']);
+      const replacement = stage === 'creation' ? 'owned-1' : 'owned-2';
+      expect((await evaluate(provider)).metadata?.agentId).toBe(replacement);
+      expect(deleted().at(-1)).toBe(replacement);
+    },
+  );
+
+  it('starts a fresh creation on immediate retry after caller cancellation', async () => {
     const provider = createProvider();
-    expect((await provider.callApi('hello')).error).toContain('creation failed');
-    expect(
-      (
-        await providerRegistry.withEvaluation(() =>
-          providerRegistry.withProvider(provider, () => provider.callApi('again')),
-        )
-      ).error,
-    ).toBeUndefined();
-    expect(client.delete).toHaveBeenCalledOnce();
+    const started = blockNext(create);
+    const controller = new AbortController();
+    const first = provider.callApi('hello', undefined, { abortSignal: controller.signal });
+    const request = await started;
+    controller.abort();
+    expect((await first).error).toContain('aborted');
+    expect((await provider.callApi('again')).metadata?.agentId).toBe('owned-1');
+    expect(request.signal.aborted).toBe(true);
+    expect(create).toHaveBeenCalledTimes(2);
   });
 
-  it('creates a fresh agent while retrying an ambiguous deletion', async () => {
-    client.delete.mockRejectedValueOnce(new Error('temporary failure'));
-    const provider = createProvider();
-    await provider.callApi('hello');
-    await provider.cleanup();
-    expect((await provider.callApi('again')).metadata?.agentId).toBe('owned-2');
-    await provider.cleanup();
-    expect(client.post.mock.calls.filter(([path]) => path.endsWith('/create'))).toHaveLength(2);
-    expect(client.delete.mock.calls.map(([path]) => path)).toEqual([
-      '/convai/agents/owned-1',
-      '/convai/agents/owned-1',
-      '/convai/agents/owned-2',
-    ]);
-  });
-
-  it('aborts a pending simulation during cleanup and permits reuse', async () => {
-    let started!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    client.post
-      .mockImplementationOnce(async () => ({ agent_id: 'owned-1' }))
-      .mockImplementationOnce(
-        (_path, _body, options) =>
-          new Promise((_resolve, reject) => {
-            options.signal.addEventListener('abort', () => reject(options.signal.reason), {
-              once: true,
-            });
-            started();
-          }),
-      );
-    const provider = createProvider();
-    const call = provider.callApi('hello');
-    await ready;
-    await provider.cleanup();
-    expect((await call).error).toContain('aborted');
-    expect(client.delete).toHaveBeenCalledWith('/convai/agents/owned-1', {
-      signal: expect.any(AbortSignal),
-    });
-    expect((await provider.callApi('again')).error).toBeUndefined();
-  });
-
-  it('cancels only the requested simulation when calls share a provider', async () => {
-    let started!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    client.post
-      .mockImplementationOnce(async () => ({ agent_id: 'shared' }))
-      .mockImplementationOnce(
-        (_path, _body, options) =>
-          new Promise((_resolve, reject) => {
-            options.signal.addEventListener('abort', () => reject(options.signal.reason), {
-              once: true,
-            });
-            started();
-          }),
-      );
+  it('cancels only the selected simulation while its sibling uses the same agent', async () => {
+    const started = blockNext(simulate);
     const provider = createProvider();
     const controller = new AbortController();
     const first = provider.callApi('first', undefined, { abortSignal: controller.signal });
-    await ready;
+    const request = await started;
     const second = provider.callApi('second');
     controller.abort();
     expect((await first).error).toContain('aborted');
-    expect((await second).error).toBeUndefined();
-    expect(client.post.mock.calls.filter(([path]) => path.endsWith('/create'))).toHaveLength(1);
+    expect(request.signal.aborted).toBe(true);
+    expect((await second).metadata?.agentId).toBe('owned-1');
+    expect(create).toHaveBeenCalledOnce();
   });
 
-  it('uses one aggregate deadline for retained deletion retries', async () => {
+  it('retries a failed creation in a later evaluation', async () => {
+    create.mockRejectedValueOnce(new Error('request refused'));
     const provider = createProvider();
-    client.delete.mockRejectedValueOnce(new Error('temporary'));
-    await provider.callApi('first');
-    await provider.cleanup();
-    await provider.callApi('second');
-    const controller = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-    client.delete.mockClear().mockImplementation(
-      (_path, options) =>
-        new Promise((_resolve, reject) =>
-          options.signal.addEventListener('abort', () => reject(options.signal.reason), {
-            once: true,
-          }),
-        ),
-    );
-    const cleanup = provider.cleanup();
-    await vi.waitFor(() => expect(client.delete).toHaveBeenCalledTimes(2));
-    expect(timeout).toHaveBeenCalledOnce();
-    expect(client.delete.mock.calls.map(([, options]) => options.signal)).toEqual([
-      controller.signal,
-      controller.signal,
-    ]);
-    controller.abort();
-    await cleanup;
-    client.delete.mockResolvedValue(undefined);
+    expect((await provider.callApi('hello')).error).toContain('request refused');
+    expect((await evaluate(provider)).metadata?.agentId).toBe('owned-1');
+    expect(deleted()).toEqual(['owned-1']);
   });
 
-  it('forgets a retained deletion once the remote agent is already absent', async () => {
-    const provider = createProvider();
-    await provider.callApi('hello');
-    client.delete.mockRejectedValueOnce(new ElevenLabsAPIError('Not found', 404));
-    await provider.cleanup();
-    await provider.cleanup();
-    expect(client.delete).toHaveBeenCalledOnce();
-  });
+  it.each([
+    { shutdown: 'shutdownForProcess', recovered: true },
+    { shutdown: 'shutdownForProcess', recovered: false },
+    { shutdown: 'shutdownAll', recovered: false },
+  ] as const)(
+    'retries failed idle deletion once at $shutdown (recovered=$recovered)',
+    async ({ shutdown, recovered }) => {
+      deleteAgent.mockRejectedValueOnce(new Error('unavailable'));
+      await evaluate(createProvider());
+      expect(deleted()).toEqual(['owned-1']);
+      if (!recovered) {
+        deleteAgent.mockRejectedValueOnce(new Error('still unavailable'));
+      }
+      await registry[shutdown]();
+      await registry[shutdown]();
+      expect(deleted()).toEqual(['owned-1', 'owned-1']);
+    },
+  );
 
-  it('bounds deletion and retains an agent whose deletion timed out', async () => {
-    const controller = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal);
-    client.delete.mockImplementationOnce(
-      (_path: string, options: { signal: AbortSignal }) =>
-        new Promise((_resolve, reject) => {
-          options.signal.addEventListener('abort', () => reject(options.signal.reason), {
-            once: true,
-          });
-        }),
-    );
+  it('forgets an agent once the server reports it missing', async () => {
     const provider = createProvider();
     await provider.callApi('hello');
-    const cleanup = provider.cleanup();
-    await vi.waitFor(() => expect(client.delete).toHaveBeenCalledOnce());
-    controller.abort();
-    await cleanup;
-    expect(AbortSignal.timeout).toHaveBeenCalledWith(5000);
+    deleteAgent.mockResolvedValueOnce(new Response('already absent', { status: 404 }));
     await provider.cleanup();
-    expect(client.delete).toHaveBeenCalledTimes(2);
-    expect(client.delete.mock.calls.map(([path]) => path)).toEqual([
-      '/convai/agents/owned-1',
-      '/convai/agents/owned-1',
-    ]);
+    await provider.cleanup();
+    expect(deleted()).toEqual(['owned-1']);
+  });
+
+  it('bounds retained deletions by one deadline and retries timed-out agents together', async () => {
+    const provider = createProvider();
+    await provider.callApi('hello');
+    deleteAgent.mockRejectedValueOnce(new Error('ambiguous deletion'));
+    await provider.cleanup();
+    expect((await provider.callApi('again')).metadata?.agentId).toBe('owned-2');
+
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const started = [blockNext(deleteAgent), blockNext(deleteAgent)];
+    const pending = provider.cleanup();
+    const requests = await Promise.all(started);
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(5000);
+    deadline.abort();
+    await pending;
+    expect(requests.every((request) => request.signal.aborted)).toBe(true);
+    timeout.mockRestore();
+    await provider.cleanup();
+    await provider.cleanup();
+    expect(deleted()).toEqual(['owned-1', 'owned-1', 'owned-2', 'owned-1', 'owned-2']);
   });
 });

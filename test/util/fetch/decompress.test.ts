@@ -1,111 +1,79 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { type Dispatcher, interceptors } from 'undici';
+import { interceptors } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
+import { HttpProvider } from '../../../src/providers/http';
 import { createDecompressionInterceptor } from '../../../src/util/fetch/decompress';
-
-vi.mock('undici', () => ({ interceptors: { decompress: vi.fn() } }));
+import { clearAgentCache } from '../../../src/util/fetch/index';
+import { PROXY_ENV_KEYS } from '../utils';
 
 const notice = 'DecompressInterceptor is experimental and subject to change';
-const interceptor: Dispatcher.DispatchInterceptor = (dispatch) => dispatch;
+const factory = interceptors.decompress;
 
-describe('createDecompressionInterceptor', () => {
+describe('decompression warnings', () => {
   let emitWarning: MockInstance<typeof process.emitWarning>;
 
   beforeEach(() => {
     emitWarning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-    vi.mocked(interceptors.decompress).mockReset();
-    vi.mocked(interceptors.decompress).mockReturnValue(interceptor);
+    vi.spyOn(interceptors, 'decompress');
   });
 
   afterEach(() => {
+    clearAgentCache();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
-    vi.mocked(interceptors.decompress).mockReset();
   });
 
-  it('keeps response decompression while silencing the synchronous undici notice', () => {
-    vi.mocked(interceptors.decompress).mockImplementation(() => {
-      process.emitWarning(notice, 'ExperimentalWarning');
-      return interceptor;
-    });
+  it.each(['direct', 'proxy', 'provider TLS'])(
+    'silences the decoder notice on a %s request',
+    async (mode) => {
+      for (const key of PROXY_ENV_KEYS) {
+        vi.stubEnv(key, undefined);
+      }
+      if (mode === 'proxy') {
+        vi.stubEnv('HTTPS_PROXY', 'http://proxy.invalid');
+      }
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ready'));
+      vi.mocked(interceptors.decompress).mockImplementation((options) => {
+        process.emitWarning(notice, 'ExperimentalWarning');
+        return factory(options);
+      });
+      const provider = new HttpProvider('https://decoder.invalid/' + mode, {
+        config: { method: 'GET', tls: mode === 'provider TLS' ? {} : undefined, maxRetries: 0 },
+      });
+      expect((await provider.callApi('hello')).output).toBe('ready');
+      expect(interceptors.decompress).toHaveBeenCalledWith({
+        skipErrorResponses: false,
+        maxSize: 64 * 1024 * 1024,
+      });
+      expect(emitWarning).not.toHaveBeenCalledWith(notice, 'ExperimentalWarning');
+      expect(process.emitWarning).toBe(emitWarning);
+    },
+  );
 
-    expect(createDecompressionInterceptor()).toBe(interceptor);
-    expect(interceptors.decompress).toHaveBeenCalledWith({
-      skipErrorResponses: false,
-      maxSize: 64 * 1024 * 1024,
-    });
-    expect(emitWarning).not.toHaveBeenCalled();
-    expect(process.emitWarning).toBe(emitWarning);
-  });
-
-  it.each([
-    ['a different experimental feature', 'ExperimentalWarning'],
-    [notice, 'DeprecationWarning'],
-    [notice, undefined],
-  ] as const)('preserves a different warning message or type: %s (%s)', (message, type) => {
-    vi.mocked(interceptors.decompress).mockImplementation(() => {
-      process.emitWarning(message, type);
-      return interceptor;
-    });
-
-    createDecompressionInterceptor();
-
-    expect(emitWarning).toHaveBeenCalledExactlyOnceWith(message, type);
-    expect(emitWarning.mock.contexts[0]).toBe(process);
-  });
-
-  it('preserves warning Error objects and the options overload', () => {
+  it('forwards unrelated warnings with their receiver and restores the handler on failure', () => {
+    function warningOrigin() {}
     const error = Object.assign(new Error(notice), { name: 'ExperimentalWarning' });
     const options = { type: 'ExperimentalWarning', code: 'ANOTHER_NOTICE', detail: 'details' };
     vi.mocked(interceptors.decompress).mockImplementation(() => {
+      process.emitWarning('another notice', 'ExperimentalWarning', 'ANOTHER_NOTICE', warningOrigin);
+      process.emitWarning(notice, 'DeprecationWarning');
+      process.emitWarning(notice);
       process.emitWarning(error);
       process.emitWarning(notice, options);
-      return interceptor;
-    });
-
-    createDecompressionInterceptor();
-
-    expect(emitWarning).toHaveBeenNthCalledWith(1, error);
-    expect(emitWarning).toHaveBeenNthCalledWith(2, notice, options);
-  });
-
-  it('preserves all positional warning arguments', () => {
-    function warningOrigin() {}
-    vi.mocked(interceptors.decompress).mockImplementation(() => {
-      process.emitWarning('another notice', 'ExperimentalWarning', 'ANOTHER_NOTICE', warningOrigin);
-      return interceptor;
-    });
-
-    createDecompressionInterceptor();
-
-    expect(emitWarning).toHaveBeenCalledExactlyOnceWith(
-      'another notice',
-      'ExperimentalWarning',
-      'ANOTHER_NOTICE',
-      warningOrigin,
-    );
-  });
-
-  it('restores warning delivery after the factory returns', () => {
-    createDecompressionInterceptor();
-    process.emitWarning(notice, 'ExperimentalWarning');
-
-    expect(emitWarning).toHaveBeenCalledExactlyOnceWith(notice, 'ExperimentalWarning');
-    expect(process.emitWarning).toBe(emitWarning);
-  });
-
-  it('restores warning delivery and propagates a factory failure', () => {
-    const error = new Error('Unable to create decompressor');
-    vi.mocked(interceptors.decompress).mockImplementation(() => {
       throw error;
     });
-
     expect(createDecompressionInterceptor).toThrow(error);
     expect(process.emitWarning).toBe(emitWarning);
-
-    process.emitWarning('warning after failure');
-    expect(emitWarning).toHaveBeenCalledExactlyOnceWith('warning after failure');
+    expect(emitWarning.mock.calls).toEqual([
+      ['another notice', 'ExperimentalWarning', 'ANOTHER_NOTICE', warningOrigin],
+      [notice, 'DeprecationWarning'],
+      [notice],
+      [error],
+      [notice, options],
+    ]);
+    expect(emitWarning.mock.contexts[0]).toBe(process);
   });
 
   it('preserves a newer warning handler installed during initialization', () => {
@@ -114,8 +82,9 @@ describe('createDecompressionInterceptor', () => {
       process.emitWarning = replacementEmitWarning;
     });
     vi.mocked(interceptors.decompress).mockImplementation(() => {
+      const decoder = factory();
       process.emitWarning('another notice');
-      return interceptor;
+      return decoder;
     });
 
     createDecompressionInterceptor();

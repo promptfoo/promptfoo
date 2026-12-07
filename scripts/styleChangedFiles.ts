@@ -1,0 +1,59 @@
+import { isUtf8 } from 'node:buffer';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const diff = execFileSync(
+  'git',
+  ['diff', '--name-only', '-z', '--diff-filter=ACMRTUXB', 'origin/main', '--'],
+  { maxBuffer: Infinity },
+);
+if (!isUtf8(diff)) {
+  console.error(
+    'Git returned a filename with invalid UTF-8. Rename it before running this command.',
+  );
+  process.exit(1);
+}
+const changedFiles = diff.toString('utf8').split('\0');
+
+function runOnChangedFiles(cli: string, args: string[], extensions: RegExp) {
+  const files = changedFiles.filter((name) => extensions.test(name));
+  if (!files.length) {
+    return;
+  }
+
+  const entry = fileURLToPath(import.meta.resolve(cli));
+  let start = 0;
+  while (start < files.length) {
+    // Keep large diffs within the Windows command-line limit, allowing room for the executable.
+    let end = start;
+    let argumentLength = 0;
+    while (end < files.length) {
+      argumentLength += files[end].length + 3; // Quotes and a space
+      if (end > start && argumentLength > 24_000) {
+        break;
+      }
+      end++;
+    }
+
+    const { status, error } = spawnSync(
+      process.execPath,
+      [entry, ...args, '--write', '--', ...files.slice(start, end)],
+      { stdio: 'inherit' },
+    );
+    if (error) {
+      throw error;
+    }
+    if (status !== 0) {
+      process.exit(status ?? 1);
+    }
+    start = end;
+  }
+}
+
+const biome = '@biomejs/biome/bin/biome';
+if (process.argv[2] === 'lint') {
+  runOnChangedFiles(biome, ['lint'], /\.(js|ts|tsx)$/);
+} else {
+  runOnChangedFiles(biome, ['check'], /\.(js|jsx|mjs|cjs|ts|tsx|json)$/);
+  runOnChangedFiles('prettier/bin/prettier.cjs', [], /\.(css|scss|html|md|mdc|mdx|yaml|yml)$/);
+}

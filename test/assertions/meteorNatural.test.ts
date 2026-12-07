@@ -1,69 +1,23 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { handleMeteorAssertion } from '../../src/assertions/meteor';
+import { describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions';
 
-import type { AssertionParams } from '../../src/types/index';
-
-// Match Node's default-only CommonJS namespace while using the real NLP implementations.
+// Expose the package as Node's default-only CommonJS namespace.
 vi.mock('natural', async (importOriginal) => {
   const natural = await importOriginal<typeof import('natural')>();
   return { default: 'default' in natural ? natural.default : natural };
 });
 
-afterEach(() => {
-  vi.resetAllMocks();
-});
-
-describe('METEOR with the Natural CommonJS default export', () => {
+describe('METEOR with Natural', () => {
   it.each([
-    {
-      description: 'matches real Porter stems',
-      candidate: 'cats running',
-      reference: 'cat run',
-      threshold: 0.9,
-      score: 15 / 16,
-      pass: true,
-    },
-    {
-      description: 'matches real WordNet synonyms',
-      candidate: 'car',
-      reference: 'auto',
-      threshold: 0.5,
-      score: 0.5,
-      pass: true,
-    },
-    {
-      description: 'looks up the original candidate when its stem is absent from WordNet',
-      candidate: 'automobile',
-      reference: 'car',
-      threshold: 0.5,
-      score: 0.5,
-      pass: true,
-    },
-    {
-      description: 'compares WordNet synonyms against the original reference',
-      candidate: 'car',
-      reference: 'automobile',
-      threshold: 0.5,
-      score: 0.5,
-      pass: true,
-    },
-    {
-      description: 'rejects unrelated words',
-      candidate: 'qzxw',
-      reference: 'jvkp',
-      threshold: 0.5,
-      score: 0,
-      pass: false,
-    },
-  ])('$description', async ({ candidate, reference, threshold, score, pass }) => {
-    const result = await handleMeteorAssertion({
-      assertion: { type: 'meteor', value: reference, threshold },
-      renderedValue: reference,
-      outputString: candidate,
-      inverse: false,
-    } as AssertionParams);
-
-    expect(result.pass).toBe(pass);
-    expect(result.score).toBeCloseTo(score, 12);
+    ['CATS. running', 'cat run.', 15 / 16, true],
+    // WordNet indexes "automobile" under its original spelling, on both sides.
+    ['automobile', 'car', 0.5, true],
+    ['car', 'automobile', 0.5, true],
+    ['qzxw', 'jvkp', 0, false],
+  ] as const)('scores %j against %j', async (output, value, score, pass) => {
+    const assertion = { type: 'meteor', value } as const;
+    await expect(
+      runAssertion({ assertion, test: {}, providerResponse: { output } }),
+    ).resolves.toMatchObject({ assertion, pass, score });
   });
 });

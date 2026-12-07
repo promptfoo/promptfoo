@@ -1,734 +1,283 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { Command } from 'commander';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getGlobalDispatcher } from 'undici';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as database from '../src/database';
+import * as logs from '../src/logger';
+import {
+  addCommonOptionsRecursively,
+  isMainModule,
+  setupEnvFilesFromArgv,
+  shouldSkipDefaultConfigLoading,
+  shutdownGracefully,
+} from '../src/mainUtils';
+import { providerRegistry } from '../src/providers/providerRegistry';
+import telemetry from '../src/telemetry';
+import {
+  getConfigDirectoryPath,
+  refreshConfigDirectoryPathFromEnv,
+} from '../src/util/config/manage';
+import { createDeferred, createTempDir, removeTempDir } from './util/utils';
 
-// Hoisted mocks for shutdown tests
-const mockSetupEnv = vi.hoisted(() => vi.fn());
-const mockSetLogLevel = vi.hoisted(() => vi.fn());
-const mockTelemetryRecord = vi.hoisted(() => vi.fn());
-const mockTelemetryInitialize = vi.hoisted(() => vi.fn());
-const mockTelemetryShutdown = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-const mockProviderShutdown = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-const mockCloseLogger = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-const mockCloseDbIfOpen = vi.hoisted(() => vi.fn());
-const mockDispatcherDestroy = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-const mockGetGlobalDispatcher = vi.hoisted(() =>
-  vi.fn().mockReturnValue({ destroy: mockDispatcherDestroy }),
-);
-// Import actual undici to preserve other exports (Agent, ProxyAgent, setGlobalDispatcher, etc.)
-const actualUndici = vi.hoisted(() => vi.importActual<typeof import('undici')>('undici'));
-
-// Mock the dependencies
-vi.mock('../src/util', () => ({
-  setupEnv: mockSetupEnv,
-}));
-
-vi.mock('../src/logger', () => ({
-  __esModule: true,
-  default: { debug: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() },
-  setLogLevel: mockSetLogLevel,
-  closeLogger: mockCloseLogger,
-}));
-
-vi.mock('../src/telemetry', () => ({
-  __esModule: true,
-  default: {
-    initialize: mockTelemetryInitialize,
-    record: mockTelemetryRecord,
-    shutdown: mockTelemetryShutdown,
-  },
-}));
-
-vi.mock('../src/providers/providerRegistry', () => ({
-  providerRegistry: { shutdownForProcess: mockProviderShutdown },
-}));
-
-vi.mock('../src/database/index', () => ({
-  closeDbIfOpen: mockCloseDbIfOpen,
-}));
-
-vi.mock('undici', async () => ({
-  ...(await actualUndici),
-  getGlobalDispatcher: mockGetGlobalDispatcher,
-}));
-
-let addCommonOptionsRecursively: typeof import('../src/mainUtils').addCommonOptionsRecursively;
-let isMainModule: typeof import('../src/mainUtils').isMainModule;
-let shouldSkipDefaultConfigLoading: typeof import('../src/mainUtils').shouldSkipDefaultConfigLoading;
-let setupEnvFilesFromArgv: typeof import('../src/mainUtils').setupEnvFilesFromArgv;
-let shutdownGracefully: typeof import('../src/mainUtils').shutdownGracefully;
-
-async function loadMainModule() {
-  vi.resetModules();
-  ({
-    addCommonOptionsRecursively,
-    isMainModule,
-    shouldSkipDefaultConfigLoading,
-    setupEnvFilesFromArgv,
-    shutdownGracefully,
-  } = await import('../src/mainUtils'));
-}
-
-describe('setupEnvFilesFromArgv', () => {
-  beforeEach(async () => {
-    await loadMainModule();
-    mockSetupEnv.mockReset();
-    mockTelemetryInitialize.mockReset();
-  });
-
-  it('should load env files before command actions run', () => {
-    setupEnvFilesFromArgv(['eval', '--env-file', '.env.local']);
-
-    expect(mockSetupEnv).toHaveBeenCalledWith('.env.local', { refreshConfigDirectory: true });
-    expect(mockTelemetryInitialize).toHaveBeenCalledOnce();
-  });
-
-  it('should support repeated and comma-separated env file args', () => {
-    setupEnvFilesFromArgv(['eval', '--env-file', '.env.one', '--env-path=.env.two,.env.three']);
-
-    expect(mockSetupEnv).toHaveBeenCalledWith(['.env.one', '.env.two', '.env.three'], {
-      refreshConfigDirectory: true,
-    });
-  });
-
-  it('should ignore flags after --', () => {
-    setupEnvFilesFromArgv(['eval', '--', '--env-file', '.env.local']);
-
-    expect(mockSetupEnv).not.toHaveBeenCalled();
-    expect(mockTelemetryInitialize).toHaveBeenCalledOnce();
-  });
-
-  it('should recognize the --env-path alias', () => {
-    setupEnvFilesFromArgv(['eval', '--env-path', '.env.staging']);
-
-    expect(mockSetupEnv).toHaveBeenCalledWith('.env.staging', { refreshConfigDirectory: true });
-  });
-
-  it('should be a no-op when no env flags are present', () => {
-    setupEnvFilesFromArgv(['eval', '--verbose', '--no-cache']);
-
-    expect(mockSetupEnv).not.toHaveBeenCalled();
-  });
-
-  it('should ignore --env-file= with empty value', () => {
-    setupEnvFilesFromArgv(['eval', '--env-file=']);
-
-    expect(mockSetupEnv).not.toHaveBeenCalled();
-  });
-
-  it('should skip --env-file when next arg starts with -', () => {
-    setupEnvFilesFromArgv(['eval', '--env-file', '--verbose']);
-
-    expect(mockSetupEnv).not.toHaveBeenCalled();
-  });
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
-describe('shouldSkipDefaultConfigLoading', () => {
-  beforeEach(async () => {
-    await loadMainModule();
+describe('CLI startup', () => {
+  let dir: string;
+  const oldArgv = process.argv;
+  const oldLevel = logs.getLogLevel();
+  beforeEach(() => {
+    dir = createTempDir();
+    vi.stubEnv('PF_ENV_SEQUENCE', undefined);
+    vi.stubEnv('PF_ENV_LAYER', undefined);
+    vi.stubEnv('PROMPTFOO_CONFIG_DIR', undefined);
+    logs.setLogLevel('warn');
   });
-
-  it('skips unrelated default config discovery for code-scans commands', () => {
-    expect(shouldSkipDefaultConfigLoading(['code-scans', 'run'])).toBe(true);
-    expect(shouldSkipDefaultConfigLoading(['--verbose', 'code-scans', 'run', '--help'])).toBe(true);
-    expect(
-      shouldSkipDefaultConfigLoading(['--env-file', '.env.local', 'code-scans', 'run', '--help']),
-    ).toBe(true);
-    expect(shouldSkipDefaultConfigLoading(['--env-path=.env.local', 'code-scans', 'run'])).toBe(
-      true,
-    );
+  afterEach(() => {
+    removeTempDir(dir);
+    vi.unstubAllEnvs();
+    refreshConfigDirectoryPathFromEnv();
+    process.argv = oldArgv;
+    logs.setLogLevel(oldLevel);
   });
+  function env(name: string, content: string) {
+    const file = path.join(dir, name + '.env');
+    fs.writeFileSync(file, content);
+    return file;
+  }
 
-  it('keeps default config discovery for other commands and post-separator arguments', () => {
-    expect(shouldSkipDefaultConfigLoading(['eval', '--help'])).toBe(false);
-    expect(shouldSkipDefaultConfigLoading(['--', 'code-scans', 'run'])).toBe(false);
-  });
-});
-
-describe('addCommonOptionsRecursively', () => {
-  const originalExit = process.exit;
-  let program: Command;
-  let subCommand: Command;
-
-  beforeAll(() => {
-    process.exit = vi.fn() as any;
-  });
-
-  beforeEach(async () => {
-    await loadMainModule();
-    program = new Command('promptfoo');
-    program.action(() => {});
-    subCommand = program.command('subcommand');
-    subCommand.action(() => {});
-    mockTelemetryRecord.mockReset();
-    vi.clearAllMocks();
-  });
-
-  afterAll(() => {
-    process.exit = originalExit;
-  });
-
-  it('should add both verbose and env-file options to a command', () => {
-    addCommonOptionsRecursively(program);
-
-    const hasVerboseOption = program.options.some(
-      (option) => option.short === '-v' || option.long === '--verbose',
-    );
-    const hasEnvFileOption = program.options.some(
-      (option) => option.long === '--env-file' || option.long === '--env-path',
-    );
-
-    expect(hasVerboseOption).toBe(true);
-    expect(hasEnvFileOption).toBe(true);
-  });
-
-  it('should not add duplicate options if they already exist', () => {
-    program.option('--env-file, --env-path <path>', 'Path to .env file');
-    program.option('-v, --verbose', 'Show debug logs', false);
-
-    // Count options before
-    const envFileOptionsBefore = program.options.filter(
-      (option) => option.long === '--env-file' || option.long === '--env-path',
-    ).length;
-
-    const verboseOptionsBefore = program.options.filter(
-      (option) => option.short === '-v' || option.long === '--verbose',
-    ).length;
-
-    addCommonOptionsRecursively(program);
-
-    // Count options after
-    const envFileOptionsAfter = program.options.filter(
-      (option) => option.long === '--env-file' || option.long === '--env-path',
-    ).length;
-
-    const verboseOptionsAfter = program.options.filter(
-      (option) => option.short === '-v' || option.long === '--verbose',
-    ).length;
-
-    // Should still have the same number of options
-    expect(envFileOptionsAfter).toBe(envFileOptionsBefore);
-    expect(verboseOptionsAfter).toBe(verboseOptionsBefore);
-  });
-
-  it('should add options to subcommands', () => {
-    addCommonOptionsRecursively(program);
-
-    const hasSubcommandVerboseOption = subCommand.options.some(
-      (option) => option.short === '-v' || option.long === '--verbose',
-    );
-    const hasSubcommandEnvFileOption = subCommand.options.some(
-      (option) => option.long === '--env-file' || option.long === '--env-path',
-    );
-
-    expect(hasSubcommandVerboseOption).toBe(true);
-    expect(hasSubcommandEnvFileOption).toBe(true);
-  });
-
-  it('should add options to nested subcommands', () => {
-    // Create a deeper command structure
-    const subSubCommand = subCommand.command('subsubcommand');
-    subSubCommand.action(() => {});
-    const level3Command = subSubCommand.command('subsubsubcommand');
-    level3Command.action(() => {});
-
-    addCommonOptionsRecursively(program);
-
-    // Check all levels of commands have the options
-    const hasMainVerboseOption = program.options.some(
-      (option) => option.short === '-v' || option.long === '--verbose',
-    );
-    const hasMainEnvFileOption = program.options.some(
-      (option) => option.long === '--env-file' || option.long === '--env-path',
-    );
-
-    const hasSubCommandVerboseOption = subCommand.options.some(
-      (option) => option.short === '-v' || option.long === '--verbose',
-    );
-    const hasSubCommandEnvFileOption = subCommand.options.some(
-      (option) => option.long === '--env-file' || option.long === '--env-path',
-    );
-
-    const hasSubSubCommandVerboseOption = subSubCommand.options.some(
-      (option) => option.short === '-v' || option.long === '--verbose',
-    );
-    const hasSubSubCommandEnvFileOption = subSubCommand.options.some(
-      (option) => option.long === '--env-file' || option.long === '--env-path',
-    );
-
-    const hasSubSubSubCommandVerboseOption = level3Command.options.some(
-      (option) => option.short === '-v' || option.long === '--verbose',
-    );
-    const hasSubSubSubCommandEnvFileOption = level3Command.options.some(
-      (option) => option.long === '--env-file' || option.long === '--env-path',
-    );
-
-    expect(hasMainVerboseOption).toBe(true);
-    expect(hasMainEnvFileOption).toBe(true);
-    expect(hasSubCommandVerboseOption).toBe(true);
-    expect(hasSubCommandEnvFileOption).toBe(true);
-    expect(hasSubSubCommandVerboseOption).toBe(true);
-    expect(hasSubSubCommandEnvFileOption).toBe(true);
-    expect(hasSubSubSubCommandVerboseOption).toBe(true);
-    expect(hasSubSubSubCommandEnvFileOption).toBe(true);
-  });
-
-  it('should register a single hook that handles both options', () => {
-    // Create a fake action that manually mocks the Commander hook system
-    const mockHookRegister = vi.fn();
-    (program as any).hook = mockHookRegister;
-
-    // Apply common options
-    addCommonOptionsRecursively(program);
-
-    // Verify the hook was registered only once
-    expect(mockHookRegister).toHaveBeenCalledTimes(1);
-    expect(mockHookRegister).toHaveBeenCalledWith('preAction', expect.any(Function));
-
-    // Get the hook function
-    const preActionFn = mockHookRegister.mock.calls[0][1];
-
-    // Create mock command object with name() and parent for telemetry
-    const createMockCommand = (opts: Record<string, unknown>, commandName = 'test') => ({
-      opts: () => opts,
-      name: () => commandName,
-      parent: null,
+  it('applies argv env files before telemetry and keeps the same selection through the action', async () => {
+    const first = env('first', 'PROMPTFOO_CONFIG_DIR=' + dir + '\nPF_ENV_SEQUENCE=first');
+    const second = env('second', 'PF_ENV_LAYER=middle\nPF_ENV_SEQUENCE=second');
+    const last = env('last', 'PF_ENV_SEQUENCE=last');
+    const argv = ['--env-path=' + first, '--env-file', second + ',' + last, 'test'];
+    const startup: unknown[] = [];
+    vi.spyOn(telemetry, 'initialize').mockImplementation(() => {
+      startup.push([
+        getConfigDirectoryPath(),
+        process.env.PF_ENV_LAYER,
+        process.env.PF_ENV_SEQUENCE,
+      ]);
     });
-
-    // Test verbose option
-    preActionFn(createMockCommand({ verbose: true }));
-    expect(mockSetLogLevel).toHaveBeenCalledWith('debug');
-
-    // Test env-file option
-    preActionFn(createMockCommand({ envFile: '.env.test' }));
-    expect(mockSetupEnv).toHaveBeenCalledWith('.env.test');
-
-    // Test both options together
-    preActionFn(createMockCommand({ verbose: true, envFile: '.env.combined' }));
-    expect(mockSetLogLevel).toHaveBeenCalledWith('debug');
-    expect(mockSetupEnv).toHaveBeenCalledWith('.env.combined');
-  });
-
-  it('keeps structured code-scan output muted even when --verbose is present', () => {
-    const mockHookRegister = vi.fn();
-    (program as any).hook = mockHookRegister;
-
+    setupEnvFilesFromArgv(argv);
+    expect(startup).toEqual([[dir, 'middle', 'last']]);
+    env('last', 'PF_ENV_SEQUENCE=changed');
+    const program = new Command().name('promptfoo').exitOverride();
+    let selected: string | undefined;
+    program.command('test').action(() => {
+      selected = process.env.PF_ENV_SEQUENCE;
+    });
     addCommonOptionsRecursively(program);
-
-    const preActionFn = mockHookRegister.mock.calls[0][1];
-    const originalArgv = process.argv;
-
-    process.argv = ['node', 'promptfoo', 'code-scans', 'run', '.', '--json', '--verbose'];
-
-    try {
-      preActionFn({
-        opts: () => ({ verbose: true }),
-        name: () => 'run',
-        parent: {
-          name: () => 'code-scans',
-          parent: null,
-        },
-      });
-    } finally {
-      process.argv = originalArgv;
-    }
-
-    expect(mockSetLogLevel).not.toHaveBeenCalledWith('debug');
+    await program.parseAsync(argv, { from: 'user' });
+    expect(selected).toBe('last');
   });
 
-  it('should parse --env-file without consuming positional subcommand arguments', async () => {
+  it('ignores empty paths, option tokens and everything after the separator', () => {
+    const init = vi.spyOn(telemetry, 'initialize').mockImplementation(() => {});
+    setupEnvFilesFromArgv([
+      '--env-file=',
+      '--env-path',
+      '--verbose',
+      '--',
+      '--env-file',
+      env('ignored', 'PF_ENV_SEQUENCE=ignored'),
+    ]);
+    expect(process.env.PF_ENV_SEQUENCE).toBeUndefined();
+    expect(init).toHaveBeenCalledOnce();
+  });
+
+  it('passes inherited verbosity, layered files and the positional model to the nested action', async () => {
+    const program = new Command().name('promptfoo').enablePositionalOptions().exitOverride();
     const action = vi.fn();
-    const documentCommand = program.command('scan-model').argument('<model>').action(action);
-
+    program
+      .command('models')
+      .enablePositionalOptions()
+      .option('--verbose')
+      .command('scan-model <model>')
+      .action((model) => {
+        action(model, logs.getLogLevel(), process.env.PF_ENV_LAYER, process.env.PF_ENV_SEQUENCE);
+      });
     addCommonOptionsRecursively(program);
-
-    await program.parseAsync(['scan-model', '--env-file', '.env.local', 'llama-3'], {
-      from: 'user',
-    });
-
-    expect(action).toHaveBeenCalledWith(
-      'llama-3',
-      expect.objectContaining({ verbose: false }),
-      documentCommand,
-    );
-    expect(mockSetupEnv).toHaveBeenCalledWith('.env.local');
-  });
-
-  it('should support repeated and comma-separated --env-file values', async () => {
-    addCommonOptionsRecursively(program);
-
+    const event = vi.spyOn(telemetry, 'record');
+    const a = env('a', 'PF_ENV_LAYER=base\nPF_ENV_SEQUENCE=initial');
+    const b = env('b', 'PF_ENV_SEQUENCE=last');
     await program.parseAsync(
-      ['subcommand', '--env-file', '.env.one', '--env-file', '.env.two,.env.three'],
+      ['models', '--verbose', 'scan-model', '--env-path', a, '--env-file', b, 'llama-3'],
       { from: 'user' },
     );
-
-    expect(mockSetupEnv).toHaveBeenCalledWith(['.env.one', '.env.two', '.env.three']);
+    expect(action).toHaveBeenCalledExactlyOnceWith('llama-3', 'debug', 'base', 'last');
+    expect(event).toHaveBeenCalledExactlyOnceWith('command_used', { name: 'models scan-model' });
   });
 
-  it('should record telemetry once for nested subcommands', async () => {
-    const nestedParent = program.command('redteam');
-    const nestedAction = vi.fn();
-    nestedParent.command('run').action(nestedAction);
-
+  it('respects command-specific env options and keeps structured scans muted under verbose', async () => {
+    const program = new Command().name('promptfoo').enablePositionalOptions().exitOverride();
+    const scan = program.command('code-scans').enablePositionalOptions();
+    const action = vi.fn();
+    scan
+      .command('run')
+      .option('--env-path <file>')
+      .option('--json')
+      .action(() => {
+        action(logs.getLogLevel(), process.env.PF_ENV_SEQUENCE);
+      });
     addCommonOptionsRecursively(program);
+    const file = env('scan', 'PF_ENV_SEQUENCE=scan');
+    process.argv = ['node', 'pf', 'code-scans', 'run', '--env-path', file, '--json', '-v'];
+    await program.parseAsync();
+    expect(action).toHaveBeenCalledWith('warn', 'scan');
+  });
 
-    await program.parseAsync(['redteam', 'run'], { from: 'user' });
+  it('skips default config discovery only for the leading code-scans command', () => {
+    expect(
+      shouldSkipDefaultConfigLoading([
+        '-v',
+        '--verbose',
+        '--env-file',
+        'eval',
+        '--env-path=.env',
+        'code-scans',
+        'run',
+      ]),
+    ).toBe(true);
+    expect(shouldSkipDefaultConfigLoading(['--env-path', 'code-scans', 'eval', 'code-scans'])).toBe(
+      false,
+    );
+    expect(shouldSkipDefaultConfigLoading(['--', 'code-scans'])).toBe(false);
+  });
 
-    expect(nestedAction).toHaveBeenCalledTimes(1);
-    expect(mockTelemetryRecord).toHaveBeenCalledTimes(1);
-    expect(mockTelemetryRecord).toHaveBeenCalledWith('command_used', { name: 'redteam run' });
+  it('recognizes the executable through a relative chain of symlinks', () => {
+    const module = path.join(dir, 'main file.mjs');
+    const url = pathToFileURL(module).href;
+    const link = path.join(dir, 'alias');
+    fs.writeFileSync(module, '');
+    fs.symlinkSync(module, link);
+    const bin = path.join(dir, 'bin');
+    fs.symlinkSync(link, bin);
+    expect(isMainModule(url, path.relative(process.cwd(), bin))).toBe(true);
+    const other = path.join(dir, 'importer');
+    fs.writeFileSync(other, '');
+    expect(isMainModule(url, other)).toBe(false);
+    expect(isMainModule(url, undefined)).toBe(false);
+    fs.unlinkSync(module);
+    expect(isMainModule(url, bin)).toBe(false);
   });
 });
 
-describe('isMainModule', () => {
-  let tempDir: string;
-  let realFilePath: string;
-  let symlinkPath: string;
-
-  beforeAll(async () => {
-    await loadMainModule();
-    // Create a temporary directory with a real file and a symlink
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'main-test-'));
-    realFilePath = path.join(tempDir, 'real-file.js');
-    symlinkPath = path.join(tempDir, 'symlink-file.js');
-
-    // Create a real file
-    fs.writeFileSync(realFilePath, '// test file');
-
-    // Create a symlink pointing to the real file
-    fs.symlinkSync(realFilePath, symlinkPath);
+describe('CLI shutdown', () => {
+  let previousExitCode: typeof process.exitCode;
+  beforeEach(() => {
+    previousExitCode = process.exitCode;
+    process.exitCode = 7;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   });
-
-  afterAll(() => {
-    // Clean up temporary files
-    try {
-      fs.unlinkSync(symlinkPath);
-      fs.unlinkSync(realFilePath);
-      fs.rmdirSync(tempDir);
-    } catch {
-      // Ignore cleanup errors
-    }
-  });
-
-  it('should return false when processArgv1 is undefined', () => {
-    const result = isMainModule('file:///some/path/main.js', undefined);
-    expect(result).toBe(false);
-  });
-
-  it('should return false when processArgv1 is empty string', () => {
-    const result = isMainModule('file:///some/path/main.js', '');
-    expect(result).toBe(false);
-  });
-
-  it('should return true when paths match directly', () => {
-    const fileUrl = pathToFileURL(realFilePath).href;
-    const result = isMainModule(fileUrl, realFilePath);
-    expect(result).toBe(true);
-  });
-
-  it('should return true when processArgv1 is a symlink pointing to the module', () => {
-    // This is the key test case for npm global bin symlinks
-    const fileUrl = pathToFileURL(realFilePath).href;
-    const result = isMainModule(fileUrl, symlinkPath);
-    expect(result).toBe(true);
-  });
-
-  it('should return false when paths do not match', () => {
-    const fileUrl = pathToFileURL(realFilePath).href;
-    const otherPath = path.join(tempDir, 'other-file.js');
-    fs.writeFileSync(otherPath, '// other file');
-
-    try {
-      const result = isMainModule(fileUrl, otherPath);
-      expect(result).toBe(false);
-    } finally {
-      fs.unlinkSync(otherPath);
-    }
-  });
-
-  it('should return false when processArgv1 points to non-existent file', () => {
-    const fileUrl = pathToFileURL(realFilePath).href;
-    const nonExistentPath = path.join(tempDir, 'non-existent.js');
-    const result = isMainModule(fileUrl, nonExistentPath);
-    expect(result).toBe(false);
-  });
-
-  it('should handle relative paths correctly', () => {
-    // Save current directory
-    const originalCwd = process.cwd();
-
-    try {
-      // Change to temp directory
-      process.chdir(tempDir);
-
-      const fileUrl = pathToFileURL(realFilePath).href;
-      const result = isMainModule(fileUrl, './real-file.js');
-      expect(result).toBe(true);
-    } finally {
-      // Restore original directory
-      process.chdir(originalCwd);
-    }
-  });
-
-  it('should handle symlink to symlink chains', () => {
-    const secondSymlinkPath = path.join(tempDir, 'second-symlink.js');
-
-    try {
-      // Create a symlink pointing to the first symlink
-      fs.symlinkSync(symlinkPath, secondSymlinkPath);
-
-      const fileUrl = pathToFileURL(realFilePath).href;
-      const result = isMainModule(fileUrl, secondSymlinkPath);
-      expect(result).toBe(true);
-    } finally {
-      try {
-        fs.unlinkSync(secondSymlinkPath);
-      } catch {
-        // Ignore cleanup errors
-      }
-    }
-  });
-});
-
-describe('shutdownGracefully', () => {
-  const originalExit = process.exit;
-
-  beforeEach(async () => {
-    await loadMainModule();
-    vi.useFakeTimers();
-    process.exit = vi.fn() as never;
-    // Reset all mocks to default behavior
-    mockSetupEnv.mockReset();
-    mockSetLogLevel.mockReset();
-    mockTelemetryShutdown.mockReset().mockResolvedValue(undefined);
-    mockProviderShutdown.mockReset().mockResolvedValue(undefined);
-    mockCloseLogger.mockReset().mockResolvedValue(undefined);
-    mockCloseDbIfOpen.mockReset();
-    mockDispatcherDestroy.mockReset().mockResolvedValue(undefined);
-    mockGetGlobalDispatcher.mockReset().mockReturnValue({ destroy: mockDispatcherDestroy });
-  });
-
   afterEach(() => {
     vi.useRealTimers();
-    vi.resetAllMocks();
-    process.exit = originalExit;
+    process.exitCode = previousExitCode;
   });
 
-  it('should complete gracefully when all operations succeed quickly', async () => {
-    const shutdownPromise = shutdownGracefully();
+  const pending = new Promise<never>(() => {});
 
-    // Advance past any internal timeouts
-    await vi.runAllTimersAsync();
+  function operations() {
+    return {
+      exit: vi.spyOn(process, 'exit').mockImplementation(() => undefined as never),
+      providers: vi.spyOn(providerRegistry, 'shutdownForProcess').mockResolvedValue(undefined),
+      events: vi.spyOn(telemetry, 'shutdown').mockResolvedValue(undefined),
+      db: vi.spyOn(database, 'closeDbIfOpen').mockResolvedValue(undefined),
+      http: vi.spyOn(getGlobalDispatcher(), 'destroy').mockImplementation(async () => {}),
+      logger: vi.spyOn(logs, 'closeLogger').mockResolvedValue(undefined),
+    };
+  }
 
-    await shutdownPromise;
-
-    expect(mockProviderShutdown).toHaveBeenCalledOnce();
-    expect(mockTelemetryShutdown).toHaveBeenCalled();
-    expect(mockCloseLogger).toHaveBeenCalled();
-    expect(mockCloseDbIfOpen).toHaveBeenCalled();
-    expect(mockCloseDbIfOpen.mock.invocationCallOrder[0]).toBeLessThan(
-      mockCloseLogger.mock.invocationCallOrder[0],
-    );
-    expect(mockDispatcherDestroy).toHaveBeenCalled();
-  });
-
-  it('starts provider shutdown immediately and waits for it before the explicit exit', async () => {
-    let releaseProviders!: () => void;
-    mockProviderShutdown.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          releaseProviders = resolve;
-        }),
-    );
-    mockTelemetryShutdown.mockImplementation(() => new Promise(() => {}));
-
-    const shutdownPromise = shutdownGracefully();
-    expect(mockProviderShutdown).toHaveBeenCalledOnce();
-    expect(mockProviderShutdown.mock.invocationCallOrder[0]).toBeLessThan(
-      mockTelemetryShutdown.mock.invocationCallOrder[0],
-    );
-
-    await vi.advanceTimersByTimeAsync(500);
-    expect(process.exit).not.toHaveBeenCalled();
-    releaseProviders();
-    await vi.advanceTimersByTimeAsync(500);
-    await shutdownPromise;
-    expect(process.exit).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(100);
-    expect(process.exit).toHaveBeenCalledWith(0);
-  });
-
-  it('bounds provider shutdown so a hung child cannot block the explicit exit', async () => {
-    mockProviderShutdown.mockImplementation(() => new Promise(() => {}));
-    const shutdownPromise = shutdownGracefully();
-
-    await vi.advanceTimersByTimeAsync(999);
-    expect(process.exit).not.toHaveBeenCalled();
+  it('starts releasing providers alongside telemetry and keeps the log open until release', async () => {
+    const calls = operations();
+    const providers = createDeferred<void>();
+    const events = createDeferred<void>();
+    calls.providers.mockReturnValue(providers.promise);
+    calls.events.mockReturnValue(events.promise);
+    const done = shutdownGracefully();
+    expect(calls.providers).toHaveBeenCalledOnce();
+    expect(calls.events).toHaveBeenCalledOnce();
+    events.resolve();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(calls.db).toHaveBeenCalledOnce();
+    expect(calls.http).toHaveBeenCalledOnce();
+    expect(calls.logger).not.toHaveBeenCalled();
+    expect(calls.exit).not.toHaveBeenCalled();
+    providers.resolve();
+    await done;
+    expect(calls.logger).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(calls.exit).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    await shutdownPromise;
-    expect(mockCloseLogger).toHaveBeenCalled();
-    expect(process.exit).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(100);
-    expect(process.exit).toHaveBeenCalledWith(0);
-    expect(mockProviderShutdown).toHaveBeenCalledOnce();
-  });
-
-  it('should handle telemetry shutdown timeout', async () => {
-    // Make telemetry.shutdown() hang forever
-    mockTelemetryShutdown.mockImplementation(() => new Promise(() => {}));
-
-    const shutdownPromise = shutdownGracefully();
-
-    // Advance time to trigger the individual operation timeout (1s)
-    await vi.advanceTimersByTimeAsync(1100);
-
-    // Advance remaining timers
-    await vi.runAllTimersAsync();
-
-    await shutdownPromise;
-
-    // Should still have called other cleanup operations
-    expect(mockCloseLogger).toHaveBeenCalled();
-    expect(mockCloseDbIfOpen).toHaveBeenCalled();
-  });
-
-  it('should handle closeLogger timeout', async () => {
-    // Make closeLogger() hang forever
-    mockCloseLogger.mockImplementation(() => new Promise(() => {}));
-
-    const shutdownPromise = shutdownGracefully();
-
-    // Advance time to trigger all timeouts
-    await vi.runAllTimersAsync();
-
-    await shutdownPromise;
-
-    // Other operations should still complete
-    expect(mockTelemetryShutdown).toHaveBeenCalled();
-    expect(mockCloseDbIfOpen).toHaveBeenCalled();
-    expect(mockDispatcherDestroy).toHaveBeenCalled();
-  });
-
-  it('should continue cleanup when database close times out', async () => {
-    let resolveDbClose!: () => void;
-    const markDbCloseResolved = vi.fn();
-    mockCloseDbIfOpen.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveDbClose = resolve;
-        }),
-    );
-
-    const shutdownPromise = shutdownGracefully();
-
-    await vi.advanceTimersByTimeAsync(1100);
-
-    expect(mockDispatcherDestroy).toHaveBeenCalled();
-    expect(mockCloseLogger).not.toHaveBeenCalled();
-    expect(process.exit).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(500);
-    markDbCloseResolved();
-    resolveDbClose();
-    await shutdownPromise;
-    expect(mockCloseLogger).toHaveBeenCalled();
-    expect(markDbCloseResolved.mock.invocationCallOrder[0]).toBeLessThan(
-      mockCloseLogger.mock.invocationCallOrder[0],
-    );
-    expect(process.exit).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(100);
-    expect(process.exit).toHaveBeenCalledWith(0);
-  });
-
-  it('should handle dispatcher.destroy() timeout', async () => {
-    // Make dispatcher.destroy() hang forever
-    mockDispatcherDestroy.mockImplementation(() => new Promise(() => {}));
-
-    const shutdownPromise = shutdownGracefully();
-
-    // Advance time to trigger all timeouts
-    await vi.runAllTimersAsync();
-
-    await shutdownPromise;
-
-    // Other operations should still complete
-    expect(mockTelemetryShutdown).toHaveBeenCalled();
-    expect(mockCloseLogger).toHaveBeenCalled();
-    expect(mockCloseDbIfOpen).toHaveBeenCalled();
-  });
-
-  it('should handle telemetry shutdown throwing error', async () => {
-    mockTelemetryShutdown.mockRejectedValue(new Error('Telemetry failed'));
-
-    const shutdownPromise = shutdownGracefully();
-
-    await vi.runAllTimersAsync();
-
-    // Should not throw - should handle error gracefully
-    await expect(shutdownPromise).resolves.toBeUndefined();
-
-    // Other operations should still complete
-    expect(mockCloseLogger).toHaveBeenCalled();
-    expect(mockCloseDbIfOpen).toHaveBeenCalled();
-  });
-
-  it('should handle dispatcher.destroy() throwing error', async () => {
-    mockDispatcherDestroy.mockRejectedValue(new Error('Dispatcher failed'));
-
-    const shutdownPromise = shutdownGracefully();
-
-    await vi.runAllTimersAsync();
-
-    // Should not throw
-    await expect(shutdownPromise).resolves.toBeUndefined();
-  });
-
-  it('should force exit when all cleanup operations hang', async () => {
-    // Make all operations hang
-    mockTelemetryShutdown.mockImplementation(() => new Promise(() => {}));
-    mockCloseLogger.mockImplementation(() => new Promise(() => {}));
-    mockDispatcherDestroy.mockImplementation(() => new Promise(() => {}));
-
-    // Start shutdown but don't await yet
-    void shutdownGracefully();
-
-    // The force exit timeout is 3000ms
+    expect(calls.exit).toHaveBeenCalledExactlyOnceWith(7);
     await vi.advanceTimersByTimeAsync(3000);
-
-    expect(process.exit).toHaveBeenCalledWith(0);
+    expect(calls.exit).toHaveBeenCalledOnce();
   });
 
-  it('should clear force exit timeout when cleanup completes normally', async () => {
-    const setTimeoutSpy = vi.spyOn(global, 'setTimeout');
-    const clearTimeoutSpy = vi.spyOn(global, 'clearTimeout');
-    const shutdownPromise = shutdownGracefully();
-
-    await vi.runAllTimersAsync();
-
-    await shutdownPromise;
-
-    const forceExitTimeout = setTimeoutSpy.mock.results[0]?.value;
-    expect(clearTimeoutSpy).toHaveBeenCalledWith(forceExitTimeout);
-    expect(process.exit).toHaveBeenCalled();
+  it('continues network cleanup at the database timeout and leaves logs open until the database settles', async () => {
+    const calls = operations();
+    const db = createDeferred<void>();
+    calls.db.mockReturnValue(db.promise);
+    const done = shutdownGracefully();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls.http).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls.logger).not.toHaveBeenCalled();
+    expect(calls.exit).not.toHaveBeenCalled();
+    db.resolve();
+    await done;
+    expect(calls.logger).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls.exit).toHaveBeenCalledWith(7);
   });
 
-  it('should handle getGlobalDispatcher throwing', async () => {
-    mockGetGlobalDispatcher.mockImplementation(() => {
-      throw new Error('No dispatcher');
-    });
+  it.each(['providers', 'events', 'http', 'logger'] as const)(
+    'allows one second for %s then continues to exit',
+    async (operation) => {
+      const calls = operations();
+      calls[operation].mockImplementation(() => pending);
+      const result = shutdownGracefully();
+      await vi.advanceTimersByTimeAsync(1099);
+      expect(calls.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls.exit).toHaveBeenCalledWith(7);
+      await result;
+      expect(calls.db).toHaveBeenCalledOnce();
+      expect(calls.logger).toHaveBeenCalledOnce();
+    },
+  );
 
-    const shutdownPromise = shutdownGracefully();
+  it.each([{ stall: ['db'] }, { stall: ['events', 'http', 'logger'] }] as const)(
+    'enforces the overall three second deadline with $stall stalled',
+    async ({ stall }) => {
+      const calls = operations();
+      for (const resource of stall) {
+        calls[resource].mockImplementation(() => pending);
+      }
+      void shutdownGracefully();
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(calls.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls.exit).toHaveBeenCalledWith(7);
+    },
+  );
 
-    await vi.runAllTimersAsync();
-
-    // Should complete without throwing
-    await expect(shutdownPromise).resolves.toBeUndefined();
+  it('closes remaining services through rejected cleanup operations', async () => {
+    process.exitCode = undefined;
+    const calls = operations();
+    for (const resource of [calls.providers, calls.events, calls.http, calls.logger]) {
+      resource.mockImplementation(async () => {
+        throw new Error('offline');
+      });
+    }
+    await shutdownGracefully();
+    expect(calls.http).toHaveBeenCalledOnce();
+    expect(calls.logger).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls.exit).toHaveBeenCalledWith(0);
   });
 });

@@ -73,6 +73,12 @@ interface SavedConfig {
   updatedAt: string;
 }
 
+function configPayload(name: string, config: Config): string {
+  return JSON.stringify({ name, type: 'redteam', config });
+}
+
+const emptySnapshot = { requestId: 0, payload: '', date: '' };
+
 const readFileAsText = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -150,13 +156,29 @@ export default function RedTeamSetupPage() {
   const [configName, setConfigName] = useState('');
   const toast = useToast();
 
-  // Add new state:
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const latestSave = useRef(0);
+  const pendingLoad = useRef<AbortController | null>(null);
+  const [loadedRevision, setLoadedRevision] = useState(0);
+  const [savedSnapshot, setSavedSnapshot] = useState(emptySnapshot);
+  const payload = useMemo(
+    () => (configName ? configPayload(configName, config) : ''),
+    [configName, config],
+  );
+  const hasUnsavedChanges = payload !== savedSnapshot.payload;
+  const configDate = savedSnapshot.date;
 
-  // Add new state for tracking the config date
-  const [configDate, setConfigDate] = useState<string | null>(null);
+  useEffect(() => () => pendingLoad.current?.abort(), []);
 
-  const lastSavedConfig = useRef<string>('');
+  function beginLoad() {
+    pendingLoad.current?.abort();
+    pendingLoad.current = new AbortController();
+    return pendingLoad.current.signal;
+  }
+
+  function closeLoadDialog() {
+    pendingLoad.current?.abort();
+    setLoadDialogOpen(false);
+  }
 
   // Track funnel on initial load
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
@@ -263,31 +285,33 @@ export default function RedTeamSetupPage() {
       targetType: config.target.id,
     });
 
+    const requestId = ++latestSave.current;
     try {
       const response = await callApi('/configs', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          name: configName,
-          type: 'redteam',
-          config,
-        }),
+        body: payload,
       });
       const data = await response.json();
 
-      if (data.error) {
-        throw new Error(data.error);
+      if (!response.ok || data.error) {
+        throw new Error(data.error || 'Failed to save configuration');
       }
 
-      toast.showToast('Configuration saved successfully', 'success');
-      setSaveDialogOpen(false);
-      lastSavedConfig.current = JSON.stringify(config);
-      setHasUnsavedChanges(false);
-      setConfigName(configName);
-      setConfigDate(data.createdAt);
+      // An older successful save still counts if the more recent request failed.
+      setSavedSnapshot((saved) =>
+        requestId > saved.requestId ? { requestId, payload, date: data.createdAt } : saved,
+      );
+      if (requestId === latestSave.current) {
+        toast.showToast('Configuration saved successfully', 'success');
+        setSaveDialogOpen(false);
+      }
     } catch (error) {
+      if (requestId !== latestSave.current) {
+        return;
+      }
       console.error('Failed to save configuration', error);
       toast.showToast(
         error instanceof Error ? error.message : 'Failed to save configuration',
@@ -298,15 +322,15 @@ export default function RedTeamSetupPage() {
 
   const loadConfigs = async () => {
     recordEvent('feature_used', { feature: 'redteam_config_load' });
+    const signal = beginLoad();
     try {
-      const response = await callApi('/configs?type=redteam');
+      const response = await callApi('/configs?type=redteam', { signal });
       const data = await response.json();
+      signal.throwIfAborted();
 
       if (data.error) {
         throw new Error(data.error);
       }
-
-      setHasUnsavedChanges(false);
 
       setSavedConfigs(
         data.configs.sort(
@@ -315,6 +339,9 @@ export default function RedTeamSetupPage() {
         ),
       );
     } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
       console.error('Failed to load configurations', error);
       toast.showToast(
         error instanceof Error ? error.message : 'Failed to load configurations',
@@ -325,25 +352,32 @@ export default function RedTeamSetupPage() {
   };
 
   const handleLoadConfig = async (id: string) => {
+    const signal = beginLoad();
     try {
-      const response = await callApi(`/configs/redteam/${id}`);
+      const response = await callApi(`/configs/redteam/${id}`, { signal });
       const data = await response.json();
+      signal.throwIfAborted();
 
-      if (data.error) {
-        throw new Error(data.error);
+      if (!response.ok || data.error) {
+        throw new Error(data.error || 'Failed to load configuration');
       }
 
       setFullConfig(data.config);
+      const requestId = ++latestSave.current;
       setConfigName(data.name);
-      setConfigDate(data.updatedAt);
-      lastSavedConfig.current = JSON.stringify(data.config);
-      setHasUnsavedChanges(false);
+      setSavedSnapshot({
+        requestId,
+        payload: configPayload(data.name, useRedTeamConfig.getState().config),
+        date: data.updatedAt,
+      });
 
       toast.showToast('Configuration loaded successfully', 'success');
       setLoadDialogOpen(false);
-      // Faizan: This is a hack to reload the page and apply the new config, this needs to be fixed so a reload isn't required.
-      window.location.reload();
+      setLoadedRevision(requestId);
     } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
       console.error('Failed to load configuration', error);
       toast.showToast(
         error instanceof Error ? error.message : 'Failed to load configuration',
@@ -357,9 +391,12 @@ export default function RedTeamSetupPage() {
     if (!file) {
       return;
     }
+    event.target.value = '';
+    const signal = beginLoad();
 
     try {
       const content = await readFileAsText(file);
+      signal.throwIfAborted();
       // biome-ignore lint/suspicious/noExplicitAny: FIXME
       const yamlConfig = loadYaml(content) as any;
 
@@ -409,35 +446,21 @@ export default function RedTeamSetupPage() {
       toast.showToast('Configuration loaded successfully', 'success');
       setLoadDialogOpen(false);
     } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
       console.error('Failed to load configuration file', error);
       toast.showToast(
         error instanceof Error ? error.message : 'Failed to load configuration file',
         'error',
       );
     }
-
-    // Reset the input
-    event.target.value = '';
   };
 
-  // Replace the existing effect with this one
-  useEffect(() => {
-    if (!configName) {
-      setHasUnsavedChanges(false);
-      return;
-    }
-
-    const currentConfigString = JSON.stringify(config);
-    const hasChanges = lastSavedConfig.current !== currentConfigString;
-    setHasUnsavedChanges(hasChanges);
-  }, [config, configName]);
-
-  // Update handleResetConfig
   const handleResetConfig = () => {
     resetConfig();
     setConfigName('');
-    lastSavedConfig.current = '';
-    setHasUnsavedChanges(false);
+    setSavedSnapshot({ ...emptySnapshot, requestId: ++latestSave.current });
     setResetDialogOpen(false);
     toast.showToast('Configuration reset to defaults', 'success');
   };
@@ -605,7 +628,10 @@ export default function RedTeamSetupPage() {
         </div>
 
         {/* Tab content */}
-        <div className="relative flex min-w-0 grow flex-col transition-[margin] duration-200">
+        <div
+          key={loadedRevision}
+          className="relative flex min-w-0 grow flex-col transition-[margin] duration-200"
+        >
           <div
             data-testid="redteam-setup-mobile-actions"
             className="border-b border-border bg-card p-4 md:hidden"
@@ -756,7 +782,7 @@ export default function RedTeamSetupPage() {
       </Dialog>
 
       {/* Load Dialog */}
-      <Dialog open={loadDialogOpen} onOpenChange={(open) => !open && setLoadDialogOpen(false)}>
+      <Dialog open={loadDialogOpen} onOpenChange={(open) => !open && closeLoadDialog()}>
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Load or Import Configuration</DialogTitle>
@@ -807,7 +833,7 @@ export default function RedTeamSetupPage() {
             )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setLoadDialogOpen(false)}>
+            <Button variant="outline" onClick={closeLoadDialog}>
               Cancel
             </Button>
           </DialogFooter>

@@ -55,6 +55,7 @@ export class PythonWorker {
   /** Stops still in progress, including a timed-out process being replaced. */
   private readonly pendingStops = new Set<Promise<void>>();
   private pendingRequest: {
+    /** ASCII file identifier echoed by the wrapper. */
     responseFile: string;
     resolve: (result: unknown) => void;
     reject: (error: Error) => void;
@@ -309,15 +310,13 @@ export class PythonWorker {
 
     try {
       tempDirectory = await createSecureTempDirectory('promptfoo-worker-');
-      const requestFile = await writeSecureTempFile(
+      const responseFile = await writeSecureTempFile(
         tempDirectory,
-        'request.json',
-        safeJsonStringify(args) as string,
+        'call.json',
+        safeJsonStringify({ functionName, args }) as string,
       );
-      const responseFile = await writeSecureTempFile(tempDirectory, 'response.json', '');
 
-      // The process may have crashed, timed out, or been shut down while the request
-      // files were being written.
+      // The process may have stopped while the call file was being written.
       signal.throwIfAborted();
       if (this.process !== pythonProcess || !this.ready || hasExited(pythonProcess)) {
         if (this.shuttingDown) {
@@ -330,13 +329,11 @@ export class PythonWorker {
         );
       }
 
-      // Send CALL command with function name
-      // Note: PythonShell.send() adds newline automatically in 'text' mode
-      // Using pipe (|) delimiter to avoid conflicts with Windows drive letters (C:)
-      const command = `CALL|${functionName}|${requestFile}|${responseFile}`;
+      // Keep filenames out of the line framing and Python's locale-dependent text encoding.
+      const fileId = Buffer.from(responseFile).toString('base64');
       await new Promise<unknown>((resolve, reject) => {
-        this.pendingRequest = { responseFile, resolve, reject };
-        pythonProcess.send(command);
+        this.pendingRequest = { responseFile: fileId, resolve, reject };
+        pythonProcess.send(`CALL_FILE|${fileId}`);
       });
 
       // Read response with exponential backoff retry.
@@ -388,6 +385,9 @@ export class PythonWorker {
         throw new Error(`Python error: ${response.error}\n${response.traceback || ''}`);
       }
 
+      if (response.type !== 'result') {
+        throw new Error('Python worker did not write a result to the call file');
+      }
       return response.data;
     } finally {
       if (tempDirectory) {

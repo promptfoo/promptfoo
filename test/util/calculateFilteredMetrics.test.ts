@@ -1,318 +1,205 @@
-import { clearEvalTables } from '../util/evalDb';
-/**
- * Unit tests for calculateFilteredMetrics utility.
- *
- * Tests the optimized SQL aggregation approach for calculating metrics
- * on filtered evaluation results.
- */
-
 import { sql } from 'drizzle-orm';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '../../src/database/index';
 import { runDbMigrations } from '../../src/migrate';
-import Eval from '../../src/models/eval';
 import { ResultFailureReason } from '../../src/types/index';
 import { calculateFilteredMetrics } from '../../src/util/calculateFilteredMetrics';
 import { createEvaluateResult } from '../factories/eval';
 import EvalFactory from '../factories/evalFactory';
+import { createGradingResult } from '../factories/gradingResult';
+import { clearEvalTables } from './evalDb';
 
-import type { TokenUsage } from '../../src/types/index';
+import type Eval from '../../src/models/eval';
+import type { EvaluateResult, TokenUsage } from '../../src/types/index';
 
 describe('calculateFilteredMetrics', () => {
+  let record: Eval;
   beforeAll(async () => {
     await runDbMigrations();
   });
-
-  beforeEach(() => clearEvalTables());
-
-  afterEach(() => {
-    vi.resetAllMocks();
+  beforeEach(async () => {
+    await clearEvalTables();
+    record = await EvalFactory.createEmpty();
   });
 
-  describe('basic metrics aggregation', () => {
-    it('should aggregate basic metrics for all results', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 10,
-        resultTypes: ['success', 'error', 'failure'], // Cycles through these
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics).toHaveLength(1);
-      expect(metrics[0]).toMatchObject({
-        score: expect.any(Number),
-        testPassCount: expect.any(Number),
-        testFailCount: expect.any(Number),
-        testErrorCount: expect.any(Number),
-        assertPassCount: expect.any(Number),
-        assertFailCount: expect.any(Number),
-        totalLatencyMs: expect.any(Number),
-        cost: expect.any(Number),
-      });
-
-      // Total should be 10
-      const total = metrics[0].testPassCount + metrics[0].testFailCount + metrics[0].testErrorCount;
-      expect(total).toBe(10);
+  const add = (row: Partial<EvaluateResult>) => record.addResult(createEvaluateResult(row));
+  function metrics(filter = sql`1`, numPrompts = 1) {
+    return calculateFilteredMetrics({
+      evalId: record.id,
+      numPrompts,
+      whereSql: sql`eval_id = ${record.id} AND (${filter})`,
     });
+  }
 
-    it('should aggregate metrics across multiple prompts', async () => {
-      // Create eval with multiple prompts
-      const eval_ = await Eval.create(
-        {
-          providers: [{ id: 'test-provider' }],
-          prompts: ['Prompt 1', 'Prompt 2', 'Prompt 3'],
-          tests: [{ vars: { test: 'value' } }],
-        },
-        [
-          { raw: 'Prompt 1', label: 'Prompt 1' },
-          { raw: 'Prompt 2', label: 'Prompt 2' },
-          { raw: 'Prompt 3', label: 'Prompt 3' },
-        ],
-      );
-
-      // Add results for each prompt
-      for (let promptIdx = 0; promptIdx < 3; promptIdx++) {
-        for (let testIdx = 0; testIdx < 5; testIdx++) {
-          await eval_.addResult({
-            promptIdx,
-            testIdx,
-            testCase: { vars: { test: 'value' } },
-            promptId: `prompt-${promptIdx}`,
-            provider: { id: 'test-provider', label: 'test' },
-            prompt: { raw: `Prompt ${promptIdx + 1}`, label: `Prompt ${promptIdx + 1}` },
-            vars: { test: 'value' },
-            response: {
-              output: 'test output',
-              tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0 },
-            },
-            error: null,
-            failureReason: ResultFailureReason.NONE,
-            success: testIdx % 2 === 0, // Alternate success/failure
-            score: testIdx % 2 === 0 ? 1 : 0,
-            latencyMs: 100,
-            gradingResult: {
-              pass: testIdx % 2 === 0,
-              score: testIdx % 2 === 0 ? 1 : 0,
-              reason: 'Test reason',
-              componentResults: [
-                {
-                  pass: testIdx % 2 === 0,
-                  score: testIdx % 2 === 0 ? 1 : 0,
-                  reason: 'Test reason',
-                  assertion: { type: 'equals', value: 'test' },
-                },
-              ],
-            },
-            namedScores: {},
-            cost: 0.001,
-            metadata: {},
-          });
-        }
-      }
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 3,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics).toHaveLength(3);
-
-      // Each prompt should have 5 results
-      for (const promptMetric of metrics) {
-        const total =
-          promptMetric.testPassCount + promptMetric.testFailCount + promptMetric.testErrorCount;
-        expect(total).toBe(5);
-        expect(promptMetric.testPassCount).toBe(3); // indices 0, 2, 4
-        expect(promptMetric.testFailCount).toBe(2); // indices 1, 3
-      }
-    });
+  it('returns empty metrics above 50,000 matching rows while smaller filtered selections still count', async () => {
+    const db = await getDb();
+    await db.run(sql`
+      WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < 50001)
+      INSERT INTO eval_results (id, eval_id, prompt_idx, test_idx, test_case, prompt, provider, success, score)
+      SELECT 'row-' || n, ${record.id}, 0, n, '{}', '{}', '{}', 1, 1 FROM rows
+    `);
+    expect(await metrics(sql`test_idx = 50001`)).toMatchObject([{ testPassCount: 1 }]);
+    expect(await metrics()).toMatchObject([{ testPassCount: 0 }]);
   });
 
-  it('aggregates explicit, cached, and legacy costs within the selected rows', async () => {
-    const eval_ = await EvalFactory.create({ numResults: 0 });
-    const responses = [
-      { output: 'retry', incurredCost: 0.5 },
-      { output: 'cache', cached: true },
-      { output: 'legacy' },
-    ];
-    for (const [testIdx, response] of responses.entries()) {
-      await eval_.addResult(createEvaluateResult({ testIdx, cost: 2, response }));
+  it('sums matching rows and their individual verdicts by prompt index', async () => {
+    const pass = createGradingResult();
+    const fail = createGradingResult({ pass: false, score: 0 });
+    await add({
+      latencyMs: 12,
+      gradingResult: { ...pass, componentResults: [pass, pass] },
+      response: { tokenUsage: { prompt: 5, completion: 3 } },
+    });
+    await add({
+      testIdx: 1,
+      latencyMs: 24,
+      score: 0.25,
+      success: false,
+      failureReason: ResultFailureReason.ASSERT,
+      gradingResult: { ...fail, componentResults: [pass, fail] },
+      response: { tokenUsage: { prompt: 8, completion: 2 } },
+    });
+    await add({
+      promptIdx: 1,
+      latencyMs: 5,
+      success: false,
+      score: 0,
+      failureReason: ResultFailureReason.ERROR,
+      gradingResult: null,
+      response: { error: 'Timeout' },
+    });
+    // Older failed rows can have the default failure reason.
+    await add({
+      promptIdx: 1,
+      testIdx: 1,
+      success: false,
+      score: 0,
+      failureReason: ResultFailureReason.NONE,
+      gradingResult: null,
+      response: { output: 'legacy' },
+    });
+    await add({ testIdx: 2, gradingResult: { ...pass, componentResults: [pass] } });
+    await add({ promptIdx: 2 });
+
+    expect(await metrics(sql`test_idx < 2`, 2)).toMatchObject([
+      {
+        testPassCount: 1,
+        testFailCount: 1,
+        testErrorCount: 0,
+        score: 1.25,
+        assertPassCount: 3,
+        assertFailCount: 1,
+        totalLatencyMs: 36,
+        tokenUsage: { total: 18, prompt: 13, completion: 5, numRequests: 2 },
+      },
+      {
+        testPassCount: 0,
+        testFailCount: 1,
+        testErrorCount: 1,
+        score: 0,
+        assertPassCount: 0,
+        assertFailCount: 0,
+        totalLatencyMs: 5,
+        tokenUsage: { total: 0, prompt: 0, completion: 0, cached: 0, numRequests: 0 },
+      },
+    ]);
+  });
+
+  it('combines weighted averages with legacy totals for each selected metric and prompt', async () => {
+    await add({
+      namedScores: { accuracy: 0.75, relevance: 0.25 },
+      gradingResult: createGradingResult({ namedScoreWeights: { accuracy: 4, relevance: 2 } }),
+    });
+    await add({ testIdx: 1, namedScores: { accuracy: 0.5 } });
+    await add({ promptIdx: 1, namedScores: { accuracy: 0.25 } });
+    await add({ promptIdx: 2 });
+    await add({ testIdx: 2, namedScores: { accuracy: 1 } });
+
+    const [first, second, ungraded] = await metrics(sql`test_idx < 2`, 3);
+    expect(first.namedScores).toEqual({ accuracy: 3.5, relevance: 0.5 });
+    expect(first.namedScoresCount).toEqual({ accuracy: 2, relevance: 1 });
+    expect(first.namedScoreWeights).toEqual({ accuracy: 5, relevance: 2 });
+    expect(second.namedScores).toEqual({ accuracy: 0.25 });
+    expect(second.namedScoresCount).toEqual({ accuracy: 1 });
+    expect(second.namedScoreWeights).toEqual({ accuracy: 1 });
+    expect(ungraded.namedScores).toEqual({});
+    expect(ungraded.namedScoresCount).toEqual({});
+  });
+
+  it.each([
+    ['the filter matches nothing', sql`failure_reason = ${ResultFailureReason.ERROR}`],
+    ['the query fails', sql`missing_column = 1`],
+  ] as const)('returns empty metrics for each prompt when %s', async (_condition, filter) => {
+    await add({ latencyMs: 100, cost: 3 });
+    const results = await metrics(filter, 2);
+    expect(results).toHaveLength(2);
+    for (const result of results) {
+      expect(result).toMatchObject({
+        score: 0,
+        testPassCount: 0,
+        testFailCount: 0,
+        testErrorCount: 0,
+        assertPassCount: 0,
+        assertFailCount: 0,
+        totalLatencyMs: 0,
+        cost: 0,
+        tokenUsage: { total: 0, prompt: 0, completion: 0, cached: 0, numRequests: 0 },
+      });
     }
-    const options = { evalId: eval_.id, numPrompts: 1 };
-    const all = await calculateFilteredMetrics({
-      ...options,
-      whereSql: sql`eval_id = ${eval_.id}`,
-    });
-    expect(all[0]).toMatchObject({ cost: 6, incurredCost: 2.5 });
+  });
 
-    const cached = await calculateFilteredMetrics({
-      ...options,
-      whereSql: sql`eval_id = ${eval_.id} AND test_idx = 1`,
+  it('counts cached target responses and honors explicit incurred costs within the selection', async () => {
+    await add({ cost: 2, response: { cached: true, tokenUsage: { total: 0 } } });
+    await add({
+      testIdx: 1,
+      cost: 2,
+      response: { tokenUsage: { total: 10, cached: 10 } },
+      gradingResult: createGradingResult({
+        tokensUsed: { total: 5, cached: 5 },
+        metadata: { cachedResponse: true },
+      }),
     });
-    expect(cached[0]).toMatchObject({ cost: 2, incurredCost: 0 });
+    await add({ testIdx: 2, cost: 1, response: { cached: true, incurredCost: 0.5 } });
+    await add({ testIdx: 3, cost: 1, response: { incurredCost: 0 } });
 
-    const legacy = await calculateFilteredMetrics({
-      ...options,
-      whereSql: sql`eval_id = ${eval_.id} AND test_idx = 2`,
-    });
-    expect(legacy[0].cost).toBe(2);
-    expect(legacy[0].incurredCost).toBeUndefined();
+    expect(await metrics(sql`test_idx < 2`)).toMatchObject([
+      { testPassCount: 2, testCacheHitCount: 1 },
+    ]);
+    expect(await metrics()).toMatchObject([{ cost: 6, incurredCost: 2.5, testCacheHitCount: 2 }]);
+    expect(await metrics(sql`test_idx = 0`)).toMatchObject([
+      { cost: 2, incurredCost: 0, testCacheHitCount: 1 },
+    ]);
+    const [legacy] = await metrics(sql`test_idx = 1`);
+    expect(legacy).toMatchObject({ cost: 2, testCacheHitCount: 0 });
+    expect(legacy.incurredCost).toBeUndefined();
   });
 
   describe('token usage aggregation', () => {
-    async function addTokenResult(
-      eval_: Awaited<ReturnType<typeof EvalFactory.create>>,
-      {
+    function addTokenResult({
+      testIdx,
+      tokenUsage,
+      gradingUsage,
+      gradingCached,
+      responseCached,
+    }: {
+      testIdx: number;
+      tokenUsage: TokenUsage;
+      gradingUsage?: TokenUsage;
+      gradingCached?: boolean;
+      responseCached?: boolean;
+    }) {
+      return add({
         testIdx,
-        promptIdx = 0,
-        tokenUsage,
-        gradingUsage,
-        gradingCached = false,
-        responseCached = false,
-      }: {
-        testIdx: number;
-        promptIdx?: number;
-        tokenUsage: TokenUsage;
-        gradingUsage?: TokenUsage;
-        gradingCached?: boolean;
-        responseCached?: boolean;
-      },
-    ) {
-      await eval_.addResult({
-        promptIdx,
-        testIdx,
-        testCase: { vars: { test: 'value' } },
-        promptId: `prompt-${promptIdx}`,
-        provider: { id: 'test-provider', label: 'test' },
-        prompt: { raw: 'Test prompt', label: 'Test prompt' },
-        vars: { test: 'value' },
-        response: { output: 'test output', ...(responseCached && { cached: true }), tokenUsage },
-        error: null,
-        failureReason: ResultFailureReason.NONE,
-        success: true,
-        score: 1,
-        latencyMs: 100,
-        gradingResult: {
-          pass: true,
-          score: 1,
-          reason: 'Test reason',
-          ...(gradingUsage && { tokensUsed: gradingUsage }),
+        response: { output: 'test output', cached: responseCached, tokenUsage },
+        gradingResult: createGradingResult({
+          tokensUsed: gradingUsage,
           ...(gradingCached && { metadata: { cachedResponse: true } }),
-        },
-        namedScores: {},
-        cost: 0,
-        metadata: {},
+        }),
       });
     }
 
-    it('counts cached target rows separately from cached tokens and graders under filtering', async () => {
-      const eval_ = await EvalFactory.create({ numResults: 0 });
-      await addTokenResult(eval_, {
-        testIdx: 0,
-        responseCached: true,
-        tokenUsage: { total: 0 },
-      });
-      await addTokenResult(eval_, {
-        testIdx: 1,
-        tokenUsage: { total: 10, cached: 10 },
-        gradingCached: true,
-        gradingUsage: { total: 5, cached: 5 },
-      });
-      await addTokenResult(eval_, {
-        testIdx: 2,
-        responseCached: true,
-        tokenUsage: { total: 20 },
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id} AND test_idx < 2`,
-      });
-
-      expect(metrics[0].testPassCount).toBe(2);
-      expect(metrics[0].testCacheHitCount).toBe(1);
-    });
-
-    it('should aggregate token usage correctly', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 5,
-        resultTypes: ['success'],
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics[0].tokenUsage).toMatchObject({
-        total: expect.any(Number),
-        prompt: expect.any(Number),
-        completion: expect.any(Number),
-        cached: expect.any(Number),
-        numRequests: expect.any(Number),
-      });
-
-      // Each result has 10 total tokens (from factory)
-      expect(metrics[0].tokenUsage.total).toBe(50);
-      expect(metrics[0].tokenUsage.prompt).toBe(25); // 5 requests * 5 tokens
-      expect(metrics[0].tokenUsage.completion).toBe(25); // 5 requests * 5 tokens
-    });
-
-    it('should handle results without token usage', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 0,
-      });
-
-      // Add a result without token usage
-      await eval_.addResult({
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: { vars: { test: 'value' } },
-        promptId: 'test-prompt',
-        provider: { id: 'test-provider', label: 'test' },
-        prompt: { raw: 'Test prompt', label: 'Test prompt' },
-        vars: { test: 'value' },
-        response: { output: 'test output' }, // No token usage
-        error: null,
-        failureReason: ResultFailureReason.NONE,
-        success: true,
-        score: 1,
-        latencyMs: 100,
-        gradingResult: {
-          pass: true,
-          score: 1,
-          reason: 'Test reason',
-        },
-        namedScores: {},
-        cost: 0.001,
-        metadata: {},
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics[0].tokenUsage).toMatchObject({
-        total: 0,
-        prompt: 0,
-        completion: 0,
-        cached: 0,
-        numRequests: 0,
-      });
-    });
-
     it('aggregates target probes, attacker usage, and both grading sources for filtered rows', async () => {
-      const eval_ = await EvalFactory.create({ numResults: 0 });
-      await addTokenResult(eval_, {
+      await addTokenResult({
         testIdx: 0,
         tokenUsage: {
           prompt: 10,
@@ -323,7 +210,7 @@ describe('calculateFilteredMetrics', () => {
         },
         gradingUsage: { prompt: 6, completion: 2, numRequests: 1 },
       });
-      await addTokenResult(eval_, {
+      await addTokenResult({
         testIdx: 1,
         tokenUsage: {
           total: 999,
@@ -332,13 +219,9 @@ describe('calculateFilteredMetrics', () => {
         },
       });
 
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id} AND test_idx = 0`,
-      });
+      const [result] = await metrics(sql`test_idx = 0`);
 
-      expect(metrics[0].tokenUsage).toMatchObject({
+      expect(result.tokenUsage).toMatchObject({
         total: 15,
         prompt: 10,
         completion: 5,
@@ -349,8 +232,7 @@ describe('calculateFilteredMetrics', () => {
     });
 
     it('preserves cached grading footprint without counting it as incurred usage', async () => {
-      const eval_ = await EvalFactory.create({ numResults: 0 });
-      await addTokenResult(eval_, {
+      await addTokenResult({
         testIdx: 0,
         tokenUsage: {
           total: 0,
@@ -365,13 +247,9 @@ describe('calculateFilteredMetrics', () => {
         gradingCached: true,
       });
 
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
+      const [result] = await metrics();
 
-      expect(metrics[0].tokenUsage).toMatchObject({
+      expect(result.tokenUsage).toMatchObject({
         total: 0,
         cached: 30,
         numRequests: 0,
@@ -382,8 +260,7 @@ describe('calculateFilteredMetrics', () => {
     });
 
     it('preserves both logical and incurred buckets for filtered mixed-cache results', async () => {
-      const eval_ = await EvalFactory.create({ numResults: 0 });
-      await addTokenResult(eval_, {
+      await addTokenResult({
         testIdx: 0,
         tokenUsage: {
           total: 100,
@@ -411,18 +288,14 @@ describe('calculateFilteredMetrics', () => {
           incurredTokenUsage: { total: 20, prompt: 12, completion: 8, numRequests: 1 },
         },
       });
-      await addTokenResult(eval_, {
+      await addTokenResult({
         testIdx: 1,
         tokenUsage: { total: 999, numRequests: 7 },
       });
 
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id} AND test_idx = 0`,
-      });
+      const [result] = await metrics(sql`test_idx = 0`);
 
-      expect(metrics[0].tokenUsage).toMatchObject({
+      expect(result.tokenUsage).toMatchObject({
         total: 100,
         prompt: 60,
         completion: 40,
@@ -441,8 +314,7 @@ describe('calculateFilteredMetrics', () => {
     });
 
     it('retains fresh grading in incurred usage when a filtered target was cached', async () => {
-      const eval_ = await EvalFactory.create({ numResults: 0 });
-      await addTokenResult(eval_, {
+      await addTokenResult({
         testIdx: 0,
         responseCached: true,
         tokenUsage: {
@@ -456,13 +328,9 @@ describe('calculateFilteredMetrics', () => {
         gradingUsage: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
       });
 
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
+      const [result] = await metrics();
 
-      expect(metrics[0].tokenUsage).toMatchObject({
+      expect(result.tokenUsage).toMatchObject({
         total: 100,
         numRequests: 1,
         assertions: { total: 37, numRequests: 1 },
@@ -475,8 +343,7 @@ describe('calculateFilteredMetrics', () => {
     });
 
     it('preserves fresh provider-side cached prompts when request counts are omitted', async () => {
-      const eval_ = await EvalFactory.create({ numResults: 0 });
-      await addTokenResult(eval_, {
+      await addTokenResult({
         testIdx: 0,
         tokenUsage: {
           prompt: 10,
@@ -488,13 +355,9 @@ describe('calculateFilteredMetrics', () => {
         gradingUsage: { prompt: 4, completion: 0, cached: 4 },
       });
 
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
+      const [result] = await metrics();
 
-      expect(metrics[0].tokenUsage).toMatchObject({
+      expect(result.tokenUsage).toMatchObject({
         total: 10,
         prompt: 10,
         cached: 10,
@@ -502,393 +365,6 @@ describe('calculateFilteredMetrics', () => {
         attacker: { total: 8, cached: 8, numRequests: 1 },
         assertions: { total: 10, cached: 10, numRequests: 2 },
       });
-    });
-  });
-
-  describe('named scores aggregation', () => {
-    it('should aggregate named scores using SQL json_each', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 10,
-        resultTypes: ['success', 'failure'],
-        withNamedScores: true,
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics[0].namedScores).toHaveProperty('accuracy');
-      expect(metrics[0].namedScores).toHaveProperty('relevance');
-      expect(metrics[0].namedScoresCount).toHaveProperty('accuracy');
-      expect(metrics[0].namedScoresCount).toHaveProperty('relevance');
-
-      // All 10 results should have both scores
-      expect(metrics[0].namedScoresCount.accuracy).toBe(10);
-      expect(metrics[0].namedScoresCount.relevance).toBe(10);
-    });
-
-    it('should handle results without named scores', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 10,
-        resultTypes: ['success'],
-        withNamedScores: false,
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics[0].namedScores).toEqual({});
-      expect(metrics[0].namedScoresCount).toEqual({});
-    });
-
-    it('should handle partial named scores across results', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 0,
-      });
-
-      // Add results with different named scores
-      await eval_.addResult({
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: { vars: {} },
-        promptId: 'test',
-        provider: { id: 'test', label: 'test' },
-        prompt: { raw: 'test', label: 'test' },
-        vars: {},
-        response: {
-          output: 'test',
-          tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0 },
-        },
-        error: null,
-        failureReason: ResultFailureReason.NONE,
-        success: true,
-        score: 1,
-        latencyMs: 100,
-        namedScores: { accuracy: 0.9, relevance: 0.8 },
-        cost: 0.001,
-        metadata: {},
-      });
-
-      await eval_.addResult({
-        promptIdx: 0,
-        testIdx: 1,
-        testCase: { vars: {} },
-        promptId: 'test',
-        provider: { id: 'test', label: 'test' },
-        prompt: { raw: 'test', label: 'test' },
-        vars: {},
-        response: {
-          output: 'test',
-          tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0 },
-        },
-        error: null,
-        failureReason: ResultFailureReason.NONE,
-        success: true,
-        score: 1,
-        latencyMs: 100,
-        namedScores: { accuracy: 0.7 }, // Only accuracy
-        cost: 0.001,
-        metadata: {},
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics[0].namedScores.accuracy).toBeCloseTo(1.6, 1); // 0.9 + 0.7
-      expect(metrics[0].namedScores.relevance).toBeCloseTo(0.8, 1); // Only from first result
-      expect(metrics[0].namedScoresCount.accuracy).toBe(2);
-      expect(metrics[0].namedScoresCount.relevance).toBe(1);
-      expect(metrics[0].namedScoreWeights?.accuracy).toBe(2);
-      expect(metrics[0].namedScoreWeights?.relevance).toBe(1);
-    });
-
-    it('should aggregate weighted named scores using grading result denominators', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 0,
-      });
-
-      await eval_.addResult({
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: { vars: {} },
-        promptId: 'weighted-test',
-        provider: { id: 'test', label: 'test' },
-        prompt: { raw: 'test', label: 'test' },
-        vars: {},
-        response: {
-          output: 'test',
-          tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0 },
-        },
-        error: null,
-        failureReason: ResultFailureReason.ASSERT,
-        success: false,
-        score: 0.75,
-        latencyMs: 100,
-        gradingResult: {
-          pass: false,
-          score: 0.75,
-          reason: 'weighted metric',
-          namedScoreWeights: {
-            accuracy: 4,
-          },
-        },
-        namedScores: { accuracy: 0.75 },
-        cost: 0.001,
-        metadata: {},
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics[0].namedScores.accuracy).toBeCloseTo(3, 10);
-      expect(metrics[0].namedScoreWeights?.accuracy).toBe(4);
-      expect(metrics[0].namedScoresCount.accuracy).toBe(1);
-    });
-  });
-
-  describe('assertion counts aggregation', () => {
-    it('should aggregate assertion pass/fail counts from componentResults', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 10,
-        resultTypes: ['success', 'failure'],
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics[0].assertPassCount).toBeGreaterThan(0);
-      expect(metrics[0].assertFailCount).toBeGreaterThan(0);
-
-      // Total assertions should equal results (1 assertion per result)
-      const totalAssertions = metrics[0].assertPassCount + metrics[0].assertFailCount;
-      expect(totalAssertions).toBe(10);
-    });
-
-    it('should handle results without grading results', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 0,
-      });
-
-      await eval_.addResult({
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: { vars: {} },
-        promptId: 'test',
-        provider: { id: 'test', label: 'test' },
-        prompt: { raw: 'test', label: 'test' },
-        vars: {},
-        response: {
-          output: 'test',
-          tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0 },
-        },
-        error: null,
-        failureReason: ResultFailureReason.NONE,
-        success: true,
-        score: 1,
-        latencyMs: 100,
-        namedScores: {},
-        cost: 0.001,
-        metadata: {},
-        // No gradingResult
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics[0].assertPassCount).toBe(0);
-      expect(metrics[0].assertFailCount).toBe(0);
-    });
-  });
-
-  describe('filtering with WHERE clause', () => {
-    it('should only aggregate results matching WHERE clause', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 20,
-        resultTypes: ['success', 'error', 'failure'],
-      });
-
-      // Filter for only errors
-      const whereSql = sql`eval_id = ${eval_.id} AND failure_reason = ${ResultFailureReason.ERROR}`;
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql,
-      });
-
-      // Only error results
-      expect(metrics[0].testErrorCount).toBeGreaterThan(0);
-      expect(metrics[0].testPassCount).toBe(0);
-      expect(metrics[0].testFailCount).toBe(0);
-    });
-
-    it('should return empty metrics for WHERE clause matching nothing', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 10,
-        resultTypes: ['success'],
-      });
-
-      // Filter for errors when there are none
-      const whereSql = sql`eval_id = ${eval_.id} AND failure_reason = ${ResultFailureReason.ERROR}`;
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql,
-      });
-
-      expect(metrics[0].testPassCount).toBe(0);
-      expect(metrics[0].testFailCount).toBe(0);
-      expect(metrics[0].testErrorCount).toBe(0);
-      expect(metrics[0].score).toBe(0);
-      expect(metrics[0].totalLatencyMs).toBe(0);
-      expect(metrics[0].cost).toBe(0);
-    });
-  });
-
-  describe('OOM protection', () => {
-    it('should throw error when result count exceeds limit', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 10,
-        resultTypes: ['success'],
-      });
-
-      // Mock a WHERE clause that would return too many results
-      // We can't actually create 50k+ results in the test, but we can test the check
-      const whereSql = sql`eval_id = ${eval_.id}`;
-
-      // This should succeed (10 results < 50000)
-      await expect(
-        calculateFilteredMetrics({
-          evalId: eval_.id,
-          numPrompts: 1,
-          whereSql,
-        }),
-      ).resolves.toBeDefined();
-    });
-  });
-
-  describe('error handling', () => {
-    it('should return empty metrics array on database error', async () => {
-      // Invalid eval ID
-      const metrics = await calculateFilteredMetrics({
-        evalId: 'nonexistent-eval-id',
-        numPrompts: 2,
-        whereSql: sql`eval_id = ${'nonexistent-eval-id'}`,
-      });
-
-      expect(metrics).toHaveLength(2);
-      expect(metrics[0]).toMatchObject({
-        score: 0,
-        testPassCount: 0,
-        testFailCount: 0,
-        testErrorCount: 0,
-        assertPassCount: 0,
-        assertFailCount: 0,
-        totalLatencyMs: 0,
-        tokenUsage: {
-          total: 0,
-          prompt: 0,
-          completion: 0,
-          cached: 0,
-          numRequests: 0,
-        },
-        namedScores: {},
-        namedScoresCount: {},
-        cost: 0,
-      });
-    });
-
-    it('should handle invalid WHERE SQL gracefully', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 10,
-        resultTypes: ['success'],
-      });
-
-      // Invalid SQL syntax - using sql.raw to simulate malformed SQL fragment
-      // Note: In practice, with SQL fragments this is harder to achieve,
-      // but we test the error handling path
-      const whereSql = sql`INVALID SQL SYNTAX HERE`;
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql,
-      });
-
-      // Should fallback to empty metrics
-      expect(metrics).toHaveLength(1);
-      expect(metrics[0].testPassCount).toBe(0);
-    });
-  });
-
-  describe('edge cases', () => {
-    it('should handle eval with no results', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 0,
-      });
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1,
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      expect(metrics).toHaveLength(1);
-      expect(metrics[0]).toMatchObject({
-        score: 0,
-        testPassCount: 0,
-        testFailCount: 0,
-        testErrorCount: 0,
-        assertPassCount: 0,
-        assertFailCount: 0,
-        totalLatencyMs: 0,
-        cost: 0,
-      });
-    });
-
-    it('should handle prompt_idx out of range', async () => {
-      const eval_ = await EvalFactory.create({
-        numResults: 5,
-        resultTypes: ['success'],
-      });
-
-      // Manually insert result with invalid prompt_idx
-      const db = await getDb();
-      await db.run(`
-        INSERT INTO eval_results (
-          id, eval_id, prompt_idx, test_idx, test_case, prompt, provider,
-          success, score, latency_ms, cost
-        ) VALUES (
-          'invalid-idx', '${eval_.id}', 999, 0, '{}', '{}', '{}', 1, 1.0, 100, 0.001
-        )
-      `);
-
-      const metrics = await calculateFilteredMetrics({
-        evalId: eval_.id,
-        numPrompts: 1, // Only expect 1 prompt
-        whereSql: sql`eval_id = ${eval_.id}`,
-      });
-
-      // Should not crash, and should handle the out-of-range index gracefully
-      expect(metrics).toHaveLength(1);
     });
   });
 });

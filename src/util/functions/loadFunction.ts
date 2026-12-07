@@ -92,11 +92,38 @@ export async function loadFunction<T extends Function>({
 // legitimately start with `/X:` (a directory literally named `X:`) are preserved.
 const WIN32_DRIVE_PREFIX = /^\/[A-Za-z]:[\\/]/;
 
-function normalizeFilePath(filePath: string): string {
+function filePathFromUrl(fileUrl: string): string {
+  if (!fileUrl.startsWith('file://')) {
+    throw new Error('URL must start with file://');
+  }
+
+  const filePath = fileUrl.slice('file://'.length);
   if (process.platform === 'win32' && WIN32_DRIVE_PREFIX.test(filePath)) {
     return filePath.slice(1);
   }
   return filePath;
+}
+
+/** Resolve the file and optional method before dispatching an assertion to its interpreter. */
+export function resolveAssertionFileUrl(fileUrl: string, basePath: string) {
+  const reference = filePathFromUrl(fileUrl);
+  // On Windows the root can include a drive colon, as in C:\graders\check.cjs:grade.
+  const colonIndex = reference.indexOf(':', path.parse(reference).root.length);
+  let scriptPath = reference;
+  let functionName: string | undefined;
+  if (colonIndex !== -1) {
+    scriptPath = reference.slice(0, colonIndex);
+    functionName = reference.slice(colonIndex + 1);
+  }
+  const filePath = path.resolve(basePath, scriptPath);
+  const language = isJavascriptFile(filePath)
+    ? 'javascript'
+    : filePath.endsWith('.py')
+      ? 'python'
+      : filePath.endsWith('.rb')
+        ? 'ruby'
+        : undefined;
+  return { filePath, functionName, language };
 }
 
 /**
@@ -121,32 +148,49 @@ function normalizeFilePath(filePath: string): string {
  * @throws If `fileUrl` does not start with `file://`.
  */
 export function parseFileUrl(fileUrl: string): { filePath: string; functionName?: string } {
-  if (!fileUrl.startsWith('file://')) {
-    throw new Error('URL must start with file://');
-  }
-
-  const urlWithoutProtocol = fileUrl.slice('file://'.length);
+  const urlWithoutProtocol = filePathFromUrl(fileUrl);
   const lastColonIndex = urlWithoutProtocol.lastIndexOf(':');
+  return splitScriptReference(urlWithoutProtocol, lastColonIndex);
+}
 
+/** Gets the local path, preserving any export selector for the caller. */
+export function localFilePath(reference: string): string {
+  return reference.startsWith('file://') ? filePathFromUrl(reference) : reference;
+}
+
+/** Prompts and script providers can also select functions in Go and Ruby files. */
+export function parsePromptScriptPath(filePath: string) {
+  return splitScriptReference(filePath, filePath.lastIndexOf(':'), ['.go', '.rb']);
+}
+
+function splitScriptReference(
+  urlWithoutProtocol: string,
+  lastColonIndex: number,
+  additionalExtensions: readonly string[] = [],
+) {
   if (lastColonIndex > 1) {
     const candidateFilePath = urlWithoutProtocol.slice(0, lastColonIndex);
 
     // Only executable function files support a :functionName suffix. This preserves
     // colons that are part of a valid file or directory name on POSIX systems.
-    if (!isJavascriptFile(candidateFilePath) && !candidateFilePath.endsWith('.py')) {
+    if (
+      !isJavascriptFile(candidateFilePath) &&
+      !candidateFilePath.endsWith('.py') &&
+      !additionalExtensions.some((extension) => candidateFilePath.endsWith(extension))
+    ) {
       return {
-        filePath: normalizeFilePath(urlWithoutProtocol),
+        filePath: urlWithoutProtocol,
       };
     }
 
     return {
-      filePath: normalizeFilePath(candidateFilePath),
+      filePath: candidateFilePath,
       functionName: urlWithoutProtocol.slice(lastColonIndex + 1),
     };
   }
 
   return {
-    filePath: normalizeFilePath(urlWithoutProtocol),
+    filePath: urlWithoutProtocol,
   };
 }
 

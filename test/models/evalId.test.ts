@@ -1,0 +1,78 @@
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { runDbMigrations } from '../../src/migrate';
+import Eval, { createEvalId } from '../../src/models/eval';
+import * as ids from '../../src/util/createHash';
+import { deleteAllEvals, writeResultsToDatabase } from '../../src/util/database';
+import { createEvaluateSummaryV2 } from '../factories/eval';
+
+const first = new Date('2026-01-01T00:00:00.001Z');
+const next = new Date('2026-01-01T00:00:00.002Z');
+const originalConfig = { description: 'original', tests: [{ vars: { input: 'original' } }] };
+const newConfig = { description: 'new', tests: [{ vars: { input: 'new' } }] };
+
+beforeAll(async () => {
+  await runDbMigrations();
+});
+
+beforeEach(() => {
+  vi.spyOn(ids, 'randomSequence')
+    .mockReset()
+    .mockReturnValueOnce('Ab1')
+    .mockReturnValueOnce('Ab1')
+    .mockReturnValue('Cd2');
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  await deleteAllEvals();
+});
+
+it.each([
+  ['Eval.create', async () => (await Eval.create(newConfig, [], { createdAt: next })).id],
+  ['legacy results', () => writeResultsToDatabase(createEvaluateSummaryV2(), newConfig, next)],
+] as const)(
+  'keeps concurrent evals and their datasets distinct in %s after an ID collision',
+  async (_, save) => {
+    const [original, id] = await Promise.all([
+      Eval.create(originalConfig, [], { createdAt: first }),
+      save(),
+    ]);
+
+    expect(id).not.toBe(original.id);
+    for (const [key, at, config] of [
+      [original.id, first, originalConfig],
+      [id, next, newConfig],
+    ] as const) {
+      expect(await Eval.findById(key)).toMatchObject({
+        createdAt: at.getTime(),
+        config,
+        datasetId: ids.sha256(JSON.stringify(config.tests)),
+      });
+    }
+  },
+);
+
+it('keeps a copy distinct when its generated ID matches its source', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: first });
+  const original = await Eval.create(originalConfig, []);
+  const copy = await original.copy('copied');
+  expect(copy.id).not.toBe(original.id);
+  expect(copy.config.description).toBe('copied');
+});
+
+it('rejects a duplicate caller-supplied ID without renaming either record', async () => {
+  const opts = { id: createEvalId(first) };
+  await Eval.create(originalConfig, [], opts);
+  await expect(Eval.create(newConfig, [], opts)).rejects.toThrow();
+  expect(await Eval.getMany()).toMatchObject([{ id: opts.id, config: originalConfig }]);
+});
+
+it('fails without changing the original when the ID generator keeps colliding', async () => {
+  vi.mocked(ids.randomSequence).mockReset().mockReturnValue('Ab1');
+  const original = await Eval.create(originalConfig, [], { createdAt: first });
+  await expect(Eval.create(newConfig, [], { createdAt: next })).rejects.toThrow(
+    'unique evaluation ID',
+  );
+  expect(await Eval.getMany()).toMatchObject([{ id: original.id, config: originalConfig }]);
+});

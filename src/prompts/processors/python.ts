@@ -64,8 +64,11 @@ export const pythonPromptFunctionLegacy = async (
     },
     config: context.config ?? {},
   };
+  const env = PythonShell.defaultOptions.env ?? process.env;
   const options: PythonShellOptions = {
     mode: 'text',
+    // PythonShell decodes redirected output as UTF-8, even when Python's locale differs.
+    env: { ...env, PYTHONIOENCODING: env.PYTHONIOENCODING || 'utf-8' },
     pythonPath: getEnvString('PROMPTFOO_PYTHON', 'python'),
     args: [safeJsonStringify(transformedContext) as string],
   };

@@ -1,4 +1,4 @@
-import { isOpenAiErrorOnlyResponse } from '../openai/util';
+import { getReportedChatUsage, isOpenAiErrorOnlyResponse } from '../openai/util';
 
 export class BedrockChatStreamError extends Error {
   constructor(
@@ -7,6 +7,29 @@ export class BedrockChatStreamError extends Error {
   ) {
     super(cause instanceof Error ? cause.message : String(cause));
     this.name = cause instanceof Error ? cause.name : 'Error';
+  }
+}
+
+function collectErrorUsage(result: Record<string, any>, event: Record<string, any>) {
+  const latest = getReportedChatUsage(event.usage);
+  if (!latest) {
+    return;
+  }
+  // Final input and output counts supersede earlier usage, even if a malformed detail prevents pricing.
+  const { complete } = latest;
+  if (!complete && getReportedChatUsage(result.usage)) {
+    return;
+  }
+  result.usage = event.usage;
+  if (
+    (complete || result.service_tier == null) &&
+    typeof event.service_tier === 'string' &&
+    event.service_tier.trim()
+  ) {
+    result.service_tier = event.service_tier;
+  }
+  if (Number.isFinite(event.created) && (complete || result.created == null)) {
+    result.created = event.created;
   }
 }
 
@@ -48,6 +71,7 @@ export function collectBedrockChatStream(body: string): Record<string, any> {
       }
       const chunk = JSON.parse(payload);
       if (chunk.error || chunk.type === 'error' || /^event:\s*error$/m.test(event)) {
+        collectErrorUsage(result, chunk);
         throw new Error(
           `Bedrock chat stream error: ${chunk.error?.message ?? chunk.message ?? JSON.stringify(chunk.error ?? chunk)}`,
         );

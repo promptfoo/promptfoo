@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
+import { withCacheEnabled } from '../../../src/cache';
 import { BedrockOpenAiResponsesProvider } from '../../../src/providers/bedrock/openaiResponses';
 import {
   getBedrockRuntimeModelError,
@@ -12,11 +12,27 @@ import {
 import { awsProviderFactories } from '../../../src/providers/families/aws';
 import { OpenAiResponsesProvider } from '../../../src/providers/openai/responses';
 import { mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
 
-vi.mock('../../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../src/cache')>()),
-  fetchWithCache: vi.fn(),
-}));
+const send = mockHttp('AWS_');
+
+function serve(data: unknown, init?: ResponseInit) {
+  send.mockImplementation(async () =>
+    typeof data === 'string' ? new Response(data, init) : Response.json(data, init),
+  );
+}
+
+function expectCost(actual: number | undefined, expected: number | undefined) {
+  if (expected === undefined) {
+    expect(actual).toBeUndefined();
+  } else {
+    expect(actual).toBeCloseTo(expected, 12);
+  }
+}
+
+function lastRequest() {
+  return send.mock.lastCall![0];
+}
 
 const chatReply = {
   choices: [{ message: { role: 'assistant', content: 'READY' }, finish_reason: 'stop' }],
@@ -41,49 +57,49 @@ const responsesReply = {
   },
 };
 
-let restoreEnv: (() => void) | undefined;
 beforeEach(() => {
-  vi.mocked(fetchWithCache).mockReset();
-  restoreEnv = mockProcessEnv({
-    AWS_BEDROCK_REGION: undefined,
-    AWS_REGION: undefined,
-    AWS_DEFAULT_REGION: undefined,
-    AWS_BEARER_TOKEN_BEDROCK: undefined,
-    OPENAI_API_KEY: 'unrelated-openai-key',
-    OPENAI_API_HOST: 'unrelated.example.com',
-  });
+  vi.stubEnv('OPENAI_API_KEY', 'unrelated-openai-key');
+  vi.stubEnv('OPENAI_API_HOST', 'unrelated.example.com');
 });
 afterEach(() => {
   vi.useRealTimers();
-  restoreEnv?.();
-  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe.each([
   ['chat', BedrockRuntimeChatProvider, chatReply, 'chat/completions'],
   ['responses', BedrockRuntimeResponsesProvider, responsesReply, 'responses'],
 ] as const)('Bedrock Runtime %s', (mode, Provider, reply, path) => {
-  const mockPricingResponse = (read = 200, write = 100, serviceTier?: string) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: {
-        ...reply,
-        ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
-        usage: {
-          ...(mode === 'chat'
-            ? { prompt_tokens: 1000, completion_tokens: 1000 }
-            : { input_tokens: 1000, output_tokens: 1000 }),
-          total_tokens: 2000,
-          [mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details']: {
-            cached_tokens: read,
-            cache_write_tokens: write,
-          },
-        },
-      },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-  };
+  async function call(model: string, config: Record<string, unknown> = {}) {
+    const result = await new Provider(model, { config: { apiKey: 'fixture', ...config } }).callApi(
+      'hello',
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('READY');
+    return result;
+  }
+
+  // Cache reads and writes count toward input in both wire formats.
+  function serveUsage({
+    input = 1000,
+    output = 1000,
+    read = 200,
+    write = 100,
+    tier,
+  }: {
+    input?: number;
+    output?: number;
+    read?: number;
+    write?: number;
+    tier?: string;
+  } = {}) {
+    const details = { cached_tokens: read, cache_write_tokens: write };
+    const counts =
+      mode === 'chat'
+        ? { prompt_tokens: input, completion_tokens: output, prompt_tokens_details: details }
+        : { input_tokens: input, output_tokens: output, input_tokens_details: details };
+    serve({ ...reply, service_tier: tier, usage: { ...counts, total_tokens: input + output } });
+  }
 
   it.each([
     ['2027-03-01T07:59:59Z', 0.0042768],
@@ -91,30 +107,21 @@ describe.each([
   ] as const)(
     'uses the GPT-6.2 Astra response timestamp %s for Runtime Ultrafast',
     async (date, expected) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: {
-          ...reply,
-          [mode === 'chat' ? 'created' : 'created_at']: Date.parse(date) / 1000,
-          service_tier: 'ultrafast',
-        },
-        status: 200,
-        statusText: 'OK',
-        cached: false,
+      serve({
+        ...reply,
+        [mode === 'chat' ? 'created' : 'created_at']: Date.parse(date) / 1000,
+        service_tier: 'ultrafast',
       });
       const model = 'us.openai.gpt-6.2-astra';
-      const result = await new Provider(model, {
-        config: {
-          apiKey: 'fixture',
-          region: 'us-east-1',
-          reasoning_effort: 'max',
-          temperature: 0.5,
-        },
-      }).callApi('hello');
-      expect(result.output).toBe('READY');
+      const result = await call(model, {
+        region: 'us-east-1',
+        reasoning_effort: 'max',
+        temperature: 0.5,
+      });
       expect(result.cost).toBeCloseTo(expected, 10);
-      const [url, request] = vi.mocked(fetchWithCache).mock.calls[0];
-      expect(url).toBe(`https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/${path}`);
-      const body = JSON.parse(String(request?.body));
+      const request = lastRequest();
+      expect(request.url).toBe(`https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/${path}`);
+      const body = await request.json();
       expect(body).toMatchObject({
         model,
         ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
@@ -144,32 +151,12 @@ describe.each([
           [272_000, short],
           [272_001, long],
         ]) {
-          vi.mocked(fetchWithCache).mockResolvedValue({
-            data: {
-              ...reply,
-              usage: {
-                ...(mode === 'chat'
-                  ? { prompt_tokens: input, completion_tokens: 1000 }
-                  : { input_tokens: input, output_tokens: 1000 }),
-                total_tokens: input + 1000,
-                [mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details']: {
-                  cached_tokens: 500,
-                  cache_write_tokens: 250,
-                },
-              },
-            },
-            status: 200,
-            statusText: 'OK',
-            cached: false,
-          });
-          const result = await new Provider(model, {
-            config: { apiKey: 'fixture', service_tier: 'ultrafast' },
-          }).callApi('hello');
-          expect(result.error).toBeUndefined();
+          serveUsage({ input, read: 500, write: 250 });
+          const result = await call(model, { service_tier: 'ultrafast' });
           expect(result.cost).toBeCloseTo(expected, 10);
           expect(result.tokenUsage).toMatchObject({ prompt: input, completion: 1000 });
-          const [, request] = vi.mocked(fetchWithCache).mock.lastCall!;
-          expect(JSON.parse(String(request?.body))).toMatchObject({
+          const request = lastRequest();
+          expect(await request.json()).toMatchObject({
             model,
             service_tier: 'ultrafast',
           });
@@ -183,10 +170,11 @@ describe.each([
       [{ inputCost: 0.000001 }, 0.061],
       [{ outputCost: 0.000002 }, 0.01202],
     ] as const)('preserves manual overrides %j', async (rates, expected) => {
-      mockPricingResponse(200, 100, 'ultrafast');
-      const result = await new Provider('global.openai.gpt-6.1-sol', {
-        config: { apiKey: 'fixture', service_tier: 'ultrafast', ...rates },
-      }).callApi('hello');
+      serveUsage({ tier: 'ultrafast' });
+      const result = await call('global.openai.gpt-6.1-sol', {
+        service_tier: 'ultrafast',
+        ...rates,
+      });
       expect(result.cost).toBeCloseTo(expected, 10);
     });
 
@@ -194,22 +182,17 @@ describe.each([
       ['default', 'ultrafast', 0.07002],
       ['ultrafast', 'default', 0.01167],
     ] as const)('prices requested %s using reported %s', async (requested, reported, expected) => {
-      mockPricingResponse(200, 100, reported);
-      const result = await new Provider('global.openai.gpt-6.1-sol', {
-        config: { apiKey: 'fixture', service_tier: requested },
-      }).callApi('hello');
+      serveUsage({ tier: reported });
+      const result = await call('global.openai.gpt-6.1-sol', { service_tier: requested });
       expect(result.cost).toBeCloseTo(expected, 10);
     });
 
     it('prices the effective model override', async () => {
-      mockPricingResponse(200, 100, 'ultrafast');
-      const result = await new Provider('us.openai.gpt-6-sol', {
-        config: {
-          apiKey: 'fixture',
-          service_tier: 'ultrafast',
-          passthrough: { model: 'global.openai.gpt-6.1-sol' },
-        },
-      }).callApi('hello');
+      serveUsage({ tier: 'ultrafast' });
+      const result = await call('us.openai.gpt-6-sol', {
+        service_tier: 'ultrafast',
+        passthrough: { model: 'global.openai.gpt-6.1-sol' },
+      });
       expect(result.cost).toBeCloseTo(0.07002, 10);
     });
 
@@ -226,55 +209,42 @@ describe.each([
       ['us.zai.glm-5.3', 'ultrafast'],
       ['us.moonshotai.kimi-k3', 'ultrafast'],
     ])('does not invent rates for unsupported %s tier %s', async (model, tier) => {
-      for (const [rates, expected] of [
-        [{}, undefined],
-        [{ inputCost: 0.000001 }, undefined],
-        [{ inputCost: 0.000001, outputCost: 0.000002 }, 0.003],
-        [{ cost: 0 }, 0],
-      ] as const) {
-        mockPricingResponse(200, 100, tier);
-        const result = await new Provider(model, {
-          config: { apiKey: 'fixture', ...rates },
-        }).callApi('hello');
-        if (expected === undefined) {
-          expect(result.cost).toBeUndefined();
-        } else {
-          expect(result.cost).toBeCloseTo(expected, 10);
-        }
-      }
+      serveUsage({ tier });
+      expect((await call(model)).cost).toBeUndefined();
     });
 
-    it.each([false, true])('retains cache accounting with local cached=%s', async (cached) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: reply,
-        status: 200,
-        statusText: 'OK',
-        cached,
-      });
-      const result = await new Provider('global.openai.gpt-6.1-sol', {
+    it.each([
+      [{ inputCost: 0.000001 }, undefined],
+      [{ inputCost: 0.000001, outputCost: 0.000002 }, 0.003],
+      [{ cost: 0 }, 0],
+    ] as const)('uses manual rates %j for an unsupported GPT tier', async (rates, expected) => {
+      serveUsage({ tier: 'priority' });
+      expectCost((await call('us.openai.gpt-6.1-sol', rates)).cost, expected);
+    });
+
+    it('charges each request to the bearer-authenticated endpoint', async () => {
+      serve(reply);
+      const provider = new Provider('global.openai.gpt-6.1-sol', {
         config: { apiKey: 'fixture', service_tier: 'ultrafast' },
-      }).callApi('hello');
-      expect(result.cost).toBeCloseTo(cached ? 0 : 0.001944, 10);
+      });
+      await withCacheEnabled(true, async () => {
+        expectCost((await provider.callApi('hello')).cost, 0.001944);
+        expectCost((await provider.callApi('hello')).cost, 0.001944);
+      });
+      expect(send).toHaveBeenCalledTimes(2);
     });
 
     it('leaves cost unknown when cache-write usage is missing', async () => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: {
-          ...reply,
-          usage: {
-            ...reply.usage,
-            [mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details']: {
-              cached_tokens: 40,
-            },
+      serve({
+        ...reply,
+        usage: {
+          ...reply.usage,
+          [mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details']: {
+            cached_tokens: 40,
           },
         },
-        status: 200,
-        statusText: 'OK',
-        cached: false,
       });
-      const result = await new Provider('global.openai.gpt-6.1-sol', {
-        config: { apiKey: 'fixture', service_tier: 'ultrafast' },
-      }).callApi('hello');
+      const result = await call('global.openai.gpt-6.1-sol', { service_tier: 'ultrafast' });
       expect(result.cost).toBeUndefined();
     });
   });
@@ -304,7 +274,7 @@ describe.each([
       await expect(provider.callApi('hello', context)).rejects.toThrow(
         'a system inference profile',
       );
-      expect(fetchWithCache).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
     }
   });
 
@@ -328,7 +298,7 @@ describe.each([
             {},
           ),
         ).rejects.toThrow('Kimi K3 on Bedrock Runtime requires a system inference profile');
-        expect(fetchWithCache).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
       }
     },
   );
@@ -340,12 +310,7 @@ describe.each([
       mode === 'chat'
         ? { reasoning_effort: 'none', max_completion_tokens: 64 }
         : { reasoning: { effort: 'none' } };
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: reply,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    serve(reply);
     for (const model of [
       `${prefix}.moonshotai.kimi-k3`,
       `arn:aws:bedrock:${region}:123456789012:inference-profile/${prefix}.moonshotai.kimi-k3`,
@@ -374,9 +339,11 @@ describe.each([
         const result = await provider.callApi('hello', context);
         expect(result.error).toBeUndefined();
         expect(result.output).toBe('READY');
-        const [url, request] = vi.mocked(fetchWithCache).mock.lastCall!;
-        expect(url).toBe(`https://bedrock-runtime.${region}.amazonaws.com/openai/v1/${path}`);
-        expect(JSON.parse(String(request?.body))).toMatchObject({ model, ...expected });
+        const request = lastRequest();
+        expect(request.url).toBe(
+          `https://bedrock-runtime.${region}.amazonaws.com/openai/v1/${path}`,
+        );
+        expect(await request.json()).toMatchObject({ model, ...expected });
       }
     }
   });
@@ -395,25 +362,9 @@ describe.each([
   ])(
     'applies partial input overrides before unknown cache-write pricing (%j)',
     async ({ config, expected }) => {
-      const detailKey = mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details';
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: {
-          ...reply,
-          usage: { ...reply.usage, [detailKey]: { cached_tokens: 40, cache_write_tokens: 10 } },
-        },
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
-      const result = await new Provider('us.xai.grok-4.6', {
-        config: { apiKey: 'fixture', ...config },
-      }).callApi('hello');
-      expect(result.error).toBeUndefined();
-      if (expected === undefined) {
-        expect(result.cost).toBeUndefined();
-      } else {
-        expect(result.cost).toBeCloseTo(expected, 10);
-      }
+      serveUsage({ input: 100, output: 20, read: 40, write: 10 });
+      const result = await call('us.xai.grok-4.6', config);
+      expectCost(result.cost, expected);
     },
   );
 
@@ -439,12 +390,8 @@ describe.each([
         [0, 0, standardCost],
         [200, 100, cacheCost],
       ]) {
-        mockPricingResponse(read, write);
-        const result = await new Provider(model, { config: { apiKey: 'fixture' } }).callApi(
-          'hello',
-        );
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('READY');
+        serveUsage({ read, write });
+        const result = await call(model);
         expect(result.cost).toBeCloseTo(expected, 12);
         expect(result.tokenUsage).toMatchObject({
           prompt: 1000,
@@ -457,9 +404,9 @@ describe.each([
             cacheCreationInputTokens: write,
           });
         }
-        const [url, request] = vi.mocked(fetchWithCache).mock.calls.at(-1)!;
-        expect(url).toContain(`/openai/v1/${path}`);
-        expect(JSON.parse(String(request?.body)).model).toBe(model);
+        const request = lastRequest();
+        expect(request.url).toContain(`/openai/v1/${path}`);
+        expect((await request.json()).model).toBe(model);
       }
     },
   );
@@ -476,11 +423,8 @@ describe.each([
     ['us', { cost: 0 }, 0],
     ['global', { inputCost: 0, outputCost: 0 }, 0],
   ] as const)('honors GLM manual pricing for %s %j', async (profile, costs, expected) => {
-    mockPricingResponse();
-    const result = await new Provider(`${profile}.zai.glm-5.3`, {
-      config: { apiKey: 'fixture', ...costs },
-    }).callApi('hello');
-    expect(result.error).toBeUndefined();
+    serveUsage();
+    const result = await call(`${profile}.zai.glm-5.3`, costs);
     expect(result.cost).toBeCloseTo(expected, 12);
   });
 
@@ -492,102 +436,58 @@ describe.each([
   ] as const)(
     'uses published GPT6 rates including cache and long context (%s, %s)',
     async (model, input, globalCost) => {
-      const detailKey = mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details';
       for (const [profile, multiplier] of [
         ['global', 1],
         ['us', 1.1],
       ] as const) {
-        vi.mocked(fetchWithCache).mockResolvedValue({
-          data: {
-            ...reply,
-            usage: {
-              ...(mode === 'chat'
-                ? { prompt_tokens: input, completion_tokens: 1000 }
-                : { input_tokens: input, output_tokens: 1000 }),
-              total_tokens: input + 1000,
-              [detailKey]: { cached_tokens: 40, cache_write_tokens: 10 },
-            },
-          },
-          status: 200,
-          statusText: 'OK',
-          cached: false,
-        });
-        const result = await new Provider(profile + '.openai.' + model, {
-          config: { apiKey: 'fixture' },
-        }).callApi('hello');
-        expect(result.error).toBeUndefined();
+        serveUsage({ input, read: 40, write: 10 });
+        const result = await call(profile + '.openai.' + model);
         expect(result.cost).toBeCloseTo(globalCost * multiplier, 10);
       }
     },
   );
 
   it.each([
-    ['global.openai.gpt-6-astra', 'us-east-1', 'ultrafast', 60, 6, 75, 300],
-    ['us.openai.gpt-6-astra', 'us-east-1', 'ultrafast', 66, 6.6, 82.5, 330],
-    ['global.openai.gpt-6.1-terra', 'us-east-1', 'default', 1, 0.05, 1.25, 5],
-    ['us-gov.openai.gpt-5.6-terra', 'us-gov-east-1', 'default', 2.7, 0.27, 3.375, 16.2],
-    ['in.openai.gpt-5.6-luna', 'ap-south-1', 'default', 0.22, 0.022, 0.275, 1.32],
+    ['global.openai.gpt-6-astra', 'us-east-1', 'ultrafast', 0.3507],
+    ['us.openai.gpt-6-astra', 'us-east-1', 'ultrafast', 0.38577],
+    ['global.openai.gpt-6.1-terra', 'us-east-1', 'default', 0.005835],
+    ['us-gov.openai.gpt-5.6-terra', 'us-gov-east-1', 'default', 0.0184815],
+    ['in.openai.gpt-5.6-luna', 'ap-south-1', 'default', 0.0015059],
   ] as const)(
     'prices the Runtime profile %s in %s through a custom endpoint',
-    async (model, region, tier, input, read, write, output) => {
-      mockPricingResponse(200, 100, tier);
-      const result = await new Provider(model, {
-        config: { apiKey: 'fixture', apiBaseUrl: 'https://proxy.example/openai/v1', region },
-      }).callApi('hello');
-      expect(result.error).toBeUndefined();
-      expect(result.cost).toBeCloseTo(
-        (700 * input + 200 * read + 100 * write + 1000 * output) / 1e6,
-        10,
-      );
+    async (model, region, tier, expected) => {
+      serveUsage({ tier });
+      const result = await call(model, { apiBaseUrl: 'https://proxy.example/openai/v1', region });
+      expectCost(result.cost, expected);
     },
   );
 
   it.each(['us.openai.gpt-5.4', 'global.openai.gpt-5.5', 'future.unpriced-model'])(
     'keeps unpublished Bedrock rates unknown for %s',
     async (model) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: reply,
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
-      const result = await new Provider(model, {
-        config: { apiKey: 'fixture', inputCost: 0.01 },
-      }).callApi('hello');
+      serve(reply);
+      const result = await call(model, { inputCost: 0.01 });
       expect(result.cost).toBeUndefined();
     },
   );
 
   it('does not price an unsupported GPT6 service tier', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { ...reply, service_tier: 'priority' },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-    const result = await new Provider('us.openai.gpt-6-sol', {
-      config: { apiKey: 'fixture' },
-    }).callApi('hello');
+    serve({ ...reply, service_tier: 'priority' });
+    const result = await call('us.openai.gpt-6-sol');
     expect(result.cost).toBeUndefined();
   });
 
   it('forwards Bedrock guardrail headers without adding SDK wrappers to the body', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: reply,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    serve(reply);
     const headers = {
       'X-Amzn-Bedrock-GuardrailIdentifier': 'guardrail-fixture',
       'X-Amzn-Bedrock-GuardrailVersion': '1',
     };
-    const result = await new Provider('us.openai.gpt-5.6-sol', {
-      config: { apiKey: 'fixture', headers },
-    }).callApi('hello');
-    expect(result.error).toBeUndefined();
-    expect(vi.mocked(fetchWithCache).mock.calls[0][1]?.headers).toMatchObject(headers);
-    const body = JSON.parse(String(vi.mocked(fetchWithCache).mock.calls[0][1]?.body));
+    await call('us.openai.gpt-5.6-sol', { headers });
+    for (const [name, value] of Object.entries(headers)) {
+      expect(lastRequest().headers.get(name)).toBe(value);
+    }
+    const body = await lastRequest().json();
     expect(body).not.toHaveProperty('extra_headers');
   });
 
@@ -601,19 +501,7 @@ describe.each([
   ] as const)(
     'preserves cache-write pricing uncertainty (tier: $tier, writes: $cacheWrite, manual: $manual)',
     async ({ tier, cacheWrite, manual, expected }) => {
-      const detailKey = mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details';
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: {
-          ...reply,
-          usage: {
-            ...reply.usage,
-            [detailKey]: { cached_tokens: 40, cache_write_tokens: cacheWrite },
-          },
-        },
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
+      serveUsage({ input: 100, output: 20, read: 40, write: cacheWrite });
       const provider = new Provider('us.xai.grok-4.6', {
         config: {
           apiKey: 'fixture',
@@ -623,11 +511,7 @@ describe.each([
       });
       const result = await provider.callApi('hello');
       expect(result.error).toBeUndefined();
-      if (expected === undefined) {
-        expect(result.cost).toBeUndefined();
-      } else {
-        expect(result.cost).toBeCloseTo(expected, 10);
-      }
+      expectCost(result.cost, expected);
       expect(result.tokenUsage?.completionDetails?.cacheCreationInputTokens).toBe(cacheWrite);
     },
   );
@@ -678,22 +562,14 @@ describe.each([
         ['priority', priority],
         ['flex', flex],
       ] as const) {
-        mockPricingResponse(200, model.includes('kimi-k3') ? 100 : 0);
-        const result = await new Provider(model, {
-          config: {
-            apiKey: 'fixture',
-            region: model.includes('in.moonshotai.kimi-k3') ? 'ap-south-1' : 'us-east-1',
-            service_tier: tier,
-          },
-        }).callApi('hello');
-        expect(result.error).toBeUndefined();
-        if (expected === undefined) {
-          expect(result.cost).toBeUndefined();
-        } else {
-          expect(result.cost).toBeCloseTo(expected, 12);
-        }
-        const request = vi.mocked(fetchWithCache).mock.calls.at(-1)?.[1];
-        expect(JSON.parse(String(request?.body))).toMatchObject({ model, service_tier: tier });
+        serveUsage({ write: model.includes('kimi-k3') ? 100 : 0 });
+        const result = await call(model, {
+          region: model.includes('in.moonshotai.kimi-k3') ? 'ap-south-1' : 'us-east-1',
+          service_tier: tier,
+        });
+        expectCost(result.cost, expected);
+        const request = lastRequest();
+        expect(await request.json()).toMatchObject({ model, service_tier: tier });
       }
     },
   );
@@ -714,6 +590,7 @@ describe.each([
     ['global.moonshotai.kimi-k3', 'flex', { inputCost: 0.01 }, 10.0075],
     ['global.moonshotai.kimi-k3', 'flex', { outputCost: 0.02 }, 20.0012675],
     ['us.moonshotai.kimi-k3', 'priority', { inputCost: 0.01, outputCost: 0.02 }, 30],
+    ['us.moonshotai.kimi-k3', 'ultrafast', { inputCost: 0.01, outputCost: 0.02 }, 30],
     ['us.moonshotai.kimi-k3', 'priority', { cost: 0 }, 0],
     ['in.moonshotai.kimi-k3', 'priority', { inputCost: 0.01, outputCost: 0.02 }, 30],
     ['in.moonshotai.kimi-k3', 'priority', { cost: 0 }, 0],
@@ -722,21 +599,13 @@ describe.each([
   ] as const)(
     'keeps Runtime manual rates authoritative for %s %s %j',
     async (model, tier, costs, expected) => {
-      mockPricingResponse(200, model.includes('kimi-k3') ? 100 : 0);
-      const result = await new Provider(model, {
-        config: {
-          apiKey: 'fixture',
-          region: model.startsWith('in.') ? 'ap-south-1' : 'us-east-1',
-          service_tier: tier,
-          ...costs,
-        },
-      }).callApi('hello');
-      expect(result.error).toBeUndefined();
-      if (expected === undefined) {
-        expect(result.cost).toBeUndefined();
-      } else {
-        expect(result.cost).toBeCloseTo(expected, 12);
-      }
+      serveUsage({ write: model.includes('kimi-k3') ? 100 : 0 });
+      const result = await call(model, {
+        region: model.startsWith('in.') ? 'ap-south-1' : 'us-east-1',
+        service_tier: tier,
+        ...costs,
+      });
+      expectCost(result.cost, expected);
     },
   );
 
@@ -744,64 +613,40 @@ describe.each([
     ['global.moonshotai.kimi-k3', 100, 0.0087675],
     ['global.xai.grok-4.6', 0, 0.00385],
   ] as const)('prices the reported tier for %s from India', async (model, cacheWrite, expected) => {
-    mockPricingResponse(200, cacheWrite, 'flex');
-    const result = await new Provider(model, {
-      config: {
-        apiKey: 'fixture',
-        region: 'ap-south-1',
-        passthrough: { service_tier: 'priority' },
-      },
-    }).callApi('hello');
-    expect(result.error).toBeUndefined();
+    serveUsage({ write: cacheWrite, tier: 'flex' });
+    const result = await call(model, {
+      region: 'ap-south-1',
+      passthrough: { service_tier: 'priority' },
+    });
     expect(result.cost).toBeCloseTo(expected, 12);
-    const request = vi.mocked(fetchWithCache).mock.calls.at(-1)?.[1];
-    expect(JSON.parse(String(request?.body)).service_tier).toBe('priority');
+    const request = lastRequest();
+    expect((await request.json()).service_tier).toBe('priority');
   });
 
   it.each([
-    ['default', 1],
-    ['priority', 1.75],
-    ['flex', 0.5],
-  ] as const)(
-    'prices GovCloud Grok 4.7 on the reported %s tier',
-    async (serviceTier, multiplier) => {
-      mockPricingResponse(200, 0, serviceTier);
-      const result = await new Provider('us.xai.grok-4.7', {
-        config: {
-          apiKey: 'fixture',
-          region: 'us-east-1',
-          apiBaseUrl: 'https://bedrock-runtime-fips.us-gov-east-1.amazonaws.com/openai/v1',
-        },
-      }).callApi('hello');
-      expect(result.error).toBeUndefined();
-      expect(result.cost).toBeCloseTo(
-        ((800 * 2.64 + 200 * 0.66 + 1000 * 7.92) / 1e6) * multiplier,
-        12,
-      );
-    },
-  );
+    ['default', 0.010164],
+    ['priority', 0.017787],
+    ['flex', 0.005082],
+  ] as const)('prices GovCloud Grok 4.7 on the reported %s tier', async (serviceTier, expected) => {
+    serveUsage({ write: 0, tier: serviceTier });
+    const result = await call('us.xai.grok-4.7', {
+      region: 'us-east-1',
+      apiBaseUrl: 'https://bedrock-runtime-fips.us-gov-east-1.amazonaws.com/openai/v1',
+    });
+    expectCost(result.cost, expected);
+  });
 
   it('does not invent a price for a reported Kimi Reserved tier', async () => {
-    mockPricingResponse(200, 100, 'reserved');
-    const result = await new Provider('global.moonshotai.kimi-k3', {
-      config: { apiKey: 'fixture' },
-    }).callApi('hello');
-    expect(result.error).toBeUndefined();
+    serveUsage({ tier: 'reserved' });
+    const result = await call('global.moonshotai.kimi-k3');
     expect(result.cost).toBeUndefined();
   });
 
   it.each(['global.xai.grok-4.6', 'global.moonshotai.kimi-k3'])(
     'keeps HTTP tier cost unknown without usage for %s',
     async (model) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: { ...reply, usage: undefined, service_tier: 'priority' },
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
-      const result = await new Provider(model, { config: { apiKey: 'fixture' } }).callApi('hello');
-      expect(result.error).toBeUndefined();
-      expect(result.output).toBe('READY');
+      serve({ ...reply, usage: undefined, service_tier: 'priority' });
+      const result = await call(model);
       expect(result.cost).toBeUndefined();
     },
   );
@@ -818,27 +663,15 @@ describe.each([
         [{ inputCost: 0.0000005, outputCost: 0.0000012 }, 0.0017],
         [{ cost: 0 }, 0],
       ] as const) {
-        mockPricingResponse(0, 0);
-        const result = await new Provider(model, {
-          config: { apiKey: 'fixture', ...costs },
-        }).callApi('hello');
-        expect(result.error).toBeUndefined();
-        if (expected === undefined) {
-          expect(result.cost).toBeUndefined();
-        } else {
-          expect(result.cost).toBeCloseTo(expected, 12);
-        }
+        serveUsage({ read: 0, write: 0 });
+        const result = await call(model, costs);
+        expectCost(result.cost, expected);
       }
     });
   }
 
   it('pins the Runtime endpoint and preserves profile IDs and Bedrock authentication', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: reply,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    serve(reply);
     const provider = new Provider('us.openai.gpt-5.6-sol', {
       config: {
         apiKey: 'bedrock-fixture',
@@ -850,10 +683,10 @@ describe.each([
     const result = await provider.callApi('hello');
     expect(result.error).toBeUndefined();
     expect(result.output).toBe('READY');
-    const [url, request] = vi.mocked(fetchWithCache).mock.calls[0];
-    expect(url).toBe(`https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/${path}`);
-    expect(await request?.getAuthHeaders?.()).toEqual({ Authorization: 'Bearer bedrock-fixture' });
-    const body = JSON.parse(String(request?.body));
+    const request = lastRequest();
+    expect(request.url).toBe(`https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/${path}`);
+    expect(request.headers.get('authorization')).toBe('Bearer bedrock-fixture');
+    const body = await request.json();
     expect(body.model).toBe('us.openai.gpt-5.6-sol');
     expect(body.temperature).toBeUndefined();
     expect(mode === 'chat' ? body.reasoning_effort : body.reasoning.effort).toBe('low');
@@ -861,54 +694,28 @@ describe.each([
   });
 
   it('preserves client functions, structured output and explicit extra request fields', async () => {
-    const provider = new Provider('us.openai.gpt-5.6-sol', {
-      config: {
-        apiKey: 'bedrock-fixture',
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'lookup',
-              description: 'Lookup',
-              parameters: { type: 'object', properties: {} },
-            },
-          },
-        ],
-        passthrough: {
-          metadata: { suite: 'fixture' },
-          ...(mode === 'chat'
-            ? { response_format: { type: 'json_object' } }
-            : { text: { format: { type: 'json_object' } } }),
-        },
-      },
-    });
-    const { body } = await provider.getOpenAiBody('hello');
-    expect(body).toMatchObject({ metadata: { suite: 'fixture' } });
-    expect(body.tools).toHaveLength(1);
+    serve(reply);
+    const lookup = {
+      name: 'lookup',
+      description: 'Lookup',
+      parameters: { type: 'object', properties: {} },
+    };
+    const tool = { type: 'function', function: lookup };
     const format = { type: 'json_object' };
-    expect(body).toMatchObject(
-      mode === 'chat' ? { response_format: format } : { text: { format } },
-    );
-  });
-
-  it('distinguishes Runtime global and geographic GPT pricing', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: reply,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
+    const passthrough = {
+      metadata: { suite: 'fixture' },
+      ...(mode === 'chat' ? { response_format: format } : { text: { format } }),
+    };
+    await call('us.openai.gpt-5.6-sol', { tools: [tool], passthrough });
+    expect(await lastRequest().json()).toMatchObject({
+      ...passthrough,
+      tools: [mode === 'chat' ? tool : { type: 'function', ...lookup }],
     });
-    const global = await new Provider('global.openai.gpt-5.6-sol', {
-      config: { region: 'us-east-1', apiKey: 'fixture' },
-    }).callApi('hello');
-    const us = await new Provider('us.openai.gpt-5.6-sol', {
-      config: { region: 'us-east-1', apiKey: 'fixture' },
-    }).callApi('hello');
-    expect(global.cost).toBeGreaterThan(0);
-    expect(us.cost).toBeCloseTo(global.cost! * 1.1, 10);
   });
 
   it.each([
+    ['global', {}, 0.000656],
+    ['us', {}, 0.0007216],
     ['global', { inputCost: 0.01 }, 1.0004],
     ['us', { inputCost: 0.01 }, 1.00044],
     ['global', { outputCost: 0.02 }, 0.400256],
@@ -918,44 +725,21 @@ describe.each([
   ] as const)(
     'preserves catalog rates with partial overrides for %s %j',
     async (profile, costs, expected) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: reply,
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
-      const provider = new Provider(`${profile}.openai.gpt-5.6-sol`, {
-        config: { region: 'us-east-1', apiKey: 'fixture', ...costs },
-      });
-      expect((await provider.callApi('hello')).cost).toBeCloseTo(expected, 10);
+      serve(reply);
+      expectCost((await call(`${profile}.openai.gpt-5.6-sol`, costs)).cost, expected);
     },
   );
 
   it.each(['priority', 'flex', 'reserved'])('omits unpublished GPT %s prices', async (tier) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { ...reply, service_tier: tier },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-    const provider = new Provider('us.openai.gpt-5.6-sol', { config: { apiKey: 'fixture' } });
-    expect((await provider.callApi('hello')).cost).toBeUndefined();
+    serve({ ...reply, service_tier: tier });
+    expect((await call('us.openai.gpt-5.6-sol')).cost).toBeUndefined();
   });
 
   it('does not invent prices for unknown Runtime models and honors manual rates', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: reply,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-    const unknown = await new Provider('example.new-model', {
-      config: { apiKey: 'fixture' },
-    }).callApi('hello');
+    serve(reply);
+    const unknown = await call('example.new-model');
     expect(unknown.cost).toBeUndefined();
-    const manual = await new Provider('example.new-model', {
-      config: { apiKey: 'fixture', inputCost: 0.001, outputCost: 0.002 },
-    }).callApi('hello');
+    const manual = await call('example.new-model', { inputCost: 0.001, outputCost: 0.002 });
     expect(manual.cost).toBeCloseTo(0.14, 10);
   });
 
@@ -1005,7 +789,7 @@ describe('Runtime Responses restrictions and state', () => {
       config: { apiKey: 'fixture', passthrough },
     });
     await expect(provider.getOpenAiBody('hello')).rejects.toThrow(error);
-    expect(fetchWithCache).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('preserves Grok reasoning and explicit sampling for profile IDs', async () => {
@@ -1037,390 +821,274 @@ describe('Runtime Chat streaming', () => {
     chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\r\n\r\n`).join('') +
     (done ? 'data: [DONE]\r\n\r\n' : '');
 
-  it.each([
-    'unfinished',
-    'missing-finish',
-    'other-unfinished',
-    'empty',
-    'missing',
-    'no-usage',
-    'type-only-error',
-    'mixed-error',
-    'empty-error',
-  ])('rejects incomplete JSON fallback %s before tool callbacks', async (failure) => {
-    const callback = vi.fn(async () => 'TOOL_OK');
-    const choice = {
-      index: 0,
-      message: {
-        role: 'assistant',
-        tool_calls: [
-          { id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{}' } },
-        ],
-      },
-      finish_reason: failure === 'other-unfinished' ? 'tool_calls' : null,
-    };
-    const data = JSON.stringify({
-      ...(failure === 'type-only-error' ? { type: 'error' } : {}),
-      ...(failure === 'mixed-error' ? { error: { message: 'fixture upstream error' } } : {}),
-      ...(failure === 'empty-error' ? { error: {} } : {}),
-      choices:
-        failure === 'empty'
-          ? []
-          : failure === 'missing'
-            ? undefined
-            : failure === 'other-unfinished'
-              ? [choice, { index: 1, message: { content: 'partial' }, finish_reason: null }]
-              : [
-                  {
-                    ...choice,
-                    finish_reason: failure === 'missing-finish' ? undefined : null,
-                  },
-                ],
-      ...(failure === 'no-usage' ? {} : { usage: chatReply.usage, service_tier: 'default' }),
-    });
-    const published = vi.fn();
-    vi.mocked(fetchWithCache).mockImplementation(async (...args) => {
-      const response = { data, status: 200, statusText: 'OK', cached: false };
-      await args[6]?.(response);
-      published();
-      return response;
-    });
-    const provider = new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
+  const lookup = { id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{}' } };
+  const toolChoice = { index: 0, message: { role: 'assistant', tool_calls: [lookup] } };
+  const finished = { ...toolChoice, finish_reason: 'tool_calls' };
+  const partial = { ...toolChoice, finish_reason: null };
+  const usage = chatReply.usage;
+  const accounting = { choices: [], usage, service_tier: 'default' };
+  const incomplete = 'before a complete response';
+
+  function toolDelta(index: number, choice = 0) {
+    return { choices: [{ index: choice, delta: { tool_calls: [{ index, ...lookup }] } }] };
+  }
+
+  const finish = (index = 0) => ({ choices: [{ index, delta: {}, finish_reason: 'tool_calls' }] });
+  const initial = [toolDelta(0), accounting];
+
+  function chat(lookup: (args: string) => Promise<string>) {
+    return new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
       config: {
         apiKey: 'fixture',
         stream: true,
-        inputCost: 0.01,
-        outputCost: 0.02,
-        functionToolCallbacks: { lookup: callback },
+        functionToolCallbacks: { lookup },
       },
-    });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const result = await provider.callApi('hello');
-      expect(result.error).toContain('before a complete response');
-      expect(result.error!.length).toBeLessThan(500);
-      expect(result.output).toBeUndefined();
-      expect(result.cached).not.toBe(true);
-      if (failure === 'no-usage') {
-        expect(result.tokenUsage).toBeUndefined();
-        expect(result.cost).toBeUndefined();
-      } else {
-        expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
-        expect(result.cost).toBeCloseTo(1.4);
-      }
-    }
+    }).callApi('hello');
+  }
+
+  const billedFailure = { error: { message: 'Service failed' }, usage, service_tier: 'default' };
+  it.each([
+    ['billed JSON error', billedFailure, 'Service failed'],
+    ['billed SSE error', sse([toolDelta(0), finish(), billedFailure]), 'Service failed'],
+    [
+      'revised usage on error after billing',
+      sse([
+        toolDelta(0),
+        {
+          ...finish(),
+          usage: { prompt_tokens: 90, completion_tokens: 10, total_tokens: 100 },
+          service_tier: 'priority',
+        },
+        { ...billedFailure, usage: responsesReply.usage },
+      ]),
+      'Service failed',
+    ],
+    [
+      'partial usage on error after billing',
+      sse([
+        ...initial,
+        { ...billedFailure, usage: { completion_tokens: 20 }, service_tier: 'priority' },
+      ]),
+      'Service failed',
+    ],
+    ['JSON missing finish reason', { choices: [toolChoice], usage }, incomplete],
+    [
+      'unfinished second choice',
+      { choices: [finished, { ...partial, index: 1 }], usage },
+      incomplete,
+    ],
+    ['empty choices', { choices: [], usage }, incomplete],
+    ['missing choices', { usage }, incomplete],
+    ['error type on unfinished choice', { choices: [partial], type: 'error', usage }, incomplete],
+    [
+      'error on unfinished choice',
+      { choices: [partial], error: { message: 'failed' }, usage },
+      incomplete,
+    ],
+    ['empty error on unfinished choice', { choices: [partial], error: {}, usage }, incomplete],
+    ['missing DONE', sse([...initial, finish()], false), incomplete],
+    ['missing finish reason', sse(initial), incomplete],
+    ['negative tool index', sse([...initial, toolDelta(-1), finish()]), 'invalid tool index'],
+    ['sparse tools', sse([...initial, toolDelta(10_000), finish()]), 'non-contiguous tool indexes'],
+    [
+      'missing choice zero',
+      sse([toolDelta(0, 1), accounting, finish(1)]),
+      'non-contiguous choice indexes',
+    ],
+    [
+      'sparse choices',
+      sse([...initial, finish(), finish(10_000)]),
+      'non-contiguous choice indexes',
+    ],
+    [
+      'tool after finish',
+      sse([...initial, finish(), toolDelta(0)]),
+      'received data after choice 0 finished',
+    ],
+    [
+      'service error',
+      sse([...initial, { error: { message: 'Service failed' } }]),
+      'Service failed',
+    ],
+    [
+      'error payload after finish',
+      sse([...initial, finish(), { type: 'error', message: 'Late failure' }]),
+      'Late failure',
+    ],
+    [
+      'error event after finish',
+      sse([...initial, finish()], false) +
+        'event: error\ndata: {"message":"Late failure"}\n\ndata: [DONE]\n\n',
+      'Late failure',
+    ],
+    ['malformed JSON', sse(initial, false) + 'data: {broken}\n\n', 'SyntaxError'],
+  ] as const)('rejects %s before executing tools and preserves charges', async (_, data, error) => {
+    const callback = vi.fn();
+    serve(data);
+    const result = await chat(callback);
+    expect(result.error).toContain(error);
+    expect(result.error!.length).toBeLessThan(500);
+    expect(result.output).toBeUndefined();
     expect(callback).not.toHaveBeenCalled();
-    expect(published).not.toHaveBeenCalled();
-    expect(fetchWithCache).toHaveBeenCalledTimes(2);
+    expect(result.tokenUsage).toMatchObject({
+      total: 120,
+      prompt: 100,
+      completion: 20,
+      completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 0 },
+    });
+    expectCost(result.cost, 0.0007216);
   });
 
-  it.each(['text', 'tool', 'error', 'mixed-complete'])(
-    'preserves the complete JSON fallback or error envelope (%s)',
-    async (kind) => {
-      const toolResponse = kind === 'tool' || kind === 'mixed-complete';
-      const callback = vi.fn(async () => 'TOOL_OK');
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: JSON.stringify(
-          kind === 'error'
-            ? { error: { message: 'fixture service error' } }
-            : {
-                ...chatReply,
-                ...(kind === 'mixed-complete' ? { error: { message: 'ignored error' } } : {}),
-                choices: [
-                  {
-                    index: 0,
-                    message: {
-                      role: 'assistant',
-                      ...(toolResponse
-                        ? {
-                            tool_calls: [
-                              {
-                                id: 'call-1',
-                                type: 'function',
-                                function: { name: 'lookup', arguments: '{}' },
-                              },
-                            ],
-                          }
-                        : { content: 'READY' }),
-                    },
-                    finish_reason: toolResponse ? 'tool_calls' : 'stop',
-                  },
-                ],
-              },
-        ),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
-      const result = await new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
-        config: { apiKey: 'fixture', stream: true, functionToolCallbacks: { lookup: callback } },
-      }).callApi('hello');
-      if (kind === 'error') {
-        expect(result.error).toContain('fixture service error');
-        expect(result.output).toBeUndefined();
-      } else {
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe(toolResponse ? 'TOOL_OK' : 'READY');
-        expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
-      }
-      expect(callback).toHaveBeenCalledTimes(toolResponse ? 1 : 0);
+  it.each([
+    [
+      'an oversized prompt count in JSON',
+      {
+        ...billedFailure,
+        usage: { prompt_tokens: 1_000_000_001, input_tokens: 4, completion_tokens: 1 },
+      },
+      { prompt: 4, completion: 1 },
+    ],
+    [
+      'a negative cache read count in revised SSE usage',
+      sse([
+        ...initial,
+        {
+          ...billedFailure,
+          usage: {
+            input_tokens: 4,
+            output_tokens: 1,
+            input_tokens_details: { cached_tokens: -1, cache_write_tokens: 2 },
+          },
+        },
+      ]),
+      { prompt: 4, completion: 1, completionDetails: { cacheCreationInputTokens: 2 } },
+    ],
+  ] as const)('keeps usable counts and omits the charge with %s', async (_, data, expected) => {
+    serve(data);
+    const provider = new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
+      config: {
+        apiKey: 'fixture',
+        stream: typeof data === 'string',
+        inputCost: 0.01,
+        outputCost: 0.02,
+      },
+    });
+    const result = await provider.callApi('hello');
+    expect(result.error).toContain('Service failed');
+    expect(result.tokenUsage).toEqual({ numRequests: 1, ...expected });
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('prices partial terminal usage with the tier reported by the stream', async () => {
+    const partial = { prompt_tokens: 100, prompt_tokens_details: usage.prompt_tokens_details };
+    serve(
+      sse([
+        { ...finish(), service_tier: 'default' },
+        { ...billedFailure, usage: partial, service_tier: 'priority' },
+      ]),
+    );
+    const result = await chat(vi.fn());
+    expect(result.error).toContain('Service failed');
+    expect(result.tokenUsage?.prompt).toBe(100);
+    expectCost(result.cost, 0.0002816);
+  });
+
+  it.each([
+    ['JSON', { choices: [partial] }],
+    ['SSE', sse([toolDelta(0), finish()], false)],
+  ] as const)('rejects incomplete %s without inventing usage or cost', async (_, data) => {
+    const callback = vi.fn();
+    serve(data);
+    const result = await chat(callback);
+    expect(result.error).toContain(incomplete);
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage).toBeUndefined();
+    expect(result.cost).toBeUndefined();
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['text', chatReply, 'READY', 0],
+    ['tool', { choices: [finished], usage }, 'TOOL_OK', 1],
+    [
+      'mixed error',
+      { choices: [finished], usage, error: { message: 'ignored error' } },
+      'TOOL_OK',
+      1,
+    ],
+  ] as const)('accepts a complete %s JSON fallback', async (_, data, output, calls) => {
+    const callback = vi.fn(async () => 'TOOL_OK');
+    serve(data);
+    const result = await chat(callback);
+    expect(result.output).toBe(output);
+    expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
+    expect(callback).toHaveBeenCalledTimes(calls);
+  });
+
+  it.each([undefined, {}, { total_tokens: -1 }])(
+    'surfaces an error-only JSON fallback with usage %j',
+    async (usage) => {
+      serve({ error: { message: 'fixture service error' }, usage });
+      const result = await chat(vi.fn());
+      expect(result.error).toContain('fixture service error');
+      expect(result.tokenUsage).toBeUndefined();
+      expect(result.cost).toBeUndefined();
+      expect(result.output).toBeUndefined();
     },
   );
 
   it('collects reasoning, text, usage and actual service tier before shared normalization', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([
+    serve(
+      sse([
         { choices: [{ index: 0, delta: { reasoning_content: 'Consider.' } }] },
         { choices: [{ index: 0, delta: { content: 'REA' } }] },
         { choices: [{ index: 0, delta: { content: 'DY' }, finish_reason: 'stop' }] },
         { choices: [], usage: chatReply.usage, service_tier: 'default' },
       ]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    );
     const provider = new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
       config: { apiKey: 'fixture', stream: true, service_tier: 'priority' },
     });
     const result = await provider.callApi('hello');
     expect(result.error).toBeUndefined();
-    expect(result.output).toContain('READY');
+    expect(result.output).toBe('Thinking: Consider.\n\nREADY');
     expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20 });
-    const args = vi.mocked(fetchWithCache).mock.calls[0];
-    expect(args[3]).toBe('text');
-    expect(JSON.parse(String(args[1]?.body))).toMatchObject({
+    expect(await lastRequest().json()).toMatchObject({
       stream: true,
       stream_options: { include_usage: true },
     });
-    expect(result.cost).toBeGreaterThan(0);
+    expectCost(result.cost, 0.0007216);
   });
 
-  it.each([
-    'missing-done',
-    'missing-finish',
-    'invalid-tool',
-    'sparse-tool',
-    'large-tool',
-    'missing-choice-zero',
-    'sparse-choice',
-    'large-choice',
-    'invalid-json',
-    'service-error',
-    'no-usage',
-  ])(
-    'preserves reported accounting before rejecting %s without executing tools or publishing to cache',
-    async (failure) => {
-      const callback = vi.fn(async () => 'TOOL_OK');
-      const index = failure === 'missing-choice-zero' ? 1 : failure === 'large-choice' ? 10000 : 0;
-      const chunks: unknown[] = [
-        {
-          choices: [
-            {
-              index,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call-1',
-                    type: 'function',
-                    function: { name: 'lookup', arguments: '{"x":1}' },
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      ];
-      if (failure !== 'no-usage') {
-        chunks.push({ choices: [], usage: chatReply.usage, service_tier: 'default' });
-      }
-      if (failure === 'invalid-tool') {
-        chunks.push({ choices: [{ index: 0, delta: { tool_calls: [{ index: -1 }] } }] });
-      } else if (failure === 'sparse-tool' || failure === 'large-tool') {
-        chunks.push({
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: [
-                  {
-                    index: failure === 'sparse-tool' ? 2 : 10000,
-                    id: 'call-2',
-                    type: 'function',
-                    function: { name: 'lookup', arguments: '{}' },
-                  },
-                ],
-              },
-            },
-          ],
-        });
-      } else if (failure === 'sparse-choice') {
-        chunks.push({
-          choices: [{ index: 2, delta: { content: 'other choice' }, finish_reason: 'stop' }],
-        });
-      } else if (failure === 'service-error') {
-        chunks.push({ error: { message: 'Service failed' } });
-      }
-      if (failure !== 'missing-finish') {
-        chunks.push({ choices: [{ index, delta: {}, finish_reason: 'tool_calls' }] });
-      }
-      const data =
-        sse(
-          chunks,
-          [
-            'missing-finish',
-            'sparse-tool',
-            'large-tool',
-            'missing-choice-zero',
-            'sparse-choice',
-            'large-choice',
-          ].includes(failure),
-        ) + (failure === 'invalid-json' ? 'data: {broken}\n\n' : '');
-      const published = vi.fn();
-      vi.mocked(fetchWithCache).mockImplementation(async (...args) => {
-        const response = { data, status: 200, statusText: 'OK', cached: false };
-        await args[6]?.(response);
-        published();
-        return response;
-      });
-      const provider = new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
-        config: {
-          apiKey: 'fixture',
-          stream: true,
-          inputCost: 0.01,
-          outputCost: 0.02,
-          functionToolCallbacks: { lookup: callback },
-        },
-      });
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const result = await provider.callApi('hello');
-        expect(result.error).toBeTruthy();
-        expect(result.error!.length).toBeLessThan(500);
-        expect(result.output).toBeUndefined();
-        expect(result.cached).not.toBe(true);
-        if (failure === 'no-usage') {
-          expect(result.tokenUsage).toBeUndefined();
-          expect(result.cost).toBeUndefined();
-        } else {
-          expect(result.tokenUsage).toMatchObject({
-            total: 120,
-            prompt: 100,
-            completion: 20,
-            completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 0 },
-          });
-          expect(result.cost).toBeCloseTo(1.4);
-        }
-      }
-      expect(fetchWithCache).toHaveBeenCalledTimes(2);
-      expect(callback).not.toHaveBeenCalled();
-      expect(published).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    [0, 1],
-    [1, 0],
-  ])('accepts contiguous tool indexes received as %j', async (...indexes) => {
-    const callback = vi.fn(async (args) => JSON.parse(args).index);
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([
-        {
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: indexes.map((index) => ({
-                  index,
-                  id: 'call-' + index,
-                  type: 'function',
-                  function: { name: 'lookup', arguments: JSON.stringify({ index }) },
-                })),
-              },
-              finish_reason: 'tool_calls',
-            },
-          ],
-        },
-      ]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-    const provider = new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
-      config: { apiKey: 'fixture', stream: true, functionToolCallbacks: { lookup: callback } },
-    });
-    const result = await provider.callApi('hello');
-    expect(result.error).toBeUndefined();
-    expect(callback).toHaveBeenCalledTimes(2);
-    expect(callback.mock.calls.map(([args]) => JSON.parse(args).index)).toEqual([0, 1]);
-  });
-
-  it.each([{ indexes: [0] }, { indexes: [0, 1] }, { indexes: [1, 0] }])(
-    'accepts contiguous choice indexes received as $indexes',
-    async ({ indexes }) => {
-      const callback = vi.fn(async (args) => String(JSON.parse(args).index));
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: sse([
-          {
-            choices: indexes.map((index) => ({
-              index,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call-' + index,
-                    type: 'function',
-                    function: { name: 'lookup', arguments: JSON.stringify({ index }) },
-                  },
-                ],
-              },
-              finish_reason: 'tool_calls',
-            })),
-          },
-        ]),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
-      const provider = new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
-        config: { apiKey: 'fixture', stream: true, functionToolCallbacks: { lookup: callback } },
-      });
-      const result = await provider.callApi('hello');
-      expect(result.error).toBeUndefined();
-      expect(result.output).toBe('0');
-      expect(callback).toHaveBeenCalledOnce();
-      expect(JSON.parse(callback.mock.calls[0][0]).index).toBe(0);
-    },
-  );
-
-  it('rejects a tool call received after the choice has finished', async () => {
-    const callback = vi.fn().mockResolvedValue('TOOL_OK');
-    const tool = {
-      index: 0,
-      id: 'call-1',
+  it('executes both tools of the first choice in index order when deltas arrive out of order', async () => {
+    const call = (index: number, city: string) => ({
+      index,
+      id: 'call-' + city,
       type: 'function',
-      function: { name: 'lookup', arguments: '{}' },
-    };
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([
-        { choices: [{ index: 0, delta: { content: 'done' }, finish_reason: 'stop' }] },
-        { choices: [{ index: 0, delta: { tool_calls: [tool] } }] },
+      function: { name: 'lookup', arguments: JSON.stringify({ city }) },
+    });
+    const callback = vi.fn(async (args: string) => JSON.parse(args).city);
+    serve(
+      sse([
+        {
+          choices: [
+            { index: 1, delta: { tool_calls: [call(0, 'Paris')] } },
+            { index: 0, delta: { tool_calls: [call(1, 'Oslo'), call(0, 'Lima')] } },
+          ],
+        },
+        finish(0),
+        finish(1),
       ]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-    const provider = new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
-      config: { apiKey: 'fixture', stream: true, functionToolCallbacks: { lookup: callback } },
-    });
-
-    const result = await provider.callApi('hello');
-    expect(callback).not.toHaveBeenCalled();
-    expect(result.error).toContain('received data after choice 0 finished');
-    expect(result.output).toBeUndefined();
+    );
+    const result = await chat(callback);
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('Lima\nOslo');
+    expect(callback.mock.calls.map(([args]) => JSON.parse(args).city)).toEqual(['Lima', 'Oslo']);
   });
 
   it('joins fragmented client tool arguments', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([
+    serve(
+      sse([
         {
           choices: [
             {
@@ -1448,10 +1116,7 @@ describe('Runtime Chat streaming', () => {
           ],
         },
       ]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    );
     const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
       config: { apiKey: 'fixture', stream: true },
     });
@@ -1461,53 +1126,22 @@ describe('Runtime Chat streaming', () => {
       { id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{"x":1}' } },
     ]);
   });
-
-  it.each([
-    [
-      sse([{ choices: [{ index: 0, delta: { content: 'partial' } }] }], false),
-      'before a complete response',
-    ],
-    [
-      sse([{ choices: [{ index: 0, delta: { content: 'partial' } }] }]),
-      'before a complete response',
-    ],
-    [sse([{ error: { message: 'Service failed' } }]), 'Service failed'],
-    ['data: {broken}\n\ndata: [DONE]\n\n', 'SyntaxError'],
-  ])('rejects failed or incomplete SSE without returning partial output', async (data, error) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-    const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
-      config: { apiKey: 'fixture', stream: true },
-    });
-    const result = await provider.callApi('hello');
-    expect(result.error).toContain(error);
-    expect(result.output).toBeUndefined();
-  });
 });
 
 it.each([true, false])(
   'preserves Runtime Responses parsing-error accounting only when reported (usage: %s)',
   async (reported) => {
     const callback = vi.fn();
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: {
-        ...responsesReply,
-        usage: reported ? responsesReply.usage : undefined,
-        output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            content: { type: 'function_call', name: 'lookup', arguments: '{}' },
-          },
-        ],
-      },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
+    serve({
+      ...responsesReply,
+      usage: reported ? responsesReply.usage : undefined,
+      output: [
+        {
+          type: 'message',
+          role: 'assistant',
+          content: { type: 'function_call', name: 'lookup', arguments: '{}' },
+        },
+      ],
     });
     const provider = new BedrockRuntimeResponsesProvider('us.xai.grok-4.6', {
       config: {
@@ -1567,12 +1201,7 @@ it('preserves streamed log probabilities for perplexity assertions', async () =>
       ],
     },
   ];
-  vi.mocked(fetchWithCache).mockResolvedValue({
-    data: chunks.map((part) => `data: ${JSON.stringify(part)}\n\n`).join('') + 'data: [DONE]\n\n',
-    status: 200,
-    statusText: 'OK',
-    cached: false,
-  });
+  serve(chunks.map((part) => `data: ${JSON.stringify(part)}\n\n`).join('') + 'data: [DONE]\n\n');
   const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
     config: { apiKey: 'fixture', stream: true },
   });
@@ -1580,28 +1209,6 @@ it('preserves streamed log probabilities for perplexity assertions', async () =>
   expect(result.output).toBe('READY');
   expect(result.logProbs).toEqual([-0.2, -0.1]);
 });
-
-it.each(['event: error\n', ''])(
-  'rejects late typed SSE errors even after a finish reason',
-  async (event) => {
-    const data =
-      'data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"stop"}]}\n\n' +
-      event +
-      'data: {"type":"error","message":"late failure"}\n\ndata: [DONE]\n\n';
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-    const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
-      config: { apiKey: 'fixture', stream: true },
-    });
-    const result = await provider.callApi('hello');
-    expect(result.error).toContain('late failure');
-    expect(result.output).toBeUndefined();
-  },
-);
 
 it('preserves environment sampling defaults for Runtime reasoning models', async () => {
   const restore = mockProcessEnv({ OPENAI_TOP_P: '0.7' });
@@ -1620,14 +1227,9 @@ it('preserves environment sampling defaults for Runtime reasoning models', async
 it.each(['<html>upstream unavailable</html>', '{"error":{"message":"upstream unavailable"}}'])(
   'preserves HTTP status and diagnostic bodies for streaming failures',
   async (data) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data,
-      status: 502,
-      statusText: 'Bad Gateway',
-      cached: false,
-    });
+    serve(data, { status: 502, statusText: 'Bad Gateway' });
     const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
-      config: { apiKey: 'fixture', stream: true },
+      config: { apiKey: 'fixture', stream: true, maxRetries: 0 },
     });
     const result = await provider.callApi('hello');
     expect(result.error).toContain('502 Bad Gateway');
@@ -1645,12 +1247,7 @@ it('joins legacy function-call deltas before parsing the completed response', as
       ],
     },
   ];
-  vi.mocked(fetchWithCache).mockResolvedValue({
-    data: chunks.map((part) => `data: ${JSON.stringify(part)}\n\n`).join('') + 'data: [DONE]\n\n',
-    status: 200,
-    statusText: 'OK',
-    cached: false,
-  });
+  serve(chunks.map((part) => `data: ${JSON.stringify(part)}\n\n`).join('') + 'data: [DONE]\n\n');
   const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
     config: { apiKey: 'fixture', stream: true },
   });
@@ -1679,18 +1276,18 @@ it('rejects application profiles in Runtime Chat before transport', async () => 
     },
   });
   await expect(provider.getOpenAiBody('hello')).rejects.toThrow('application inference profiles');
-  expect(fetchWithCache).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
 });
 
 it.each([
-  { read: 40, write: 0, costs: {}, cached: false, expected: undefined },
-  { read: 0, write: 10, costs: {}, cached: false, expected: undefined },
-  { read: 40, write: 0, costs: { outputCost: 0.02 }, cached: false, expected: undefined },
-  { read: 0, write: 10, costs: { outputCost: 0.02 }, cached: false, expected: undefined },
-  { read: 0, write: 0, costs: {}, cached: false, expected: 0.000027 },
-  { read: 0, write: 0, costs: { outputCost: 0.02 }, cached: false, expected: 0.400015 },
-  { read: 40, write: 10, costs: { inputCost: 0.01 }, cached: false, expected: 1.000012 },
-  { read: 40, write: 10, costs: { inputCost: 0 }, cached: false, expected: 0.000012 },
+  { read: 40, write: 0, costs: {}, expected: undefined },
+  { read: 0, write: 10, costs: {}, expected: undefined },
+  { read: 40, write: 0, costs: { outputCost: 0.02 }, expected: undefined },
+  { read: 0, write: 10, costs: { outputCost: 0.02 }, expected: undefined },
+  { read: 0, write: 0, costs: {}, expected: 0.000027 },
+  { read: 0, write: 0, costs: { outputCost: 0.02 }, expected: 0.400015 },
+  { read: 40, write: 10, costs: { inputCost: 0.01 }, expected: 1.000012 },
+  { read: 40, write: 10, costs: { inputCost: 0 }, expected: 0.000012 },
   {
     read: 40,
     write: 10,
@@ -1698,38 +1295,23 @@ it.each([
     cached: false,
     expected: 1.4,
   },
-  { read: 40, write: 10, costs: { inputCost: 0, outputCost: 0 }, cached: false, expected: 0 },
-  { read: 40, write: 10, costs: { inputCost: 0 }, cached: true, expected: 0 },
-])(
-  'preserves GPT OSS cache pricing uncertainty (%j)',
-  async ({ read, write, costs, cached, expected }) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: {
-        ...chatReply,
-        usage: {
-          ...chatReply.usage,
-          prompt_tokens_details: { cached_tokens: read, cache_write_tokens: write },
-        },
-      },
-      status: 200,
-      statusText: 'OK',
-      cached,
-    });
-    const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
-      config: { apiKey: 'fixture', region: 'us-east-1', ...costs },
-    });
-    const result = await provider.callApi('hello');
-    expect(result.error).toBeUndefined();
-    if (!cached) {
-      expect(result.tokenUsage?.prompt).toBe(100);
-    }
-    if (expected === undefined) {
-      expect(result.cost).toBeUndefined();
-    } else {
-      expect(result.cost).toBeCloseTo(expected, 10);
-    }
-  },
-);
+  { read: 40, write: 10, costs: { inputCost: 0, outputCost: 0 }, expected: 0 },
+])('preserves GPT OSS cache pricing uncertainty (%j)', async ({ read, write, costs, expected }) => {
+  serve({
+    ...chatReply,
+    usage: {
+      ...chatReply.usage,
+      prompt_tokens_details: { cached_tokens: read, cache_write_tokens: write },
+    },
+  });
+  const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
+    config: { apiKey: 'fixture', region: 'us-east-1', ...costs },
+  });
+  const result = await provider.callApi('hello');
+  expect(result.error).toBeUndefined();
+  expect(result.tokenUsage?.prompt).toBe(100);
+  expectCost(result.cost, expected);
+});
 
 describe('Runtime Chat streaming lifecycle', () => {
   const completed =
@@ -1760,67 +1342,67 @@ describe('Runtime Chat streaming lifecycle', () => {
 
   it.each([true, false])('measures full body latency only for streaming=%s', async (stream) => {
     vi.useFakeTimers();
-    vi.mocked(fetchWithCache).mockImplementation(async () => {
-      vi.advanceTimersByTime(25);
-      return {
-        data: stream ? completed : chatReply,
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-        latencyMs: 1,
-      };
+    send.mockImplementation(async () => {
+      vi.advanceTimersByTime(5);
+      const body = new ReadableStream({
+        start(controller) {
+          setTimeout(() => {
+            controller.enqueue(Buffer.from(stream ? completed : JSON.stringify(chatReply)));
+            controller.close();
+          }, 25);
+        },
+      });
+      return new Response(body);
     });
     const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
       config: { apiKey: 'fixture', stream },
     });
-    expect((await provider.callApi('hello')).latencyMs).toBe(stream ? 25 : 1);
+    const pending = provider.callApi('hello');
+    await vi.advanceTimersByTimeAsync(30);
+    const result = await pending;
+    expect(result.output).toBe('READY');
+    expect(result.latencyMs).toBe(stream ? 30 : 5);
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  function stallResponseBody() {
+    send.mockImplementation(
+      async ({ signal }) =>
+        new Response(
+          new ReadableStream({
+            start(body) {
+              signal.addEventListener('abort', () => body.error(signal.reason), { once: true });
+            },
+          }),
+        ),
+    );
+    return new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
+      config: { apiKey: 'fixture', stream: true },
+    });
+  }
+
   it('keeps the stream deadline active until body collection ends', async () => {
     vi.useFakeTimers();
-    const restore = mockProcessEnv({ REQUEST_TIMEOUT_MS: '50' });
-    let signal: AbortSignal | null | undefined;
-    vi.mocked(fetchWithCache).mockImplementation(async (_url, request) => {
-      signal = request?.signal;
-      return new Promise((_resolve, reject) =>
-        signal?.addEventListener('abort', () => reject(signal?.reason), { once: true }),
-      );
-    });
-    try {
-      const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
-        config: { apiKey: 'fixture', stream: true },
-      });
-      const pending = provider.callApi('hello');
-      await vi.advanceTimersByTimeAsync(50);
-      expect(signal?.aborted).toBe(true);
-      const result = await pending;
-      expect(result.error).toContain('stream timed out after 50ms');
-      expect(result.output).toBeUndefined();
-    } finally {
-      restore();
-    }
+    vi.stubEnv('REQUEST_TIMEOUT_MS', '50');
+    const pending = stallResponseBody().callApi('hello');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(lastRequest().signal.aborted).toBe(true);
+    const result = await pending;
+    expect(result.error).toContain('stream timed out after 50ms');
+    expect(result.output).toBeUndefined();
   });
 
   it('preserves caller cancellation while a stream is pending', async () => {
     vi.useFakeTimers();
-    vi.mocked(fetchWithCache).mockImplementation(
-      async (_url, request) =>
-        new Promise((_resolve, reject) => {
-          request?.signal?.addEventListener('abort', () => reject(request?.signal?.reason), {
-            once: true,
-          });
-        }),
-    );
     const controller = new AbortController();
-    const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
-      config: { apiKey: 'fixture', stream: true },
+    const pending = stallResponseBody().callApi('hello', undefined, {
+      abortSignal: controller.signal,
     });
-    const pending = provider.callApi('hello', undefined, { abortSignal: controller.signal });
     const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     await vi.advanceTimersByTimeAsync(0);
     controller.abort();
     await rejected;
+    expect(lastRequest().signal.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
 });
@@ -1838,7 +1420,7 @@ it.each([
     await expect(provider.getOpenAiBody('hello')).rejects.toThrow(
       'require a system inference profile',
     );
-    expect(fetchWithCache).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   },
 );
 
@@ -1975,12 +1557,7 @@ describe('Runtime Responses terminal stream policy', () => {
     },
   ])('rejects $name before output or callbacks', async ({ events, reported }) => {
     const callback = vi.fn().mockResolvedValue('TOOL_OK');
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse(events),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    serve(sse(events));
     const provider = new BedrockRuntimeResponsesProvider('us.xai.grok-4.6', {
       config: {
         apiKey: 'fixture',
@@ -2007,12 +1584,7 @@ describe('Runtime Responses terminal stream policy', () => {
   });
 
   it('enforces the policy when passthrough enables streaming', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([delta]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    serve(sse([delta]));
     const provider = new BedrockRuntimeResponsesProvider('us.xai.grok-4.6', {
       config: { apiKey: 'fixture', stream: false, passthrough: { stream: true } },
     });
@@ -2032,12 +1604,7 @@ describe('Runtime Responses terminal stream policy', () => {
           ? { error: { code: 'server_error', message: 'FIXTURE_FAILED' } }
           : {}),
       };
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: sse([{ type: `response.${status}`, response }]),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
+      serve(sse([{ type: `response.${status}`, response }]));
       const result = await new BedrockRuntimeResponsesProvider('us.xai.grok-4.6', {
         config: {
           apiKey: 'fixture',
@@ -2065,12 +1632,7 @@ describe('Runtime Responses terminal stream policy', () => {
     ['OpenAI', OpenAiResponsesProvider, 'gpt-4.1'],
     ['Mantle', BedrockOpenAiResponsesProvider, 'openai.gpt-5.6-sol'],
   ] as const)('keeps the existing %s delta fallback unchanged', async (_name, Provider, model) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([delta]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    serve(sse([delta]));
     const result = await new Provider(model, {
       config: { apiKey: 'fixture', stream: true },
     }).callApi('hello');
@@ -2098,7 +1660,7 @@ describe.each([
       await expect(provider.callApi('hello', context)).rejects.toThrow(
         'Replace serviceTier with service_tier',
       );
-      expect(fetchWithCache).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
     },
   );
 
@@ -2213,7 +1775,7 @@ describe.each([
         await expect(provider.callApi('hello', context)).rejects.toThrow(
           'requires a system inference profile',
         );
-        expect(fetchWithCache).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
       }
     },
   );

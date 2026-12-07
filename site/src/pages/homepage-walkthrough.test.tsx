@@ -1,173 +1,71 @@
-import { act } from 'react';
-import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 
-import { fireEvent, render } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
 import Home from './index';
+import styles from './index.module.css';
 
-/**
- * The walkthrough tab is deep-linkable via the URL hash. Two defects are covered here:
- *
- *  1. The selected step used to be seeded from `window.location.hash` in a lazy
- *     `useState` initializer. The server cannot see a hash, so anyone opening `/#evals`
- *     hydrated different markup than was sent. The hash must be applied in an effect.
- *  2. The `hashchange` handler used to return early on an unmapped hash, so navigating
- *     back from `/#evals` to `/` left the previous tab selected and the UI stopped
- *     reflecting the URL.
- *
- * Assertions read the *active* tab rather than searching page text: every tab label is
- * always present in the DOM, so a textContent match would pass no matter which is
- * selected.
- */
-
-const DEFAULT_TAB = 'Red Teaming';
-
-function setHash(hash: string) {
-  window.history.replaceState(null, '', hash || '/');
+function navigate(hash: string) {
+  window.history.replaceState(null, '', `/${hash}`);
+  fireEvent(window, new HashChangeEvent('hashchange'));
 }
 
-function activeTab(container: HTMLElement): string {
-  const active = container.querySelector('[class*="walkthroughTabActive"]');
-  return active?.textContent?.trim() ?? '';
-}
-
-/** Same reading, but over a raw HTML string (server output has no live DOM). */
-function activeTabInHtml(html: string): string {
-  const scratch = document.createElement('div');
-  scratch.innerHTML = html;
-  return activeTab(scratch);
-}
-
-const mounted: HTMLElement[] = [];
-const hydratedRoots: ReturnType<typeof hydrateRoot>[] = [];
-
-function mountServerMarkup(html: string): HTMLElement {
-  const container = document.createElement('div');
-  container.innerHTML = html;
-  document.body.appendChild(container);
-  mounted.push(container);
-  return container;
+function expectStep(name: string, destination: string) {
+  // Active styling is the only selected state the tab buttons expose.
+  const selected = document.getElementsByClassName(styles.walkthroughTabActive);
+  expect(selected).toHaveLength(1);
+  expect(selected[0]).toHaveAccessibleName(name);
+  expect(screen.getByRole('img', { name }).closest('a')).toHaveAttribute('href', destination);
 }
 
 afterEach(() => {
-  act(() => {
-    hydratedRoots.splice(0).forEach((root) => root.unmount());
-  });
   vi.restoreAllMocks();
-  while (mounted.length > 0) {
-    mounted.pop()?.remove();
-  }
-  setHash('');
+  window.history.replaceState(null, '', '/');
 });
 
-describe('homepage walkthrough deep links', () => {
-  /**
-   * Server render must be hash-independent. A lazy initializer that peeks at
-   * `window.location.hash` produces the deep-linked tab here instead of the default.
-   */
-  it('server-renders the default tab even when a hash is set', () => {
-    setHash('#evals');
-    const html = renderToString(<Home />);
+it('hydrates hash-free markup before displaying the deep-linked walkthrough', () => {
+  const container = document.createElement('div');
+  container.innerHTML = renderToString(<Home />);
+  document.body.appendChild(container);
+  expectStep('Red Teaming', '/red-teaming');
 
-    expect(activeTabInHtml(html)).toBe(DEFAULT_TAB);
-  });
+  navigate('#evals');
+  const onRecoverableError = vi.fn();
+  const log = vi.spyOn(console, 'error');
+  render(<Home />, { container, hydrate: true, onRecoverableError });
+  expect(onRecoverableError).not.toHaveBeenCalled();
+  expect(log.mock.calls.flat().join(' ')).not.toMatch(/hydrat|did not match/i);
+  expectStep('Evaluations', '/docs/intro');
+});
 
-  /**
-   * The real regression: markup produced without a hash (what every server sends) is
-   * hydrated by a client that *does* see `/#evals`. If the hash is read during render,
-   * React reports a hydration mismatch and discards the server tree.
-   */
-  it('hydrates hash-free server markup without a mismatch, then applies the deep link', async () => {
-    setHash('');
-    const container = mountServerMarkup(renderToString(<Home />));
-    expect(activeTab(container)).toBe(DEFAULT_TAB);
+it.each([
+  ['#guardrails', 'Guardrails', '/guardrails'],
+  ['#mcp', 'MCP', '/mcp'],
+  ['#codescanning', 'Code Scanning', '/code-scanning'],
+  ['#modelsecurity', 'Model Security', '/model-security'],
+])('initially selects the walkthrough for %s', (hash, name, destination) => {
+  navigate(hash);
+  render(<Home />);
+  expectStep(name, destination);
+});
 
-    // The browser navigated to /#evals; hydration starts with the hash already present.
-    setHash('#evals');
-
-    const errors: unknown[] = [];
-    const originalError = console.error;
-    console.error = (...args: unknown[]) => errors.push(args.join(' '));
-
-    try {
-      await act(async () => {
-        // React reports a hydration mismatch as a *recoverable* error, which vitest can
-        // surface as a file-level unhandled error rather than through console.error.
-        // Capturing it here is what makes this assertion actually fail on a regression.
-        hydratedRoots.push(
-          hydrateRoot(container, <Home />, {
-            onRecoverableError: (error) => errors.push(error),
-          }),
-        );
-      });
-    } finally {
-      console.error = originalError;
-    }
-
-    const hydrationErrors = errors
-      .map((e) => (e instanceof Error ? e.message : String(e)))
-      .filter((message) => /hydrat|did not match|server/i.test(message));
-    expect(hydrationErrors).toHaveLength(0);
-    // The effect runs after hydration, so the deep-linked tab wins in the end.
-    expect(activeTab(container)).toBe('Evaluations');
-  });
-
-  it('selects the default tab when there is no hash', () => {
-    setHash('');
-    const { container } = render(<Home />);
-    expect(activeTab(container)).toBe(DEFAULT_TAB);
-  });
-
-  it.each([
-    ['#evals', 'Evaluations'],
-    ['#guardrails', 'Guardrails'],
-    ['#mcp', 'MCP'],
-    ['#codescanning', 'Code Scanning'],
-    ['#modelsecurity', 'Model Security'],
-  ])('deep-links %s to the %s tab', (hash, expected) => {
-    setHash(hash);
-    const { container } = render(<Home />);
-    expect(activeTab(container)).toBe(expected);
-  });
-
-  // The regression codex reported: clearing or mistyping the hash must return to the
-  // default tab rather than stranding the previous selection.
-  it.each([
-    ['an empty hash', ''],
-    ['an unrecognized hash', '#not-a-real-section'],
-  ])('resets to the default tab on %s', (_label, hash) => {
-    setHash('#evals');
-    const { container } = render(<Home />);
-    expect(activeTab(container)).toBe('Evaluations');
-
-    act(() => {
-      setHash(hash);
-      fireEvent(window, new HashChangeEvent('hashchange'));
-    });
-
-    expect(activeTab(container)).toBe(DEFAULT_TAB);
-  });
-
-  it('follows a hashchange between two mapped sections', () => {
-    setHash('#evals');
-    const { container } = render(<Home />);
-
-    act(() => {
-      setHash('#guardrails');
-      fireEvent(window, new HashChangeEvent('hashchange'));
-    });
-
-    expect(activeTab(container)).toBe('Guardrails');
-  });
-
-  it('detaches the hashchange listener on unmount', () => {
-    const addListener = vi.spyOn(window, 'addEventListener');
-    const removeListener = vi.spyOn(window, 'removeEventListener');
-    const { unmount } = render(<Home />);
-    const registration = addListener.mock.calls.find(([event]) => event === 'hashchange');
-    expect(registration).toBeDefined();
-    unmount();
-    expect(removeListener).toHaveBeenCalledWith('hashchange', registration![1]);
-  });
+it('follows hash changes and resets when the hash is unknown or cleared', () => {
+  const add = vi.spyOn(window, 'addEventListener');
+  const remove = vi.spyOn(window, 'removeEventListener');
+  const { unmount } = render(<Home />);
+  const registration = add.mock.calls.find(([event]) => event === 'hashchange');
+  expect(registration).toBeDefined();
+  expectStep('Red Teaming', '/red-teaming');
+  navigate('#evals');
+  expectStep('Evaluations', '/docs/intro');
+  navigate('#guardrails');
+  expectStep('Guardrails', '/guardrails');
+  navigate('#unknown');
+  expectStep('Red Teaming', '/red-teaming');
+  navigate('#evals');
+  expectStep('Evaluations', '/docs/intro');
+  navigate('');
+  expectStep('Red Teaming', '/red-teaming');
+  unmount();
+  expect(remove).toHaveBeenCalledWith('hashchange', registration![1]);
 });

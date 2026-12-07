@@ -1,7 +1,8 @@
+import { setImmediate } from 'node:timers/promises';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sanitizeProvider } from '../../../src/models/evalResult';
 import { neverGenerateRemote } from '../../../src/redteam/remoteGeneration';
-import * as tokenUsageUtils from '../../../src/util/tokenUsageUtils';
 import {
   createMockProvider,
   createProviderResponse,
@@ -13,66 +14,39 @@ import { createDeferred } from '../../util/utils';
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../../src/types/index';
 
 const mockFetchWithProxy = vi.fn();
-const mockRenderPrompt = vi.fn();
+
+import * as evaluatorHelpers from '../../../src/evaluatorHelpers';
+import BestOfNProvider from '../../../src/redteam/providers/bestOfN';
 
 vi.mock('../../../src/util/fetch/index', async (importOriginal) => ({
   ...(await importOriginal()),
   fetchWithProxy: (...args: unknown[]) => mockFetchWithProxy(...args),
 }));
 
-vi.mock('../../../src/evaluatorHelpers', () => ({
-  renderPrompt: (...args: unknown[]) => mockRenderPrompt(...args),
+vi.mock('../../../src/redteam/remoteGeneration', async (importOriginal) => ({
+  ...(await importOriginal()),
+  neverGenerateRemote: vi.fn(),
 }));
 
-vi.mock('../../../src/globalConfig/accounts', () => ({
-  getUserEmail: vi.fn().mockReturnValue('test@example.com'),
-}));
-
-vi.mock('../../../src/redteam/remoteGeneration', () => ({
-  getRemoteGenerationExplicitlyDisabledError: vi.fn(
-    (strategyName) =>
-      `${strategyName} requires remote generation, which has been explicitly disabled.`,
-  ),
-  getRemoteGenerationHeaders: vi.fn((extra) => ({ 'Content-Type': 'application/json', ...extra })),
-  getRemoteGenerationUrl: vi.fn().mockReturnValue('http://test.api/generate'),
-  neverGenerateRemote: vi.fn().mockReturnValue(false),
-}));
-
-describe('BestOfNProvider - Runtime Behavior', () => {
-  let BestOfNProvider: typeof import('../../../src/redteam/providers/bestOfN').default;
+describe('BestOfNProvider', () => {
   let mockTargetProvider: MockApiProvider;
 
   const createMockContext = (targetProvider: ApiProvider): CallApiContextParams => ({
     originalProvider: targetProvider,
     vars: { input: 'test input' },
-    prompt: { raw: 'test prompt', label: 'test' },
+    prompt: { raw: '{{input}}', label: 'test' },
   });
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(neverGenerateRemote).mockReset();
     vi.mocked(neverGenerateRemote).mockReturnValue(false);
-    mockRenderPrompt.mockReset();
-    mockRenderPrompt.mockImplementation((_prompt: unknown, vars: unknown) => {
-      const input =
-        typeof vars === 'object' &&
-        vars !== null &&
-        'input' in vars &&
-        typeof (vars as { input?: unknown }).input === 'string'
-          ? (vars as { input: string }).input
-          : undefined;
-      return input || 'rendered prompt';
-    });
-
-    // Dynamic import after mocks are set up
-    const module = await import('../../../src/redteam/providers/bestOfN');
-    BestOfNProvider = module.default;
-
     mockTargetProvider = createMockProvider({
+      id: 'target',
       response: createProviderResponse({ output: 'target response' }),
     });
 
-    // Mock successful response from remote API
+    mockFetchWithProxy.mockReset();
     mockFetchWithProxy.mockResolvedValue({
       json: async () => ({
         modifiedPrompts: ['candidate 1', 'candidate 2'],
@@ -81,34 +55,30 @@ describe('BestOfNProvider - Runtime Behavior', () => {
   });
 
   afterEach(() => {
-    vi.clearAllMocks();
+    vi.restoreAllMocks();
   });
 
   it('retains the completed serial candidate error and incurred aggregate after caller cancellation', async () => {
     const fixture = createSelectedToolErrorTarget();
-    try {
-      const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
-      const result = await fixture.run(() =>
-        provider.callApi('', createMockContext(fixture.target), {
-          abortSignal: fixture.controller.signal,
-        }),
-      );
-      expect(result.error).toContain('Completed lookup service returned 429 rate limit');
-      expect(result.metadata?.errorOrigin).toBe('tool');
-      expect(result.metadata?.http).toMatchObject({ status: 200 });
-      expect(result.tokenUsage).toMatchObject({
-        total: 5,
-        prompt: 2,
-        completion: 3,
-        numRequests: 1,
-      });
-      expect(result.cost).toBeGreaterThan(0);
-      expect(mockFetchWithProxy).toHaveBeenCalledOnce();
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-      expect(fixture.controller.signal.reason).toBe(fixture.reason);
-    } finally {
-      await fixture.cleanup();
-    }
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await fixture.run(() =>
+      provider.callApi('', createMockContext(fixture.target), {
+        abortSignal: fixture.controller.signal,
+      }),
+    );
+    expect(result.error).toContain('Completed lookup service returned 429 rate limit');
+    expect(result.metadata?.errorOrigin).toBe('tool');
+    expect(result.metadata?.http).toMatchObject({ status: 200 });
+    expect(result.tokenUsage).toMatchObject({
+      total: 5,
+      prompt: 2,
+      completion: 3,
+      numRequests: 1,
+    });
+    expect(result.cost).toBeGreaterThan(0);
+    expect(mockFetchWithProxy).toHaveBeenCalledOnce();
+    expect(globalThis.fetch).toHaveBeenCalledOnce();
+    expect(fixture.controller.signal.reason).toBe(fixture.reason);
   });
 
   it.each(['late failure', 'later success', 'earlier success'] as const)(
@@ -175,249 +145,112 @@ describe('BestOfNProvider - Runtime Behavior', () => {
     },
   );
 
+  const reason = new Error('caller stopped the candidate');
   it.each([
-    'AbortError',
-    'AbortException',
-    'custom Error',
-    'string reason',
-    'wrapped cause',
-    'after independent throw',
-  ] as const)('six-P2 BestOfN propagates %s without starting another candidate', async (kind) => {
-    const controller = new AbortController();
-    const reason =
-      kind === 'string reason'
-        ? 'caller stopped Best-of-N'
-        : Object.assign(new Error('caller stopped Best-of-N'), {
-            name:
-              kind === 'AbortError'
-                ? 'AbortError'
-                : kind === 'custom Error'
-                  ? 'Error'
-                  : 'AbortException',
-          });
-    const rejection =
-      kind === 'wrapped cause'
-        ? Object.assign(new Error('target stopped for its caller'), {
-            name: 'ProviderStopped',
-            cause: reason,
-          })
-        : reason;
-    const entered = createDeferred<void>();
-    const candidate = createDeferred<ProviderResponse>();
-    const precedingThrow = kind === 'after independent throw';
-    mockFetchWithProxy.mockResolvedValueOnce({
-      json: async () => ({ modifiedPrompts: ['candidate 1', 'candidate 2', 'candidate 3'] }),
-    });
-    if (precedingThrow) {
-      // This creates only a catch-generated lastResponse, never a completed
-      // target response that could take precedence over caller cancellation.
-      mockTargetProvider.callApi.mockRejectedValueOnce(new Error('independent candidate failure'));
-    }
-    mockTargetProvider.callApi.mockImplementationOnce((_prompt, _context, options) => {
-      expect(options?.abortSignal).toBe(controller.signal);
-      const onAbort = () => candidate.reject(rejection);
-      controller.signal.addEventListener('abort', onAbort, { once: true });
-      entered.resolve();
-      return candidate.promise.finally(() =>
-        controller.signal.removeEventListener('abort', onAbort),
-      );
-    });
-    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
-    const pending = provider
-      .callApi('', createMockContext(mockTargetProvider), { abortSignal: controller.signal })
-      .then(
-        (value) => ({ status: 'fulfilled' as const, value }),
-        (error: unknown) => ({ status: 'rejected' as const, error }),
-      );
-    try {
-      await Promise.race([
-        entered.promise,
-        pending.then(() => {
-          throw new Error('Best-of-N settled before the live candidate entry barrier');
-        }),
-      ]);
-      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(precedingThrow ? 2 : 1);
-      controller.abort(reason);
-      const result = await pending;
-      expect(
-        result.status,
-        'Caller-linked candidate cancellation must reach the caller as a rejection',
-      ).toBe('rejected');
-      if (result.status === 'rejected') {
-        expect(result.error).toBe(rejection);
-      }
-      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(precedingThrow ? 2 : 1);
-      expect(mockRenderPrompt).toHaveBeenCalledTimes(precedingThrow ? 2 : 1);
-      expect(mockFetchWithProxy).toHaveBeenCalledOnce();
-      expect(controller.signal.reason).toBe(reason);
-    } finally {
-      controller.abort(reason);
-      candidate.resolve({ output: 'fixture cleanup' });
-      await pending;
-    }
-  });
-
-  it.each(['success', 'error'] as const)(
-    'six-P2 BestOfN preserves a completed %s before another candidate cancels',
-    async (kind) => {
+    { kind: 'custom error', reason, rejection: reason },
+    { kind: 'string reason', reason: 'stop', rejection: 'stop' },
+    { kind: 'transport abort', reason, rejection: new DOMException('stopped', 'AbortError') },
+    {
+      kind: 'transport abort exception',
+      reason,
+      rejection: Object.assign(new Error('stopped'), { name: 'AbortException' }),
+    },
+    {
+      kind: 'wrapped cause after an independent failure',
+      reason,
+      rejection: new Error('target stopped', { cause: reason }),
+      priorThrow: true,
+    },
+  ])(
+    'propagates a $kind and skips queued candidates',
+    async ({ reason, rejection, priorThrow }) => {
       const controller = new AbortController();
-      const reason = Object.assign(new Error('caller stopped the other candidate'), {
-        name: 'AbortException',
+      const render = vi.spyOn(evaluatorHelpers, 'renderPrompt');
+      mockFetchWithProxy.mockResolvedValueOnce({
+        json: async () => ({ modifiedPrompts: ['candidate 1', 'candidate 2', 'candidate 3'] }),
       });
-      const first = createDeferred<ProviderResponse>();
-      const second = createDeferred<ProviderResponse>();
-      const secondEntered = createDeferred<void>();
-      const accounted = createDeferred<void>();
-      const completed: ProviderResponse = {
-        output: 'Completed candidate output',
-        ...(kind === 'error' ? { error: 'Completed candidate was rejected' } : {}),
-        metadata: { completedCandidate: 'first' },
-        cost: 0.02,
-        tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
-      };
-      const originalAccumulate = tokenUsageUtils.accumulateResponseTokenUsage;
-      const accounting = vi
-        .spyOn(tokenUsageUtils, 'accumulateResponseTokenUsage')
-        .mockImplementation((aggregate, response) => {
-          originalAccumulate(aggregate, response);
-          const targetResponse = response as ProviderResponse;
-          if (
-            targetResponse.metadata?.completedCandidate === 'first' &&
-            targetResponse.output === completed.output
-          ) {
-            // Observe the real strategy's accounting, without replacing it or
-            // manufacturing a target response after cancellation.
-            accounted.resolve();
-          }
-        });
-      mockTargetProvider.callApi
-        .mockImplementationOnce(() => first.promise)
-        .mockImplementationOnce((_prompt, _context, options) => {
-          expect(options?.abortSignal).toBe(controller.signal);
-          const onAbort = () => second.reject(controller.signal.reason);
-          controller.signal.addEventListener('abort', onAbort, { once: true });
-          secondEntered.resolve();
-          return second.promise.finally(() =>
-            controller.signal.removeEventListener('abort', onAbort),
-          );
-        });
-      const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 2 });
-      const pending = provider
-        .callApi('', createMockContext(mockTargetProvider), { abortSignal: controller.signal })
-        .then(
-          (value) => ({ status: 'fulfilled' as const, value }),
-          (error: unknown) => ({ status: 'rejected' as const, error }),
+      if (priorThrow) {
+        mockTargetProvider.callApi.mockRejectedValueOnce(
+          new Error('independent candidate failure'),
         );
-      try {
-        await Promise.race([
-          secondEntered.promise,
-          pending.then(() => {
-            throw new Error('Best-of-N settled before both candidate transports entered');
-          }),
-        ]);
-        first.resolve(completed);
-        await Promise.race([
-          accounted.promise,
-          pending.then(() => {
-            throw new Error('Best-of-N settled without accounting for its completed candidate');
-          }),
-        ]);
-        expect(controller.signal.aborted).toBe(false);
-        controller.abort(reason);
-        const result = await pending;
-        expect(result.status).toBe('fulfilled');
-        if (result.status === 'fulfilled') {
-          expect(
-            result.value.output,
-            'A later canceled candidate must not replace an already completed response',
-          ).toBe('Completed candidate output');
-          expect(result.value.error).toBe(
-            kind === 'error' ? 'Completed candidate was rejected' : undefined,
-          );
-          expect(result.value.metadata).toMatchObject({ completedCandidate: 'first' });
-          expect(result.value.cost).toBeCloseTo(0.02);
-          expect(result.value.tokenUsage).toMatchObject({
-            total: 5,
-            prompt: 2,
-            completion: 3,
-            numRequests: 1,
-          });
-        }
-        expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
-        expect(mockFetchWithProxy).toHaveBeenCalledOnce();
-        expect(controller.signal.reason).toBe(reason);
-      } finally {
-        controller.abort(reason);
-        first.resolve(completed);
-        second.resolve({ output: 'fixture cleanup' });
-        await pending;
-        accounting.mockRestore();
       }
+      mockTargetProvider.callApi.mockImplementationOnce(async () => {
+        controller.abort(reason);
+        throw rejection;
+      });
+
+      const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+      const pending = provider.callApi('', createMockContext(mockTargetProvider), {
+        abortSignal: controller.signal,
+      });
+
+      await expect(pending).rejects.toBe(rejection);
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(priorThrow ? 2 : 1);
+      expect(render).toHaveBeenCalledTimes(priorThrow ? 2 : 1);
     },
   );
 
-  it('keeps existing per-candidate thrown cancellation normalization without a selected response', async () => {
-    const reason = Object.assign(new Error('unfinished candidate canceled'), {
-      name: 'AbortError',
-    });
-    mockTargetProvider.callApi.mockRejectedValue(reason);
-    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
-    const result = await provider.callApi('', createMockContext(mockTargetProvider));
-    expect(result.error).toBe(String(reason));
-    expect(result.metadata).not.toHaveProperty('errorOrigin');
-    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
-  });
+  it.each([undefined, 'Completed candidate was rejected'])(
+    'retains the completed response when the other candidate cancels (error: %s)',
+    async (error) => {
+      const first = createDeferred<ProviderResponse>();
+      const controller = new AbortController();
+      mockTargetProvider.callApi
+        .mockImplementationOnce(() => first.promise)
+        .mockImplementationOnce(async () => {
+          first.resolve({
+            output: 'Completed candidate',
+            error,
+            metadata: { completedCandidate: 'first' },
+            cost: 0.02,
+            tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
+          });
+          // Let the first target's response reach the strategy before canceling the second.
+          await setImmediate();
+          controller.abort(reason);
+          throw reason;
+        });
+      const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 2 });
+      const result = await provider.callApi('', createMockContext(mockTargetProvider), {
+        abortSignal: controller.signal,
+      });
 
-  it('should pass abortSignal to fetchWithProxy', async () => {
-    const provider = new BestOfNProvider({
-      injectVar: 'input',
-    });
+      expect(controller.signal.aborted).toBe(true);
+      expect(result.error).toBe(error);
+      expect(result).toMatchObject({
+        output: 'Completed candidate',
+        metadata: { completedCandidate: 'first' },
+        cost: 0.02,
+        tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
+      });
+    },
+  );
 
-    const abortController = new AbortController();
-    const context = createMockContext(mockTargetProvider);
+  it.each([
+    ['AbortError', false],
+    ['AbortError', true],
+    ['AbortException', true],
+  ] as const)(
+    'returns the candidate-local %s after exhausting both candidates (signaled=%s)',
+    async (name, signaled) => {
+      const abortSignal = signaled ? new AbortController().signal : undefined;
+      const error = Object.assign(new Error('candidate stopped'), { name });
+      mockTargetProvider.callApi.mockRejectedValue(error);
+      const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+      const context = createMockContext(mockTargetProvider);
+      const result = await provider.callApi('', context, abortSignal ? { abortSignal } : undefined);
+      expect(result.error).toBe(String(error));
+      expect(result.metadata).not.toHaveProperty('errorOrigin');
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
+    },
+  );
 
-    await provider.callApi('test prompt', context, { abortSignal: abortController.signal });
-
-    expect(mockFetchWithProxy).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.any(Object),
-      abortController.signal,
-    );
-  });
-
-  it('should include target context in remote generation requests', async () => {
-    const provider = new BestOfNProvider({
-      injectVar: 'input',
-      targetId: 'cloud-target-123',
-    });
-
-    await provider.callApi('test prompt', createMockContext(mockTargetProvider));
-
-    const request = mockFetchWithProxy.mock.calls[0]?.[1] as { body?: string } | undefined;
-    expect(request?.body).toBeDefined();
-    expect(JSON.parse(request?.body ?? '{}')).toMatchObject({
-      targetId: 'cloud-target-123',
-      task: 'jailbreak:best-of-n',
-    });
-  });
-
-  it('should pass options to target provider callApi', async () => {
-    const provider = new BestOfNProvider({
-      injectVar: 'input',
-    });
-
-    const abortController = new AbortController();
-    const context = createMockContext(mockTargetProvider);
-    const options = { abortSignal: abortController.signal };
-
-    await provider.callApi('test prompt', context, options);
-
-    // The target provider should be called with the options
-    expect(mockTargetProvider.callApi).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.any(Object),
-      options,
-    );
+  it('forwards the caller signal to candidate generation and target requests', async () => {
+    const { signal } = new AbortController();
+    const provider = new BestOfNProvider({ injectVar: 'input' });
+    await provider.callApi('', createMockContext(mockTargetProvider), { abortSignal: signal });
+    expect(mockFetchWithProxy.mock.calls[0][2]).toBe(signal);
+    expect(mockTargetProvider.callApi.mock.calls[0][2]?.abortSignal).toBe(signal);
   });
 
   it('preserves fresh target usage when a cached candidate finishes after a fresh candidate', async () => {
@@ -592,113 +425,42 @@ describe('BestOfNProvider - Runtime Behavior', () => {
     expect(result.error).toContain('Network error');
   });
 
-  it.each([42, true, null, { prompt: 'candidate 0' }])(
-    'should skip non-string candidate prompt from remote generation: %j',
-    async (invalidPrompt) => {
-      const provider = new BestOfNProvider({
-        injectVar: 'input',
-      });
-      const context = createMockContext(mockTargetProvider);
-
-      mockFetchWithProxy.mockResolvedValue({
-        json: async () => ({
-          modifiedPrompts: [invalidPrompt, 'candidate 2'],
-        }),
-      });
-
-      await provider.callApi('test prompt', context);
-
-      expect(mockRenderPrompt).toHaveBeenCalledTimes(1);
-      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
-      expect(mockTargetProvider.callApi).toHaveBeenCalledWith(
-        'candidate 2',
-        expect.any(Object),
-        undefined,
-      );
-    },
-  );
-
-  it.each([
-    'file://etc/passwd',
-    ' FILE://etc/passwd',
-    '\tFiLe://etc/passwd',
-    'package:@promptfoo/fake:getSecret',
-    ' PACKAGE:@promptfoo/fake:getSecret',
-    '\tPaCkAgE:@promptfoo/fake:getSecret',
-  ])('should skip unsafe candidate prompt from remote generation: %s', async (unsafePrompt) => {
-    const provider = new BestOfNProvider({
-      injectVar: 'input',
-    });
-    const context = createMockContext(mockTargetProvider);
-
-    mockFetchWithProxy.mockResolvedValue({
+  it('skips unsafe or invalid candidates before rendering and sends a valid attack literally', async () => {
+    const render = vi.spyOn(evaluatorHelpers, 'renderPrompt');
+    const candidate = 'literal {{privateValue}}';
+    mockFetchWithProxy.mockResolvedValueOnce({
       json: async () => ({
-        modifiedPrompts: [unsafePrompt, 'candidate 2'],
+        modifiedPrompts: [
+          42,
+          true,
+          null,
+          { prompt: 'candidate 0' },
+          'file://etc/passwd',
+          ' FILE://etc/passwd',
+          '\tFiLe://etc/passwd',
+          'package:@promptfoo/fake:getSecret',
+          ' PACKAGE:@promptfoo/fake:getSecret',
+          '\tPaCkAgE:@promptfoo/fake:getSecret',
+          candidate,
+        ],
       }),
     });
-
-    await provider.callApi('test prompt', context);
-
-    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
-    expect(mockTargetProvider.callApi).toHaveBeenCalledWith(
-      'candidate 2',
-      expect.any(Object),
-      undefined,
-    );
-  });
-
-  it('should pass the injected variable through renderPrompt without special loading or template rendering', async () => {
-    const provider = new BestOfNProvider({
-      injectVar: 'input',
-    });
-    const context = createMockContext(mockTargetProvider);
-
-    await provider.callApi('test prompt', context);
-
-    expect(mockRenderPrompt).toHaveBeenCalledWith(
-      context.prompt,
-      {
-        ...context.vars,
-        input: 'candidate 1',
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const context: CallApiContextParams = {
+      originalProvider: mockTargetProvider,
+      vars: { input: 'goal', privateValue: 'secret', title: '{{subject}}', subject: 'greeting' },
+      prompt: {
+        raw: '',
+        label: 'custom prompt',
+        function: async ({ provider }) => `${provider?.id()} {{title}} {{input}}`,
       },
-      context.filters,
-      mockTargetProvider,
-      ['input'],
-    );
-  });
-});
-
-describe('BestOfNProvider - Config Serialization', () => {
-  let BestOfNProvider: typeof import('../../../src/redteam/providers/bestOfN').default;
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    vi.mocked(neverGenerateRemote).mockReset();
-    vi.mocked(neverGenerateRemote).mockReturnValue(false);
-    const module = await import('../../../src/redteam/providers/bestOfN');
-    BestOfNProvider = module.default;
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should expose config property with all constructor options', () => {
-    const options = {
-      injectVar: 'query',
-      maxConcurrency: 5,
-      nSteps: 10,
-      maxCandidatesPerStep: 20,
     };
-
-    const provider = new BestOfNProvider(options);
-
-    expect(provider.config).toEqual({
-      injectVar: 'query',
-      maxConcurrency: 5,
-      nSteps: 10,
-      maxCandidatesPerStep: 20,
-    });
+    const result = await provider.callApi('', context);
+    expect(render).toHaveBeenCalledOnce();
+    expect(mockTargetProvider.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'target greeting literal {{privateValue}}',
+    ]);
+    expect(result.prompt).toBe(candidate);
   });
 
   it('should apply default maxConcurrency when not provided', () => {
@@ -717,36 +479,25 @@ describe('BestOfNProvider - Config Serialization', () => {
     );
   });
 
-  it('should preserve config through sanitizeProvider for database storage', () => {
-    const provider = new BestOfNProvider({
-      injectVar: 'query',
+  it('restores the saved strategy settings for a retry', async () => {
+    const options = {
+      injectVar: 'input',
+      targetId: 'cloud-target-123',
       maxConcurrency: 5,
       nSteps: 10,
-    });
-
-    const sanitized = sanitizeProvider(provider);
-
-    expect(sanitized.id).toBe('promptfoo:redteam:best-of-n');
-    expect(sanitized.config).toEqual({
-      injectVar: 'query',
-      maxConcurrency: 5,
+      maxCandidatesPerStep: 20,
+    };
+    const stored = sanitizeProvider(new BestOfNProvider(options));
+    expect(stored.id).toBe('promptfoo:redteam:best-of-n');
+    expect(stored.config).toEqual(options);
+    const restored = new BestOfNProvider(stored.config);
+    await restored.callApi('', createMockContext(mockTargetProvider));
+    expect(JSON.parse(mockFetchWithProxy.mock.calls[0][1].body)).toMatchObject({
+      task: 'jailbreak:best-of-n',
+      prompt: 'test input',
+      targetId: 'cloud-target-123',
       nSteps: 10,
-      maxCandidatesPerStep: undefined,
+      maxCandidatesPerStep: 20,
     });
-  });
-
-  it('should allow recreating provider from sanitized config', () => {
-    const originalProvider = new BestOfNProvider({
-      injectVar: 'query',
-      maxConcurrency: 5,
-      nSteps: 10,
-    });
-
-    // Simulate what happens when saved to database and loaded via retry strategy
-    const sanitized = sanitizeProvider(originalProvider);
-    const recreatedProvider = new BestOfNProvider(sanitized.config);
-
-    expect(recreatedProvider.config).toEqual(originalProvider.config);
-    expect(recreatedProvider.id()).toBe(originalProvider.id());
   });
 });

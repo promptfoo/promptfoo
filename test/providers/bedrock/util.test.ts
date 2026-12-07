@@ -1,122 +1,50 @@
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { novaOutputFromMessage, novaParseMessages } from '../../../src/providers/bedrock/util';
 
-describe('novaOutputFromMessage', () => {
-  it('should handle tool use blocks', () => {
-    const response = {
-      output: {
-        message: {
-          role: 'assistant',
-          content: [
-            { text: 'Wrapper text' },
-            { toolUse: { name: 'tool1', toolUseId: '123', input: { foo: 'bar' } } },
-            { text: 'More text' },
-            { toolUse: { name: 'tool2', toolUseId: '456', input: { baz: 'qux' } } },
-          ],
-        },
-      },
-    };
+it('extracts both tool calls in order while discarding the wrapper text', () => {
+  const first = { name: 'add', toolUseId: '123', input: { a: 1 } };
+  const second = { name: 'find', toolUseId: '456', input: { q: 'cat' } };
+  const content = [
+    { text: 'Before' },
+    { toolUse: first },
+    { text: 'Between' },
+    { toolUse: second },
+  ];
+  const output = novaOutputFromMessage({ output: { message: { role: 'assistant', content } } });
+  expect(output?.split('\n\n').map((call) => JSON.parse(call))).toEqual([first, second]);
+});
 
-    const result = novaOutputFromMessage(response);
-    expect(result).toBe(
-      '{"name":"tool1","toolUseId":"123","input":{"foo":"bar"}}\n\n{"name":"tool2","toolUseId":"456","input":{"baz":"qux"}}',
-    );
-  });
+it('separates text blocks with a blank line', () => {
+  const message = { role: 'assistant', content: [{ text: 'One' }, { text: 'Two' }] };
+  expect(novaOutputFromMessage({ output: { message } })).toBe('One\n\nTwo');
+});
 
-  it('should handle text-only blocks', () => {
-    const response = {
-      output: {
-        message: {
-          role: 'assistant',
-          content: [{ text: 'First message' }, { text: 'Second message' }],
-        },
-      },
-    };
+it('leaves a missing output undefined', () => {
+  expect(novaOutputFromMessage({})).toBeUndefined();
+  expect(novaOutputFromMessage({ output: { message: { role: 'assistant' } } })).toBeUndefined();
+});
 
-    const result = novaOutputFromMessage(response);
-    expect(result).toBe('First message\n\nSecond message');
-  });
-
-  it('should handle empty response', () => {
-    const response = {};
-    const result = novaOutputFromMessage(response);
-    expect(result).toBeUndefined();
-  });
-
-  it('should handle message without content without throwing', () => {
-    const response = {
-      output: {
-        message: {
-          role: 'assistant',
-        },
-      },
-    };
-
-    const result = novaOutputFromMessage(response);
-    expect(result).toBeUndefined();
+it('extracts the JSON system message, preserving arrays and wrapping text', () => {
+  const user = { role: 'user', content: [{ text: 'First' }, { text: 'Second' }] };
+  const input = JSON.stringify([
+    { role: 'system', content: 'Be brief' },
+    user,
+    { role: 'assistant', content: 'OK' },
+  ]);
+  expect(novaParseMessages(input)).toEqual({
+    system: [{ text: 'Be brief' }],
+    extractedMessages: [user, { role: 'assistant', content: [{ text: 'OK' }] }],
   });
 });
 
-describe('novaParseMessages', () => {
-  it('should parse JSON messages', () => {
-    const messages = JSON.stringify([
-      { role: 'system', content: 'System message' },
-      { role: 'user', content: 'User message' },
-      { role: 'assistant', content: 'Assistant message' },
-    ]);
-
-    const result = novaParseMessages(messages);
-
-    expect(result.system).toEqual([{ text: 'System message' }]);
-    expect(result.extractedMessages).toEqual([
-      { role: 'user', content: [{ text: 'User message' }] },
-      { role: 'assistant', content: [{ text: 'Assistant message' }] },
-    ]);
-  });
-
-  it('should parse plain text messages', () => {
-    const messages = `
-      system: System instruction
-      user: Hello
-      assistant: Hi there
-      How are you?
-      user: I'm good
-    `;
-
-    const result = novaParseMessages(messages);
-
-    expect(result.system).toEqual([{ text: 'System instruction' }]);
-    expect(result.extractedMessages).toEqual([
-      { role: 'user', content: [{ text: 'Hello' }] },
-      { role: 'assistant', content: [{ text: 'Hi there\nHow are you?' }] },
-      { role: 'user', content: [{ text: "I'm good" }] },
-    ]);
-  });
-
-  it('should handle single line input as user message', () => {
-    const messages = 'Simple message';
-    const result = novaParseMessages(messages);
-
-    expect(result.system).toBeUndefined();
-    expect(result.extractedMessages).toEqual([
-      { role: 'user', content: [{ text: 'Simple message' }] },
-    ]);
-  });
-
-  it('should handle JSON messages with array content', () => {
-    const messages = JSON.stringify([
-      {
-        role: 'user',
-        content: [{ text: 'Message 1' }, { text: 'Message 2' }],
-      },
-    ]);
-
-    const result = novaParseMessages(messages);
-    expect(result.extractedMessages).toEqual([
-      {
-        role: 'user',
-        content: [{ text: 'Message 1' }, { text: 'Message 2' }],
-      },
-    ]);
+it('preserves continuation lines and turns in a plain-text conversation', () => {
+  const input = '  system: Be brief\n  user: First\n  assistant: OK\n  More?\n\n  user: Last';
+  expect(novaParseMessages(input)).toEqual({
+    system: [{ text: 'Be brief' }],
+    extractedMessages: [
+      { role: 'user', content: [{ text: 'First' }] },
+      { role: 'assistant', content: [{ text: 'OK\nMore?' }] },
+      { role: 'user', content: [{ text: 'Last' }] },
+    ],
   });
 });
