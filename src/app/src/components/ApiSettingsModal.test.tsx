@@ -1,4 +1,5 @@
 import useApiConfig from '@app/stores/apiConfig';
+import { deferred } from '@app/tests/apiMocks';
 import { mockBrowserProperty } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { screen, waitFor } from '@testing-library/react';
@@ -35,12 +36,8 @@ it('checks the current API when opened and detects a lost connection on manual r
   expect(await screen.findByText('Connected to promptfoo API')).toBeVisible();
   expect(screen.getByText('Server healthy')).toBeVisible();
 
-  let finish!: (reply: Response) => void;
-  fetchHealth.mockReturnValueOnce(
-    new Promise<Response>((resolve) => {
-      finish = resolve;
-    }),
-  );
+  const { promise, resolve: finish } = deferred<Response>();
+  fetchHealth.mockReturnValueOnce(promise);
   await user.click(screen.getByRole('button', { name: 'Check connection' }));
   expect(fetchHealth).toHaveBeenCalledTimes(2);
   expect(screen.getByText('Connected to promptfoo API')).toBeVisible();
@@ -67,10 +64,7 @@ it('explains network errors when no health response arrives', async () => {
 it('persists the edited URL and waits for the new server before closing', async () => {
   const user = userEvent.setup();
   const close = vi.fn();
-  let finish!: (response: Response) => void;
-  const pending = new Promise<Response>((resolve) => {
-    finish = resolve;
-  });
+  const { promise: pending, resolve: finish } = deferred<Response>();
   fetchHealth.mockResolvedValueOnce(response('OK', 'Old server')).mockReturnValue(pending);
   renderWithProviders(<ApiSettingsModal open onClose={close} />);
   await screen.findByText('Old server');
