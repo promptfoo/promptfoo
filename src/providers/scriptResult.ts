@@ -54,7 +54,13 @@ export function applyCachedCallApiMetadata(
   }
 
   logger.debug(`${language}Provider setting cached=true for cached ${apiType} result`);
-  return withResponseCacheMetadata(parsedResult, true);
+  const cachedResult = withResponseCacheMetadata(parsedResult, true);
+  if (cachedResult.tokenUsage && parsedResult.tokenUsage?.numRequests !== undefined) {
+    // A script can represent multiple logical model calls. Cache replay clears
+    // incurred usage, but aggregation still needs the original logical count.
+    cachedResult.tokenUsage.numRequests = parsedResult.tokenUsage.numRequests;
+  }
+  return cachedResult;
 }
 
 export function validateScriptResult(

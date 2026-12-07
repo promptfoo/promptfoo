@@ -82,13 +82,18 @@ describe.each([
         completion: 5,
         total: 15,
         cached: 15,
-        numRequests: 0,
+        numRequests: 2,
         completionDetails: { reasoning: 4, cacheReadInputTokens: 3 },
         assertions: { total: 7 },
         incurredTokenUsage: {},
       },
     });
     expect(JSON.parse(mocks.set.mock.calls[0][1]).tokenUsage).toEqual(tokenUsage);
+    const usage = createEmptyTokenUsage();
+    accumulateResponseTokenUsage(usage, cached);
+    expect(usage.numRequests).toBe(2);
+    expect(usage.incurredTokenUsage?.numRequests ?? 0).toBe(0);
+    expect(usage.incurredTokenUsage?.total ?? 0).toBe(0);
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
