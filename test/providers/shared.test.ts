@@ -705,6 +705,21 @@ describe('Shared Provider Functions', () => {
         ).toEqual([{ name: 'get_weather', input_schema: parameters, strict: true }]);
       });
 
+      it('should close the default schema of a strict tool without parameters for Anthropic', () => {
+        expect(
+          transformTools(
+            [{ type: 'function', function: { name: 'now', strict: true } }],
+            'anthropic',
+          ),
+        ).toEqual([
+          {
+            name: 'now',
+            input_schema: { type: 'object', properties: {}, additionalProperties: false },
+            strict: true,
+          },
+        ]);
+      });
+
       it('should transform Responses API function tools for Anthropic', () => {
         const parameters = {
           type: 'object',

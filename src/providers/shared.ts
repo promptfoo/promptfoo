@@ -519,11 +519,17 @@ export function openaiToolsToAnthropic<T>(tools: T[]): (T | AnthropicTool)[] {
     if (!fn) {
       return tool;
     }
+    const strict = fn.strict === true;
     return {
       name: fn.name,
       ...(fn.description ? { description: fn.description } : {}),
-      input_schema: fn.parameters || { type: 'object', properties: {} },
-      ...(fn.strict === true ? { strict: true } : {}),
+      // Claude requires a strict tool's object schemas to be closed, the default one included.
+      input_schema: fn.parameters || {
+        type: 'object',
+        properties: {},
+        ...(strict ? { additionalProperties: false } : {}),
+      },
+      ...(strict ? { strict } : {}),
     };
   });
 }

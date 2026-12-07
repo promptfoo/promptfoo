@@ -467,19 +467,18 @@ describe('AnthropicMessagesProvider', () => {
       await provider.callApi('What is the forecast in San Francisco?');
 
       expect(create).toHaveBeenCalledTimes(1);
-      expect(create.mock.calls[0][0]).toMatchObject({
-        tools: [
-          {
-            name: 'get_weather',
-            description: 'Get the weather',
-            input_schema: weatherSchema,
-            strict: true,
-          },
-          webSearchTool,
-          { name: 'search', input_schema: searchSchema },
-        ],
-        tool_choice: { type: 'tool', name: 'get_weather' },
-      });
+      const { tools, tool_choice } = create.mock.calls[0][0];
+      expect(tools).toEqual([
+        {
+          name: 'get_weather',
+          description: 'Get the weather',
+          input_schema: weatherSchema,
+          strict: true,
+        },
+        webSearchTool,
+        { name: 'search', input_schema: searchSchema },
+      ]);
+      expect(tool_choice).toEqual({ type: 'tool', name: 'get_weather' });
     });
 
     it('should include extra_body parameters in API call', async () => {
