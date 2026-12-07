@@ -941,23 +941,37 @@ describe('Runtime Chat streaming', () => {
 
   it.each([
     [
-      'an oversized prompt count',
-      { prompt_tokens: 1_000_000_001, completion_tokens: 1 },
-      { prompt: 0, completion: 1 },
+      'an oversized prompt count in JSON',
+      {
+        ...billedFailure,
+        usage: { prompt_tokens: 1_000_000_001, input_tokens: 4, completion_tokens: 1 },
+      },
+      { prompt: 4, completion: 1 },
     ],
     [
-      'a negative cache read count',
-      {
-        input_tokens: 4,
-        output_tokens: 1,
-        input_tokens_details: { cached_tokens: -1, cache_write_tokens: 2 },
-      },
+      'a negative cache read count in revised SSE usage',
+      sse([
+        ...initial,
+        {
+          ...billedFailure,
+          usage: {
+            input_tokens: 4,
+            output_tokens: 1,
+            input_tokens_details: { cached_tokens: -1, cache_write_tokens: 2 },
+          },
+        },
+      ]),
       { prompt: 4, completion: 1, completionDetails: { cacheCreationInputTokens: 2 } },
     ],
-  ] as const)('keeps usable counts and omits the charge with %s', async (_, usage, expected) => {
-    serve({ error: { message: 'Service failed' }, usage });
+  ] as const)('keeps usable counts and omits the charge with %s', async (_, data, expected) => {
+    serve(data);
     const provider = new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
-      config: { apiKey: 'fixture', inputCost: 0.01, outputCost: 0.02 },
+      config: {
+        apiKey: 'fixture',
+        stream: typeof data === 'string',
+        inputCost: 0.01,
+        outputCost: 0.02,
+      },
     });
     const result = await provider.callApi('hello');
     expect(result.error).toContain('Service failed');

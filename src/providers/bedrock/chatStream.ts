@@ -15,7 +15,7 @@ function collectErrorUsage(result: Record<string, any>, event: Record<string, an
   if (!latest) {
     return;
   }
-  // Complete billing can revise a previous snapshot. Partial reports fill gaps.
+  // Final input and output counts supersede earlier usage, even if a malformed detail prevents pricing.
   const { complete } = latest;
   if (!complete && getReportedChatUsage(result.usage)) {
     return;

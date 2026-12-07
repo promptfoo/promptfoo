@@ -1406,11 +1406,10 @@ export function getReportedChatUsage(usage: unknown) {
   if (prompt === undefined && completion === undefined && !isSafeTokenCount(usage.total_tokens)) {
     return undefined;
   }
-  const valid = hasValidChatTokenCounts(usage);
   return {
     usage: { ...usage, prompt_tokens: prompt, completion_tokens: completion },
-    valid,
-    complete: valid && prompt !== undefined && completion !== undefined,
+    valid: hasValidChatTokenCounts(usage),
+    complete: prompt !== undefined && completion !== undefined,
   };
 }
 
