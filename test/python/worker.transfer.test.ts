@@ -35,6 +35,10 @@ it.each(directories)(
       TEMP: dir,
       TMP: dir,
       PYTHONIOENCODING: 'ascii',
+      LC_ALL: 'C',
+      PYTHONUTF8: '0',
+      PYTHONCOERCECLOCALE: '0',
+      PYTHONLEGACYWINDOWSFSENCODING: '1',
     });
     try {
       await fs.mkdir(dir);

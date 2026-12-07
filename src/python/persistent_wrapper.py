@@ -390,9 +390,11 @@ def handle_call(command_line, user_module, default_function_name):
         parts = command_line.split("|", 3)
         file_id = parts[-1]
         if parts[0] == "CALL_FILE" and len(parts) == 2:
-            request_file = response_file = base64.b64decode(
-                file_id, validate=True
-            ).decode("utf-8")
+            path_bytes = base64.b64decode(file_id, validate=True)
+            # Node opens POSIX paths as bytes and Windows paths as Unicode.
+            request_file = response_file = (
+                path_bytes.decode("utf-8") if os.name == "nt" else path_bytes
+            )
         elif parts[0] == "CALL" and len(parts) >= 3:
             request_file, response_file = parts[-2:]
         else:
