@@ -1,3 +1,4 @@
+import { deferred } from '@app/tests/apiMocks';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -69,13 +70,9 @@ it('fetches keys when switching to metadata and suggests values for the selected
   useTableStore.setState({
     filters: { ...get().filters, options: { ...get().filters.options, severity: ['high'] } },
   });
-  let finish!: (r: Response) => void;
+  const { promise, resolve: finish } = deferred<Response>();
   request
-    .mockReturnValueOnce(
-      new Promise<Response>((resolve) => {
-        finish = resolve;
-      }),
-    )
+    .mockReturnValueOnce(promise)
     .mockResolvedValueOnce(Response.json({ values: ['billing', 'payments'] }));
   await open();
   await choose('Severity', 'Metadata');

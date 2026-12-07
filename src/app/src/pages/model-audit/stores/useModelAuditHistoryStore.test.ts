@@ -1,4 +1,9 @@
-import { delayedJsonResponse, getCallApiMock, resetCallApiMock } from '@app/tests/apiMocks';
+import {
+  deferred,
+  delayedJsonResponse,
+  getCallApiMock,
+  resetCallApiMock,
+} from '@app/tests/apiMocks';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useModelAuditHistoryStore as history } from './useModelAuditHistoryStore';
 
@@ -19,16 +24,6 @@ const scan = (id: string) => ({
 const alpha = scan('alpha');
 const bravo = scan('bravo');
 const charlie = scan('charlie');
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
 
 beforeEach(() => {
   resetCallApiMock();

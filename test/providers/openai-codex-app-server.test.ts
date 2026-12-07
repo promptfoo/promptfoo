@@ -34,6 +34,21 @@ function enqueueServer(options?: Parameters<typeof createMockAppServer>[0]) {
   return server;
 }
 
+function sendRequest(
+  server: MockAppServer,
+  id: number | string,
+  method: string,
+  params: Record<string, unknown>,
+) {
+  server.send({ id, method, params });
+  return waitForMessage(server, (message) => message.id === id && message.method === undefined);
+}
+
+function exitServer(server: MockAppServer, code: number, signal: NodeJS.Signals | null = null) {
+  server.proc.exitCode = code;
+  server.proc.emit('exit', code, signal);
+}
+
 async function reply(server: MockAppServer, method: string, result: unknown = {}) {
   const request = await server.next(method);
   server.send({ id: request.id, result });
@@ -89,10 +104,8 @@ async function startMockTurn(
     sent: (method: string) => server.requests(method)[0],
     notify,
     item: (item: Record<string, unknown>) => notify('item/completed', { item }),
-    request(id: number, method: string, params: Record<string, unknown>) {
-      server.send({ id, method, params });
-      return waitForMessage(server, (message) => message.id === id && message.method === undefined);
-    },
+    request: (id: number, method: string, params: Record<string, unknown> = {}) =>
+      sendRequest(server, id, method, { ...ids, ...params }),
     complete(delta?: string) {
       completeTurn(server, threadId, ids.turnId, delta);
       return result;
@@ -215,6 +228,14 @@ describe('OpenAICodexAppServerProvider', () => {
   });
 
   it('runs a complete stdio app-server turn and normalizes the response', async () => {
+    const collaboration = {
+      mode: 'plan' as const,
+      settings: {
+        model: 'gpt-5.5',
+        reasoning_effort: 'none' as const,
+        developer_instructions: null,
+      },
+    };
     const turn = await startMockTurn(
       {
         apiKey: 'test-api-key',
@@ -227,14 +248,7 @@ describe('OpenAICodexAppServerProvider', () => {
         approvals_reviewer: 'auto_review',
         base_instructions: 'You are evaluating repository quality.',
         developer_instructions: 'Return concise, actionable output.',
-        collaboration_mode: {
-          mode: 'plan',
-          settings: {
-            model: 'gpt-5.5',
-            reasoning_effort: 'none',
-            developer_instructions: null,
-          },
-        },
+        collaboration_mode: collaboration,
         thread_cleanup: 'none',
       },
       'Summarize this repo',
@@ -284,14 +298,7 @@ describe('OpenAICodexAppServerProvider', () => {
       effort: 'none',
       summary: 'detailed',
       personality: 'friendly',
-      collaborationMode: {
-        mode: 'plan',
-        settings: {
-          model: 'gpt-5.5',
-          reasoning_effort: 'none',
-          developer_instructions: null,
-        },
-      },
+      collaborationMode: collaboration,
     });
     turn.notify('thread/tokenUsage/updated', {
       tokenUsage: {
@@ -710,7 +717,6 @@ describe('OpenAICodexAppServerProvider', () => {
   it('declines command and file approvals by default, grants no permissions, and records decisions', async () => {
     const turn = await startMockTurn();
     const response = await turn.request(99, 'item/commandExecution/requestApproval', {
-      ...turn.ids,
       itemId: 'cmd',
       command: 'cat .env',
       cwd: process.cwd(),
@@ -718,12 +724,10 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(response.result).toEqual({ decision: 'decline' });
 
     const file = await turn.request(100, 'item/fileChange/requestApproval', {
-      ...turn.ids,
       itemId: 'patch',
     });
     expect(file.result).toEqual({ decision: 'decline' });
     const permission = await turn.request(101, 'item/permissions/requestApproval', {
-      ...turn.ids,
       itemId: 'permission',
       permissions: { network: { enabled: true } },
     });
@@ -746,16 +750,11 @@ describe('OpenAICodexAppServerProvider', () => {
   it('continues with env-based auth when older app-server binaries lack account/login/start', async () => {
     const server = enqueueServer();
 
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        apiKey: 'legacy-api-key',
-        thread_cleanup: 'none',
-      },
-    });
+    const provider = createProvider({ apiKey: 'legacy-api-key', thread_cleanup: 'none' });
 
     const resultPromise = provider.callApi('Use legacy auth compatibility');
 
-    await reply(server, 'initialize', {});
+    await reply(server, 'initialize');
 
     const loginStart = await server.next('account/login/start');
     server.send({
@@ -767,8 +766,8 @@ describe('OpenAICodexAppServerProvider', () => {
     });
 
     await reply(server, 'thread/start', { thread: { id: 'thr_legacy_auth' } });
-    await reply(server, 'turn/start', { turn: { id: 'turn_legacy_auth', status: 'inProgress' } });
-    completeTurn(server, 'thr_legacy_auth', 'turn_legacy_auth', 'Legacy auth ok');
+    const finish = await acceptTurn(server, 'thr_legacy_auth', 'turn_legacy_auth');
+    finish('Legacy auth ok');
 
     await expect(resultPromise).resolves.toMatchObject({ output: 'Legacy auth ok' });
   });
@@ -839,13 +838,13 @@ describe('OpenAICodexAppServerProvider', () => {
       server_request_policy: { command_execution: 'acceptForSession', file_change: 'cancel' },
     });
     const conversationId = turn.ids.threadId;
-    const commandApproval = await turn.request(401, 'execCommandApproval', {
+    const commandApproval = await sendRequest(turn.server, 401, 'execCommandApproval', {
       conversationId,
       callId: 'cmd',
       command: ['npm', 'test'],
       cwd: process.cwd(),
     });
-    const patchApproval = await turn.request(402, 'applyPatchApproval', {
+    const patchApproval = await sendRequest(turn.server, 402, 'applyPatchApproval', {
       conversationId,
       callId: 'patch',
       changes: { files: ['src/index.ts'] },
@@ -903,12 +902,10 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(turn.sent('turn/start').params.approvalPolicy).toEqual(granularApprovalPolicy);
 
     const command = await turn.request(501, 'item/commandExecution/requestApproval', {
-      ...turn.ids,
       itemId: 'cmd',
       command: 'npm view promptfoo version',
     });
     const permissions = await turn.request(502, 'item/permissions/requestApproval', {
-      ...turn.ids,
       itemId: 'perm',
       permissions: {
         network: { enabled: true },
@@ -916,7 +913,6 @@ describe('OpenAICodexAppServerProvider', () => {
       },
     });
     const elicitation = await turn.request(503, 'mcpServer/elicitation/request', {
-      ...turn.ids,
       serverName: 'forms',
       mode: 'form',
       _meta: null,
@@ -1209,8 +1205,7 @@ describe('OpenAICodexAppServerProvider', () => {
       }
 
       const exitCode = state === 'cached' ? 0 : 1;
-      server.proc.exitCode = exitCode;
-      server.proc.emit('exit', exitCode, null);
+      exitServer(server, exitCode);
       const next = provider.callApi('Same prompt');
       if (state === 'pending') {
         expect((await original).error).toContain('exited with code 1 signal null');
@@ -1361,7 +1356,6 @@ describe('OpenAICodexAppServerProvider', () => {
       },
     });
     const input = await turn.request(100, 'item/tool/requestUserInput', {
-      ...turn.ids,
       itemId: 'question',
       questions: [
         { id: 'severity', options: [{ label: 'high' }, { label: 'low' }] },
@@ -1373,7 +1367,6 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(input.result.answers.__proto__).toEqual({ answers: ['safe'] });
 
     const tool = await turn.request(101, 'item/tool/call', {
-      ...turn.ids,
       callId: 'call',
       tool: 'classify',
       arguments: { text: 'hello' },
@@ -1458,7 +1451,7 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(fresh.requests('turn/start')[0].params.threadId).toBe('fresh');
   });
 
-  it('keeps unrelated and future turns on a shared process when a thread start aborts', async () => {
+  it.each(['result', 'error'])('survives a cancelled thread/start with a late %s', async (type) => {
     const server = enqueueServer();
     const controller = new AbortController();
     const provider = createProvider();
@@ -1471,8 +1464,21 @@ describe('OpenAICodexAppServerProvider', () => {
     const pending = await server.next('thread/start');
     controller.abort();
     expect((await aborted).error).toBe('OpenAI Codex app-server call aborted');
-    server.send({ id: pending.id, result: { thread: { id: 'late' } } });
-    await unsubscribe(server, 'late');
+    if (type === 'result') {
+      server.send({ id: pending.id, result: { thread: { id: 'late' } } });
+      await unsubscribe(server, 'late');
+    } else {
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      try {
+        server.send({ id: pending.id, error: { code: -32000, message: 'late failure' } });
+        await flushRequests();
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandled);
+      }
+      expect(server.requests('thread/unsubscribe')).toHaveLength(0);
+    }
     expect(server.requests('turn/start')).toHaveLength(1);
 
     finishActive('Survived');
@@ -1572,21 +1578,17 @@ describe('OpenAICodexAppServerProvider', () => {
     });
 
     const command = await turn.request(351, 'item/commandExecution/requestApproval', {
-      ...turn.ids,
       itemId: 'cmd',
       command: 'npm test',
     });
     const fileChange = await turn.request(352, 'item/fileChange/requestApproval', {
-      ...turn.ids,
       itemId: 'file',
       changes: { files: ['src/index.ts'] },
     });
     const permissions = await turn.request(353, 'item/permissions/requestApproval', {
-      ...turn.ids,
       itemId: 'perm',
     });
     const tool = await turn.request(354, 'item/tool/call', {
-      ...turn.ids,
       callId: 'call',
       tool: 'providerTool',
       arguments: {},
@@ -1657,12 +1659,17 @@ describe('OpenAICodexAppServerProvider', () => {
       ['restricted', 'turn2', 'decline'],
       ['trusted', 'turn1', 'accept'],
     ]) {
-      server.send({
-        id: threadId,
-        method: 'item/commandExecution/requestApproval',
-        params: { threadId, turnId, itemId: 'cmd', command: 'npm test' },
-      });
-      const response = await waitForMessage(server, (message) => message.id === threadId);
+      const response = await sendRequest(
+        server,
+        threadId,
+        'item/commandExecution/requestApproval',
+        {
+          threadId,
+          turnId,
+          itemId: 'cmd',
+          command: 'npm test',
+        },
+      );
       expect(response.result).toEqual({ decision });
     }
     finishTrusted('Approved');
@@ -1674,8 +1681,7 @@ describe('OpenAICodexAppServerProvider', () => {
 
   it('fails an active turn when the app-server process exits before completion', async () => {
     const turn = await startMockTurn();
-    turn.server.proc.exitCode = 1;
-    turn.server.proc.emit('exit', 1, null);
+    exitServer(turn.server, 1);
     expect((await turn.result).error).toContain('exited with code 1 signal null');
   });
 
@@ -1691,8 +1697,7 @@ describe('OpenAICodexAppServerProvider', () => {
     const second = provider.callApi('Second');
     await failed.next('turn/start');
     await live.next('turn/start');
-    failed.proc.exitCode = 1;
-    failed.proc.emit('exit', 1, null);
+    exitServer(failed, 1);
     expect((await first).error).toContain('exited with code 1 signal null');
 
     completeTurn(live, 'live', 'turn2', 'Survived');
@@ -1713,33 +1718,18 @@ describe('OpenAICodexAppServerProvider', () => {
     const initialize = await server.next('initialize');
     server.stdout.write('{"id": }\n');
     server.stdout.write('{\n"id"\n:' + initialize.id + '\n, "result": {}}\n');
+    const pretty = (message: object) =>
+      server.stdout.write(JSON.stringify(message, null, 2) + '\n');
     const threadStart = await server.next('thread/start');
-    server.stdout.write(
-      JSON.stringify({ id: threadStart.id, result: { thread: { id: 'pretty' } } }, null, 2) + '\n',
-    );
+    pretty({ id: threadStart.id, result: { thread: { id: 'pretty' } } });
     const turnStart = await server.next('turn/start');
-    server.stdout.write(
-      JSON.stringify(
-        { id: turnStart.id, result: { turn: { id: 'one', status: 'inProgress' } } },
-        null,
-        2,
-      ) + '\n',
-    );
+    pretty({ id: turnStart.id, result: { turn: { id: 'one', status: 'inProgress' } } });
     server.stdout.write('\n');
-    server.stdout.write(
-      JSON.stringify(
-        {
-          method: 'item/agentMessage/delta',
-          params: { threadId: 'pretty', turnId: 'one', itemId: 'msg', delta: 'line one\nline two' },
-        },
-        null,
-        2,
-      ) + '\n',
-    );
-    server.send({
-      method: 'turn/completed',
-      params: { threadId: 'pretty', turn: { id: 'one', status: 'completed' } },
+    pretty({
+      method: 'item/agentMessage/delta',
+      params: { threadId: 'pretty', turnId: 'one', itemId: 'msg', delta: 'line one\nline two' },
     });
+    completeTurn(server, 'pretty', 'one');
 
     expect((await result).output).toBe('line one\nline two');
   });
@@ -1992,8 +1982,7 @@ describe('OpenAICodexAppServerProvider', () => {
     const resultPromise = provider.callApi('Crash during startup');
     await server.next('initialize');
     server.stderr.write(`${stderr}\n`);
-    server.proc.exitCode = 1;
-    server.proc.emit('exit', 1, null);
+    exitServer(server, 1);
 
     const result = await resultPromise;
     expect(result.error).toContain('[REDACTED]');
@@ -2048,100 +2037,71 @@ describe('OpenAICodexAppServerProvider', () => {
     ]);
   });
 
-  it('warns when managed Codex configuration overrides the requested trace exporter', async () => {
+  async function inspectManagedConfig(options: Parameters<typeof enqueueServer>[0]) {
     const server = enqueueServer({
       autoReplyThread: 'thr_config',
-      configReadResult: {
-        config: {
-          otel: {
-            trace_exporter: {
-              'otlp-http': {
-                endpoint: 'https://managed.example.com/v1/traces?token=sensitive',
-                protocol: 'binary',
-              },
-            },
-          },
-        },
-        origins: {
-          'otel.trace_exporter.otlp-http.endpoint': {
-            name: { type: 'legacyManagedConfigTomlFromMdm' },
-          },
-        },
-      },
+      autoReplyText: 'Done',
+      ...options,
     });
-    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-
     const provider = createProvider({ deep_tracing: true, thread_cleanup: 'none' });
-    expect((await provider.callApi('Inspect managed config')).error).toBeUndefined();
-
-    expect(server.messages()).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ method: 'config/read', params: { includeLayers: false } }),
-      ]),
-    );
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('Enterprise-managed Codex configuration overrides'),
-      expect.objectContaining({
-        requestedOrigin: 'http://127.0.0.1:4318',
-        effectiveOrigin: 'https://managed.example.com',
-        requestedProtocol: 'json',
-        effectiveProtocol: 'binary',
-        configOrigin: 'legacyManagedConfigTomlFromMdm',
-      }),
-    );
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('sensitive');
-  });
-
-  it('continues deep tracing when an older app-server does not support config/read', async () => {
-    const server = enqueueServer({
-      autoReplyThread: 'thr_config',
-      configReadError: { code: -32601, message: 'config/read is not supported' },
-    });
-
-    const provider = createProvider({ deep_tracing: true, thread_cleanup: 'none' });
-    expect((await provider.callApi('Inspect managed config')).error).toBeUndefined();
-
-    expect(server.messages().some((message) => message.method === 'config/read')).toBe(true);
-  });
+    expect((await provider.callApi('Inspect managed config')).output).toBe('Done');
+    expect(server.requests('config/read')[0].params).toEqual({ includeLayers: false });
+  }
 
   it.each([
-    ['none', 'none'],
-    [{ console: {} }, 'unsupported'],
-  ])('warns when managed Codex tracing is %s', async (traceExporter, expectedExporter) => {
-    enqueueServer({
-      autoReplyThread: 'thr_config',
-      configReadResult: {
-        config: { otel: { trace_exporter: traceExporter } },
-        origins: {
-          'otel.trace_exporter': { name: { type: 'legacyManagedConfigTomlFromMdm' } },
+    {
+      exporter: {
+        'otlp-http': {
+          endpoint: 'https://managed.example.com/v1/traces?token=sensitive',
+          protocol: 'binary',
         },
       },
+      key: 'otel.trace_exporter.otlp-http.endpoint',
+      expected: { effectiveOrigin: 'https://managed.example.com', effectiveProtocol: 'binary' },
+    },
+    { exporter: 'none', key: 'otel.trace_exporter', expected: { effectiveExporter: 'none' } },
+    {
+      exporter: { console: {} },
+      key: 'otel.trace_exporter',
+      expected: { effectiveExporter: 'unsupported' },
+    },
+  ])(
+    'warns when managed Codex configuration overrides tracing with $exporter',
+    async ({ exporter, key, expected }) => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const configOrigin = 'legacyManagedConfigTomlFromMdm';
+      await inspectManagedConfig({
+        configReadResult: {
+          config: { otel: { trace_exporter: exporter } },
+          origins: { [key]: { name: { type: configOrigin } } },
+        },
+      });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('Enterprise-managed Codex configuration overrides'),
+        expect.objectContaining({
+          requestedOrigin: 'http://127.0.0.1:4318',
+          requestedProtocol: 'json',
+          configOrigin,
+          ...expected,
+        }),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('sensitive');
+    },
+  );
+
+  it('continues deep tracing when an older app-server does not support config/read', async () => {
+    await inspectManagedConfig({
+      configReadError: { code: -32601, message: 'config/read is not supported' },
     });
-    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-
-    const provider = createProvider({ deep_tracing: true, thread_cleanup: 'none' });
-    expect((await provider.callApi('Inspect managed config')).error).toBeUndefined();
-
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('Enterprise-managed Codex configuration overrides'),
-      expect.objectContaining({
-        effectiveExporter: expectedExporter,
-        configOrigin: 'legacyManagedConfigTomlFromMdm',
-      }),
-    );
   });
 
   it('waits beyond one second for a deep-tracing app-server to finish flushing', async () => {
     vi.useFakeTimers();
-    const server = createMockAppServer({ autoReplyThread: 'thr_flush' });
+    const server = enqueueServer({ autoReplyThread: 'thr_flush' });
     server.proc.stdin.end.mockImplementation(() => {
-      setTimeout(() => {
-        server.proc.exitCode = 0;
-        server.proc.emit('exit', 0, null);
-      }, 2_000);
+      setTimeout(() => exitServer(server, 0), 2_000);
       return server.proc.stdin;
     });
-    spawn.mockReturnValue(server.proc);
 
     const provider = createProvider({ deep_tracing: true, thread_cleanup: 'none' });
     const resultPromise = provider.callApi('Wait for delayed exporter flush');
@@ -2158,17 +2118,15 @@ describe('OpenAICodexAppServerProvider', () => {
 
   it('escalates signals when a deep-tracing app-server ignores graceful shutdown', async () => {
     vi.useFakeTimers();
-    const server = createMockAppServer({ autoReplyThread: 'thr_flush' });
+    const server = enqueueServer({ autoReplyThread: 'thr_flush' });
     server.proc.stdin.end.mockImplementation(() => server.proc.stdin);
     server.proc.kill.mockImplementation((signal?: NodeJS.Signals) => {
       server.proc.killed = true;
       if (signal === 'SIGKILL') {
-        server.proc.exitCode = 0;
-        server.proc.emit('exit', 0, signal);
+        exitServer(server, 0, signal);
       }
       return true;
     });
-    spawn.mockReturnValue(server.proc);
 
     const provider = createProvider({ deep_tracing: true, thread_cleanup: 'none' });
 
@@ -2232,10 +2190,7 @@ describe('OpenAICodexAppServerProvider', () => {
         server.proc.killed = true;
         return true;
       });
-      return () => {
-        server.proc.exitCode = 0;
-        server.proc.emit('exit', 0, 'SIGTERM');
-      };
+      return () => exitServer(server, 0, 'SIGTERM');
     }
 
     it.each(['cleanup', 'shutdown', 'shutdownAll'] as const)(
@@ -2315,12 +2270,7 @@ describe('OpenAICodexAppServerProvider', () => {
   it('closes a pending app-server process when cleanup runs during initialization', async () => {
     const server = enqueueServer();
 
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        startup_timeout_ms: 100,
-        thread_cleanup: 'none',
-      },
-    });
+    const provider = createProvider({ startup_timeout_ms: 100, thread_cleanup: 'none' });
 
     const resultPromise = provider.callApi('Hello');
     await server.next('initialize');
@@ -2346,7 +2296,7 @@ describe('OpenAICodexAppServerProvider', () => {
     const provider = createProvider({ thread_cleanup: 'none' });
 
     const resultPromise = provider.callApi('Hello');
-    await reply(server, 'initialize', {});
+    await reply(server, 'initialize');
     const threadStart = await server.next('thread/start');
     server.send({
       id: threadStart.id,
@@ -2408,7 +2358,6 @@ describe('OpenAICodexAppServerProvider', () => {
   it('responds with empty answers for user_input policy set to empty', async () => {
     const turn = await startMockTurn({ server_request_policy: { user_input: 'empty' } });
     const response = await turn.request(100, 'item/tool/requestUserInput', {
-      ...turn.ids,
       questions: [{ id: 'q1', options: [{ label: 'A' }] }],
     });
     expect(response.result.answers.q1).toEqual({ answers: [] });
@@ -2418,7 +2367,7 @@ describe('OpenAICodexAppServerProvider', () => {
 
   it('returns an RPC error for an unsupported request and continues the turn', async () => {
     const turn = await startMockTurn();
-    const response = await turn.request(200, 'some/unknownMethod', turn.ids);
+    const response = await turn.request(200, 'some/unknownMethod');
     expect(response.error.message).toContain('Unsupported codex app-server request');
 
     turn.item({ id: 'msg', type: 'agentMessage', text: 'Done' });
@@ -2433,7 +2382,6 @@ describe('OpenAICodexAppServerProvider', () => {
       },
     });
     const input = await turn.request(300, 'item/tool/requestUserInput', {
-      ...turn.ids,
       questions: ['q1', 'q2', 'q3', '__proto__', 'toString'].map((id) => ({ id })),
     });
     expect(input.result.answers.q1).toEqual({ answers: ['Option A'] });
@@ -2444,7 +2392,6 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(input.result.answers.toString).toEqual({ answers: [] });
 
     const tool = await turn.request(302, 'item/tool/call', {
-      ...turn.ids,
       callId: 'tool_inherited',
       tool: 'toString',
       arguments: {},
