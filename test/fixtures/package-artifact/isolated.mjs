@@ -62,9 +62,11 @@ class CancellationError extends Error {
   }
 }
 
-const PROCESS_SCAN_TIMEOUT_MS = 1_000;
-
-function processTable(timeout = PROCESS_SCAN_TIMEOUT_MS) {
+function processTable(deadline = Infinity) {
+  const timeout = Math.min(1_000, Math.ceil(deadline - performance.now()));
+  if (timeout <= 0) {
+    throw new Error('Fixture descendants did not exit after termination');
+  }
   return execFileSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'stat='], {
     encoding: 'utf8',
     env: platformEnv,
@@ -125,22 +127,6 @@ function killNativeTree(pid, owned, fallback = false) {
   }
 }
 
-function exitConfirmed(owned, deadline) {
-  const remainingMs = deadline - Date.now();
-  if (remainingMs <= 0) {
-    throw new Error('Fixture descendants did not exit after termination');
-  }
-  try {
-    const table = processTable(Math.min(PROCESS_SCAN_TIMEOUT_MS, remainingMs));
-    return !table.some((entry) => owned.includes(entry.pid) && !entry.state.startsWith('Z'));
-  } catch (error) {
-    if (error.code !== 'ETIMEDOUT' || Date.now() >= deadline) {
-      throw error;
-    }
-    return false;
-  }
-}
-
 async function terminateTree(pid) {
   let owned;
   try {
@@ -157,15 +143,22 @@ async function terminateTree(pid) {
       );
     }
   }
-  if (process.platform !== 'win32') {
-    const deadline = Date.now() + 2_000;
+  if (process.platform === 'win32') {
+    return;
+  }
+  const deadline = performance.now() + 2_000;
+  while (true) {
     try {
-      while (!exitConfirmed(owned, deadline)) {
-        await delay(20);
+      const table = processTable(deadline);
+      if (!table.some((entry) => owned.includes(entry.pid) && !entry.state.startsWith('Z'))) {
+        return;
       }
     } catch (error) {
-      throw new TerminationError(pid, error);
+      if (error.code !== 'ETIMEDOUT' || performance.now() >= deadline) {
+        throw new TerminationError(pid, error);
+      }
     }
+    await delay(20);
   }
 }
 
