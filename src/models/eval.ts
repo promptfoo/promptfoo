@@ -362,7 +362,6 @@ export default class Eval {
   id: string;
   createdAt: number;
   author: string | null;
-  description?: string;
   config: Partial<UnifiedConfig>;
   // If these are empty, you need to call loadResults(). We don't load them by default to save memory.
   results: EvalResult[];
@@ -628,6 +627,9 @@ export default class Eval {
     this.id = opts?.id || createEvalId(createdAt);
     this.author = opts?.author ?? null;
     this.config = config;
+    if (opts?.description !== undefined && config?.description == null) {
+      this.description = opts.description;
+    }
     this.results = [];
     this.prompts = opts?.prompts || [];
     this.datasetId = opts?.datasetId;
@@ -638,6 +640,14 @@ export default class Eval {
     this.durationMs = opts?.durationMs;
     this.generationDurationMs = opts?.generationDurationMs;
     this.evaluationDurationMs = opts?.evaluationDurationMs;
+  }
+
+  get description(): string | undefined {
+    return this.config?.description;
+  }
+
+  set description(value: string | undefined) {
+    this.config = { ...this.config, description: value };
   }
 
   version() {
@@ -664,7 +674,7 @@ export default class Eval {
       config: sanitizeTracingConfigForPersistence(this.config),
       isRedteam: this.config.redteam !== undefined,
       prompts: this.prompts,
-      description: this.config.description,
+      description: this.description ?? null,
       author: this.author,
       updatedAt: getCurrentTimestamp(),
       vars: Array.from(this.vars),
