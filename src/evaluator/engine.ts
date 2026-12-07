@@ -1002,28 +1002,6 @@ function resolveRuntimeGradingProviderReferences(
   }
 }
 
-// Python hooks get a JSON copy of the test, which turns provider instances (such as the
-// graders resolved above) into plain objects. Put back each instance the hook left unchanged.
-function restoreProviderInstances<T>(returned: T, original: unknown): T {
-  if (returned === original || !returned || typeof returned !== 'object') {
-    return returned;
-  }
-  if (isApiProvider(original)) {
-    const copy = JSON.parse(safeJsonStringify(original) ?? 'null');
-    return isDeepStrictEqual(returned, copy) ? (original as T) : returned;
-  }
-  if (!original || typeof original !== 'object') {
-    return returned;
-  }
-  for (const [key, value] of Object.entries(returned)) {
-    const restored = restoreProviderInstances(value, (original as Record<string, unknown>)[key]);
-    if (restored !== value) {
-      (returned as Record<string, unknown>)[key] = restored;
-    }
-  }
-  return returned;
-}
-
 function getDefaultTest(testSuite: TestSuite) {
   return typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
 }
@@ -1170,13 +1148,11 @@ async function buildRunEvalOptions({
   tests: AtomicTestCase[];
 }): Promise<RunEvalOptions[]> {
   const runEvalOptions: RunEvalOptions[] = [];
-  const configuredProviderMap = buildConfiguredProviderMap(testSuite.providers);
 
   let testIdx = 0;
   for (let index = 0; index < tests.length; index++) {
     const testCase = tests[index];
     await prepareTestCaseForEval(testSuite, testCase, index);
-    resolveRuntimeGradingProviderReferences(testCase, configuredProviderMap);
     testIdx = appendRunEvalOptionsForTestCase({
       concurrency,
       conversations,
@@ -2469,7 +2445,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
-    evalStep.test = restoreProviderInstances(beforeEachOut.test, evalStep.test);
+    evalStep.test = beforeEachOut.test;
+    // Resolve graders after the hook: Python hooks get the test as JSON, which strips
+    // provider instances down to plain objects.
+    resolveRuntimeGradingProviderReferences(
+      evalStep.test,
+      buildConfiguredProviderMap(testSuite.providers),
+    );
 
     const rows = await runEvalInternal(
       {
@@ -3935,9 +3917,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
     markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
     if (cliState.resume && this.store.persisted) {
+      const providerMap = buildConfiguredProviderMap(testSuite.providers);
       for (const step of runEvalOptions) {
         if (rowsWithSelectBestAssertion.has(step.testIdx)) {
-          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(step.test));
+          // Steps resolve graders after their beforeEach hook; resolve a copy for completed rows.
+          const test = { ...step.test };
+          resolveRuntimeGradingProviderReferences(test, providerMap);
+          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(test));
         }
       }
     }
