@@ -86,7 +86,21 @@ export function mockGoogleMedia() {
   }
   const reply = (data: unknown, init?: ResponseInit) =>
     http.mockResolvedValueOnce(Response.json(data, init));
-  return { http, grant, file, body, request, reply };
+  async function expectRequestTimeout(ms: number, call: () => Promise<ProviderResponse>) {
+    mockProcessEnv({ REQUEST_TIMEOUT_MS: String(ms) });
+    const deadline = new AbortController();
+    using timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    http.mockImplementationOnce((request) => {
+      const pending = stall(request);
+      deadline.abort(new DOMException('timed out', 'TimeoutError'));
+      return pending;
+    });
+    const result = await call();
+    expect(timeout).toHaveBeenCalledWith(ms);
+    expect(http.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(result.error).toMatch(/timeout|timed out/i);
+  }
+  return { http, grant, file, body, request, reply, expectRequestTimeout };
 }
 
 export const bytes = Buffer.from([0, 255, 65, 128]);
