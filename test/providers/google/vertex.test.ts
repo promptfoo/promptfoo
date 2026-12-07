@@ -1545,7 +1545,6 @@ describe('Vertex Claude', () => {
       guardrails: { flagged: true, reason: expect.stringContaining('Fixture reason') },
     };
     await expect(provider.callClaudeApi('Hello')).resolves.toMatchObject(expected);
-    mockCacheGet.mockResolvedValue(mockCacheSet.mock.calls[0][1]);
     await expect(provider.callClaudeApi('Hello')).resolves.toMatchObject({
       ...expected,
       cached: true,
@@ -1717,11 +1716,6 @@ describe('Vertex Claude', () => {
     });
 
     it('does not replay a cached cost across prompt pricing overrides', async () => {
-      const cachedResponses = new Map<string, string>();
-      mockCacheGet.mockImplementation(async (key: string) => cachedResponses.get(key) ?? null);
-      mockCacheSet.mockImplementation(async (key: string, value: string) => {
-        cachedResponses.set(key, value);
-      });
       const cheap = { inputCost: 0.000001, outputCost: 0.000001 };
       const pricey = { inputCost: 0.000002, outputCost: 0.000002 };
 
@@ -1729,14 +1723,14 @@ describe('Vertex Claude', () => {
       const firstResult = await first.response;
       const second = callClaude('claude-sonnet-4-6', {}, pricey);
       const secondResult = await second.response;
+      expect(second.request).toHaveBeenCalledTimes(2);
       const replay = callClaude('claude-sonnet-4-6', {}, cheap);
       const replayResult = await replay.response;
 
       // 1000 input and 100 output tokens at each rate.
       expect(firstResult.cost).toBeCloseTo(0.0011, 10);
-      expect(second.request).toHaveBeenCalledTimes(1);
       expect(secondResult.cost).toBeCloseTo(0.0022, 10);
-      expect(replay.request).not.toHaveBeenCalled();
+      expect(replay.request).toHaveBeenCalledTimes(2);
       expect(replayResult).toMatchObject({ cached: true });
       expect(replayResult.cost).toBeCloseTo(0.0011, 10);
     });
