@@ -286,8 +286,8 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
       return undefined;
     }
     const cost =
-      report.valid && hasValidOpenAITokenBreakdown(data.usage)
-        ? this.calculateResponseCost(data, config, false)
+      report.valid && hasValidOpenAITokenBreakdown(report.billingUsage)
+        ? this.calculateResponseCost(data, config, false, report.billingUsage)
         : undefined;
     return {
       tokenUsage: getTokenUsage(report, false),
@@ -300,12 +300,13 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
     data: OpenAiChatCompletionCostData,
     config: OpenAiBillingConfig,
     cached: boolean,
+    usage: unknown = data.usage,
   ): number | undefined {
     const override = (config.passthrough as { model?: unknown } | undefined)?.model;
     const model = typeof override === 'string' ? override : this.modelName;
     return runtimeCost(
       model,
-      data.usage,
+      usage,
       config,
       data.service_tier ?? config.service_tier,
       this.getBillingRegion(),

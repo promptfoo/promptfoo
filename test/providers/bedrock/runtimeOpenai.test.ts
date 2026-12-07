@@ -993,8 +993,16 @@ describe('Runtime Chat streaming', () => {
     ],
     [{ cached_tokens_details: { text_tokens: 100 } }, {}, undefined],
     [{ cached_tokens_details: { text_tokens: 30, image_tokens: 11 } }, {}, undefined],
+    [{ cached_tokens_details: { text_tokens: 39 } }, {}, undefined],
+    [
+      { text_tokens: 20, image_tokens: 80, cached_tokens_details: { text_tokens: 40 } },
+      {},
+      undefined,
+    ],
     [{ cache_write_tokens_details: { ttl_30m_tokens: 1 } }, {}, undefined],
     [{ text_tokens: 80, image_tokens: 21 }, {}, undefined],
+    [{ text_tokens: 99 }, {}, undefined],
+    [{}, { text_tokens: 19 }, undefined],
     [{}, { text_tokens: 1_000_000_000 }, undefined],
   ] as const)(
     'checks input %j and output %j before pricing a failure',
@@ -1018,6 +1026,26 @@ describe('Runtime Chat streaming', () => {
       expectCost(result.cost, cost);
     },
   );
+
+  it.each([
+    { input_token_details: { cached_tokens: 40, cache_write_tokens: 0 } },
+    { cached_input_tokens: 40, cache_write_input_tokens: 0 },
+    { cached_tokens: 40, cache_write_input_tokens: 0 },
+  ])('uses the same cache reads for pricing and reporting on failure with %j', async (cache) => {
+    serve({ ...failure, usage: { input_tokens: 100, output_tokens: 20, ...cache } });
+    for (const [model, cost] of [
+      ['us.openai.gpt-5.6-sol', 0.0007216],
+      ['us.moonshotai.kimi-k3', 0.0005412],
+    ] as const) {
+      const result = await chat({ passthrough: { model } });
+      expect(result.error).toContain('Service failed');
+      expectCost(result.cost, cost);
+      expect(result.tokenUsage?.completionDetails).toEqual({
+        cacheReadInputTokens: 40,
+        cacheCreationInputTokens: 0,
+      });
+    }
+  });
 
   it('prices partial terminal usage with the tier reported by the stream', async () => {
     const partial = { prompt_tokens: 100, prompt_tokens_details: usage.prompt_tokens_details };

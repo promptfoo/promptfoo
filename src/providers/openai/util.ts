@@ -1396,50 +1396,67 @@ function hasValidChatTokenCounts(usage: Record<string, unknown>): boolean {
   return true;
 }
 
-function cacheFitsReportedInput(usage: Record<string, unknown>) {
-  // Pricing and reporting prefer different input aliases when both are present.
-  const inputs = [usage.prompt_tokens, usage.input_tokens].filter(isSafeTokenCount);
-  if (inputs.length === 0 && isSafeTokenCount(usage.total_tokens)) {
-    const output = [usage.completion_tokens, usage.output_tokens].find(isSafeTokenCount) ?? 0;
-    inputs.push(usage.total_tokens - output);
-  }
-  const cached = (details: unknown) => (isRecord(details) ? details.cached_tokens : undefined);
-  const reads = [
-    usage.cached_tokens,
-    usage.cached_input_tokens,
-    cached(usage.prompt_tokens_details),
-    cached(usage.input_tokens_details),
-    cached(usage.input_token_details),
-  ];
-  const read = Math.max(0, ...reads.filter((value) => typeof value === 'number'));
-  const write = getOpenAICacheWriteInputTokens(usage) ?? 0;
-  return inputs.every((input) => read + write <= input);
-}
-
 export function getReportedChatUsage(usage: unknown) {
   if (!isRecord(usage)) {
     return undefined;
   }
-  const count = (value: unknown) => (isSafeTokenCount(value) ? value : undefined);
-  const prompt = count(usage.prompt_tokens) ?? count(usage.input_tokens);
-  const completion = count(usage.completion_tokens) ?? count(usage.output_tokens);
-  if (prompt === undefined && completion === undefined && !isSafeTokenCount(usage.total_tokens)) {
+  const reports = [usage, usage.usage].filter(isRecord);
+  const fields = (...keys: string[]) => reports.flatMap((row) => keys.map((key) => row[key]));
+  const counts = (...keys: string[]) => fields(...keys).filter(isSafeTokenCount);
+  const prompts = counts('prompt_tokens', 'input_tokens');
+  const completions = counts('completion_tokens', 'output_tokens');
+  const totals = counts('total_tokens');
+  const [prompt] = prompts;
+  const [completion] = completions;
+  const [total] = totals;
+  if (prompt === undefined && completion === undefined && total === undefined) {
     return undefined;
   }
-  const cacheFits = cacheFitsReportedInput(usage);
-  const details = cacheFits
-    ? usage
-    : {
-        total_tokens: usage.total_tokens,
-        completion_tokens_details: usage.completion_tokens_details,
-        output_tokens_details: usage.output_tokens_details,
-      };
+
+  const details = (...keys: string[]) => fields(...keys).filter(isRecord);
+  const inputs = details('prompt_tokens_details', 'input_tokens_details', 'input_token_details');
+  const outputs = details(
+    'completion_tokens_details',
+    'output_tokens_details',
+    'output_token_details',
+  );
+  const reads = [
+    ...inputs.map((row) => row.cached_tokens),
+    ...fields('cached_input_tokens', 'cached_tokens'),
+  ].filter(isSafeTokenCount);
+  const writes = [
+    ...inputs.map((row) => row.cache_write_tokens),
+    ...fields('cache_write_input_tokens'),
+  ].filter(isSafeTokenCount);
+  const limit = prompts.length ? Math.min(...prompts) : (total ?? Infinity) - (completion ?? 0);
+  const cacheFits = Math.max(0, ...reads) + Math.max(0, ...writes) <= limit;
+  const valid =
+    cacheFits &&
+    (total === undefined || (prompt ?? 0) + (completion ?? 0) <= total) &&
+    [prompts, completions, totals, reads, writes].every((counts) => new Set(counts).size <= 1) &&
+    hasValidChatTokenCounts(usage);
+
+  const merge = (rows: Record<string, unknown>[]) =>
+    rows.reduceRight((result, row) => ({ ...result, ...row }), {});
+  const billingUsage = {
+    total_tokens: total,
+    input_tokens: prompt,
+    // Daybreak pricing distinguishes Chat from Responses by the original input field name.
+    prompt_tokens: counts('prompt_tokens')[0],
+    completion_tokens: completion,
+    prompt_tokens_details: {
+      ...merge(inputs),
+      cached_tokens: cacheFits ? reads[0] : undefined,
+      cache_write_tokens: cacheFits ? writes[0] : undefined,
+    },
+    completion_tokens_details: merge(outputs),
+    audio_prompt_tokens: counts('audio_prompt_tokens', 'audio_input_tokens')[0],
+    audio_completion_tokens: counts('audio_completion_tokens', 'audio_output_tokens')[0],
+  };
   return {
-    usage: { ...details, prompt_tokens: prompt, completion_tokens: completion },
-    valid:
-      cacheFits &&
-      (!isRecord(usage.usage) || cacheFitsReportedInput(usage.usage)) &&
-      hasValidChatTokenCounts(usage),
+    billingUsage,
+    usage: { ...billingUsage, prompt_tokens: prompt },
+    valid,
     complete: prompt !== undefined && completion !== undefined,
   };
 }

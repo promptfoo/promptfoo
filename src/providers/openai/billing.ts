@@ -1429,11 +1429,15 @@ export function hasValidOpenAITokenBreakdown(rawUsage: unknown) {
   const { inputDetails } = getOpenAIUsageParts(rawUsage);
   const input = usage.textInputTokens + usage.audioInputTokens + usage.imageInputTokens;
   const output = usage.textOutputTokens + usage.audioOutputTokens + usage.imageOutputTokens;
+  const reads = cachedModalityTotal(usage);
   const writes30m = getNumericValue(inputDetails.cache_write_tokens_details?.ttl_30m_tokens);
   return (
-    input <= usage.totalInputTokens &&
-    output <= usage.totalOutputTokens &&
-    cachedModalityTotal(usage) <= usage.cachedInputTokens &&
+    input === usage.totalInputTokens &&
+    output === usage.totalOutputTokens &&
+    (reads === 0 || reads === usage.cachedInputTokens) &&
+    usage.cachedTextInputTokens <= usage.textInputTokens &&
+    usage.cachedAudioInputTokens <= usage.audioInputTokens &&
+    usage.cachedImageInputTokens <= usage.imageInputTokens &&
     writes30m + usage.cacheWrite12hInputTokens <= usage.cacheWriteInputTokens
   );
 }
