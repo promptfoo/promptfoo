@@ -11,7 +11,7 @@ const example = path.resolve(
   '../../examples/integration-langchain/langchain_example.py',
 );
 // Python is optional locally and installed in CI.
-const itPy = it.runIf(Boolean(PYTHON_PATH));
+const itPy = PYTHON_PATH ? it : it.skip;
 
 // Give the real CLI an offline chain that answers with the question it actually receives.
 const chain = `
