@@ -79,6 +79,9 @@ describe('GolangProvider', () => {
           expect(await fs.readFile(script, 'utf8')).toBe('package chat');
           return { stdout: '{"Name":"chat","ImportPath":"example.com/provider/chat"}' };
         }
+        expect(await fs.readFile(path.join(String(cwd), 'provider.go'), 'utf8')).toContain(
+          'import provider "example.com/provider/chat"',
+        );
         return { stdout: '' };
       }
       expect(args[1]).toBe('CallApi');
