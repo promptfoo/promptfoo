@@ -9,29 +9,28 @@ import { loadYaml } from '../util/yamlLoad';
 
 const clone = Clone();
 
-function cloneAssertion(assertion: Assertion): Assertion;
-function cloneAssertion(assertion: Assertion | AssertionSet): Assertion | AssertionSet;
+// Live grading providers can hold circular SDK clients, so keep them, and those in a typed
+// provider map, by reference while copying the rest of each assertion.
 function cloneAssertion(assertion: Assertion | AssertionSet): Assertion | AssertionSet {
   if (assertion.type === 'assert-set') {
     return {
-      ...clone({ ...assertion, assert: undefined }),
-      assert: assertion.assert.map((entry) => cloneAssertion(entry)),
+      ...clone({ ...assertion, assert: [] }),
+      assert: assertion.assert.map((entry) => cloneAssertion(entry) as Assertion),
     };
   }
-  const provider = assertion.provider;
-  if (isApiProvider(provider)) {
-    return { ...clone({ ...assertion, provider: undefined }), provider };
+  const { provider, ...rest } = assertion;
+  if (typeof provider !== 'object' || provider === null) {
+    return clone(assertion);
   }
-  if (provider && typeof provider === 'object' && Object.values(provider).some(isApiProvider)) {
-    const clonedProvider = Object.fromEntries(
-      Object.entries(provider).map(([key, entry]) => [
-        key,
-        isApiProvider(entry) ? entry : clone(entry),
-      ]),
-    );
-    return { ...clone({ ...assertion, provider: undefined }), provider: clonedProvider };
-  }
-  return clone(assertion);
+  const copiedProvider = isApiProvider(provider)
+    ? provider
+    : Object.fromEntries(
+        Object.entries(provider).map(([key, value]) => [
+          key,
+          isApiProvider(value) ? value : clone(value),
+        ]),
+      );
+  return { ...clone(rest), provider: copiedProvider };
 }
 
 export function getFinalTest(test: TestCase, assertion: Assertion) {
