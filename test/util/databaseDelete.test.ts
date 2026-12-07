@@ -20,29 +20,30 @@ import { createTempDir, removeTempDir } from './utils';
 let dir: string;
 const store = getTraceStore();
 const prompt = createCompletedPrompt('hello');
-async function seed(id: string) {
+const evalTraces = Object.entries({ first: 'trace-a', second: 'trace-b', third: 'trace-c' });
+const ids = evalTraces.map(([id]) => id);
+async function seed(id: string, traceId: string) {
   const record = await Eval.create({ tags: { suite: 'books' }, tests: [{}] }, [prompt], {
     id,
     completedPrompts: [prompt],
   });
   await record.addResult(createEvaluateResult());
-  await store.createTrace({ evaluationId: id, traceId: id, testCaseId: 'case' });
-  await store.addSpans(id, [
+  await store.createTrace({ evaluationId: id, traceId, testCaseId: 'case' });
+  await store.addSpans(traceId, [
     { spanId: 'one', name: 'lookup', startTime: 1 },
     { spanId: 'two', name: 'read', startTime: 2 },
   ]);
 }
-const ids = ['first', 'second', 'third'];
 async function expectRemaining(expected: string[]) {
   const rows = (await getStandaloneEvals()).map((r) => r.evalId).sort();
   expect(rows).toEqual(expected);
-  for (const id of ids) {
+  for (const [id, traceId] of evalTraces) {
     const exists = expected.includes(id);
     expect(Boolean(await Eval.findById(id))).toBe(exists);
     expect(await getCachedResultsCount(id)).toBe(exists ? 1 : 0);
     expect(await getTotalResultRowCount(id)).toBe(exists ? 1 : 0);
-    expect(Boolean(await store.getTrace(id))).toBe(exists);
-    expect(await store.getSpans(id)).toHaveLength(exists ? 2 : 0);
+    expect(Boolean(await store.getTrace(traceId))).toBe(exists);
+    expect(await store.getSpans(traceId)).toHaveLength(exists ? 2 : 0);
   }
 }
 
@@ -53,8 +54,8 @@ beforeEach(async () => {
   dir = createTempDir();
   setConfigDirectoryPath(dir);
   await deleteAllEvals();
-  for (const id of ids) {
-    await seed(id);
+  for (const [id, traceId] of evalTraces) {
+    await seed(id, traceId);
   }
   await expectRemaining(ids);
   rmSync(getDbSignalPath());
