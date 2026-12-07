@@ -154,6 +154,58 @@ describe('ResultsTab', () => {
     });
   });
 
+  it.each([
+    { checks: [], expected: 'No security checks were reported.' },
+    { checks: ['skipped'], expected: '0 passed, 1 skipped.' },
+    { checks: ['passed', 'skipped'], expected: '1 passed, 1 skipped.' },
+    { checks: ['passed', 'passed'], expected: '2 of 2 checks passed.' },
+  ] as const)('reports coverage for $checks', ({ checks, expected }) => {
+    render(
+      <ResultsTab
+        scanResults={{
+          path: '/model',
+          success: true,
+          issues: [],
+          checks: checks.map((status) => ({ status, name: 'Test', message: '' })),
+        }}
+        onShowFilesDialog={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(expected)).toBeInTheDocument();
+  });
+
+  it.each([
+    { success: false, total_checks: 1, passed_checks: 1, title: 'Scan incomplete' },
+    {
+      success: true,
+      total_checks: 2,
+      passed_checks: undefined,
+      title: 'Check coverage incomplete',
+    },
+    { success: true, total_checks: 2, passed_checks: 1, title: 'Check coverage incomplete' },
+    { success: true, total_checks: 2, passed_checks: 2, title: 'No issues found' },
+  ])('shows $title for aggregate counts without rows', ({ title, ...counts }) => {
+    render(
+      <ResultsTab
+        scanResults={{ path: '/model', issues: [], ...counts }}
+        onShowFilesDialog={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
+  });
+
+  it('respects failed checks stored separately from the issue details', () => {
+    render(
+      <ResultsTab
+        scanResults={{ path: '/model', success: true, issues: [] }}
+        totalChecks={1}
+        failedChecks={1}
+        onShowFilesDialog={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('No issue rows returned')).toBeInTheDocument();
+  });
+
   it('should not show a clean empty state when failed checks exist without issue rows', () => {
     const mockScanResults: ScanResult = {
       path: '/path/to/scan',
