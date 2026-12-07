@@ -14,7 +14,7 @@ To also surface findings in GitHub Code Scanning, configure `sarif-output-path` 
 
 ## Quick Start
 
-**Recommended:** Install the [Promptfoo Scanner GitHub App](https://github.com/apps/promptfoo-scanner) for the easiest setup:
+**Recommended:** For the easiest setup, install the [Promptfoo Scanner GitHub App](https://github.com/apps/promptfoo-scanner):
 
 1. Go to [github.com/apps/promptfoo-scanner](https://github.com/apps/promptfoo-scanner) and install the app
 2. Select which repositories to enable scanning for

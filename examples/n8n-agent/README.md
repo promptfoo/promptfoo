@@ -76,4 +76,4 @@ config:
   transformResponse: 'json.data.agentMessage'
 ```
 
-For more information, see the [n8n Provider documentation](/docs/providers/n8n).
+See the [n8n Provider documentation](/docs/providers/n8n).
