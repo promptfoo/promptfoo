@@ -16,9 +16,9 @@ describe('MCP evaluation listing', () => {
   });
   afterEach(() => vi.restoreAllMocks());
   const list = (args = {}) => session.call(tool, args);
-  const create = (description: string, timestamp = 0, marker = 'shared') =>
+  const create = (description: string, seconds = 0, marker = 'shared') =>
     Eval.create({ description, tests: [{ vars: { marker } }] }, [], {
-      createdAt: new Date(timestamp),
+      createdAt: new Date(seconds * 1_000),
     });
 
   it('reflects creation, edits and deletion in the same session', async () => {

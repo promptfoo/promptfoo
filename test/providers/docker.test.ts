@@ -1,10 +1,11 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../src/cache';
 import logger from '../../src/logger';
 import { callEmbeddingProvider } from '../../src/matchers/providers';
 import { loadApiProvider } from '../../src/providers';
 import { createDockerProvider } from '../../src/providers/docker';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
+import { mockProcessEnv } from '../util/utils';
 import { createMockFetchResponse } from './mockProviderResponses';
 import { installTracerSpy } from './openai/tracing';
 
@@ -14,7 +15,12 @@ const model = 'hf.co/team/Model:Q4_K_M';
 const url = 'http://localhost:12434/engines/v1';
 const found = createMockFetchResponse({ data: [{ id: 'other' }, { id: model.toLowerCase() }] });
 const absent = createMockFetchResponse({ data: [{ id: 'other' }] });
+let restoreEnv: () => void;
+beforeEach(() => {
+  restoreEnv = mockProcessEnv({ DOCKER_MODEL_RUNNER_BASE_URL: undefined });
+});
 afterEach(() => {
+  restoreEnv();
   vi.restoreAllMocks();
   vi.resetAllMocks();
 });

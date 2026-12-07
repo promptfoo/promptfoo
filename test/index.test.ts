@@ -215,43 +215,54 @@ it('disables cache during provider execution only for the requested evaluation',
   });
 });
 
-it('uses the configured judges by label and by id at each level without changing reusable inputs', async () => {
-  const answer = verdict('target verdict');
-  const target = createMockProvider({ id: 'target', label: 'reviewer', response: answer });
-  const judge = createMockProvider({
-    id: 'reviewer',
-    label: 'preferred',
-    prompts: [],
-    response: verdict('reviewer verdict'),
-  });
-  const input = {
-    defaultTest: {
-      provider: 'target',
-      options: { provider: { text: 'preferred', embedding: 'unknown:unused' } },
-    },
-    tests: [
-      { assert: [rubric] },
-      {
-        options: { provider: 'target' },
-        assert: [rubric, { ...rubric, provider: 'reviewer' }, { ...rubric, provider: 'preferred' }],
+it.each([false, true])(
+  'uses the configured judges by label and by id with judge first: %s',
+  async (judgeFirst) => {
+    const answer = verdict('target verdict');
+    const target = createMockProvider({ id: 'target', label: 'reviewer', response: answer });
+    const judge = createMockProvider({
+      id: 'reviewer',
+      label: 'preferred',
+      prompts: [],
+      response: verdict('reviewer verdict'),
+    });
+    const input = {
+      defaultTest: {
+        provider: 'target',
+        options: { provider: { text: 'preferred', embedding: 'unknown:unused' } },
       },
-    ],
-  };
-  const original = structuredClone(input);
-  const result = await evaluate(
-    { providers: [target, judge], prompts: ['question'], ...input },
-    options,
-  );
-  expect(input).toEqual(original);
-  const rows = result.results.map((row) => [
-    row.response?.output,
-    row.gradingResult?.componentResults?.map((r) => r.reason),
-  ]);
-  expect(rows).toEqual([
-    [answer.output, ['reviewer verdict']],
-    [answer.output, ['target verdict', 'reviewer verdict', 'reviewer verdict']],
-  ]);
-});
+      tests: [
+        { assert: [rubric] },
+        {
+          options: { provider: 'target' },
+          assert: [
+            rubric,
+            { ...rubric, provider: 'reviewer' },
+            { ...rubric, provider: 'preferred' },
+          ],
+        },
+      ],
+    };
+    const original = structuredClone(input);
+    const result = await evaluate(
+      {
+        providers: judgeFirst ? [judge, target] : [target, judge],
+        prompts: ['question'],
+        ...input,
+      },
+      options,
+    );
+    expect(input).toEqual(original);
+    const rows = result.results.map((row) => [
+      row.response?.output,
+      row.gradingResult?.componentResults?.map((r) => r.reason),
+    ]);
+    expect(rows).toEqual([
+      [answer.output, ['reviewer verdict']],
+      [answer.output, ['target verdict', 'reviewer verdict', 'reviewer verdict']],
+    ]);
+  },
+);
 
 it('loads an external default target, variables and direct and typed file graders', async () => {
   copyFileSync(
