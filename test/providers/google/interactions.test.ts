@@ -1569,35 +1569,43 @@ describe('video selection and authenticated downloads', () => {
     await expectStoredVideo(result, 'video/webm');
   });
 
-  it('follows the current turn’s signed redirect and limits credentials to their intended origins', async () => {
-    const signed = 'https://storage.googleapis.com/signed?token=fixture';
-    reply(
-      complete(
-        { ...output(text('old'), { ...video, data: 'b2xk' }), error: { message: 'prior error' } },
-        user(text('edit')),
-        output(text('new'), remoteVideo(file)),
-      ),
-    );
-    redirect(signed);
-    http.mockResolvedValueOnce(new Response(bytes));
-    const target = omni({
-      apiBaseUrl: 'https://proxy.example',
-      headers: { 'x-proxy-secret': 'private' },
-    });
-    const result = await target.callApi('edit');
-    expect(request(1)).toMatchObject({
-      url: file,
-      method: 'GET',
-      headers: { 'x-goog-api-key': key },
-      redirect: 'manual',
-    });
-    expect(request(1).headers).not.toHaveProperty('x-proxy-secret');
-    expect(request(2)).toMatchObject({ url: signed, method: 'GET', redirect: 'manual' });
-    expect(request(2).headers).not.toHaveProperty('x-goog-api-key');
-    expect(request(2).headers).not.toHaveProperty('x-proxy-secret');
-    expect(result.output).toBe('new');
-    await expectStoredVideo(result, 'video/webm');
-  });
+  it.each([file, '/file'])(
+    'follows a signed redirect from %s and limits credentials to their intended origins',
+    async (uri) => {
+      const signed = 'https://storage.googleapis.com/signed?token=fixture';
+      reply(
+        complete(
+          { ...output(text('old'), { ...video, data: 'b2xk' }), error: { message: 'prior error' } },
+          user(text('edit')),
+          output(text('new'), remoteVideo(uri)),
+        ),
+      );
+      redirect(signed);
+      http.mockResolvedValueOnce(new Response(bytes));
+      const target = omni({
+        apiBaseUrl: 'https://proxy.example',
+        headers: { 'x-proxy-secret': 'private' },
+      });
+      const result = await target.callApi('edit');
+      expect(request(1)).toMatchObject({
+        url: uri === '/file' ? 'https://proxy.example/file' : file,
+        method: 'GET',
+        headers: {
+          'x-goog-api-key': key,
+          ...(uri === '/file' ? { 'x-proxy-secret': 'private' } : {}),
+        },
+        redirect: 'manual',
+      });
+      if (uri !== '/file') {
+        expect(request(1).headers).not.toHaveProperty('x-proxy-secret');
+      }
+      expect(request(2)).toMatchObject({ url: signed, method: 'GET', redirect: 'manual' });
+      expect(request(2).headers).not.toHaveProperty('x-goog-api-key');
+      expect(request(2).headers).not.toHaveProperty('x-proxy-secret');
+      expect(result.output).toBe('new');
+      await expectStoredVideo(result, 'video/webm');
+    },
+  );
 
   it('keeps credentials when following a relative redirect on the configured origin', async () => {
     reply(complete(output(remoteVideo('/file'))));
