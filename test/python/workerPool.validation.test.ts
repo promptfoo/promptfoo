@@ -35,6 +35,20 @@ const exhausted = /crashed and could not be restarted/;
 const python = 'fixture-python';
 const version = { stdout: 'Python 3.12.0', stderr: '' };
 
+function readCall(command: string) {
+  const [type, id, request, response] = command.split('|');
+  if (type === 'CALL_FILE') {
+    const file = Buffer.from(id, 'base64').toString('utf8');
+    const { functionName, args } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { method: functionName, value: args[0], request: file, response: file, done: id };
+  }
+  if (type === 'CALL') {
+    const [value] = JSON.parse(fs.readFileSync(request, 'utf8'));
+    return { method: id, value, request, response, done: response };
+  }
+  throw new Error('Unexpected child command');
+}
+
 // Let python-shell frame commands, decode stdout and wait for both pipes after exit.
 // The child echoes the first argument from the actual request file unless we hold the reply.
 class Child extends EventEmitter {
@@ -62,11 +76,7 @@ class Child extends EventEmitter {
         this.shutdown();
         return;
       }
-      if (!command.startsWith('CALL|')) {
-        throw new Error('Unexpected child command');
-      }
-      const [, method, request, response] = command.split('|');
-      const [value] = JSON.parse(fs.readFileSync(request, 'utf8'));
+      const { method, value, request, response, done } = readCall(command);
       const reply = (ending = os.EOL) => {
         fs.writeFileSync(
           response,
@@ -75,7 +85,7 @@ class Child extends EventEmitter {
             data: method === 'generate' ? { output: value } : value,
           }),
         );
-        this.stdout.write(`DONE|${response}${ending}`);
+        this.stdout.write(`DONE|${done}${ending}`);
       };
       this.received.resolve({ request, reply });
       if (this.autoReply) {
@@ -500,7 +510,7 @@ function pausePreparation(stage: 'directory' | 'response file') {
       .spyOn(files, 'writeSecureTempFile')
       .mockImplementation(async (dir, name, contents) => {
         const file = await writeSecureTempFile(dir, name, contents);
-        if (contents === '') {
+        if (name === 'response.json' || name === 'call.json') {
           write.mockRestore();
           await pause.hold(dir);
         }
