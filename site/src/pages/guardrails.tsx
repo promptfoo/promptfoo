@@ -60,7 +60,6 @@ function BenefitsSection() {
   return (
     <section className={styles.benefitsSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>THE ADAPTIVE ADVANTAGE</div>
         <h2 className={styles.sectionTitle}>Why choose adaptive guardrails?</h2>
         <p className={styles.sectionSubtitle}>
           Move beyond static rules to guardrails that evolve with emerging threats
@@ -116,7 +115,6 @@ function ActionOrientedSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>ADAPTIVE LEARNING</div>
         <h2 className={styles.sectionTitle}>Guardrails that get smarter over time</h2>
         <p className={styles.sectionSubtitle}>
           Our unique feedback loop between red teaming and guardrails creates a continuously
@@ -138,7 +136,6 @@ function ContinuousMonitoringSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>INDEPENDENT VALIDATION</div>
         <h2 className={styles.sectionTitle}>Third-Party Guardrail Validation</h2>
         <p className={styles.sectionSubtitle}>
           Already using another guardrail system? Our platform can validate and improve any
