@@ -64,11 +64,13 @@ describe('test deduplication with reordered variables', () => {
 
   it('preserves JSON serialization of dates, nulls, and absent values', () => {
     const key = getTestCaseDeduplicationKey({
-      vars: { date: new Date('2026-01-02T00:00:00Z'), missing: undefined, empty: null },
+      vars: {
+        payload: { date: new Date('2026-01-02T00:00:00Z'), missing: undefined, empty: null },
+      },
     });
 
     expect(JSON.parse(key)).toEqual({
-      vars: { date: '2026-01-02T00:00:00.000Z', empty: null },
+      vars: { payload: { date: '2026-01-02T00:00:00.000Z', empty: null } },
       strategyId: 'none',
     });
   });
