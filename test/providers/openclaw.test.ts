@@ -3176,6 +3176,124 @@ describe('OpenClaw Provider', () => {
       expect(result.output).toBe('Recovered answer');
     });
 
+    it('should surface unrecovered lifecycle and stream errors after partial assistant output', async () => {
+      for (const errorEvent of [
+        {
+          stream: 'lifecycle',
+          data: { phase: 'error', error: 'Tool execution crashed mid-run' },
+        },
+        {
+          stream: 'error',
+          data: { reason: 'Context window exceeded after preamble' },
+        },
+      ]) {
+        mockWs.send.mockClear();
+        mockWs.on.mockClear();
+
+        const provider = new OpenClawAgentProvider('main', createGatewayOptions());
+        const promise = provider.callApi('Hello');
+        const onMessage = getMessageHandler();
+        const { waitReq } = simulateHandshake(onMessage);
+
+        onMessage(
+          Buffer.from(
+            JSON.stringify({
+              type: 'event',
+              event: 'agent',
+              payload: {
+                runId: 'run-1',
+                stream: 'assistant',
+                data: { delta: 'Let me call the tool first...' },
+              },
+            }),
+          ),
+        );
+        onMessage(
+          Buffer.from(
+            JSON.stringify({
+              type: 'event',
+              event: 'agent',
+              payload: {
+                runId: 'run-1',
+                ...errorEvent,
+              },
+            }),
+          ),
+        );
+        onMessage(
+          Buffer.from(
+            JSON.stringify({
+              type: 'event',
+              event: 'agent',
+              payload: {
+                runId: 'run-1',
+                stream: 'assistant',
+                data: { delta: '' },
+              },
+            }),
+          ),
+        );
+        onMessage(
+          Buffer.from(
+            JSON.stringify({ type: 'res', id: waitReq.id, ok: true, payload: { status: 'ok' } }),
+          ),
+        );
+
+        const result = await promise;
+        expect(result.output).toBeUndefined();
+        expect(result.error).toContain(errorEvent.data.error ?? errorEvent.data.reason);
+      }
+    });
+
+    it('should prefer terminal wait payload output over stale partial text after a stream error', async () => {
+      const provider = new OpenClawAgentProvider('main', createGatewayOptions());
+
+      const promise = provider.callApi('Hello');
+      const onMessage = getMessageHandler();
+      const { waitReq } = simulateHandshake(onMessage);
+
+      onMessage(
+        Buffer.from(
+          JSON.stringify({
+            type: 'event',
+            event: 'agent',
+            payload: {
+              runId: 'run-1',
+              stream: 'assistant',
+              data: { delta: 'Partial before retry...' },
+            },
+          }),
+        ),
+      );
+      onMessage(
+        Buffer.from(
+          JSON.stringify({
+            type: 'event',
+            event: 'agent',
+            payload: {
+              runId: 'run-1',
+              stream: 'error',
+              data: { error: 'transient stream interruption' },
+            },
+          }),
+        ),
+      );
+      onMessage(
+        Buffer.from(
+          JSON.stringify({
+            type: 'res',
+            id: waitReq.id,
+            ok: true,
+            payload: { status: 'ok', output: 'Final recovered wait output' },
+          }),
+        ),
+      );
+
+      const result = await promise;
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe('Final recovered wait output');
+    });
+
     it('should resolve with error on unexpected WS close', async () => {
       const provider = new OpenClawAgentProvider('main', createGatewayOptions());
 
