@@ -289,6 +289,32 @@ describe('BraintrustProvider', () => {
     ).toEqual(['tool.search']);
   });
 
+  it.each([
+    null,
+    'not a span',
+    42,
+    [],
+    { ...rows[0], span_id: 12 },
+    { ...rows[0], span_id: '   ' },
+    { ...rows[0], span_parents: 'root-span' },
+    { ...rows[0], span_parents: [12] },
+    { ...rows[0], metrics: { start: 1704067200, end: 'invalid' } },
+    { ...rows[0], metrics: { start: 1704067200, end: 1704067199 } },
+  ])('preserves valid siblings of a malformed row: %j', async (malformed) => {
+    mockedFetch.mockResolvedValue(response({ rows: [malformed, ...rows] }));
+
+    const result = await new BraintrustProvider(config).fetchTrace(TRACE_ID);
+
+    expect(result?.spans.map((span) => span.spanId)).toEqual(['root-span', 'child-span']);
+    expect(result?.spans[1].parentSpanId).toBe('root-span');
+  });
+
+  it('returns no trace when every row is malformed', async () => {
+    mockedFetch.mockResolvedValue(response({ rows: [null, { span_id: 12 }] }));
+
+    await expect(new BraintrustProvider(config).fetchTrace(TRACE_ID)).resolves.toBeNull();
+  });
+
   it('rejects malformed BTQL response payloads', async () => {
     mockedFetch.mockResolvedValue(response({ result: 'not span rows' }));
 
