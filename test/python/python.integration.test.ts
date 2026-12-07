@@ -22,9 +22,8 @@ afterEach(async () => {
 });
 
 async function load(script: string, workers = 1) {
-  const file = path.join(directory, 'provider.py');
-  await fs.writeFile(file, script);
-  provider = new PythonProvider(`file://${file}`, { config: { basePath: process.cwd(), workers } });
+  await fs.writeFile(path.join(directory, 'provider.py'), script);
+  provider = new PythonProvider('provider.py', { config: { basePath: directory, workers } });
   return (prompt: string) => withCacheEnabled(false, () => provider.callApi(prompt));
 }
 
