@@ -3,7 +3,6 @@ import { URL } from 'url';
 import input from '@inquirer/input';
 import chalk from 'chalk';
 import cliProgress from 'cli-progress';
-import { isBlobStorageEnabled } from './blobs/extractor';
 import { createRemoteBlobUploadCache, uploadBlobRefsForShare } from './blobs/shareUpload';
 import { getDefaultShareViewBaseUrl, getShareApiBaseUrl, getShareViewBaseUrl } from './constants';
 import { getEnvBool, getEnvInt, getEnvString, isCI } from './envars';
@@ -28,7 +27,7 @@ import { sanitizeConfigForOutput } from './util/sanitizer';
 import type Eval from './models/eval';
 import type EvalResult from './models/evalResult';
 import type ModelAudit from './models/modelAudit';
-import type { Prompt, TestCase } from './types';
+import type { Prompt, ProviderResponse, TestCase } from './types';
 
 interface ShareDomainResult {
   domain: string;
@@ -117,15 +116,6 @@ export function determineShareDomain(eval_: Eval): ShareDomainResult {
 // Helper functions
 function getResultSize(result: unknown): number {
   return Buffer.byteLength(JSON.stringify(result), 'utf8');
-}
-
-function findLargestResultSize(results: EvalResult[], sampleSize: number = 1000): number {
-  // Get the result size of the first sampleSize results
-  const sampleSizes = results.slice(0, Math.min(sampleSize, results.length)).map(getResultSize);
-  // find the largest result size
-  const maxSize = Math.max(...sampleSizes);
-  // return the largest result size
-  return maxSize;
 }
 
 function getEffectiveShareTeamId(eval_: Eval): string | undefined {
@@ -435,16 +425,16 @@ async function sendChunkWithRetry(
   depth: number = 0,
   maxDepth?: number,
 ): Promise<number> {
+  if (chunk.length === 0) {
+    return 0;
+  }
+
   // Compute max depth based on chunk size if not provided (allows splitting until minResultsPerChunk)
   const effectiveMaxDepth =
     maxDepth ?? Math.ceil(Math.log2(chunk.length / config.minResultsPerChunk)) + 1;
 
   if (depth > effectiveMaxDepth) {
     throw new Error(`Maximum retry depth exceeded. Cannot send chunk of ${chunk.length} results.`);
-  }
-
-  if (chunk.length === 0) {
-    return 0;
   }
 
   const result = await sendChunkOfResults(chunk, url, evalId, headers);
@@ -519,46 +509,124 @@ async function rollbackEval(url: string, evalId: string, headers: Record<string,
   }
 }
 
-async function prepareChunkForShare(
-  chunk: EvalResult[],
+async function prepareCheckpointMetadata<T>(
+  metadata: T,
+  prepare: (response: ProviderResponse) => Promise<ProviderResponse>,
+): Promise<T> {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return metadata;
+  }
+  const record = metadata as Record<string, unknown>;
+  if (record.interruptedStrategy !== true || !Array.isArray(record.completedTargetResponses)) {
+    return metadata;
+  }
+  const completedTargetResponses = [];
+  for (const entry of record.completedTargetResponses) {
+    const response = entry?.response;
+    if (!response || typeof response !== 'object' || Array.isArray(response)) {
+      completedTargetResponses.push(entry);
+      continue;
+    }
+    const metadata = await prepareCheckpointMetadata(response.metadata, prepare);
+    completedTargetResponses.push({ ...entry, response: await prepare({ ...response, metadata }) });
+  }
+  return { ...record, completedTargetResponses } as T;
+}
+
+/**
+ * Checkpoint wrappers can push target media past generic traversal limits. Treat
+ * each owned target response as a bounded root, only after stripping the detached
+ * share artifact. Arbitrary metadata keeps the original depth and string caps.
+ */
+async function prepareCheckpointMediaForShare(
+  result: EvalResult,
+  prepare: (response: ProviderResponse) => Promise<ProviderResponse>,
+): Promise<void> {
+  // sanitizeResultForJsonlArtifact validates both trees before this traversal.
+  result.metadata = await prepareCheckpointMetadata(result.metadata, prepare);
+  if (result.response?.metadata) {
+    result.response = {
+      ...result.response,
+      metadata: await prepareCheckpointMetadata(result.response.metadata, prepare),
+    };
+  }
+}
+
+const TARGET_CHUNK_SIZE = 0.9 * 1024 * 1024;
+const MAX_INLINE_RESULT_BYTES = 100 * 1024 * 1024;
+
+function projectResultForShare(row: EvalResult, stripFlags: ReturnType<typeof getStripFlags>) {
+  const result = sanitizeResultForJsonlArtifact(row, stripFlags);
+  result.provider = stripProviderPaths(result.provider);
+  if (result.metadata) {
+    result.metadata = stripProviderOrigin(result.metadata);
+  }
+  if (result.testCase) {
+    stripTestPaths(result.testCase);
+  }
+  if (result.prompt) {
+    result.prompt = stripPromptPaths(result.prompt);
+  }
+  return result;
+}
+
+async function inlineResultForShare(
+  result: EvalResult,
+  cache: ReturnType<typeof createBlobInlineCache>,
+  localEvalId: string,
+): Promise<EvalResult> {
+  let inlineBytes = 0;
+  const inline = <T>(value: T) =>
+    inlineBlobRefsForShare(value, cache, localEvalId, (bytes) => {
+      inlineBytes += bytes;
+      if (inlineBytes > MAX_INLINE_RESULT_BYTES) {
+        throw new Error(
+          'A result exceeds the 100 MiB share limit for inlined blob data. Strip media or disable share-time blob inlining.',
+        );
+      }
+    });
+  await prepareCheckpointMediaForShare(result, inline);
+  const [inlined] = await inline([result]);
+  return inlined;
+}
+
+async function sampleLargestResultSize(
+  evalRecord: Eval,
+  stripFlags: ReturnType<typeof getStripFlags>,
+  inlineCache: ReturnType<typeof createBlobInlineCache> | null,
+): Promise<number> {
+  const sample = (await evalRecord.fetchResultsBatched(100).next()).value ?? [];
+  let largestSize = 0;
+  for (const row of sample) {
+    const projected = projectResultForShare(row, stripFlags);
+    const result = inlineCache
+      ? await inlineResultForShare(projected, inlineCache, evalRecord.id)
+      : projected;
+    largestSize = Math.max(largestSize, getResultSize(result));
+    if (largestSize >= TARGET_CHUNK_SIZE) {
+      break;
+    }
+  }
+  return largestSize;
+}
+
+async function uploadResultMedia(
+  result: EvalResult,
+  cache: ReturnType<typeof createRemoteBlobUploadCache>,
   localEvalId: string,
   remoteEvalId: string,
-  inlineCache: ReturnType<typeof createBlobInlineCache> | null,
-  remoteBlobUploadCache: ReturnType<typeof createRemoteBlobUploadCache> | null,
-  stripFlags: ReturnType<typeof getStripFlags>,
-): Promise<EvalResult[]> {
-  const sharedResults = chunk.map((row) => {
-    const result = sanitizeResultForJsonlArtifact(row, stripFlags);
-    result.provider = stripProviderPaths(result.provider);
-    if (result.metadata) {
-      result.metadata = stripProviderOrigin(result.metadata);
-    }
-    if (result.testCase) {
-      stripTestPaths(result.testCase);
-    }
-    if (result.prompt) {
-      result.prompt = stripPromptPaths(result.prompt);
-    }
-    return result;
+): Promise<void> {
+  const context = {
+    localEvalId,
+    remoteEvalId,
+    promptIdx: result.promptIdx,
+    testIdx: result.testIdx,
+  };
+  await uploadBlobRefsForShare(result, cache, context);
+  await prepareCheckpointMediaForShare(result, async (response) => {
+    await uploadBlobRefsForShare(response, cache, context);
+    return response;
   });
-  const chunkToSend = inlineCache
-    ? await inlineBlobRefsForShare(sharedResults, inlineCache, localEvalId)
-    : sharedResults;
-
-  if (remoteBlobUploadCache) {
-    await Promise.all(
-      chunkToSend.map((result) =>
-        uploadBlobRefsForShare(result, remoteBlobUploadCache, {
-          localEvalId,
-          remoteEvalId,
-          promptIdx: result.promptIdx,
-          testIdx: result.testIdx,
-        }),
-      ),
-    );
-  }
-
-  return chunkToSend;
 }
 
 async function sendChunkedResults(
@@ -575,68 +643,58 @@ async function sendChunkedResults(
 
   // Cloud shares upload referenced blobs at share time; self-hosted shares inline blob
   // bytes into the payload instead. At most one of these caches is active.
-  const inlineBlobs =
-    isBlobStorageEnabled() && getEnvBool('PROMPTFOO_SHARE_INLINE_BLOBS', !cloudConfig.isEnabled());
+  // Storage preferences can change after a run externalizes its media.
+  const inlineBlobs = getEnvBool('PROMPTFOO_SHARE_INLINE_BLOBS', !cloudConfig.isEnabled());
   const inlineCache = inlineBlobs ? createBlobInlineCache() : null;
   const remoteBlobUploadCache =
     cloudConfig.isEnabled() && !inlineBlobs ? createRemoteBlobUploadCache() : null;
 
-  let sampleResults = (await evalRecord.fetchResultsBatched(100).next()).value ?? [];
-  sampleResults = sampleResults.map((row) => sanitizeResultForJsonlArtifact(row, stripFlags));
-  if (sampleResults.length === 0) {
-    logger.debug(`No results found`);
-    return null;
-  }
-  if (inlineBlobs && inlineCache) {
-    sampleResults = await inlineBlobRefsForShare(sampleResults, inlineCache, evalRecord.id);
-  }
-  logger.debug(`Loaded ${sampleResults.length} sample results to determine chunk size`);
-
-  // Calculate chunk sizes based on sample
-  const largestSize = findLargestResultSize(sampleResults);
-  logger.debug(`Largest result size from sample: ${largestSize} bytes`);
-
-  // Determine how many results per chunk
-  const TARGET_CHUNK_SIZE = 0.9 * 1024 * 1024; // 900KB in bytes
-  const envChunkSize = getEnvInt('PROMPTFOO_SHARE_CHUNK_SIZE');
-  const calculatedChunkSize = Math.max(1, Math.floor(TARGET_CHUNK_SIZE / largestSize));
-  // Validate env chunk size - must be a positive integer, otherwise fall back to calculated
-  const resultsPerChunk =
-    typeof envChunkSize === 'number' && envChunkSize > 0 ? envChunkSize : calculatedChunkSize;
-
-  // Adaptive chunk configuration for retry logic
-  const chunkConfig: AdaptiveChunkConfig = {
-    minResultsPerChunk: 1,
-    maxResultsPerChunk: resultsPerChunk,
-  };
-
-  logger.debug(`Chunk config: ${JSON.stringify(chunkConfig)}`);
-
-  // Prepare headers
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(cloudConfig.isEnabled() ? (cloudConfig.getAuthHeaders() ?? {}) : {}),
-  };
-
-  // Use total row count (not distinct test count) since we iterate over all result rows
-  const totalResults = await evalRecord.getTotalResultRowCount();
-  logger.debug(`Total results to share: ${totalResults}`);
-
-  // Setup progress bar only if not in verbose mode, CI, or silent mode
-  let progressBar: cliProgress.SingleBar | null = null;
-  if (!isVerbose && !isCI() && !silent) {
-    progressBar = new cliProgress.SingleBar(
-      {
-        format: 'Sharing | {bar} | {percentage}% | {value}/{total} results',
-        gracefulExit: true,
-      },
-      cliProgress.Presets.shades_classic,
-    );
-    progressBar.start(totalResults, 0);
-  }
-
   let evalId: string | undefined;
+  let progressBar: cliProgress.SingleBar | null = null;
+  let headers: Record<string, string> = {};
   try {
+    const largestSize = await sampleLargestResultSize(evalRecord, stripFlags, inlineCache);
+    if (largestSize === 0) {
+      logger.debug('No results found');
+      return null;
+    }
+
+    const envChunkSize = getEnvInt('PROMPTFOO_SHARE_CHUNK_SIZE');
+    const calculatedChunkSize = Math.max(1, Math.floor(TARGET_CHUNK_SIZE / largestSize));
+    // Validate env chunk size - must be a positive integer, otherwise fall back to calculated
+    const resultsPerChunk =
+      typeof envChunkSize === 'number' && envChunkSize > 0 ? envChunkSize : calculatedChunkSize;
+
+    // Adaptive chunk configuration for retry logic
+    const chunkConfig: AdaptiveChunkConfig = {
+      minResultsPerChunk: 1,
+      maxResultsPerChunk: resultsPerChunk,
+    };
+
+    logger.debug(`Chunk config: ${JSON.stringify(chunkConfig)}`);
+
+    // Prepare headers
+    headers = {
+      'Content-Type': 'application/json',
+      ...(cloudConfig.isEnabled() ? (cloudConfig.getAuthHeaders() ?? {}) : {}),
+    };
+
+    // Use total row count (not distinct test count) since we iterate over all result rows
+    const totalResults = await evalRecord.getTotalResultRowCount();
+    logger.debug(`Total results to share: ${totalResults}`);
+
+    // Setup progress bar only if not in verbose mode, CI, or silent mode
+    if (!isVerbose && !isCI() && !silent) {
+      progressBar = new cliProgress.SingleBar(
+        {
+          format: 'Sharing | {bar} | {percentage}% | {value}/{total} results',
+          gracefulExit: true,
+        },
+        cliProgress.Presets.shades_classic,
+      );
+      progressBar.start(totalResults, 0);
+    }
+
     // Send initial data and get eval ID
     evalId = await sendEvalRecord(evalRecord, url, headers, stripFlags);
     logger.debug(`Initial eval data sent successfully - ${evalId}`);
@@ -654,52 +712,35 @@ async function sendChunkedResults(
       }
     };
 
-    // Send chunks using batched cursor with adaptive retry
     let currentChunk: EvalResult[] = [];
-    let chunkNumber = 0;
+    let currentBytes = 2;
 
     for await (const batch of evalRecord.fetchResultsBatched(resultsPerChunk)) {
-      for (const result of batch) {
-        currentChunk.push(result);
-        if (currentChunk.length >= resultsPerChunk) {
-          chunkNumber++;
-          logger.debug(`Sending chunk ${chunkNumber} with ${currentChunk.length} results`);
-
-          const chunkToSend = await prepareChunkForShare(
-            currentChunk,
-            evalRecord.id,
-            evalId,
-            inlineCache,
-            remoteBlobUploadCache,
-            stripFlags,
-          );
-
-          await sendChunkWithRetry(chunkToSend, url, evalId, headers, chunkConfig, onProgress);
+      for (const row of batch) {
+        const projected = projectResultForShare(row, stripFlags);
+        const result = inlineCache
+          ? await inlineResultForShare(projected, inlineCache, evalRecord.id)
+          : projected;
+        const size = inlineCache ? getResultSize(result) + 1 : 0;
+        if (
+          currentChunk.length > 0 &&
+          (currentChunk.length >= resultsPerChunk ||
+            (inlineCache && currentBytes + size > MAX_INLINE_RESULT_BYTES))
+        ) {
+          await sendChunkWithRetry(currentChunk, url, evalId, headers, chunkConfig, onProgress);
           currentChunk = [];
+          currentBytes = 2;
         }
+
+        if (remoteBlobUploadCache) {
+          await uploadResultMedia(result, remoteBlobUploadCache, evalRecord.id, evalId);
+        }
+        currentChunk.push(result);
+        currentBytes += size;
       }
     }
 
-    // Send final chunk
-    if (currentChunk.length > 0) {
-      chunkNumber++;
-      logger.debug(`Sending final chunk ${chunkNumber} with ${currentChunk.length} results`);
-
-      const chunkToSend = await prepareChunkForShare(
-        currentChunk,
-        evalRecord.id,
-        evalId,
-        inlineCache,
-        remoteBlobUploadCache,
-        stripFlags,
-      );
-
-      await sendChunkWithRetry(chunkToSend, url, evalId, headers, chunkConfig, onProgress);
-    }
-
-    logger.debug(
-      `Sharing complete. Total chunks sent: ${chunkNumber}, Total results: ${totalSent}`,
-    );
+    await sendChunkWithRetry(currentChunk, url, evalId, headers, chunkConfig, onProgress);
 
     if (remoteBlobUploadCache && remoteBlobUploadCache.size > 0) {
       const uploadOutcomes = await Promise.all(remoteBlobUploadCache.values());
