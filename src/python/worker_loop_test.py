@@ -44,6 +44,50 @@ class TestPersistentWorkerLoop(unittest.TestCase):
         self.assertNotIn("Task was destroyed", completed.stderr)
         return [json.loads(path.read_text(encoding="utf-8")) for path in responses]
 
+    def test_registers_the_loop_for_subprocess_providers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            results = self.run_worker(
+                Path(temp),
+                """
+import asyncio
+import sys
+if sys.platform != "win32" and hasattr(asyncio, "SafeChildWatcher"):
+    asyncio.get_event_loop_policy().set_child_watcher(asyncio.SafeChildWatcher())
+async def call_api(prompt, options, context):
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "print('subprocess result')", stdout=asyncio.subprocess.PIPE
+    )
+    stdout, _ = await process.communicate()
+    return {"output": stdout.decode().strip()}
+""",
+                ["first", "second"],
+            )
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "subprocess result"}}] * 2,
+        )
+
+    def test_shuts_down_a_loop_without_executor_shutdown_support(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            results = self.run_worker(
+                Path(temp),
+                """
+import asyncio
+class LegacyLoop(asyncio.SelectorEventLoop):
+    shutdown_default_executor = None
+class LegacyPolicy(asyncio.DefaultEventLoopPolicy):
+    def new_event_loop(self):
+        return LegacyLoop()
+asyncio.set_event_loop_policy(LegacyPolicy())
+def call_api(prompt, options, context):
+    return {"output": "sync result"}
+""",
+                ["hello"],
+            )
+        self.assertEqual(
+            results, [{"type": "result", "data": {"output": "sync result"}}]
+        )
+
     def test_reuses_an_async_connection_across_calls(self) -> None:
         with socketserver.ThreadingTCPServer(("127.0.0.1", 0), EchoHandler) as server:
             server.daemon_threads = True

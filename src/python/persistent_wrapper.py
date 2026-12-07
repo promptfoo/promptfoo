@@ -190,7 +190,9 @@ async def _shutdown_async_work():
         await asyncio.gather(*pending, return_exceptions=True)
     loop = asyncio.get_running_loop()
     await loop.shutdown_asyncgens()
-    await loop.shutdown_default_executor()
+    shutdown_executor = getattr(loop, "shutdown_default_executor", None)
+    if shutdown_executor is not None:
+        await shutdown_executor()
 
 
 def _truncate_body(text, max_length=4096):
@@ -367,6 +369,7 @@ def main():
 
     # Async clients and tasks belong to one loop for the lifetime of this worker.
     _worker_loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(_worker_loop)
     try:
         _read_commands(user_module, function_name)
     finally:
@@ -375,6 +378,7 @@ def main():
         finally:
             _worker_loop.close()
             _worker_loop = None
+            asyncio.set_event_loop(None)
 
 
 def _read_commands(user_module, function_name):
