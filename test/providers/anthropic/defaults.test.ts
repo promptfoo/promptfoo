@@ -1,6 +1,7 @@
-import { aroundEach, expect, it } from 'vitest';
+import { afterEach, aroundEach, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import { AnthropicLlmRubricProvider } from '../../../src/providers/anthropic/defaults';
+import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { getDefaultProviders } from '../../../src/providers/defaults';
 import { mockHttp } from '../mockHttp';
 import { withoutCache } from '../openai/shared';
@@ -21,6 +22,7 @@ const graded = message(
 );
 
 aroundEach(withoutCache);
+afterEach(() => vi.restoreAllMocks());
 function reply(response: WireMessage) {
   send.mockImplementationOnce(async (r) => {
     const body = await r.clone().json();
@@ -91,8 +93,18 @@ it('extracts a forced grade beside thinking and redacted blocks when thinking is
   const p = new AnthropicLlmRubricProvider(model, {
     config: { apiKey: 'test-key', showThinking: true },
   });
-  reply(graded);
-  expect((await p.callApi('Grade this output')).output).toEqual(grade);
+  reply({
+    ...graded,
+    model: 'claude-sonnet-5-served',
+  });
+  expect(await p.callApi('Grade this output')).toMatchObject({
+    output: grade,
+    tokenUsage: { prompt: 10, completion: 5, total: 15 },
+    cost: expect.any(Number),
+    metadata: {
+      model: 'claude-sonnet-5-served',
+    },
+  });
   expect(await request().json()).toMatchObject({
     model,
     tool_choice: { type: 'tool', name: 'grade_output' },
@@ -119,4 +131,53 @@ it.each([
   reply(textResponse(text));
   expect((await p.callApi('Grade')).error).toContain(error);
   expect((await request().json()).model).toBe('claude-sonnet-4-6');
+});
+
+it.each([
+  {
+    stop_reason: 'refusal',
+    stop_details: { type: 'refusal', category: 'cyber', explanation: null },
+    content: [],
+    error: 'Content refused by Anthropic safety filters — category: cyber',
+  },
+  {
+    stop_reason: 'max_tokens',
+    content: [{ type: 'tool_use', id: 'grade-id', name: 'grade_output', input: { pass: true } }],
+    error: 'incomplete grade_output call',
+  },
+])(
+  'reports a $stop_reason grading call as an error with its usage',
+  async ({ error, ...response }) => {
+    const p = new AnthropicLlmRubricProvider(model, { config: { apiKey: 'test-key' } });
+    reply({ ...response, usage: { input_tokens: 10, output_tokens: 20 } });
+    expect(await p.callApi('Grade')).toMatchObject({
+      error: expect.stringContaining(error),
+      tokenUsage: { total: 30 },
+    });
+  },
+);
+
+it('keeps the grading call served model and file metadata', async () => {
+  const metadata = {
+    model: 'claude-sonnet-5-served',
+    fileReferences: [{ type: 'container_upload' as const, file_id: 'file_upload' }],
+  };
+  vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue({
+    output: JSON.stringify({
+      type: 'tool_use',
+      id: 'grade-id',
+      name: 'grade_output',
+      input: grade,
+    }),
+    metadata,
+  });
+  const p = new AnthropicLlmRubricProvider(model, { config: { apiKey: 'test-key' } });
+  expect(await p.callApi('Grade')).toEqual({ output: grade, metadata });
+});
+
+it('returns a grading call error unchanged', async () => {
+  const response = { error: 'API call error: 529 overloaded', tokenUsage: { numRequests: 1 } };
+  vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(response);
+  const p = new AnthropicLlmRubricProvider(model, { config: { apiKey: 'test-key' } });
+  expect(await p.callApi('Grade')).toEqual(response);
 });

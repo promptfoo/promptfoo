@@ -105,6 +105,7 @@ describe.each([
         parameters: { type: 'OBJECT', properties: {} },
       });
       expect(declarations).toContainEqual({ name: 'local' });
+      expect(connect.mock.calls[1][1].isConnected()).toBe(true);
     } finally {
       process.off('unhandledRejection', unhandled);
       await provider.cleanup();

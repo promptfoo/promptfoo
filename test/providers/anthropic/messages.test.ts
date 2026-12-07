@@ -20,6 +20,7 @@ import { AnthropicCompletionProvider } from '../../../src/providers/anthropic/co
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { loadApiProvider } from '../../../src/providers/index';
 import { MCPClient } from '../../../src/providers/mcp/client';
+import { McpClientSession } from '../../../src/providers/mcp/session';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { createMcpServerOptions } from '../../factories/literalFixtures';
@@ -364,18 +365,25 @@ describe('AnthropicMessagesProvider', () => {
     });
 
     it.each([
-      { 'x-api-key': 'secret' },
-      { 'x-api-key': 'secret', 'X-API-Key': 'duplicate' },
-    ] satisfies Record<string, string>[])(
-      'bypasses the response cache for prompt-level auth headers %j',
-      async (headers) => {
-        const provider = createProvider();
+      { source: 'prompt', headers: { 'x-api-key': 'secret' } },
+      { source: 'prompt', headers: { 'x-api-key': 'secret', 'X-API-Key': 'duplicate' } },
+      { source: 'provider', headers: { 'x-api-key': 'secret' } },
+    ] as { source: string; headers: Record<string, string> }[])(
+      'bypasses the response cache for $source auth headers',
+      async ({ source, headers }) => {
+        const provider = createProvider(
+          undefined,
+          source === 'provider' ? { config: { headers } } : undefined,
+        );
         const cache = await getCache();
         const get = vi.spyOn(cache, 'get');
         const set = vi.spyOn(cache, 'set');
         reply(textResponse('first'), textResponse('second'));
 
-        const context = { prompt: { raw: 'Q', label: 'Q', config: { headers } }, vars: {} };
+        const context = {
+          prompt: { raw: 'Q', label: 'Q', config: source === 'prompt' ? { headers } : {} },
+          vars: {},
+        };
         expect((await provider.callApi('Q', context)).output).toBe('first');
         expect((await provider.callApi('Q', context)).output).toBe('second');
         expect(get).not.toHaveBeenCalled();
@@ -1018,6 +1026,15 @@ describe('AnthropicMessagesProvider', () => {
       expect(searchCompanies).toHaveBeenCalledTimes(2);
       expect(read).not.toHaveBeenCalled();
       expect(write).not.toHaveBeenCalled();
+    });
+
+    it('propagates an MCP session cleanup rejection to callers', async () => {
+      const provider = mcpProvider();
+      await provider.callApi('Hello');
+      const error = new Error('cleanup failed');
+      vi.spyOn(McpClientSession.prototype, 'cleanup').mockRejectedValueOnce(error);
+      await expect(provider.cleanup()).rejects.toBe(error);
+      await provider.cleanup();
     });
 
     it.each([
@@ -2478,6 +2495,139 @@ describe('AnthropicMessagesProvider', () => {
           /Claude Code OAuth credential is expired.*claude \/login/s,
         );
         expect(http).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('current Claude response and request fields', () => {
+    it.each([
+      ['standard', 24],
+      ['fast', 48],
+    ] as const)('prices web searches separately at reported speed %s', async (speed, tokens) => {
+      const provider = createProvider('claude-opus-5-5', {
+        config: { extra_body: { speed: 'fast' } },
+      });
+      reply({
+        ...textResponse('Searched'),
+        usage: {
+          input_tokens: 1_000_000,
+          output_tokens: 1_000_000,
+          speed,
+          server_tool_use: { web_search_requests: 3, web_fetch_requests: 2 },
+        },
+      });
+      expect((await provider.callApi('Search the web')).cost).toBeCloseTo(tokens + 0.03, 10);
+    });
+
+    it('prices a Foundry fast deployment at fast mode rates and sends its own ID', async () => {
+      reply(textResponse('Fast', 1_000_000, 1_000_000));
+      const result = await createProvider('claude-opus-5-5-fast').callApi('Hello');
+      expect(await body()).toMatchObject({ model: 'claude-opus-5-5-fast' });
+      expect(result.cost).toBeCloseTo(48, 10);
+    });
+
+    const nameFormat = {
+      type: 'json_schema' as const,
+      schema: {
+        type: 'object' as const,
+        properties: { name: { type: 'string' as const } },
+        required: ['name'],
+        additionalProperties: false as const,
+      },
+    };
+    it('lets native output_config win over provider effort and format aliases', async () => {
+      const provider = createProvider('claude-opus-5', {
+        config: {
+          output_config: { format: nameFormat, effort: 'xhigh' },
+          effort: 'low',
+          output_format: statusFormat,
+          thinking: { type: 'disabled' },
+        },
+      });
+      reply(textResponse('{"name":"John"}'));
+      const result = await provider.callApi('Extract the name');
+      const params = await body();
+      expect(params.output_config).toEqual({ format: nameFormat, effort: 'xhigh' });
+      expect(params).not.toHaveProperty('thinking');
+      expect(result.output).toEqual({ name: 'John' });
+    });
+
+    it('lets prompt aliases override native provider output_config', async () => {
+      const provider = createProvider('claude-opus-5', {
+        config: { output_config: { format: nameFormat, effort: 'high' } },
+      });
+      reply(textResponse('{"status":"ok"}'));
+      await provider.callApi('Report status', {
+        prompt: {
+          raw: 'Report status',
+          label: 'test',
+          config: { effort: 'low', output_format: statusFormat },
+        },
+        vars: {},
+      });
+      expect((await body()).output_config).toEqual({ format: statusFormat, effort: 'low' });
+    });
+
+    it('bills completed web searches on an otherwise unbilled refusal', async () => {
+      reply({
+        content: [],
+        model: 'claude-opus-5-5',
+        stop_reason: 'refusal',
+        stop_details: { type: 'refusal', category: 'cyber', explanation: null },
+        usage: {
+          input_tokens: 1000,
+          output_tokens: 0,
+          server_tool_use: { web_search_requests: 1 },
+        },
+      });
+      expect((await createProvider('claude-opus-5-5').callApi('Refused request')).cost).toBeCloseTo(
+        0.01,
+        10,
+      );
+    });
+
+    it('preserves partial text and classifier signals on fresh and cached refusals with null details', async () => {
+      enableCache();
+      const provider = createProvider('claude-sonnet-4-6', { config: {} });
+      reply({ ...textResponse('Partial response'), stop_reason: 'refusal', stop_details: null });
+      const expected = {
+        output: 'Partial response',
+        isRefusal: true,
+        finishReason: 'content_filter',
+        guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
+      };
+      expect(await provider.callApi('Hello')).toMatchObject(expected);
+      expect(await provider.callApi('Hello')).toMatchObject({ ...expected, cached: true });
+      expect(http).toHaveBeenCalledOnce();
+    });
+
+    it.each([false, true])('records the served model with streaming %s', async (stream) => {
+      enableCache();
+      const served = { ...textResponse('Paris', 4, 1), model: 'claude-sonnet-4-6-20260101' };
+      reply(stream ? streamed(served) : served);
+      const provider = createProvider('claude-sonnet-4-6', { config: { stream } });
+      const fresh = await provider.callApi('Capital of France?');
+      expect(fresh).toMatchObject({ output: 'Paris', metadata: { model: served.model } });
+      if (!stream) {
+        expect(await provider.callApi('Capital of France?')).toMatchObject({
+          cached: true,
+          output: 'Paris',
+          metadata: { model: served.model },
+        });
+        expect(http).toHaveBeenCalledOnce();
+      }
+    });
+
+    it.each([undefined, ''])(
+      'adds no model metadata for an absent or empty model: %j',
+      async (model) => {
+        disableCache();
+        reply({ ...textResponse('Paris'), ...(model === undefined ? {} : { model }) });
+        const result = await createProvider('claude-sonnet-4-6', {
+          config: { stream: false },
+        }).callApi('Capital of France?');
+        expect(result.output).toBe('Paris');
+        expect(result.metadata).toBeUndefined();
       },
     );
   });
