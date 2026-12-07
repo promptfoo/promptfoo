@@ -317,7 +317,7 @@ describe('OpenAICodexSecurityProvider', () => {
       expect(mockRun).not.toHaveBeenCalled();
     });
 
-    it.each([...incompatibleSdkVersions, '0.11.0', '1.0.0'])(
+    it.each([...incompatibleSdkVersions, '0.12.0', '1.0.0'])(
       'rejects incompatible security SDK %s',
       async (version) => {
         vi.mocked(importModule).mockResolvedValue({

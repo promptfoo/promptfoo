@@ -696,7 +696,7 @@ describe('AwsBedrockGenericProvider', () => {
           ],
         },
       ]);
-      expect(params.system).toBe('You are a helpful assistant.');
+      expect(params.system).toEqual([{ type: 'text', text: 'You are a helpful assistant.' }]);
     });
 
     it('omits temperature for Claude Opus 4.7 on Bedrock invokeModel path', async () => {
@@ -1128,6 +1128,45 @@ describe('AwsBedrockGenericProvider', () => {
         },
       ]);
       expect(paramsWithArray.system).toBeUndefined();
+    });
+
+    it('translates developer messages and tool history like the Messages API', async () => {
+      const prompt = JSON.stringify([
+        { role: 'system', content: 'Be brief.' },
+        { role: 'developer', content: 'Use the tool result.' },
+        { role: 'user', content: 'Where is the Louvre?' },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [
+            { id: 'call_1', type: 'function', function: { name: 'city', arguments: '{}' } },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call_1', content: 'Paris' },
+      ]);
+      const params = await modelHandler.params(createRegionConfig(), prompt);
+      expect(params.system).toEqual([
+        { type: 'text', text: 'Be brief.' },
+        { type: 'text', text: 'Use the tool result.' },
+      ]);
+      expect(params.messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: 'Where is the Louvre?' }] },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'call_1', name: 'city', input: {} }],
+        },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'Paris' }],
+        },
+      ]);
+    });
+
+    it('sends a JSON array that is not a conversation as one user message', async () => {
+      const params = await modelHandler.params(createRegionConfig(), '[1, 2, 3]');
+      expect(params.messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: '[1, 2, 3]' }] },
+      ]);
     });
   });
 
@@ -4065,6 +4104,32 @@ describe('AwsBedrockCompletionProvider', () => {
     AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'] = originalModelHandler;
   });
 
+  it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
+    const provider = new AwsBedrockCompletionProvider('anthropic.claude-sonnet-4-6');
+    const responseJson = JSON.stringify({
+      content: [{ type: 'text', text: 'Partial response' }],
+      stop_reason: 'refusal',
+      stop_details: null,
+      usage: { input_tokens: 10, output_tokens: 5 },
+      'amazon-bedrock-guardrailAction': 'NONE',
+    });
+    const body = Object.assign(new TextEncoder().encode(responseJson), {
+      transformToString: () => responseJson,
+    });
+    mockInvokeModel.mockResolvedValueOnce({ body });
+    vi.mocked(isCacheEnabled).mockReturnValue(true);
+    const expected = {
+      output: 'Partial response',
+      isRefusal: true,
+      finishReason: 'content_filter',
+      guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
+    };
+    await expect(provider.callApi('Hello')).resolves.toMatchObject(expected);
+    mockCache.get.mockResolvedValue(responseJson);
+    await expect(provider.callApi('Hello')).resolves.toMatchObject({ ...expected, cached: true });
+    expect(mockInvokeModel).toHaveBeenCalledOnce();
+  });
+
   it.each(
     ['arn:aws:bedrock:us-east-1', 'arn:aws-us-gov:bedrock:us-gov-west-1'].flatMap((arnPrefix) =>
       ['haiku-prod', 'claude-haiku-5-5', 'claude-opus-5-5'].flatMap((profileName) =>
@@ -4594,7 +4659,7 @@ describe('AwsBedrockCompletionProvider', () => {
   it('should pass merged prompt-level config to model.output on the live (non-cached) path', async () => {
     // Default beforeEach has caching disabled, so this exercises the live InvokeModel path.
     mockInvokeModel.mockResolvedValueOnce({
-      body: { transformToString: () => JSON.stringify({ completion: 'live' }) },
+      body: { transformToString: async () => JSON.stringify({ completion: 'live' }) },
     });
 
     const provider = new (class extends AwsBedrockCompletionProvider {
