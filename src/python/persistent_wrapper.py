@@ -42,6 +42,8 @@ import warnings
 _tracer = None
 _tracing_enabled = False
 _worker_loop = None
+_owns_worker_loop = False
+_provider_loop = None
 
 
 def _init_tracing():
@@ -182,25 +184,49 @@ def call_method(method_callable, args):
         return method_callable(*args)
 
 
+def _initial_worker_loop():
+    """Return a loop and whether the worker created and owns it."""
+    if sys.version_info < (3, 14):
+        policy = asyncio.get_event_loop_policy()
+        if (
+            getattr(policy.get_event_loop, "__func__", None)
+            is asyncio.DefaultEventLoopPolicy.get_event_loop
+        ):
+            # The legacy stdlib lookup can implicitly create a loop. Restrict
+            # this read-only compatibility probe to that exact implementation,
+            # so a pre-existing provider loop is not mistaken for our own.
+            missing = object()
+            loop = getattr(getattr(policy, "_local", None), "_loop", missing)
+            if loop is not missing:
+                if loop is None:
+                    return asyncio.new_event_loop(), True
+                return loop, False
+
+    try:
+        # Custom policies retain ownership of loops they return. Python 3.14+
+        # raises when no loop is registered instead of creating one implicitly.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="There is no current event loop",
+                category=DeprecationWarning,
+            )
+            return asyncio.get_event_loop(), False
+    except RuntimeError:
+        return asyncio.new_event_loop(), True
+
+
 def _ensure_worker_loop():
     """Return an idle, open loop registered for the worker's current thread."""
-    global _worker_loop
+    global _worker_loop, _owns_worker_loop, _provider_loop
 
     if _worker_loop is None:
-        try:
-            # Older Python versions warn when this lookup creates a loop.
-            # Keep the filter local so provider warning policies are unchanged.
-            with warnings.catch_warnings():
-                warnings.filterwarnings(
-                    "ignore",
-                    message="There is no current event loop",
-                    category=DeprecationWarning,
-                )
-                _worker_loop = asyncio.get_event_loop()
-        except RuntimeError:
-            _worker_loop = asyncio.new_event_loop()
+        _worker_loop, _owns_worker_loop = _initial_worker_loop()
+        if not _owns_worker_loop and not _worker_loop.is_closed():
+            _provider_loop = _worker_loop
     if _worker_loop.is_closed() or _worker_loop.is_running():
         _worker_loop = asyncio.new_event_loop()
+        _owns_worker_loop = True
     asyncio.set_event_loop(_worker_loop)
     return _worker_loop
 
@@ -363,7 +389,7 @@ def _traced_call(method_callable, args, function_name):
 
 
 def main():
-    global _worker_loop
+    global _worker_loop, _owns_worker_loop, _provider_loop
     if len(sys.argv) < 3:
         print(
             "Usage: persistent_wrapper.py <script_path> <function_name>",
@@ -400,7 +426,7 @@ def main():
     finally:
         loop = _worker_loop
         try:
-            if not loop.is_closed() and not loop.is_running():
+            if _owns_worker_loop and not loop.is_closed() and not loop.is_running():
                 asyncio.set_event_loop(loop)
                 try:
                     loop.run_until_complete(_shutdown_async_work())
@@ -408,8 +434,16 @@ def main():
                     if not loop.is_closed() and not loop.is_running():
                         loop.close()
         finally:
+            # Provider exit hooks may still need their loop and async generators.
+            # Only loops created by this worker belong to its shutdown path.
+            provider_loop = _provider_loop
             _worker_loop = None
-            asyncio.set_event_loop(None)
+            _owns_worker_loop = False
+            _provider_loop = None
+            if provider_loop is not None and not provider_loop.is_closed():
+                asyncio.set_event_loop(provider_loop)
+            else:
+                asyncio.set_event_loop(None)
 
 
 def _read_commands(user_module, function_name):

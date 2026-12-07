@@ -500,6 +500,149 @@ async def call_api(prompt, options, context):
         self.assertNotEqual(data[2]["closed_loop_id"], data[3]["loop_id"])
         self.assertEqual(data[3]["loop_id"], data[4]["loop_id"])
 
+    def test_preserves_provider_loop_and_generators_until_exit_hooks(self) -> None:
+        for declaration in ("def", "async def"):
+            with self.subTest(declaration=declaration):
+                with tempfile.TemporaryDirectory() as temp:
+                    directory = Path(temp)
+                    marker = directory / "provider-exit.json"
+                    source = """
+import asyncio
+import atexit
+import json
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+
+async def values():
+    yield "imported"
+    yield "flushed"
+
+stream = values()
+assert loop.run_until_complete(stream.__anext__()) == "imported"
+
+def cleanup():
+    state = {}
+    try:
+        state["registered"] = asyncio.get_event_loop() is loop
+        state["open_before_cleanup"] = not loop.is_closed()
+        state["value"] = loop.run_until_complete(stream.__anext__())
+        loop.run_until_complete(stream.aclose())
+    finally:
+        if not loop.is_closed():
+            loop.close()
+        state["closed_after_cleanup"] = loop.is_closed()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+
+__DEF__ call_api(prompt, options, context):
+    __CALL__
+    return {"output": prompt}
+"""
+                    source = source.replace("__MARKER__", repr(str(marker)))
+                    source = source.replace("__DEF__", declaration)
+                    source = source.replace(
+                        "__CALL__",
+                        "asyncio.run(asyncio.sleep(0))"
+                        if declaration == "def"
+                        else "await asyncio.sleep(0)",
+                    )
+                    results = self.run_worker(directory, source, ["first", "second"])
+                    state = json.loads(marker.read_text(encoding="utf-8"))
+
+                self.assertEqual(
+                    results,
+                    [
+                        {"type": "result", "data": {"output": prompt}}
+                        for prompt in ("first", "second")
+                    ],
+                )
+                self.assertEqual(
+                    state,
+                    {
+                        "registered": True,
+                        "open_before_cleanup": True,
+                        "value": "flushed",
+                        "closed_after_cleanup": True,
+                    },
+                )
+
+    def test_registers_the_loop_after_a_synchronous_asyncio_runner(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            results = self.run_worker(
+                Path(temp),
+                """
+import asyncio
+import sys
+
+if sys.platform != "win32" and hasattr(asyncio, "SafeChildWatcher"):
+    asyncio.get_event_loop_policy().set_child_watcher(asyncio.SafeChildWatcher())
+
+async def embedding():
+    await asyncio.sleep(0)
+    return [1.0]
+
+def call_embedding_api(prompt, options):
+    return {"embedding": asyncio.run(embedding())}
+
+async def call_api(prompt, options, context):
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "print('subprocess result')", stdout=asyncio.subprocess.PIPE
+    )
+    stdout, _ = await process.communicate()
+    return {"output": stdout.decode().strip()}
+""",
+                calls=[
+                    ("call_embedding_api", ["first embedding", {}]),
+                    ("call_api", ["first completion", {}, {}]),
+                    ("call_embedding_api", ["second embedding", {}]),
+                    ("call_api", ["second completion", {}, {}]),
+                ],
+            )
+        self.assertEqual(
+            results,
+            [
+                {"type": "result", "data": {"embedding": [1.0]}},
+                {"type": "result", "data": {"output": "subprocess result"}},
+            ]
+            * 2,
+        )
+
+    def test_owned_loop_cleanup_can_finish_work_in_the_default_executor(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "executor-cleanup.txt"
+            source = """
+import asyncio
+from pathlib import Path
+
+task = None
+
+def flush():
+    Path(__MARKER__).write_text("flushed", encoding="utf-8")
+
+async def background():
+    try:
+        await asyncio.Future()
+    finally:
+        await asyncio.get_running_loop().run_in_executor(None, flush)
+
+async def call_api(prompt, options, context):
+    global task
+    if task is None:
+        task = asyncio.create_task(background())
+        await asyncio.sleep(0)
+    return {"output": "running" if not task.done() else "finished"}
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first", "second"])
+            self.assertEqual(marker.read_text(encoding="utf-8"), "flushed")
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "running"}}] * 2,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
