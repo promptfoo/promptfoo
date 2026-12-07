@@ -220,7 +220,7 @@ it('reports a structured throttle, releases retry listeners and recovers from th
       concurrencyChange: expect.objectContaining(change),
     }),
   );
-  expect(decreased).toHaveBeenCalledWith(expect.objectContaining(change));
+  expect(decreased).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(change));
   expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
   expect(vi.getTimerCount()).toBe(0);
 
@@ -235,7 +235,7 @@ it('reports a structured throttle, releases retry listeners and recovers from th
   expect(metrics()).toMatchObject({ activeRequests: 5, queueDepth: 0 });
   held.resolve({ output: 'done' });
   await Promise.all(pendingBurst);
-  expect(increased).toHaveBeenCalledWith(
+  expect(increased).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ rateLimitKey: 'pool', previous: 3, current: 5, reason: 'recovery' }),
   );
   expect(metrics().maxConcurrency).toBe(5);
