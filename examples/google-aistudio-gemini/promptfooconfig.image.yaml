@@ -1,33 +1,14 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Image captioning with Gemini
-
+description: Identify the color of an authored synthetic image
 prompts:
   - |
-    {{imageFile1}}
-    {{imageFile2}}
-    Compare the two images.
-
+    {{image}}
+    What single color fills this image? Answer with one word.
 providers:
-  - id: google:gemini-3.6-flash
-    config:
-      generationConfig:
-        maxOutputTokens: 1024
-        thinkingConfig:
-          thinkingLevel: MEDIUM
-
-  - id: google:gemini-3.5-flash-lite
-    config:
-      generationConfig:
-        maxOutputTokens: 1024
-        thinkingConfig:
-          thinkingLevel: MINIMAL
-
+  - google:gemini-3.8-flash
 tests:
   - vars:
-      imageFile1: file://assets/red-panda.jpg
-      imageFile2: file://assets/raccoon.jpg
+      image: file://assets/synthetic-red.png
     assert:
-      - type: contains-all
-        value:
-          - red panda
-          - raccoon
+      - type: icontains
+        value: red

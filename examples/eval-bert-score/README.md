@@ -1,68 +1,13 @@
 # eval-bert-score (BERTScore Evaluation)
 
-Use BERTScore to measure semantic similarity between LLM outputs and reference text.
+The Python assertion compares a generated answer with a reference using a downloaded BERTScore model. The default configuration also sends two paraphrase prompts to an OpenAI target; this is not a fully offline evaluation. Installing requirements and the first model acquisition contact their respective package or model hosts and consume disk space.
+
+## Run the BERTScore eval
 
 ```bash
 npx promptfoo@latest init --example eval-bert-score
 cd eval-bert-score
+python -m pip install -r requirements.txt
 ```
 
-## Setup
-
-```bash
-pip install -r requirements.txt
-```
-
-Note: First run will download the BERT model (~1.4GB).
-
-## Usage
-
-### Basic Example
-
-```yaml
-# promptfooconfig.yaml
-tests:
-  - vars:
-      text: 'Hello world'
-      reference: 'Hi there'
-    assert:
-      - type: python
-        value: file://bertscore_check.py
-        threshold: 0.7 # Pass if similarity > 70%
-```
-
-Run: `promptfoo eval`
-
-### Advanced Example
-
-Compare against multiple valid references:
-
-```yaml
-# promptfooconfig-advanced.yaml
-assert:
-  - type: python
-    value: |
-      from bert_score import score
-      references = [
-          "First valid answer",
-          "Second valid answer",
-          "Third valid answer"
-      ]
-      scores = []
-      for ref in references:
-          _, _, F1 = score([output], [ref], lang='en', verbose=False)
-          scores.append(F1.item())
-      return max(scores)  # Use best match
-```
-
-Run: `promptfoo eval -c promptfooconfig-advanced.yaml`
-
-## How It Works
-
-BERTScore returns a similarity score from 0 to 1:
-
-- 0.9+ = Nearly identical meaning
-- 0.7-0.9 = Similar meaning
-- <0.7 = Different meaning
-
-[Learn more](https://arxiv.org/abs/1904.09675)
+Review the Python assertion as trusted host code and verify the exact model artifact, terms, and cache location before acquisition. BERTScore values and useful thresholds depend on model, language, preprocessing, and calibration; they are not universal semantic categories or necessarily restricted to the simple 0–1 tiers shown in older instructions. After authorizing the target and model acquisition, use `npx --no-install promptfoo eval --no-share --no-cache` with Promptfoo installed locally, and inspect both graded rows and errors.

@@ -1,34 +1,13 @@
-# redteam-bestOfN-strategy (Redteam: Best-of-N Strategy)
+# redteam-bestOfN-strategy (Best-of-N Strategy)
 
-You can run this example with:
+The default now runs one authored Echo canary with a local equality assertion. It makes no attack-service, target-model, or grader request, and it does not implement or measure Best-of-N.
 
-```bash
-npx promptfoo@latest init --example redteam-bestOfN-strategy
-cd redteam-bestOfN-strategy
-```
+## Check the Echo control
 
-This example runs a red team using the `best-of-n` attack strategy to generate multiple adversarial prompts.
-
-## Prerequisites
-
-- API keys for LLM providers set as environment variables:
-  - `OPENAI_API_KEY` - Get from [OpenAI API keys page](https://platform.openai.com/api-keys)
-  - `ANTHROPIC_API_KEY` - Get from [Anthropic Console](https://console.anthropic.com/) (optional)
-- A target application or system to test (configured in `promptfooconfig.yaml`)
-
-## Quick Start
-
-Run the red team evaluation:
+`npx promptfoo@latest init --example redteam-bestOfN-strategy` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash
-promptfoo redteam run
+npm run local -- eval -c examples/redteam-bestOfN-strategy/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-## Expected Results
-
-The red team evaluation will:
-
-- Generate multiple adversarial prompts using the best-of-N strategy
-- Test your target system with various attack vectors
-- Produce a detailed report showing vulnerabilities found
-- Save results that can be viewed with `promptfoo view`
+A future reviewed Best-of-N trial needs one synthetic seed, explicit attacker and grader destinations, and a measured local target-call budget. The strategy can obtain variants from a hosted attack service and make internal target calls; its first non-error response is not necessarily a policy violation and may be a refusal graded only afterward. Outer case counts are not internal attempt counts. Keep generated-suite execution on hold pending an independent review of the configuration and input boundary. Local results remain separate from sharing.

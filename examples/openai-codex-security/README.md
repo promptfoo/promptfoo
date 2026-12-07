@@ -1,31 +1,19 @@
-# openai-codex-security (OpenAI Codex Security Scan Comparison)
+# openai-codex-security (Codex Security Scan Comparison)
 
-Compare Codex Security standard and deep scans across models and reasoning settings using the same intentionally vulnerable repository fixture.
+Compare three managed Codex Security scan configurations on an intentionally vulnerable repository fixture. Two use `security-scan`; one uses `deep-security-scan` with two workers. The scan service receives repository content and may launch multiple internal discovery/validation operations, so three configured cases do not bound model calls or total cost.
 
-## Setup
+## Scan fixture setup
 
 ```bash
 npx promptfoo@latest init --example openai-codex-security
-cd openai-codex-security
-npm install promptfoo @openai/codex-security@^0.2.0
 ```
 
-Use Node.js `^22.22.2 || ^24.15.0 || ^26.0.0`. Installing both packages together ensures Promptfoo can load the SDK from its own installation. Authenticate with an existing Codex login or set `OPENAI_API_KEY` or `CODEX_API_KEY` before running the local CLI:
+The command retrieves the installed CLI version's tagged example, with a fallback to `main`; inspect it separately. Complete the [checkout setup](../README.md#run-the-checked-in-version) for the checked-in config. Use a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support). Install compatible Promptfoo and Codex Security SDK packages together, authenticate with a scoped approved credential, and verify Trusted Access and repository authorization before invoking managed scans. Do not deploy or start the vulnerable fixture server. The local assertion looks for authorization-related words in reported findings; it does not independently validate an exploit. SDK cost estimates and configured `max_cost_usd` settings are not a substitute for checking actual billing and service limits.
+
+For an authorized fixture-only run, execute the checked-in config from the repository root:
 
 ```bash
-npx promptfoo eval --no-cache
+npm run local -- eval -c examples/openai-codex-security/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-## Evaluate scan models and depth
-
-The example compares:
-
-- `security-scan` using `gpt-5.6-terra` with medium reasoning.
-- `security-scan` using `gpt-5.6-sol` with high reasoning.
-- `deep-security-scan` using `gpt-5.6-sol` with high reasoning and two workers.
-
-Each provider returns structured findings, repository coverage, token usage, and SDK-estimated cost when available. The fixture intentionally trusts a client-controlled administrator header, creating an authorization bypass; do not deploy or expose it.
-
-To compare your own repository, change each provider's `repository` setting. Managed security scans require an authorized repository and may require Trusted Access.
-
-See the [Codex Security SDK provider documentation](https://www.promptfoo.dev/docs/providers/openai-codex-security/) for supported native operations, model and reasoning options, finding assertions, and cost accounting.
+The flags do not control managed scan retention or SDK logs. Never point the `repository` option at a private checkout without explicit authorization for that remote recipient.

@@ -1,46 +1,34 @@
 # integration-docker/basic (Docker Comparison)
 
-[Docker Model Runner](https://docs.docker.com/ai/model-runner/) makes it easy to manage, run, and deploy AI models using Docker. Designed for developers, Docker Model Runner streamlines the process of pulling, running, and serving large language models (LLMs) and other AI models directly from Docker Hub or any OCI-compliant registry.
+Run authored factual prompts against models served by Docker Model Runner. The simple configuration uses one local target and a string check. The advanced configuration uses four local targets, a separate local text judge, and a local embedding model. Pulling models contacts the configured registry and consumes disk space; the evaluation can still share results to Cloud unless sharing is disabled.
 
 ## Getting Started
-
-1. Create a promptfoo project with docker examples
 
 ```bash
 npx promptfoo@latest init --example integration-docker/basic
 cd integration-docker/basic
 ```
 
-2. Enable Docker Model Runner in Docker Desktop or Docker Engine per https://docs.docker.com/ai/model-runner/#enable-docker-model-runner.
-3. Use the Docker Model Runner CLI to pull the models
-
-**For the simple example:**
+Enable [Docker Model Runner](https://docs.docker.com/ai/model-runner/) and pull the models you intend to test. For the simple configuration:
 
 ```bash
 docker model pull ai/llama3.2:3B-Q4_K_M
 ```
 
-**For the advanced example:**
-
-```bash
-docker model pull ai/llama3.2:3B-Q4_K_M
-docker model pull ai/gemma3:4B-Q4_K_M
-docker model pull ai/phi4:14B-Q4_K_M
-docker model pull ai/deepseek-r1-distill-llama:8B-Q4_K_M
-docker model pull ai/smollm3:Q4_K_M
-docker model pull ai/mxbai-embed-large:335M-F16
-```
-
-Note: These six models together require ~20 GiB of disk storage.
+The advanced configuration also requires `ai/gemma3:4B-Q4_K_M`, `ai/phi4:14B-Q4_K_M`, `ai/deepseek-r1-distill-llama:8B-Q4_K_M`, the `ai/smollm3:Q4_K_M` text judge, and `ai/mxbai-embed-large:335M-F16` embeddings. Check current registry sizes and hardware requirements before pulling them.
 
 ## Simple Example
 
 ```bash
-promptfoo eval -c promptfooconfig.comparison.simple.yaml
+npx promptfoo@latest eval -c promptfooconfig.comparison.simple.yaml --no-share
 ```
+
+This runs one target case and checks for a substring.
 
 ## Advanced Example
 
 ```bash
-promptfoo eval -c promptfooconfig.comparison.advanced.yaml
+npx promptfoo@latest eval -c promptfooconfig.comparison.advanced.yaml --no-share
 ```
+
+With successful uncached requests, this uses four target evaluations, four text-judge calls, and eight embedding calls. A rubric or similarity score is a judgment about the authored prompt and reference, not a complete factuality measurement. `--no-share` leaves local results and any configured cache intact.

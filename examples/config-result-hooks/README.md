@@ -11,8 +11,12 @@ This example shows how to use extension hooks to process evaluation results prog
 
 ```bash
 npx promptfoo@latest init --example config-result-hooks
-npx promptfoo@latest eval
+cd config-result-hooks
+export OPENAI_API_KEY=your-key
+npx promptfoo@latest eval --no-share
 ```
+
+The example makes three OpenAI target requests and may make a separate rubric-grading request. Hooks run trusted local code and receive full result/configuration context; uncommented webhook, monitoring, or export code can transmit that data to another recipient. Local results and logs may retain it.
 
 ## Usage
 
@@ -28,10 +32,10 @@ extensions:
 
 ```bash
 # Run with a one-off extension
-promptfoo eval -x file://result-handler.js:afterAll
+npx promptfoo@latest eval --no-share -x file://result-handler.js:afterAll
 
 # Combine with config file extensions
-promptfoo eval -x file://alert-on-failure.js:afterAll
+npx promptfoo@latest eval --no-share -x file://alert-on-failure.js:afterAll
 ```
 
 ## Extension Hooks

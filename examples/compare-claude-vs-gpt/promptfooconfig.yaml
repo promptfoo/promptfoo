@@ -11,6 +11,8 @@ providers:
     label: GPT-5.4
 
 defaultTest:
+  options:
+    provider: openai:gpt-6-luna
   assert:
     - type: cost
       threshold: 0.0025

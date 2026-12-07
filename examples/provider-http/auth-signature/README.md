@@ -1,42 +1,11 @@
-# provider-http/auth-signature (Setting up an HTTP provider with cryptographically signed requests)
+# provider-http/auth-signature (HTTP request-signature example)
 
-You can run this example with:
+This historical request-signature demo is on hold for execution. Do not expose its server, supply real credentials, or use it as a production authentication recipe. The release retrieved by `init` follows the installed CLI version's tag (with a fallback to `main`) and may differ from this checkout.
+
+## Retrieve for inspection only
 
 ```bash
 npx promptfoo@latest init --example provider-http/auth-signature
-cd provider-http/auth-signature
 ```
 
-## Introduction
-
-This example demonstrates how to setup authentication with an http provider using a signed authentication mechanism
-
-## Setup
-
-Requires a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support).
-
-### Installation
-
-1. Install dependencies:
-
-```bash
-npm install
-```
-
-2. Start the server:
-
-```bash
-npm start
-```
-
-## Running Tests
-
-```bash
-# Run test cases
-promptfoo eval --no-cache
-
-# View results
-promptfoo view
-```
-
-IMPORTANT: be sure to run with --no-cache when testing! Otherwise it may cache responses from good signatures.
+Retrieve files only for separate inspection. Resume a runnable fixture only after its credential handling, transport, request validation, and isolation have been independently reviewed.

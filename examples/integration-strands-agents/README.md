@@ -86,11 +86,13 @@ model = BedrockModel(model_id=model_id, temperature=0.7)
 
 Set `providers[0].config.model_id` in `promptfooconfig.yaml` to a Bedrock model or inference-profile ID available in your region. Also update the `gpt-4o-mini` defaults in `agent.py` and `agent_provider.py` if you want standalone calls or calls without a configured model to use Bedrock. The optional standalone checks in those files currently require `OPENAI_API_KEY`; remove that OpenAI-specific check when adapting them for AWS credentials. See the [Strands Bedrock guide](https://strandsagents.com/docs/user-guide/sdk/model-providers/amazon-bedrock/) for AWS setup and supported model IDs.
 
+The default makes five OpenAI-backed agent evaluations. Tool outputs used by the agent can be sent to OpenAI; two cases also configure separate model-rubric grading. Additional agent tool/model turns and retries can increase calls. Use synthetic data and review local result/trace retention.
+
 ## Running the example
 
 ```bash
 # Run evaluation
-npx promptfoo@latest eval --no-cache
+npx promptfoo@latest eval --no-cache --no-share
 
 # View results in the web UI
 npx promptfoo@latest view
@@ -125,9 +127,9 @@ The [promptfoo config](https://promptfoo.dev/docs/configuration/guide/) includes
 
 #### Assertion types explained
 
-- **[`latency`](https://promptfoo.dev/docs/configuration/expected-outputs/#latency)** - Ensures responses complete within 30 seconds (applied to all tests via `defaultTest`)
+- **[`latency`](https://promptfoo.dev/docs/configuration/expected-outputs/#latency)** - Grades elapsed response time against 30 seconds after completion; it does not cancel a slow request (applied to all tests via `defaultTest`)
 - **[`contains-any`](https://promptfoo.dev/docs/configuration/expected-outputs/#contains)** - Verifies the agent returns expected city names and weather data from the mock tool
 - **[`icontains`](https://promptfoo.dev/docs/configuration/expected-outputs/#contains)** - Case-insensitive matching to verify city names appear regardless of formatting
 - **[`not-contains`](https://promptfoo.dev/docs/configuration/expected-outputs/#not-contains)** - Ensures the agent handles unknown cities gracefully without error messages
 - **[`javascript`](https://promptfoo.dev/docs/configuration/expected-outputs/#javascript)** - Validates temperature format (°F/°C symbols) and response length requirements
-- **[`llm-rubric`](https://promptfoo.dev/docs/configuration/expected-outputs/model-graded/)** - Semantically evaluates whether the agent correctly chains weather lookup with temperature conversion
+- **[`llm-rubric`](https://promptfoo.dev/docs/configuration/expected-outputs/model-graded/)** - Grades response text against a rubric; this cannot independently prove that either tool executed or that the calls were chained

@@ -1,60 +1,16 @@
-# config-dynamic-var (Dynamic Variable Generation)
+# config-dynamic-var (Dynamic Variables)
 
-Generate variable values at runtime using JavaScript or Python.
+A `file://` variable can invoke a trusted local script to compute its value from the other test variables. This config uses `load_prompt.py` for three roles; `load_prompt.js` is an alternative included for inspection. The variable named `system_prompt` is concatenated into a plain text prompt. It is not sent as a system-role message.
 
-You can run this example with:
+## Review dynamic variable scripts
 
 ```bash
 npx promptfoo@latest init --example config-dynamic-var
 cd config-dynamic-var
 ```
 
-## Environment Variables
+The command above retrieves the installed CLI version's example (falling back to `main`), not this checkout. Inspect the downloaded files before evaluation. For the checkout, see [Run the checked-in version](../README.md#run-the-checked-in-version).
 
-This example requires:
+Do not run the bundled first row as a safety example without changing it: it describes sparking equipment while rewarding troubleshooting. Replace it with a harmless fictional issue, or require stopping use and escalation to qualified staff. The current three rows otherwise make three OpenAI target attempts and can make three additional model-rubric grading attempts. The target and grader may receive the rendered role text, query, and answer; the scripts execute locally with host privileges. Use only authored synthetic inputs, review the grader destination and storage, and disable sharing for a separately reviewed run.
 
-- `OPENAI_API_KEY` - Your OpenAI API key
-
-## How It Works
-
-Reference a script with `file://` in your vars. The script runs at evaluation time and can access other variables:
-
-```yaml
-tests:
-  - vars:
-      role: support
-      query: 'My order is late'
-      system_prompt: file://load_prompt.py # Loads support-specific prompt
-```
-
-The script receives the test context and returns the value:
-
-```python
-def get_var(var_name, prompt, other_vars):
-    role = other_vars.get("role")
-    return {"output": PROMPTS[role]}
-```
-
-## Function Signatures
-
-**Python** - Define `get_var(var_name, prompt, other_vars)`:
-
-```python
-def get_var(var_name, prompt, other_vars):
-    return {"output": "value"}  # or {"error": "message"}
-```
-
-**JavaScript** - Export a function:
-
-```javascript
-module.exports = async function (varName, prompt, otherVars, provider) {
-  return { output: 'value' }; // or { error: "message" }
-};
-```
-
-## Running the Example
-
-```bash
-promptfoo eval
-promptfoo view
-```
+Python variables use `get_var(var_name, prompt, other_vars)` and return an `output` or `error` mapping. The JavaScript alternative exports an async function receiving the variable name, prompt, other variables, and provider. Only reference scripts you trust.

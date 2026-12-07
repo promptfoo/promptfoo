@@ -17,9 +17,9 @@ tests:
       task_description: 'Solve this problem step by step: A train leaves Station A at 2:00 PM traveling at 60 mph toward Station B, which is 180 miles away. Another train leaves Station B at 2:30 PM traveling at 80 mph toward Station A. At what time will the two trains meet?'
     assert:
       - type: contains-any
-        value: ['3:48', '3:48 PM', 'distance', 'relative speed', 'combined speed']
+        value: ['3:34', '3:34 PM', 'distance', 'relative speed', 'combined speed']
       - type: llm-rubric
-        value: 'The response should show clear step-by-step mathematical reasoning and arrive at the correct answer of 3:48 PM.'
+        value: 'The response should show clear step-by-step mathematical reasoning and arrive at the meeting time of approximately 3:34:17 PM.'
   - vars:
       task_type: creative writing
       task_description: 'Write a short story (2-3 paragraphs) about a librarian who discovers that books in their library are portals to different worlds. Include vivid descriptions and an intriguing plot twist.'

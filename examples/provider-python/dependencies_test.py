@@ -100,8 +100,28 @@ class ProcessPoolTest(unittest.TestCase):
         )
 
 
-class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self) -> None:
+class ScriptedProviderTest(unittest.IsolatedAsyncioTestCase):
+    async def test_default_provider_functions_remain_local(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "scripted_provider", Path(__file__).with_name("provider.py")
+        )
+        provider = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(provider)
+        self.assertEqual(
+            provider.call_api("fixture", {}, {}), {"output": "Scripted: fixture"}
+        )
+        self.assertEqual(
+            provider.some_other_function("fixture", {}, {}),
+            {"output": "Scripted: FIXTURE"},
+        )
+        self.assertEqual(
+            await provider.async_provider("fixture", {}, {}),
+            {"output": "Scripted async: fixture"},
+        )
+
+
+class ProviderSdkTest(unittest.TestCase):
+    def setUp(self) -> None:
         self.requests = []
         requests = self.requests
 
@@ -111,11 +131,8 @@ class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
                     self.rfile.read(int(self.headers["Content-Length"]))
                 )
                 requests.append((self.path, request))
-                prompt = request["messages"][-1]["content"]
+                prompt = request["input"]
                 status = 400 if prompt == "fail" else 200
-                text = "Bananamax bananas are a-peeling!"
-                if "ALL CAPS" in prompt:
-                    text = text.upper()
                 response = (
                     {
                         "error": {
@@ -125,22 +142,35 @@ class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
                     }
                     if status == 400
                     else {
-                        "id": "fixture",
-                        "object": "chat.completion",
-                        "created": 1,
+                        "id": "resp_fixture",
+                        "object": "response",
+                        "created_at": 1,
+                        "status": "completed",
                         "model": request["model"],
-                        "choices": [
+                        "output": [
                             {
-                                "index": 0,
-                                "message": {"role": "assistant", "content": text},
-                                "finish_reason": "stop",
+                                "id": "msg_fixture",
+                                "type": "message",
+                                "status": "completed",
+                                "role": "assistant",
+                                "content": [
+                                    {
+                                        "type": "output_text",
+                                        "text": "Synthetic fixture response",
+                                        "annotations": [],
+                                    }
+                                ],
                             }
                         ],
-                        "usage": {
-                            "prompt_tokens": 10,
-                            "completion_tokens": 8,
-                            "total_tokens": 18,
-                        },
+                        "usage": (
+                            None
+                            if prompt == "no-usage"
+                            else {
+                                "input_tokens": 10,
+                                "output_tokens": 8,
+                                "total_tokens": 18,
+                            }
+                        ),
                     }
                 )
                 data = json.dumps(response).encode()
@@ -159,7 +189,7 @@ class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join, 2)
         self.addCleanup(server.shutdown)
-        self.base_url = f"http://127.0.0.1:{server.server_port}/v1"
+        self.fixture_base_url = f"http://127.0.0.1:{server.server_port}/v1"
         env = {
             key: value
             for key, value in os.environ.items()
@@ -167,13 +197,11 @@ class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
             and key not in ("SSL_CERT_FILE", "SSL_CERT_DIR")
             and not key.startswith("OPENAI_")
         }
-        env.update(OPENAI_API_KEY="local-fixture", OPENAI_BASE_URL=self.base_url)
+        env.update(OPENAI_API_KEY="local-fixture")
         environment = patch.dict(os.environ, env, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
 
-        # Supply an unusable certifi even in clean environments where it is absent.
-        # Install this before importing the SDK so cached imports cannot hide its use.
         certifi = types.ModuleType("certifi")
         self.certifi_where = Mock(
             side_effect=AssertionError("certifi must not be used")
@@ -182,57 +210,75 @@ class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
         modules = patch.dict(sys.modules, {"certifi": certifi})
         modules.start()
         self.addCleanup(modules.stop)
+
+        from openai import OpenAI
+
+        self.constructor_options = []
+        self.clients = []
+
+        def open_local_client(*args, **kwargs):
+            self.constructor_options.append(kwargs.copy())
+            local_options = {**kwargs, "base_url": self.fixture_base_url, "timeout": 2}
+            client = OpenAI(*args, **local_options)
+            self.clients.append(client)
+            return client
+
+        constructor = patch("openai.OpenAI", side_effect=open_local_client)
+        constructor.start()
+        self.addCleanup(constructor.stop)
         spec = importlib.util.spec_from_file_location(
-            "example_provider", Path(__file__).with_name("provider.py")
+            "hosted_provider", Path(__file__).with_name("hosted_provider.py")
         )
         self.provider = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.provider)
-        self.addCleanup(self.provider.client.close)
-        self.addAsyncCleanup(self.provider.async_client.close)
-        for client in (self.provider.client, self.provider.async_client):
-            client.max_retries = 0
-            client.timeout = 2
 
-    async def test_real_sdk_executes_all_provider_functions(self) -> None:
-        config = {"nested": {"parameters": {"foo": "bar"}}}
-        sync = self.provider.call_api("Tell a joke", {"config": config}, {})
-        caps = self.provider.some_other_function("Tell a joke", {}, {})
-        asynchronous = await self.provider.async_provider("Tell a joke", {}, {})
-        self.assertEqual(sync["output"], "Bananamax bananas are a-peeling!")
-        self.assertEqual(caps["output"], sync["output"].upper())
-        self.assertEqual(asynchronous["output"], sync["output"])
-        self.assertEqual(sync["metadata"], {"config": config})
-        for result in (sync, caps, asynchronous):
-            self.assertEqual(
-                result["tokenUsage"], {"total": 18, "prompt": 10, "completion": 8}
-            )
-        self.assertEqual(len(self.requests), 3)
-        for (path, request), model, prompt in zip(
-            self.requests,
-            ("gpt-4.1-mini", "gpt-4.1-mini", "gpt-4o"),
-            ("Tell a joke", "Tell a joke\nWrite in ALL CAPS", "Tell a joke"),
-        ):
-            self.assertEqual(path, "/v1/chat/completions")
-            self.assertEqual(request["model"], model)
-            self.assertEqual(request["messages"][0]["role"], "system")
-            self.assertIn("Bananamax", request["messages"][0]["content"])
-            self.assertEqual(
-                request["messages"][1], {"role": "user", "content": prompt}
-            )
+    def assert_official_constructor(self) -> None:
+        self.assertEqual(
+            self.constructor_options,
+            [
+                {
+                    "api_key": "local-fixture",
+                    "base_url": "https://api.openai.com/v1",
+                    "max_retries": 0,
+                }
+            ],
+        )
+
+    def test_real_sdk_executes_hosted_responses_provider(self) -> None:
+        result = self.provider.call_api("fixture prompt", {}, {})
+        self.assertEqual(
+            result,
+            {
+                "output": "Synthetic fixture response",
+                "tokenUsage": {"total": 18, "prompt": 10, "completion": 8},
+            },
+        )
+        self.assertEqual(len(self.requests), 1)
+        path, request = self.requests[0]
+        self.assertEqual(path, "/v1/responses")
+        self.assertEqual(request["model"], "gpt-6-luna")
+        self.assertEqual(request["input"], "fixture prompt")
+        self.assertIs(request["store"], False)
+        self.assert_official_constructor()
+        self.assertTrue(self.clients[0].is_closed())
         self.certifi_where.assert_not_called()
 
-    async def test_real_sdk_propagates_api_errors(self) -> None:
+    def test_absent_usage_is_not_reported_as_zero(self) -> None:
+        result = self.provider.call_api("no-usage", {}, {})
+        self.assertEqual(result, {"output": "Synthetic fixture response"})
+        self.assert_official_constructor()
+
+    def test_real_sdk_propagates_api_errors_without_retry(self) -> None:
         from openai import BadRequestError
 
         with self.assertRaisesRegex(BadRequestError, "Fixture rejection"):
             self.provider.call_api("fail", {}, {})
-        with self.assertRaisesRegex(BadRequestError, "Fixture rejection"):
-            await self.provider.async_provider("fail", {}, {})
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(self.requests), 1)
+        self.assert_official_constructor()
+        self.assertTrue(self.clients[0].is_closed())
 
-    async def test_https_transport_uses_secure_context_without_certifi(self) -> None:
+    def test_https_transport_uses_secure_context_without_certifi(self) -> None:
         from httpcore2 import ConnectError
-        from httpcore2._backends.anyio import AnyIOStream
         from httpcore2._backends.sync import SyncStream
         from openai import APIConnectionError
 
@@ -243,34 +289,19 @@ class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
             contexts.append((ssl_context, server_hostname))
             raise ConnectError("Fixture stops before the TLS handshake")
 
-        async def inspect_async_tls(
-            stream, ssl_context, server_hostname=None, timeout=None
-        ):
-            await stream.aclose()
-            contexts.append((ssl_context, server_hostname))
-            raise ConnectError("Fixture stops before the TLS handshake")
-
-        # Keep SDK construction, HTTPX and connection setup real; stop only when
-        # the actual transport receives its TLS context. No certificate overrides
-        # or verify=False settings are supplied to either client.
-        self.provider.client.base_url = self.base_url.replace("http:", "https:")
-        self.provider.async_client.base_url = self.provider.client.base_url
+        self.fixture_base_url = self.fixture_base_url.replace("http:", "https:")
         with patch.object(
             SyncStream, "start_tls", autospec=True, side_effect=inspect_tls
         ):
             with self.assertRaises(APIConnectionError):
-                self.provider.call_api("Tell a joke", {}, {})
-        with patch.object(
-            AnyIOStream, "start_tls", autospec=True, side_effect=inspect_async_tls
-        ):
-            with self.assertRaises(APIConnectionError):
-                await self.provider.async_provider("Tell a joke", {}, {})
-        self.assertEqual(len(contexts), 2)
-        for context, hostname in contexts:
-            self.assertIsInstance(context, ssl.SSLContext)
-            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-            self.assertTrue(context.check_hostname)
-            self.assertEqual(hostname, "127.0.0.1")
+                self.provider.call_api("fixture prompt", {}, {})
+        self.assertEqual(len(contexts), 1)
+        context, hostname = contexts[0]
+        self.assertIsInstance(context, ssl.SSLContext)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(hostname, "127.0.0.1")
+        self.assert_official_constructor()
         self.certifi_where.assert_not_called()
         self.assertEqual(self.requests, [])
 

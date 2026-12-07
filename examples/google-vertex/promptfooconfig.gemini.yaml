@@ -1,39 +1,23 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Check Gemini tool arguments on Vertex AI
-
+description: Inspect one Gemini function proposal on Vertex AI
 prompts:
-  - 'Look up the weather at {{airport}} airport using its three-letter code.'
-
+  - 'Propose a weather lookup for San Francisco.'
 providers:
   - id: vertex:gemini-3.8-flash
     config:
       expressMode: false
       region: global
+      toolConfig:
+        functionCallingConfig: { mode: ANY }
       tools:
         - functionDeclarations:
-            - name: get_weather
-              description: Look up the weather at an airport.
+            - name: get_current_weather
+              description: Propose a weather lookup; no callback is configured.
               parameters:
-                type: OBJECT
-                properties:
-                  airport:
-                    type: STRING
-                    description: Three-letter IATA airport code.
-                required: [airport]
-      toolConfig:
-        functionCallingConfig:
-          mode: ANY
-
-defaultTest:
-  assert:
-    - type: is-valid-function-call
-    - type: javascript
-      value: |
-        const calls = Array.isArray(output) ? output.filter((part) => part.functionCall) : [];
-        return calls.length === 1 && calls[0].functionCall.args?.airport === context.vars.airport;
-
+                type: object
+                properties: { location: { type: string } }
+                required: [location]
 tests:
-  - vars:
-      airport: SFO
-  - vars:
-      airport: LHR
+  - assert:
+      - type: javascript
+        value: Array.isArray(output) && output.some(part => part.functionCall?.name === 'get_current_weather' && part.functionCall.args?.location?.toLowerCase().includes('san francisco'))

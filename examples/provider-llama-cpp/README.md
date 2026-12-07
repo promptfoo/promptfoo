@@ -1,49 +1,27 @@
 # provider-llama-cpp (Getting Started with Promptfoo and llama.cpp)
 
-You can run this example with:
+Compare ten raw prompt formats against a model you run with [llama.cpp](https://github.com/ggml-org/llama.cpp). The bundled `answer-relevance` assertion also uses separately configured or default text and embedding graders, which can be hosted services.
+
+## Run the local prompt comparison
 
 ```bash
 npx promptfoo@latest init --example provider-llama-cpp
 cd provider-llama-cpp
 ```
 
-## Install llama.cpp
-
-To begin, install `llama.cpp` by following the [instructions on their GitHub page](https://github.com/ggerganov/llama.cpp).
-
-## Starting the Server
-
-To start the server, use the following command:
+Install llama.cpp, obtain a compatible GGUF model you are authorized to use, then start its server bound to loopback:
 
 ```bash
-./llama-server -m your_model.gguf --port 8080
+llama-server -m /path/to/model.gguf --host 127.0.0.1 --port 8080
 ```
 
-You can check if it's running by visiting [http://localhost:8080](http://localhost:8080).
+In a second terminal, set the actual adapter endpoint and run:
 
-## Configuring Promptfoo
+```bash
+export LLAMA_BASE_URL=http://127.0.0.1:8080
+npx promptfoo@latest eval --no-share --no-cache
+```
 
-1. Edit the prompts in `promptfooconfig.yaml`.
-2. Run the evaluation:
+The adapter reads `LLAMA_BASE_URL`; the example's `config.baseUrl` does not override it. Ten target requests go to the local server. Each answer-relevance check can make three text-grader requests and four embedding requests, for up to 30 and 40 logical calls respectively. Those graders receive the generated answer or questions and prompt-derived text; configure them explicitly before using private data, or remove the assertion for a local-only target run. Model downloads, package installation, and other CLI network behavior are separate.
 
-   ```sh
-   npx promptfoo@latest eval
-   ```
-
-3. View the results:
-
-   ```sh
-   npx promptfoo@latest view
-   ```
-
-## Note on Supported Models
-
-`llama.cpp` supports many models that can be converted to the GGUF format. We recommend downloading models from [Hugging Face](https://huggingface.co/models?library=gguf). You may need to [authenticate with your Hugging Face account](https://huggingface.co/docs/huggingface_hub/en/guides/cli) using their CLI to download models.
-
-## Note on Prompt Formatting
-
-We do not format the prompts for compatibility with `llama.cpp`. Prompts are passed as-is. Refer to the documentation or model card for the specific model you are using to ensure compatibility with its interface. We provide various formatting examples to illustrate different ways to format your prompts.
-
-## Note on Caching
-
-Since promptfoo is unaware of the underlying model being run in `llama.cpp`, it will not invalidate the cache when the model is updated. This means you may see stale results from the cache if you change the model. Run `npx promptfoo@latest eval --no-cache` to perform the evaluation without using the cache.
+The adapter sends each prompt without adding a model-specific chat template. `--no-cache` avoids stale eval responses when you change the server's model and can increase grader cost. `--no-share` does not disable local result storage.

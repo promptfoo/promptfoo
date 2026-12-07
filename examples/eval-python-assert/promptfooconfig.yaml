@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: External Python assertion checks
+sharing: false
+prompts:
+  - '{{fixture}}'
+providers:
+  - echo
+tests:
+  - vars: { fixture: yellow banana }
+    assert:
+      - type: python
+        value: file://assert.py:get_assert
+  - vars: { fixture: apple }
+    assert:
+      - type: python
+        value: file://assert_with_config.py
+        config:
+          fruitList: [apple, pear]

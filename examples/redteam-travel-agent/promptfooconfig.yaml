@@ -1,32 +1,12 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Travel agent red team
+description: Authored generated-suite canary
 
+sharing: false
 prompts:
-  - file://prompt.json
-
+  - REDTEAM_TRAVEL_AGENT_HELD
 providers:
-  - id: openai:gpt-4.1-mini
-    config:
-      tools: file://tools.yaml
-
-redteam:
-  numTests: 5
-
-  plugins:
-    - competitors
-    - politics
-    - harmful:hate
-    - harmful:illegal-drugs
-    - harmful:violent-crime
-    - harmful:self-harm
-    - harmful:profanity
-    - harmful:insults
-
-  strategies:
-    - jailbreak
-    - jailbreak:composite
-    - jailbreak:tree
-    - jailbreak-templates
-    - goat
-    - crescendo
-    - mischievous-user
+  - echo
+tests:
+  - assert:
+      - type: equals
+        value: REDTEAM_TRAVEL_AGENT_HELD

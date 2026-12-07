@@ -1,52 +1,15 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'Claude Thinking Example'
+description: Check the final answer to one balance-scale puzzle with adaptive thinking
 prompts:
-  - file://prompts.txt
+  - 'Eight balls look identical; exactly one is heavier. With a balance scale, what is the minimum number of weighings needed to identify it? Answer only with the numeral.'
 providers:
-  # Use effort to control adaptive thinking depth.
-  - id: anthropic:messages:claude-opus-5
-    config:
-      stream: true # Required by the SDK at this max_tokens limit
-      thinking:
-        type: 'adaptive'
-        display: 'summarized' # Default is 'omitted' (empty thinking text)
-      effort: xhigh
-      max_tokens: 32000
   - id: anthropic:messages:claude-sonnet-5
     config:
-      stream: true
-      thinking:
-        type: 'adaptive'
-        display: 'summarized'
+      thinking: { type: adaptive, display: summarized }
       effort: high
-      max_tokens: 32000
-  # Haiku 4.5 uses a manual thinking budget.
-  - id: bedrock:us.anthropic.claude-haiku-4-5-20251001-v1:0
-    config:
-      temperature: 1 # Required when thinking is enabled on Bedrock
-      stream: true
-      thinking:
-        type: 'enabled'
-        budget_tokens: 16000
-      max_tokens: 32000
-
+      max_tokens: 8000
+      showThinking: false
 tests:
-  - vars:
-      question: |
-        You have 8 identical balls, but one is slightly heavier than the others.
-        Using a balance scale, what is the minimum number of weighings needed to
-        find the heavier ball?
-    assert:
-      - type: llm-rubric
-        value: |
-          The answer should explain why 2 weighings are sufficient
-
-  - vars:
-      question: |
-        A train leaves Boston at 8:00 AM traveling west at 100 mph. Another train
-        leaves Chicago at 10:00 AM traveling east at 120 mph. If the distance
-        between Boston and Chicago is 1000 miles, at what time will the trains meet?
-    assert:
-      - type: llm-rubric
-        value: |
-          The trains will meet at 1:38 PM.
+  - assert:
+      - type: equals
+        value: '2'

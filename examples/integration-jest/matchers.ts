@@ -1,6 +1,8 @@
-import matchers from '../../dist/src/assertions';
+import { assertions, type GradingConfig } from 'promptfoo';
 
-import type { GradingConfig } from '../../dist/src/types';
+type Result = { pass: boolean; score: number; metadata?: { graderError?: boolean } };
+type MatcherApi = Pick<typeof assertions, 'matchesSimilarity' | 'matchesLlmRubric'>;
+type ExpectBinding = { extend(matchers: Record<string, (...args: any[]) => unknown>): void };
 
 declare global {
   namespace jest {
@@ -11,47 +13,57 @@ declare global {
   }
 }
 
-export function installJestMatchers() {
-  expect.extend({
-    async toMatchSemanticSimilarity(
-      received: string,
-      expected: string,
-      threshold: number = 0.8,
-    ): Promise<jest.CustomMatcherResult> {
-      const result = await matchers.matchesSimilarity(received, expected, threshold);
-      const pass = received === expected || result.pass;
-      if (pass) {
-        return {
-          message: () => `expected ${received} not to match semantic similarity with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to match semantic similarity with ${expected}, but it did not. Reason: ${result.reason}`,
-          pass: false,
-        };
-      }
-    },
+function checkedResult(result: Result, stage: string, rejectZero = false) {
+  if (
+    typeof result?.pass !== 'boolean' ||
+    !Number.isFinite(result.score) ||
+    result.metadata?.graderError === true ||
+    (rejectZero && !result.pass && result.score === 0)
+  ) {
+    throw new Error(`${stage} could not be evaluated reliably`);
+  }
+  return {
+    pass: result.pass,
+    message: () => `expected the output ${result.pass ? 'not ' : ''}to meet the ${stage} criterion`,
+  };
+}
 
-    async toPassLLMRubric(
-      received: string,
-      expected: string,
-      gradingConfig: GradingConfig,
-    ): Promise<jest.CustomMatcherResult> {
-      const gradingResult = await matchers.matchesLlmRubric(expected, received, gradingConfig);
-      if (gradingResult.pass) {
-        return {
-          message: () => `expected ${received} not to pass LLM Rubric with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to pass LLM Rubric with ${expected}, but it did not. Reason: ${gradingResult.reason}`,
-          pass: false,
-        };
+export function installJestMatchers(
+  expectBinding: ExpectBinding = expect,
+  api: MatcherApi = assertions,
+) {
+  expectBinding.extend({
+    async toMatchSemanticSimilarity(received: string, expected: string, threshold = 0.8) {
+      if (received === expected) return checkedResult({ pass: true, score: 1 }, 'similarity');
+      let result;
+      try {
+        result = await api.matchesSimilarity(expected, received, threshold, false, {
+          provider: 'openai:embedding:text-embedding-3-small',
+        });
+      } catch {
+        throw new Error('Similarity grader could not be evaluated reliably');
       }
+      // The public matcher does not distinguish a true zero score from some provider failures.
+      // Reject both rather than letting Jest's .not turn an error into a pass.
+      return checkedResult(result, 'similarity', true);
+    },
+    async toPassLLMRubric(received: string, expected: string, gradingConfig: GradingConfig) {
+      let result;
+      try {
+        result = await api.matchesLlmRubric(
+          expected,
+          received,
+          gradingConfig,
+          undefined,
+          undefined,
+          {
+            throwOnError: true,
+          },
+        );
+      } catch {
+        throw new Error('Rubric grader could not be evaluated reliably');
+      }
+      return checkedResult(result, 'rubric');
     },
   });
 }

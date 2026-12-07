@@ -10,7 +10,7 @@ import concurrent.futures
 import logging
 import os
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 from urllib.parse import quote
 
 from langchain_chroma import Chroma
@@ -81,8 +81,8 @@ def process_single_pdf(pdf_file: str) -> Tuple[str, List[Document]]:
         )
         chunks: List[Document] = text_splitter.split_documents(pages)
         return pdf_file, chunks
-    except Exception as e:
-        logging.error(f"Error processing {pdf_file}: {str(e)}")
+    except Exception:
+        logging.error("PDF processing failed")
         return pdf_file, []
 
 
@@ -94,29 +94,38 @@ def process_pdfs() -> List[Document]:
         List of document chunks
     """
     all_chunks: List[Document] = []
+    succeeded = 0
+    failed = 0
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        # Submit all PDF processing tasks
-        future_to_pdf: Dict[
-            concurrent.futures.Future[Tuple[str, List[Document]]], str
-        ] = {
-            executor.submit(process_single_pdf, pdf_file): pdf_file
-            for pdf_file in PDF_FILES
-        }
+        futures = [
+            executor.submit(process_single_pdf, pdf_file) for pdf_file in PDF_FILES
+        ]
 
         # Process completed tasks with progress bar
         with tqdm(total=len(PDF_FILES), desc="Processing PDFs") as pbar:
-            for future in concurrent.futures.as_completed(future_to_pdf):
-                pdf_file: str = future_to_pdf[future]
+            for future in concurrent.futures.as_completed(futures):
                 try:
                     _, chunks = future.result()
-                    all_chunks.extend(chunks)
+                    if chunks:
+                        all_chunks.extend(chunks)
+                        succeeded += 1
+                    else:
+                        failed += 1
                     pbar.update(1)
-                except Exception as e:
-                    logging.error(f"Failed to process {pdf_file}: {str(e)}")
+                except Exception:
+                    logging.error("PDF processing task failed")
+                    failed += 1
                     pbar.update(1)
 
-    logging.info(f"Processed {len(all_chunks)} chunks from {len(PDF_FILES)} files")
+    logging.info(
+        "Processed %d chunks from %d files; %d failed",
+        len(all_chunks),
+        succeeded,
+        failed,
+    )
+    if failed or not all_chunks:
+        raise RuntimeError("PDF ingestion incomplete; vector store was not updated")
     return all_chunks
 
 

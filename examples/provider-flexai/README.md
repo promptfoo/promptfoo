@@ -1,20 +1,13 @@
 # provider-flexai (FlexAI)
 
-Compare two FlexAI chat models and grade a similarity assertion with FlexAI's `bge-m3` embeddings, using promptfoo's OpenAI-compatible provider.
+Send two short questions to two chat models through FlexAI's OpenAI-compatible API. The gold-symbol check runs locally. The ice-density case also compares each response with a reference using FlexAI's `bge-m3` embeddings: four target rows and normally up to four additional embedding requests in an uncached run. Similarity is an illustrative comparison, not proof of factual accuracy.
 
-## Usage
+## Configure FlexAI access
 
-```bash
-npx promptfoo@latest init --example provider-flexai
-cd provider-flexai
-```
-
-Create a key on the [FlexAI platform](https://platform.flex.ai) and set `FLEXAI_API_KEY` in your environment. Then run:
+`npx promptfoo@latest init --example provider-flexai` tries the installed version’s tag, then `main`; it does not copy this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root. Set `FLEXAI_API_KEY` in your environment first.
 
 ```bash
-npx promptfoo@latest eval
+npm run local -- eval -c examples/provider-flexai/promptfooconfig.yaml --no-cache --no-share
 ```
 
-Both chat models use `max_tokens: 4096` and low reasoning effort. Reasoning tokens count toward the limit; increase it if a model runs out before answering. `showThinking: false` keeps reasoning out of the graded answer.
-
-For current model IDs, see the [FlexAI catalog](https://flex.ai/models). See the [provider guide](https://www.promptfoo.dev/docs/providers/flexai/) for configuration details.
+FlexAI receives the questions, generated answers, and similarity reference. `max_tokens: 4096` bounds the configured completion budget, including reasoning where supported. Review local results before export or sharing. Check the [FlexAI catalog](https://flex.ai/models) for route availability.

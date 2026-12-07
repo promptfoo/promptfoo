@@ -4,9 +4,9 @@
   "description": "A small example of testing LLM prompts using Jest, Vitest, and promptfoo.",
   "main": "index.js",
   "scripts": {
-    "test": "jest",
-    "test:jest": "npx jest",
-    "test:vitest": "npx vitest"
+    "test": "npm run test:jest",
+    "test:jest": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand",
+    "test:vitest": "vitest run --maxWorkers=1"
   },
   "keywords": [
     "jest",
@@ -22,6 +22,7 @@
     "jest": "^30.2.0",
     "ts-jest": "^29.4.6",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.1",
+    "promptfoo": "^0.126.0"
   }
 }

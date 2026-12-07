@@ -1,101 +1,36 @@
 # compare-gpt-model-tiers-mmlu-pro (GPT Model Tiers MMLU-Pro Comparison)
 
-You can run this example with:
-
-```bash
-npx promptfoo@latest init --example compare-gpt-model-tiers-mmlu-pro
-cd compare-gpt-model-tiers-mmlu-pro
-```
-
-This example demonstrates how to benchmark full, mini, and nano OpenAI GPT model tiers using MMLU-Pro, a more challenging successor to MMLU with up to 10 answer options per question.
+The default configuration is an authored multiple-choice format fixture. Echo returns `Therefore, the answer is B.`, and a trusted local JavaScript assertion checks the answer format and letter. It does not download MMLU-Pro or compare GPT models.
 
 ## Prerequisites
 
-- promptfoo CLI installed (`npm install -g promptfoo` or `brew install promptfoo`)
-- OpenAI API key set as `OPENAI_API_KEY`
-- Hugging Face account and access token (optional for public MMLU-Pro data, useful for higher rate limits)
+Install Promptfoo and use only reviewed, authored fixture values for the local check. No model or dataset credentials are required.
 
 ## Hugging Face Authentication
 
-For higher rate limits or private datasets, authenticate with Hugging Face:
-
-1. Create a Hugging Face account at [huggingface.co](https://huggingface.co) if you don't have one
-2. Generate an access token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
-3. Set your token as an environment variable:
-
-   ```bash
-   export HF_TOKEN=your_token_here
-   ```
-
-   Or add it to your `.env` file:
-
-   ```env
-   HF_TOKEN=your_token_here
-   ```
+[MMLU-Pro](https://huggingface.co/datasets/TIGER-Lab/MMLU-Pro) is a separate external benchmark with up to ten choices per question. Check its revision, terms, and access requirements before downloading it. Do not place a Hugging Face token in a committed configuration or send it to an unverified endpoint.
 
 ## Running the Eval
 
-1. Get a local copy of the promptfooconfig:
+The `0.126.0` copy retrieved by `npx promptfoo@latest init --example compare-gpt-model-tiers-mmlu-pro` loads external benchmark rows and selects hosted targets and graders. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
-   ```bash
-   npx promptfoo@latest init --example compare-gpt-model-tiers-mmlu-pro
-   cd compare-gpt-model-tiers-mmlu-pro
-   ```
+```bash
+npm run local -- eval -c examples/compare-gpt-model-tiers-mmlu-pro/promptfooconfig.yaml --no-share --no-cache --no-write
+```
 
-2. Run the evaluation:
-
-   ```bash
-   npx promptfoo@latest eval
-   ```
-
-3. View the results:
-
-   ```bash
-   npx promptfoo@latest view
-   ```
+This runs one local target case and one deterministic assertion. Promptfoo's package retrieval or update checks are separate from target evaluation.
 
 ## What's Being Tested
 
-This comparison evaluates all three models on 100 MMLU-Pro questions spanning many subject categories.
+The fixture checks parsing of an authored final answer; it does not measure model knowledge, reasoning quality, or benchmark accuracy.
 
 ## Test Structure
 
-The configuration in `promptfooconfig.yaml` includes:
-
-1. **Prompt Template**: Renders all available MMLU-Pro options dynamically and asks for a final answer in a fixed format
-2. **Quality Checks**:
-   - 60-second timeout per question
-   - Required final answer format (`Therefore, the answer is X`)
-   - Deterministic JavaScript scoring that compares the parsed final letter against `answer`
-3. **Model Configuration**:
-   - 1200 max completion tokens for concise reasoning plus the final answer
+`promptfooconfig.yaml` contains an Echo target, a synthetic final-answer string, and an exact letter comparison.
 
 ## Customizing
 
-You can modify the test by editing `promptfooconfig.yaml`:
-
-1. **Evaluate more MMLU-Pro questions**:
-
-   ```yaml
-   tests:
-     - huggingface://datasets/TIGER-Lab/MMLU-Pro?split=test&config=default&limit=250
-   ```
-
-2. **Change the number of questions**:
-
-   ```yaml
-   tests:
-     - huggingface://datasets/TIGER-Lab/MMLU-Pro?split=test&config=default&limit=200
-   ```
-
-3. **Adjust model parameters**:
-
-   ```yaml
-   providers:
-     - id: openai:chat:gpt-5.4
-       config:
-         max_completion_tokens: 1500
-   ```
+Keep external dataset rows out of runnable configurations until the loading and rendering path has verified literal handling of untrusted row values. A three-model comparison over 100 rows would require up to 300 target evaluations before retries or additional graders; choose a bounded sample only after that trust boundary is resolved.
 
 ## Additional Resources
 

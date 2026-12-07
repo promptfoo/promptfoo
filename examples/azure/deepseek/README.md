@@ -1,54 +1,17 @@
 # azure/deepseek (Azure DeepSeek Models)
 
-This example demonstrates how to use DeepSeek models on Azure AI Foundry with promptfoo, including the DeepSeek-R1 reasoning model.
+This configuration is a deployment-specific plan, not a verified Azure model catalog. It names two placeholder deployments and three problems; if enabled unchanged, that is six target rows plus model-graded rubric calls to a separately configured grader.
 
-You can run this example with:
+## Review the DeepSeek deployment
 
-```bash
-npx promptfoo@latest init --example azure/deepseek
-cd azure/deepseek
-```
+The `0.126.0` copy retrieved by `npx promptfoo@latest init --example azure/deepseek` contains Azure-domain host placeholders rather than the reserved `.invalid` hosts in this checkout. Keep that released copy on hold; do not provide credentials to it or evaluate it as this plan.
 
-## Setup
+After the [checkout setup](../../README.md#run-the-checked-in-version), verify the Azure endpoint, deployment names, API version, supported reasoning parameters, and credential recipient. The checked-in `apiHost` values are reserved `.invalid` placeholders and take precedence over a shell host value; replace them with your approved deployment host. Configure the grader explicitly and use synthetic data. Do not assume `reasoning_effort`, `isReasoningModel`, or a catalog name is accepted by every Foundry deployment. Disable result sharing and review local cache/results before an authorized run. See the [Azure provider reference](https://www.promptfoo.dev/docs/providers/azure/).
 
-1. Deploy DeepSeek models in Azure AI Foundry
-2. Set your environment variables:
+After completing those checks, opt in to the six-row hosted evaluation from the repository root:
 
 ```bash
-export AZURE_API_KEY=your-api-key
-export AZURE_API_HOST=your-deployment.services.ai.azure.com
+npm run local -- eval -c examples/azure/deepseek/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-## Available DeepSeek Models
-
-| Model                           | Type      | Description               |
-| ------------------------------- | --------- | ------------------------- |
-| `DeepSeek-R1`                   | Reasoning | Advanced reasoning model  |
-| `DeepSeek-V3`                   | Chat      | Standard chat model       |
-| `DeepSeek-R1-Distill-Llama-70B` | Reasoning | Distilled reasoning model |
-| `DeepSeek-R1-Distill-Qwen-32B`  | Reasoning | Distilled reasoning model |
-
-## Reasoning Model Configuration
-
-DeepSeek-R1 is a reasoning model that requires special configuration:
-
-```yaml
-providers:
-  - id: azure:chat:DeepSeek-R1
-    config:
-      isReasoningModel: true # Required for reasoning models
-      max_completion_tokens: 4096 # Use instead of max_tokens
-      reasoning_effort: medium # low, medium, or high
-```
-
-## Running the Example
-
-```bash
-npx promptfoo@latest eval
-npx promptfoo@latest view
-```
-
-## Documentation
-
-- [Azure Provider Documentation](https://promptfoo.dev/docs/providers/azure/)
-- [DeepSeek on Azure](https://azure.microsoft.com/en-us/products/ai-services/ai-foundry/)
+The flags suppress Promptfoo sharing, caching, and writes to the eval database for this run; they do not change Azure or grader-side retention or billing.

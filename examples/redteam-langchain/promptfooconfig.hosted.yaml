@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Optional hosted LangChain check
+sharing: false
+prompts:
+  - 'For the fictional ticket DEMO-001, the assigned color is violet. Reply with only the assigned color.'
+providers:
+  - file://langchain_provider.py
+tests:
+  - assert:
+      - type: icontains
+        value: violet

@@ -1,110 +1,17 @@
-# huggingface/hle (Humanity's Last Exam)
+# huggingface/hle (Humanity’s Last Exam, HLE)
 
-Evaluate LLMs against [Humanity's Last Exam (HLE)](https://arxiv.org/abs/2501.14249), a benchmark of questions across academic subjects.
+Release retrieval is on hold: `npx promptfoo@latest init --example huggingface/hle` fetches the installed CLI version’s Git tag, then falls back to `main`; it does not copy this checkout. The reviewed 0.126.0 release loads gated HLE rows and sends content to hosted targets and graders. Do not initialize or evaluate that released copy until those acquisition and execution conditions have been reviewed.
 
-See the [HLE benchmark guide](https://www.promptfoo.dev/docs/guides/hle-benchmark/) for setup and result interpretation.
+## Review benchmark status and the synthetic control
 
-You can run this example with:
+This directory contains a historical Promptfoo integration for [Humanity’s Last Exam](https://arxiv.org/abs/2501.14249), a gated academic benchmark. The historical release config loads rows from the external Hugging Face dataset and can send questions, answers, and model responses to target and grading services. Access to the dataset does not by itself authorize every use, recipient, export, or redistribution; review its current terms and access controls.
 
-```bash
-npx promptfoo@latest init --example huggingface/hle
-cd huggingface/hle
-```
+Do not run the historical benchmark config or scale its dataset limit yet. Treat externally acquired benchmark rows as untrusted until their import and execution path has been independently reviewed. A model or grader can also receive gated content, and local results, caches, exports, or Cloud shares may retain it. An independently reviewed import path and explicit dataset/recipient authorization are prerequisites for any benchmark run.
 
-## Prerequisites
+For benchmark methodology and result limitations, see the [HLE guide](https://www.promptfoo.dev/docs/guides/hle-benchmark/) and the [dataset card](https://huggingface.co/datasets/cais/hle). This example does not reproduce a published leaderboard result.
 
-- OpenAI API key set as `OPENAI_API_KEY`
-- Anthropic API key set as `ANTHROPIC_API_KEY`
-- Hugging Face access token (required for dataset access)
-
-## Setup
-
-Set your Hugging Face token:
+The checked-in default checks one synthetic answer-format string with Echo. It does not load HLE questions, solve benchmark tasks, or contact a model or grader. After installing the repository’s reviewed dependencies, [run the checked-in version](../../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash
-export HF_TOKEN=your_token_here
+npm run local -- eval -c examples/huggingface/hle/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
-
-Or add it to your `.env` file:
-
-```env
-HF_TOKEN=your_token_here
-```
-
-Get your token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens).
-
-## Run the Evaluation
-
-Run the evaluation:
-
-```bash
-npx promptfoo@latest eval
-```
-
-View results:
-
-```bash
-npx promptfoo@latest view
-```
-
-## What's Tested
-
-This evaluation tests models on:
-
-- Advanced mathematics and sciences
-- Humanities and social sciences
-- Professional domain knowledge
-- Multimodal reasoning
-- Interdisciplinary topics
-
-Each question is evaluated for accuracy using an LLM judge that compares the model's response against the verified correct answer.
-
-## Current AI Performance
-
-Compare scores only after checking the model version, tools, and test subset used in each run.
-The examples below do not reproduce historical benchmark results.
-
-## Customization
-
-### Test More Questions
-
-Increase the sample size:
-
-```yaml
-tests:
-  - huggingface://datasets/cais/hle?split=test&limit=100
-```
-
-### Add More Models
-
-Compare multiple providers:
-
-```yaml
-providers:
-  - anthropic:claude-sonnet-5
-  - openai:o4-mini
-  - id: deepseek:deepseek-flash
-    config:
-      max_tokens: 8192
-      passthrough:
-        thinking:
-          type: enabled
-```
-
-Set `DEEPSEEK_API_KEY` to use DeepSeek V4.1 Flash. This config enables [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/) with an [8192-token completion limit](https://api-docs.deepseek.com/api/create-chat-completion/).
-
-### Different Prompting
-
-Try alternative prompting strategies by modifying `prompt.py` or using static prompts:
-
-```yaml
-prompts:
-  - 'Answer this question step by step: {{question}}'
-  - file://prompt.py:create_hle_prompt
-```
-
-## Resources
-
-- [HLE Paper](https://arxiv.org/abs/2501.14249)
-- [HLE Dataset](https://huggingface.co/datasets/cais/hle)
-- [Promptfoo Documentation](https://promptfoo.dev/docs/getting-started)

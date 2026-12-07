@@ -1,71 +1,16 @@
-# config-extension-api (Custom Extensions Example for promptfoo)
+# config-extension-api (Custom Extension Hooks)
 
-You can run this example with:
+Run trusted Python or JavaScript hooks before and after an evaluation or an individual case. Hooks execute locally with the invoking process permissions; they can read files, alter test/result context, or send data to services if their code does so. Review them before loading them.
+
+## Use the extension API
 
 ```bash
 npx promptfoo@latest init --example config-extension-api
 cd config-extension-api
+export OPENAI_API_KEY='your-key'
+npx promptfoo@latest eval --no-share
 ```
 
-This example demonstrates how to leverage promptfoo's powerful extensions API to implement custom setup and teardown hooks for individual tests. These extensions can be defined in either Python or JavaScript, providing flexibility for your preferred programming environment.
+The authored example has two OpenAI target cases and one model-rubric assertion; the selected grader may receive a target response and rubric separately. Local results and hook logs can retain inputs and outputs. Use debug logging only with synthetic data because it may expose configuration, prompts, or responses.
 
-## Extension Hooks Overview
-
-promptfoo supports four types of extension hooks, each triggered at a specific point in the evaluation lifecycle:
-
-1. `beforeAll`: Executed once before the entire test suite begins
-2. `afterAll`: Executed once after the entire test suite completes
-3. `beforeEach`: Executed before each individual test
-4. `afterEach`: Executed after each individual test
-
-Each hook receives a `hookName` parameter and a `context` object containing relevant data for that specific hook type.
-
-The `beforeAll` and `beforeEach` hooks should return the `context` object, while the `afterAll` and `afterEach` hooks should not return anything.
-
-For comprehensive information on implementing and using these hooks, refer to the [Extension Hooks](https://www.promptfoo.dev/docs/configuration/reference/#extension-hooks) section in the official documentation.
-
-## Configuring Extensions
-
-Specify your extensions in the `promptfooconfig.yaml` file:
-
-```yaml
-extensions:
-  - file://path/to/your/extension.py:extension_hook
-  - file://path/to/your/extension.js:extensionHook
-```
-
-Note: You must include the function name after the file path, separated by a colon (`:`).
-
-## Why Use Extensions?
-
-Extensions in promptfoo empower you to:
-
-1. Enhance test functionality with custom pre- and post-test actions
-2. Dynamically prepare and clean up test environments
-3. Seamlessly integrate with external systems or services for comprehensive testing
-4. Implement custom logging or reporting mechanisms
-
-These extensions function similarly to "before" and "after" hooks in popular unit testing frameworks, allowing you to set up and tear down test environments with precision and control.
-
-## Practical Use Cases for Extensions
-
-1. **Environment Setup/Teardown**: Dynamically create and remove files or resources for each test.
-2. **AI Agent Testing**: Configure complex scenarios, such as deploying Kubernetes manifests before evaluation.
-3. **Model Loading**: Efficiently load ML models into memory before tests and unload them afterward.
-4. **Local Server Management**: Programmatically start and stop local language model servers (e.g., llama.cpp, ollama) for testing.
-5. **Connection Management**: Automate the opening and closing of connection tunnels or database connections.
-6. **Credential Handling**: Securely load and manage credentials or authentication tokens for testing environments.
-
-## Running the Example
-
-To execute this example, use the following command in your terminal:
-
-```sh
-LOG_LEVEL=debug promptfoo eval
-```
-
-Then
-
-```sh
-promptfoo view
-```
+`beforeAll` receives the suite and `beforeEach` receives the test context. `afterEach` can return or modify supported result fields before persistence; `afterAll` receives the evaluation results for further processing. A hook identifier has the form `file://hooks.py:function_name` or `file://hooks.js:functionName`. See the [extension hook reference](https://promptfoo.dev/docs/configuration/reference/#extension-hooks) for supported return fields.

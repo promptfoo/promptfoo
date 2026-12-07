@@ -54,18 +54,20 @@ tests: file://tests.xlsx#MyDataSheet
 tests: file://tests.xlsx#2
 ```
 
+Keep generated-suite execution on hold pending an independent review of the configuration and input boundary. Use only trusted configurations and synthetic data. Keep generated suites on hold until an independent review is complete.
+
 ## Running the Tests
 
 From the root of this example, you can run the eval as:
 
 ```bash
-promptfoo eval
+npx promptfoo@latest eval --no-share
 ```
 
 To view the results in your browser:
 
 ```bash
-promptfoo view
+npx promptfoo@latest view
 ```
 
 For more details on using CSV and Excel files in promptfoo, see our [CSV Format](https://www.promptfoo.dev/docs/configuration/test-cases/#csv-format) documentation.

@@ -1,14 +1,7 @@
-# huggingface (Hugging Face)
+# huggingface (Hugging Face Examples)
 
-Examples for using promptfoo with Hugging Face models, datasets, and classifiers.
+These examples cover distinct routes: [chat](./chat/), [dedicated inference endpoints](./inference-endpoint/), [classification](./hate-speech-detection/), [PII-label scoring](./pii/), [similarity](./similarity/), and dataset-backed evaluations in [dataset](./dataset/), [dataset-factuality](./dataset-factuality/), and [HLE](./hle/).
 
-## Examples
+A model card does not establish that an Inference Provider serves the model, and a classifier label or similarity score needs task-specific calibration. Verify the exact endpoint, credentials, supported labels, and any upstream model recipient before sending content. Dataset access is a separate matter: review its license, access conditions, provenance, row limits, and target/grader destinations. Do not load external benchmark rows into an evaluation until literal handling of untrusted variables and special file references has been verified. Public visibility is not permission to use or redistribute a dataset, and setting `--no-share` does not prevent local or provider-side retention.
 
-- [chat](./chat/) - Chat inference with Hugging Face models
-- [dataset](./dataset/) - Load test cases from Hugging Face datasets
-- [dataset-factuality](./dataset-factuality/) - Factuality evaluation using Hugging Face datasets
-- [hate-speech-detection](./hate-speech-detection/) - Hate speech classification
-- [hle](./hle/) - Humanity's Last Exam benchmark
-- [inference-endpoint](./inference-endpoint/) - Private Hugging Face inference endpoints
-- [pii](./pii/) - PII detection classifier
-- [similarity](./similarity/) - Semantic similarity scoring
+The released `0.126.0` dataset-backed configs and loader predate checkout changes, including the factuality example's separate hosted config. Treat released dataset copies as held until their acquisition, literal handling, row limits, and destinations have been reviewed; `init` does not copy this checkout. See [Run the checked-in version](../README.md#run-the-checked-in-version).

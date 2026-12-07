@@ -1,14 +1,6 @@
 # integration-google-adk (Google ADK Integration)
 
-This example shows how to evaluate the Python [Google Agent Development Kit (ADK)](https://adk.dev/) in promptfoo with native ADK tracing.
-
-It demonstrates:
-
-- an in-process Python provider instead of an `adk api_server` wrapper
-- native ADK OpenTelemetry spans exported into Promptfoo
-- multi-turn session state, callbacks, plugins, and artifacts
-- workflow agents via `SequentialAgent`
-- trajectory assertions over real ADK tool calls
+Evaluate a Python [Google ADK](https://adk.dev/) agent through an in-process provider. The example keeps session state and artifacts, exports native ADK spans to Promptfoo, and checks recorded tool arguments and sequence. Tool and model calls can occur more than once within an evaluation row.
 
 ## Prerequisites
 
@@ -18,14 +10,12 @@ It demonstrates:
 
 ## Quick Start
 
+`npx promptfoo@latest init --example integration-google-adk` tries the installed version’s tag, then `main`; it does not copy this checkout. After installing the repository's reviewed Node dependencies, prepare the Python environment from the repository root:
+
 ```bash
-npx promptfoo@latest init --example integration-google-adk
-cd integration-google-adk
-
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-
+python3 -m venv examples/integration-google-adk/.venv
+source examples/integration-google-adk/.venv/bin/activate
+python -m pip install -r examples/integration-google-adk/requirements.txt
 export GOOGLE_API_KEY=your_google_api_key_here
 ```
 
@@ -36,17 +26,16 @@ OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY
 ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=true
 ```
 
-To suppress payload content on both schemas, use `NO_CONTENT` and `false`, respectively. Legacy ADK captures content by default and writes empty JSON to its payload attributes when disabled; telemetry v2 omits the attributes. The tool-argument assertions fail with capture off. The **exported trace can still contain sensitive text**: Promptfoo includes test variables and grader explanations, and model errors can include rejected input. Saved eval results also include model output.
+To suppress payload content on both schemas, use `NO_CONTENT` and `false`, respectively. Legacy ADK captures content by default and writes empty JSON to its payload attributes when disabled; telemetry v2 omits the attributes. The tool-argument assertions fail with capture off. The **exported trace can still contain sensitive text**: Promptfoo includes test variables and grader explanations, and model errors can include rejected input. Saved eval results also include model output. The configured OTLP receiver receives exported spans; results and traces may persist locally. Disabling Cloud sharing does not prevent those exports or model requests.
 
-The commands below load `.env` from the current directory (`integration-google-adk`). If you run the same configs from the repository root, pass `--env-file examples/integration-google-adk/.env` to each eval. Shell values win for an implicit `.env` by default; an [explicit env file](https://www.promptfoo.dev/docs/usage/command-line/#multiple-environment-files) overrides them.
+The eval commands below use the example's explicit `.env` path. An explicit env file overrides shell values for the same keys, so keep credentials and capture settings consistent.
 
 ```bash
-npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache
-npx promptfoo@latest eval -c promptfooconfig.workflow.yaml --no-cache
-npx promptfoo@latest view
+npm run local -- eval -c examples/integration-google-adk/promptfooconfig.yaml --env-file examples/integration-google-adk/.env --no-cache --no-share
+npm run local -- eval -c examples/integration-google-adk/promptfooconfig.workflow.yaml --env-file examples/integration-google-adk/.env --no-cache --no-share
 ```
 
-The source defaults to `gemini-2.5-flash` with ADK 2.x.
+The source defaults to `gemini-2.5-flash` with ADK 2.x. Google began routing that Gemini Developer API ID automatically after December 1, 2026, so it does not establish that the exact 2.5 model was evaluated. Verify the resolved model and ADK compatibility before choosing a replacement. Google receives the model prompts and any tool content passed back by the agent; an optional OpenAI adapter sends that content to OpenAI instead.
 
 ADK 2.9.2 still supports `SequentialAgent`, but deprecates it in favor of
 `Workflow`. This example retains the original sequential-agent trace contract;
@@ -61,7 +50,7 @@ export OPENAI_API_KEY=your_openai_api_key_here
 export ADK_MODEL=openai/gpt-5.4-mini
 ```
 
-If Promptfoo runs outside the activated virtual environment, prefix either eval command above with `PROMPTFOO_PYTHON=.venv/bin/python`.
+If Promptfoo runs outside the activated virtual environment, prefix either eval command above with `PROMPTFOO_PYTHON=examples/integration-google-adk/.venv/bin/python`.
 
 ## Files
 
@@ -126,14 +115,7 @@ After an eval, open the Trace Timeline for the row and inspect:
 
 ## Why This Uses A Python Provider
 
-The older HTTP shape around `adk api_server` is fine when you need to test a deployed service boundary, but it hides useful framework details from Promptfoo. The in-process provider is the better default when you want:
-
-- direct control over sessions and state
-- access to artifacts and plugins
-- trace assertions on ADK's internal workflow
-- one eval row to represent a long-horizon task
-
-Use an HTTP provider when the deployed API itself is what you want to validate.
+The in-process provider exposes ADK session state, artifacts, and internal spans to the assertions. Use an HTTP provider when the deployed API boundary, rather than the Python process, is the subject of the test.
 
 ## Learn More
 

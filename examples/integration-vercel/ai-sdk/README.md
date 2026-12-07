@@ -43,9 +43,11 @@ npx promptfoo@latest init --example integration-vercel/ai-sdk
 cd integration-vercel/ai-sdk
 npm install
 export OPENAI_API_KEY=sk-...
-npx promptfoo@latest eval
+npx promptfoo@latest eval --no-share
 npx promptfoo@latest view
 ```
+
+The provider uses the Vercel AI SDK with its OpenAI adapter; the selected OpenAI endpoint receives the constructed messages. Returning the actual prompt deliberately places it in provider response/evaluation records, which may be persisted, logged, exported, or shared. Redact private retrieved context before enabling prompt reporting. Configured rubric assertions can send outputs and criteria to a separate grader.
 
 ## What You'll See
 
@@ -92,7 +94,7 @@ Focus on:
 
 ## Adapting for Your Use Case
 
-The pattern works with any framework:
+These adaptation sketches are pseudocode; inspect the framework's actual return types and prompt-formatting API before using them:
 
 ```javascript
 // LangChain

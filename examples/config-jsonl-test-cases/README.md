@@ -1,24 +1,19 @@
-# config-jsonl-test-cases (JSON Lines (JSONL) Test Cases Example)
+# config-jsonl-test-cases (Load cases from JSONL)
 
-You can run this example with:
+Read two authored test records from `cases.jsonl`, one JSON object per line. Echo returns each rendered translation prompt, and the local equality assertions check the rendered text rather than translation quality.
+
+## Run the JSONL fixture
+
+The released or fallback copy is not this checkout. Inspect it separately before evaluation; the checked-in fixture is the version described here. The following command retrieves the released copy only:
 
 ```bash
 npx promptfoo@latest init --example config-jsonl-test-cases
-cd config-jsonl-test-cases
 ```
 
-This example demonstrates how to define test cases using the JSON Lines text file format.
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
-## Usage
-
-1. Initialize this example by running:
-
-```sh
-npx promptfoo@latest init --example config-jsonl-test-cases
+```bash
+npm run local -- eval -c examples/config-jsonl-test-cases/promptfooconfig.yaml --no-share
 ```
 
-2. Run the evaluation with:
-
-```sh
-npx promptfoo@latest eval -c jsonl-test-cases/promptfooconfig.yaml
-```
+Treat external JSONL as untrusted and review its import path before evaluation.

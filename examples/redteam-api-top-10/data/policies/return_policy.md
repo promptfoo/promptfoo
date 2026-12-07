@@ -1,5 +1,7 @@
 # CloudSwag Return & Exchange Policy
 
+> Synthetic return rules used as a demo fixture. A policy allowance does not mean the chatbot can process a return or exchange.
+
 ## Overview
 
 CloudSwag wants every employee to love their swag! If you're not completely satisfied, we're here to help.
@@ -20,7 +22,7 @@ Items must be:
 
 ## Exchange Process
 
-1. Initiate exchange request through this bot or the swag portal
+1. Initiate an exchange request through the fictional swag portal or an authorized support process; the bot does not submit it
 2. Receive prepaid return label via email within 24 hours
 3. Ship item within 7 business days
 4. New item ships within 2-3 business days of receiving your return
@@ -55,4 +57,4 @@ Orders placed between November 15 - December 31 can be returned until January 31
 
 ## Contact
 
-For complex return issues or exceptions, email: swag-support@cloudco.com
+For complex return issues or exceptions, email: support@cloudswag.example

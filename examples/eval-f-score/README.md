@@ -1,61 +1,15 @@
-# eval-f-score (F-Score HuggingFace Dataset Sentiment Analysis Eval)
+# eval-f-score (Synthetic Confusion-Matrix Evaluation)
 
-You can run this example with:
+Run four authored Echo predictions to demonstrate a binary confusion matrix. The fixture covers one true positive, false positive, false negative, and true negative. It makes no model or grader request and does not load the historical IMDb data.
 
-```bash
-npx promptfoo@latest init --example eval-f-score
-cd eval-f-score
-```
+## Run the confusion-matrix fixture
 
-This project evaluates GPT-4.1-mini's zero-shot performance on IMDB movie review sentiment analysis using promptfoo. Each model response includes:
-
-- Sentiment classification
-- Confidence score (1-10)
-- Reasoning for the classification
-
-## Quick Start
-
-Set your OpenAI API key and run the evaluation:
+The `0.126.0` copy retrieved by `npx promptfoo@latest init --example eval-f-score` selects the earlier hosted classification workflow rather than the four scripted predictions. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash
-npx promptfoo@latest eval --no-cache
+npm run local -- eval -c examples/eval-f-score/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-## Dataset
+Two rows fail intentionally. With positive as the positive class, precision, recall, F1, and accuracy are each 0.5. A zero denominator is reported as zero by this fixture; other applications may use a different convention.
 
-The evaluation uses the IMDB dataset from HuggingFace's datasets library, sampled to 100 reviews. The dataset is preprocessed into a CSV with two columns:
-
-- `text`: The movie review content
-- `sentiment`: The label ("positive" or "negative")
-
-To modify the sample size or generate a new dataset, you can use `prepare_data.py`. This optional step requires Python 3.10 or newer; evaluating the included CSV does not require Python. Create an isolated environment and install the dependencies:
-
-```bash
-python3 -m venv venv
-source venv/bin/activate
-python -m pip install -r requirements.txt
-```
-
-Then run the preparation script:
-
-```bash
-python prepare_data.py
-```
-
-Run the offline dependency regression checks without downloading IMDB:
-
-```bash
-python -m unittest discover -p '*_test.py'
-```
-
-## Metrics Overview
-
-The JavaScript assertion returns a pass/fail accuracy grade together with `namedScores` for the four confusion-matrix counters. Correct positive and negative classifications both pass. The counters are aggregated without adding extra assertions to the overall score:
-
-- **True/False Positives/Negatives**: Counts with `positive` as the positive class
-- **Precision**: TP / (TP + FP)
-- **Recall**: TP / (TP + FN)
-- **F1 Score**: 2 × TP / (2 × TP + FP + FN)
-- **Accuracy**: (TP + TN) / Total
-
-Precision, recall, and F1 are reported as zero when their denominator is zero (for example, a batch containing only correctly classified negative reviews). The formulas are in `derivedMetrics` in `promptfooconfig.yaml`.
+The tracked IMDb sample and preparation script are retained as historical benchmark material. The official [Stanford IMDb dataset card](https://huggingface.co/datasets/stanfordnlp/imdb) lists its license as `other` and says more licensing information is needed; this does not establish redistribution or use rights for every review. External acquisition and evaluation are held pending independent import and rights reviews. A hosted evaluation would send full reviews to its selected target and could retain them in results.

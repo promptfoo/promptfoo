@@ -1,62 +1,16 @@
 # provider-transformers-local (Local LLM Evaluation)
 
-Generate responses and grade their similarity locally with Transformers.js. No API keys are required. The first run downloads the models; later runs use the cached files.
+Generate three explanations with a local Transformers.js pipeline and compare each with a reference using local embeddings. No hosted model or grader API key is required.
 
-## Usage
-
-Install the optional Transformers.js runtime alongside Promptfoo in the example directory:
+## Prepare the local pipelines
 
 ```bash
 npx promptfoo@latest init --example provider-transformers-local
 cd provider-transformers-local
 npm install promptfoo @huggingface/transformers@^4.0.0
-npx promptfoo eval
+npx promptfoo eval --no-share
 ```
 
-## What This Example Shows
+The config uses `onnx-community/Qwen3-0.6B-ONNX` for three generations and `Xenova/all-MiniLM-L6-v2` for six logical embedding operations. Each similarity threshold compares the output and reference vectors; it does not prove factual correctness. The length checks run locally.
 
-- **Local text generation** with `onnx-community/Qwen3-0.6B-ONNX`
-- **Local embeddings** with `Xenova/all-MiniLM-L6-v2` for similarity assertions
-
-## Models Used
-
-| Model                            | Task            | Size   | Purpose               |
-| -------------------------------- | --------------- | ------ | --------------------- |
-| `onnx-community/Qwen3-0.6B-ONNX` | Text Generation | ~600MB | Generate responses    |
-| `Xenova/all-MiniLM-L6-v2`        | Embeddings      | ~23MB  | Similarity assertions |
-
-## First Run
-
-The first evaluation downloads both models (cached for subsequent runs):
-
-```text
-Downloading Qwen3-0.6B-ONNX... ~600MB
-Downloading all-MiniLM-L6-v2... ~23MB
-```
-
-Subsequent runs use cached models and are much faster.
-
-## Configuration Highlights
-
-```yaml
-providers:
-  - id: transformers:text-generation:onnx-community/Qwen3-0.6B-ONNX
-    config:
-      maxNewTokens: 100
-      temperature: 0.6
-      topP: 0.95
-      doSample: true
-
-defaultTest:
-  options:
-    provider:
-      embedding:
-        id: transformers:feature-extraction:Xenova/all-MiniLM-L6-v2
-```
-
-## Notes
-
-- Runs entirely on CPU by default
-- For faster inference, use `device: webgpu` if your system supports it
-- Use `dtype: q4` for smaller memory footprint with quantized models
-- Run with `-j 1` for systems with limited RAM
+Installation and initial model/tokenizer downloads can contact npm and Hugging Face or configured artifact hosts. Runtime selection defaults to `device: auto`; WebGPU and `dtype: q4` depend on the runtime, hardware, and available model files. Model-file caching is separate from Promptfoo's eval-response cache. `--no-share` prevents automatic Cloud result sharing, but local results, caches, telemetry, and other CLI network behavior are separate controls.

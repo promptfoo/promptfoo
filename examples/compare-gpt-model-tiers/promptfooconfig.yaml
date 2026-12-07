@@ -10,11 +10,13 @@ providers:
   - openai:chat:gpt-5.4-nano
 
 defaultTest:
+  options:
+    provider: openai:gpt-6-luna
   assert:
-    # Inference should always cost less than this (USD)
+    # Example maximum estimated cost (USD)
     - type: cost
       threshold: 0.002
-    # Inference should always be faster than this (milliseconds)
+    # Example maximum measured latency (milliseconds)
     - type: latency
       threshold: 3000
 

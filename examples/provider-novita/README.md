@@ -1,30 +1,18 @@
 # provider-novita (Novita Provider)
 
-Use Novita through Promptfoo's OpenAI-compatible provider surface.
+Send one question to Novita's configured Llama chat model and check locally whether the response contains `Paris`.
 
-## Setup
+## Test the configured Llama route
 
-1. Create a Novita API key.
-2. Export it locally:
+```bash
+npx promptfoo@latest init --example provider-novita
+cd provider-novita
+```
 
-   ```bash
-   export NOVITA_API_KEY=your_api_key_here
-   ```
+Set `NOVITA_API_KEY`, then run:
 
-3. Initialize and run the example:
+```bash
+npx promptfoo@latest eval --no-share
+```
 
-   ```bash
-   npx promptfoo@latest init --example provider-novita
-   cd provider-novita
-   npx promptfoo@latest eval
-   ```
-
-## What this example covers
-
-- The `novita:chat:<model>` provider format
-- Standard OpenAI-compatible provider options such as `temperature`
-- A factual assertion that verifies the provider returns usable model output
-
-Novita also exposes completion and embedding endpoints. See the
-[provider documentation](https://www.promptfoo.dev/docs/providers/novita/) for
-their provider formats and custom endpoint options.
+The uncached run sends one prompt to Novita and uses no hosted grader. The substring check does not verify the rest of the answer or general factual accuracy. Results and caches may still be stored locally. See the [Novita provider documentation](https://www.promptfoo.dev/docs/providers/novita/) for options and supported routes.

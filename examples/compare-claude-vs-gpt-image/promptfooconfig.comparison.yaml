@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare four image-analysis destinations
+
+sharing: false
+prompts:
+  - file://synthetic-prompt.cjs:formatImagePrompt
+providers:
+  - anthropic:messages:claude-haiku-4-5-20251001
+  - id: openai:responses:gpt-6-luna
+    config:
+      store: false
+  - bedrock:us.anthropic.claude-sonnet-4-6
+  - google:gemini-3.8-flash
+tests:
+  - assert:
+      - type: equals
+        value: red

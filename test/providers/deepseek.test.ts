@@ -508,21 +508,20 @@ describe('DeepSeek native requests', () => {
   it.each([
     'examples/compare-deepseek-r1-vs-openai-o1/promptfooconfig.yaml',
     'examples/huggingface/hle/promptfooconfig.yaml',
-    'examples/huggingface/hle/README.md',
-    'site/docs/guides/hle-benchmark.md',
-  ])('sends the reasoning example in %s through native Chat Completions', async (path) => {
+  ])('keeps the answer-format starter in %s local', (path) => {
     const source = fs.readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
-    let configs: string[];
-    if (path.endsWith('.md')) {
-      configs = [...source.matchAll(/```yaml[^\n]*\n([\s\S]*?)```/g)].map((match) => match[1]);
-    } else if (path === 'examples/huggingface/hle/promptfooconfig.yaml') {
-      // Exercise the optional provider exactly as a user uncommenting this block would.
-      const optionalProvider = source.match(/^  # - id: deepseek:[^\n]*(?:\n  # +[^\n]*)*/m);
-      expect(optionalProvider).not.toBeNull();
-      configs = [`providers:\n${optionalProvider![0].replace(/^  # /gm, '  ')}`];
-    } else {
-      configs = [source];
-    }
+    const config = load(source) as { providers: string[]; sharing: boolean; tests: unknown[] };
+    expect(config.providers).toEqual(['echo']);
+    expect(config.sharing).toBe(false);
+    expect(config.tests).toHaveLength(1);
+  });
+
+  it('sends the HLE guide reasoning example through native Chat Completions', async () => {
+    const source = fs.readFileSync(
+      new URL('../../site/docs/guides/hle-benchmark.md', import.meta.url),
+      'utf8',
+    );
+    const configs = [...source.matchAll(/```yaml[^\n]*\n([\s\S]*?)```/g)].map((match) => match[1]);
 
     const deepseekProviders = configs.flatMap((config) => {
       const parsed = load(config) as {

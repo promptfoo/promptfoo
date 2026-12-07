@@ -1,33 +1,22 @@
-export default /** @type {import('promptfoo').TestSuiteConfig} */ ({
-  description: 'Function calling and callback execution demonstration',
-  prompts: [
-    'Please add the following numbers together: {{a}} and {{b}}',
-    'What is the sum of {{a}} and {{b}}?',
-  ],
+export default {
+  description: 'Execute one pure local addition callback after a Vertex function proposal',
+  prompts: ['Use the addition function to add {{a}} and {{b}}.'],
   providers: [
     {
       id: 'vertex:gemini-3.8-flash',
       config: {
+        expressMode: false,
         region: 'global',
-        streaming: true,
-        toolConfig: {
-          functionCallingConfig: {
-            mode: 'ANY',
-            streamFunctionCallArguments: true,
-          },
-        },
+        toolConfig: { functionCallingConfig: { mode: 'ANY' } },
         tools: [
           {
             functionDeclarations: [
               {
                 name: 'addNumbers',
-                description: 'Add two numbers together',
+                description: 'Add two finite numbers locally.',
                 parameters: {
                   type: 'object',
-                  properties: {
-                    a: { type: 'number' },
-                    b: { type: 'number' },
-                  },
+                  properties: { a: { type: 'number' }, b: { type: 'number' } },
                   required: ['a', 'b'],
                 },
               },
@@ -37,30 +26,13 @@ export default /** @type {import('promptfoo').TestSuiteConfig} */ ({
         functionToolCallbacks: {
           addNumbers: (parametersJsonString) => {
             const { a, b } = JSON.parse(parametersJsonString);
-            return JSON.stringify(a + b);
+            if (!Number.isFinite(a) || !Number.isFinite(b))
+              throw new Error('Invalid addition arguments');
+            return String(a + b);
           },
         },
       },
     },
   ],
-  tests: [
-    {
-      vars: { a: 5, b: 6 },
-      assert: [
-        {
-          type: 'equals',
-          value: '11',
-        },
-      ],
-    },
-    {
-      vars: { a: 10, b: 20 },
-      assert: [
-        {
-          type: 'javascript',
-          value: "output.includes('30')",
-        },
-      ],
-    },
-  ],
-});
+  tests: [{ vars: { a: 5, b: 6 }, assert: [{ type: 'equals', value: '11' }] }],
+};

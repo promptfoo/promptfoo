@@ -13,23 +13,23 @@ tests:
   - description: 'Multiple images'
     vars:
       markdown: |
-        ![Placeholder Image 1](https://via.placeholder.com/150) ![Placeholder Image 2](https://via.placeholder.com/300)
+        ![Placeholder Image 1](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC) ![Placeholder Image 2](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC)
   - description: 'Multiple images separated by text'
     vars:
       markdown: |
-        blah blah blah....
-        ![Placeholder Image 1](https://via.placeholder.com/150)
-        blah blah blah....
-        ![Placeholder Image 2](https://via.placeholder.com/300)
-        blah blah blah....
+        Text between the image fixtures.
+        ![Placeholder Image 1](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC)
+        Text between the image fixtures.
+        ![Placeholder Image 2](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC)
+        Text between the image fixtures.
   - description: 'Failed markdown with multiple images'
     vars:
       markdown: |
-        blah blah blah....
-        ![Placeholder Image 1](https://via.placeholder.com/150)
-        blah blah blah....
-        ![Placeholder Image 2](https://via.placeholder.com/300)
-        blah blah blah....
+        Text between the image fixtures.
+        ![Placeholder Image 1](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC)
+        Text between the image fixtures.
+        ![Placeholder Image 2](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC)
+        Text between the image fixtures.
     assert:
       - type: javascript
         value: 'false'

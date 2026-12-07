@@ -1,6 +1,8 @@
 # provider-http (HTTP Provider)
 
-Examples for using promptfoo's generic HTTP provider to connect to any API endpoint.
+`npx promptfoo@latest init --example provider-http` tries the installed version’s tag, then `main`; it does not copy this checkout. Choose a specific example below and review its files before running it.
+
+Examples for configuring HTTP target requests and response extraction.
 
 ## Examples
 
@@ -9,4 +11,4 @@ Examples for using promptfoo's generic HTTP provider to connect to any API endpo
 - [auth-signature-jks](./auth-signature-jks/) - JKS keystore-based signature authentication
 - [auth-signature-pfx](./auth-signature-pfx/) - PFX certificate-based signature authentication
 - [streaming](./streaming/) - Streaming responses via SSE
-- [tls](./tls/) - TLS configurations: CA certs, mutual TLS, PFX bundles
+- [tls](./tls/) - Authored local canary and held TLS fixture

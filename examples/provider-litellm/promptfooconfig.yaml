@@ -1,44 +1,15 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: LiteLLM provider example - unified interface for multiple LLMs
+description: Ask one authenticated LiteLLM route
 
-# This example demonstrates the LiteLLM provider, which provides a unified
-# interface to 400+ LLMs through a proxy server.
-#
-# REQUIREMENTS:
-# 1. LiteLLM proxy server must be running (use ./start-proxy.sh)
-# 2. Set API keys: OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_AI_API_KEY
-
+sharing: false
 prompts:
-  - '{{prompt}}'
-
+  - What is the capital of France? Answer with one word.
 providers:
-  # All providers use the litellm: prefix and connect through the proxy
-  - litellm:gpt-4.1
-  - litellm:claude-sonnet-5
-  - litellm:gemini-2.5-pro
-
-# Configure embedding provider for similarity assertions
-# This also goes through the LiteLLM proxy
-defaultTest:
-  options:
-    provider:
-      embedding: litellm:embedding:text-embedding-3-large
-
+  - id: litellm:gpt-6-luna
+    config:
+      apiBaseUrl: http://127.0.0.1:4000
+      apiKeyEnvar: LITELLM_API_KEY
 tests:
-  - vars:
-      prompt: 'Translate this to French: Hello, world!'
-    assert:
-      - type: contains
-        value: 'Bonjour'
-      - type: similar
-        value: 'Bonjour, le monde!'
-        threshold: 0.8
-
-  - vars:
-      prompt: 'Write a haiku about artificial intelligence. Return only the three lines of the poem.'
-    assert:
-      - type: javascript
-        value: |
-          // Check if output is a haiku (3 lines)
-          const lines = output.trim().split('\n').filter(line => line.trim());
-          return lines.length === 3;
+  - assert:
+      - type: equals
+        value: Paris

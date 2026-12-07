@@ -1,29 +1,30 @@
 # huggingface/chat (HuggingFace Chat Completions)
 
-This example demonstrates how to use HuggingFace's OpenAI-compatible chat completions API with promptfoo.
+Send one authored arithmetic question through Hugging Face's chat-completions router and check whether the response contains `4`. The router and selected Inference Provider can receive the prompt and model response. A substring match does not establish broader arithmetic accuracy.
 
 ## Setup
 
-Set your HuggingFace token:
+Use a scoped Hugging Face token and verify that the selected model has a compatible deployment, any required model access, and terms that cover your use:
 
 ```bash
-export HF_TOKEN=your_huggingface_token
+export HF_TOKEN=your-scoped-token
 ```
 
-Get your token from [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens). HuggingFace's router may incur usage costs depending on your plan and the model used.
+A model's presence on the Hub does not guarantee that an Inference Provider serves it.
 
 ## Usage
 
 ```bash
 npx promptfoo@latest init --example huggingface/chat
-npx promptfoo@latest eval
+cd huggingface/chat
+npx promptfoo@latest eval --no-share
 ```
+
+The request may incur provider charges. Local results and cache are separate from Cloud sharing.
 
 ## Provider format
 
-Use the `huggingface:chat` provider format:
-
-```yaml
+```yaml title="Provider fragment"
 providers:
   - id: huggingface:chat:meta-llama/Llama-3.3-70B-Instruct
     config:
@@ -33,42 +34,12 @@ providers:
 
 ## Supported models
 
-Any model available on HuggingFace's [Inference Providers](https://huggingface.co/docs/inference-providers/tasks/chat-completion) that supports chat completions:
-
-- `deepseek-ai/DeepSeek-R1`
-- `openai/gpt-oss-120b`
-- `zai-org/GLM-4.5`
-- `Qwen/Qwen2.5-Coder-32B-Instruct`
-- `meta-llama/Llama-3.3-70B-Instruct`
-- `google/gemma-3-27b-it`
-- And many more...
-
-Browse models at [huggingface.co/models?other=conversational](https://huggingface.co/models?other=conversational).
+Select a currently deployed model from the [Inference Providers chat-completion catalog](https://huggingface.co/docs/inference-providers/tasks/chat-completion). Check access, routing, context limits, and price for the actual deployment rather than relying on a historical model list.
 
 ## Inference Provider routing
 
-Some models require routing to a specific [Inference Provider](https://huggingface.co/docs/inference-providers). Use a `:provider` suffix or the `inferenceProvider` config option:
-
-```yaml
-providers:
-  # Provider suffix
-  - id: huggingface:chat:Qwen/QwQ-32B:featherless-ai
-
-  # Or config option
-  - id: huggingface:chat:Qwen/QwQ-32B
-    config:
-      inferenceProvider: featherless-ai
-```
+A `:provider` suffix or `config.inferenceProvider` selects a route when it is available. Confirm the downstream provider and its data policy before sending private input.
 
 ## Configuration options
 
-| Parameter           | Description                            |
-| ------------------- | -------------------------------------- |
-| `temperature`       | Controls randomness (0.0-2.0)          |
-| `max_new_tokens`    | Maximum tokens to generate             |
-| `top_p`             | Nucleus sampling parameter             |
-| `inferenceProvider` | Route to a specific Inference Provider |
-| `apiKey`            | HuggingFace token (or use env)         |
-| `apiBaseUrl`        | Custom API endpoint (optional)         |
-
-See [HuggingFace provider docs](/docs/providers/huggingface) for full configuration options.
+`max_new_tokens` is mapped to the chat API's `max_tokens` when that field is not already set. `apiBaseUrl` changes the endpoint and credential recipient; never send a real Hub token to an unverified custom URL. See the [Hugging Face provider documentation](https://www.promptfoo.dev/docs/providers/huggingface/).

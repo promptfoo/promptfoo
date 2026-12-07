@@ -1,80 +1,28 @@
-# claude-thinking (Claude Thinking)
+# claude-thinking (Check a final answer with Claude thinking enabled)
 
-This example compares adaptive thinking on Claude Opus 5 and Claude Sonnet 5 (Anthropic API) with budget-based thinking on Claude Haiku 4.5 (AWS Bedrock), including the thinking summaries returned by each model.
+Ask Sonnet 5 to solve a balance-scale puzzle with adaptive thinking. Only the final numeral is checked; no separate model judge receives the answer or thinking summary.
 
-You can run this example with:
+## Run the thinking comparison
+
+The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash
 npx promptfoo@latest init --example claude-thinking
-cd claude-thinking
 ```
 
-## What This Example Demonstrates
-
-- Requesting and displaying thinking summaries
-- Comparing thinking output quality between different Claude models
-- Comparing Anthropic API vs AWS Bedrock providers
-- Configuring the thinking token budget
-- Using LLM-based evaluation rubrics to assess reasoning quality
-
-## Environment Variables
-
-This example requires:
-
-### For Anthropic API
-
-- `ANTHROPIC_API_KEY` - Your Anthropic API key from [console.anthropic.com](https://console.anthropic.com/)
-
-### For AWS Bedrock
-
-- `AWS_ACCESS_KEY_ID` - Your AWS access key
-- `AWS_SECRET_ACCESS_KEY` - Your AWS secret key
-- Or configure credentials via the AWS CLI: `aws configure`
-
-## Running the Example
-
-After setting up environment variables:
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-# From the example directory
-promptfoo eval
-promptfoo view
+# Set ANTHROPIC_API_KEY before evaluating.
+npm run local -- eval -c examples/claude-thinking/promptfooconfig.yaml --no-cache --no-share
 ```
 
-## Test Cases
+The starter makes one Anthropic target request before retries. `display: summarized` requests a summary from Anthropic, while `showThinking: false` excludes it from the surfaced output. A summary is not a faithful record of hidden reasoning. Thinking still consumes tokens, and disabling Promptfoo's response cache does not disable vendor processing or local evaluation storage.
 
-This example includes several test cases of increasing complexity:
+To compare Sonnet, Opus, and Bedrock Haiku on this same authored case, configure AWS credentials/model access as well and merge the additional providers:
 
-1. **8 Balls Problem** - A classic logic puzzle requiring careful reasoning
-2. **Train Meeting Problem** - A traditional algebra word problem
-
-These test cases are specifically designed to showcase Claude's ability to break down complex problems and show detailed thinking steps.
-
-## How Claude Thinking Works
-
-The thinking feature is enabled by setting special parameters in the provider configuration:
-
-```yaml
-thinking:
-  type: adaptive # Claude decides how much to think
-  display: summarized # Default is 'omitted', which returns empty thinking text
-effort: high # Depth control on Claude 4.7+ — replaces budget_tokens
-max_tokens: 8192 # Thinking shares this budget with the answer
+```bash
+npm run local -- eval -c examples/claude-thinking/promptfooconfig.yaml examples/claude-thinking/comparison.yaml --no-cache --no-share
 ```
 
-When the model returns a thinking summary, Promptfoo includes it before the final answer:
-
-```text
-Thinking: Let me solve this step by step...
-1. First, I'll divide the 8 balls into three groups...
-2. In the first weighing, I'll compare groups A and B...
-3. Based on the result, I can determine...
-
-Final answer: We need exactly 2 weighings to find the heavier ball.
-```
-
-## Additional Resources
-
-- [Claude Thinking Documentation](https://platform.claude.com/docs/en/build-with-claude/extended-thinking)
-- [AWS Bedrock Claude Guide](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-claude.html)
-- [Promptfoo Documentation on Claude Providers](https://promptfoo.dev/docs/providers/anthropic)
+That comparison has three logical target evaluations: two sent to Anthropic and one to AWS Bedrock. The local exact-match check can fail if a correct response includes explanatory text. The comparison does not grade the quality of hidden reasoning.

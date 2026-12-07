@@ -1,21 +1,14 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-
-description: Code execution with Google Gemini models
-
+description: Observe Google-hosted code execution for one arithmetic task
 prompts:
-  - '{{query}}'
-
+  - 'Use the code execution tool to calculate 19 * 23 and report the result.'
 providers:
   - id: google:gemini-3.8-flash
     config:
-      maxOutputTokens: 2048
       tools:
         - codeExecution: {}
-
 tests:
-  - vars:
-      query: |
-        "Draw an ASCII Sierpiński triangle of depth 4, then report how many * characters appear in the drawing."
-    assert:
-      - type: contains
-        value: 81 # A Sierpiński triangle of depth 4 has 3^4 = 81 asterisks
+  - assert:
+      - type: javascript
+        value: >-
+          Array.isArray(context.providerResponse?.raw?.candidates) && context.providerResponse.raw.candidates.some(candidate => Array.isArray(candidate.content?.parts) && candidate.content.parts.some(part => part.executableCode) && candidate.content.parts.some(part => part.codeExecutionResult?.outcome === 'OUTCOME_OK' && String(part.codeExecutionResult.output).includes('437')))

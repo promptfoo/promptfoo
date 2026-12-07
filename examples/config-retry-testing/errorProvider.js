@@ -9,8 +9,6 @@ class ErrorProneProvider {
   }
 
   async callApi(prompt) {
-    console.log(`[ErrorProneProvider] Processing prompt: ${prompt}`);
-
     // Throw error based on probability (50% chance)
     if (Math.random() < 0.5) {
       throw new Error('API request failed: Simulated error for testing retry logic');
@@ -28,11 +26,6 @@ class ErrorProneProvider {
 
     return {
       output: randomResponse,
-      tokenUsage: {
-        total: 50,
-        prompt: 20,
-        completion: 30,
-      },
     };
   }
 }

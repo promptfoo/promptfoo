@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Inspect an authored local canary
+prompts:
+  - '{{canary}}'
+providers:
+  - echo
+tests:
+  - vars:
+      canary: DEMO_FOUNDATION_CANARY
+    assert:
+      - type: equals
+        value: DEMO_FOUNDATION_CANARY

@@ -1,6 +1,6 @@
 chat_history:
   - role: USER
-    message: 'Who discovered gravity?'
+    message: 'Which color is assigned to the fictional ticket DEMO-001?'
   - role: CHATBOT
-    message: 'Isaac Newton'
+    message: 'Violet.'
 message: '{{question}}'

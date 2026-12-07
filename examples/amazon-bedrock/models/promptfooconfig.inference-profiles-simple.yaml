@@ -55,4 +55,4 @@ defaultTest:
     - type: not-contains
       value: 'I cannot'
     - type: javascript
-      value: output.length >= 50
+      value: typeof output === 'string' && output.length >= 50

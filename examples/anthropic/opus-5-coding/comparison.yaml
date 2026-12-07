@@ -1,0 +1,14 @@
+providers:
+  - id: anthropic:messages:claude-opus-5-5
+    label: opus-5-5-low
+    config: { effort: low, max_tokens: 16000, showThinking: false }
+  - id: anthropic:messages:claude-opus-5
+    label: opus-5-xhigh
+    config: { effort: xhigh, max_tokens: 16000, showThinking: false }
+  - id: anthropic:messages:claude-opus-4-8
+    label: opus-4-8-xhigh
+    config:
+      thinking: { type: adaptive }
+      effort: xhigh
+      max_tokens: 16000
+      showThinking: false

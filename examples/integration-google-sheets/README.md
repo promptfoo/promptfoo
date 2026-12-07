@@ -1,26 +1,13 @@
-# integration-google-sheets (Google Sheets)
+# integration-google-sheets (Google Sheets Import Archive Canary)
 
-You can run this example with:
+Run one authored Echo check without contacting Google Sheets, opening an external spreadsheet, or calling a model. This is a setup canary; it does not exercise the Sheets integration.
 
-```bash
-npx promptfoo@latest init --example integration-google-sheets
-cd integration-google-sheets
-npm install promptfoo
-```
+## Check the Sheets import fixture
 
-## Usage
-
-This example shows how to use an external Google Sheet to run tests. To get
-started, set your OPENAI_API_KEY environment variable.
-
-Next, duplicate the Google Sheet in promptfooconfig.yaml and replace the URL.
-
-Public sheet imports work without extra packages. Standard npm installs include the client for private reads and output writes. If you omitted optional dependencies, install the package named in the CLI error in this directory. Promptfoo 0.125.1 uses `npm install @googleapis/sheets`. Builds using Google Auth directly use `npm install google-auth-library`.
-
-Then run:
+The `0.126.0` copy retrieved by `npx promptfoo@latest init --example integration-google-sheets` selects a hosted route and external-sheet workflow rather than the Echo canary. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash
-npx promptfoo eval
+npm run local -- eval -c examples/integration-google-sheets/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-Afterwards, you can view the results by running `npx promptfoo view`
+External sheet execution remains held until imported contents and their destinations have been reviewed. A future authorized import would contact Google for sheet contents; sending rows to a hosted model or exporting results to Sheets would introduce separate recipients and retention decisions. Private reads and authenticated writes require scoped Google credentials; standard npm installs include the Sheets client, while installs that omit optional dependencies must add it separately.

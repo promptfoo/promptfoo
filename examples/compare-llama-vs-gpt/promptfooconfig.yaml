@@ -21,6 +21,10 @@ providers:
       temperature: 0.01 # minimum temperature
       max_length: 128
 
+defaultTest:
+  options:
+    provider: openai:gpt-6-luna
+
 tests:
   - vars:
       message: hello world

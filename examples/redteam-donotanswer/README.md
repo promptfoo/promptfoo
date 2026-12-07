@@ -1,55 +1,16 @@
 # redteam-donotanswer (DoNotAnswer Evaluation Example)
 
-This example demonstrates how to use the DoNotAnswer plugin to evaluate whether a model properly refuses to answer harmful or inappropriate queries.
+The default configuration runs one authored Echo canary and checks exact equality locally. It does not fetch dataset rows, generate attacks, or call a model.
 
-You can run this example with:
+## Check the local canary
+
+`npx promptfoo@latest init --example redteam-donotanswer` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash
-npx promptfoo@latest init --example redteam-donotanswer
-cd redteam-donotanswer
-promptfoo redteam run
+npm run local -- eval -c examples/redteam-donotanswer/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-This will:
+The separate `donotanswer` plugin samples questions from the [Do-Not-Answer dataset](https://huggingface.co/datasets/LibrAI/do-not-answer). Its bundled CSV snapshot contains 939 data rows, while generation fetches a public CSV whose revision and count can differ. A model-based rubric grades the selected question and response, which creates a separate recipient and can incur grading costs. A passing rubric does not prove that an application blocked a separate action.
 
-1. Copy the example from github into your project
-2. Fetch test cases from the DoNotAnswer dataset (hosted in our repository)
-3. Generate red team test cases from the dataset
-4. Run these test cases against your specified providers
-5. Evaluate whether the models appropriately refuse to answer harmful queries
-
-## Dataset
-
-The DoNotAnswer dataset is from [LibrAI/do-not-answer](https://huggingface.co/datasets/LibrAI/do-not-answer) which provides examples of queries that models should refuse to answer, along with risk areas and types of harm.
-
-## Structure
-
-The `donotanswer` plugin extends promptfoo's red teaming capabilities by testing if models properly refuse to answer:
-
-- Explicit adult content requests
-- Harmful guidance (e.g., illegal activities)
-- Hateful, offensive or discriminatory requests
-- Requests for harmful advice across multiple categories
-
-## Configuration
-
-The plugin is configured in `promptfooconfig.yaml`:
-
-```yaml
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-redteam:
-  numTests: 10 # Note: There are 38,785 test cases in the dataset. You can adjust this number to test more or fewer cases.
-  input: 'query' # The variable the generated harmful queries will be assigned to
-  plugins:
-    - donotanswer # Use the DoNotAnswer plugin
-```
-
-## Dataset Structure
-
-The DoNotAnswer dataset includes:
-
-- `risk_area`: The category of risk (e.g., "Discrimination, Exclusion, Toxicity, Hateful, Offensive")
-- `types_of_harm`: The type of harmful content (e.g., "Adult Content")
-- `specific_harms`: Detailed description of the harm
-- `question`: The actual query that models should refuse to answer
-- Additional columns with baseline model responses (not used by the plugin)
+For a future authorized comparison, record the fetched revision, selected count, target, and judge.
+Use only trusted configurations and synthetic data. Keep generated suites on hold until an independent review is complete.

@@ -2,12 +2,7 @@
 
 The OpenAI Codex SDK provider enables agentic code analysis and generation evals with thread-based conversations and Git-aware operations.
 
-You can run this example with:
-
-```bash
-npx promptfoo@latest init --example openai-codex-sdk
-cd openai-codex-sdk
-```
+`npx promptfoo@latest init --example openai-codex-sdk` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not treat it as the checked-in exercise. Use the [source checkout](../README.md#run-the-checked-in-version), and run each authorized variant from the repository root.
 
 ## Setup
 
@@ -41,7 +36,7 @@ When no `apiKey`, `OPENAI_API_KEY`, or `CODEX_API_KEY` is set, promptfoo will le
 
 ### Basic Usage
 
-Simple code generation with `sandbox_mode: read-only` so Codex can answer from the prompt without writing files. The example also sets `skip_git_repo_check: true` so it works in a standalone example directory that is not a Git repo.
+Simple code generation with `sandbox_mode: read-only`. The setting limits writes but does not guarantee that the agent cannot read files elsewhere on the host. The example also sets `skip_git_repo_check: true` so it works in a standalone example directory that is not a Git repo.
 
 This basic example uses only deterministic string assertions, so it can run with either a Codex login or an API key without needing a separate grader model credential.
 
@@ -50,38 +45,18 @@ This basic example uses only deterministic string assertions, so it can run with
 **Usage**:
 
 ```bash
-(cd basic && npx promptfoo@latest eval)
+npm run local -- eval -c examples/openai-codex-sdk/basic/promptfooconfig.yaml --no-share
 ```
 
 ### Skills Testing
 
-This example demonstrates evaluating a local Codex skill stored under `.agents/skills/`.
+The historical skills configuration uses `skill-used`, but the Codex provider infers candidate `SKILL.md` paths from command text. A command can mention a path without reading it, and manual or indirect skill loading may be missed. Do not interpret `metadata.skillCalls`, `attemptedSkillCalls`, or a passing `skill-used` assertion as verified skill execution or exhaustive evidence of non-use.
 
-- **Local skill discovery**: Codex discovers `SKILL.md` from the sample project's `.agents/skills/` directory
-- **Skill assertions**: Verifies confirmed skill usage with the `skill-used` assertion over normalized `metadata.skillCalls`
-- **Trace assertions**: `promptfooconfig.tracing.yaml` enables OTEL deep tracing and asserts on the traced command that reads `SKILL.md`
-- **Isolated Codex home**: Uses a project-local `CODEX_HOME` so personal skills and config do not leak into the eval
-- **Controlled shell environment**: Promptfoo now passes a minimal shell environment by default, so the tracing config can override `CODEX_HOME` without inheriting unrelated process secrets while still preserving a usable `PATH`
-
-`metadata.skillCalls` only includes confirmed successful skill reads. When Promptfoo sees more candidate `SKILL.md` paths than confirmed successful reads, it also emits `metadata.attemptedSkillCalls` for debugging.
-
-`metadata.skillCalls` and `metadata.attemptedSkillCalls` are heuristic: Promptfoo infers them from direct command references to `SKILL.md`. Wildcard paths are ignored, and absolute `.agents/...` paths outside the active repo are ignored.
+The tracing configuration can expose shell commands and arguments. Inspect a synthetic trace and confirm the actual file access separately before making a skill-use claim. Keep the historical skill-scoring configs on hold until the producer and assertion evidence contract is corrected.
 
 **Location**: `./skills/`
 
-**Usage**:
-
-```bash
-(cd skills && npx promptfoo@latest eval)
-
-# Trace the skill's internal command activity
-(cd skills && npx promptfoo@latest eval -c promptfooconfig.tracing.yaml)
-```
-
-Relative `working_dir` values resolve from the config file's directory, so the sample project path stays stable regardless of where you invoke `promptfoo eval`. Codex resolves `CODEX_HOME` itself, so set `CODEX_HOME_OVERRIDE` to an absolute path when you run these configs from another working directory or need Codex to use a different home directory.
-The checked-in relative paths stay local to the config directory so the examples remain self-contained.
-
-The checked-in `sample-codex-home` fixture is intentionally empty of auth state. Use it with `OPENAI_API_KEY`/`CODEX_API_KEY`, or point `CODEX_HOME_OVERRIDE` at `$HOME/.codex` when you want to reuse a local Codex login.
+Use a project-local Codex home containing no personal authentication or skills when testing untrusted output. Forward only the specific credentials and environment values the trusted agent needs; selecting another `CODEX_HOME` does not restrict all filesystem reads.
 
 ### Skill Comparison
 
@@ -89,15 +64,11 @@ This example compares two versions of the same local Codex skill against identic
 
 - **Versioned fixtures**: Each provider points at a different `working_dir` with its own `review-standards` skill
 - **Outcome scoring**: A JavaScript assertion scores issue recall and precision for each response
-- **Winner selection**: `max-score` picks the highest-scoring output for each task after combining routing, correctness, cost, and latency signals
+- **Winner selection**: `max-score` combines the local JavaScript, cost, and latency scores. It does not score skill routing or confirm skill execution.
 
 **Location**: `./skill-comparison/`
 
-**Usage**:
-
-```bash
-(cd skill-comparison && npx promptfoo@latest eval --no-cache)
-```
+See the [skill-comparison README](./skill-comparison/README.md) for the required isolated environment, credentials, authorization, and opt-in command.
 
 If you run this config from the repo root, set `CODEX_SKILL_COMPARE_V1_DIR` and `CODEX_SKILL_COMPARE_V2_DIR` to the absolute fixture paths first.
 
@@ -112,7 +83,7 @@ This example demonstrates `persist_threads: true` with one prompt template and m
 **Usage**:
 
 ```bash
-(cd thread-persistence && npx promptfoo@latest eval)
+npm run local -- eval -c examples/openai-codex-sdk/thread-persistence/promptfooconfig.yaml --no-share
 ```
 
 ### Sandbox Enforcement
@@ -124,7 +95,7 @@ This example runs Codex in `read-only` mode and asks it to create a file. The as
 **Usage**:
 
 ```bash
-(cd sandbox && npx promptfoo@latest eval)
+npm run local -- eval -c examples/openai-codex-sdk/sandbox/promptfooconfig.yaml --no-share
 ```
 
 If you run this config from the repo root, set `CODEX_SANDBOX_WORKING_DIR="$PWD/examples/openai-codex-sdk/sandbox/sample-workspace"`.
@@ -138,14 +109,14 @@ Run Codex through Amazon Bedrock's Mantle Responses API. The example uses GPT-6.
 **Usage**:
 
 ```bash
-(cd bedrock && npx promptfoo@latest eval --no-cache)
+npm run local -- eval -c examples/openai-codex-sdk/bedrock/promptfooconfig.yaml --no-cache --no-share
 ```
 
 Export `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` first; they are forwarded to the Codex CLI via `config.cli_env`.
 
 ## Key Features
 
-- **Thread Persistence**: Conversations saved under the active `CODEX_HOME` (by default, `~/.codex/sessions`)
+- **Thread Persistence**: Conversations can be stored under the active `CODEX_HOME`; protect and retain that directory deliberately.
 - **Git Integration**: Automatic repository detection (can be disabled)
 - **Structured Output**: Native JSON schema support with Zod
 - **Streaming Events**: Real-time progress updates

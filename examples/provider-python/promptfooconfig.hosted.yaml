@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Opt in to one OpenAI response
+
+sharing: false
+prompts:
+  - Write one friendly greeting for a fictional kiosk.
+providers:
+  - file://hosted_provider.py
+tests:
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0

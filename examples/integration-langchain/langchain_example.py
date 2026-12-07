@@ -29,8 +29,8 @@ def main() -> int:
 
     try:
         result = math_chain.invoke({"question": sys.argv[1]})
-    except Exception as error:
-        print(f"Error invoking math chain: {error}", file=sys.stderr)
+    except Exception:
+        print("Error invoking math chain", file=sys.stderr)
         return 1
 
     print(result)

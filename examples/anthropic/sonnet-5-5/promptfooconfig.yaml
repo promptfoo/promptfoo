@@ -1,73 +1,34 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Claude Sonnet 5.5 with adaptive thinking vs. between_tools
-
+description: Compare Sonnet 5.5 thinking modes at equal effort
 prompts:
-  - |
-    {{task}}
-
+  - '{{task}}'
 providers:
-  # Omitting thinking uses the model's adaptive default.
   - id: anthropic:messages:claude-sonnet-5-5
-    label: sonnet-5.5-adaptive-high
+    label: adaptive-high
     config:
+      thinking: { type: adaptive }
       effort: high
       max_tokens: 8000
-
-  # No up-front thinking; accepted at effort high or below.
+      showThinking: false
   - id: anthropic:messages:claude-sonnet-5-5
-    label: sonnet-5.5-between-tools-medium
+    label: between-tools-high
     config:
-      effort: medium
-      thinking:
-        type: between_tools
+      thinking: { type: between_tools }
+      effort: high
       max_tokens: 8000
-
+      showThinking: false
 defaultTest:
   options:
-    provider: anthropic:messages:claude-sonnet-5-5
-
+    provider: anthropic:messages:claude-haiku-4-5
 tests:
-  # Multi-system bug diagnosis (intermittent failure)
   - vars:
       task: |
-        You're debugging a production issue where users can't log in. Here's what you know:
-
-        1. The frontend shows "Authentication failed" after username/password submission
-        2. Backend logs show successful JWT generation
-        3. Redis cache is returning stale session data
-        4. Database shows correct user credentials
-        5. The issue only affects 10% of login attempts
-        6. It started after deploying a load balancer configuration change
-
-        Propose likely causes and checks that would distinguish them. Explain how the
-        load balancer change could cause intermittent failures and suggest fixes.
+        Users intermittently see Authentication failed after a login attempt. Backend
+        logs show successful JWT generation; Redis sometimes returns stale session data;
+        stored credentials are correct. About 10% of attempts fail, starting after a
+        load-balancer configuration change. Propose plausible causes, checks that would
+        distinguish them, and fixes that follow from the findings. Do not assume a root
+        cause has already been established.
     assert:
-      - type: contains-any
-        value: ['load balancer', 'session', 'sticky', 'affinity', 'routing']
-        reason: Should discuss the load balancer or session state
       - type: llm-rubric
-        value: |
-          The response should:
-          1. Connect the load balancer change to a plausible session-routing or cache issue
-          2. Explain the intermittent failures without claiming an unverified root cause
-          3. Propose diagnostic checks and fixes for the causes it identifies
-
-  # Code generation with error handling and caching
-  - vars:
-      task: |
-        Write a Python function that first checks Redis for a user. On a cache miss,
-        fetch the user from a REST API; if that request times out or fails, query the
-        database. Cache a successful lookup in Redis for 5 minutes. Include type hints
-        and error handling.
-    assert:
-      - type: contains
-        value: 'def'
-        reason: Should include a Python function definition
-      - type: contains-any
-        value: ['try', 'except', 'raise']
-        reason: Should include error handling
-      - type: llm-rubric
-        value: |
-          The code should check Redis before fetching from the API, fall back to the
-          database on API errors, cache successful lookups for 300 seconds, and include
-          type hints and error handling.
+        value: The answer should connect the load-balancer change or stale session data to plausible intermittent failures, propose diagnostic checks that distinguish hypotheses, and make fixes conditional on those findings. It should not assert an unverified root cause.

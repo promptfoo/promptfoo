@@ -1,48 +1,17 @@
-# anthropic/mcp (Anthropic Messages + MCP tools)
+# anthropic/mcp (Anthropic Messages and MCP tools)
 
-This example wires Claude up to a [Model Context Protocol](https://modelcontextprotocol.io) server through the Anthropic Messages provider. Promptfoo exposes the MCP server's tools to Claude, executes any `tool_use` blocks the model emits, and feeds the `tool_result` back into the conversation until Claude produces a final reply.
+Release retrieval is on hold: `npx promptfoo@latest init --example anthropic/mcp` fetches the installed CLI version’s Git tag, then falls back to `main`; it does not copy this checkout. The reviewed 0.126.0 release downloads a live Anthropic/DeepWiki MCP configuration instead of this checkout’s canary. Do not initialize or evaluate that released copy until those acquisition and execution conditions have been reviewed.
+
+## Check the MCP fixture
+
+This example is on hold as a live integration. The previous configuration connected Claude to a public DeepWiki MCP server; tool discovery and calls could disclose queries or model-selected arguments to that server, while prompts and tool results went to Anthropic. An MCP-enabled run can make multiple billable model requests.
+
+Do not run a copied configuration with credentials until you have reviewed the exact model, MCP destination, allowed tools, arguments, and retention. A local stdio MCP server runs code on your machine and may inherit the parent environment; a filesystem path or tool allowlist does not sandbox it or make it read-only. Pin and inspect dependencies before installation, use a disposable workspace without secrets, and approve only the tools needed for your test.
+
+For an authorized integration, consult the [Anthropic MCP provider documentation](https://www.promptfoo.dev/docs/providers/anthropic/#model-context-protocol-mcp). Cache controls do not disable eval-result storage or Cloud sharing; use `--no-share` for a reviewed eval that must not be uploaded automatically.
+
+The checked-in default is one Echo equality check. It does not start MCP, contact Anthropic, or execute a tool. After installing the repository’s reviewed dependencies, [run the checked-in version](../../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash
-npx promptfoo@latest init --example anthropic/mcp
-cd anthropic/mcp
+npm run local -- eval -c examples/anthropic/mcp/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
-
-## Setup
-
-```bash
-export ANTHROPIC_API_KEY=sk-ant-...
-npx promptfoo@latest eval
-```
-
-The bundled config uses the public [deepwiki MCP server](https://mcp.deepwiki.com/) so the example works out of the box without installing anything. To swap in your own server, replace the `mcp` block:
-
-```yaml
-mcp:
-  enabled: true
-  # Local stdio server
-  server:
-    command: npx
-    args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp/workspace']
-  # …or remote SSE / streamable HTTP
-  # servers:
-  #   - name: my-server
-  #     url: https://example.com/mcp
-```
-
-## What it demonstrates
-
-- **Tool discovery**: Tools exposed by the MCP server are forwarded to Claude alongside any inline `tools` you define.
-- **Multi-round execution**: When Claude returns a `tool_use` block matching an MCP tool, promptfoo invokes the tool with the model's arguments and appends a `tool_result` on the next user turn. The loop continues until Claude returns text — bounded by `max_tool_calls` (default `8`).
-- **Error pass-through**: Tool errors come back as `tool_result` blocks with `is_error: true` so Claude can recover or report the failure.
-- **Mixed tool handling**: Non-MCP tools (regular function-calling tools, or built-ins like `web_search`) fall through to the existing tool-use output without being auto-executed.
-
-## Caching
-
-Promptfoo's disk response cache is **skipped automatically** when `mcp.enabled` is `true`, because tool results can vary between runs. Use `max_tool_calls` to bound the per-request cost.
-
-## See also
-
-- [Anthropic provider docs](https://promptfoo.dev/docs/providers/anthropic/#model-context-protocol-mcp)
-- [MCP integration guide](https://promptfoo.dev/docs/integrations/mcp/) — full server configuration (auth, timeouts, multi-server)
-- [examples/openai-mcp](../../openai-mcp/) — the same pattern via the OpenAI Responses API
-- [examples/simple-mcp](../../simple-mcp/) — testing an MCP server directly without an LLM provider

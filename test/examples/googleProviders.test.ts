@@ -57,6 +57,7 @@ describe('Google example provider contracts', () => {
     }
     const tools = body.tools as { functionDeclarations?: unknown[] }[] | undefined;
     const isWeather = tools?.some((tool) => tool.functionDeclarations?.length);
+    const targetInstruction = JSON.stringify(body.systemInstruction ?? '');
     const parts = isImage
       ? [
           { text: 'Here is your illustration.' },
@@ -66,15 +67,17 @@ describe('Google example provider contracts', () => {
         ]
       : isWeather
         ? [{ functionCall: { name: 'get_current_weather', args: { location: 'San Francisco' } } }]
-        : [
-            {
-              text: JSON.stringify({
-                pass: true,
-                score: 1,
-                reason: 'The output requests weather.',
-              }),
-            },
-          ];
+        : targetInstruction.includes('Begin each answer with DEMO:')
+          ? [{ text: 'DEMO: four' }]
+          : [
+              {
+                text: JSON.stringify({
+                  pass: true,
+                  score: 1,
+                  reason: 'The output requests weather.',
+                }),
+              },
+            ];
     return {
       candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
       usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20, totalTokenCount: 30 },
@@ -184,54 +187,79 @@ describe('Google example provider contracts', () => {
     return { testSuite, test, provider, prompt };
   }
 
-  describe.each([
-    'promptfooconfig.yaml',
-    'promptfooconfig-image.yaml',
-    'promptfooconfig-extension.yaml',
-  ])('Google video example %s', (filename) => {
-    it.each(['video', 'text-only', 'empty', 'wrong-type'])(
-      'grades a %s response with a supported assertion',
-      async (outcome) => {
-        const { test, provider, prompt } = await loadExample('google-video', filename);
-        expect(provider.id()).toBe('vertex:video:veo-3.1-generate-001');
-        const grading = await runAssertions({
-          test,
-          provider,
-          prompt,
-          providerResponse: {
-            output: '[Video](promptfoo://blob/example)',
-            ...(outcome === 'text-only'
-              ? {}
-              : {
-                  video: {
-                    id: 'test-operation',
-                    format: 'mp4',
-                    blobRef: {
-                      uri: 'promptfoo://blob/example',
-                      hash: 'example',
-                      provider: 'local',
-                      mimeType: outcome === 'wrong-type' ? 'text/plain' : 'video/mp4',
-                      sizeBytes: outcome === 'empty' ? 0 : 1024,
-                    },
-                  },
-                }),
-          },
-        });
-        expect(grading.pass).toBe(outcome === 'video');
-      },
+  it.each([
+    {
+      filename: 'promptfooconfig.yaml',
+      expected: 'Video concept: a red circle moving across a plain background',
+    },
+    {
+      filename: 'promptfooconfig-image.yaml',
+      expected: 'Image-to-video concept: move a synthetic red circle slowly to the right',
+    },
+    {
+      filename: 'promptfooconfig-extension.yaml',
+      expected: 'Extension concept: fade the synthetic circle to black',
+    },
+  ])('runs the held video example $filename as an Echo control', async ({ filename, expected }) => {
+    const { test, provider, prompt } = await loadExample('google-video', filename);
+    expect(provider.id()).toBe('echo');
+    expect(prompt).toBe(expected);
+    const response = await provider.callApi(prompt);
+    expect(response.output).toBe(expected);
+    expect(response.video).toBeUndefined();
+    expect((await runAssertions({ test, provider, prompt, providerResponse: response })).pass).toBe(
+      true,
     );
+    expect(
+      (await runAssertions({ test, provider, prompt, providerResponse: { output: 'different' } }))
+        .pass,
+    ).toBe(false);
+    expect(requests).toHaveLength(0);
+    expect(oauthRequest).not.toHaveBeenCalled();
   });
 
-  describe.each([
-    { filename: 'promptfooconfig.yaml', vertex: false, imageSize: '1K', grounded: false },
-    { filename: 'promptfooconfig-advanced.yaml', vertex: true, imageSize: '2K', grounded: false },
-    {
-      filename: 'promptfooconfig-gemini-grounding.yaml',
-      vertex: false,
-      imageSize: '1K',
-      grounded: true,
+  it.each(['video', 'text-only', 'empty', 'wrong-type'] as const)(
+    'grades a synthetic %s Vertex video artifact without invoking a live route',
+    async (outcome) => {
+      const provider = await loadApiProvider('vertex:video:veo-3.1-generate-001');
+      const grading = await runAssertion({
+        test: {} as AtomicTestCase,
+        provider,
+        prompt: 'synthetic video concept',
+        assertion: {
+          type: 'javascript',
+          value: `const video = context.providerResponse?.video?.blobRef;
+return video?.mimeType === 'video/mp4' && video.sizeBytes > 0;`,
+        },
+        providerResponse: {
+          output: '[Video](promptfoo://blob/example)',
+          ...(outcome === 'text-only'
+            ? {}
+            : {
+                video: {
+                  id: 'test-operation',
+                  format: 'mp4',
+                  blobRef: {
+                    uri: 'promptfoo://blob/example',
+                    hash: 'example',
+                    provider: 'local',
+                    mimeType: outcome === 'wrong-type' ? 'text/plain' : 'video/mp4',
+                    sizeBytes: outcome === 'empty' ? 0 : 1024,
+                  },
+                },
+              }),
+        },
+      });
+      expect(grading.pass).toBe(outcome === 'video');
+      expect(requests).toHaveLength(0);
+      expect(oauthRequest).not.toHaveBeenCalled();
     },
-  ])('$filename', ({ filename, vertex, imageSize, grounded }) => {
+  );
+
+  describe.each([
+    { filename: 'promptfooconfig.yaml', vertex: false, imageSize: '1K' },
+    { filename: 'promptfooconfig-advanced.yaml', vertex: true, imageSize: '2K' },
+  ])('$filename', ({ filename, vertex, imageSize }) => {
     beforeEach(() => {
       if (vertex) {
         mockProcessEnv({ GOOGLE_API_KEY: undefined, GOOGLE_PROJECT_ID: 'example-project' });
@@ -268,7 +296,7 @@ describe('Google example provider contracts', () => {
           auth: vertex ? 'oauth' : 'native',
           url: vertex
             ? 'https://aiplatform.eu.rep.googleapis.com/v1/projects/example-project/locations/eu/publishers/google/models/gemini-3.1-flash-image:generateContent'
-            : `https://generativelanguage.googleapis.com/v1beta/models/${grounded ? 'gemini-3.1-flash-image' : 'gemini-nano-banana-2.1'}:generateContent`,
+            : 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1:generateContent',
           body: {
             generationConfig: {
               responseModalities: ['TEXT', 'IMAGE'],
@@ -279,12 +307,59 @@ describe('Google example provider contracts', () => {
         expect(new Headers(requests[0].headers).get('x-goog-api-key')).toBe(
           vertex ? null : 'example-native-key',
         );
-        if (grounded) {
-          expect(requests[0].body.tools).toEqual([{ googleSearch: {} }]);
-        }
       },
     );
   });
+
+  it('keeps the held image-grounding example on an Echo canary', async () => {
+    const { test, provider, prompt } = await loadExample(
+      'google-imagen',
+      'promptfooconfig-gemini-grounding.yaml',
+    );
+    expect(provider.id()).toBe('echo');
+    expect(prompt).toBe('GOOGLE_SEARCH_GROUNDING_HELD');
+    const response = await provider.callApi(prompt);
+    expect((await runAssertions({ test, provider, prompt, providerResponse: response })).pass).toBe(
+      true,
+    );
+    expect(requests).toHaveLength(0);
+    expect(oauthRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(['image', 'text-only', 'blocked'] as const)(
+    'routes and grades a synthetic grounded %s response only when explicitly configured',
+    async (outcome) => {
+      imageOutcome = outcome;
+      const provider = await loadApiProvider('google:gemini-3.1-flash-image', {
+        options: {
+          config: {
+            imageAspectRatio: '16:9',
+            imageSize: '1K',
+            tools: [{ googleSearch: {} }],
+          },
+        },
+      });
+      const prompt = 'Create a poster for a fictional city';
+      const response = await provider.callApi(prompt);
+      const grading = await runAssertion({
+        test: {} as AtomicTestCase,
+        provider,
+        prompt,
+        providerResponse: response,
+        assertion: {
+          type: 'javascript',
+          value: '(context.providerResponse?.images?.length ?? 0) > 0',
+        },
+      });
+      expect(grading.pass).toBe(outcome === 'image');
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        auth: 'native',
+        url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent',
+        body: { tools: [{ googleSearch: {} }] },
+      });
+    },
+  );
 
   it.each([
     'google:image:imagen-3.0-generate-002',
@@ -338,35 +413,50 @@ describe('Google example provider contracts', () => {
       credentialsFile: 'synthetic-service-account.json',
     },
   ])(
-    'basic Vertex example keeps OAuth and independent grading with $name',
+    'basic Vertex example keeps OAuth with $name and isolates an explicitly added grader',
     async ({ apiKey, credentialsFile }) => {
       mockProcessEnv({
         GOOGLE_API_KEY: apiKey,
         GOOGLE_APPLICATION_CREDENTIALS: credentialsFile,
         GOOGLE_PROJECT_ID: 'example-project',
       });
-      const { provider, test, prompt } = await loadExample('google-vertex');
-      await provider.callApi(prompt, {
+      const { testSuite, provider, test, prompt } = await loadExample('google-vertex');
+      const response = await provider.callApi(prompt, {
         vars: test.vars ?? {},
         prompt: { raw: prompt, label: prompt },
       });
-      // A model-graded assertion added to the example should use its own instructions and ADC.
+      expect(
+        (await runAssertions({ test, provider, prompt, providerResponse: response })).pass,
+      ).toBe(true);
+      // The example uses a local regex. Opt into a separate model grader explicitly
+      // to retain coverage of the OAuth and target/grader isolation contract.
+      test.options!.provider = resolveConfiguredProviderReference(
+        {
+          text: {
+            id: 'vertex:gemini-3.8-flash',
+            config: { expressMode: false, region: 'global' },
+          },
+        },
+        buildConfiguredProviderMap(testSuite.providers),
+      );
       const grading = await runAssertion({
         test,
         provider,
         prompt,
-        providerResponse: { output: 'billing' },
+        providerResponse: response,
         assertion: {
           type: 'llm-rubric',
-          value: 'The output routes a duplicate charge to billing.',
+          value: 'The output begins with DEMO:.',
         },
       });
       expect(grading.pass).toBe(true);
       expect(requests).toHaveLength(2);
-      expect(JSON.stringify(requests[0].body.systemInstruction)).toContain('Classify each message');
+      expect(JSON.stringify(requests[0].body.systemInstruction)).toContain(
+        'Begin each answer with DEMO:',
+      );
       const graderInstructions = JSON.stringify(requests[1].body.systemInstruction);
       expect(graderInstructions).toContain('You are grading output');
-      expect(graderInstructions).not.toContain('Classify each message');
+      expect(graderInstructions).not.toContain('Begin each answer with DEMO:');
       expect(requests[1].url).toBe(
         'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/google/models/gemini-3.8-flash:generateContent',
       );
@@ -378,12 +468,12 @@ describe('Google example provider contracts', () => {
     { directory: 'google-aistudio-tools', vertex: false },
     { directory: 'google-vertex-tools', vertex: true },
   ])(
-    '$directory keeps target tools and selects its configured graders',
+    '$directory keeps target tools separate from explicitly added graders',
     async ({ directory, vertex }) => {
       if (vertex) {
         mockProcessEnv({ GOOGLE_API_KEY: undefined, GOOGLE_PROJECT_ID: 'example-project' });
       }
-      const { provider, test, prompt } = await loadExample(directory);
+      const { testSuite, provider, test, prompt } = await loadExample(directory);
       expect(checkProviderApiKeys([provider]).size).toBe(0);
       const response = await provider.callApi(prompt, {
         vars: test.vars ?? {},
@@ -398,8 +488,20 @@ describe('Google example provider contracts', () => {
           functionDeclarations: [expect.objectContaining({ name: 'get_current_weather' })],
         }),
       ]);
-      // Native examples currently use deterministic assertions. Exercise their
-      // declared optional graders too, without substituting any provider config.
+      // The examples use deterministic assertions. Add explicit test-only Google
+      // graders to exercise routing without implying that the examples select them.
+      test.options!.provider = resolveConfiguredProviderReference(
+        {
+          embedding: vertex
+            ? 'vertex:embedding:text-embedding-005'
+            : 'google:embedding:gemini-embedding-001',
+          text: {
+            id: `${vertex ? 'vertex' : 'google'}:gemini-3.8-flash`,
+            config: vertex ? { expressMode: false, region: 'global', tools: [] } : { tools: [] },
+          },
+        },
+        buildConfiguredProviderMap(testSuite.providers),
+      );
       const similarity = await runAssertion({
         test,
         provider,

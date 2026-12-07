@@ -5,7 +5,7 @@ prompts:
   - '{{query}}'
 
 providers:
-  - id: n8n:https://your-n8n-instance.com/webhook/your-agent-id
+  - id: n8n:https://n8n.example.invalid/webhook/your-agent-id
     config:
       headers:
         Authorization: 'Bearer {{env.N8N_API_KEY}}'
@@ -39,5 +39,5 @@ tests:
       query: I need help resetting my password
       userId: test-user-3
     assert:
-      - type: llm-rubric
-        value: The response should acknowledge the request and provide clear next steps
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0

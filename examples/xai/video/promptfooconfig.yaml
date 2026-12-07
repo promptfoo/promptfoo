@@ -1,19 +1,13 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: xAI Grok Imagine Video Generation
-
-providers:
-  - id: xai:video:grok-imagine-video
-    config:
-      duration: 3
-      aspect_ratio: '16:9'
-      resolution: '720p'
-
+description: xAI video prompt dry run
+sharing: false
 prompts:
-  - 'Generate a video of: {{scene}}'
-
+  - 'Video concept: {{scene}}'
+providers:
+  - echo
 tests:
   - vars:
-      scene: a red ball bouncing
+      scene: a red ball bouncing on a plain background
     assert:
-      - type: cost
-        threshold: 1.0
+      - type: equals
+        value: 'Video concept: a red ball bouncing on a plain background'

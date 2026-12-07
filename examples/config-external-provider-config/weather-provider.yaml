@@ -1,0 +1,18 @@
+id: openai:chat:gpt-6-luna
+config:
+  reasoning_effort: none
+  tools:
+    - type: function
+      function:
+        name: get_current_weather
+        description: Get the current weather for a location.
+        parameters:
+          type: object
+          properties:
+            location:
+              type: string
+            unit:
+              type: string
+              enum: [celsius, fahrenheit]
+          required: [location]
+  tool_choice: required

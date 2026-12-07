@@ -1,138 +1,39 @@
-# provider-python (Python Provider)
+# provider-python (Custom Python provider)
 
-This example demonstrates how to create a custom Python provider for promptfoo that integrates with the OpenAI API.
+The checked-in default calls a trusted local `provider.py` script once, checks its scripted response, and needs no model or grader credential. Python provider code runs with the host process’s filesystem, environment, and network permissions; it is not sandboxed.
 
-You can run this example with:
+## Inspect the local provider fixture
+
+Retrieve a released copy for separate inspection:
 
 ```bash
 npx promptfoo@latest init --example provider-python
-cd provider-python
 ```
 
-## Overview
+`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. That can produce 12 target rows and up to eight grading attempts, in addition to executing configuration helpers. Do not run that released copy as the scripted default or assume its compatibility has been verified.
 
-The Python provider allows you to use Python code as a provider in promptfoo evaluations. This is useful when you need to:
-
-1. Call APIs from Python libraries
-2. Implement custom logic before or after calling LLMs
-3. Process responses in specific ways
-4. Track token usage and other metrics
-
-## Environment Variables
-
-This example requires the following environment variable:
-
-- `OPENAI_API_KEY` - Your OpenAI API key
-
-You can set this in a `.env` file or directly in your environment.
-
-## Requirements
-
-- Python 3.10 or later
-- The example dependencies installed in a virtual environment:
-
-On macOS or Linux:
+Install Python 3.10 or later and complete the [checkout setup](../README.md#run-the-checked-in-version). From the repository root, run:
 
 ```bash
-python -m venv venv
-source venv/bin/activate
-python -m pip install -r requirements.txt
+npm run local -- eval -c examples/provider-python/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-On Windows PowerShell:
-
-```powershell
-python -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:PROMPTFOO_PYTHON = (Resolve-Path .\venv\Scripts\python.exe).Path
-```
-
-Use `npx.cmd` for the Promptfoo commands on Windows PowerShell.
-
-The AnyIO minimum includes fixes for TLS hostname validation and process-pool
-stderr handling. OpenAI 3 uses HTTPX2, whose dependencies already require the
-fixed h11 parser and idna versions and use the system certificate trust store.
-OpenAI manages those transitive dependencies.
-
-Run the dependency regression check after installation. On macOS/Linux:
+For the optional hosted adapter and dependency regression checks, install the checked-in requirements in a virtual environment. On macOS or Linux, from the repository root:
 
 ```bash
-python -m unittest discover -s . -p '*_test.py'
+python3 -m venv .venv-provider-python
+source .venv-provider-python/bin/activate
+python -m pip install -r examples/provider-python/requirements.txt
+export PROMPTFOO_PYTHON="$(pwd)/.venv-provider-python/bin/python"
+python -m unittest discover -s examples/provider-python -p '*_test.py'
 ```
 
-On Windows PowerShell:
+On Windows PowerShell, use `.\.venv-provider-python\Scripts\python.exe` for installation and tests, and set `PROMPTFOO_PYTHON` to that executable. The requirements and regression checks cover the example’s SDK and transport dependencies.
 
-```powershell
-.\venv\Scripts\python.exe -m unittest discover -s . -p '*_test.py'
-```
-
-CI runs these checks on Python 3.10 and 3.14, covering both an upgrade from older
-transport packages and a fresh installation.
-
-## Files
-
-- `provider.py` - The Python provider implementation that calls OpenAI's API
-- `promptfooconfig.yaml` - Configuration for promptfoo evaluation with proper YAML schema reference
-- `configs/` directory:
-  - `fileConfig.yaml` - YAML configuration for model settings
-  - `fileConfig.js` - JavaScript configuration for formatting options
-  - `fileConfig.py` - Python configuration for additional parameters
-
-## Implementation Details
-
-The Python provider is defined in `provider.py` and includes:
-
-1. A `call_api` function that makes API calls to OpenAI
-2. Token usage extraction from the API response
-3. Multiple sample functions showing different ways to call the API
-
-By default, the example is configured to use `gpt-4.1-mini` model, but you can modify it to use other models as needed.
-
-## Expected Output
-
-When you run this example, you'll see:
-
-1. The prompts being submitted to your Python provider
-2. Responses from the OpenAI API
-3. Token usage statistics for each completion
-4. Evaluation results in a table format
-
-## File Reference Configuration
-
-The example demonstrates how to load configuration values from external files using the `file://` protocol directly in the `promptfooconfig.yaml` file. It shows three main file types:
-
-1. **YAML file** (`configs/fileConfig.yaml`): Contains model settings like temperature and max tokens
-2. **JavaScript file** (`configs/fileConfig.js`): Provides formatting options through a function export
-3. **Python file** (`configs/fileConfig.py`): Supplies additional parameters through a Python function
-
-The provider supports loading from:
-
-- JSON files (`.json`)
-- YAML files (`.yaml`, `.yml`)
-- JavaScript files (`.js`, `.mjs`, `.ts`, `.cjs`)
-- Python files (`.py`)
-- Text files (`.txt`, `.md`)
-
-You can see how this works in the `promptfooconfig.yaml` file:
-
-```yaml
-providers:
-  - id: 'file://provider.py:call_api'
-    config:
-      # YAML
-      settings: 'file://configs/fileConfig.yaml'
-      # JavaScript file
-      formatting: 'file://configs/fileConfig.js:getFormatConfig'
-      nested: # Python file
-        parameters: 'file://configs/fileConfig.py:get_params'
-```
-
-Run the example with:
+Only after reviewing the OpenAI recipient and billing, set `OPENAI_API_KEY` privately and opt into the separate checked-in hosted config from the repository root:
 
 ```bash
-npx promptfoo@latest eval
+npm run local -- eval -c examples/provider-python/promptfooconfig.hosted.yaml --no-share --no-cache --no-write
 ```
 
-## Learn More
-
-For more information on creating custom providers, see the [promptfoo documentation](https://promptfoo.dev/docs/providers/python/).
+That adapter sends one synthetic prompt to OpenAI GPT-6 Luna through the pinned Responses endpoint, requests `store:false`, and disables SDK retries. Its local assertion checks only for nonblank output. Charges, provider retention, and CLI telemetry can still apply; missing usage is unmeasured, not zero. See the [Python provider guide](https://www.promptfoo.dev/docs/providers/python/).

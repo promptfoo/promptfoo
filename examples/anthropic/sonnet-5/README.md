@@ -1,53 +1,27 @@
-# anthropic/sonnet-5 (Claude Sonnet 5 Agentic Reasoning)
+# anthropic/sonnet-5 (Investigate a login failure with Sonnet 5)
 
-This example exercises Claude Sonnet 5 on agentic reasoning and coding tasks using the `high` effort level with adaptive thinking.
+Ask Sonnet 5 at high effort to investigate intermittent login failures reported after a load-balancer change. The rubric rewards testable hypotheses and fixes that follow from diagnostic findings; the supplied facts do not establish one root cause.
 
-You can run this example with:
+## Run the Sonnet 5 eval
+
+The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash
 npx promptfoo@latest init --example anthropic/sonnet-5
-cd sonnet-5
 ```
 
-## What This Tests
-
-Claude Sonnet 5 is the Claude 5-generation Sonnet — built to be Anthropic's most agentic Sonnet, with capability approaching Opus 4.8 at Sonnet pricing and a 1M-token context window. This example evaluates:
-
-- **Multi-system bug diagnosis** of an intermittent production failure
-- **Production-quality code generation** with error handling and caching
-
-## Working with Sonnet 5
-
-- **Adaptive thinking is on by default.** Omitting `thinking` still lets the model decide when and how much to reason. This example sets `thinking: { type: adaptive }` explicitly; use `thinking: { type: disabled }` to turn thinking off.
-- **`effort` tunes the cost/performance tradeoff.** Sonnet 5 supports `low`, `medium`, `high`, `xhigh`, and `max`. `high` is a good cost-efficient default; step up to `xhigh`/`max` for the hardest work and pair high effort with a large `max_tokens`.
-- **Sampling controls are managed for you.** Sonnet 5 rejects `temperature`, `top_p`, and `top_k` at the model level; promptfoo omits them automatically (don't set them in config).
-- **Pricing.** $2/$10 per million input/output tokens. Anthropic made these rates permanent; only set `inputCost`/`outputCost` when you intentionally override provider pricing. The full 1M-token context has no long-context surcharge.
-
-## Running the Example
+After the [checkout setup](../../README.md#run-the-checked-in-version), set `ANTHROPIC_API_KEY` privately and run from the repository root:
 
 ```bash
-# Set your API key
-export ANTHROPIC_API_KEY=your_api_key_here
-
-# Run the evaluation
-npx promptfoo@latest eval
-
-# View results
-npx promptfoo@latest view
+npm run local -- eval -c examples/anthropic/sonnet-5/promptfooconfig.yaml --no-cache --no-share
 ```
 
-## Other providers
+An uncached run normally makes one Sonnet target request and one separate Haiku 4.5 grading request to Anthropic, before retries. `showThinking: false` keeps any returned thinking summary out of the surfaced answer and the rubric input; it does not mean Anthropic did not generate or process thinking. Thinking and the answer share the output-token budget. `--no-cache` avoids Promptfoo response-cache reuse; evaluation results can still be written locally.
 
-Sonnet 5 is also reachable through:
+To add the authored cache-aside coding task, merge the extra test file:
 
-- AWS Bedrock — `bedrock:us.anthropic.claude-sonnet-5` (or `bedrock:converse:us.anthropic.claude-sonnet-5`)
-- Google Vertex — `vertex:claude-sonnet-5` with `config.region: global` (verified working; regional endpoints depend on the quota provisioned for your GCP project)
-- Azure AI Foundry — point `anthropic:messages:claude-sonnet-5` at `https://<resource>.services.ai.azure.com/anthropic` via `apiBaseUrl`
+```bash
+npm run local -- eval -c examples/anthropic/sonnet-5/promptfooconfig.yaml examples/anthropic/sonnet-5/coding.yaml --no-cache --no-share
+```
 
-Across all four providers, promptfoo automatically omits the unsupported sampling parameters (`temperature`, `top_p`, `top_k`) for Sonnet 5. The Anthropic Messages provider — used directly and for Azure AI Foundry via `apiBaseUrl` — logs a one-time warning if you set them explicitly; the Bedrock and Vertex paths omit them silently.
-
-## Learn More
-
-- [Claude Sonnet 5 announcement](https://www.anthropic.com/news/claude-sonnet-5)
-- [Anthropic documentation](https://docs.anthropic.com)
-- [Promptfoo Anthropic provider docs](https://promptfoo.dev/docs/providers/anthropic)
+That expanded run has two targets and up to two Haiku grades. A rubric can review the code text; it does not execute the function or establish production readiness.

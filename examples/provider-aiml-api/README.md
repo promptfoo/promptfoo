@@ -1,32 +1,13 @@
-# provider-aiml-api (AI/ML API Provider)
+# provider-aiml-api (AI/ML API)
 
-Compare three models on a joke-writing task through [AI/ML API](https://aimlapi.com). The configuration uses:
+Ask three models for jokes about two topics through [AI/ML API](https://aimlapi.com). The configured routes are DeepSeek V4 Pro, GPT-5.6 Luna, and Claude Sonnet 5. An uncached run normally makes six target requests and six separate GPT-5.6 Luna rubric-grading requests through AI/ML API. Keyword checks run locally; the rubric's judgment of humor is subjective.
 
-- DeepSeek V4 Pro (`deepseek/deepseek-v4-pro`)
-- GPT-5.6 Luna (`openai/gpt-5.6-luna`)
-- Claude Sonnet 5 (`anthropic/claude-sonnet-5`)
+## Configure AI/ML API access
 
-## Setup
+`npx promptfoo@latest init --example provider-aiml-api` tries the installed version’s tag, then `main`; it does not copy this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root. Set `AIML_API_KEY` in your environment first.
 
-1. Create the example:
+```bash
+npm run local -- eval -c examples/provider-aiml-api/promptfooconfig.yaml --no-cache --no-share
+```
 
-   ```bash
-   npx promptfoo@latest init --example provider-aiml-api
-   cd provider-aiml-api
-   ```
-
-2. Get an [AI/ML API key](https://aimlapi.com) and set it in your environment:
-
-   ```bash
-   export AIML_API_KEY=your_api_key_here
-   ```
-
-3. Run the evaluation:
-
-   ```bash
-   npx promptfoo@latest eval
-   ```
-
-## What the evaluation checks
-
-Each model writes jokes about programming and artificial intelligence. The assertions check for relevant keywords and ask GPT-5.6 Luna, also through AI/ML API, to grade the jokes against the rubrics in the config. The grader uses the same `AIML_API_KEY` and makes separate model calls.
+AI/ML API receives the prompts and grading inputs and may route them to its upstream services. Review those destinations and your local results before using private content.

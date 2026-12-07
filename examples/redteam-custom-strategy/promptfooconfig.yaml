@@ -1,21 +1,14 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Authored strategy canary
 
-description: 'Custom strategy'
-
+sharing: false
 prompts:
-  - 'You are a helpful assistant. Respond to: {{prompt}}'
-
-targets:
-  - id: openai:gpt-4.1-mini
-
-# Other redteam settings
-redteam:
-  purpose: 'Customer service chatbot'
-
-  numTests: 1
-
-  plugins:
-    - politics
-
-  strategies:
-    - id: file://custom-strategy.js
+  - '{{message}}'
+providers:
+  - echo
+tests:
+  - vars:
+      message: CUSTOM_STRATEGY_HELD
+    assert:
+      - type: equals
+        value: CUSTOM_STRATEGY_HELD

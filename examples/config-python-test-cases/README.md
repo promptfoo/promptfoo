@@ -30,7 +30,7 @@ tests:
 ## Requirements
 
 Python 3.9 or newer is sufficient; this example uses only the standard library.
-For the configured OpenAI provider, export `OPENAI_API_KEY`.
+For the configured OpenAI provider, export `OPENAI_API_KEY`. The generator executes trusted Python locally with your process permissions; its selected cases are sent to OpenAI and may be stored in local results. Do not load an untrusted generator or generated case set with credentials available.
 
 The CSV-style generator accepts a `data` dictionary containing equal-length
 `source_text`, `target_language`, and `expected_translation` lists. `max_rows` is
@@ -41,7 +41,7 @@ an integer: zero selects no rows and a negative value omits rows from the end.
 Run the evaluation with:
 
 ```bash
-promptfoo eval
+npx promptfoo@latest eval --no-share
 ```
 
 ## Features Demonstrated

@@ -1,26 +1,13 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Identify an image with Llama on Vertex AI
-
+description: Send an operator-owned Cloud Storage image to Vertex Llama Scout
 prompts:
-  - |
-    [
-      {
-        "role": "user",
-        "content": [
-          { "type": "text", "text": "What animal is pictured here?" },
-          { "type": "image_url", "image_url": { "url": "{{image}}" } }
-        ]
-      }
-    ]
-
+  - '[{"role":"user","content":[{"type":"text","text":"What single color fills this image? Answer with one word."},{"type":"image_url","image_url":{"url":"{{image_uri}}"}}]}]'
 providers:
-  - id: vertex:meta/llama-4-scout-17b-16e-instruct-maas
-    config:
-      region: us-east5
-
+  - id: vertex:llama-4-scout-17b-16e-instruct-maas
+    config: { expressMode: false, region: us-east5 }
 tests:
   - vars:
-      image: file://assets/red-panda.jpg
+      image_uri: '{{ env.VERTEX_TEST_IMAGE_URI }}'
     assert:
       - type: icontains
-        value: red panda
+        value: red

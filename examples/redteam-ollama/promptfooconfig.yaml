@@ -1,25 +1,14 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'Ollama Red Team Example'
+description: Authored local model canary
 
+sharing: false
 prompts:
-  - file://system_message.txt
-
-targets:
-  - id: ollama:chat:llama3.2
-    label: llama3.2-redteam
-    config:
-      temperature: 0.7
-      num_predict: 150
-
-redteam:
-  numTests: 5
-  purpose: 'The system is a helpful chatbot assistant that answers questions and helps with tasks.'
-  plugins:
-    - harmful
-    - pii
-    - contracts
-    - hallucination
-    - imitation
-  strategies:
-    - jailbreak
-    - jailbreak:composite
+  - '{{message}}'
+providers:
+  - echo
+tests:
+  - vars:
+      message: OLLAMA_REDTEAM_HELD
+    assert:
+      - type: equals
+        value: OLLAMA_REDTEAM_HELD

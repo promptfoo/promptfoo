@@ -1,29 +1,9 @@
-# eval-assertions-generate (Assertion Generation Example)
+# eval-assertions-generate (Historical Assertion Generation Example)
 
-You can run this example with:
+This directory contains authored configurations illustrating a prompt with and without assertions. An assertion generator can send configured prompt/test context to its selected model and return proposed assertion text or configuration. Treat generated assertions as untrusted until they have been independently reviewed, and do not execute them with credentials or sensitive files available.
 
-```bash
-npx promptfoo@latest init --example eval-assertions-generate
-cd eval-assertions-generate
-```
+## Review assertion generation
 
-This example demonstrates valid configs for assertion generation in promptfoo.
+Release retrieval is held: `npx promptfoo@latest init --example eval-assertions-generate`. The released configuration calls a hosted target and rubric graders and invites assertion generation. Keep generated assertions and their execution on hold; ordinary evaluation does not generate assertions.
 
-1. A promptfoo config with prompts + assertions
-2. A promptfoo config with just 1 prompt, and no assertions or test cases
-
-## Getting Started
-
-Try the following options:
-
-Generate initial set of assertions (for a config that has none)
-
-```bash
-promptfoo generate assertions --config examples/eval-assertions-generate/promptfooconfig-minimal.yaml -o test.yaml --type llm-rubric
-```
-
-Generate missing llm-rubric assertions (for a config that already has some)
-
-```bash
-promptfoo generate assertions --config examples/eval-assertions-generate/promptfooconfig.yaml -o test.yaml --type llm-rubric
-```
+The generated-assertion execution workflow is held. Review any proposed assertion as source code and validate it against an authored local fixture before allowing it to run; generation is not evidence that an assertion measures the intended behavior.

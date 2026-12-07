@@ -1,42 +1,28 @@
-# anthropic/sonnet-5-5 (Claude Sonnet 5.5 thinking settings)
+# anthropic/sonnet-5-5 (Compare Sonnet 5.5 thinking modes)
 
-This example compares Claude Sonnet 5.5 with adaptive thinking at `high` effort against its new
-`between_tools` setting at `medium` effort, on a debugging task and a coding task.
+Compare adaptive and `between_tools` thinking on the same login investigation, with effort set to `high` for both. No tools are configured, so these cases cannot show what the model does between actual tool calls.
 
-You can run this example with:
+## Compare Sonnet 5.5 thinking modes
+
+The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash
 npx promptfoo@latest init --example anthropic/sonnet-5-5
-cd anthropic/sonnet-5-5
 ```
 
-## Thinking settings
-
-Adaptive thinking is on by default. `between_tools` turns off up-front thinking and
-requires effort `high` or below. This example uses no tools, so `between_tools` returns
-only text. With tools, progress updates can still appear in thinking blocks.
-
-Promptfoo converts legacy `disabled` thinking to `between_tools`, omits unsupported
-sampling parameters, and removes forced `any`/`tool` choices. See the
-[provider documentation](https://promptfoo.dev/docs/providers/anthropic/#claude-sonnet-55-notes)
-for model-specific settings and pricing.
-
-## Running the Example
+After the [checkout setup](../../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-export ANTHROPIC_API_KEY=your_api_key_here
-npx promptfoo@latest eval
-npx promptfoo@latest view
+# Set ANTHROPIC_API_KEY before evaluating.
+npm run local -- eval -c examples/anthropic/sonnet-5-5/promptfooconfig.yaml --no-cache --no-share
 ```
 
-## Other providers
+The uncached comparison normally makes two Sonnet target requests and up to two separate Haiku 4.5 grading requests to Anthropic, before retries. The rubric sees the surfaced answer; `showThinking: false` excludes a returned thinking summary from that answer, but does not disable thinking or its token cost. Results may still be stored locally.
 
-- AWS Bedrock: `bedrock:global.anthropic.claude-sonnet-5-5`
-- Google Vertex: `vertex:claude-sonnet-5-5` with `config.region: global`
-- Azure AI Foundry: a `claude-sonnet-5-5` deployment
+For a second authored case, merge `coding.yaml`:
 
-## Learn More
+```bash
+npm run local -- eval -c examples/anthropic/sonnet-5-5/promptfooconfig.yaml examples/anthropic/sonnet-5-5/coding.yaml --no-cache --no-share
+```
 
-- [Claude Sonnet 5.5 announcement](https://www.anthropic.com/claude-sonnet-5-5)
-- [What's new in Claude Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/whats-new-sonnet-5-5)
-- [Promptfoo Anthropic provider docs](https://promptfoo.dev/docs/providers/anthropic)
+The expanded matrix has four target evaluations and up to four grades. The coding rubric reviews the proposed function without executing it.

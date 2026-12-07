@@ -1,38 +1,19 @@
-# config-multi-turn (Multiple Turn Conversation)
+# config-multi-turn (Reconstruct conversation history)
 
-You can run this example with:
+Build JSON chat messages from `_conversation` for seven authored turns across three `conversationId` groups. A local scripted provider returns the same reply each time, so you can inspect how earlier user inputs and assistant outputs enter later prompts without sending them to a model. The config has no assertions.
+
+## Review conversation state and permissions
+
+The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash
 npx promptfoo@latest init --example config-multi-turn
-cd config-multi-turn
 ```
 
-## Usage
-
-To get started, set your OPENAI_API_KEY environment variable.
-
-Next, have a look at prompt.json and edit promptfooconfig.yaml. The prompt uses a special built-in variable `_conversation` that has the following signature:
-
-```ts
-type Completion = {
-  prompt: string | object;
-  input: string;
-  output: string;
-};
-
-type Conversation = Completion[];
-```
-
-When looping through `_conversation`, use `completion.prompt` in the Nunjucks prompt template to use the previous outputs. For example, `completion.prompt[completion.prompt.length - 1].content` is the last user message sent in a chat-formatted prompt.
-
-`completion.input` is the last part of the prompt. In a chat-formatted conversation, it will be equal to `completion.prompt[completion.prompt.length - 1].content`. In other conversations, it will be equal to `completion.prompt[completion.prompt.length - 1]`.
-
-Use `completion.output` to get the assistant's response to that message.
-
-Then run:
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-promptfoo eval
+npm run local -- eval -c examples/config-multi-turn/promptfooconfig.yaml --no-share
 ```
 
-Afterwards, you can view the results by running `promptfoo view`
+Each `_conversation` entry contains the prior rendered `prompt`, its final `input`, the provider's `output`, and optional metadata. `prompt.json` uses the Nunjucks `dump` filter to encode message content as JSON. The grouping key routes history within the evaluation; it is not authentication or proof that an external service isolates sessions. Treat target outputs and externally supplied cases as untrusted, and verify literal handling before connecting a hosted model.

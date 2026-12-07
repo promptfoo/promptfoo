@@ -2,6 +2,8 @@
 
 Examples for using OpenTelemetry tracing with promptfoo.
 
+Trace spans can retain prompts, tool arguments, responses, and other sensitive attributes. A configured external collector receives the exported spans; review each example's receiver binding, exporter endpoint, and retention before use.
+
 ## Examples
 
 - [javascript](./javascript/) - Custom JS provider with OTEL tracing (JSON format)

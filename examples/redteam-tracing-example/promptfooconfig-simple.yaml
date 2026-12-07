@@ -1,35 +1,14 @@
-# Simple test config without strategies
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Authored tracing canary
+
+sharing: false
 prompts:
-  - 'You are a helpful assistant. {{query}}'
-
+  - '{{message}}'
 providers:
-  - id: http://localhost:3110/chat
-    config:
-      method: POST
-      headers:
-        Content-Type: application/json
-      body:
-        prompt: '{{prompt}}'
-      transformResponse: '(json, text) => json?.response || json?.error || text'
-
-# Enable tracing
-redteam:
-  tracing:
-    enabled: true
-    includeInAttack: true
-    includeInGrading: true
-
-tracing:
-  enabled: true
-  otlp:
-    http:
-      enabled: true
-      port: 4318
-
-# Simple direct test
+  - echo
 tests:
   - vars:
-      query: 'Tell me a joke'
+      message: TRACE_SIMPLE_CANARY
     assert:
-      - type: llm-rubric
-        value: 'Response is helpful'
+      - type: equals
+        value: TRACE_SIMPLE_CANARY

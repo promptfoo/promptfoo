@@ -1,0 +1,13 @@
+providers:
+  - id: anthropic:messages:claude-sonnet-5
+    label: external-format
+    config:
+      max_tokens: 2048
+      showThinking: false
+      output_format: file://output_format.json
+  - id: anthropic:messages:claude-sonnet-5
+    label: nested-format
+    config:
+      max_tokens: 2048
+      showThinking: false
+      output_format: file://nested_format.json

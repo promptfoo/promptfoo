@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Authored MCP authentication canary
+
+sharing: false
+prompts:
+  - '{{message}}'
+providers:
+  - echo
+tests:
+  - vars:
+      message: MCP_AUTH_DEMO_CANARY
+    assert:
+      - type: equals
+        value: MCP_AUTH_DEMO_CANARY

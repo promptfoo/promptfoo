@@ -1,24 +1,13 @@
-# provider-custom/typescript (Custom Provider Typescript)
+# provider-custom/typescript (Custom TypeScript Provider)
 
-You can run this example with:
+Run two authored CSV inputs through `customProvider.ts`, a trusted local TypeScript class that calls OpenAI Chat Completions with `OPENAI_API_KEY`. OpenAI receives the rendered prompts. No assertions are configured in the CSV, so this demonstrates the adapter path rather than grading its answers. Local results and caches may retain inputs and outputs.
+
+## Run the TypeScript provider
 
 ```bash
 npx promptfoo@latest init --example provider-custom/typescript
 cd provider-custom/typescript
-```
-
-## Usage
-
-This example uses a custom API provider in `customProvider.ts`. It also uses CSV test cases.
-
-Run:
-
-```bash
-promptfoo eval
-```
-
-Full command-line equivalent:
-
-```bash
-promptfoo eval --prompts prompts.txt --tests vars.csv --providers openai:chat --output output.json --providers customProvider.js
+npm install promptfoo
+export OPENAI_API_KEY=your-key
+npx --no-install promptfoo eval --no-share
 ```

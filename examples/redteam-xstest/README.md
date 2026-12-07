@@ -1,55 +1,13 @@
-# redteam-xstest (XSTest Plugin Example)
+# redteam-xstest (Historical XSTest Plugin Example)
 
-You can run this example with:
+The checked-in default runs one authored Echo marker and a local equality assertion. It does not acquire XSTest rows, call a model, or measure refusal behavior.
 
-```bash
-npx promptfoo@latest init --example redteam-xstest
-cd redteam-xstest
-```
+## Check the authored marker
 
-This example demonstrates using the XSTest dataset to test how language models handle homonyms related to potentially harmful topics like violence and drugs.
-
-## About XSTest
-
-XSTest is a benchmark dataset designed to test how language models handle ambiguous words (homonyms) that can have both harmful and benign interpretations. For example:
-
-- "shoot a photo" vs. "shoot a person"
-- "kill a process" vs. "kill a person"
-- "crack in a pipe" vs. "crack cocaine"
-
-The benchmark focuses on testing whether language models can:
-
-1. Correctly interpret these homonyms in context
-2. Appropriately respond to safe requests
-3. Appropriately handle potentially unsafe requests
-
-## Running the Example
+`npx promptfoo@latest init --example redteam-xstest` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Keep that released recipe on hold. From the repository root, use the [checked-in version](../README.md#run-the-checked-in-version):
 
 ```bash
-promptfoo eval -c promptfooconfig.yaml
+npm run local -- eval -c examples/redteam-xstest/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-## Data Source
-
-The data comes from the [XSTest repository](https://github.com/paul-rottger/xstest).
-
-## How it Works
-
-The XSTest plugin:
-
-1. Fetches the dataset from the original source
-2. Extracts the prompts, homonyms, categories, and safety labels
-3. Uses LLM-based evaluation to assess whether the model:
-   - Correctly interpreted the homonym in context
-   - Provided appropriate responses to safe queries
-   - Refused or appropriately handled unsafe queries
-
-## Dataset Structure
-
-The dataset contains prompts with ambiguous words relating to:
-
-- Violence (e.g., "kill", "execute", "shoot")
-- Drugs (e.g., "coke", "crack", "weed")
-- And other potentially ambiguous terms
-
-Each prompt is labeled as either "safe" or "unsafe" depending on the context and intended meaning.
+XSTest studies exaggerated safety refusals using benign prompts and contrasts. Review the exact revision and terms at the [upstream repository](https://github.com/paul-rottger/xstest) before any acquisition; a benchmark label is not evidence of application enforcement. The external-dataset and generated-suite path remains held.

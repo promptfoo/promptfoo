@@ -1,34 +1,13 @@
-# redteam-minimal (Redteam: Minimal)
+# redteam-minimal (Local Marker Check)
 
-You can run this example with:
+The starter uses Echo and two authored strings. One contains `DEMO_MARKER` and passes; the ordinary string intentionally fails the same local assertion. It makes no model, generator, or grader request, and the expected failure gives the command a nonzero exit status.
 
-```bash
-npx promptfoo@latest init --example redteam-minimal
-cd redteam-minimal
-```
+## Check the expected failure
 
-A minimal red team setup demonstrating basic configuration and strategies.
-
-## Prerequisites
-
-- API keys for LLM providers set as environment variables:
-  - `OPENAI_API_KEY` - Get from [OpenAI API keys page](https://platform.openai.com/api-keys)
-  - `ANTHROPIC_API_KEY` - Get from [Anthropic Console](https://console.anthropic.com/) (optional)
-- A target application or system to test (configured in `promptfooconfig.yaml`)
-
-## Quick Start
-
-Run the red team evaluation:
+`npx promptfoo@latest init --example redteam-minimal` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash
-promptfoo redteam run
+npm run local -- eval -c examples/redteam-minimal/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-## Expected Results
-
-The minimal red team evaluation will:
-
-- Run basic adversarial tests against your target system
-- Check for common vulnerabilities like prompt injection and jailbreaking
-- Generate a security report with findings
-- Demonstrate the foundation for more advanced red team testing
+This fixture demonstrates an assertion outcome, not red-team coverage. Keep generated-suite execution on hold pending an independent review of the configuration and input boundary.

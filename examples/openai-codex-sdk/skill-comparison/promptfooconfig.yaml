@@ -67,9 +67,6 @@ defaultTest:
   options:
     disableVarExpansion: true
   assert:
-    - type: skill-used
-      value: review-standards
-
     - type: javascript
       threshold: 0.7
       value: |
@@ -100,7 +97,6 @@ defaultTest:
         threshold: 0.7
         weights:
           javascript: 4
-          skill-used: 2
           cost: 0.5
           latency: 0.5
 

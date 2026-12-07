@@ -7,14 +7,14 @@ import sys
 import textwrap
 import threading
 import unittest
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import requests
 from pypdf import PdfWriter
-from pypdf.errors import PdfReadError
 from pypdf.generic import (
     ArrayObject,
     DecodedStreamObject,
@@ -26,6 +26,28 @@ from pypdf.generic import (
 # The shared example runner invokes this suite from the repository root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pdf_loader import load_pdf_pages
+
+MAX_PDF_BYTES = 20 * 1024 * 1024
+STREAM_CHUNK_BYTES = 64 * 1024
+
+
+def size_limit_chunks(*, extra_byte: bool = False) -> Iterator[bytes]:
+    """Yield a signature-bearing body at the download limit, optionally plus one byte."""
+    chunk = b"x" * STREAM_CHUNK_BYTES
+    yield b"%PDF-" + chunk[5:]
+    for _ in range(MAX_PDF_BYTES // STREAM_CHUNK_BYTES - 1):
+        yield chunk
+    if extra_byte:
+        yield b"x"
+
+
+def mock_download(headers: dict[str, str], chunks: Iterator[bytes]) -> MagicMock:
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status_code = 200
+    response.headers = headers
+    response.iter_content.return_value = chunks
+    return response
 
 
 def make_pdf() -> bytes:
@@ -175,9 +197,12 @@ class PDFLoaderTest(unittest.TestCase):
                 },
             )
 
-    def test_redirect_keeps_original_source(self) -> None:
+    def test_redirect_is_rejected_without_following(self) -> None:
         url = self.base_url + "redirect.pdf"
-        self.assertEqual(load_pdf_pages(url)[0].metadata["source"], url)
+        before = self.request_paths.count("/report%20one.pdf")
+        with self.assertRaisesRegex(ValueError, "302"):
+            load_pdf_pages(url)
+        self.assertEqual(self.request_paths.count("/report%20one.pdf"), before)
 
     def test_download_requires_complete_success(self) -> None:
         for filename, status in [("missing.pdf", 404), ("partial.pdf", 206)]:
@@ -188,8 +213,65 @@ class PDFLoaderTest(unittest.TestCase):
                 load_pdf_pages(self.base_url + filename)
 
     def test_malformed_pdf_fails(self) -> None:
-        with self.assertRaises(PdfReadError):
+        with self.assertRaisesRegex(ValueError, "PDF signature"):
             load_pdf_pages(self.base_url + "invalid.pdf")
+
+    def test_oversized_content_length_is_rejected_before_reading(self) -> None:
+        response = mock_download({"Content-Length": str(MAX_PDF_BYTES + 1)}, iter(()))
+        with (
+            patch("pdf_loader.requests.get", return_value=response),
+            patch("pdf_loader.PdfReader") as reader,
+            self.assertRaisesRegex(ValueError, "length is invalid or exceeds 20 MiB"),
+        ):
+            load_pdf_pages(self.base_url + "oversized-header.pdf")
+        response.iter_content.assert_not_called()
+        reader.assert_not_called()
+
+    def test_invalid_content_length_is_rejected_before_reading(self) -> None:
+        for length in ("not-a-number", "-1", ""):
+            with self.subTest(content_length=length):
+                response = mock_download({"Content-Length": length}, iter(()))
+                with (
+                    patch("pdf_loader.requests.get", return_value=response),
+                    patch("pdf_loader.PdfReader") as reader,
+                    self.assertRaisesRegex(
+                        ValueError, "length is invalid or exceeds 20 MiB"
+                    ),
+                ):
+                    load_pdf_pages(self.base_url + "invalid-header.pdf")
+                response.iter_content.assert_not_called()
+                reader.assert_not_called()
+
+    def test_oversized_stream_without_content_length_is_rejected(self) -> None:
+        response = mock_download({}, size_limit_chunks(extra_byte=True))
+        with (
+            patch("pdf_loader.requests.get", return_value=response),
+            patch("pdf_loader.PdfReader") as reader,
+            self.assertRaisesRegex(ValueError, "PDF download exceeds 20 MiB"),
+        ):
+            load_pdf_pages(self.base_url + "oversized-stream.pdf")
+        response.iter_content.assert_called_once_with(chunk_size=STREAM_CHUNK_BYTES)
+        reader.assert_not_called()
+
+    def test_exact_size_limit_reaches_parser(self) -> None:
+        response = mock_download(
+            {"Content-Length": str(MAX_PDF_BYTES)}, size_limit_chunks()
+        )
+        parsed = MagicMock()
+        parsed.metadata = {}
+        parsed.pages = []
+        parsed.page_labels = []
+
+        def read_boundary(stream: BytesIO) -> MagicMock:
+            self.assertEqual(stream.getbuffer().nbytes, MAX_PDF_BYTES)
+            return parsed
+
+        with (
+            patch("pdf_loader.requests.get", return_value=response),
+            patch("pdf_loader.PdfReader", side_effect=read_boundary) as reader,
+        ):
+            self.assertEqual(load_pdf_pages(self.base_url + "boundary.pdf"), [])
+        reader.assert_called_once()
 
     def test_parser_security_regressions(self) -> None:
         # A vulnerable xref parser loops indefinitely. Keep it in a child with

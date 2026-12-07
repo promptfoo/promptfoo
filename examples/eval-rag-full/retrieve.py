@@ -87,6 +87,6 @@ def call_api(
         }
 
         return result
-    except Exception as e:
-        logging.error(f"Error in call_api: {str(e)}")
-        raise
+    except Exception:
+        logging.error("RAG retrieval or generation failed")
+        raise RuntimeError("RAG retrieval or generation failed") from None

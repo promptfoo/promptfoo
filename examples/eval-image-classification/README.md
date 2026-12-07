@@ -1,51 +1,13 @@
-# eval-image-classification (Image Classification Example with Promptfoo)
+# eval-image-classification (Image-classification fixture)
 
-You can run this example with:
+Release retrieval is on hold: `npx promptfoo@latest init --example eval-image-classification` fetches the installed CLI version’s Git tag, then falls back to `main`; it does not copy this checkout. The reviewed 0.126.0 release selects hosted image targets and loads external Fashion-MNIST rows. Do not initialize or evaluate that released copy until those acquisition and execution conditions have been reviewed.
+
+## Run the image-classification fixture
+
+The checked-in default checks one Echo equality. It does not load Fashion-MNIST images, send images to a model, or measure classification accuracy. After installing the repository’s reviewed dependencies, [run the checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash
-npx promptfoo@latest init --example eval-image-classification
-cd eval-image-classification
+npm run local -- eval -c examples/eval-image-classification/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-Classify Fashion MNIST images with two OpenAI vision models and a JSON response schema. The evaluation checks the response format and compares each predicted class with its dataset label.
-
-## Getting Started
-
-1. Set up your OpenAI API key:
-
-   ```sh
-   export OPENAI_API_KEY='your-api-key'
-   ```
-
-2. Run the evaluation:
-
-   ```sh
-   npx promptfoo@latest eval --no-cache
-   ```
-
-3. View the results:
-
-   ```sh
-   npx promptfoo@latest view
-   ```
-
-4. Optionally, regenerate the dataset using Python 3.11 or newer. The included CSV is ready to evaluate without Python.
-
-   ```sh
-   python3 -m venv venv
-   source venv/bin/activate
-   python -m pip install -r requirements.txt
-   python dataset_gen.py
-   ```
-
-   The generator downloads the official Fashion MNIST training data and writes 100 grayscale JPEGs with their class labels. It samples without replacement using a fixed seed, then sorts by label and original index. Regenerated rows differ from the older NumPy-based sampler.
-
-   Use `--num_samples 10 --filename sample.csv` to choose a sample size and output file. To reuse downloaded data offline, pass `--data-dir /path/to/fashion-mnist` containing `train-images-idx3-ubyte.gz` and `train-labels-idx1-ubyte.gz`. The output columns remain `index`, `label`, and `image_base64`.
-
-   Run the offline generator checks with `python -m unittest discover -p 'test_dataset_gen.py'`.
-
-5. Experiment with the configuration:
-   - Modify the JSON schema in `promptfooconfig.yaml` to add or adjust required fields
-   - Try different models such as llama3.2 or Claude Sonnet 5 by changing the provider in the config
-   - Adjust the system prompt to improve classification accuracy
-   - Add additional assertions to validate model outputs
+The historical CSV-backed workflow is on hold pending an independent review of external imports. Do not scale or regenerate that dataset into executable tests with credentials present. A reviewed image evaluation must separately establish dataset licensing and provenance, image recipients, model availability, target and grader call counts, local artifacts, and sharing controls.

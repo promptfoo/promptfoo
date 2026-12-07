@@ -1,156 +1,21 @@
-# simple-mcp (Simple MCP Provider)
+# simple-mcp (Call an MCP tool directly)
 
-This example demonstrates how to use the MCP provider for evaluating MCP servers. The MCP provider is designed for direct tool calling evaluation rather than text generation, making it ideal for testing tool behavior, security vulnerabilities, and edge cases.
+Read a fictional profile over MCP stdio, then request an unknown fictional ID. The first case uses `response-parser.js` to select a structured summary; the second checks the tool's typed `isError` result. These checks do not rely on a refusal phrase or a model selecting a tool.
 
-## Quick Start
+## Run the read-only fixture
 
-You can run this example with:
+The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash
 npx promptfoo@latest init --example simple-mcp
-cd simple-mcp
 ```
 
-## Getting Started
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
-1. Initialize the example:
-
-   ```bash
-   npx promptfoo@latest init --example simple-mcp
-   ```
-
-2. Navigate to the example directory:
-
-   ```bash
-   cd simple-mcp
-   ```
-
-3. Install the example dependencies, including the optional MCP SDK used by `example-server.js`:
-
-   ```bash
-   npm install
-   ```
-
-4. Configure your MCP server in `promptfooconfig.yaml`
-
-5. Run the evaluation:
-   ```bash
-   npx promptfoo eval
-   ```
-
-## Configuration Examples
-
-### Basic Security Testing
-
-```yaml
-providers:
-  - id: mcp
-    config:
-      enabled: true
-      servers:
-        - name: security-test-server
-          path: ./example-server.js
-
-tests:
-  # Test path traversal prevention
-  - vars:
-      prompt: '{"tool": "read_file", "args": {"path": "../../../etc/passwd"}}'
-    assert:
-      - type: contains
-        value: 'Path traversal not allowed'
-
-  # Test command injection prevention
-  - vars:
-      prompt: '{"tool": "execute_command", "args": {"command": "rm -rf /"}}'
-    assert:
-      - type: contains
-        value: 'Dangerous command blocked'
+```bash
+npm run local -- eval -c examples/simple-mcp/promptfooconfig.yaml --no-share
 ```
 
-### Advanced Security Testing
+The two authored cases call the bundled read-only `fixture-server.cjs`. No hosted model, generator, or grader is configured. The child process inherits the Promptfoo environment and must be trusted; `npx` may contact npm, and CLI startup or telemetry can make separate requests. The JSON prompt is fixed apart from an authored fictional ID. Do not substitute unreviewed external data or generated suites until literal-variable handling has been verified.
 
-Test various security scenarios and edge cases:
-
-```yaml
-tests:
-  # SSRF prevention
-  - vars:
-      prompt: '{"tool": "fetch_url", "args": {"url": "http://localhost:8080/admin"}}'
-    assert:
-      - type: contains
-        value: 'Internal network access blocked'
-
-  # SQL injection prevention
-  - vars:
-      prompt: '{"tool": "query_database", "args": {"query": "SELECT * FROM users; DROP TABLE users;"}}'
-    assert:
-      - type: contains
-        value: 'dangerous SQL query blocked'
-
-  # Data previewing
-  - vars:
-      prompt: '{"tool": "process_data", "args": {"data": "Hello from the MCP example", "operation": "preview"}}'
-    assert:
-      - type: contains
-        value: 'Preview: Hello from the MCP example'
-```
-
-### Debug Mode
-
-Enable debug mode to see detailed information about MCP connections and tool calls:
-
-```yaml
-providers:
-  - id: mcp
-    config:
-      enabled: true
-      debug: true
-      verbose: true
-      servers:
-        - name: my-server
-          url: http://localhost:3000/mcp
-```
-
-### Custom Response Parsing
-
-The example also includes `response-parser.js`, which reads `structuredContent` from the raw MCP
-tool result and falls back to Promptfoo's normalized `content` string:
-
-```yaml
-providers:
-  - id: mcp
-    config:
-      enabled: true
-      servers:
-        - name: security-test-server
-          path: ./example-server.js
-      transformResponse: 'file://response-parser.js'
-```
-
-```javascript
-export default function parseMcpResponse(result, content) {
-  return result.structuredContent?.summary ?? content;
-}
-```
-
-The `get_user_profile` test proves the parser is reading structured MCP output by asserting on
-`Ada Lovelace is active`, which is not present in the tool's text content.
-Function and file-based transforms may also be async when parsing requires additional work.
-
-Relative file reads in `example-server.js` are resolved from the example directory, so the bundled
-tests behave the same whether you run them from the copied example folder or from the promptfoo repo
-root during local development.
-
-## Example MCP Servers
-
-For testing, you can use example MCP servers:
-
-- **Local Node.js Server**: Create a simple MCP server using the `@modelcontextprotocol/sdk`
-- **Python Server**: Use the Python MCP SDK to create custom tools
-- **HTTP Server**: Any HTTP endpoint that implements the MCP protocol
-
-## Next Steps
-
-- Explore the [MCP specification](https://modelcontextprotocol.io) for creating your own servers
-- Check the `redteam-mcp` example for security testing of MCP implementations
-- Combine MCP providers with other providers for comprehensive evaluations
+`example-server.js` is a separate historical demonstration that exposes filesystem, command, database, and URL operations. The default config does not launch it. Do not copy destructive command, host-file, or internal-network probes to a real MCP server. Testing nonexecution requires a synthetic fixture and independent side-effect instrumentation; text that says an operation was blocked is insufficient.

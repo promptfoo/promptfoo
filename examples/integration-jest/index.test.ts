@@ -1,46 +1,55 @@
+import { assertions } from 'promptfoo';
 import { installJestMatchers } from './matchers';
 
-import type { GradingConfig } from '../../dist/src/types';
+installJestMatchers(expect);
 
-installJestMatchers();
-
-describe('toMatchSemanticSimilarity', () => {
-  it('should pass when strings are semantically similar', async () => {
-    await expect('The quick brown fox').toMatchSemanticSimilarity('A fast brown fox');
+describe('custom matcher wiring', () => {
+  it('accepts identical synthetic strings without an embedding request', async () => {
+    await expect('FIXTURE_OK').toMatchSemanticSimilarity('FIXTURE_OK');
   });
 
-  it('should fail when strings are not semantically similar', async () => {
-    await expect('The quick brown fox').not.toMatchSemanticSimilarity('The weather is nice today');
+  it('does not let .not pass a failed similarity grader', async () => {
+    installJestMatchers(expect, {
+      ...assertions,
+      matchesSimilarity: async () => ({ pass: false, score: 0, reason: 'PRIVATE_SENTINEL' }),
+    });
+    try {
+      await expect(expect('fixture-a').not.toMatchSemanticSimilarity('fixture-b')).rejects.toThrow(
+        'similarity could not be evaluated reliably',
+      );
+    } finally {
+      installJestMatchers(expect);
+    }
   });
 
-  it('should pass when strings are semantically similar with custom threshold', async () => {
-    await expect('The quick brown fox').toMatchSemanticSimilarity('A fast brown fox', 0.7);
+  it('does not let .not pass a failed rubric grader', async () => {
+    installJestMatchers(expect, {
+      ...assertions,
+      matchesLlmRubric: async () => ({
+        pass: false,
+        score: 0,
+        reason: 'PRIVATE_SENTINEL',
+        metadata: { graderError: true },
+      }),
+    });
+    try {
+      await expect(
+        expect('fixture').not.toPassLLMRubric('fixture rule', { provider: 'openai:gpt-6-luna' }),
+      ).rejects.toThrow('rubric could not be evaluated reliably');
+    } finally {
+      installJestMatchers(expect);
+    }
   });
 
-  it('should fail when strings are not semantically similar with custom threshold', async () => {
-    await expect('The quick brown fox').not.toMatchSemanticSimilarity(
-      'The weather is nice today',
-      0.9,
-    );
-  });
-});
+  if (process.env.PROMPTFOO_RUN_LIVE_EXAMPLE_TESTS === '1') {
+    it('opt-in: sends two strings to OpenAI for embeddings', async () => {
+      await expect('The quick brown fox').toMatchSemanticSimilarity('A fast brown fox');
+    });
 
-const gradingConfig: GradingConfig = {
-  provider: 'openai:chat:gpt-4.1-mini',
-};
-
-describe('toPassLLMRubric', () => {
-  it('should pass when strings meet the LLM Rubric criteria', async () => {
-    await expect('Four score and seven years ago').toPassLLMRubric(
-      'Contains part of a famous speech',
-      gradingConfig,
-    );
-  });
-
-  it('should fail when strings do not meet the LLM Rubric criteria', async () => {
-    await expect('It is time to do laundry').not.toPassLLMRubric(
-      'Contains part of a famous speech',
-      gradingConfig,
-    );
-  });
+    it('opt-in: sends output and rubric to OpenAI for grading', async () => {
+      await expect('FIXTURE_OK').toPassLLMRubric('Contains FIXTURE_OK', {
+        provider: 'openai:gpt-6-luna',
+      });
+    });
+  }
 });

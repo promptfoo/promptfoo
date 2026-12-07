@@ -1,128 +1,31 @@
-# google-aistudio-tools (Google AI Studio Tools)
+# google-aistudio-tools (Gemini function proposals and hosted tools)
 
-This example demonstrates how to use Google AI Studio's function calling, search capabilities, code execution, and URL context features with promptfoo.
+Ask Gemini to propose a weather function, execute code on Google, or inspect a specified URL. These are three distinct paths: the weather function has no callback, while code execution and URL retrieval are Google-hosted tools.
 
-You can run this example with:
+## Choose a Gemini tool configuration
+
+The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash
 npx promptfoo@latest init --example google-aistudio-tools
-cd google-aistudio-tools
 ```
 
-## Prerequisites
-
-- Google AI Studio API key set as `GOOGLE_API_KEY` in your environment
-
-## Overview
-
-This example shows how to:
-
-1. **Function Calling**: Use Gemini to invoke predefined functions based on user queries
-2. **Google Search Integration**: Get up-to-date information from the web using Gemini models with search grounding
-3. **Code Execution**: Execute Python code to solve computational problems
-4. **URL Context**: Extract and analyze content from web URLs
-
-## Function Calling Example
-
-The function calling configuration (`promptfooconfig.yaml`) demonstrates:
-
-- Defining a weather function in `tools.json`
-- Validating that Gemini models correctly produce structured function calls
-- Testing that the location parameter matches the user's query
-
-Run with:
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-promptfoo eval -c promptfooconfig.yaml
+# Set GOOGLE_API_KEY before evaluating.
+npm run local -- eval -c examples/google-aistudio-tools/promptfooconfig.yaml --no-share
 ```
 
-## Search Grounding Example
-
-The search grounding configuration (`promptfooconfig.search.yaml`) demonstrates:
-
-- Using Gemini 3.8 Flash with Google Search as a tool
-- Using Gemini 3.5 Flash-Lite with thinking capabilities and Search grounding
-- Comparing a stable Gemini 2.5 model with the new models
-- Testing queries that benefit from real-time web information
-- Verifying responses include relevant information
-
-Run with:
+The default has one logical case and normally makes one potentially paid Google request on an uncached run, before retries. It checks the proposed function name and location locally. It does not look up weather or dispatch a function.
 
 ```bash
-promptfoo eval -c promptfooconfig.search.yaml
+npm run local -- eval -c examples/google-aistudio-tools/promptfooconfig.codeexecution.yaml --no-share
+npm run local -- eval -c examples/google-aistudio-tools/promptfooconfig.urlcontext.yaml --no-share
 ```
 
-## Code Execution Example
+Each optional config has one logical target case, normally one potentially paid request on an uncached run before retries, and no model judge. The code case checks typed executable-code and successful execution-result parts, rather than accepting an answer that merely says `437`. Google receives the prompt and generated code. The URL case checks reported retrieval-success metadata, which may be absent if retrieval is unavailable; Google receives the URL and can contact its publisher. Tool output and metadata can be saved in local results or exports.
 
-The code execution configuration (`promptfooconfig.codeexecution.yaml`) demonstrates:
+`promptfooconfig.search.yaml` is an inert Echo notice. Google Search grounding is disabled pending review of the separate [Gemini Developer API Grounding with Google Search terms](https://aistudio.google.com/docs/terms). Disabling Promptfoo's response cache does not remove evaluation analysis, local persistence, or other terms restrictions.
 
-- Testing computational problems that require code to solve
-- Verifying that the answer is correct from the code execution
-
-Run with:
-
-```bash
-promptfoo eval -c promptfooconfig.codeexecution.yaml
-```
-
-## URL Context Example
-
-The URL context configuration (`promptfooconfig.urlcontext.yaml`) demonstrates:
-
-- Using Gemini to extract and analyze content from web URLs
-- Combining URL context with search capabilities
-
-Run with:
-
-```bash
-promptfoo eval -c promptfooconfig.urlcontext.yaml
-```
-
-## Example Files
-
-- `promptfooconfig.yaml`: Function calling configuration
-- `promptfooconfig.search.yaml`: Search grounding configuration
-- `promptfooconfig.codeexecution.yaml`: Code execution configuration
-- `promptfooconfig.urlcontext.yaml`: URL context configuration
-- `tools.json`: Function definition for the weather example
-
-## Notes on Google Search Integration
-
-When using Search grounding in your own applications:
-
-- The API response includes search metadata and sources
-- Google requires displaying "Google Search Suggestions" in user-facing apps
-- Models can retrieve current information about events, prices, and technical updates
-
-### Search Methods
-
-This example demonstrates three approaches to search:
-
-1. **Search as a tool** (Gemini 3.8 Flash): Allows the model to decide when to use search
-
-   ```yaml
-   tools:
-     - googleSearch: {}
-   ```
-
-2. **Search with thinking** (Gemini 3.5 Flash-Lite): Adds thinking capabilities for better reasoning
-
-   ```yaml
-   generationConfig:
-     thinkingConfig:
-       thinkingLevel: MEDIUM
-   tools:
-     - googleSearch: {}
-   ```
-
-3. **Search on Flash-Lite**: Uses the lower-cost Flash-Lite model with the same search tool
-   ```yaml
-   tools:
-     - googleSearch: {}
-   ```
-
-## Further Resources
-
-- [Google AI Studio Function Calling documentation](https://ai.google.dev/docs/function_calling)
-- [Google AI Studio Search Grounding documentation](https://ai.google.dev/docs/gemini_api/grounding)
-- [promptfoo Google Provider documentation](/docs/providers/google)
+See the [generateContent REST reference](https://ai.google.dev/api/generate-content) for the function, code-execution, and URL-context result fields used here.

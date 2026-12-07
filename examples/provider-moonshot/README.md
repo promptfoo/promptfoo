@@ -1,29 +1,13 @@
-# provider-moonshot (Moonshot AI / Kimi)
+# provider-moonshot (Moonshot)
 
-You can run this example with:
+Compare the configured `kimi-k3` and `kimi-k2.6` routes on two short summarization cases. An uncached run normally makes four Moonshot target requests. The assertions check keywords locally; there is no embedding service or hosted judge, and the checks do not establish summary quality.
 
-```bash
-npx promptfoo@latest init --example provider-moonshot
-cd provider-moonshot
-```
+## Run the summarization comparison
 
-## Usage
-
-Set your `MOONSHOT_API_KEY` environment variable. You can get a key from the [Kimi (Moonshot) platform](https://platform.kimi.ai/console/api-keys).
-
-Then run:
+`npx promptfoo@latest init --example provider-moonshot` tries the installed version’s tag, then `main`; it does not copy this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root. Set `MOONSHOT_API_KEY` in your environment first.
 
 ```bash
-promptfoo eval
+npm run local -- eval -c examples/provider-moonshot/promptfooconfig.yaml --no-cache --no-share
 ```
 
-View the results with `promptfoo view`.
-
-## What this shows
-
-- Two Kimi generations compared on a short summarisation task, both on a single `MOONSHOT_API_KEY`:
-  - `kimi-k3` — Moonshot's flagship Kimi **thinking** model. It reasons before answering; `showThinking: false` keeps that reasoning out of the graded output.
-  - `kimi-k2.6` — the cheaper previous-generation thinking model, with reasoning turned off via the K2.x-only `passthrough: { thinking: { type: disabled } }` control.
-- Plain `icontains` / `icontains-any` assertions, so the example runs with nothing but a `MOONSHOT_API_KEY` (Moonshot does not expose an embeddings endpoint).
-
-Kimi (`kimi-k3` / `kimi-k2.x`) models pin `temperature` and the other sampling params to fixed values, so leave them unset — the provider handles that for you. Model names rotate over time; if one 404s, pick a current id from the [Kimi model list](https://platform.kimi.ai/docs/api/list-models).
+The config hides K3 thinking from the graded output and disables thinking on the K2.6 route using its model-specific passthrough setting. Leave unsupported sampling options unset. Moonshot receives the prompts, and Promptfoo can retain responses locally. Check the [Kimi model list](https://platform.kimi.ai/docs/api/list-models) for current IDs and availability.

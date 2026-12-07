@@ -1,22 +1,18 @@
 # provider-groq (Groq)
 
-You can run this example with:
+Compare two prompt formats across three Groq model configurations, including reasoning settings and a proposed `calculate` function tool.
+
+## Evaluate the Groq matrix
 
 ```bash
 npx promptfoo@latest init --example provider-groq
 cd provider-groq
 ```
 
-## Usage
-
-To get started, set your `GROQ_API_KEY` environment variable.
-
-Next, edit promptfooconfig.yaml.
-
-Then run:
+Set `GROQ_API_KEY`, then run:
 
 ```bash
-promptfoo eval
+npx promptfoo@latest eval --no-share
 ```
 
-Afterwards, you can view the results by running `promptfoo view`
+The matrix has 12 uncached target rows sent to Groq and no assertions or separate grader. The tool definition lets the model propose a call; this example does not implement a calculator or verify execution. Review the returned text, reasoning, and tool proposals manually. `--no-share` disables automatic Cloud sharing, but results may still be retained locally.

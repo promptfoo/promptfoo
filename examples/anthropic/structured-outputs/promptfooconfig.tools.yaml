@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Validate a strict tool proposal without dispatching it
+prompts:
+  - 'Propose a demo booking for fictional customer Ada Example at ada@example.com.'
+providers:
+  - id: anthropic:messages:claude-sonnet-5
+    config:
+      max_tokens: 2048
+      showThinking: false
+      tool_choice: { type: tool, name: book_demo }
+      tools:
+        - name: book_demo
+          description: Propose a fictional demo booking; no callback is configured.
+          strict: true
+          input_schema:
+            type: object
+            properties:
+              customer_name: { type: string }
+              customer_email: { type: string }
+            required: [customer_name, customer_email]
+            additionalProperties: false
+tests:
+  - assert:
+      - type: javascript
+        value: >-
+          (() => { try { const item = JSON.parse(output); return item.type === 'tool_use' && item.name === 'book_demo' && item.input?.customer_name === 'Ada Example' && item.input?.customer_email === 'ada@example.com'; } catch { return false; } })()

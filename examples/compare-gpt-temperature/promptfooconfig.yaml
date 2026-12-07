@@ -18,6 +18,10 @@ providers:
         effort: none
       temperature: 1
 
+defaultTest:
+  options:
+    provider: openai:gpt-6-luna
+
 tests:
   - vars:
       message: What's the capital of France?
