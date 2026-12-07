@@ -15,6 +15,7 @@ import { stripAnsi } from '../../util/utils';
 
 import type { UnifiedConfig } from '../../../src/types/index';
 
+vi.mock('../../../src/telemetry');
 vi.mock('../../../src/util/envFile', async (importOriginal) => importOriginal());
 
 type Flags = Parameters<typeof doEval>[0];

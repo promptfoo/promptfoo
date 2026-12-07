@@ -33,6 +33,8 @@ import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
 
 import type { ApiProvider, UnifiedConfig } from '../../src/types/index';
 
+vi.mock('../../src/telemetry');
+
 type Flags = Parameters<typeof doEval>[0] & { resume?: string | boolean };
 type Options = Parameters<typeof doEval>[3];
 const cli = { eventSource: 'cli' } as const;
@@ -119,6 +121,14 @@ describe('eval command', () => {
       token: 'a=b',
       empty: '',
     });
+  });
+
+  it('collects __proto__ as a literal tag name', () => {
+    const command = evalCommand(new Command(), base, undefined);
+    command.parseOptions(['--tag', 'suite=smoke', '--tag', '__proto__=literal']);
+    const { tag } = command.opts();
+    expect(Object.getOwnPropertyDescriptor(tag, '__proto__')?.value).toBe('literal');
+    expect(Object.getPrototypeOf(tag)).toBe(Object.prototype);
   });
 
   it.each([

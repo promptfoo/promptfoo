@@ -8,6 +8,8 @@ import * as share from '../../src/share';
 import * as cloud from '../../src/util/cloud';
 import { mockProcessEnv, stripAnsi } from '../util/utils';
 
+vi.mock('../../src/telemetry');
+
 const config = { providers: ['echo'], prompts: ['hello'], tests: [{ vars: {} }] };
 const remote = { apiBaseUrl: 'https://reports.example' };
 const url = 'https://reports.example/123';
