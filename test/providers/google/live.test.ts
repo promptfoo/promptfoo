@@ -18,7 +18,7 @@ import { getGoogleAccessToken } from '../../../src/providers/google/util';
 import { validatePythonPath } from '../../../src/python/pythonUtils';
 import { fetchWithProxy } from '../../../src/util/fetch/index';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
-import { flushAsyncEvents, mixedUsage, mockLiveSocket } from './liveSocket';
+import { flushAsyncEvents, mixedUsage, mockLiveSocket, outputTranscript } from './liveSocket';
 
 const flashLive = 'gemini-3.1-flash-live-preview';
 const roboticsModel = 'gemini-robotics-er-2-streaming-preview';
@@ -29,6 +29,8 @@ const transcriptionConfig = {
 };
 const addNumbersTool = { functionDeclarations: [{ name: 'addNumbers' }] };
 
+const userTurns = (...messages: string[]) =>
+  JSON.stringify(messages.map((content) => ({ role: 'user', content })));
 const userInput = (...parts: object[]) => JSON.stringify([{ role: 'user', parts }]);
 const inline = (mime_type: string, data: string) => ({ inline_data: { mime_type, data } });
 const previewModel = 'gemini-live-2.5-flash-preview-native-audio-09-2025';
@@ -39,7 +41,7 @@ const png = inline('image/png', 'ZnJhbWUy');
 const sampleUsage = usageCounts(100, 20);
 
 const completedTranscription = {
-  serverContent: { outputTranscription: { text: 'Done' }, turnComplete: true },
+  ...outputTranscript('Done', { turnComplete: true }),
   interactionStatus: 'IDLE',
 };
 
@@ -524,11 +526,7 @@ describe('GoogleLiveProvider', () => {
       expect(ws.sent()[0].setup.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
       expect(tools[0].functionDeclarations[0]).not.toHaveProperty('behavior');
       await ws.emit({
-        serverContent: {
-          outputTranscription: { text: 'Checking. ' },
-          turnComplete: true,
-          interactionStatus: 'IN_PROGRESS',
-        },
+        ...outputTranscript('Checking. ', { turnComplete: true, interactionStatus: 'IN_PROGRESS' }),
         usageMetadata: usageCounts(10, 2),
       });
       await ws.emit({ interactionStatus: 'IN_PROGRESS' });
@@ -571,23 +569,13 @@ describe('GoogleLiveProvider', () => {
 
     it('does not send the next user input until Extended Thinking becomes idle', async () => {
       provider = live(extendedModel);
-      const { response } = await ws.start(
-        provider,
-        JSON.stringify([
-          { role: 'user', content: 'First question' },
-          { role: 'user', content: 'Second question' },
-        ]),
+      const { response } = await ws.start(provider, userTurns('First question', 'Second question'));
+      await ws.emit(
+        outputTranscript('Working. ', { turnComplete: true, interactionStatus: 'IN_PROGRESS' }),
       );
-      await ws.emit({
-        serverContent: {
-          outputTranscription: { text: 'Working. ' },
-          turnComplete: true,
-          interactionStatus: 'IN_PROGRESS',
-        },
-      });
       expect(ws.send).toHaveBeenCalledTimes(2);
       await ws.emit({
-        serverContent: { outputTranscription: { text: 'First. ' }, turnComplete: true },
+        ...outputTranscript('First. ', { turnComplete: true }),
         interaction_status: 'IDLE',
       });
       expect(ws.send).toHaveBeenCalledTimes(3);
@@ -595,9 +583,7 @@ describe('GoogleLiveProvider', () => {
         realtimeInput: { text: 'Second question' },
       });
       expect(ws.close).not.toHaveBeenCalled();
-      await ws.emit({
-        serverContent: { outputTranscription: { text: 'Second.' }, interactionStatus: 'IDLE' },
-      });
+      await ws.emit(outputTranscript('Second.', { interactionStatus: 'IDLE' }));
 
       const result = await response;
       expect(result.output).toMatchObject({ text: 'Working. First. Second.' });
@@ -606,13 +592,11 @@ describe('GoogleLiveProvider', () => {
     it('does not truncate standard Live speech when empty or unknown frames arrive', async () => {
       provider = live('gemini-3.8-live');
       const { response } = await ws.start(provider, 'What is the capital of France?');
-      await ws.emit({ serverContent: { outputTranscription: { text: 'The capital of ' } } });
+      await ws.emit(outputTranscript('The capital of '));
       await ws.emit({});
       await ws.emit({ futureMessage: {} });
       expect(ws.close).not.toHaveBeenCalled();
-      await ws.emit({
-        serverContent: { outputTranscription: { text: 'France is Paris.' }, turnComplete: true },
-      });
+      await ws.emit(outputTranscript('France is Paris.', { turnComplete: true }));
 
       expect((await response).output).toMatchObject({
         text: 'The capital of France is Paris.',
@@ -623,13 +607,7 @@ describe('GoogleLiveProvider', () => {
       'marks finite audio boundaries for %s',
       async (modelName) => {
         provider = live(modelName);
-        ws.respond({
-          serverContent: {
-            outputTranscription: { text: 'Paris' },
-            turnComplete: true,
-            interactionStatus: 'IDLE',
-          },
-        });
+        ws.respond(outputTranscript('Paris', { turnComplete: true, interactionStatus: 'IDLE' }));
         const result = await provider.callApi(
           JSON.stringify([
             {
@@ -664,7 +642,7 @@ describe('GoogleLiveProvider', () => {
       await ws.emit({ serverContent: { generationComplete: true } });
       await ws.emit({ serverContent: { turnComplete: true } });
       expect(ws.close).not.toHaveBeenCalled();
-      await ws.emit({ serverContent: { outputTranscription: { text: 'ORCHID' } } });
+      await ws.emit(outputTranscript('ORCHID'));
       await ws.emit({ serverContent: { generationComplete: true } });
       await ws.emit({ serverContent: { turnComplete: true } });
 
@@ -675,21 +653,13 @@ describe('GoogleLiveProvider', () => {
       const result = createDeferred<{ code: string }>();
       const callback = vi.fn(() => result.promise);
       provider = live(extendedModel, { functionToolCallbacks: { lookup: callback } });
-      const { response } = await ws.start(
-        provider,
-        JSON.stringify([
-          { role: 'user', content: 'Look up the code' },
-          { role: 'user', content: 'Next' },
-        ]),
-      );
+      const { response } = await ws.start(provider, userTurns('Look up the code', 'Next'));
       const calls = ws.emit(toolCall({ id: '1', name: 'lookup', args: {} }));
       // These frames arrive before the callback starts and while it is still pending.
       const early = ws.emit({ interactionStatus: 'IDLE' });
       await flushAsyncEvents();
       expect(callback).toHaveBeenCalledOnce();
-      const stale = ws.emit({
-        serverContent: { outputTranscription: { text: 'Checking. ' }, interaction_status: 'IDLE' },
-      });
+      const stale = ws.emit(outputTranscript('Checking. ', { interaction_status: 'IDLE' }));
       await flushAsyncEvents();
       expect(ws.close).not.toHaveBeenCalled();
       expect(ws.sent()).toHaveLength(2);
@@ -717,7 +687,7 @@ describe('GoogleLiveProvider', () => {
       await ws.emit({ interactionStatus: 'IDLE', usageMetadata: sampleUsage });
       expect(ws.sent()[3]).toEqual({ realtimeInput: { text: 'Next' } });
       await ws.emit({
-        serverContent: { outputTranscription: { text: ' Done' } },
+        ...outputTranscript(' Done'),
         interactionStatus: 'IDLE',
         usageMetadata: usageCounts(12, 5),
       });
@@ -766,7 +736,7 @@ describe('GoogleLiveProvider', () => {
         },
       ]);
       await ws.emit({
-        serverContent: { outputTranscription: { text: 'ORCHID and LILY' } },
+        ...outputTranscript('ORCHID and LILY'),
         interactionStatus: 'IDLE',
       });
       expect((await response).output.text).toBe('ORCHID and LILY');
@@ -836,13 +806,9 @@ describe('GoogleLiveProvider', () => {
     it('reports an error if the connection closes after a filler without IDLE', async () => {
       provider = live(extendedModel);
       const { response } = await ws.start(provider, 'Hello');
-      await ws.emit({
-        serverContent: {
-          outputTranscription: { text: 'Working' },
-          turnComplete: true,
-          interactionStatus: 'IN_PROGRESS',
-        },
-      });
+      await ws.emit(
+        outputTranscript('Working', { turnComplete: true, interactionStatus: 'IN_PROGRESS' }),
+      );
       ws.onclose?.({
         code: 1006,
         reason: 'Disconnected',
@@ -985,12 +951,7 @@ describe('GoogleLiveProvider', () => {
         },
       },
     });
-    ws.respond({
-      serverContent: {
-        outputTranscription: { text: 'Dzien dobry.' },
-        turnComplete: true,
-      },
-    });
+    ws.respond(outputTranscript('Dzien dobry.', { turnComplete: true }));
 
     const response = await provider.callApi(audioPrompt);
 
@@ -1026,7 +987,6 @@ describe('GoogleLiveProvider', () => {
   });
 
   describe('finite Live Translate completion', () => {
-    const transcript = (text: string) => ({ serverContent: { outputTranscription: { text } } });
     const inputEnds = () => ws.sent().filter((m) => m.realtimeInput?.audioStreamEnd);
     async function start(prompt = audioPrompt) {
       useClock();
@@ -1042,12 +1002,12 @@ describe('GoogleLiveProvider', () => {
     it('waits through initial silence, then finishes after the last meaningful transcript', async () => {
       const { response } = await start();
       await vi.advanceTimersByTimeAsync(59);
-      await ws.emit(transcript('Dzien '));
+      await ws.emit(outputTranscript('Dzien '));
       await vi.advanceTimersByTimeAsync(20);
       await ws.emit({
         usageMetadata: usageCounts(2, 3),
       });
-      await ws.emit(transcript('dobry.'));
+      await ws.emit(outputTranscript('dobry.'));
       await vi.advanceTimersByTimeAsync(29);
       expect(ws.close).not.toHaveBeenCalled();
       // Near-zero signed samples must not restart the trailing grace period.
@@ -1101,15 +1061,11 @@ describe('GoogleLiveProvider', () => {
 
     it('waits for a translation of the second input after the first turn completes', async () => {
       const { response } = await start(JSON.stringify([audioTurn, audioTurn]));
-      await ws.emit({
-        serverContent: { outputTranscription: { text: 'Pierwsze. ' }, turnComplete: true },
-      });
+      await ws.emit(outputTranscript('Pierwsze. ', { turnComplete: true }));
       expect(inputEnds()).toHaveLength(2);
       await vi.advanceTimersByTimeAsync(31);
       expect(ws.close).not.toHaveBeenCalled();
-      await ws.emit({
-        serverContent: { outputTranscription: { text: 'Drugie.' }, turnComplete: true },
-      });
+      await ws.emit(outputTranscript('Drugie.', { turnComplete: true }));
       expect((await response).output.text).toBe('Pierwsze. Drugie.');
     });
   });
@@ -1207,12 +1163,7 @@ describe('GoogleLiveProvider', () => {
           translationConfig: { targetLanguageCode: 'es' },
         },
       });
-      ws.respond({
-        serverContent: {
-          outputTranscription: { text: 'Hola.' },
-          turnComplete: true,
-        },
-      });
+      ws.respond(outputTranscript('Hola.', { turnComplete: true }));
 
       const response = await provider.callApi(audioPrompt, {
         prompt: { config: promptConfig },
@@ -1628,10 +1579,7 @@ describe('GoogleLiveProvider', () => {
       options: { config: { apiKey: 'test-api-key', timeoutMs: 2000, ...textConfig } },
     });
     expect(api.id()).toBe(selector);
-    const prompt = JSON.stringify([
-      { role: 'user', content: 'One' },
-      { role: 'user', content: 'Two' },
-    ]);
+    const prompt = userTurns('One', 'Two');
     const addNumbers = vi.fn().mockResolvedValue({ sum: 11 });
     const config = { tools: [addNumbersTool], functionToolCallbacks: { addNumbers } };
     const response = await api.callApi(prompt, {
@@ -1667,11 +1615,7 @@ describe('GoogleLiveProvider', () => {
     provider = live(flashLive, transcriptionConfig);
     const { response } = await ws.start(
       provider,
-      JSON.stringify([
-        { role: 'user', content: 'question A' },
-        { role: 'user', content: 'question B' },
-        { role: 'user', content: 'question C' },
-      ]),
+      userTurns('question A', 'question B', 'question C'),
     );
     const generation = (text: string) => ({
       serverContent: {
@@ -1785,12 +1729,7 @@ describe('GoogleLiveProvider', () => {
       text('Second.\n'),
       turnComplete,
     );
-    const result = await provider.callApi(
-      JSON.stringify([
-        { role: 'user', content: 'hello' },
-        { role: 'user', content: 'calculate' },
-      ]),
-    );
+    const result = await provider.callApi(userTurns('hello', 'calculate'));
     expect(result.output).toEqual({
       text: 'First.\nSecond.\n',
       toolCall: { functionCalls: [] },
