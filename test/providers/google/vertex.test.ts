@@ -1,12 +1,6 @@
 import * as fs from 'node:fs';
 import path from 'node:path';
 
-import { trace } from '@opentelemetry/api';
-import {
-  InMemorySpanExporter,
-  SimpleSpanProcessor,
-  TracerProvider,
-} from '@opentelemetry/sdk-trace';
 import { JWT } from 'google-auth-library';
 import {
   afterEach,
@@ -25,6 +19,7 @@ import { loadApiProvider } from '../../../src/providers';
 import { getGoogleVertexProviders, VertexChatProvider } from '../../../src/providers/google/vertex';
 import * as genaiTracer from '../../../src/tracing/genaiTracer';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { installTracerSpy } from '../openai/tracing';
 import { mockGoogleMedia, serviceAccount } from './mediaFixtures';
 
 import type { GoogleProviderOptions } from '../../../src/providers/google/base';
@@ -568,10 +563,7 @@ describe('Vertex Gemini', () => {
   });
 
   it('marks cached tokens only on the replayed Vertex response span', async () => {
-    const exporter = new InMemorySpanExporter();
-    const tracer = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
-    onTestFinished(() => tracer.shutdown());
-    vi.spyOn(trace, 'getTracer').mockReturnValue(tracer.getTracer('test'));
+    const spans = installTracerSpy();
 
     reply(
       geminiText('answer', { promptTokenCount: 6, candidatesTokenCount: 4, totalTokenCount: 10 }),
@@ -580,7 +572,7 @@ describe('Vertex Gemini', () => {
     await provider.callApi('question');
     await provider.callApi('question');
 
-    const [first, replay] = exporter.getFinishedSpans();
+    const [first, replay] = spans;
     expect(first.attributes['promptfoo.usage.cached_response_tokens']).toBeUndefined();
     expect(replay.attributes['promptfoo.usage.cached_response_tokens']).toBe(10);
   });
@@ -1338,12 +1330,7 @@ describe('Vertex Llama', () => {
   ] as const)(
     'sends and traces the effective Llama options for nested %s and top-level %s',
     async (nested, top, limit) => {
-      const exporter = new InMemorySpanExporter();
-      const tracer = new TracerProvider({
-        spanProcessors: [new SimpleSpanProcessor({ exporter })],
-      });
-      onTestFinished(() => tracer.shutdown());
-      vi.spyOn(trace, 'getTracer').mockReturnValue(tracer.getTracer('test'));
+      const spans = installTracerSpy();
       const client = new VertexChatProvider(scout, {
         config: {
           region: 'us-east5',
@@ -1360,7 +1347,7 @@ describe('Vertex Llama', () => {
         top_p: 0.9,
         top_k: 40,
       });
-      expect(exporter.getFinishedSpans().at(-1)?.attributes).toMatchObject({
+      expect(spans.at(-1)?.attributes).toMatchObject({
         'gen_ai.request.max_tokens': limit,
         'gen_ai.request.temperature': 0.2,
         'gen_ai.request.top_p': 0.9,
@@ -1659,12 +1646,7 @@ describe('Vertex Claude', () => {
     }
 
     it('sends and traces the prompt sampling settings over the provider defaults', async () => {
-      const exporter = new InMemorySpanExporter();
-      const tracer = new TracerProvider({
-        spanProcessors: [new SimpleSpanProcessor({ exporter })],
-      });
-      onTestFinished(() => tracer.shutdown());
-      using _tracer = vi.spyOn(trace, 'getTracer').mockReturnValue(tracer.getTracer('test'));
+      const spans = installTracerSpy();
       const call = vertex({
         max_tokens: 1111,
         temperature: 0.1,
@@ -1680,7 +1662,7 @@ describe('Vertex Claude', () => {
         top_k: 40,
         stop_sequences: ['END'],
       });
-      expect(exporter.getFinishedSpans().at(-1)?.attributes).toMatchObject({
+      expect(spans.at(-1)?.attributes).toMatchObject({
         'gen_ai.request.max_tokens': 2222,
         'gen_ai.request.temperature': 0.7,
         'gen_ai.request.top_k': 40,

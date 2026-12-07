@@ -1,4 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
@@ -567,12 +566,8 @@ describe('AnthropicManagedAgentsProvider', () => {
   });
 
   it('does not report transport error text, which can quote header values', async () => {
-    const { provider } = setup();
-    provider.anthropic = new Anthropic({
-      apiKey: API_KEY,
-      baseURL: 'https://api.test',
-      maxRetries: 0,
-      fetch: async () => {
+    const { provider } = setup(undefined, undefined, {
+      'POST /v1/sessions': () => {
         throw new TypeError(`Headers.append: "${API_KEY}\n" is an invalid header value.`);
       },
     });
