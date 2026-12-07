@@ -21,6 +21,8 @@ Note: Using pipe (|) delimiter to avoid conflicts with Windows drive letters (C:
 """
 
 import asyncio
+import contextlib
+import contextvars
 import importlib.util
 import inspect
 import json
@@ -44,6 +46,8 @@ _tracing_enabled = False
 _worker_loop = None
 _owns_worker_loop = False
 _provider_loop = None
+_request_scope = contextvars.ContextVar("promptfoo_request_scope", default=False)
+_request_tasks = set()
 
 
 def _init_tracing():
@@ -176,68 +180,136 @@ def get_callable(module, method_name):
 
 def call_method(method_callable, args):
     """Call the method, handling both sync and async functions."""
-    if inspect.iscoroutinefunction(method_callable):
-        if _worker_loop is not None:
-            return _ensure_worker_loop().run_until_complete(method_callable(*args))
-        return asyncio.run(method_callable(*args))
-    else:
+    is_async = inspect.iscoroutinefunction(method_callable)
+    if _worker_loop is None:
+        if is_async:
+            return asyncio.run(method_callable(*args))
         return method_callable(*args)
 
+    loop = _ensure_worker_loop() if is_async else _worker_loop
+    token = _request_scope.set(True)
+    try:
+        if not is_async and (loop.is_closed() or loop.is_running()):
+            # A synchronous provider may manage its own loop or move it to a thread.
+            return method_callable(*args)
+        with _track_request_tasks(loop):
+            if is_async:
+                return loop.run_until_complete(method_callable(*args))
+            return method_callable(*args)
+    finally:
+        _request_scope.reset(token)
+        _remember_provider_loop()
 
-def _initial_worker_loop():
-    """Return a loop and whether the worker created and owns it."""
+
+def _current_loop():
+    """Read the registered loop without the stdlib's legacy implicit creation."""
     if sys.version_info < (3, 14):
         policy = asyncio.get_event_loop_policy()
         if (
             getattr(policy.get_event_loop, "__func__", None)
             is asyncio.DefaultEventLoopPolicy.get_event_loop
         ):
-            # The legacy stdlib lookup can implicitly create a loop. Restrict
-            # this read-only compatibility probe to that exact implementation,
-            # so a pre-existing provider loop is not mistaken for our own.
+            # Restrict this read-only compatibility probe to the exact stdlib
+            # implementation. Custom policies retain ownership of their loops.
             missing = object()
             loop = getattr(getattr(policy, "_local", None), "_loop", missing)
             if loop is not missing:
-                if loop is None:
-                    return asyncio.new_event_loop(), True
-                return loop, False
+                return loop
 
     try:
-        # Custom policies retain ownership of loops they return. Python 3.14+
-        # raises when no loop is registered instead of creating one implicitly.
+        # Python 3.14+ raises when no loop is registered instead of creating one.
         with warnings.catch_warnings():
             warnings.filterwarnings(
                 "ignore",
                 message="There is no current event loop",
                 category=DeprecationWarning,
             )
-            return asyncio.get_event_loop(), False
+            return asyncio.get_event_loop()
     except RuntimeError:
-        return asyncio.new_event_loop(), True
+        return None
+
+
+def _remember_provider_loop():
+    """Keep provider registrations made at import, during a call, or its cleanup."""
+    global _provider_loop
+
+    loop = _current_loop()
+    if loop is not None and loop is not _worker_loop and not loop.is_closed():
+        _provider_loop = loop
+    return loop
 
 
 def _ensure_worker_loop():
     """Return an idle, open loop registered for the worker's current thread."""
-    global _worker_loop, _owns_worker_loop, _provider_loop
+    global _worker_loop, _owns_worker_loop
 
+    current = _remember_provider_loop()
     if _worker_loop is None:
-        _worker_loop, _owns_worker_loop = _initial_worker_loop()
-        if not _owns_worker_loop and not _worker_loop.is_closed():
-            _provider_loop = _worker_loop
-    if _worker_loop.is_closed() or _worker_loop.is_running():
+        _worker_loop = current
+        _owns_worker_loop = False
+    if _worker_loop is None or _worker_loop.is_closed() or _worker_loop.is_running():
         _worker_loop = asyncio.new_event_loop()
         _owns_worker_loop = True
     asyncio.set_event_loop(_worker_loop)
     return _worker_loop
 
 
+@contextlib.contextmanager
+def _track_request_tasks(loop):
+    """Track request work without adopting pre-existing provider tasks."""
+    previous_factory = loop.get_task_factory()
+
+    def create_task(task_loop, coroutine, **kwargs):
+        task_context = kwargs.get("context")
+        requested = (
+            _request_scope.get()
+            or asyncio.current_task(loop=task_loop) in _request_tasks
+            or (
+                isinstance(task_context, contextvars.Context)
+                and task_context.get(_request_scope, False)
+            )
+        )
+        if previous_factory is None:
+            task = asyncio.Task(coroutine, loop=task_loop, **kwargs)
+        else:
+            task = previous_factory(task_loop, coroutine, **kwargs)
+        if requested:
+            _request_tasks.add(task)
+            task.add_done_callback(_request_tasks.discard)
+        return task
+
+    loop.set_task_factory(create_task)
+    try:
+        yield
+    finally:
+        # A provider may install another factory during its call. Keep that change.
+        if loop.get_task_factory() is create_task:
+            loop.set_task_factory(previous_factory)
+
+
+async def _cancel_pending_tasks(worker_owned):
+    """Drain request work, or all tasks when the worker owns the entire loop."""
+    loop = asyncio.get_running_loop()
+    current = asyncio.current_task()
+    while True:
+        candidates = asyncio.all_tasks() if worker_owned else _request_tasks.copy()
+        pending = {
+            task
+            for task in candidates
+            if task is not current and task.get_loop() is loop and not task.done()
+        }
+        if not pending:
+            return
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        # Cancellation finalizers can create another request task. The factory
+        # remains installed during shutdown, so the next pass drains it as well.
+
+
 async def _shutdown_async_work():
     """Finish worker-owned asynchronous work before closing its event loop."""
-    pending = asyncio.all_tasks() - {asyncio.current_task()}
-    for task in pending:
-        task.cancel()
-    if pending:
-        await asyncio.gather(*pending, return_exceptions=True)
+    await _cancel_pending_tasks(worker_owned=True)
     loop = asyncio.get_running_loop()
     await loop.shutdown_asyncgens()
     shutdown_executor = getattr(loop, "shutdown_default_executor", None)
@@ -425,25 +497,37 @@ def main():
         _read_commands(user_module, function_name)
     finally:
         loop = _worker_loop
+        owns_loop = _owns_worker_loop
         try:
-            if _owns_worker_loop and not loop.is_closed() and not loop.is_running():
+            _remember_provider_loop()
+            if not loop.is_closed() and not loop.is_running():
                 asyncio.set_event_loop(loop)
                 try:
-                    loop.run_until_complete(_shutdown_async_work())
+                    with _track_request_tasks(loop):
+                        cleanup = (
+                            _shutdown_async_work()
+                            if owns_loop
+                            else _cancel_pending_tasks(worker_owned=False)
+                        )
+                        loop.run_until_complete(cleanup)
                 finally:
-                    if not loop.is_closed() and not loop.is_running():
+                    if owns_loop and not loop.is_closed() and not loop.is_running():
                         loop.close()
         finally:
-            # Provider exit hooks may still need their loop and async generators.
-            # Only loops created by this worker belong to its shutdown path.
-            provider_loop = _provider_loop
-            _worker_loop = None
-            _owns_worker_loop = False
-            _provider_loop = None
-            if provider_loop is not None and not provider_loop.is_closed():
-                asyncio.set_event_loop(provider_loop)
-            else:
-                asyncio.set_event_loop(None)
+            try:
+                _remember_provider_loop()
+            finally:
+                # Request work is drained independently of loop ownership. Provider
+                # exit hooks still retain their loop, other tasks and generators.
+                provider_loop = _provider_loop
+                _worker_loop = None
+                _owns_worker_loop = False
+                _provider_loop = None
+                _request_tasks.clear()
+                if provider_loop is not None and not provider_loop.is_closed():
+                    asyncio.set_event_loop(provider_loop)
+                else:
+                    asyncio.set_event_loop(None)
 
 
 def _read_commands(user_module, function_name):
