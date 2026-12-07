@@ -205,6 +205,19 @@ describe('getFinalTest', () => {
     expect(result.options?.provider).toBe(assertionProvider);
   });
 
+  it('shares the assertion list so resolved graders keep their circular SDK clients', () => {
+    const client: { messages: { _client?: unknown } } = { messages: {} };
+    client.messages._client = client;
+    const grader = Object.assign(createMockProvider('claude-fake-99'), { client });
+    const assertion: Assertion = { type: 'llm-rubric', value: 'Is an answer', provider: grader };
+    const testCase: TestCase = { assert: [{ type: 'assert-set', assert: [assertion] }] };
+
+    const result = getFinalTest(testCase, assertion);
+
+    expect(result.assert).toBe(testCase.assert);
+    expect(result.options?.provider).toBe(grader);
+  });
+
   it('should handle undefined providers correctly', () => {
     const testCase: TestCase = {
       vars: { test: 'value' },

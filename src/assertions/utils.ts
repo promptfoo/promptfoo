@@ -23,6 +23,10 @@ export function getFinalTest(test: TestCase, assertion: Assertion) {
     ...(test.provider && {
       provider: undefined,
     }),
+    // Assertions can hold configured grader instances whose SDK clients are circular.
+    ...(test.assert && {
+      assert: undefined,
+    }),
   });
 
   // rfdc omits symbol keys, including loaded-media metadata used by graders.
@@ -45,6 +49,9 @@ export function getFinalTest(test: TestCase, assertion: Assertion) {
   // NOTE: Clone does not copy functions so we set the provider again
   if (test.provider) {
     ret.provider = test.provider;
+  }
+  if (test.assert) {
+    ret.assert = test.assert;
   }
   ret.options.provider = assertion.provider || test?.options?.provider;
   ret.options.rubricPrompt = assertion.rubricPrompt || ret.options.rubricPrompt;

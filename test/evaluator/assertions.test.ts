@@ -7,7 +7,12 @@ import { randomUUID } from 'crypto';
 import { expect, it, vi } from 'vitest';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
-import { type ApiProvider, ResultFailureReason, type TestSuite } from '../../src/types/index';
+import {
+  type ApiProvider,
+  type AssertionOrSet,
+  ResultFailureReason,
+  type TestSuite,
+} from '../../src/types/index';
 import {
   mockApiProvider,
   mockGradingApiProviderFails,
@@ -542,6 +547,45 @@ describeEvaluator('evaluator assertions', () => {
     expect(textJudge.callApi).toHaveBeenCalledTimes(3);
     expect(embeddingJudge.callEmbeddingApi).toHaveBeenCalledTimes(4);
     expect(summary.stats.successes).toBe(1);
+  });
+
+  it.each<[string, AssertionOrSet]>([
+    ['llm-rubric', { type: 'llm-rubric', value: 'Is an answer', provider: 'claude-fake-99' }],
+    [
+      'assert-set',
+      {
+        type: 'assert-set',
+        assert: [{ type: 'llm-rubric', value: 'Is an answer', provider: 'claude-fake-99' }],
+      },
+    ],
+  ])('grades %s with a target instance that holds a circular SDK client', async (_, assertion) => {
+    // Live SDK clients reference themselves (e.g. `client.messages._client === client`).
+    const client: { messages: { _client?: unknown } } = { messages: {} };
+    client.messages._client = client;
+    const target = {
+      id: () => 'claude-fake-99',
+      client,
+      callApi: vi.fn<ApiProvider['callApi']>(async (_prompt, context) => ({
+        output:
+          context?.prompt?.label === 'llm-rubric'
+            ? JSON.stringify({ pass: true, score: 1, reason: 'Graded by the target' })
+            : 'An answer',
+      })),
+    };
+    const testSuite: TestSuite = {
+      providers: [target],
+      prompts: [toPrompt('Ask a question')],
+      tests: [{ assert: [assertion] }],
+    };
+
+    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
+    await evaluate(testSuite, evalRecord, {});
+    const summary = await evalRecord.toEvaluateSummary();
+
+    expect(summary.results[0].error).toBeUndefined();
+    expect(summary.stats.successes).toBe(1);
+    // The grader id resolves to the configured target instance, which grades its own output.
+    expect(target.callApi).toHaveBeenCalledTimes(2);
   });
 
   it('evaluate with grading expected value does not pass', async () => {
