@@ -55,9 +55,9 @@ it.each(['3.8.1', '5.0.0', 'not-a-version', null])(
 );
 
 it('reports the missing transitive runtime', async () => {
-  await expect(load('4.3.0', 'import "onnxruntime-node"')).rejects.toMatchObject({
+  await expect(load('4.3.0', 'import "./missing-runtime.mjs"')).rejects.toMatchObject({
     code: 'ERR_MODULE_NOT_FOUND',
-    message: expect.stringContaining('onnxruntime-node'),
+    message: expect.stringContaining('missing-runtime.mjs'),
   });
 });
 
