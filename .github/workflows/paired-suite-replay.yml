@@ -1,0 +1,38 @@
+name: Compare affected suites at each PR target and head
+on:
+  push:
+    branches: ['ci/compare-pr-suites-343802a958cf']
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: Review PR ${{ matrix.pr }}
+    runs-on: ${{ matrix.pr == 12933 && 'windows-2025-vs2026' || 'ubuntu-latest' }}
+    strategy:
+      max-parallel: 16
+      fail-fast: false
+      matrix:
+        pr: [12886, 12887, 12888, 12890, 12891, 12892, 12893, 12894, 12895, 12896, 12897, 12898, 12899, 12900, 12901, 12902, 12903, 12904, 12905, 12906, 12907, 12908, 12909, 12910, 12911, 12912, 12913, 12914, 12915, 12918, 12919, 12920, 12921, 12922, 12929, 12934, 12935, 12942, 12947, 12950, 12960, 12969, 12970, 12975, 12977, 12978, 13001, 13002, 13003, 13004]
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --include=optional --no-audit --no-fund --registry=https://registry.npmjs.org/
+      - name: Save full diffs and run the affected suites on both commits
+        shell: bash
+        run: |
+          cp -r .compare-fixture "$RUNNER_TEMP/inspect"
+          python3 "$RUNNER_TEMP/inspect/paired.py" ${{ matrix.pr }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: review-${{ matrix.pr }}
+          path: ${{ runner.temp }}/bundles/pr-${{ matrix.pr }}
+          include-hidden-files: true
+          if-no-files-found: error
+
