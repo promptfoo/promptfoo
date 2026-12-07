@@ -117,9 +117,7 @@ export class PythonProvider implements ApiProvider {
 
         // Initialize worker pool
         const workerCount = this.getWorkerCount();
-        const absPath = path.resolve(
-          path.join(this.options?.config.basePath || '', this.scriptPath),
-        );
+        const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
 
         pool = new PythonWorkerPool(
           absPath,
@@ -234,7 +232,7 @@ export class PythonProvider implements ApiProvider {
       await this.initialize();
     }
 
-    const absPath = path.resolve(path.join(this.options?.config.basePath || '', this.scriptPath));
+    const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
 

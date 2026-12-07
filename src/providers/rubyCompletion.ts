@@ -134,7 +134,7 @@ export class RubyProvider implements ApiProvider {
     }
 
     abortSignal?.throwIfAborted();
-    const absPath = path.resolve(path.join(this.options?.config.basePath || '', this.scriptPath));
+    const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
 

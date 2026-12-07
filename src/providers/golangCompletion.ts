@@ -74,7 +74,7 @@ export class GolangProvider implements ApiProvider {
     abortSignal?: AbortSignal,
   ): Promise<any> {
     abortSignal?.throwIfAborted();
-    const absPath = path.resolve(path.join(this.options?.config?.basePath || '', this.scriptPath));
+    const absPath = path.resolve(this.options?.config?.basePath || '', this.scriptPath);
     const moduleRoot = await this.findModuleRoot(path.dirname(absPath));
     logger.debug(`Found module root at ${moduleRoot}`);
     logger.debug(`Computing file hash for script ${absPath}`);

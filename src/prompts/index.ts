@@ -92,11 +92,6 @@ async function processPrompt(
   maxRecursionDepth: number = 1,
   labelBasePath?: string,
 ): Promise<Prompt[]> {
-  const getLabelPath = (filePath: string) =>
-    labelBasePath === undefined
-      ? filePath
-      : path.join(labelBasePath, path.relative(basePath, filePath));
-
   invariant(
     typeof prompt.raw === 'string',
     `prompt.raw must be a string, but got ${JSON.stringify(prompt.raw)}`,
@@ -110,8 +105,12 @@ async function processPrompt(
   // Handle exec: prefix for executable prompts
   if (prompt.raw.startsWith('exec:')) {
     const execSpec = prompt.raw.substring(5); // Remove 'exec:' prefix
-    const { filePath, functionName } = parsePathOrGlob(basePath, execSpec);
-    return processExecutableFile(filePath, prompt, functionName, getLabelPath(filePath));
+    const {
+      filePath,
+      functionName,
+      labelPath = filePath,
+    } = parsePathOrGlob(basePath, execSpec, labelBasePath);
+    return processExecutableFile(filePath, prompt, functionName, labelPath);
   }
 
   if (!maybeFilePath(prompt.raw)) {
@@ -123,12 +122,8 @@ async function processPrompt(
     functionName,
     isPathPattern,
     filePath,
-  }: {
-    extension?: string;
-    functionName?: string;
-    isPathPattern: boolean;
-    filePath: string;
-  } = parsePathOrGlob(basePath, prompt.raw);
+    labelPath = filePath,
+  } = parsePathOrGlob(basePath, prompt.raw, labelBasePath);
 
   if (isPathPattern && maxRecursionDepth > 0) {
     const globbedPath = globSync(filePath.replace(/\\/g, '/'), {
@@ -176,7 +171,7 @@ async function processPrompt(
     return processString(prompt);
   }
 
-  return processPromptFile(filePath, prompt, extension, functionName, getLabelPath(filePath));
+  return processPromptFile(filePath, prompt, extension, functionName, labelPath);
 }
 
 /**
