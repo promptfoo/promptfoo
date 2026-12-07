@@ -60,5 +60,4 @@ it.each(directories)(
       removeTempDir(root);
     }
   },
-  45_000,
 );
