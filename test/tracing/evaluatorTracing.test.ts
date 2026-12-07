@@ -149,7 +149,7 @@ it('keeps credentials, provider endpoint and opaque headers out of the emitted s
   expect(provider.auth.token).toBe('reader-secret');
 });
 
-async function seedExpired(idSuffix = '') {
+async function seedExpired(idSuffix = '', ageDays = 40) {
   await (await getDb())
     .insert(tracesTable)
     .values({
@@ -157,21 +157,21 @@ async function seedExpired(idSuffix = '') {
       traceId: 'expired' + idSuffix,
       evaluationId: id,
       testCaseId: 'test',
-      createdAt: Date.now() - 40 * 24 * 60 * 60 * 1000,
+      createdAt: Date.now() - ageDays * 24 * 60 * 60 * 1000,
     })
     .run();
 }
 const storage = { type: 'sqlite', retentionDays: 30 };
 it('prunes expired rows without a listener when tracing and retention are enabled', async () => {
-  await seedExpired();
-  await store.createTrace({ traceId: 'recent', evaluationId: id, testCaseId: 'case' });
+  await seedExpired('', 31);
+  await seedExpired('retained', 29);
   await start(suite({ enabled: true }));
   await start(suite({ enabled: false, storage }));
   expect(await store.getTrace('expired')).toBeTruthy();
   vi.stubEnv('PROMPTFOO_TRACING_ENABLED', 'true');
   expect(await start(suite({ enabled: false, storage }))).toBe(false);
   expect(await store.getTrace('expired')).toBeNull();
-  expect(await store.getTrace('recent')).toBeTruthy();
+  expect(await store.getTrace('expiredretained')).toBeTruthy();
 });
 
 it('applies retention on initial acquisition and each new lease', async () => {
