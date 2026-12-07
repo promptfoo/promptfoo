@@ -71,6 +71,8 @@ export interface AnthropicBaseOptions {
   cost?: number;
   inputCost?: number;
   outputCost?: number;
+  /** Unset propagates promptfoo's span. True or options enable SDK tracing. False disables both. */
+  openTelemetry?: AnthropicMessagesConfigInput['openTelemetry'];
 }
 
 export interface AnthropicMessageOptions extends AnthropicBaseOptions {
