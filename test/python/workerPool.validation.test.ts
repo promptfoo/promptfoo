@@ -40,11 +40,11 @@ function readCall(command: string) {
   if (type === 'CALL_FILE') {
     const file = Buffer.from(id, 'base64').toString('utf8');
     const { functionName, args } = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { method: functionName, value: args[0], request: file, response: file, done: id };
+    return { method: functionName, value: args[0], request: file, response: file, replyToken: id };
   }
   if (type === 'CALL') {
     const [value] = JSON.parse(fs.readFileSync(request, 'utf8'));
-    return { method: id, value, request, response, done: response };
+    return { method: id, value, request, response, replyToken: response };
   }
   throw new Error('Unexpected child command');
 }
@@ -76,16 +76,11 @@ class Child extends EventEmitter {
         this.shutdown();
         return;
       }
-      const { method, value, request, response, done } = readCall(command);
+      const { method, value, request, response, replyToken } = readCall(command);
+      const result = method === 'generate' ? { output: value } : value;
       const reply = (ending = os.EOL) => {
-        fs.writeFileSync(
-          response,
-          JSON.stringify({
-            type: 'result',
-            data: method === 'generate' ? { output: value } : value,
-          }),
-        );
-        this.stdout.write(`DONE|${done}${ending}`);
+        fs.writeFileSync(response, JSON.stringify({ type: 'result', data: result }));
+        this.stdout.write(`DONE|${replyToken}${ending}`);
       };
       this.received.resolve({ request, reply });
       if (this.autoReply) {
