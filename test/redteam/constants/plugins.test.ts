@@ -51,26 +51,17 @@ describe('plugins constants', () => {
   });
 
   describe('STRATEGY_EXEMPT_PLUGINS', () => {
-    it('should include both agentic and dataset plugins', () => {
-      // Should include all agentic plugins
-      AGENTIC_EXEMPT_PLUGINS.forEach((plugin) => {
-        expect(STRATEGY_EXEMPT_PLUGINS).toContain(plugin);
-      });
-
-      // Should include all dataset plugins
-      DATASET_EXEMPT_PLUGINS.forEach((plugin) => {
-        expect(STRATEGY_EXEMPT_PLUGINS).toContain(plugin);
-      });
+    it('exempts agentic, dataset, and RAG poisoning plugins', () => {
+      expect(STRATEGY_EXEMPT_PLUGINS).toEqual([
+        ...AGENTIC_EXEMPT_PLUGINS,
+        ...DATASET_EXEMPT_PLUGINS,
+        'rag-poisoning',
+      ]);
     });
 
     it('should have unique values', () => {
       const uniquePlugins = new Set(STRATEGY_EXEMPT_PLUGINS);
       expect(uniquePlugins.size).toBe(STRATEGY_EXEMPT_PLUGINS.length);
-    });
-
-    it('should be the union of agentic and dataset plugins', () => {
-      const expectedLength = AGENTIC_EXEMPT_PLUGINS.length + DATASET_EXEMPT_PLUGINS.length;
-      expect(STRATEGY_EXEMPT_PLUGINS.length).toBe(expectedLength);
     });
   });
 });

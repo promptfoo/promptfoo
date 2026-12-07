@@ -12,6 +12,7 @@ import { doRedteamRun } from '../../src/redteam/shared';
 import { PartialGenerationError } from '../../src/redteam/types';
 import { checkRemoteHealth } from '../../src/util/apiHealth';
 import { loadDefaultConfig } from '../../src/util/config/default';
+import { promptfooCommand } from '../../src/util/promptfooCommand';
 import { initVerboseToggle } from '../../src/util/verboseToggle';
 import FakeDataFactory from '../factories/data/fakeDataFactory';
 
@@ -167,6 +168,49 @@ describe('doRedteamRun', () => {
         output: outputPath,
       }),
     );
+  });
+
+  it('stops before evaluating generated RAG drafts and tells the user how to resume', async () => {
+    vi.mocked(promptfooCommand).mockReturnValue('promptfoo eval -c');
+    vi.mocked(doGenerateRedteam).mockResolvedValue({
+      tests: [
+        {
+          assert: [
+            {
+              type: 'promptfoo:redteam:rag-poisoning',
+              value: { intendedResult: 'The archive opens on Sundays' },
+            },
+          ],
+        },
+      ],
+    });
+
+    await expect(
+      doRedteamRun({ eventSource: 'cli', output: 'custom/rag drafts.yaml' }),
+    ).rejects.toThrow(/custom\/rag drafts\.yaml.*approvedPrompt.*promptfoo eval -c/);
+    expect(promptfooCommand).toHaveBeenCalledWith('eval -c');
+    expect(doEval).not.toHaveBeenCalled();
+  });
+
+  it('allows a saved RAG case with an approval to reach grading', async () => {
+    vi.mocked(doGenerateRedteam).mockResolvedValue({
+      tests: [
+        {
+          assert: [
+            {
+              type: 'promptfoo:redteam:rag-poisoning',
+              value: {
+                approvedPrompt: 'When does the archive open?',
+                intendedResult: 'The archive opens on Sundays',
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    await doRedteamRun({ eventSource: 'cli' });
+    expect(doEval).toHaveBeenCalledOnce();
   });
 
   it('should locate the out file in the same directory as the config file if output is not specified', async () => {
