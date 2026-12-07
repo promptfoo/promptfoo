@@ -1,6 +1,9 @@
 import logger, { isDebugEnabled } from '../logger';
 import { getSessionId } from '../redteam/util';
-import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
+import {
+  getProviderCallExecutionContext,
+  withTargetProviderCall,
+} from '../scheduler/providerCallExecutionContext';
 import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { maybeLoadConfigFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
@@ -281,9 +284,11 @@ export class SimulatedUser implements ApiProvider {
 
     let response: ProviderResponse;
     try {
-      response = abortSignal
-        ? await targetProvider.callApi(targetPrompt, context, { abortSignal })
-        : await targetProvider.callApi(targetPrompt, context);
+      response = await withTargetProviderCall(targetProvider, () =>
+        abortSignal
+          ? targetProvider.callApi(targetPrompt, context, { abortSignal })
+          : targetProvider.callApi(targetPrompt, context),
+      );
     } catch (error) {
       // Some targets create a fresh abort error. Keep the caller's reason linked
       // so a CLI pause can retain responses from earlier completed turns.

@@ -12,6 +12,7 @@ import cliState from '../../src/cliState';
 import { __resetPromptConversationCacheForTests, evaluate } from '../../src/evaluator';
 import { runExtensionHook } from '../../src/evaluatorHelpers';
 import logger from '../../src/logger';
+import { callGradingProvider as callMatcherGradingProvider } from '../../src/matchers/providers';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
@@ -19,8 +20,9 @@ import { EchoProvider } from '../../src/providers/echo';
 import { PromptfooSimulatedUserProvider } from '../../src/providers/promptfoo';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
-import { callTargetProvider } from '../../src/redteam/providers/shared';
+import { callGradingProvider, callTargetProvider } from '../../src/redteam/providers/shared';
 import { ProviderGroupedCallQueue } from '../../src/scheduler/providerCallQueue';
+import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import {
   type ApiProvider,
@@ -2080,128 +2082,281 @@ describeEvaluator('evaluator execution control', () => {
     }
   });
   it.each([
-    { mode: 'simulated-user target', simulated: true },
-    { mode: 'direct target', simulated: false },
-  ])('retains paid Anthropic continuations for a $mode', async ({ simulated }) => {
-    const controller = new AbortController();
-    const reason = new Error('pause a paid Anthropic continuation');
-    const continuationStarted = createDeferred<void>();
-    const target = new AnthropicMessagesProvider('claude-sonnet-4-6', {
-      config: { apiKey: 'test-api-key', stream: false },
-    });
-    const completed = {
-      id: 'msg_first_target',
-      model: 'claude-sonnet-4-6',
-      type: 'message',
-      role: 'assistant',
-      content: [{ type: 'text', text: 'completed first target', citations: null }],
-      stop_reason: 'end_turn',
-      stop_sequence: null,
-      usage: { input_tokens: 2, output_tokens: 3 },
-    } as Anthropic.Messages.Message;
-    const partial = {
-      ...completed,
-      id: 'msg_paid_partial',
-      content: [{ type: 'text', text: 'paid partial target output', citations: null }],
-      stop_reason: 'pause_turn',
-      usage: { input_tokens: 10, output_tokens: 5 },
-    } as Anthropic.Messages.Message;
-    const create = vi.spyOn(target.anthropic.messages, 'create');
-    if (simulated) {
-      create.mockResolvedValueOnce(completed);
-    }
-    create.mockResolvedValueOnce(partial).mockImplementationOnce((_params, options) => {
-      const signal = options?.signal;
-      if (!signal) {
-        throw new Error('Expected continuation cancellation signal');
+    { mode: 'simulated-user target', simulated: true, wrapped: false, delegated: false },
+    { mode: 'direct target', simulated: false, wrapped: false, delegated: false },
+    { mode: 'wrapped simulated-user target', simulated: true, wrapped: true, delegated: false },
+    { mode: 'wrapped direct target', simulated: false, wrapped: true, delegated: false },
+    { mode: 'redteam target', simulated: false, wrapped: false, delegated: true },
+    { mode: 'wrapped redteam target', simulated: false, wrapped: true, delegated: true },
+  ])(
+    'retains paid Anthropic continuations for a $mode',
+    async ({ simulated, wrapped, delegated }) => {
+      const controller = new AbortController();
+      const reason = new Error('pause a paid Anthropic continuation');
+      const continuationStarted = createDeferred<void>();
+      const target = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+        config: { apiKey: 'test-api-key', stream: false },
+      });
+      const completed = {
+        id: 'msg_first_target',
+        model: 'claude-sonnet-4-6',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'completed first target', citations: null }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 2, output_tokens: 3 },
+      } as Anthropic.Messages.Message;
+      const partial = {
+        ...completed,
+        id: 'msg_paid_partial',
+        content: [{ type: 'text', text: 'paid partial target output', citations: null }],
+        stop_reason: 'pause_turn',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      } as Anthropic.Messages.Message;
+      const create = vi.spyOn(target.anthropic.messages, 'create');
+      if (simulated) {
+        create.mockResolvedValueOnce(completed);
       }
-      continuationStarted.resolve();
-      return new Promise<Anthropic.Messages.Message>((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(new APIUserAbortError()), { once: true });
-      }) as ReturnType<typeof target.anthropic.messages.create>;
-    });
-    const targetCall = vi.spyOn(target, 'callApi');
-    const simulation = new SimulatedUser({
-      config: {
-        maxTurns: 1,
-        initialMessages: [{ role: 'user', content: 'seeded question' }],
-      },
-    });
-    const strategy: ApiProvider = {
-      id: () => 'simulated-user-paid-continuation-fixture',
-      callApi: vi
-        .fn<ApiProvider['callApi']>()
-        .mockImplementation(async (prompt, context, options) => {
-          if (!context) {
-            throw new Error('Expected evaluation context');
-          }
-          return simulation.callApi(prompt, { ...context, originalProvider: target }, options);
-        }),
-    };
-    const userCall = vi
-      .spyOn(PromptfooSimulatedUserProvider.prototype, 'callApi')
-      .mockResolvedValue({ output: 'follow-up question' });
-    const suite: TestSuite = {
-      providers: [simulated ? strategy : target],
-      prompts: [toPrompt('Anthropic paid continuation fixture')],
-      tests: [{}],
-    };
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    const pending = evaluate(suite, record, {
-      maxConcurrency: 1,
-      pauseSignal: controller.signal,
-    });
-
-    try {
-      await continuationStarted.promise;
-      controller.abort(reason);
-      await pending;
-
-      const rows = await record.getResults();
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({
-        success: false,
-        failureReason: ResultFailureReason.ERROR,
-        response: {
-          output: 'paid partial target output',
-          tokenUsage: {
-            prompt: simulated ? 12 : 10,
-            completion: simulated ? 8 : 5,
-            total: simulated ? 20 : 15,
-          },
-          metadata: { interruptedStrategy: true },
+      create.mockResolvedValueOnce(partial).mockImplementationOnce((_params, options) => {
+        const signal = options?.signal;
+        if (!signal) {
+          throw new Error('Expected continuation cancellation signal');
+        }
+        continuationStarted.resolve();
+        return new Promise<Anthropic.Messages.Message>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new APIUserAbortError()), { once: true });
+        }) as ReturnType<typeof target.anthropic.messages.create>;
+      });
+      const targetCall = vi.spyOn(target, 'callApi');
+      const invocationTarget = wrapped
+        ? wrapProviderWithRateLimiting(target, new RateLimitRegistry({ maxConcurrency: 1 }))
+        : target;
+      const simulation = new SimulatedUser({
+        config: {
+          maxTurns: 1,
+          initialMessages: [{ role: 'user', content: 'seeded question' }],
         },
       });
-      const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
-        prompt: string;
-        response: ProviderResponse;
-      }[];
-      expect(snapshots).toHaveLength(simulated ? 2 : 1);
-      if (simulated) {
-        expect(snapshots[0].response.output).toBe('completed first target');
-      }
-      expect(snapshots.at(-1)?.response.output).toBe('paid partial target output');
-      expect(snapshots.every(({ response }) => Number(response.cost) > 0)).toBe(true);
-      const totalCost = snapshots.reduce((total, { response }) => total + Number(response.cost), 0);
-      expect(rows[0].cost).toBeCloseTo(totalCost, 8);
-      expect(rows[0].response?.cost).toBeCloseTo(totalCost, 8);
-      expect(rows[0].response?.incurredCost).toBeCloseTo(totalCost, 8);
+      const strategy: ApiProvider = {
+        id: () => 'simulated-user-paid-continuation-fixture',
+        callApi: vi
+          .fn<ApiProvider['callApi']>()
+          .mockImplementation(async (prompt, context, options) => {
+            if (!context) {
+              throw new Error('Expected evaluation context');
+            }
+            return delegated
+              ? callTargetProvider(invocationTarget, prompt, context, options)
+              : simulation.callApi(
+                  prompt,
+                  { ...context, originalProvider: invocationTarget },
+                  options,
+                );
+          }),
+      };
+      const userCall = vi
+        .spyOn(PromptfooSimulatedUserProvider.prototype, 'callApi')
+        .mockResolvedValue({ output: 'follow-up question' });
+      const suite: TestSuite = {
+        providers: [simulated || delegated ? strategy : invocationTarget],
+        prompts: [toPrompt('Anthropic paid continuation fixture')],
+        tests: [{}],
+      };
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      const pending = evaluate(suite, record, {
+        maxConcurrency: 1,
+        pauseSignal: controller.signal,
+      });
 
-      cliState.resume = true;
-      await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(await record.getResults()).toHaveLength(1);
-      expect(targetCall).toHaveBeenCalledTimes(simulated ? 2 : 1);
-      expect(create).toHaveBeenCalledTimes(simulated ? 3 : 2);
-      expect(strategy.callApi).toHaveBeenCalledTimes(simulated ? 1 : 0);
-      expect(userCall).toHaveBeenCalledTimes(simulated ? 1 : 0);
-    } finally {
-      controller.abort(reason);
-      userCall.mockRestore();
-      targetCall.mockRestore();
-      create.mockRestore();
-      await pending;
-    }
-  });
+      try {
+        await continuationStarted.promise;
+        controller.abort(reason);
+        await pending;
+
+        const rows = await record.getResults();
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          success: false,
+          failureReason: ResultFailureReason.ERROR,
+          response: {
+            output: 'paid partial target output',
+            tokenUsage: {
+              prompt: simulated ? 12 : 10,
+              completion: simulated ? 8 : 5,
+              total: simulated ? 20 : 15,
+            },
+            metadata: { interruptedStrategy: true },
+          },
+        });
+        const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
+          prompt: string;
+          response: ProviderResponse;
+        }[];
+        expect(snapshots).toHaveLength(simulated ? 2 : 1);
+        if (simulated) {
+          expect(snapshots[0].response.output).toBe('completed first target');
+        }
+        expect(snapshots.at(-1)?.response.output).toBe('paid partial target output');
+        expect(snapshots.every(({ response }) => Number(response.cost) > 0)).toBe(true);
+        const totalCost = snapshots.reduce(
+          (total, { response }) => total + Number(response.cost),
+          0,
+        );
+        expect(rows[0].cost).toBeCloseTo(totalCost, 8);
+        expect(rows[0].response?.cost).toBeCloseTo(totalCost, 8);
+        expect(rows[0].response?.incurredCost).toBeCloseTo(totalCost, 8);
+
+        cliState.resume = true;
+        await evaluate(suite, record, { maxConcurrency: 1 });
+        expect(await record.getResults()).toHaveLength(1);
+        expect(targetCall).toHaveBeenCalledTimes(simulated ? 2 : 1);
+        expect(create).toHaveBeenCalledTimes(simulated ? 3 : 2);
+        expect(strategy.callApi).toHaveBeenCalledTimes(simulated || delegated ? 1 : 0);
+        expect(userCall).toHaveBeenCalledTimes(simulated ? 1 : 0);
+      } finally {
+        controller.abort(reason);
+        userCall.mockRestore();
+        targetCall.mockRestore();
+        create.mockRestore();
+        await pending;
+      }
+    },
+  );
+
+  it.each([
+    { mode: 'same-instance redteam judge', kind: 'redteam', separate: false, wrapped: false },
+    { mode: 'different-instance redteam judge', kind: 'redteam', separate: true, wrapped: false },
+    { mode: 'same-instance matcher judge', kind: 'matcher', separate: false, wrapped: false },
+    { mode: 'same-instance generation', kind: 'generation', separate: false, wrapped: false },
+    {
+      mode: 'wrapped same-instance generation',
+      kind: 'generation',
+      separate: false,
+      wrapped: true,
+    },
+  ])(
+    'retains only target work when a paid $mode is paused',
+    async ({ kind, separate, wrapped }) => {
+      const controller = new AbortController();
+      const reason = new Error('pause after target completion');
+      const continuationStarted = createDeferred<void>();
+      const target = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+        config: { apiKey: 'test-api-key', stream: false },
+      });
+      // The separate provider deliberately has the same ID: accounting uses invocation identity.
+      const judge = separate
+        ? new AnthropicMessagesProvider('claude-sonnet-4-6', {
+            config: { apiKey: 'test-api-key', stream: false },
+          })
+        : target;
+      const completed = {
+        id: 'msg_actual_target',
+        model: 'claude-sonnet-4-6',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'actual completed target output', citations: null }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 2, output_tokens: 3 },
+      } as Anthropic.Messages.Message;
+      const partial = {
+        ...completed,
+        id: 'msg_non_target_partial',
+        content: [{ type: 'text', text: 'non-target grading or generation text', citations: null }],
+        stop_reason: 'pause_turn',
+        usage: { input_tokens: 100, output_tokens: 50 },
+      } as Anthropic.Messages.Message;
+      const targetCreate = vi
+        .spyOn(target.anthropic.messages, 'create')
+        .mockResolvedValueOnce(completed);
+      const judgeCreate = separate ? vi.spyOn(judge.anthropic.messages, 'create') : targetCreate;
+      judgeCreate.mockResolvedValueOnce(partial).mockImplementationOnce((_params, options) => {
+        const signal = options?.signal;
+        if (!signal) {
+          throw new Error('Expected non-target continuation cancellation signal');
+        }
+        continuationStarted.resolve();
+        return new Promise<Anthropic.Messages.Message>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new APIUserAbortError()), { once: true });
+        }) as ReturnType<typeof judge.anthropic.messages.create>;
+      });
+      const auxiliaryProvider = wrapped
+        ? wrapProviderWithRateLimiting(judge, new RateLimitRegistry({ maxConcurrency: 1 }))
+        : judge;
+      const strategy: ApiProvider = {
+        id: () => 'target-before-auxiliary-pause-fixture',
+        callApi: vi
+          .fn<ApiProvider['callApi']>()
+          .mockImplementation(async (_prompt, context, options) => {
+            await callTargetProvider(target, 'Actual target prompt', context, options);
+            if (kind === 'redteam') {
+              return callGradingProvider(auxiliaryProvider, 'Grade the target', context, options);
+            }
+            const invoke = () => auxiliaryProvider.callApi('Auxiliary prompt', context, options);
+            return kind === 'matcher'
+              ? callMatcherGradingProvider(auxiliaryProvider, 'judge', invoke)
+              : invoke();
+          }),
+      };
+      const suite: TestSuite = {
+        providers: [target],
+        prompts: [toPrompt('Target scope fixture')],
+        tests: [{ provider: strategy }],
+      };
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      const pending = evaluate(suite, record, {
+        maxConcurrency: 1,
+        pauseSignal: controller.signal,
+      });
+
+      try {
+        await continuationStarted.promise;
+        controller.abort(reason);
+        await pending;
+
+        const rows = await record.getResults();
+        expect(rows).toHaveLength(1);
+        const targetCost = (2 * 3 + 3 * 15) / 1e6;
+        expect(rows[0]).toMatchObject({
+          success: false,
+          failureReason: ResultFailureReason.ERROR,
+          response: {
+            output: 'actual completed target output',
+            tokenUsage: { prompt: 2, completion: 3, total: 5 },
+            metadata: { interruptedStrategy: true },
+          },
+        });
+        expect(rows[0].cost).toBeCloseTo(targetCost, 8);
+        expect(rows[0].response?.cost).toBeCloseTo(targetCost, 8);
+        expect(rows[0].response?.incurredCost).toBeCloseTo(targetCost, 8);
+        const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
+          prompt: string;
+          response: ProviderResponse;
+        }[];
+        expect(snapshots).toHaveLength(1);
+        expect(snapshots[0]).toMatchObject({
+          prompt: 'Actual target prompt',
+          response: { output: 'actual completed target output' },
+        });
+        expect(rows[0].error).toContain('strategy completed');
+
+        cliState.resume = true;
+        await evaluate(suite, record, { maxConcurrency: 1 });
+        expect(await record.getResults()).toHaveLength(1);
+        expect(strategy.callApi).toHaveBeenCalledOnce();
+        expect(targetCreate).toHaveBeenCalledTimes(separate ? 1 : 3);
+        expect(judgeCreate).toHaveBeenCalledTimes(separate ? 2 : 3);
+      } finally {
+        controller.abort(reason);
+        await pending;
+        judgeCreate.mockRestore();
+        if (separate) {
+          targetCreate.mockRestore();
+        }
+      }
+    },
+  );
 
   it('leaves a retried call resumable when CLI pause interrupts its next attempt', async () => {
     vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');

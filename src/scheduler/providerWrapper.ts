@@ -9,6 +9,10 @@ import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersOb
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { parseRetryAfter } from './headerParser';
 import {
+  getProviderCallExecutionContext,
+  withTargetProviderCall,
+} from './providerCallExecutionContext';
+import {
   getProviderResponseHeaders,
   isProviderResponseRateLimited,
   type RateLimitExecuteOptions,
@@ -216,20 +220,26 @@ export function wrapProviderWithRateLimiting(
     ): Promise<ProviderResponse> => {
       return registry.execute(
         provider,
-        (onResponseHeaders) =>
-          originalCallApi(
-            prompt,
-            context,
-            onResponseHeaders
-              ? {
-                  ...options,
-                  onResponseHeaders: composeResponseHeadersObservers(
-                    onResponseHeaders,
-                    options?.onResponseHeaders,
-                  ),
-                }
-              : options,
-          ),
+        (onResponseHeaders) => {
+          const call = () =>
+            originalCallApi(
+              prompt,
+              context,
+              onResponseHeaders
+                ? {
+                    ...options,
+                    onResponseHeaders: composeResponseHeadersObservers(
+                      onResponseHeaders,
+                      options?.onResponseHeaders,
+                    ),
+                  }
+                : options,
+            );
+          // Only forward an existing target invocation through this transparent wrapper.
+          return getProviderCallExecutionContext()?.targetProvider === wrappedProvider
+            ? withTargetProviderCall(provider, call)
+            : call();
+        },
         createProviderRateLimitOptions(options?.abortSignal),
       );
     },

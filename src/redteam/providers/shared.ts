@@ -17,6 +17,7 @@ import {
   sleepWithAbort,
   wrapProviderWithRateLimiting,
 } from '../../scheduler';
+import { withTargetProviderCall } from '../../scheduler/providerCallExecutionContext';
 import {
   type ApiProvider,
   type Assertion,
@@ -539,7 +540,9 @@ export function callTargetProvider(
         }
       : options;
     const call = async (callContext?: CallApiContextParams) => {
-      const response = await targetProvider.callApi(targetPrompt, callContext, targetOptions);
+      const response = await withTargetProviderCall(targetProvider, () =>
+        targetProvider.callApi(targetPrompt, callContext, targetOptions),
+      );
       executionContext?.onTargetResponse?.(targetPrompt, response);
       return response;
     };
@@ -582,9 +585,11 @@ export function callGradingProvider(
   options?: CallApiOptionsParams,
 ): Promise<ProviderResponse> {
   const invoke = (context?: CallApiContextParams) =>
-    options === undefined
-      ? provider.callApi(prompt, context)
-      : provider.callApi(prompt, context, options);
+    withTargetProviderCall(undefined, () =>
+      options === undefined
+        ? provider.callApi(prompt, context)
+        : provider.callApi(prompt, context, options),
+    );
   const tracingContext = getProviderCallTracingContext();
   if (!tracingContext) {
     return invoke(callContext);

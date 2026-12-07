@@ -16,6 +16,7 @@ import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
   withProviderCallExecutionContext,
   withProviderCallTracingContext,
+  withTargetProviderCall,
 } from '../scheduler/providerCallExecutionContext';
 import { type ProviderCallQueue } from '../scheduler/providerCallQueue';
 import { generateTraceContextIfNeeded } from '../tracing/evaluatorTracing';
@@ -686,18 +687,21 @@ async function callActiveProvider({
         cleanupOwner,
         async () => {
           onProviderInvoked();
-          const result = traceContext?.traceparent
-            ? await withTracedProviderCall(
-                {
-                  provider: activeProvider,
-                  callContext: callApiContext,
-                  promptLabel: promptForRender.label,
-                  evalId: callApiContext.evaluationId,
-                  testIndex,
-                },
-                async (context) => activeProvider.callApi(renderedPrompt, context, callApiOptions),
-              )
-            : await activeProvider.callApi(renderedPrompt, callApiContext, callApiOptions);
+          const result = await withTargetProviderCall(activeProvider, () =>
+            traceContext?.traceparent
+              ? withTracedProviderCall(
+                  {
+                    provider: activeProvider,
+                    callContext: callApiContext,
+                    promptLabel: promptForRender.label,
+                    evalId: callApiContext.evaluationId,
+                    testIndex,
+                  },
+                  async (context) =>
+                    activeProvider.callApi(renderedPrompt, context, callApiOptions),
+                )
+              : activeProvider.callApi(renderedPrompt, callApiContext, callApiOptions),
+          );
           completedResponse = result;
           return result;
         },

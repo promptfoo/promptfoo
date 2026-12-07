@@ -1,9 +1,15 @@
 import { APIUserAbortError } from '@anthropic-ai/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { disableCache, enableCache } from '../../../src/cache';
+import { callGradingProvider as callMatcherGradingProvider } from '../../../src/matchers/providers';
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
-import { withProviderCallExecutionContext } from '../../../src/scheduler/providerCallExecutionContext';
+import { callGradingProvider } from '../../../src/redteam/providers/shared';
+import {
+  getProviderCallExecutionContext,
+  withProviderCallExecutionContext,
+  withTargetProviderCall,
+} from '../../../src/scheduler/providerCallExecutionContext';
 import type Anthropic from '@anthropic-ai/sdk';
 
 import type { ProviderResponse } from '../../../src/types/index';
@@ -145,7 +151,9 @@ describe('Anthropic caller cancellation', () => {
 
     await expect(
       withProviderCallExecutionContext({ onTargetResponse }, () =>
-        provider.callApi('Continue the paid turn', undefined, { abortSignal: controller.signal }),
+        withTargetProviderCall(provider, () =>
+          provider.callApi('Continue the paid turn', undefined, { abortSignal: controller.signal }),
+        ),
       ),
     ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
 
@@ -176,9 +184,11 @@ describe('Anthropic caller cancellation', () => {
       });
 
     const response = await withProviderCallExecutionContext({ onTargetResponse }, () =>
-      provider.callApi('Continue independently failing work', undefined, {
-        abortSignal: controller.signal,
-      }),
+      withTargetProviderCall(provider, () =>
+        provider.callApi('Continue independently failing work', undefined, {
+          abortSignal: controller.signal,
+        }),
+      ),
     );
 
     expect(response.error).toBe(`API call error: ${failure.message}`);
@@ -196,9 +206,11 @@ describe('Anthropic caller cancellation', () => {
       .mockRejectedValueOnce(new Error('continuation unavailable'));
 
     const response = await withProviderCallExecutionContext({ onTargetResponse }, () =>
-      provider.callApi('Keep an available partial answer', undefined, {
-        abortSignal: controller.signal,
-      }),
+      withTargetProviderCall(provider, () =>
+        provider.callApi('Keep an available partial answer', undefined, {
+          abortSignal: controller.signal,
+        }),
+      ),
     );
 
     expect(response.error).toBeUndefined();
@@ -207,4 +219,50 @@ describe('Anthropic caller cancellation', () => {
     expect(response.cost).toBeGreaterThan(0);
     expect(onTargetResponse).not.toHaveBeenCalled();
   });
+
+  it.each(['redteam', 'matcher'])(
+    'clears a nested target receiver for a %s grader while preserving cancellation context',
+    async (mode) => {
+      const provider = createProvider();
+      const controller = new AbortController();
+      const reason = new Error('pause a nested grader');
+      const onTargetResponse = vi.fn();
+      const parentContext = {
+        abortSignal: controller.signal,
+        rateLimitProvider: provider,
+        onTargetResponse,
+        targetProvider: provider,
+      };
+      const create = vi
+        .spyOn(provider.anthropic.messages, 'create')
+        .mockResolvedValueOnce(paidMessage('Partial grading text', 100, 50))
+        .mockImplementationOnce(() => {
+          expect(getProviderCallExecutionContext()).toMatchObject({
+            abortSignal: controller.signal,
+            rateLimitProvider: provider,
+            onTargetResponse,
+          });
+          expect(getProviderCallExecutionContext()?.targetProvider).toBeUndefined();
+          controller.abort(reason);
+          return Promise.reject(new APIUserAbortError()) as ReturnType<
+            typeof provider.anthropic.messages.create
+          >;
+        });
+      const options = { abortSignal: controller.signal };
+
+      await withProviderCallExecutionContext(parentContext, async () => {
+        const call =
+          mode === 'redteam'
+            ? callGradingProvider(provider, 'Grade the target', undefined, options)
+            : callMatcherGradingProvider(provider, 'judge', () =>
+                provider.callApi('Grade the target', undefined, options),
+              );
+        await expect(call).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+        expect(getProviderCallExecutionContext()).toBe(parentContext);
+      });
+
+      expect(onTargetResponse).not.toHaveBeenCalled();
+      expect(create).toHaveBeenCalledTimes(2);
+    },
+  );
 });

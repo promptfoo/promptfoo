@@ -25,6 +25,8 @@ export interface ProviderCallExecutionContext {
   onNestedScheduledCall?: () => void;
   /** Preserve completed target work if a CLI pause interrupts its enclosing strategy. */
   onTargetResponse?: (prompt: string, response: ProviderResponse) => void;
+  /** Exact receiver of the current target invocation; other calls cannot report partial targets. */
+  targetProvider?: ApiProvider;
 }
 
 interface TracedProviderCallOptions {
@@ -67,6 +69,15 @@ export function withProviderCallExecutionContext<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   return providerCallExecutionContext.run(context, fn);
+}
+
+/** Scope partial target accounting to one invocation, or clear it for a grader. */
+export function withTargetProviderCall<T>(
+  targetProvider: ApiProvider | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const context = getProviderCallExecutionContext();
+  return context ? withProviderCallExecutionContext({ ...context, targetProvider }, fn) : fn();
 }
 
 export function runProviderCallWithAbort<T>(

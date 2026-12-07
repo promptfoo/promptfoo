@@ -1321,26 +1321,29 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         error = `API call error: ${errorDetails.error.message}, status ${err.status}, type ${errorDetails.error.type}`;
       }
       const lastResponse = responses[responses.length - 1];
-      const onTargetResponse = callerAbort
-        ? getProviderCallExecutionContext()?.onTargetResponse
-        : undefined;
+      const executionContext = getProviderCallExecutionContext();
+      const onTargetResponse = callerAbort ? executionContext?.onTargetResponse : undefined;
       if (lastResponse && onTargetResponse && signal) {
-        // The evaluator can retain paid partial work along with earlier target turns.
-        // Notify before rejecting, so enclosing strategies do not record this call twice.
-        const partialMessage = toCachedMessage(
-          withMergedAnthropicUsage(
-            { ...lastResponse, content: responses.flatMap((response) => response.content) },
+        if (executionContext?.targetProvider === this) {
+          // The evaluator can retain paid partial work along with earlier target turns.
+          // Notify before rejecting, so enclosing strategies do not record this call twice.
+          const partialMessage = toCachedMessage(
+            withMergedAnthropicUsage(
+              { ...lastResponse, content: responses.flatMap((response) => response.content) },
+              responses,
+            ),
             responses,
-          ),
-          responses,
-        );
-        const partialResponse = this.buildMessageResponse(
-          partialMessage,
-          config,
-          processedOutputFormat,
-          false,
-        );
-        onTargetResponse(prompt, { ...partialResponse, error });
+          );
+          const partialResponse = this.buildMessageResponse(
+            partialMessage,
+            config,
+            processedOutputFormat,
+            false,
+          );
+          onTargetResponse(prompt, { ...partialResponse, error });
+        }
+        // Strategy generation and grading must still stop on caller cancellation,
+        // without recording their output or spending as target work.
         throw getCallerAbortError(signal);
       }
       return {
