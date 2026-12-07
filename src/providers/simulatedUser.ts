@@ -2,6 +2,7 @@ import logger, { isDebugEnabled } from '../logger';
 import { getSessionId } from '../redteam/util';
 import {
   getProviderCallExecutionContext,
+  withProviderCallExecutionContext,
   withTargetProviderCall,
 } from '../scheduler/providerCallExecutionContext';
 import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
@@ -282,24 +283,87 @@ export class SimulatedUser implements ApiProvider {
 
     logger.debug(`[SimulatedUser] Sending message to target provider: ${targetPrompt}`);
 
-    let response: ProviderResponse;
-    try {
-      response = await withTargetProviderCall(targetProvider, () =>
+    const executionContext = getProviderCallExecutionContext();
+    const onTargetResponse = executionContext?.onTargetResponse;
+    const targetResponses: { prompt: string; response: ProviderResponse }[] = [];
+    let published = 0;
+    let settled = false;
+    let abortFlushScheduled = false;
+    let abortFlushStarted = false;
+    const publishTargetResponses = () => {
+      while (published < targetResponses.length) {
+        const { prompt: completedPrompt, response } = targetResponses[published++];
+        onTargetResponse?.(completedPrompt, response);
+      }
+    };
+    const scheduleAbortFlush = () => {
+      if (abortFlushScheduled || settled) {
+        return;
+      }
+      abortFlushScheduled = true;
+      // Let a target already fulfilling this turn finish its aggregate first,
+      // but publish partial work before the scheduler's setImmediate rejection.
+      queueMicrotask(() =>
+        process.nextTick(() => {
+          if (!settled) {
+            abortFlushStarted = true;
+            publishTargetResponses();
+          }
+        }),
+      );
+    };
+    const call = () =>
+      withTargetProviderCall(targetProvider, () =>
         abortSignal
           ? targetProvider.callApi(targetPrompt, context, { abortSignal })
           : targetProvider.callApi(targetPrompt, context),
       );
+    if (onTargetResponse) {
+      abortSignal?.addEventListener('abort', scheduleAbortFlush, { once: true });
+    }
+    let response: ProviderResponse;
+    try {
+      response = onTargetResponse
+        ? await withProviderCallExecutionContext(
+            {
+              ...executionContext,
+              onTargetResponse: (completedPrompt, completedResponse) => {
+                if (settled) {
+                  return;
+                }
+                targetResponses.push({ prompt: completedPrompt, response: completedResponse });
+                // Inner targets may publish after our abort listener has run.
+                if (abortSignal?.aborted) {
+                  if (abortFlushStarted) {
+                    publishTargetResponses();
+                  } else {
+                    scheduleAbortFlush();
+                  }
+                }
+              },
+            },
+            call,
+          )
+        : await call();
     } catch (error) {
       // Some targets create a fresh abort error. Keep the caller's reason linked
       // so a CLI pause can retain responses from earlier completed turns.
       if (abortSignal && isCallerAbortError(error, abortSignal)) {
+        publishTargetResponses();
         throw getCallerAbortError(abortSignal);
       }
       throw error;
+    } finally {
+      settled = true;
+      abortSignal?.removeEventListener('abort', scheduleAbortFlush);
+      targetResponses.length = 0;
     }
     // The evaluator must retain completed work if a pause interrupts the delay
-    // or the next turn, so resuming cannot repeat billed/stateful target calls.
-    getProviderCallExecutionContext()?.onTargetResponse?.(targetPrompt, response);
+    // or the next turn. A successful aggregate replaces its nested snapshots,
+    // unless cancellation already published them before this call settled.
+    if (published === 0) {
+      onTargetResponse?.(targetPrompt, response);
+    }
 
     if (response.sessionId) {
       context = context ?? { vars: {}, prompt: { raw: '', label: 'target' } };

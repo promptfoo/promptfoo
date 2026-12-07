@@ -54,7 +54,38 @@ export class SequenceProvider implements ApiProvider {
     const executionContext = getProviderCallExecutionContext();
     const isTargetCall = executionContext?.targetProvider === this;
     const onTargetResponse = isTargetCall ? executionContext?.onTargetResponse : undefined;
+    const signal = options?.abortSignal ?? executionContext?.abortSignal;
     const targetResponses: { prompt: string; response: ProviderResponse }[] = [];
+    let published = 0;
+    let settled = false;
+    let abortFlushScheduled = false;
+    let abortFlushStarted = false;
+    const publishResponses = () => {
+      if (settled || !onTargetResponse) {
+        return;
+      }
+      while (published < targetResponses.length) {
+        const { prompt: targetPrompt, response } = targetResponses[published++];
+        onTargetResponse(targetPrompt, response);
+      }
+    };
+    const onAbort = () => {
+      if (abortFlushScheduled) {
+        return;
+      }
+      abortFlushScheduled = true;
+      // Let this turn's Promise reactions finish a successful aggregate before
+      // publishing its children, but run before the scheduler's setImmediate abort.
+      queueMicrotask(() => {
+        process.nextTick(() => {
+          if (settled) {
+            return;
+          }
+          abortFlushStarted = true;
+          publishResponses();
+        });
+      });
+    };
     const callSequence = async () => {
       const nunjucks = getNunjucksEngine();
       const responses: string[] = [];
@@ -74,13 +105,20 @@ export class SequenceProvider implements ApiProvider {
         const response = isTargetCall
           ? await withTargetProviderCall(targetProvider, call)
           : await call();
-        if (onTargetResponse) {
-          // A completed child response already includes its own nested work.
-          // Keep it once instead of retaining both child snapshots and its aggregate.
+        if (onTargetResponse && start >= published) {
+          // A completed child response includes its nested work. Replace only
+          // snapshots that have not already been published during cancellation.
           targetResponses.splice(start, targetResponses.length - start, {
             prompt: renderedInput,
             response,
           });
+          if (signal?.aborted) {
+            if (abortFlushStarted) {
+              publishResponses();
+            } else {
+              onAbort();
+            }
+          }
         }
 
         if (response.error) {
@@ -101,27 +139,39 @@ export class SequenceProvider implements ApiProvider {
     if (!onTargetResponse) {
       return callSequence();
     }
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
       return await withProviderCallExecutionContext(
         {
           ...executionContext,
           onTargetResponse: (targetPrompt, response) => {
+            if (settled) {
+              return;
+            }
             targetResponses.push({ prompt: targetPrompt, response });
+            if (signal?.aborted) {
+              if (abortFlushStarted) {
+                publishResponses();
+              } else {
+                onAbort();
+              }
+            }
           },
         },
         callSequence,
       );
     } catch (error) {
-      const signal = options?.abortSignal ?? executionContext?.abortSignal;
       if (signal && isCallerAbortError(error, signal)) {
         // Completed sequences are recorded by their caller. Only publish the
         // buffered steps when cancellation prevents that final response.
-        for (const { prompt: targetPrompt, response } of targetResponses) {
-          onTargetResponse(targetPrompt, response);
-        }
+        publishResponses();
         throw getCallerAbortError(signal);
       }
       throw error;
+    } finally {
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      targetResponses.length = 0;
     }
   }
 
