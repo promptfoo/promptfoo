@@ -345,18 +345,29 @@ describe('external trace collection', () => {
   it('retries missing traces for trace-aware grading and flushes target spans before requesting them', async () => {
     const http = network();
     let local: string[] = [];
-    http.mockImplementationOnce(async (url) => {
-      local = (await spans(String(url).split('/').pop()!)).map((s) => s.name);
-      return new Response(null, { status: 404 });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    http.mockImplementation(async (url) => {
+      if (http.mock.calls.length === 1) {
+        local = (await spans(String(url).split('/').pop()!)).map((s) => s.name);
+      }
+      return http.mock.calls.length <= 5
+        ? new Response(null, { status: 404 })
+        : tempoResponse(String(url));
     });
-    const record = await evaluateSuite({
+    const pending = evaluateSuite({
       ...suite(createMockProvider()),
       tests: [{ assert: [assertSpan] }],
     });
+    await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(1));
+    for (let attempt = 2; attempt <= 6; attempt++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(attempt));
+    }
+    const record = await pending;
     expect(local).toContain('test-provider');
     const url =
       'https://tempo.example/api/traces/' + (await record.toEvaluateSummary()).results[0].traceId;
-    expect(http.mock.calls.map(([u]) => String(u))).toEqual([url, url]);
+    expect(http.mock.calls.map(([u]) => String(u))).toEqual(Array(6).fill(url));
     expect((await record.toEvaluateSummary()).results[0].success).toBe(true);
   });
 
