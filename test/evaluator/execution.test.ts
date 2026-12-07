@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { APIUserAbortError } from '@anthropic-ai/sdk';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { __resetPromptConversationCacheForTests, evaluate } from '../../src/evaluator';
@@ -13,6 +14,7 @@ import { runExtensionHook } from '../../src/evaluatorHelpers';
 import logger from '../../src/logger';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
+import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import { EchoProvider } from '../../src/providers/echo';
 import { PromptfooSimulatedUserProvider } from '../../src/providers/promptfoo';
 import { providerRegistry } from '../../src/providers/providerRegistry';
@@ -33,6 +35,8 @@ import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { createDeferred } from '../util/utils';
 import { toPrompt } from './helpers';
 import { describeEvaluator } from './lifecycle';
+
+import type Anthropic from '@anthropic-ai/sdk';
 
 beforeEach(() => {
   __resetPromptConversationCacheForTests();
@@ -1986,6 +1990,96 @@ describeEvaluator('evaluator execution control', () => {
     }
   });
 
+  it.each([
+    { name: 'SDK cancellation', cancelled: true },
+    { name: 'independent failure', cancelled: false },
+  ])('handles an Anthropic $name during caller pause', async ({ cancelled }) => {
+    const controller = new AbortController();
+    const reason = new Error('pause the first Anthropic target');
+    const targetStarted = createDeferred<void>();
+    const failure = cancelled ? new APIUserAbortError() : new Error('independent target failure');
+    const target = new AnthropicMessagesProvider('claude-3-5-sonnet-20241022', {
+      config: { apiKey: 'test-api-key', stream: false },
+    });
+    const completed = {
+      id: 'msg_resumed',
+      model: 'claude-3-5-sonnet-20241022',
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'resumed target output', citations: null }],
+      stop_reason: 'end_turn',
+      stop_sequence: null,
+      usage: { input_tokens: 2, output_tokens: 3 },
+    } as Anthropic.Messages.Message;
+    const create = vi
+      .spyOn(target.anthropic.messages, 'create')
+      .mockImplementationOnce((_params, options) => {
+        const signal = options?.signal;
+        if (!signal) {
+          throw new Error('Expected SDK cancellation signal');
+        }
+        targetStarted.resolve();
+        return new Promise<Anthropic.Messages.Message>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(failure), { once: true });
+        }) as ReturnType<typeof target.anthropic.messages.create>;
+      })
+      .mockResolvedValueOnce(completed);
+    const simulation = new SimulatedUser({
+      config: {
+        maxTurns: 0,
+        initialMessages: [{ role: 'user', content: 'seeded question' }],
+      },
+    });
+    const strategy: ApiProvider = {
+      id: () => 'simulated-user-anthropic-pause-fixture',
+      callApi: vi
+        .fn<ApiProvider['callApi']>()
+        .mockImplementation(async (prompt, context, options) => {
+          if (!context) {
+            throw new Error('Expected evaluation context');
+          }
+          return simulation.callApi(prompt, { ...context, originalProvider: target }, options);
+        }),
+    };
+    const suite: TestSuite = {
+      providers: [strategy],
+      prompts: [toPrompt('Anthropic simulation fixture')],
+      tests: [{}],
+    };
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    const pending = evaluate(suite, record, {
+      maxConcurrency: 1,
+      pauseSignal: controller.signal,
+    });
+
+    try {
+      await targetStarted.promise;
+      controller.abort(reason);
+      await pending;
+
+      const pausedRows = await record.getResults();
+      expect(pausedRows).toHaveLength(cancelled ? 0 : 1);
+      if (!cancelled) {
+        expect(pausedRows[0].response?.error).toContain('independent target failure');
+      }
+
+      cliState.resume = true;
+      await evaluate(suite, record, { maxConcurrency: 1 });
+      const resumedRows = await record.getResults();
+      expect(resumedRows).toHaveLength(1);
+      if (cancelled) {
+        expect(resumedRows[0].response?.output).toContain('resumed target output');
+      } else {
+        expect(resumedRows[0].response?.error).toContain('independent target failure');
+      }
+      expect(create).toHaveBeenCalledTimes(cancelled ? 2 : 1);
+      expect(strategy.callApi).toHaveBeenCalledTimes(cancelled ? 2 : 1);
+    } finally {
+      controller.abort(reason);
+      create.mockRestore();
+      await pending;
+    }
+  });
   it('leaves a retried call resumable when CLI pause interrupts its next attempt', async () => {
     vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
     const controller = new AbortController();

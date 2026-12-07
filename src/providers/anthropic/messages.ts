@@ -1,4 +1,4 @@
-import { APIError } from '@anthropic-ai/sdk';
+import { APIError, APIUserAbortError } from '@anthropic-ai/sdk';
 import {
   getCache,
   getCacheClearGeneration,
@@ -14,6 +14,7 @@ import {
   type GenAISpanResult,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
+import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -1296,6 +1297,16 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ? { ...response, metadata: { ...response.metadata, ...mcpMetadata } }
         : response;
     } catch (err) {
+      const signal = options?.abortSignal;
+      // An interrupted first request has no completed work to persist. Keep
+      // known caller cancellation resumable without discarding paid partial turns.
+      if (
+        responses.length === 0 &&
+        signal?.aborted &&
+        (err instanceof APIUserAbortError || isCallerAbortError(err, signal))
+      ) {
+        throw getCallerAbortError(signal);
+      }
       logger.error(
         `Anthropic Messages API call error: ${err instanceof Error ? err.message : String(err)}`,
       );
