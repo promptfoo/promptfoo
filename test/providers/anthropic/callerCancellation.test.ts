@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { disableCache, enableCache } from '../../../src/cache';
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
-
 import type Anthropic from '@anthropic-ai/sdk';
 
 function createProvider() {

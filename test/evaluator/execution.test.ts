@@ -35,7 +35,6 @@ import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { createDeferred } from '../util/utils';
 import { toPrompt } from './helpers';
 import { describeEvaluator } from './lifecycle';
-
 import type Anthropic from '@anthropic-ai/sdk';
 
 beforeEach(() => {
