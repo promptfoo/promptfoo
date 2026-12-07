@@ -625,6 +625,40 @@ describe('Local blob extraction', () => {
     expect(mockStoreBlob).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['opposite quote', '"one\'two"'],
+    ['greater-than and closing-looking text', '"one > two /> three"'],
+    ['tab', '"one\ttwo"'],
+    ['empty value', '""'],
+  ])('should preserve an SVG preview with %s in a quoted attribute', async (_name, attribute) => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" data-label=${attribute}><circle r="4"/></svg>`;
+
+    const result = await extractAndStoreBinaryData({ output: svg });
+
+    expect(result?.output).toBe(svg);
+    expect(result?.metadata?.blobUris).toEqual(['promptfoo://blob/abc123def456']);
+    expect(mockStoreBlob).toHaveBeenCalledExactlyOnceWith(
+      Buffer.from(svg),
+      'image/svg+xml',
+      expect.objectContaining({ location: 'response.output', kind: 'image' }),
+    );
+    expect(mockUploadBlobRemote).not.toHaveBeenCalled();
+  });
+
+  it.each(['<svg label="unfinished><circle/></svg>', '<svg = "value"><circle/></svg>'])(
+    'should retain malformed SVG as text without storing a preview: %s',
+    async (svg) => {
+      const response: ProviderResponse = { output: svg };
+
+      const result = await extractAndStoreBinaryData(response);
+
+      expect(result).toBe(response);
+      expect(result?.metadata?.blobUris).toBeUndefined();
+      expect(mockStoreBlob).not.toHaveBeenCalled();
+      expect(mockUploadBlobRemote).not.toHaveBeenCalled();
+    },
+  );
+
   it('should not store multiple root SVG documents as one media blob', async () => {
     const response: ProviderResponse = {
       output: '<svg><circle/></svg>\n\n<svg><rect/></svg>',

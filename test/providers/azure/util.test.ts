@@ -555,15 +555,38 @@ describe('calculateAzureCost', () => {
     expect(calculateAzureCost('claude-opus-5-5', {}, 1000, 500, 500)).toBeCloseTo(0.0121, 8);
   });
 
-  it('prices claude-sonnet-5-5 at Anthropic rates with $0.20 cache reads', () => {
-    // 500 uncached * $2 + 500 cached * $0.20 + 500 output * $10, per 1e6
-    expect(calculateAzureCost('claude-sonnet-5-5', {}, 1000, 500, 500)).toBeCloseTo(0.0061, 8);
+  it('prices claude-sonnet-5-5 at Anthropic rates with $0.10 cache reads', () => {
+    // 500 uncached * $2 + 500 cached * $0.10 + 500 output * $10, per 1e6
+    expect(calculateAzureCost('claude-sonnet-5-5', {}, 1000, 500, 500)).toBeCloseTo(0.00605, 8);
+  });
+
+  it('prices claude-haiku-5-5 on both rate cards, switching above 100K prompt tokens', () => {
+    // 500 uncached * $0.10 + 500 cached * $0.01 + 500 output * $0.50, per 1e6
+    expect(calculateAzureCost('claude-haiku-5-5', {}, 1000, 500, 500)).toBeCloseTo(0.000305, 10);
+    // 100,001 prompt tokens, 50K cached: 50,001 * $0.50 + 50,000 * $0.05 + 500 * $2.50, per 1e6
+    expect(calculateAzureCost('claude-haiku-5-5', {}, 100_001, 500, 50_000)).toBeCloseTo(
+      0.0287505,
+      10,
+    );
   });
 
   it('returns undefined for unknown model', () => {
     const cost = calculateAzureCost('unknown-model', {}, 100, 50);
     expect(cost).toBeUndefined();
   });
+
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol-2026-11-17'])(
+    'uses only explicitly configured per-token rates for %s',
+    (model) => {
+      expect(calculateAzureCost(model, {}, 100, 50)).toBeUndefined();
+      expect(calculateAzureCost(model, { inputCost: 0.01 }, 100, 50)).toBeUndefined();
+      expect(calculateAzureCost(model, { outputCost: 0.02 }, 100, 50)).toBeUndefined();
+      expect(calculateAzureCost(model, { inputCost: 0.01 }, 100, 0)).toBe(1);
+      expect(calculateAzureCost(model, { cost: 0 }, 100, 50)).toBe(0);
+      expect(calculateAzureCost(model, { cost: 1, inputCost: 0.01 }, 100, 50, 25)).toBe(51);
+      expect(calculateAzureCost(model, { inputCost: 0.01, outputCost: 0.02 }, 100, 50)).toBe(2);
+    },
+  );
 
   it.each([
     'gpt-5.5-2026-04-23',

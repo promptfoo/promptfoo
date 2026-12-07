@@ -306,6 +306,32 @@ describe('RedTeamSetupPage', () => {
   });
 
   describe('YAML file import', () => {
+    it('saves a colon-qualified Vertex Responses model imported from YAML', async () => {
+      const user = userEvent.setup();
+      render(
+        <MemoryRouter initialEntries={['/redteam/setup']}>
+          <RedTeamSetupPage />
+        </MemoryRouter>,
+      );
+      await user.click(screen.getByRole('button', { name: /Load Config/i }));
+      const file = new File(
+        ['targets:\n  - id: vertex:responses\n    config:\n      model: model:v1\n'],
+        'config.yaml',
+        { type: 'text/yaml' },
+      );
+      await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+      const target = { id: 'vertex:responses', config: { model: 'model:v1' } };
+      await waitFor(() => expect(useRedTeamConfig.getState().config.target).toMatchObject(target));
+      await user.click(screen.getByRole('button', { name: 'Config' }));
+      await user.click(screen.getByRole('menuitem', { name: 'Save Config' }));
+      await user.type(screen.getByLabelText('Configuration Name'), 'Vertex');
+      await user.click(screen.getByRole('button', { name: /^Save$/ }));
+      const saved = mockedCallApi.mock.calls.find(
+        ([url, options]) => url === '/configs' && options?.method === 'POST',
+      );
+      expect(JSON.parse(String(saved?.[1]?.body)).config.target).toMatchObject(target);
+    });
+
     it('preserves plugin overrides through import, editing, and YAML export', async () => {
       const user = userEvent.setup();
       render(
@@ -783,6 +809,45 @@ redteam:
         </MemoryRouter>,
       );
     };
+
+    it.each([
+      ['openai:responses:gpt-6.2-astra', 'openai'],
+      ['openai:codex-sdk:gpt-6.2-sol', 'openai'],
+      ['litellm:openai/gpt-6.2-sol', 'litellm'],
+      ['openrouter:openai/gpt-6.2-astra', 'openrouter'],
+      ['vercel:openai/gpt-6.2-sol', 'vercel'],
+      ['bedrock:responses:openai.gpt-6.2-sol', 'bedrock'],
+      ['azure:responses:my-astra-deployment', 'azure'],
+      ['azureopenai:chat:my-sol-deployment', 'azure'],
+    ])('round-trips the model target %s through YAML import and Run Now', async (id, type) => {
+      const user = userEvent.setup();
+      const setup = render(
+        <MemoryRouter initialEntries={['/redteam/setup']}>
+          <RedTeamSetupPage />
+        </MemoryRouter>,
+      );
+      await user.click(screen.getByRole('button', { name: /Load Config/i }));
+      const file = new File(
+        [JSON.stringify({ targets: [id], redteam: { purpose: 'Answer questions' } })],
+        'config.yaml',
+        { type: 'text/yaml' },
+      );
+      await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+
+      await waitFor(() => expect(useRedTeamConfig.getState().config.target.id).toBe(id));
+      expect(useRedTeamConfig.getState().providerType).toBe(type);
+      const exported = loadYaml(generateOrderedYaml(useRedTeamConfig.getState().config));
+      expect(exported).toMatchObject({ targets: [{ id }] });
+      setup.unmount();
+
+      await mountActualReview();
+      await user.click(screen.getByRole('button', { name: 'Run Now' }));
+      await waitFor(() =>
+        expect(reviewRunGates.setJob).toHaveBeenCalledWith('imported-target-job'),
+      );
+      const run = mockedCallApi.mock.calls.find(([url]) => url === '/redteam/run');
+      expect(JSON.parse(String(run?.[1]?.body))).toMatchObject({ config: { targets: [{ id }] } });
+    });
 
     it.each([
       { type: 'vllm', apiBaseUrl: 'http://localhost:8000/v1' },

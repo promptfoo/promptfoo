@@ -47,6 +47,10 @@ import Purpose from './components/Purpose';
 import Review from './components/Review';
 import Setup from './components/Setup';
 import Strategies from './components/Strategies';
+import {
+  getVertexResponsesModelIdError,
+  isModelProviderId,
+} from './components/Targets/providerCatalog';
 import TargetConfiguration from './components/Targets/TargetConfiguration';
 import TargetTypeSelection from './components/Targets/TargetTypeSelection';
 import { TestCaseGenerationProvider } from './components/TestCaseGenerationProvider';
@@ -135,7 +139,9 @@ export default function RedTeamSetupPage() {
   const { hasSeenSetup, markSetupAsSeen } = useSetupState();
   const [setupModalOpen, setSetupModalOpen] = useState(!hasSeenSetup);
   const { config, setFullConfig, resetConfig } = useRedTeamConfig();
-  const { targetConfigError, targetConfigRevision } = useRedTeamTargetConfigValidation();
+  const { targetConfigError: targetDraftError, targetConfigRevision } =
+    useRedTeamTargetConfigValidation();
+  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
 
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [loadDialogOpen, setLoadDialogOpen] = useState(false);
@@ -362,10 +368,13 @@ export default function RedTeamSetupPage() {
 
       // Convert string targets to objects
       if (typeof target === 'string') {
-        const targetType = findPredefinedTarget(target);
-
+        // A model or deployment ID can belong to a supported provider without having a preset.
+        const id =
+          findPredefinedTarget(target) || isModelProviderId(target)
+            ? target
+            : customTargetOption.value;
         target = ProviderOptionsSchema.parse({
-          id: targetType ? targetType.value : customTargetOption.value,
+          id,
           label: target,
         });
       }
