@@ -1,6 +1,6 @@
 import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
 import { DEFAULT_QUERY_LIMIT, HUMAN_ASSERTION_TYPE } from '../constants';
-import { deleteTraceRecordsForEvals } from '../database/evalDeletion';
+import { deleteEvalRecords } from '../database/evalDeletion';
 import { getDb } from '../database/index';
 import {
   datasetsTable,
@@ -1619,14 +1619,7 @@ export default class Eval {
 
   async delete({ notify = true }: { notify?: boolean } = {}) {
     const db = await getDb();
-    await db.transaction(async (tx) => {
-      await deleteTraceRecordsForEvals(tx, [this.id]);
-      await tx.delete(evalsToDatasetsTable).where(eq(evalsToDatasetsTable.evalId, this.id)).run();
-      await tx.delete(evalsToPromptsTable).where(eq(evalsToPromptsTable.evalId, this.id)).run();
-      await tx.delete(evalsToTagsTable).where(eq(evalsToTagsTable.evalId, this.id)).run();
-      await tx.delete(evalResultsTable).where(eq(evalResultsTable.evalId, this.id)).run();
-      await tx.delete(evalsTable).where(eq(evalsTable.id, this.id)).run();
-    });
+    await db.transaction((tx) => deleteEvalRecords(tx, { ids: [this.id] }));
     if (notify) {
       notifyEvaluationsDeleted([this.id]);
     }
