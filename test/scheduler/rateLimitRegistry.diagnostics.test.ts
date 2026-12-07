@@ -47,13 +47,14 @@ describe('scheduler ordering and failure diagnostics', () => {
     return Object.values(registry.getMetrics())[0];
   }
 
-  const success = (quota: 'requests' | 'tokens') => ({
+  const success = (quota: 'requests' | 'tokens', headers: Record<string, string> = {}) => ({
     output: 'paid',
     metadata: {
       http: {
         status: 200,
         statusText: 'OK',
         headers: {
+          ...headers,
           [`x-ratelimit-limit-${quota}`]: '10',
           [`x-ratelimit-remaining-${quota}`]: '0',
           [`x-ratelimit-reset-${quota}`]: '2s',
@@ -76,6 +77,15 @@ describe('scheduler ordering and failure diagnostics', () => {
     },
     { kind: 'completed response', result: success('requests'), delay: 2000, budget: 3 },
     { kind: 'token-exhausted response', result: success('tokens'), delay: 2000, budget: 3 },
+    {
+      kind: 'response with requests remaining but no tokens',
+      result: success('tokens', {
+        'x-ratelimit-limit-requests': '100',
+        'x-ratelimit-remaining-requests': '10',
+      }),
+      delay: 2000,
+      budget: 3,
+    },
     {
       kind: 'completed response after cancellation',
       result: success('requests'),
