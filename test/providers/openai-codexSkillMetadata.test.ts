@@ -65,6 +65,15 @@ describe('codexSkillMetadata', () => {
       ]);
     });
 
+    it('recognizes current-directory skill reads and deduplicates equivalent paths', () => {
+      const skill = '.agents/skills/repo-skill/SKILL.md';
+      expect(extractCodexSkillPathCandidates(`cat ./${skill}`)).toEqual([
+        { name: 'repo-skill', path: skill },
+      ]);
+      expect(extractCodexSkillPathCandidates(`cat ${skill} ./${skill}`)).toHaveLength(1);
+      expect(extractCodexSkillPathCandidates(`cat ../${skill} ./other/${skill}`)).toEqual([]);
+    });
+
     it('strips wrapping punctuation from tokens', () => {
       expect(extractCodexSkillPathCandidates('`.agents/skills/repo-skill/SKILL.md`')).toEqual([
         { name: 'repo-skill', path: '.agents/skills/repo-skill/SKILL.md' },
