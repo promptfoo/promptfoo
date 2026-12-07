@@ -1,4 +1,9 @@
+import os
 import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
 
 import retrieve
 
@@ -40,6 +45,77 @@ class RetrieveTest(unittest.TestCase):
     def test_unknown_mode_is_rejected(self):
         with self.assertRaises(ValueError):
             retrieve.retrieve("E-101", mode="sparse")
+
+
+class FakeDense:
+    def embed(self, texts):
+        return [np.ones(4) for _ in texts]
+
+
+class FakeSparse:
+    def embed(self, texts):
+        return [
+            SimpleNamespace(indices=np.array([1]), values=np.array([1.0]))
+            for _ in texts
+        ]
+
+
+class RemoteSetupTest(unittest.TestCase):
+    """``_setup`` against a mocked server, as with ``QDRANT_URL`` set."""
+
+    def setUp(self):
+        saved = dict(retrieve._state)
+        retrieve._state.clear()
+        self.addCleanup(retrieve._state.update, saved)
+        self.addCleanup(retrieve._state.clear)
+        self.client = mock.MagicMock()
+        for target, value in (
+            ("QdrantClient", mock.MagicMock(return_value=self.client)),
+            ("TextEmbedding", mock.MagicMock(return_value=FakeDense())),
+            ("SparseTextEmbedding", mock.MagicMock(return_value=FakeSparse())),
+        ):
+            patcher = mock.patch.object(retrieve, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        env = mock.patch.dict(os.environ, {"QDRANT_URL": "http://qdrant:6333"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_existing_collection_with_data_is_left_untouched(self):
+        self.client.collection_exists.return_value = True
+        self.client.count.return_value = SimpleNamespace(count=5)
+
+        retrieve._setup()
+
+        self.client.create_collection.assert_not_called()
+        self.client.upsert.assert_not_called()
+
+    def test_existing_empty_collection_is_filled(self):
+        self.client.collection_exists.return_value = True
+        self.client.count.return_value = SimpleNamespace(count=0)
+
+        retrieve._setup()
+
+        self.client.create_collection.assert_not_called()
+        points = self.client.upsert.call_args.kwargs["points"]
+        self.assertEqual(len(points), 13)
+
+    def test_losing_the_create_race_still_fills_the_collection(self):
+        self.client.collection_exists.side_effect = [False, True]
+        self.client.create_collection.side_effect = RuntimeError("already exists")
+
+        retrieve._setup()
+
+        self.client.upsert.assert_called_once()
+
+    def test_a_real_create_error_is_raised(self):
+        self.client.collection_exists.return_value = False
+        self.client.create_collection.side_effect = RuntimeError("unauthorized")
+
+        with self.assertRaisesRegex(RuntimeError, "unauthorized"):
+            retrieve._setup()
+
+        self.client.upsert.assert_not_called()
 
 
 class CallApiTest(unittest.TestCase):
