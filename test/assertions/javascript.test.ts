@@ -3,7 +3,7 @@ import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 
-import type { Assertion, GradingResult } from '../../src/types/index';
+import type { Assertion, AtomicTestCase, GradingResult } from '../../src/types/index';
 
 function grade(value: Assertion['value'], options: Partial<Assertion> = {}) {
   return runAssertion({
@@ -476,6 +476,36 @@ describe('JavaScript errors', () => {
       reason: expect.stringContaining('finite'),
     });
   });
+
+  it.each(['javascript', 'not-javascript'] as const)(
+    'preserves threshold getter ordering for %s numeric results',
+    async (type) => {
+      const reads: number[] = [];
+      const assertion: Assertion = {
+        type,
+        value: () => 0.6,
+        get threshold() {
+          const value = [0.7, 0.7, 0.7, 0.5][reads.length] ?? 0.5;
+          reads.push(value);
+          return value;
+        },
+      };
+
+      const result = await runAssertion({
+        assertion,
+        test: {} as AtomicTestCase,
+        providerResponse: { output: 'Threshold getter fixture' },
+      });
+
+      expect(result).toMatchObject({
+        pass: type === 'javascript',
+        score: 0.6,
+        assertion: { type, threshold: 0.7, value: expect.any(String) },
+      });
+      // The dispatcher serializes once, followed by metadata serialization and two comparisons.
+      expect(reads).toEqual([0.7, 0.7, 0.7, 0.5]);
+    },
+  );
 
   it('records a finite getter value in the serialized report', async () => {
     let reads = 0;
