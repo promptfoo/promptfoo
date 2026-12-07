@@ -314,12 +314,9 @@ describe('Vertex OAuth', () => {
     expect((await body()).generationConfig.responseModalities).toEqual(['TEXT', 'IMAGE']);
   });
 
-  it.each([40, 85])(
-    'cancels an authenticated image request at the configured timeout of %i ms',
-    async (ms) => {
-      await expectRequestTimeout(ms, () => draw(model, { projectId: 'project' }));
-    },
-  );
+  it.each([40, 85])('cancels at the configured timeout of %i ms', async (ms) => {
+    await expectRequestTimeout(ms, () => draw(model, { projectId: 'project' }));
+  });
 
   it('reports malformed credentials before submitting the request', async () => {
     expect((await draw(model, { projectId: 'project', credentials: 'invalid' })).error).toMatch(

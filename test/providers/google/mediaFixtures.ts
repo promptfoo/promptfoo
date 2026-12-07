@@ -90,10 +90,10 @@ export function mockGoogleMedia() {
     mockProcessEnv({ REQUEST_TIMEOUT_MS: String(ms) });
     const deadline = new AbortController();
     using timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
-    http.mockImplementationOnce(async ({ signal }) => {
+    http.mockImplementationOnce((request) => {
+      const pending = stall(request);
       deadline.abort(new DOMException('timed out', 'TimeoutError'));
-      signal.throwIfAborted();
-      throw new Error('Image request did not receive the deadline');
+      return pending;
     });
     const result = await call();
     expect(timeout).toHaveBeenCalledWith(ms);
@@ -143,4 +143,11 @@ export async function expectOwnedVideo(result: ProviderResponse, mimeType: strin
 
 export async function expectNoAssets() {
   expect(await (await getDb()).select().from(blobAssetsTable)).toEqual([]);
+}
+
+export function stall({ signal }: Request) {
+  return new Promise<Response>((_, reject) => {
+    signal.throwIfAborted();
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
 }

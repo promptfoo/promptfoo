@@ -251,14 +251,11 @@ describe('Imagen via Vertex OAuth', () => {
     expect(await body(1)).toEqual(await body(0));
   });
 
-  it.each([40, 85])(
-    'cancels a Vertex prediction at the configured timeout of %i ms',
-    async (ms) => {
-      const provider = new GoogleImageProvider(model, { config: { projectId: 'scoped' } });
-      provider.maxRetries = 1;
-      await expectRequestTimeout(ms, () => provider.callApi('Draw'));
-    },
-  );
+  it.each([40, 85])('cancels at the configured timeout of %i ms', async (ms) => {
+    const provider = new GoogleImageProvider(model, { config: { projectId: 'scoped' } });
+    provider.maxRetries = 1;
+    await expectRequestTimeout(ms, () => provider.callApi('Draw'));
+  });
 });
 
 it('rejects an explicit slash-only host without sending a request', async () => {
