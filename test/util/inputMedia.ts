@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 
 import { expect } from 'vitest';
-import { validatePythonPath } from '../../src/python/pythonUtils';
+import { getConfiguredPythonPath, validatePythonPath } from '../../src/python/pythonUtils';
 
 export function decode(uri: string, type: string) {
   const [mime, data] = uri.split(',');
@@ -15,7 +15,8 @@ export async function readWordParts(uri: string): Promise<Record<string, string>
     uri,
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   );
-  const python = await validatePythonPath('python', false);
+  const configured = getConfiguredPythonPath();
+  const python = await validatePythonPath(configured ?? 'python', Boolean(configured));
   const reader = [
     'import io, json, sys, zipfile, xml.etree.ElementTree as ET',
     'with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as doc:',
