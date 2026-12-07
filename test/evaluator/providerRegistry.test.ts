@@ -535,6 +535,33 @@ function evaluatePrompt(
   return track(Eval.create({}, prompts).then((record) => evaluate(suite, record, options)));
 }
 
+it('aborts evaluation setup at its deadline while earlier provider cleanup is held', async () => {
+  const close = heldCall();
+  const provider = {
+    id,
+    callApi: vi.fn(async () => ({ output: 'should not start' })),
+    cleanupAfterEvaluation: close.run,
+  } satisfies ApiProvider;
+  const prompts = [{ raw: 'ping', label: 'ping' }];
+  const record = await Eval.create({}, prompts);
+  const previous = track(
+    providerRegistry.withEvaluation(() => providerRegistry.cleanupWhenIdle([provider])),
+  );
+  await close.started;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const run = track(
+    evaluate({ providers: [provider], prompts, tests: [{}] }, record, { maxEvalTimeMs: 100 }),
+  );
+  const rejection = expect(run).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.advanceTimersByTimeAsync(100);
+  await rejection;
+  expect(provider.callApi).not.toHaveBeenCalled();
+  close.finish();
+  await previous;
+  await setImmediate();
+  expect(provider.callApi).not.toHaveBeenCalled();
+});
+
 it('holds the underlying MCP target until its timed-out redteam wrapper drains', async () => {
   const response = heldCall();
   const target = new MCPProvider({ config: { enabled: false } });
