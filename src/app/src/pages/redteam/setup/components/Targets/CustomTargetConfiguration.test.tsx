@@ -1,3 +1,4 @@
+import { mockLocalStorageQuotaExceeded } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -124,26 +125,12 @@ it('retains a restored validation error across a reordered equivalent config and
 it('keeps the unsafe stored config blocked when saving a correction exceeds the storage quota', async () => {
   const { replace } = renderTarget(interpreter, target);
   await replace(editor(), malformed);
-  const setItem = Storage.prototype.setItem;
-  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-    this: Storage,
-    key,
-    value,
-  ) {
-    if (key === 'redTeamConfig') {
-      throw new DOMException('Full', 'QuotaExceededError');
-    }
-    return setItem.call(this, key, value);
-  });
-  try {
-    await replace(editor(), safe);
-    expect(storage).toHaveBeenCalledWith('redTeamConfig', expect.stringContaining('read-only'));
-    expect(savedConfig().target.config).toEqual(target.config);
-    expect(validation().targetConfigError).toBe(invalidJson);
-    expect(next()).toBeDisabled();
-  } finally {
-    storage.mockRestore();
-  }
+  const storage = mockLocalStorageQuotaExceeded('redTeamConfig');
+  await replace(editor(), safe);
+  expect(storage).toHaveBeenCalledWith('redTeamConfig', expect.stringContaining('read-only'));
+  expect(savedConfig().target.config).toEqual(target.config);
+  expect(validation().targetConfigError).toBe(invalidJson);
+  expect(next()).toBeDisabled();
 });
 
 it.each([
