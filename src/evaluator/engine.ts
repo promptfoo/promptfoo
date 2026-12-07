@@ -1002,6 +1002,28 @@ function resolveRuntimeGradingProviderReferences(
   }
 }
 
+// Python hooks get a JSON copy of the test, which turns provider instances (such as the
+// graders resolved above) into plain objects. Put back each instance the hook left unchanged.
+function restoreProviderInstances<T>(returned: T, original: unknown): T {
+  if (returned === original || !returned || typeof returned !== 'object') {
+    return returned;
+  }
+  if (isApiProvider(original)) {
+    const copy = JSON.parse(safeJsonStringify(original) ?? 'null');
+    return isDeepStrictEqual(returned, copy) ? (original as T) : returned;
+  }
+  if (!original || typeof original !== 'object') {
+    return returned;
+  }
+  for (const [key, value] of Object.entries(returned)) {
+    const restored = restoreProviderInstances(value, (original as Record<string, unknown>)[key]);
+    if (restored !== value) {
+      (returned as Record<string, unknown>)[key] = restored;
+    }
+  }
+  return returned;
+}
+
 function getDefaultTest(testSuite: TestSuite) {
   return typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
 }
@@ -2447,7 +2469,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
-    evalStep.test = beforeEachOut.test;
+    evalStep.test = restoreProviderInstances(beforeEachOut.test, evalStep.test);
 
     const rows = await runEvalInternal(
       {

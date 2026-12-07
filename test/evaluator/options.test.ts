@@ -264,6 +264,46 @@ describeEvaluator('evaluator options and hooks', () => {
     expect(testSuite).not.toHaveProperty('providerPromptMap');
   });
 
+  it('keeps configured grader instances when a beforeEach hook returns a JSON copy', async () => {
+    const target: ApiProvider = {
+      id: () => 'claude-fake-99',
+      callApi: vi.fn(async (_prompt, context) => ({
+        output:
+          context?.prompt?.label === 'llm-rubric'
+            ? JSON.stringify({ pass: true, score: 1, reason: 'Graded by the target' })
+            : 'An answer',
+      })),
+    };
+    // Python hooks receive the context as JSON and return a parsed copy.
+    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) =>
+      hookName === 'beforeEach' ? JSON.parse(JSON.stringify(context)) : context,
+    );
+    const rubric = { type: 'llm-rubric' as const, value: 'Is an answer' };
+    const testSuite: TestSuite = {
+      providers: [target],
+      prompts: [toPrompt('Ask a question')],
+      extensions: ['file://hook.py:beforeEach'],
+      tests: [
+        {
+          assert: [
+            { ...rubric, provider: 'claude-fake-99' },
+            { ...rubric, provider: { text: 'claude-fake-99' } },
+            { type: 'assert-set', assert: [{ ...rubric, provider: 'claude-fake-99' }] },
+          ],
+        },
+      ],
+    };
+
+    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
+    await evaluate(testSuite, evalRecord, {});
+    const summary = await evalRecord.toEvaluateSummary();
+
+    expect(summary.results[0].error).toBeUndefined();
+    expect(summary.stats.successes).toBe(1);
+    // One target call, then each grader reuses the configured target instance.
+    expect(target.callApi).toHaveBeenCalledTimes(4);
+  });
+
   it('retains an in-memory timeout row for afterAll and summary reads', async () => {
     vi.useFakeTimers();
     const provider: ApiProvider = {
