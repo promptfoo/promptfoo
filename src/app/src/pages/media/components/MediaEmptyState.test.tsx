@@ -83,7 +83,7 @@ describe('MediaEmptyState', () => {
     it('renders the blob storage disabled message', () => {
       render(<MediaEmptyState hasFilters={false} blobStorageEnabled={false} />);
 
-      expect(screen.getByText('Blob storage is not enabled')).toBeInTheDocument();
+      expect(screen.getByText('Media unavailable')).toBeInTheDocument();
       expect(screen.getByText(/PROMPTFOO_ENABLE_BLOB_STORAGE/)).toBeInTheDocument();
     });
 
