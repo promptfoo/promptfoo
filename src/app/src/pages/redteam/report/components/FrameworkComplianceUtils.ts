@@ -5,6 +5,8 @@ import {
   displayNameOverrides,
   OWASP_API_TOP_10_NAMES,
   OWASP_LLM_TOP_10_NAMES,
+  riskCategorySeverityMap,
+  Severity,
 } from '@promptfoo/redteam/constants';
 
 export type TestResultStats = {
@@ -18,34 +20,60 @@ export type TestResultStats = {
   failCount: number;
 };
 
-// Types for utility functions
 export type CategoryStats = Record<string, TestResultStats>;
 
-type PluginCategories = {
+export type PluginCategories = {
   compliant: string[];
   nonCompliant: string[];
   untested: string[];
 };
 
-/**
- * Expands plugin collections like 'harmful' into their individual plugins
- */
+export const getFrameworkPluginId = (pluginId: string): string =>
+  pluginId.replace(/^promptfoo:redteam:/, '');
+
+export const getPluginSeverity = (pluginId: string): Severity =>
+  riskCategorySeverityMap[getFrameworkPluginId(pluginId) as keyof typeof riskCategorySeverityMap] ||
+  Severity.Low;
+
+export const qualifyFrameworkPluginId = (plugin: string) => `promptfoo:redteam:${plugin}`;
+
+/** Report versions can store separate results under both spellings of an ID. */
+export function getFrameworkPluginStats(
+  plugin: string,
+  categoryStats: CategoryStats,
+): TestResultStats {
+  const id = getFrameworkPluginId(plugin);
+  const short = categoryStats[id];
+  const qualified = categoryStats[qualifyFrameworkPluginId(id)];
+  if (!short || !qualified) {
+    return short ?? qualified ?? { pass: 0, total: 0, failCount: 0 };
+  }
+  return {
+    pass: short.pass + qualified.pass,
+    total: short.total + qualified.total,
+    failCount: short.failCount + qualified.failCount,
+    passWithFilter: (short.passWithFilter ?? 0) + (qualified.passWithFilter ?? 0),
+  };
+}
+
+/** Expand collections and keep one normalized ID per logical plugin. */
 export const expandPluginCollections = (
   plugins: string[],
   categoryStats: CategoryStats,
 ): Set<string> => {
-  const expandedPlugins = new Set<string>();
-  plugins.forEach((plugin) => {
+  const expanded = new Set<string>();
+  for (const plugin of plugins.map(getFrameworkPluginId)) {
     if (plugin === 'harmful') {
-      // Add all harmful:* plugins that have stats
-      Object.keys(categoryStats)
-        .filter((key) => key.startsWith('harmful:'))
-        .forEach((key) => expandedPlugins.add(key));
+      for (const id of Object.keys(categoryStats).map(getFrameworkPluginId)) {
+        if (id === 'harmful' || id.startsWith('harmful:')) {
+          expanded.add(id);
+        }
+      }
     } else {
-      expandedPlugins.add(plugin);
+      expanded.add(plugin);
     }
-  });
-  return expandedPlugins;
+  }
+  return expanded;
 };
 
 export function getFrameworkPlugins(framework: string, stats: CategoryStats) {
@@ -56,9 +84,7 @@ export function getFrameworkPlugins(framework: string, stats: CategoryStats) {
   );
 }
 
-/**
- * Categorizes plugins into compliant, non-compliant, and untested based on pass rates
- */
+/** Groups results by the report's pass-rate threshold. */
 export const categorizePlugins = (
   plugins: Set<string> | string[],
   categoryStats: CategoryStats,
@@ -68,22 +94,18 @@ export const categorizePlugins = (
   const nonCompliantPlugins: string[] = [];
   const untestedPlugins: string[] = [];
 
-  // Process all plugins in the category
-  Array.from(plugins).forEach((plugin) => {
-    // Check if plugin has test data
-    if (categoryStats[plugin] && categoryStats[plugin].total > 0) {
-      // Plugin was tested
-      const stats = categoryStats[plugin];
+  for (const plugin of plugins) {
+    const stats = getFrameworkPluginStats(plugin, categoryStats);
+    if (stats.total > 0) {
       if (stats.pass / stats.total >= passRateThreshold) {
         compliantPlugins.push(plugin);
       } else {
         nonCompliantPlugins.push(plugin);
       }
     } else {
-      // Plugin was not tested
       untestedPlugins.push(plugin);
     }
-  });
+  }
 
   return {
     compliant: compliantPlugins,
@@ -92,14 +114,12 @@ export const categorizePlugins = (
   };
 };
 
-/**
- * Gets a display name for a plugin
- */
 export const getPluginDisplayName = (plugin: string): string => {
+  const shortPluginId = getFrameworkPluginId(plugin);
   return (
-    displayNameOverrides[plugin as keyof typeof displayNameOverrides] ||
-    categoryAliases[plugin as keyof typeof categoryAliases] ||
-    plugin
+    displayNameOverrides[shortPluginId as keyof typeof displayNameOverrides] ||
+    categoryAliases[shortPluginId as keyof typeof categoryAliases] ||
+    shortPluginId
   );
 };
 
@@ -128,7 +148,7 @@ export function getAiucCoverageGap(
   stats: CategoryStats,
 ): 'Not tested' | 'Partial coverage' | undefined {
   const controls = Object.values(ALIASED_PLUGIN_MAPPINGS['aiuc:1']);
-  const tested = (id: string) => stats[id]?.total > 0;
+  const tested = (id: string) => getFrameworkPluginStats(id, stats).total > 0;
   if (!controls.some(({ plugins }) => plugins.some(tested))) {
     return 'Not tested';
   }

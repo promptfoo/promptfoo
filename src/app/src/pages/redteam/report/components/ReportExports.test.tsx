@@ -186,6 +186,54 @@ describe('report exports', () => {
     );
   });
 
+  it.each(['CSV', 'JSON'] as const)('combines plugin aliases in %s exports', async (format) => {
+    render(
+      <FrameworkExporter
+        categoryStats={{
+          'promptfoo:redteam:harmful:hate': { pass: 0, total: 10, failCount: 10 },
+          'harmful:hate': { pass: 10, total: 10, failCount: 0 },
+          'unmapped-plugin': { pass: 0, total: 100, failCount: 100 },
+        }}
+        pluginPassRateThreshold={0.8}
+        frameworksToShow={['mitre:atlas']}
+      />,
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: `Export framework results to ${format}` }));
+    const content = await readBlob(exportedBlob);
+    if (format === 'CSV') {
+      const rows: Record<string, string>[] = parse(content, { columns: true });
+      expect(rows.every((row) => row.Framework === 'MITRE ATLAS')).toBe(true);
+      expect(rows.filter((row) => row.Status !== 'Not Tested')).toEqual([
+        {
+          Framework: 'MITRE ATLAS',
+          Category: 'N/A',
+          Plugin: 'Hate Speech',
+          Severity: 'critical',
+          'Tests Run': '20',
+          'Attacks Successful': '10',
+          'Attack Success Rate (%)': '50.00',
+          Status: 'Fail',
+        },
+      ]);
+    } else {
+      const rows = JSON.parse(content);
+      expect(rows.filter((row: { status: string }) => row.status !== 'Not Tested')).toEqual([
+        expect.objectContaining({
+          frameworkId: 'mitre:atlas',
+          pluginId: 'harmful:hate',
+          severity: 'critical',
+          testsRun: 20,
+          attacksSuccessful: 10,
+          attackSuccessRate: 50,
+          status: 'Fail',
+        }),
+      ]);
+    }
+    expect(content).not.toContain('unmapped-plugin');
+  });
+
   it.each(['owasp:llm', 'nist:ai:measure'] as const)(
     'exports tested and untested rows for %s',
     async (framework) => {

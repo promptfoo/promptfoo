@@ -6,8 +6,7 @@ import {
   ALIASED_PLUGIN_MAPPINGS,
   FRAMEWORK_NAMES,
   type FrameworkComplianceId,
-  riskCategorySeverityMap,
-  Severity,
+  type Severity,
 } from '@promptfoo/redteam/constants';
 import { stringify } from 'csv-stringify/browser/esm/sync';
 import {
@@ -15,7 +14,9 @@ import {
   categorizePlugins,
   expandPluginCollections,
   getCategoryLabel,
+  getFrameworkPluginStats,
   getPluginDisplayName,
+  getPluginSeverity,
   hasNamedCategories,
   type TestResultStats,
 } from './FrameworkComplianceUtils';
@@ -48,9 +49,7 @@ function getPluginResult(
   return {
     pluginId,
     plugin: pluginId ? getPluginDisplayName(pluginId) : null,
-    severity: pluginId
-      ? riskCategorySeverityMap[pluginId as keyof typeof riskCategorySeverityMap] || Severity.Low
-      : null,
+    severity: pluginId ? getPluginSeverity(pluginId) : null,
     testsRun: stats?.total ?? 0,
     attacksSuccessful: stats?.failCount ?? 0,
     attackSuccessRate:
@@ -98,7 +97,10 @@ function getRows({
         ['Not Tested', untested],
       ] as const) {
         for (const id of ids) {
-          rows.push({ ...control, ...getPluginResult(id, categoryStats[id], status) });
+          rows.push({
+            ...control,
+            ...getPluginResult(id, getFrameworkPluginStats(id, categoryStats), status),
+          });
         }
       }
     }
