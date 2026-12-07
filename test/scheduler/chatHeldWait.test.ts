@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { withCacheEnabled, withCacheNamespace } from '../../src/cache';
-import { loadApiProvider } from '../../src/providers';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withCacheEnabled } from '../../src/cache';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { loadChat } from '../providers/chatFixture';
+import { withCompletedCache } from '../providers/openai/shared';
 import { createDeferred } from '../util/utils';
 
 import type { ApiProvider, CallApiOptionsParams } from '../../src/types/providers';
@@ -36,11 +37,12 @@ function success() {
   return Response.json({ choices: [{ message: { role: 'assistant', content: 'live' } }] });
 }
 
+aroundEach(withCompletedCache);
+
 describe('Chat quota while waiting for a tool', () => {
   let provider: ApiProvider;
   let wrapped: ApiProvider;
   let registry: RateLimitRegistry;
-  let namespace: string;
   let cacheEnabled: boolean;
   let tool: ReturnType<typeof createDeferred<string>>;
   let owner: AbortController;
@@ -50,8 +52,7 @@ describe('Chat quota while waiting for a tool', () => {
   const learned = vi.fn();
   const observed = vi.fn();
 
-  beforeEach(async ({ task }) => {
-    namespace = task.name;
+  beforeEach(async () => {
     cacheEnabled = true;
     vi.useFakeTimers();
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'));
@@ -60,15 +61,11 @@ describe('Chat quota while waiting for a tool', () => {
     liveResponse = createDeferred<Response>();
     held.mockReset().mockReturnValue(tool.promise);
     later.mockReset().mockReturnValue('later');
-    provider = await loadApiProvider('openai:chat:gpt-4o-mini', {
-      options: {
-        config: {
-          apiBaseUrl: 'https://held.fixture.test/v1',
-          apiKey: 'fixture',
-          cost: 0.01,
-          functionToolCallbacks: { held, later },
-        },
-      },
+    provider = await loadChat({
+      apiBaseUrl: 'https://held.fixture.test/v1',
+      apiKey: 'fixture',
+      cost: 0.01,
+      functionToolCallbacks: { held, later },
     });
     registry = new RateLimitRegistry({ maxConcurrency: 1 });
     registry.on('ratelimit:learned', learned);
@@ -81,15 +78,12 @@ describe('Chat quota while waiting for a tool', () => {
     liveResponse.resolve(success());
     await vi.runAllTimersAsync();
     registry.dispose();
-    await provider.cleanup?.();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
   function request(prompt: string, options?: CallApiOptionsParams, target = wrapped) {
-    return withCacheNamespace(namespace, () =>
-      withCacheEnabled(cacheEnabled, () => target.callApi(prompt, undefined, options)),
-    );
+    return withCacheEnabled(cacheEnabled, () => target.callApi(prompt, undefined, options));
   }
 
   async function warmCache() {

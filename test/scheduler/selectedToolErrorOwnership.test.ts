@@ -4,13 +4,13 @@ import { context, propagation, SpanStatusCode, trace } from '@opentelemetry/api'
 import { TracerProvider } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../src/cache';
-import { loadApiProvider } from '../../src/providers';
 import RedteamIterativeProvider from '../../src/redteam/providers/iterative';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { getRateLimitKey } from '../../src/scheduler/rateLimitKey';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
+import { loadChat } from '../providers/chatFixture';
 import { withCompletedCache } from '../providers/openai/shared';
 import { createDeferred, mockProcessEnv } from '../util/utils';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace';
@@ -49,7 +49,6 @@ function reply(content: string | null, ...names: string[]) {
 }
 
 describe('selected tool failure through the scheduler', () => {
-  const providers: ApiProvider[] = [];
   let controller: AbortController;
   let registry: RateLimitRegistry;
   let tracerProvider: TracerProvider;
@@ -96,9 +95,6 @@ describe('selected tool failure through the scheduler', () => {
     redteamProviderManager.clearProvider();
     redteamProviderManager.setRateLimitRegistry(undefined);
     registry.dispose();
-    for (const provider of providers.splice(0)) {
-      await provider.cleanup?.();
-    }
     await tracerProvider.shutdown();
     trace.disable();
     context.disable();
@@ -116,12 +112,11 @@ describe('selected tool failure through the scheduler', () => {
       }
     });
   }
-  async function chat(model: string, functionToolCallbacks?: FunctionCallbackConfig) {
-    const provider = await loadApiProvider('openai:chat:' + model, {
-      options: { config: { apiKey: 'fixture', maxRetries: 0, functionToolCallbacks } },
-    });
-    providers.push(provider);
-    return provider;
+  function chat(model: string, functionToolCallbacks?: FunctionCallbackConfig) {
+    return loadChat(
+      { apiKey: 'fixture', maxRetries: 0, functionToolCallbacks },
+      'openai:chat:' + model,
+    );
   }
   const wrap = (provider: ApiProvider) => wrapProviderWithRateLimiting(provider, registry);
   const metrics = (provider: ApiProvider) => registry.getMetrics()[getRateLimitKey(provider)];

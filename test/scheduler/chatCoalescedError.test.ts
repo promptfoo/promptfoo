@@ -1,12 +1,12 @@
-import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache, withCacheEnabled, withCacheNamespace } from '../../src/cache';
-import { loadApiProvider } from '../../src/providers';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fetchWithCache, withCacheEnabled } from '../../src/cache';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { getRateLimitKey } from '../../src/scheduler/rateLimitKey';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { loadChat } from '../providers/chatFixture';
+import { withCompletedCache } from '../providers/openai/shared';
 import { createDeferred } from '../util/utils';
 
 import type { ApiProvider } from '../../src/types/providers';
@@ -66,21 +66,20 @@ function cortexRequest(signal: AbortSignal, ready: () => void) {
   );
 }
 
+aroundEach(withCompletedCache);
+
 describe.each(['openrouter:gpt-4o-mini', 'snowflake:claude-sonnet-4-6'])(
   '%s joining an in-flight request',
   (id) => {
     const router = id.startsWith('openrouter');
-    const providers: ApiProvider[] = [];
     let provider: ApiProvider;
     let companion: (ready: () => void) => Promise<unknown>;
     let caller: AbortController;
     let registry: RateLimitRegistry;
-    let namespace: string;
     const warning = vi.fn();
 
     async function load(name: string) {
-      const raw = await loadApiProvider(name, { options: { config } });
-      providers.push(raw);
+      const raw = await loadChat(config, name);
       return wrapProviderWithRateLimiting(raw, registry);
     }
 
@@ -93,7 +92,6 @@ describe.each(['openrouter:gpt-4o-mini', 'snowflake:claude-sonnet-4-6'])(
       caller = new AbortController();
       registry = new RateLimitRegistry({ maxConcurrency: 1 });
       registry.on('ratelimit:warning', warning);
-      namespace = randomUUID();
       provider = await load(id);
       if (router) {
         const chat = await load('openai:chat:gpt-4o-mini');
@@ -113,20 +111,13 @@ describe.each(['openrouter:gpt-4o-mini', 'snowflake:claude-sonnet-4-6'])(
 
     afterEach(async () => {
       registry.dispose();
-      for (const raw of providers.splice(0)) {
-        await raw.cleanup?.();
-      }
       vi.unstubAllEnvs();
       vi.restoreAllMocks();
       vi.useRealTimers();
     });
 
-    function cached<T>(run: () => Promise<T>) {
-      return withCacheNamespace(namespace, () => withCacheEnabled(true, run));
-    }
-
     function call(signal?: AbortSignal) {
-      return cached(() => provider.callApi('hello', undefined, { abortSignal: signal }));
+      return provider.callApi('hello', undefined, { abortSignal: signal });
     }
 
     function abortOnReady() {
@@ -136,7 +127,7 @@ describe.each(['openrouter:gpt-4o-mini', 'snowflake:claude-sonnet-4-6'])(
     async function share(response: Response, ready = abortOnReady) {
       const transport = createDeferred<Response>();
       vi.mocked(fetch).mockReturnValueOnce(transport.promise);
-      const leader = cached(() => companion(ready));
+      const leader = companion(ready);
       await setImmediate();
       expect(fetch).toHaveBeenCalledOnce();
       const joined = call(caller.signal);
@@ -220,14 +211,12 @@ describe.each(['openrouter:gpt-4o-mini', 'snowflake:claude-sonnet-4-6'])(
           vi.mocked(fetch)
             .mockReturnValueOnce(transport.promise)
             .mockResolvedValueOnce(json(success));
-          const first = cached(() => cortexRequest(caller.signal, vi.fn()));
+          const first = cortexRequest(caller.signal, vi.fn());
           await setImmediate();
           expect(fetch).toHaveBeenCalledOnce();
           const prompt = boundary === 'different prompt' ? 'different' : 'hello';
-          const second = withCacheNamespace(namespace, () =>
-            withCacheEnabled(boundary !== 'disabled cache', () =>
-              provider.callApi(prompt, undefined, { abortSignal: caller.signal }),
-            ),
+          const second = withCacheEnabled(boundary !== 'disabled cache', () =>
+            provider.callApi(prompt, undefined, { abortSignal: caller.signal }),
           );
           await setImmediate();
           transport.resolve(json(failure));

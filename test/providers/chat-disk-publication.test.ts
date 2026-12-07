@@ -5,11 +5,11 @@ import { setImmediate } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled } from '../../src/cache';
 import { matchesLlmRubric } from '../../src/matchers/llmGrading';
-import { loadApiProvider } from '../../src/providers';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
+import { loadChat } from './chatFixture';
 import type { MockInstance } from 'vitest';
 
 import type { ApiProvider } from '../../src/types';
@@ -57,16 +57,12 @@ describe('Chat cancellation during cache I/O and response handling', () => {
     prompt = task.name;
     controller = new AbortController();
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture request'));
-    target = await loadApiProvider('openai:chat:gpt-4o-mini', {
-      options: {
-        config: {
-          apiBaseUrl: 'https://disk-publication.fixture.test/v1',
-          apiKey: 'fixture-key',
-          maxRetries: 3,
-          cost: 0.01,
-          functionToolCallbacks: { unexpected: callback },
-        },
-      },
+    target = await loadChat({
+      apiBaseUrl: 'https://disk-publication.fixture.test/v1',
+      apiKey: 'fixture-key',
+      maxRetries: 3,
+      cost: 0.01,
+      functionToolCallbacks: { unexpected: callback },
     });
     write = vi.spyOn(getCache(), 'set');
     vi.useFakeTimers();
@@ -77,7 +73,6 @@ describe('Chat cancellation during cache I/O and response handling', () => {
     await finishWrites();
     activeRegistry?.dispose();
     activeRegistry = undefined;
-    await target.cleanup?.();
     vi.useRealTimers();
     vi.resetAllMocks();
     vi.restoreAllMocks();

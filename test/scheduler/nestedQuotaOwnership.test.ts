@@ -1,7 +1,6 @@
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../src/cache';
 import { runEval } from '../../src/evaluator';
-import { loadApiProvider } from '../../src/providers';
 import RedteamIterativeProvider from '../../src/redteam/providers/iterative';
 import { callTargetProvider, redteamProviderManager } from '../../src/redteam/providers/shared';
 import {
@@ -11,6 +10,7 @@ import {
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { getRateLimitKey } from '../../src/scheduler/rateLimitKey';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { loadChat } from '../providers/chatFixture';
 import { createDeferred, mockProcessEnv } from '../util/utils';
 
 import type { ApiProvider, CallApiContextParams } from '../../src/types/providers';
@@ -56,7 +56,6 @@ describe('nested quota ownership', () => {
     controllers.push(controller);
     return controller;
   }
-  const providers: ApiProvider[] = [];
   const registries: RateLimitRegistry[] = [];
   const pending: Promise<unknown>[] = [];
   const learned: string[] = [];
@@ -107,20 +106,13 @@ describe('nested quota ownership', () => {
     for (const current of registries.splice(0)) {
       current.dispose();
     }
-    for (const provider of providers.splice(0)) {
-      await provider.cleanup?.();
-    }
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.useRealTimers();
   });
 
-  async function chat(model: string) {
-    const provider = await loadApiProvider('openai:chat:' + model, {
-      options: { config: { apiKey: 'fixture-key', maxRetries: 0 } },
-    });
-    providers.push(provider);
-    return provider;
+  function chat(model: string) {
+    return loadChat({ apiKey: 'fixture-key', maxRetries: 0 }, 'openai:chat:' + model);
   }
 
   function call(provider: ApiProvider, context?: CallApiContextParams) {

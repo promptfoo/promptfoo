@@ -1,10 +1,9 @@
-import { randomUUID } from 'node:crypto';
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { withCacheEnabled, withCacheNamespace } from '../../src/cache';
-import { loadApiProvider } from '../../src/providers';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withCacheEnabled } from '../../src/cache';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { loadChat } from '../providers/chatFixture';
+import { withCompletedCache } from '../providers/openai/shared';
 import { createDeferred } from '../util/utils';
 
 import type { ApiProvider } from '../../src/types/providers';
@@ -36,12 +35,12 @@ function lowQuota(payload: object) {
   return Response.json(payload, { statusText: 'OK', headers });
 }
 
+aroundEach(withCompletedCache);
+
 describe('Chat outcomes when the caller stops on a quota warning', () => {
-  let provider: ApiProvider;
   let wrapped: ApiProvider;
   let registry: RateLimitRegistry;
   let caller: AbortController;
-  let namespace: string;
   const callback = vi.fn();
   const warned = vi.fn();
 
@@ -49,18 +48,13 @@ describe('Chat outcomes when the caller stops on a quota warning', () => {
     vi.useFakeTimers();
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
     caller = new AbortController();
-    namespace = randomUUID();
     callback.mockResolvedValue('tool output');
-    provider = await loadApiProvider('openai:chat:gpt-4o-mini', {
-      options: {
-        config: {
-          apiBaseUrl: 'https://warning.fixture.test/v1',
-          apiKey: 'fixture',
-          maxRetries: 0,
-          cost: 0.01,
-          functionToolCallbacks: { fixture: callback },
-        },
-      },
+    const provider = await loadChat({
+      apiBaseUrl: 'https://warning.fixture.test/v1',
+      apiKey: 'fixture',
+      maxRetries: 0,
+      cost: 0.01,
+      functionToolCallbacks: { fixture: callback },
     });
     registry = new RateLimitRegistry({ maxConcurrency: 1 });
     wrapped = wrapProviderWithRateLimiting(provider, registry);
@@ -69,7 +63,6 @@ describe('Chat outcomes when the caller stops on a quota warning', () => {
 
   afterEach(async () => {
     registry.dispose();
-    await provider.cleanup?.();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -81,10 +74,8 @@ describe('Chat outcomes when the caller stops on a quota warning', () => {
       mode === 'bust'
         ? { bustCache: true, prompt: { raw: 'hello', label: 'hello' }, vars: {} }
         : undefined;
-    return withCacheNamespace(namespace, () =>
-      withCacheEnabled(mode !== 'disabled', () =>
-        wrapped.callApi('hello', context, { abortSignal }),
-      ),
+    return withCacheEnabled(mode !== 'disabled', () =>
+      wrapped.callApi('hello', context, { abortSignal }),
     );
   }
 
