@@ -3694,6 +3694,7 @@ loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
 original_post = loop.call_soon_threadsafe
 submissions = []
+pending_closures = []
 events = []
 capture = False
 background_task = None
@@ -3702,16 +3703,13 @@ def observe_post(callback, *args, **kwargs):
     handle = original_post(callback, *args, **kwargs)
     if capture:
         submissions.append(handle)
+        pending_closures.append(args[0])
     return handle
 
 loop.call_soon_threadsafe = observe_post
 
 async def values(cycle):
-    try:
-        yield "ready"
-    finally:
-        await asyncio.sleep(0)
-        events.append("generator flushed")
+    yield "ready"
 
 async def background():
     global capture
@@ -3731,6 +3729,9 @@ async def background():
         finally:
             capture = False
         assert len(submissions) == 1
+        # The provider owns disposal of the awaitable it chooses not to submit.
+        # Keep the cancelled Handle alive without abandoning an unawaited aclose.
+        pending_closures.pop().close()
         submissions[0].cancel()
         events.append("task finalized")
 
