@@ -332,7 +332,7 @@ describe('Anthropic Messages SDK transport', () => {
   it.each([
     ['Chat Completions', { type: 'function', function: { name: 'weather' } }, 'weather'],
     ['Responses', { type: 'function', name: 'search' }, 'search'],
-  ])('sends a named %s choice with strict and native tools', async (_api, toolChoice, name) => {
+  ])('sends a named %s choice with strict and native tools', async (api, toolChoice, name) => {
     const location = {
       type: 'object',
       properties: { city: { type: 'string' } },
@@ -347,12 +347,13 @@ describe('Anthropic Messages SDK transport', () => {
     };
     const native = { name: 'lookup', input_schema: location };
     const server = { type: 'web_search_20250305', name: 'web_search' };
+    const firstPair = (weather: object) =>
+      api === 'Chat Completions' ? [weather, native] : [native, weather];
     const tools = [
-      native,
-      {
+      ...firstPair({
         type: 'function',
         function: { name: 'weather', description: 'Forecast', parameters: location, strict: true },
-      },
+      }),
       { type: 'function', name: 'search', description: 'Find', parameters: query, strict: true },
       server,
       { type: 'function', function: { name: 'clock', strict: true } },
@@ -366,8 +367,12 @@ describe('Anthropic Messages SDK transport', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0].body.tool_choice).toEqual({ type: 'tool', name });
     expect(requests[0].body.tools).toEqual([
-      native,
-      { name: 'weather', description: 'Forecast', input_schema: location, strict: true },
+      ...firstPair({
+        name: 'weather',
+        description: 'Forecast',
+        input_schema: location,
+        strict: true,
+      }),
       { name: 'search', description: 'Find', input_schema: query, strict: true },
       server,
       {
