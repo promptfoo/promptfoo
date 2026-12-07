@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import path from 'path';
 
 import async from 'async';
 import cliState from '../cliState';
@@ -37,7 +38,7 @@ import {
   type VarValue,
 } from '../types/index';
 import { isJavascriptFile } from '../util/fileExtensions';
-import { resolveAssertionFileUrl } from '../util/functions/loadFunction';
+import { localFilePath } from '../util/functions/loadFunction';
 import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
@@ -497,7 +498,12 @@ async function runAssertionInternal({
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
       const basePath = cliState.basePath || '';
-      const { filePath, functionName } = resolveAssertionFileUrl(renderedValue, basePath);
+      const reference = localFilePath(renderedValue);
+      // Skip the drive colon on Windows before looking for an export selector.
+      const separator = reference.indexOf(':', path.parse(reference).root.length);
+      const script = separator === -1 ? reference : reference.slice(0, separator);
+      const functionName = separator === -1 ? undefined : reference.slice(separator + 1);
+      const filePath = path.resolve(basePath, script);
 
       if (isJavascriptFile(filePath)) {
         // Load errors (missing file or export) are config mistakes and still throw.
