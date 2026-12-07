@@ -732,7 +732,11 @@ async function callActiveProvider({
         )
       : await callApi();
   } catch (error) {
-    if (!isCliPauseCancellation(error, abortSignal, pauseSignal)) {
+    const paused = isCliPauseCancellation(error, abortSignal, pauseSignal);
+    const cancelledWithTargets =
+      completedTargets.length > 0 &&
+      isCallerAbortError(error, abortSignal, { requireReasonMatch: true });
+    if (!paused && !cancelledWithTargets) {
       throw error;
     }
     if (completedResponse) {
@@ -759,7 +763,9 @@ async function callActiveProvider({
         ...last,
         error:
           last.error ??
-          'Evaluation paused before the strategy completed. Completed target responses were retained; use --retry-errors to run this case again.',
+          (paused
+            ? 'Evaluation paused before the strategy completed. Completed target responses were retained; use --retry-errors to run this case again.'
+            : `Evaluation cancelled: ${error instanceof Error ? error.message : String(error)}. Completed target responses were retained.`),
         tokenUsage,
         cost,
         incurredCost,

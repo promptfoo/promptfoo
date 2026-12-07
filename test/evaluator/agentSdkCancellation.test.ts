@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   createOpencodeClient: vi.fn(),
   query: vi.fn(),
   run: vi.fn(),
+  runStreamed: vi.fn(),
   compatibility: vi.fn(),
 }));
 
@@ -181,7 +182,7 @@ describeEvaluator('agent SDK caller cancellation', () => {
         return {
           Codex: class {
             startThread() {
-              return { id: 'thread', run: mocks.run };
+              return { id: 'thread', run: mocks.run, runStreamed: mocks.runStreamed };
             }
           },
         };
@@ -512,6 +513,225 @@ describeEvaluator('agent SDK caller cancellation', () => {
         withTargetProviderCall(provider, () => provider.callApi('Run the agent')),
       ),
     ).resolves.toMatchObject({ output: 'completed main response', cost: 0.25 });
+    expect(onTargetResponse).not.toHaveBeenCalled();
+  });
+
+  function createCodexResultProvider(drain: Operation, completed = true) {
+    const provider = new OpenAICodexSDKProvider({
+      config: {
+        working_dir: workingDir,
+        skip_git_repo_check: true,
+        enable_streaming: true,
+        persist_threads: true,
+        model: 'gpt-5.1-codex-mini',
+      },
+    });
+    activeProviders.push(provider);
+    mocks.runStreamed.mockImplementation(function (
+      this: { id: string },
+      _prompt: unknown,
+      options: { signal: AbortSignal },
+    ) {
+      const thread = this;
+      return {
+        events: (async function* () {
+          // The SDK learns the session ID while consuming the stream.
+          thread.id = 'completed-stream-session';
+          yield { type: 'thread.started', thread_id: thread.id };
+          yield { type: 'turn.started' };
+          yield {
+            type: 'item.completed',
+            item: {
+              id: 'skill-read',
+              type: 'command_execution',
+              command: 'cat .agents/skills/codex-skill/SKILL.md',
+              aggregated_output: 'skill instructions',
+              exit_code: 0,
+              status: 'completed',
+            },
+          };
+          yield {
+            type: 'item.completed',
+            item: { id: 'answer', type: 'agent_message', text: 'completed Codex response' },
+          };
+          if (completed) {
+            yield {
+              type: 'turn.completed',
+              usage: {
+                input_tokens: 2000,
+                cached_input_tokens: 500,
+                output_tokens: 1000,
+                reasoning_output_tokens: 250,
+                cache_write_input_tokens: 0,
+              },
+            };
+          }
+          await drain(options.signal);
+          yield { type: 'thread.started', thread_id: thread.id };
+        })(),
+      };
+    });
+    return provider;
+  }
+
+  it.each(['iterator rejection', 'next event'])(
+    'retains a completed Codex stream when caller cancellation interrupts the %s',
+    async (stage) => {
+      const controller = new AbortController();
+      const started = createDeferred<void>();
+      const drain = vi.fn<Operation>().mockImplementation((signal) => {
+        started.resolve();
+        return stage === 'iterator rejection'
+          ? waitForAbort(signal)
+          : new Promise<void>((resolve) =>
+              signal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+      });
+      const provider = createCodexResultProvider(drain);
+      const callApi = vi.spyOn(provider, 'callApi');
+      const prompt =
+        stage === 'next event'
+          ? JSON.stringify([{ type: 'text', text: 'Run the agent' }])
+          : 'Run the agent';
+      const suite: TestSuite = {
+        providers: [provider],
+        prompts: [toPrompt(prompt)],
+        tests: [{}],
+      };
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      const pending = evaluate(suite, record, {
+        maxConcurrency: 1,
+        pauseSignal: controller.signal,
+      });
+      try {
+        await Promise.race([
+          started.promise,
+          pending.then(() => {
+            throw new Error('Evaluation finished before the completed Codex turn started draining');
+          }),
+        ]);
+        controller.abort(new Error('pause after completed Codex turn'));
+        await pending;
+        const rows = await record.getResults();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].response).toMatchObject({
+          output: 'completed Codex response',
+          sessionId: 'completed-stream-session',
+          tokenUsage: {
+            prompt: 2000,
+            completion: 1000,
+            total: 3000,
+            cached: 500,
+            completionDetails: { reasoning: 250, cacheCreationInputTokens: 0 },
+          },
+          metadata: {
+            interruptedStrategy: true,
+            skillCalls: [
+              {
+                name: 'codex-skill',
+                path: '.agents/skills/codex-skill/SKILL.md',
+                source: 'heuristic',
+              },
+            ],
+            completedTargetResponses: [
+              {
+                prompt: callApi.mock.calls[0][0],
+                response: {
+                  output: 'completed Codex response',
+                  sessionId: 'completed-stream-session',
+                },
+              },
+            ],
+          },
+        });
+        expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+        // 1500 uncached input, 500 cached input, and 1000 output tokens.
+        expect(rows[0].cost).toBeCloseTo(0.0023875, 10);
+        expect(rows[0].response?.cost).toBeCloseTo(0.0023875, 10);
+        expect(rows[0].response?.incurredCost).toBeCloseTo(0.0023875, 10);
+        cliState.resume = true;
+        await evaluate(suite, record, { maxConcurrency: 1 });
+        expect(await record.getResults()).toHaveLength(1);
+        expect(mocks.runStreamed).toHaveBeenCalledOnce();
+        expect(callApi).toHaveBeenCalledOnce();
+        expect(mocks.run).not.toHaveBeenCalled();
+        expect(drain).toHaveBeenCalledOnce();
+      } finally {
+        controller.abort();
+        await pending;
+      }
+    },
+  );
+
+  it.each(['unfinished turn', 'auxiliary call', 'standalone call'])(
+    'does not retain a Codex %s when caller cancellation interrupts draining',
+    async (kind) => {
+      const controller = new AbortController();
+      const reason = new Error('pause Codex drain');
+      const provider = createCodexResultProvider(async (signal) => {
+        controller.abort(reason);
+        await waitForAbort(signal);
+      }, kind !== 'unfinished turn');
+      const onTargetResponse = vi.fn();
+      const invoke = () =>
+        provider.callApi('Run the agent', undefined, { abortSignal: controller.signal });
+      if (kind === 'standalone call') {
+        await expect(invoke()).resolves.toEqual({ error: 'OpenAI Codex SDK call aborted' });
+      } else {
+        const target: ApiProvider =
+          kind === 'auxiliary call'
+            ? { id: () => 'actual-target', callApi: vi.fn<ApiProvider['callApi']>() }
+            : provider;
+        await expect(
+          withProviderCallExecutionContext({ onTargetResponse }, () =>
+            withTargetProviderCall(target, invoke),
+          ),
+        ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+      }
+      expect(onTargetResponse).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['Error', 'TimeoutError', 'AbortError'])(
+    'preserves an unrelated Codex %s after a completed streaming turn',
+    async (name) => {
+      const controller = new AbortController();
+      const failure = new Error('Codex drain failed');
+      failure.name = name;
+      const provider = createCodexResultProvider(async () => {
+        if (name !== 'AbortError') {
+          controller.abort(new Error('concurrent caller cancellation'));
+        }
+        throw failure;
+      });
+      const onTargetResponse = vi.fn();
+      await expect(
+        withProviderCallExecutionContext({ onTargetResponse }, () =>
+          withTargetProviderCall(provider, () =>
+            provider.callApi('Run the agent', undefined, { abortSignal: controller.signal }),
+          ),
+        ),
+      ).resolves.toMatchObject({
+        error:
+          name === 'AbortError'
+            ? 'OpenAI Codex SDK call aborted'
+            : expect.stringContaining(failure.message),
+      });
+      expect(onTargetResponse).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not report a normally drained Codex result twice', async () => {
+    const provider = createCodexResultProvider(async () => {});
+    const onTargetResponse = vi.fn();
+    await expect(
+      withProviderCallExecutionContext({ onTargetResponse }, () =>
+        withTargetProviderCall(provider, () => provider.callApi('Run the agent')),
+      ),
+    ).resolves.toMatchObject({
+      output: 'completed Codex response',
+      sessionId: 'completed-stream-session',
+    });
     expect(onTargetResponse).not.toHaveBeenCalled();
   });
 

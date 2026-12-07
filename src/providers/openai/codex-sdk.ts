@@ -1137,6 +1137,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     runOptions: any,
     callOptions?: CallApiOptionsParams,
     skillRootPrefixes: readonly string[] = [],
+    onCompletedTurn?: (turn: any) => void,
   ): Promise<any> {
     const { events } = await thread.runStreamed(prompt, runOptions);
     const tracer = trace.getTracer('promptfoo.codex-sdk');
@@ -1163,6 +1164,14 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         }
         throw new Error('Codex stream ended before turn completion');
       }
+    } catch (error) {
+      const signal = callOptions?.abortSignal;
+      if (state.turnCompleted && onCompletedTurn && signal && isCallerAbortError(error, signal)) {
+        // A completed turn remains billable when cancellation interrupts the
+        // iterator's remaining drain. Preserve it before propagating cancellation.
+        onCompletedTurn(this.buildStreamingTurnResult(state));
+      }
+      throw error;
     } finally {
       this.endUnclosedStreamingSpans(state);
     }
@@ -2228,6 +2237,9 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       // so test vars can drive a multi-turn conversation on the same thread.
       const promptCacheBasis = context?.prompt?.raw ?? prompt;
       cacheKey = this.generateCacheKey(resolvedConfig, promptCacheBasis, codexInstance.instanceKey);
+      const executionContext = getProviderCallExecutionContext();
+      const onTargetResponse =
+        executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
       const { turn, sessionId } = await this.executeCodexTurn(
         activeInstance,
         codexInstance.instanceKey,
@@ -2237,6 +2249,13 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         callOptions,
         skillRootPrefixes,
         cleanupGeneration,
+        onTargetResponse
+          ? (turn, sessionId) =>
+              onTargetResponse(
+                prompt,
+                this.buildCodexProviderResponse(turn, sessionId, skillRootPrefixes, resolvedConfig),
+              )
+          : undefined,
       );
 
       return this.buildCodexProviderResponse(turn, sessionId, skillRootPrefixes, resolvedConfig);
@@ -2440,6 +2459,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     callOptions: CallApiOptionsParams | undefined,
     skillRootPrefixes: readonly string[],
     cleanupGeneration: number,
+    onCompletedTurn?: (turn: any, sessionId: string) => void,
   ): Promise<{ turn: any; sessionId: string }> {
     const queueKey = this.getThreadRunQueueKey(resolvedConfig, cacheKey);
     const runOptions = this.buildCodexRunOptions(resolvedConfig, callOptions);
@@ -2458,7 +2478,14 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         throw new Error('Codex SDK call was interrupted by cleanup');
       }
       const turn = resolvedConfig.enable_streaming
-        ? await this.runStreaming(thread, promptInput, runOptions, callOptions, skillRootPrefixes)
+        ? await this.runStreaming(
+            thread,
+            promptInput,
+            runOptions,
+            callOptions,
+            skillRootPrefixes,
+            onCompletedTurn ? (turn) => onCompletedTurn(turn, thread.id || 'unknown') : undefined,
+          )
         : await thread.run(promptInput, runOptions);
 
       return {

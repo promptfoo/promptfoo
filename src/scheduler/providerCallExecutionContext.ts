@@ -23,7 +23,7 @@ export interface ProviderCallExecutionContext {
   rateLimitProvider?: ApiProvider;
   /** A child scheduler owns retries; the parent must not replay the whole operation. */
   onNestedScheduledCall?: () => void;
-  /** Preserve completed target work if a CLI pause interrupts its enclosing strategy. */
+  /** Preserve completed target work when cancellation interrupts evaluation. */
   onTargetResponse?: (prompt: string, response: ProviderResponse) => void;
   /** Exact receiver of the current target invocation; other calls cannot report partial targets. */
   targetProvider?: ApiProvider;
