@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COVERAGE_RATCHET_REPORTS,
   DEFAULT_COVERAGE_THRESHOLDS,
@@ -171,7 +171,7 @@ describe('coverage ratchets', () => {
 describe('explicit coverage bases', () => {
   let repo: string;
   let baseSha: string;
-  let restoreEnv: () => void;
+  const featureDiff = [{ path: 'src/feature.ts', status: 'A' }];
 
   function git(...args: string[]): string {
     return execFileSync(
@@ -223,21 +223,20 @@ describe('explicit coverage bases', () => {
     git('update-ref', 'refs/remotes/origin/remote-foundation', baseSha);
   });
 
-  beforeEach(() => {
-    restoreEnv = mockProcessEnv({
+  beforeEach(() =>
+    mockProcessEnv({
       GITHUB_ACTIONS: 'true',
       GITHUB_EVENT_PATH: undefined,
       GITHUB_BASE_REF: undefined,
-    });
-  });
+    }),
+  );
 
-  afterEach(() => restoreEnv());
   afterAll(() => fs.rmSync(repo, { recursive: true, force: true }));
 
   it('checks the stacked PR diff instead of changes from the merge first parent', () => {
     expect(getChangedFiles(repo).map((file) => file.path)).toContain('src/assertions/legacy.ts');
-    expect(getChangedFiles(repo, baseSha)).toEqual([{ path: 'src/feature.ts', status: 'A' }]);
-    expect(getChangedFiles(repo, 'foundation')).toEqual([{ path: 'src/feature.ts', status: 'A' }]);
+    expect(getChangedFiles(repo, baseSha)).toEqual(featureDiff);
+    expect(getChangedFiles(repo, 'foundation')).toEqual(featureDiff);
   });
 
   it('uses the PR event base ahead of the first parent', () => {
@@ -245,27 +244,17 @@ describe('explicit coverage bases', () => {
     fs.writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: baseSha } } }));
     mockProcessEnv({ GITHUB_EVENT_PATH: event });
     expect(readGithubPullRequestBaseSha(event)).toBe(baseSha);
-    expect(getChangedFiles(repo)).toEqual([{ path: 'src/feature.ts', status: 'A' }]);
-  });
-
-  it('fails instead of falling back when the explicit ref does not exist', () => {
-    expect(() => getChangedFiles(repo, 'missing-coverage-base')).toThrow(
-      'Unable to determine changed files from explicit coverage base missing-coverage-base',
-    );
+    expect(getChangedFiles(repo)).toEqual(featureDiff);
   });
 
   it('resolves a base branch that exists only as a remote-tracking ref', () => {
-    expect(getChangedFiles(repo, 'remote-foundation')).toEqual([
-      { path: 'src/feature.ts', status: 'A' },
-    ]);
+    expect(getChangedFiles(repo, 'remote-foundation')).toEqual(featureDiff);
   });
 
   it('uses a fetched base without reusing FETCH_HEAD after a later failed fetch', () => {
-    expect(getChangedFiles(repo, 'fetch-only-foundation')).toEqual([
-      { path: 'src/feature.ts', status: 'A' },
-    ]);
+    expect(getChangedFiles(repo, 'fetch-only-foundation')).toEqual(featureDiff);
     expect(() => getChangedFiles(repo, 'missing-after-successful-fetch')).toThrow(
-      'Unable to determine changed files from explicit coverage base',
+      'Unable to determine changed files from explicit coverage base missing-after-successful-fetch',
     );
   });
 

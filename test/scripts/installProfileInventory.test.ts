@@ -1,23 +1,23 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { describeDirectDependencies, inventoryTree } from '../../scripts/installProfileInventory';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 describe('inventoryTree', () => {
   let temporaryRoot: string;
   let consumerRoot: string;
 
   beforeEach(() => {
-    temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'install-profile-inventory-'));
+    temporaryRoot = createTempDir('install-profile-inventory-');
     consumerRoot = path.join(temporaryRoot, 'consumer');
     fs.mkdirSync(consumerRoot);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+    removeTempDir(temporaryRoot);
   });
 
   function write(relativePath: string, contents: string): string {
@@ -143,9 +143,7 @@ describe('inventoryTree', () => {
       ],
     });
     expect(inventoryTree(path.join(consumerRoot, 'loop'))).toEqual({
-      logicalBytes: 0,
-      allocatedBytes: 0,
-      files: 0,
+      ...totals([]),
       symlinks: 1,
       nativeAssets: [],
       packages: [],
@@ -168,9 +166,7 @@ describe('inventoryTree', () => {
 
   it('returns an empty inventory for a missing root', () => {
     expect(inventoryTree(path.join(consumerRoot, 'missing'))).toEqual({
-      logicalBytes: 0,
-      allocatedBytes: 0,
-      files: 0,
+      ...totals([]),
       symlinks: 0,
       nativeAssets: [],
       packages: [],
@@ -239,6 +235,10 @@ describe('inventoryTree', () => {
   });
 
   describe('describeDirectDependencies', () => {
+    function hoisted(name: string, requested: string, version: string, optional = false) {
+      return { name, requested, optional, installed: true, version, path: name };
+    }
+
     function installedInventory() {
       return inventoryTree(path.join(consumerRoot, 'node_modules'));
     }
@@ -257,55 +257,21 @@ describe('inventoryTree', () => {
           compat: 'npm:real-package@^1',
           '@scope/helper': '^2',
         },
-        optionalDependencies: { shared: '^2' },
+        optionalDependencies: { shared: '^2', '@huggingface/transformers': '^3.0.0' },
       };
       expect(describeDirectDependencies(manifest, installedInventory(), 'promptfoo')).toEqual([
-        {
-          name: '@scope/helper',
-          requested: '^2',
-          optional: false,
-          installed: true,
-          version: '2.1.0',
-          path: '@scope/helper',
-        },
-        {
-          name: 'compat',
-          requested: 'npm:real-package@^1',
-          optional: false,
-          installed: true,
-          version: '1.5.0',
-          path: 'compat',
-        },
-        { name: 'private', requested: '^1', optional: false, installed: false },
-        {
-          name: 'shared',
-          requested: '^2',
-          optional: true,
-          installed: true,
-          version: '2.0.0',
-          path: 'shared',
-        },
-      ]);
-      expect(describeDirectDependencies({}, installedInventory(), 'promptfoo')).toEqual([]);
-    });
-
-    it('reports an absent optional dependency even if npm installation succeeded', () => {
-      writePackage('node_modules/promptfoo', 'promptfoo');
-
-      expect(
-        describeDirectDependencies(
-          { optionalDependencies: { '@huggingface/transformers': '^3.0.0' } },
-          installedInventory(),
-          'promptfoo',
-        ),
-      ).toEqual([
         {
           name: '@huggingface/transformers',
           requested: '^3.0.0',
           optional: true,
           installed: false,
         },
+        hoisted('@scope/helper', '^2', '2.1.0'),
+        hoisted('compat', 'npm:real-package@^1', '1.5.0'),
+        { name: 'private', requested: '^1', optional: false, installed: false },
+        hoisted('shared', '^2', '2.0.0', true),
       ]);
+      expect(describeDirectDependencies({}, installedInventory(), 'promptfoo')).toEqual([]);
     });
 
     it('finds the nearest installed version from the declaring package or its npm ancestors', () => {

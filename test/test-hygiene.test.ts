@@ -1134,21 +1134,22 @@ describe('root test hygiene', () => {
     expect(scanFixturePolicies(source).processEnvReferenceSnapshot).toHaveLength(1);
   });
 
-  it('keeps new root tests from adding hoisted persistent mocks without reset', () => {
-    const unapprovedFiles = rootPolicyResults.hoistedPersistentMock
-      .filter((diagnostic) => !legacyHoistedPersistentMockFiles.has(diagnostic.file))
-      .map(formatDiagnostic);
+  describe.each([
+    ['hoistedPersistentMock', legacyHoistedPersistentMockFiles],
+    ['moduleScopePersistentMock', legacyModuleScopePersistentMockFiles],
+    ['directProcessEnvMutation', legacyDirectProcessEnvMutationFiles],
+    ['sleepPromise', legacySleepPromiseFiles],
+  ] as const)('%s allowlist', (policy, allowedFiles) => {
+    const diagnostics = rootPolicyResults[policy];
 
-    expect(unapprovedFiles).toEqual([]);
-  });
+    it('reports violations outside the allowlist', () => {
+      const unexpected = diagnostics.filter(({ file }) => !allowedFiles.has(file));
+      expect(unexpected.map(formatDiagnostic)).toEqual([]);
+    });
 
-  it('keeps the legacy hoisted mock allowlist scoped to active violations', () => {
-    const staleFiles = findStalePolicyAllowlistFiles(
-      legacyHoistedPersistentMockFiles,
-      rootPolicyResults.hoistedPersistentMock,
-    );
-
-    expect(staleFiles).toEqual([]);
+    it('keeps only files with an active violation', () => {
+      expect(findStalePolicyAllowlistFiles(allowedFiles, diagnostics)).toEqual([]);
+    });
   });
 
   it('keeps only scanned violations active in policy allowlists', () => {
@@ -1185,27 +1186,10 @@ describe('root test hygiene', () => {
     );
   });
 
-  it('keeps new root tests from adding direct process.env mutations', () => {
-    const unapprovedFiles = rootPolicyResults.directProcessEnvMutation
-      .filter((diagnostic) => !legacyDirectProcessEnvMutationFiles.has(diagnostic.file))
-      .map(formatDiagnostic);
-
-    expect(unapprovedFiles).toEqual([]);
-  });
-
   it('keeps new root tests from snapshotting process.env by reference', () => {
     const unapprovedFiles = rootPolicyResults.processEnvReferenceSnapshot.map(formatDiagnostic);
 
     expect(unapprovedFiles).toEqual([]);
-  });
-
-  it('keeps the legacy process.env mutation allowlist scoped to active violations', () => {
-    const staleFiles = findStalePolicyAllowlistFiles(
-      legacyDirectProcessEnvMutationFiles,
-      rootPolicyResults.directProcessEnvMutation,
-    );
-
-    expect(staleFiles).toEqual([]);
   });
 
   it('applies the Biome process.env mutation rule to repo TypeScript and JavaScript files', () => {
@@ -1234,23 +1218,6 @@ describe('root test hygiene', () => {
       'await new Promise((resolve) => fetcher.on("done", resolve));',
     ].join('\n');
     expect(scanFixturePolicies(source).sleepPromise).toEqual([]);
-  });
-
-  it('keeps new root tests from adding setTimeout-based sleep waits', () => {
-    const unapprovedFiles = rootPolicyResults.sleepPromise
-      .filter((diagnostic) => !legacySleepPromiseFiles.has(diagnostic.file))
-      .map(formatDiagnostic);
-
-    expect(unapprovedFiles).toEqual([]);
-  });
-
-  it('keeps the legacy sleep-wait allowlist scoped to active violations', () => {
-    const staleFiles = findStalePolicyAllowlistFiles(
-      legacySleepPromiseFiles,
-      rootPolicyResults.sleepPromise,
-    );
-
-    expect(staleFiles).toEqual([]);
   });
 
   it.each([
@@ -1294,22 +1261,5 @@ describe('root test hygiene', () => {
       'beforeEach(() => ' + reset + ');',
     ].join('\n');
     expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(count);
-  });
-
-  it('keeps new root tests from adding unreset module-scope persistent mocks', () => {
-    const unapprovedFiles = rootPolicyResults.moduleScopePersistentMock
-      .filter((diagnostic) => !legacyModuleScopePersistentMockFiles.has(diagnostic.file))
-      .map(formatDiagnostic);
-
-    expect(unapprovedFiles).toEqual([]);
-  });
-
-  it('keeps the legacy module-scope persistent mock allowlist scoped to active violations', () => {
-    const staleFiles = findStalePolicyAllowlistFiles(
-      legacyModuleScopePersistentMockFiles,
-      rootPolicyResults.moduleScopePersistentMock,
-    );
-
-    expect(staleFiles).toEqual([]);
   });
 });
