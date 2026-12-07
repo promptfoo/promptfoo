@@ -121,6 +121,14 @@ describe('eval command', () => {
     });
   });
 
+  it('collects __proto__ as a literal tag name', () => {
+    const command = evalCommand(new Command(), base, undefined);
+    command.parseOptions(['--tag', 'suite=smoke', '--tag', '__proto__=literal']);
+    const { tag } = command.opts();
+    expect(Object.getOwnPropertyDescriptor(tag, '__proto__')?.value).toBe('literal');
+    expect(Object.getPrototypeOf(tag)).toBe(Object.prototype);
+  });
+
   it.each([
     ['--var', 'invalid'],
     ['--tag', 'invalid'],
