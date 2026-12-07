@@ -174,8 +174,14 @@ def call_method(method_callable, args):
     """Call the method, handling both sync and async functions."""
     if inspect.iscoroutinefunction(method_callable):
         return asyncio.run(method_callable(*args))
-    else:
-        return method_callable(*args)
+    result = method_callable(*args)
+    if inspect.isawaitable(result):
+
+        async def resolve_result():
+            return await result
+
+        return asyncio.run(resolve_result())
+    return result
 
 
 def _truncate_body(text, max_length=4096):
