@@ -101,7 +101,7 @@ function IntegrationOptionsSection() {
               <li>Findings posted as PR comments</li>
               <li>Suggested fixes inline</li>
               <li>Severity-based blocking</li>
-              <li>Easy GitHub integration</li>
+              <li>GitHub integration</li>
             </ul>
             <div className={styles.capabilityDetails}>
               <Link
