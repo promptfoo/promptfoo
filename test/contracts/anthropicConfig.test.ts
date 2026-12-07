@@ -27,6 +27,10 @@ const shared = {
   cost: 1,
   inputCost: 2,
   outputCost: 3,
+  openTelemetry: {
+    propagation: false,
+    traces: { contentMode: 'metadata_only', maxContentBytes: 100 },
+  },
 };
 const commonInvalid: unknown[] = [
   null,
@@ -36,10 +40,16 @@ const commonInvalid: unknown[] = [
   { apiKeyRequired: 'false' },
   { headers: { Authorization: 1 } },
   { inputCost: '1' },
+  { openTelemetry: { traces: { contentMode: 'all' } } },
+  { openTelemetry: { tracerProvider: {} } },
+  { openTelemetry: 'false' },
   { unknown: true },
   { model: 'ignored-model' },
 ];
 const validMessages = [
+  { openTelemetry: false },
+  { openTelemetry: { traces: true } },
+  { openTelemetry: { traces: null } },
   {
     output_config: { format: { type: 'json_schema', schema: { type: 'object' } }, effort: 'high' },
   },

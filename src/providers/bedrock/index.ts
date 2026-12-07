@@ -7,6 +7,7 @@ import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
   formatLegacyCompletionPrompt,
+  getRefusalDetails,
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isClaudeThinkingEnabled,
@@ -2807,8 +2808,10 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       const cachedResponse = await cache.get(cacheKey);
       if (cachedResponse) {
         logger.debug(`Returning cached response for ${prompt}: ${cachedResponse}`);
+        const data = JSON.parse(cachedResponse as string);
         return {
-          output: model.output(mergedConfig, JSON.parse(cachedResponse as string)),
+          output: model.output(mergedConfig, data),
+          ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(data)),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
         };
@@ -2961,6 +2964,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
               },
             }
           : {}),
+        ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };
     } catch (err) {
       logger.error('Bedrock API response error', { error: String(err), response });

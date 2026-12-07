@@ -3,7 +3,12 @@ import { getEnvString } from '../../envars';
 import { AnthropicMessagesProvider } from './messages';
 
 import type { EnvOverrides } from '../../types/env';
-import type { DefaultProviders, ProviderResponse } from '../../types/index';
+import type {
+  CallApiContextParams,
+  CallApiOptionsParams,
+  DefaultProviders,
+  ProviderResponse,
+} from '../../types/index';
 
 // Must support the rubric grader's forced tool_choice.
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5';
@@ -64,31 +69,52 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
     });
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
-    const result = await super.callApi(prompt);
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    // Keep the grader's own tool and header configuration while linking its trace.
+    const graderContext = context && {
+      ...context,
+      prompt: { ...context.prompt, config: undefined },
+    };
+    // Every return keeps the grading call's usage, cost, and other response metadata.
+    const result = await super.callApi(prompt, graderContext, options);
+    if (result.error) {
+      return result;
+    }
+    if (result.isRefusal) {
+      return { ...result, error: result.guardrails?.reason };
+    }
     if (typeof result.output !== 'string') {
       return {
+        ...result,
         error: `Anthropic LLM rubric grader - malformed non-string output\n\n${JSON.stringify(result.output)}`,
       };
     }
     try {
-      const functionCall = JSON.parse(result.output) as {
+      const { input } = JSON.parse(result.output) as {
         type: 'tool_use';
         id: string;
         name: 'grade_output';
-        input: {
-          pass: boolean;
-          score: number;
-          reason: string;
+        input?: Partial<{ pass: boolean; score: number; reason: string }>;
+      };
+      // A max_tokens cutoff can return a partial call such as `{ pass: true }`.
+      if (
+        typeof input?.pass !== 'boolean' ||
+        typeof input.score !== 'number' ||
+        typeof input.reason !== 'string'
+      ) {
+        return {
+          ...result,
+          error: `Anthropic LLM rubric grader - incomplete grade_output call\n\n${result.output}`,
         };
-      };
-      return {
-        output: functionCall.input,
-        // Keep the grader's response metadata, such as the model that served it.
-        ...(result.metadata && { metadata: result.metadata }),
-      };
+      }
+      return { ...result, output: input };
     } catch (err) {
       return {
+        ...result,
         error: `Anthropic LLM rubric grader - invalid JSON: ${err}\n\n${result.output}`,
       };
     }
@@ -103,6 +129,9 @@ export function getAnthropicProviders(env?: EnvOverrides): AnthropicProviders {
     ...env,
     ANTHROPIC_API_KEY: env?.ANTHROPIC_API_KEY ?? getEnvString('ANTHROPIC_API_KEY'),
     ANTHROPIC_BASE_URL: env?.ANTHROPIC_BASE_URL ?? getEnvString('ANTHROPIC_BASE_URL'),
+    ANTHROPIC_OPEN_TELEMETRY_PROPAGATION:
+      env?.ANTHROPIC_OPEN_TELEMETRY_PROPAGATION ??
+      getEnvString('ANTHROPIC_OPEN_TELEMETRY_PROPAGATION'),
     ANTHROPIC_CUSTOM_HEADERS:
       env?.ANTHROPIC_CUSTOM_HEADERS ?? getEnvString('ANTHROPIC_CUSTOM_HEADERS'),
   };
