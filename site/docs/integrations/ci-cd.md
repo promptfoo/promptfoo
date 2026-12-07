@@ -129,6 +129,8 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
+      - run: npm ci
+
       - name: Cache promptfoo
         uses: actions/cache@v4
         with:
@@ -206,6 +208,7 @@ image: node:24
 
 evaluate:
   script:
+    - npm ci
     - |
       npx --no-install promptfoo eval --no-share \
         -c promptfooconfig.yaml \
@@ -241,6 +244,12 @@ pipeline {
     }
 
     stages {
+        stage('Install dependencies') {
+            steps {
+                sh 'npm ci'
+            }
+        }
+
         stage('Evaluate') {
             steps {
                 sh '''
@@ -286,7 +295,8 @@ Create a custom Docker image with promptfoo pre-installed:
 FROM node:24-slim
 WORKDIR /app
 COPY . .
-CMD ["npx", "promptfoo@latest", "eval"]
+RUN npm ci
+CMD ["npx", "--no-install", "promptfoo", "eval", "--no-share"]
 ```
 
 ### 2. Parallel Testing
@@ -305,6 +315,11 @@ strategy:
       - name: gemini-3.1-pro-preview
         provider: google:gemini-3.1-pro-preview
 steps:
+  - uses: actions/checkout@v4
+  - uses: actions/setup-node@v4
+    with:
+      node-version: '24'
+  - run: npm ci
   - name: Test ${{ matrix.name }}
     run: |
       npx --no-install promptfoo eval --no-share \
@@ -337,6 +352,9 @@ jobs:
 Promptfoo does not provide a native SonarQube output format. Write or review a converter, map findings only to indexed source files they actually concern, and test the resulting quality gate independently of the eval exit status.
 
 ```yaml
+# After checkout and Node.js setup
+- run: npm ci
+
 # Export results for SonarQube processing
 - name: Run promptfoo security scan
   run: |

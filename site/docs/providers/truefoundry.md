@@ -61,7 +61,16 @@ Use the exact registered account/model route, such as the starter's illustrative
 
 ### Anthropic Models
 
-Use the registered Anthropic account and a currently available model. Omit unsupported sampling settings for Claude models.
+Promptfoo removes unsupported sampling parameters when it recognizes a Claude 5 model name. If your gateway uses an alias such as `anthropic-main/production`, set `omitDefaults: true` so the adapter won't add `temperature: 0`.
+
+For an alias, also leave `temperature`, `top_p`, and `top_k` out of the configuration and unset `OPENAI_TEMPERATURE` and `OPENAI_TOP_P`. The adapter still forwards explicit sampling values for unrecognized routes.
+
+```yaml
+providers:
+  - id: truefoundry:anthropic-main/production
+    config:
+      omitDefaults: true
+```
 
 ### Google Gemini Models
 
