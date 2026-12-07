@@ -464,11 +464,16 @@ describe('extension hooks', () => {
       metadata: { source: 'evaluator' },
     });
     const { result: final } = await runExtensionHook(
-      [named('afterEach'), named('finalize'), 'void 0'],
+      [
+        named('afterEach'),
+        named('finalize'),
+        '({ result: { namedScores: { turns: 4 } } })',
+        'void 0',
+      ],
       'afterEach',
       { test: {}, result },
     );
-    expect(final.namedScores).toEqual({ existing: 0.5, cost: 3, added: 0 });
+    expect(final.namedScores).toEqual({ existing: 0.5, cost: 3, added: 0, turns: 4 });
     expect(final).toMatchObject({
       success: true,
       score: 0.8,
