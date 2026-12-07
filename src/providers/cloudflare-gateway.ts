@@ -457,6 +457,12 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
     return withProviderHeaders(this.config.headers, headers);
   }
 
+  // Provider headers can carry cf-aig-authorization. Skip the response cache when any are
+  // set, including under an empty prompt-level `headers`, so they never enter a cache key.
+  protected override shouldCacheResponses(): boolean {
+    return super.shouldCacheResponses() && Object.keys(this.config.headers ?? {}).length === 0;
+  }
+
   protected override allowsClaudeGenerationFallback(): boolean {
     // The dedicated Anthropic gateway forwards canonical model IDs to Anthropic unchanged.
     return true;

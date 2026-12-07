@@ -525,6 +525,29 @@ describe('CloudflareGateway Provider', () => {
       expect(headers.get('x-prompt-header')).toBe('from-prompt');
     });
 
+    it('does not cache gateway-token requests when a prompt sets empty headers', async () => {
+      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
+        label: 'gateway-cache-test',
+        config: { ...minimumConfig, cfAigToken: 'fake-cf-aig-token-for-test' },
+      });
+      const create = vi
+        .spyOn(provider.anthropic.messages, 'create')
+        .mockResolvedValue(createAnthropicResponse() as any);
+      const context = {
+        prompt: { raw: 'Same prompt', label: 'Same prompt', config: { headers: {} } },
+        vars: {},
+      };
+
+      await provider.callApi('Same prompt', context);
+      const second = await provider.callApi('Same prompt', context);
+
+      expect(second.cached).toBeFalsy();
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(create.mock.calls[1][1]?.headers).toMatchObject({
+        'cf-aig-authorization': 'Bearer fake-cf-aig-token-for-test',
+      });
+    });
+
     it('does not send a Claude Code login through the gateway', () => {
       const claudeConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-cf-claude-'));
       try {
