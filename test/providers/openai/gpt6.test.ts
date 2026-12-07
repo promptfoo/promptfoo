@@ -619,11 +619,13 @@ describe('GPT-6 reasoning configuration', () => {
     'skips an overridden template and renders its sibling on %s',
     async (route) => {
       const reasoning = { effort: '{{budget | load}}', summary: '{{summary}}' };
-      const api = load(route, { reasoning });
-      const options = { vars: summary };
-      expect((await send(api, none, options)).body.reasoning).toEqual(disabled);
-      const fallback = await send(api, {}, { vars: { ...summary, budget: '"high"' } });
-      expect(fallback.body.reasoning).toEqual({ effort: 'high', ...summary });
+      for (const config of [{ reasoning }, { passthrough: { reasoning } }]) {
+        const api = load(route, config);
+        const options = { vars: summary };
+        expect((await send(api, none, options)).body.reasoning).toEqual(disabled);
+        const fallback = await send(api, {}, { vars: { ...summary, budget: '"high"' } });
+        expect(fallback.body.reasoning).toEqual({ effort: 'high', ...summary });
+      }
     },
   );
 

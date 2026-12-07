@@ -43,7 +43,7 @@ describe('video generation', () => {
       return { stdout: '', stderr: '' };
     });
 
-    const query = "It's 12:30\\';[overlay]";
+    const query = "It's 12:30\\';[overlay]\n%{pts}";
     const rows = await encode(
       [
         {
@@ -76,7 +76,7 @@ describe('video generation', () => {
       'color=white:s=640x480:d=5',
       '-vf',
       expect.stringContaining(
-        String.raw`drawtext=fontfile='C\:/Windows/Fonts/arial.ttf':text='It'\\\''s 12\:30\\'\\\'';[overlay]':fontcolor=black:fontsize=24:`,
+        String.raw`drawtext=fontfile='C\:/Windows/Fonts/arial.ttf':text='It'\\\''s 12\:30\\'\\\'';[overlay]\n%%{pts}':fontcolor=black:fontsize=24:`,
       ),
       '-y',
       paths[0],

@@ -41,7 +41,7 @@ describe('calculateAzureCost', () => {
     ['claude-opus-4-7', 5, 25],
     ['claude-opus-5-5', 4, 20, 0.2],
     ['claude-sonnet-5', 2, 10, 0.2],
-    ['claude-sonnet-5-5', 2, 10, 0.2],
+    ['claude-sonnet-5-5', 2, 10],
     ['gpt-4', 30, 60],
     ['gpt-4.1', 2, 8, 0.5],
     ['gpt-4.1-mini', 0.4, 1.6, 0.1],
@@ -248,6 +248,21 @@ describe('calculateAzureCost', () => {
 
   it('prices embedding input', () => {
     expectRate(calculateAzureCost('text-embedding-3-large', {}, 1000, 0), 0.13);
+  });
+
+  it('prices claude-sonnet-5-5 at Anthropic rates with $0.10 cache reads', () => {
+    // 500 uncached * $2 + 500 cached * $0.10 + 500 output * $10, per 1e6
+    expect(calculateAzureCost('claude-sonnet-5-5', {}, 1000, 500, 500)).toBeCloseTo(0.00605, 8);
+  });
+
+  it('prices claude-haiku-5-5 on both rate cards, switching above 100K prompt tokens', () => {
+    // 500 uncached * $0.10 + 500 cached * $0.01 + 500 output * $0.50, per 1e6
+    expect(calculateAzureCost('claude-haiku-5-5', {}, 1000, 500, 500)).toBeCloseTo(0.000305, 10);
+    // 100,001 prompt tokens, 50K cached: 50,001 * $0.50 + 50,000 * $0.05 + 500 * $2.50, per 1e6
+    expect(calculateAzureCost('claude-haiku-5-5', {}, 100_001, 500, 50_000)).toBeCloseTo(
+      0.0287505,
+      10,
+    );
   });
 
   it.each([

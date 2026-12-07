@@ -882,8 +882,6 @@ describe('watch mode', () => {
   it.each([
     new configLoader.ConfigResolutionError('Add a prompt'),
     new EvalRunError('Missing required API keys'),
-    new accounts.EmailValidationError('email_verification_required', 'Verify your email'),
-    new evaluator.PromptSuggestionsRejectedError(),
   ])('recovers from $name on a later edit', async (failure) => {
     const { change } = observeWatch();
     const config = file('config.yaml', base);
@@ -892,15 +890,52 @@ describe('watch mode', () => {
     const error = vi.spyOn(logger, 'error');
     vi.spyOn(configLoader, 'resolveConfigs').mockRejectedValueOnce(failure);
     await change(config);
-    if (!(failure instanceof accounts.EmailValidationError)) {
-      expect(error).toHaveBeenCalledWith(failure.message);
-    }
+    expect(error).toHaveBeenCalledWith(failure.message);
     file('config.yaml', { ...base, prompts: ['after edit'] });
     await change(config);
     expect(readJson(output).results.results).toMatchObject([
       { response: { output: 'after edit' } },
     ]);
     expect(process.exitCode).toBeUndefined();
+  });
+
+  it('recovers on the next edit after evaluation rejects prompt suggestions', async () => {
+    const { change } = observeWatch();
+    const config = file('config.yaml', base);
+    const output = path.join(directory, 'results.json');
+    await run({ watch: true, config: [config], output: [output] });
+    const failure = new evaluator.PromptSuggestionsRejectedError();
+    const evaluate = vi.spyOn(evaluator, 'evaluate').mockRejectedValueOnce(failure);
+    await change(config);
+    expect(evaluate).toHaveBeenCalledOnce();
+    file('config.yaml', { ...base, prompts: ['after edit'] });
+    await change(config);
+    expect(readJson(output).results.results).toMatchObject([
+      { response: { output: 'after edit' } },
+    ]);
+  });
+
+  it('does not run the target after watch-mode email validation rejects', async () => {
+    const { change } = observeWatch();
+    const config = file('config.yaml', base);
+    await run({ watch: true, config: [config] });
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    vi.spyOn(accounts, 'promptForEmailUnverified').mockResolvedValue({
+      emailNeedsValidation: true,
+    });
+    const email = vi
+      .spyOn(accounts, 'checkEmailStatusAndMaybeExit')
+      .mockRejectedValueOnce(
+        new accounts.EmailValidationError('email_verification_required', 'Verify your email'),
+      );
+    file('config.yaml', {
+      ...base,
+      tests: [{ vars: { name: 'test' } }],
+      redteam: { plugins: [{ id: 'harmful' }] },
+    });
+    await change(config);
+    expect(email).toHaveBeenCalledOnce();
+    expect(target).not.toHaveBeenCalled();
   });
 
   it('keeps overlapping watch runs tied to their own config, options and outputs', async () => {
