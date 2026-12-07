@@ -140,6 +140,7 @@ export const MODEL_GRADED_ASSERTION_TYPES = new Set<AssertionType>([
 
 const TRACE_AWARE_ASSERTION_TYPES = new Set<AssertionType>([
   'javascript',
+  'promptfoo:redteam:ascii-smuggling',
   'python',
   'ruby',
   'trace-error-spans',

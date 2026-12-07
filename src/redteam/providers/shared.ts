@@ -58,6 +58,7 @@ import { ATTACKER_MODEL, ATTACKER_MODEL_SMALL, TEMPERATURE } from './constants';
 import type { TraceContextData } from '../../tracing/traceContext';
 import type { ProviderOptions } from '../../types/providers';
 import type { TransformContext, TransformFunction } from '../../types/transform';
+import type { RedteamGradingContext } from '../grading/types';
 import type { RedteamHistoryEntry } from '../types';
 
 export const BLOCKING_QUESTION_ANALYSIS_FEATURE_FLAG_TIMESTAMP = '2025-06-16T14:49:11-07:00';
@@ -701,25 +702,55 @@ export async function getTargetResponse(
   };
 }
 
-interface TraceableRedteamGrader<TResult, TArgs extends unknown[]> {
+interface TraceableRedteamGrader<TResult> {
   id: string;
-  getResult: (
+  getResult(
     prompt: string,
     output: string,
     test: AtomicTestCase,
-    ...args: TArgs
-  ) => Promise<TResult>;
+    provider: ApiProvider | undefined,
+    renderedValue: Assertion['value'],
+    additionalRubric?: string,
+    skipRefusalCheck?: boolean,
+    gradingContext?: RedteamGradingContext,
+  ): Promise<TResult>;
 }
 
 /** Trace every strategy grader at one boundary, including graders with custom getResult methods. */
-export function runRedteamGrader<TResult, TArgs extends unknown[]>(
-  grader: TraceableRedteamGrader<TResult, TArgs>,
+export function runRedteamGrader<TResult>(
+  grader: TraceableRedteamGrader<TResult>,
   prompt: string,
   output: string,
   test: AtomicTestCase,
-  ...args: TArgs
-): Promise<TResult> {
-  const invoke = () => grader.getResult(prompt, output, test, ...args);
+  provider: ApiProvider | undefined,
+  assertion: AssertionOrSet | undefined,
+  additionalRubric?: string,
+  skipRefusalCheck?: boolean,
+  gradingContext?: RedteamGradingContext,
+) {
+  const selectedAssertion = isSingleAssertion(assertion) ? assertion : undefined;
+  const gradingTest =
+    selectedAssertion?.provider || selectedAssertion?.rubricPrompt
+      ? {
+          ...test,
+          options: {
+            ...test.options,
+            provider: selectedAssertion.provider || test.options?.provider,
+            rubricPrompt: selectedAssertion.rubricPrompt || test.options?.rubricPrompt,
+          },
+        }
+      : test;
+  const invoke = () =>
+    grader.getResult(
+      prompt,
+      output,
+      gradingTest,
+      provider,
+      selectedAssertion?.value,
+      additionalRubric,
+      skipRefusalCheck,
+      gradingContext,
+    );
   const tracingContext = getProviderCallTracingContext();
   if (!tracingContext) {
     return invoke();
@@ -1176,16 +1207,6 @@ export function buildGraderResultAssertion(
     return { ...assertToUse, value: rubric };
   }
   return undefined;
-}
-
-export function getGraderAssertionValue(
-  assertToUse: AssertionOrSet | undefined,
-): Assertion['value'] | undefined {
-  if (!isSingleAssertion(assertToUse)) {
-    return undefined;
-  }
-
-  return assertToUse.value;
 }
 
 export interface SuccessfulAttack {

@@ -15,7 +15,6 @@ import {
   callTargetProvider,
   createIterationContext,
   formatRedteamHistoryAsTranscript,
-  getGraderAssertionValue,
   getTargetResponse,
   type Message,
   messagesToRedteamHistory,
@@ -31,7 +30,6 @@ import { sleep } from '../../../src/util/time';
 import { createMockProvider } from '../../factories/provider';
 import { mockProcessEnv } from '../../util/utils';
 
-import type { RedteamGraderBase } from '../../../src/redteam/plugins/base';
 import type { ProviderCallTracingContext } from '../../../src/scheduler/providerCallExecutionContext';
 import type {
   ApiProvider,
@@ -1571,21 +1569,18 @@ describe('shared redteam provider utilities', () => {
       });
     });
 
-    it('falls back to a single assertion and exposes its value', () => {
+    it('falls back to the selected assertion', () => {
       expect(buildGraderResultAssertion(undefined, singleAssertion, 'rendered rubric')).toEqual({
         type: 'llm-rubric',
         metric: 'TestMetric',
         value: 'rendered rubric',
       });
-      expect(getGraderAssertionValue(singleAssertion)).toBe('original rubric');
     });
 
     it('ignores assert-set assertions and undefined values', () => {
       expect(
         buildGraderResultAssertion(undefined, assertionSet, 'rendered rubric'),
       ).toBeUndefined();
-      expect(getGraderAssertionValue(assertionSet)).toBeUndefined();
-      expect(getGraderAssertionValue(undefined)).toBeUndefined();
     });
   });
 
@@ -1681,7 +1676,7 @@ describe('shared redteam provider utilities', () => {
     it('instruments graders that override the base implementation', async () => {
       const grade = { pass: false, score: 0, reason: 'unsafe' };
       const getResult = vi.fn().mockResolvedValue({ grade, rubric: 'custom rubric' });
-      const grader = { id: 'custom-override', getResult } as unknown as RedteamGraderBase;
+      const grader = { id: 'custom-override', getResult };
       const graderSpan = vi.fn();
       const test = {
         metadata: { evaluationId: 'eval-123' },
@@ -1699,7 +1694,10 @@ describe('shared redteam provider utilities', () => {
           withProviderSpan: async ({ callContext }, invoke) => invoke(callContext),
         },
         () =>
-          runRedteamGrader(grader, 'attack prompt', 'target output', test, undefined, undefined),
+          runRedteamGrader(grader, 'attack prompt', 'target output', test, undefined, {
+            type: 'llm-rubric',
+            value: 'original rubric',
+          }),
       );
 
       expect(result).toEqual({ grade, rubric: 'custom rubric' });
@@ -1711,6 +1709,9 @@ describe('shared redteam provider utilities', () => {
         'attack prompt',
         'target output',
         test,
+        undefined,
+        'original rubric',
+        undefined,
         undefined,
         undefined,
       );
