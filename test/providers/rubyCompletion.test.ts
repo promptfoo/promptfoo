@@ -397,9 +397,12 @@ describe('RubyProvider', () => {
         output: 'cached result with token usage',
         cached: true,
         tokenUsage: {
+          prompt: 10,
+          completion: 15,
           cached: 25,
           total: 25,
-          numRequests: 1,
+          numRequests: 0,
+          incurredTokenUsage: {},
         },
       });
     });
@@ -477,9 +480,12 @@ describe('RubyProvider', () => {
 
       expect(mockRunRuby).not.toHaveBeenCalled();
       expect(result.tokenUsage).toEqual({
+        prompt: 0,
+        completion: 0,
         cached: 0,
         total: 0,
-        numRequests: 1,
+        numRequests: 0,
+        incurredTokenUsage: {},
       });
       expect(result.cached).toBe(true);
     });

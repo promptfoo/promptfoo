@@ -1,4 +1,5 @@
 import logger from '../logger';
+import { withResponseCacheMetadata } from './shared';
 
 import type { CallApiContextParams, ProviderOptions } from '../types/providers';
 
@@ -53,21 +54,7 @@ export function applyCachedCallApiMetadata(
   }
 
   logger.debug(`${language}Provider setting cached=true for cached ${apiType} result`);
-  parsedResult.cached = true;
-
-  if (parsedResult.tokenUsage) {
-    const total = parsedResult.tokenUsage.total || 0;
-    parsedResult.tokenUsage = {
-      cached: total,
-      total,
-      numRequests: parsedResult.tokenUsage.numRequests ?? 1,
-    };
-    logger.debug(
-      `Updated token usage for cached result: ${JSON.stringify(parsedResult.tokenUsage)}`,
-    );
-  }
-
-  return parsedResult;
+  return withResponseCacheMetadata(parsedResult, true);
 }
 
 export function validateScriptResult(
