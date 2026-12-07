@@ -2097,24 +2097,69 @@ describe('ClaudeCodeSDKProvider', () => {
         );
 
         it.each([
-          ['first', ['run-wf', 'run-sh']],
-          ['last', ['run-sh', 'run-wf']],
+          ['first', ['run-wf'], 'run-sh'],
+          ['last', ['run-sh'], 'run-wf'],
+          ['first of three', ['run-wf', 'run-sh'], 'run-sh2'],
         ])(
           'grades the answer to a batch whose workflow completion came %s',
-          async (_position, [placeholderRunId, answerRunId]) => {
+          async (_position, placeholderRunIds, answerRunId) => {
             // Completions queued together share one model call: every one gets a
             // result, and all but the last are empty.
             const result = await callWith([
               ...startTask('local_bash', 'run-sh'),
+              ...startTask('local_bash', 'run-sh2'),
               ...startTask('local_workflow', 'run-wf'),
               turnResult('An essay written while the tasks ran'),
-              turnResult('', placeholderRunId, { num_turns: 0, terminal_reason: undefined }),
+              ...placeholderRunIds.map((runId) =>
+                turnResult('', runId, { num_turns: 0, terminal_reason: undefined }),
+              ),
               turnResult('VERIFIED', answerRunId),
+              turnResult('A later follow-up', 'run-sh3'),
             ]);
 
             expect(result.output).toBe('VERIFIED');
           },
         );
+
+        it("hands a batch's answer past a sub-agent result from another session", async () => {
+          const result = await callWith([
+            ...startTask('local_bash', 'run-sh'),
+            ...startTask('local_workflow', 'run-wf'),
+            turnResult('Workflow launched'),
+            turnResult('', 'run-wf', { num_turns: 0, terminal_reason: undefined }),
+            turnResult('Sub-agent summary', 'run-agent', { session_id: 'sub-session' }),
+            turnResult('VERIFIED', 'run-sh'),
+          ]);
+
+          expect(result.output).toBe('VERIFIED');
+          expect(result.sessionId).toBe('main-session');
+        });
+
+        it("reports an error from the workflow's follow-up turn", async () => {
+          const result = await callWith([
+            ...startTask('local_workflow', 'run-wf'),
+            turnResult('Workflow launched'),
+            {
+              ...turnResult('', 'run-wf'),
+              subtype: 'error_max_budget_usd',
+              result: undefined,
+              is_error: true,
+              num_turns: 0,
+            } as Partial<SDKMessage>,
+          ]);
+
+          expect(result.error).toBe('Claude Agent SDK call failed: error_max_budget_usd');
+        });
+
+        it('grades structured output written after the workflow finishes', async () => {
+          const result = await callWith([
+            ...startTask('local_workflow', 'run-wf'),
+            turnResult('Workflow launched'),
+            turnResult('', 'run-wf', { num_turns: 2, structured_output: { verdict: 'VERIFIED' } }),
+          ]);
+
+          expect(result.output).toEqual({ verdict: 'VERIFIED' });
+        });
 
         it('keeps the workflow answer when a later batch holds only other tasks', async () => {
           const result = await callWith([

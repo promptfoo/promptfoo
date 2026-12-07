@@ -2196,8 +2196,8 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           const mainWorkflowRunIds = new Set<string>();
           // Completions queued together share one model call. Each gets a result, and all
           // but the last are empty, so a workflow's empty result hands its answer on to
-          // the next result.
-          let workflowAnswerPending = false;
+          // the next result in the same session.
+          let workflowBatchSessionId: string | undefined;
 
           for await (const msg of res) {
             if (msg.type === 'assistant') {
@@ -2261,7 +2261,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               if (
                 msg.task_type === 'local_workflow' &&
                 msg.run_id &&
-                launcher?.name === 'Workflow' &&
+                launcher &&
                 !launcher.parentToolUseId
               ) {
                 mainWorkflowRunIds.add(msg.run_id);
@@ -2280,18 +2280,21 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
                 msg.origin?.kind === 'task-notification' &&
                 !('subkind' in msg.origin && msg.origin.subkind === 'scheduled-trigger');
               const runId = msg.origin?.kind === 'task-notification' ? msg.origin.runId : undefined;
-              const answersWorkflow: boolean =
-                workflowAnswerPending || (runId !== undefined && mainWorkflowRunIds.has(runId));
+              const answersWorkflow =
+                workflowBatchSessionId === msg.session_id ||
+                (runId !== undefined && mainWorkflowRunIds.has(runId));
               if (
                 isBackgroundTaskResult &&
                 msg.subtype === 'success' &&
                 msg.num_turns === 0 &&
                 !msg.result
               ) {
-                workflowAnswerPending = answersWorkflow;
+                if (answersWorkflow) {
+                  workflowBatchSessionId = msg.session_id;
+                }
               } else if (!isBackgroundTaskResult || answersWorkflow) {
                 lastMainResultMsg = msg;
-                workflowAnswerPending = false;
+                workflowBatchSessionId = undefined;
               }
             }
           }
