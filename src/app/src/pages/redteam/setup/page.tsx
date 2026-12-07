@@ -338,6 +338,12 @@ export default function RedTeamSetupPage() {
     }
   };
 
+  function finishLoad() {
+    setLoadedRevision((revision) => revision + 1);
+    setLoadDialogOpen(false);
+    toast.showToast('Configuration loaded successfully', 'success');
+  }
+
   const handleLoadConfig = async (id: string) => {
     const signal = beginLoad();
     const errorMessage = 'Failed to load configuration';
@@ -354,9 +360,7 @@ export default function RedTeamSetupPage() {
         date: data.updatedAt,
       });
 
-      toast.showToast('Configuration loaded successfully', 'success');
-      setLoadDialogOpen(false);
-      setLoadedRevision(requestId);
+      finishLoad();
     } catch (error) {
       if (signal.aborted) {
         return;
@@ -422,8 +426,7 @@ export default function RedTeamSetupPage() {
       };
 
       setFullConfig(mappedConfig);
-      toast.showToast('Configuration loaded successfully', 'success');
-      setLoadDialogOpen(false);
+      finishLoad();
     } catch (error) {
       if (signal.aborted) {
         return;

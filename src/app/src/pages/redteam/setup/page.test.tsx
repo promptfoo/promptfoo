@@ -66,17 +66,18 @@ beforeEach(() => {
   });
 });
 
-async function upload(target: unknown, redteam: Record<string, unknown> = {}, text?: string) {
-  const { user } = wizard();
+function upload(target: unknown, redteam: Record<string, unknown> = {}, user = wizard().user) {
+  const content = yaml.dump({
+    description: 'Uploaded config',
+    targets: [target],
+    prompts: ['{{prompt}}'],
+    redteam: { plugins: ['shell-injection'], strategies: ['basic'], ...redteam },
+  });
+  return uploadYaml(content, user);
+}
+
+async function uploadYaml(content: string, user = wizard().user) {
   await user.click(button(/Load Config/i));
-  const content =
-    text ??
-    yaml.dump({
-      description: 'Uploaded config',
-      targets: [target],
-      prompts: ['{{prompt}}'],
-      redteam: { plugins: ['shell-injection'], strategies: ['basic'], ...redteam },
-    });
   const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
   await user.upload(input, new File([content], 'config.yaml', { type: 'text/yaml' }));
   await screen.findByText('Configuration loaded successfully');
@@ -180,10 +181,15 @@ it('tracks edits against the submitted draft while browsing configs and waiting 
   expect(unsaved()).toBe(false);
 });
 
-it('discards a cancelled selection and opens the next as a clean, named draft on the active step', async () => {
+async function wizardInModelMode() {
   const { user } = wizard();
   await user.click(screen.getByRole('tab', { name: 'Application Details' }));
   await user.click(button(/testing a model/));
+  return user;
+}
+
+it('discards a cancelled selection and opens the next as a clean, named draft on the active step', async () => {
+  const user = await wizardInModelMode();
   const row = { id: 'archive', name: 'Archived', updatedAt: '2026-09-13' };
   const stored = {
     ...config(),
@@ -286,9 +292,7 @@ it.each([
 ] as const)(
   'blocks config %s (stateful %s) from saving and running',
   async (raw, stateful, draft) => {
-    const user = await upload(
-      null,
-      {},
+    const user = await uploadYaml(
       `targets:\n  - id: openinterpreter\n    label: Agent\n    config: ${raw}\nredteam:\n  plugins: [default]\n  strategies:\n    - id: jailbreak\n      config: {stateful: ${stateful}}`,
     );
     expect(validation().targetConfigError).toBe('Configuration must be a JSON object');
@@ -419,13 +423,13 @@ const exportedPurpose = [
   'Connected Systems the LLM Agent Has Access To:\n```\nEHR system\n```',
 ].join('\n\n');
 
-it('hydrates legacy application fields from YAML and sends the edited purpose when running', async () => {
+it('shows the imported application details on the active step and runs with the edited purpose', async () => {
   const user = await upload(
     { id: 'openai:gpt-5', label: 'Service', config: {} },
     { purpose: exportedPurpose },
+    await wizardInModelMode(),
   );
   expect(config().applicationDefinition).toEqual(definition);
-  await user.click(screen.getByRole('tab', { name: 'Application Details' }));
   const field = screen.getByPlaceholderText(/Assist healthcare/);
   expect(field).toHaveValue(definition.purpose);
   await user.clear(field);
