@@ -27,6 +27,7 @@ import json
 import os
 import sys
 import traceback
+import warnings
 
 # ============================================================================
 # OpenTelemetry Tracing Support (Optional)
@@ -175,10 +176,33 @@ def call_method(method_callable, args):
     """Call the method, handling both sync and async functions."""
     if inspect.iscoroutinefunction(method_callable):
         if _worker_loop is not None:
-            return _worker_loop.run_until_complete(method_callable(*args))
+            return _ensure_worker_loop().run_until_complete(method_callable(*args))
         return asyncio.run(method_callable(*args))
     else:
         return method_callable(*args)
+
+
+def _ensure_worker_loop():
+    """Return an idle, open loop registered for the worker's current thread."""
+    global _worker_loop
+
+    if _worker_loop is None:
+        try:
+            # Older Python versions warn when this lookup creates a loop.
+            # Keep the filter local so provider warning policies are unchanged.
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message="There is no current event loop",
+                    category=DeprecationWarning,
+                )
+                _worker_loop = asyncio.get_event_loop()
+        except RuntimeError:
+            _worker_loop = asyncio.new_event_loop()
+    if _worker_loop.is_closed() or _worker_loop.is_running():
+        _worker_loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(_worker_loop)
+    return _worker_loop
 
 
 async def _shutdown_async_work():
@@ -363,27 +387,27 @@ def main():
         print(traceback.format_exc(), file=sys.stderr, flush=True)
         sys.exit(1)
 
+    # Preserve idle loop-bound state initialized while importing the provider.
+    # A loop already running elsewhere remains the provider's responsibility.
+    _ensure_worker_loop()
+
     # Signal ready. Leading newline: the user module may have left stdout
     # mid-line during import (same rationale as the \nDONE| signals below).
     print("\nREADY", flush=True)
 
-    # Preserve loop-bound state initialized while importing the provider.
-    # Python versions/policies without a current loop need one created here.
-    try:
-        _worker_loop = asyncio.get_event_loop()
-    except RuntimeError:
-        _worker_loop = asyncio.new_event_loop()
-    if _worker_loop.is_closed():
-        _worker_loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(_worker_loop)
     try:
         _read_commands(user_module, function_name)
     finally:
+        loop = _worker_loop
         try:
-            if not _worker_loop.is_closed():
-                _worker_loop.run_until_complete(_shutdown_async_work())
+            if not loop.is_closed() and not loop.is_running():
+                asyncio.set_event_loop(loop)
+                try:
+                    loop.run_until_complete(_shutdown_async_work())
+                finally:
+                    if not loop.is_closed() and not loop.is_running():
+                        loop.close()
         finally:
-            _worker_loop.close()
             _worker_loop = None
             asyncio.set_event_loop(None)
 

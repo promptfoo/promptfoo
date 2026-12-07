@@ -1,4 +1,5 @@
 import json
+import os
 import socketserver
 import subprocess
 import sys
@@ -16,32 +17,62 @@ class EchoHandler(socketserver.StreamRequestHandler):
 
 
 class TestPersistentWorkerLoop(unittest.TestCase):
-    def run_worker(self, directory: Path, source: str, prompts: list[str]):
+    def run_worker(
+        self,
+        directory: Path,
+        source: str,
+        prompts=(),
+        *,
+        calls=None,
+        extra_env=None,
+    ):
         script = directory / "provider.py"
         script.write_text(source, encoding="utf-8")
+        if calls is None:
+            calls = [("call_api", [prompt, {}, {}]) for prompt in prompts]
+        else:
+            calls = list(calls)
+
         commands = []
         responses = []
-        for index, prompt in enumerate(prompts):
+        for index, (function_name, args) in enumerate(calls):
             request = directory / f"request-{index}.json"
             response = directory / f"response-{index}.json"
-            request.write_text(json.dumps([prompt, {}, {}]), encoding="utf-8")
-            commands.append(f"CALL|call_api|{request}|{response}\n")
+            request.write_text(json.dumps(args), encoding="utf-8")
+            commands.append(f"CALL|{function_name}|{request}|{response}\n")
             responses.append(response)
+
+        worker_env = os.environ.copy()
+        worker_env["PROMPTFOO_ENABLE_OTEL"] = "false"
+        if extra_env:
+            worker_env.update(extra_env)
+
         completed = subprocess.run(
             [
                 sys.executable,
                 str(Path(__file__).with_name("persistent_wrapper.py")),
                 str(script),
-                "call_api",
+                calls[0][0] if calls else "call_api",
             ],
             input="".join(commands) + "SHUTDOWN\n",
             capture_output=True,
             text=True,
-            check=True,
-            timeout=10,
+            env=worker_env,
+            check=False,
+            timeout=20,
         )
-        self.assertEqual(completed.stdout.count("DONE|"), len(prompts))
+        self.assertEqual(
+            completed.returncode,
+            0,
+            f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}",
+        )
+        self.assertEqual(
+            completed.stdout.count("DONE|"),
+            len(calls),
+            completed.stdout,
+        )
         self.assertNotIn("Task was destroyed", completed.stderr)
+        self.assertNotIn("was never awaited", completed.stderr)
         return [json.loads(path.read_text(encoding="utf-8")) for path in responses]
 
     def test_preserves_import_time_loop_for_synchronous_providers(self) -> None:
@@ -243,6 +274,231 @@ async def call_api(prompt, options, context):
                 results[2], {"type": "result", "data": {"output": "running"}}
             )
             self.assertEqual(marker.read_text(encoding="utf-8"), "closed")
+
+    def test_starts_with_warnings_as_errors_without_suppressing_provider_warnings(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            results = self.run_worker(
+                Path(temp),
+                """
+import warnings
+
+def call_api(prompt, options, context):
+    if prompt == "warn":
+        warnings.warn(
+            "provider warning must remain an error",
+            DeprecationWarning,
+        )
+    return {"output": prompt}
+""",
+                ["first", "warn", "second"],
+                extra_env={"PYTHONWARNINGS": "error"},
+            )
+
+        self.assertEqual(
+            results[0],
+            {"type": "result", "data": {"output": "first"}},
+        )
+        self.assertEqual(results[1]["type"], "error")
+        self.assertEqual(
+            results[1]["error"],
+            "provider warning must remain an error",
+        )
+        self.assertIn(
+            "DeprecationWarning",
+            results[1]["traceback"],
+        )
+        self.assertEqual(
+            results[2],
+            {"type": "result", "data": {"output": "second"}},
+        )
+
+    def test_leaves_an_imported_running_loop_owned_by_its_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "provider-loop-cleanup.json"
+            source = """
+import asyncio
+import atexit
+import json
+import threading
+from pathlib import Path
+
+cleanup_marker = Path(__CLEANUP_MARKER__)
+provider_loop = asyncio.new_event_loop()
+asyncio.set_event_loop(provider_loop)
+started = threading.Event()
+provider_thread = threading.Thread(
+    target=provider_loop.run_forever,
+    daemon=True,
+)
+
+def cleanup():
+    state = {
+        "running_before_cleanup": provider_loop.is_running(),
+        "closed_before_cleanup": provider_loop.is_closed(),
+        "thread_alive_before_cleanup": provider_thread.is_alive(),
+    }
+    try:
+        if provider_loop.is_running():
+            provider_loop.call_soon_threadsafe(provider_loop.stop)
+        if provider_thread.ident is not None:
+            provider_thread.join(timeout=5)
+        if (
+            not provider_thread.is_alive()
+            and not provider_loop.is_closed()
+        ):
+            provider_loop.close()
+    finally:
+        state["thread_stopped"] = not provider_thread.is_alive()
+        state["closed_after_cleanup"] = provider_loop.is_closed()
+        cleanup_marker.write_text(
+            json.dumps(state),
+            encoding="utf-8",
+        )
+
+atexit.register(cleanup)
+provider_loop.call_soon(started.set)
+provider_thread.start()
+if not started.wait(timeout=5):
+    raise RuntimeError("provider event loop did not start")
+
+async def identify_background_thread():
+    return threading.get_ident()
+
+async def call_api(prompt, options, context):
+    worker_loop = asyncio.get_running_loop()
+    probe = asyncio.run_coroutine_threadsafe(
+        identify_background_thread(),
+        provider_loop,
+    )
+    background_thread_id = await asyncio.wait_for(
+        asyncio.wrap_future(probe),
+        timeout=5,
+    )
+    return {
+        "output": prompt,
+        "uses_provider_loop": worker_loop is provider_loop,
+        "background_thread_ok": (
+            background_thread_id == provider_thread.ident
+        ),
+        "background_running": provider_loop.is_running(),
+    }
+""".replace("__CLEANUP_MARKER__", repr(str(marker)))
+
+            results = self.run_worker(
+                directory,
+                source,
+                ["first", "second"],
+            )
+            cleanup_state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {
+                        "output": prompt,
+                        "uses_provider_loop": False,
+                        "background_thread_ok": True,
+                        "background_running": True,
+                    },
+                }
+                for prompt in ("first", "second")
+            ],
+        )
+        self.assertEqual(
+            cleanup_state,
+            {
+                "running_before_cleanup": True,
+                "closed_before_cleanup": False,
+                "thread_alive_before_cleanup": True,
+                "thread_stopped": True,
+                "closed_after_cleanup": True,
+            },
+        )
+
+    def test_recovers_after_a_sync_embedding_handler_closes_the_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            results = self.run_worker(
+                Path(temp),
+                """
+import asyncio
+import os
+
+initialization_loop = asyncio.new_event_loop()
+asyncio.set_event_loop(initialization_loop)
+closed_loops = []
+call_number = 0
+
+def record_call():
+    global call_number
+    call_number += 1
+    return {
+        "pid": os.getpid(),
+        "call_number": call_number,
+    }
+
+def call_embedding_api(prompt, options):
+    current_loop = asyncio.get_event_loop()
+    current_loop.close()
+    closed_loops.append(current_loop)
+    return {
+        **record_call(),
+        "embedding": [1.0],
+        "closed_loop_id": id(current_loop),
+    }
+
+async def call_api(prompt, options, context):
+    current_loop = asyncio.get_running_loop()
+    await asyncio.sleep(0)
+    return {
+        **record_call(),
+        "output": prompt,
+        "loop_id": id(current_loop),
+        "old_loops_closed": all(
+            loop.is_closed() for loop in closed_loops
+        ),
+    }
+""",
+                calls=[
+                    ("call_embedding_api", ["close-first", {}]),
+                    ("call_api", ["after-first-close", {}, {}]),
+                    ("call_embedding_api", ["close-second", {}]),
+                    ("call_api", ["after-second-close", {}, {}]),
+                    ("call_api", ["reuse", {}, {}]),
+                ],
+            )
+
+        self.assertEqual(
+            [result["type"] for result in results],
+            ["result"] * 5,
+            results,
+        )
+        data = [result["data"] for result in results]
+        self.assertEqual(
+            [item["call_number"] for item in data],
+            [1, 2, 3, 4, 5],
+        )
+        self.assertEqual(len({item["pid"] for item in data}), 1)
+        self.assertNotEqual(data[0]["pid"], os.getpid())
+        self.assertEqual(data[0]["embedding"], [1.0])
+        self.assertEqual(data[2]["embedding"], [1.0])
+
+        for index, prompt in (
+            (1, "after-first-close"),
+            (3, "after-second-close"),
+            (4, "reuse"),
+        ):
+            self.assertEqual(data[index]["output"], prompt)
+            self.assertIs(data[index]["old_loops_closed"], True)
+
+        self.assertNotEqual(data[0]["closed_loop_id"], data[1]["loop_id"])
+        self.assertEqual(data[2]["closed_loop_id"], data[1]["loop_id"])
+        self.assertNotEqual(data[2]["closed_loop_id"], data[3]["loop_id"])
+        self.assertEqual(data[3]["loop_id"], data[4]["loop_id"])
 
 
 if __name__ == "__main__":
