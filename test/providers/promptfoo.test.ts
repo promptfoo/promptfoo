@@ -8,6 +8,10 @@ import {
   REDTEAM_SIMULATED_USER_TASK_ID,
 } from '../../src/providers/promptfoo';
 import { fetchWithRetries } from '../../src/util/fetch/index';
+import {
+  accumulateGradingResponseTokenUsage,
+  createEmptyTokenUsage,
+} from '../../src/util/tokenUsageUtils';
 import { createStatusResponse } from '../factories/literalFixtures';
 
 const { createDisabledCloudConfigFactory } = await vi.hoisted(
@@ -228,6 +232,30 @@ describe('PromptfooChatCompletionProvider', () => {
   it('should return correct string representation', () => {
     expect(provider.toString()).toBe('[Promptfoo Chat Completion Provider]');
   });
+
+  it.each([
+    { wireFlag: true, cached: true, incurredRequests: 0 },
+    { wireFlag: false, cached: false, incurredRequests: 1 },
+    { wireFlag: 'true', cached: undefined, incurredRequests: 1 },
+  ])(
+    'accounts for remote judge cache provenance ($wireFlag)',
+    async ({ wireFlag, cached, incurredRequests }) => {
+      const judge = new PromptfooChatCompletionProvider({ ...options, task: 'judge' });
+      vi.mocked(fetchWithRetries).mockResolvedValue(
+        new Response(
+          JSON.stringify({ result: 'Blue', cached: wireFlag, tokenUsage: { numRequests: 0 } }),
+        ),
+      );
+      const response = await judge.callApi('Color?');
+      expect(response.output).toBe('Blue');
+      expect(response.cached).toBe(cached);
+
+      const usage = createEmptyTokenUsage();
+      accumulateGradingResponseTokenUsage(usage, response);
+      expect(usage.assertions.numRequests).toBe(1);
+      expect((usage.incurredTokenUsage ?? usage).assertions?.numRequests).toBe(incurredRequests);
+    },
+  );
 
   it('should handle successful API call', async () => {
     const tokenUsage = {
@@ -582,6 +610,7 @@ describe('PromptfooChatCompletionProvider', () => {
 
     expect(result.error).toContain('Remote generation is disabled');
     expect(result.error).toContain('This red team strategy requires');
+    expect(result.tokenUsage).toEqual({ numRequests: 0 });
     expect(result.error).toContain('PROMPTFOO_DISABLE_REMOTE_GENERATION');
     expect(fetchWithRetries).not.toHaveBeenCalled();
   });
