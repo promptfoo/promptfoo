@@ -2112,6 +2112,317 @@ def finish():
             },
         )
 
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_removes_request_io_watchers_before_provider_exit(self) -> None:
+        for direction in ("reader", "writer"):
+            for mode in (
+                "request",
+                "provider_replace",
+                "provider_readd",
+                "request_readd",
+            ):
+                with self.subTest(direction=direction, mode=mode):
+                    self.assert_io_watcher_cleanup(direction, mode, False)
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_preserves_provider_io_method_replacements(self) -> None:
+        for direction in ("reader", "writer"):
+            with self.subTest(direction=direction):
+                self.assert_io_watcher_cleanup(direction, "request", True)
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_unregisters_cancelled_request_io_watchers(self) -> None:
+        for direction in ("reader", "writer"):
+            for mode in ("cancel_before", "cancel_after"):
+                with self.subTest(direction=direction, mode=mode):
+                    self.assert_io_watcher_cleanup(direction, mode, False)
+
+    def assert_io_watcher_cleanup(
+        self, direction: str, mode: str, replace_method: bool
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "io-watchers.json"
+            source = (
+                """
+import asyncio
+import atexit
+import contextvars
+import json
+import socket
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_context = contextvars.copy_context()
+left, right = socket.socketpair()
+left.setblocking(False)
+right.setblocking(False)
+while True:
+    try:
+        left.send(b"x" * 65536)
+    except BlockingIOError:
+        break
+events = []
+async def provider_work():
+    try:
+        await asyncio.Future()
+    finally:
+        events.append("provider task cancelled")
+provider_task = loop.create_task(provider_work())
+loop.run_until_complete(asyncio.sleep(0))
+direction = __DIRECTION__
+opposite = "writer" if direction == "reader" else "reader"
+slot = 0 if direction == "reader" else 1
+add = getattr(loop, "add_" + direction)
+remove = getattr(loop, "remove_" + direction)
+private_name = "_add_" + direction
+native_add = getattr(loop, private_name)
+callback = provider_task.cancel
+argument = ["request callback argument"]
+observed = []
+watched_handle = None
+
+def observed_add(fd, cb, *args):
+    global watched_handle
+    handle = native_add(fd, cb, *args)
+    if cb is callback:
+        observed.append(fd is left and len(args) == 1 and args[0] is argument)
+        watched_handle = handle
+        if __MODE__ == "cancel_before":
+            handle.cancel()
+    return handle
+setattr(loop, private_name, observed_add)
+
+def provider_override(fd, cb, *args):
+    return native_add(fd, cb, *args)
+
+def provider_callback(label):
+    events.append(label)
+    getattr(loop, "remove_" + direction)(left.fileno())
+
+def opposite_callback(label):
+    events.append(label)
+    getattr(loop, "remove_" + opposite)(left)
+
+getattr(loop, "add_" + opposite)(left, opposite_callback, "provider opposite")
+removed_result = None
+invalid_error = None
+
+async def call_api(prompt, options, context):
+    global removed_result, invalid_error
+    try:
+        add(-1, callback)
+    except Exception as error:
+        invalid_error = type(error).__name__
+    if __MODE__ == "request_readd":
+        provider_context.run(add, left.fileno(), provider_callback, "provider old")
+    result = add(left, callback, argument)
+    if __MODE__ == "cancel_after":
+        watched_handle.cancel()
+    if __MODE__ == "provider_replace":
+        provider_context.run(add, left.fileno(), provider_callback, "provider replacement")
+    elif __MODE__ == "provider_readd":
+        removed_result = remove(left.fileno())
+        provider_context.run(add, left, provider_callback, "provider replacement")
+    if __REPLACE_METHOD__:
+        setattr(loop, private_name, provider_override)
+    return {"output": "registered", "add_result": result}
+
+@atexit.register
+def finish():
+    data = loop._selector.get_key(left).data
+    state = {
+        "request_direction_present": data[slot] is not None,
+        "opposite_present": data[1 - slot] is not None,
+        "provider_pending_before": not provider_task.done(),
+        "arguments_preserved": observed,
+        "invalid_error": invalid_error,
+        "remove_result": removed_result,
+        "method_preserved": getattr(loop, private_name) is (
+            provider_override if __REPLACE_METHOD__ else observed_add
+        ),
+        "other_method_restored": "_add_" + opposite not in vars(loop),
+        "loop_open": not loop.is_closed(),
+    }
+    state["cancelled_remove_result"] = (
+        remove(left.fileno()) if __MODE__ in ("cancel_before", "cancel_after") else None
+    )
+    try:
+        while True:
+            try:
+                right.recv(65536)
+            except BlockingIOError:
+                break
+        right.send(b"ready")
+        loop.run_until_complete(asyncio.sleep(0))
+        state["provider_pending_after"] = not provider_task.done()
+        state["events"] = sorted(events)
+    finally:
+        loop.remove_reader(left)
+        loop.remove_writer(left)
+        provider_task.cancel()
+        loop.run_until_complete(asyncio.gather(provider_task, return_exceptions=True))
+        left.close()
+        right.close()
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+                .replace("__DIRECTION__", repr(direction))
+                .replace("__MODE__", repr(mode))
+                .replace("__REPLACE_METHOD__", repr(replace_method))
+            )
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "registered", "add_result": None}}],
+        )
+        replacement = mode in ("provider_replace", "provider_readd")
+        self.assertEqual(
+            state,
+            {
+                "request_direction_present": replacement,
+                "opposite_present": True,
+                "provider_pending_before": True,
+                "provider_pending_after": True,
+                "arguments_preserved": [True],
+                "invalid_error": "ValueError",
+                "remove_result": True if mode == "provider_readd" else None,
+                "method_preserved": True,
+                "other_method_restored": True,
+                "loop_open": True,
+                "cancelled_remove_result": False
+                if mode in ("cancel_before", "cancel_after")
+                else None,
+                "events": ["provider opposite", "provider replacement"]
+                if replacement
+                else ["provider opposite"],
+            },
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_drains_argument_cleanup_before_removing_dependent_io_watchers(
+        self,
+    ) -> None:
+        for release_kind in ("timer", "reader"):
+            with self.subTest(release_kind=release_kind):
+                with tempfile.TemporaryDirectory() as temp:
+                    directory = Path(temp)
+                    marker = directory / "io-cleanup-order.json"
+                    source = """
+import asyncio
+import atexit
+import json
+import socket
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+waiting, sender = socket.socketpair()
+discard, unused = socket.socketpair()
+for stream in (waiting, sender, discard, unused):
+    stream.setblocking(False)
+ready = loop.create_future()
+events = []
+exiting = False
+
+async def cleanup():
+    try:
+        await asyncio.sleep(0)
+    finally:
+        await ready
+        events.append("cleanup finished")
+
+class Argument:
+    def __del__(self):
+        if not exiting:
+            loop.create_task(cleanup())
+            sender.send(b"ready")
+
+def became_readable():
+    waiting.recv(65536)
+    loop.remove_reader(waiting)
+    ready.set_result(None)
+    events.append("reader finished")
+
+async def call_api(prompt, options, context):
+    if __RELEASE_KIND__ == "timer":
+        loop.call_later(1000, lambda value: None, Argument())
+    else:
+        loop.add_reader(discard, lambda value: None, Argument())
+    loop.add_reader(waiting, became_readable)
+    return {"output": "registered"}
+
+@atexit.register
+def finish():
+    global exiting
+    exiting = True
+    state = {"events": list(events), "loop_open": not loop.is_closed()}
+    try:
+        loop.remove_reader(discard)
+        loop.remove_reader(waiting)
+        for stream in (waiting, sender, discard, unused):
+            stream.close()
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker))).replace(
+                        "__RELEASE_KIND__", repr(release_kind)
+                    )
+                    result = self.run_worker(directory, source, ["first"])
+                    state = json.loads(marker.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    result, [{"type": "result", "data": {"output": "registered"}}]
+                )
+                self.assertEqual(
+                    state,
+                    {
+                        "events": ["reader finished", "cleanup finished"],
+                        "loop_open": True,
+                    },
+                )
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_preserves_unsupported_public_io_registration_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            source = """
+import asyncio
+
+class ProviderLoop(asyncio.SelectorEventLoop):
+    def add_reader(self, fd, callback, *args):
+        raise NotImplementedError("provider reader unavailable")
+    def add_writer(self, fd, callback, *args):
+        raise NotImplementedError("provider writer unavailable")
+
+loop = ProviderLoop()
+asyncio.set_event_loop(loop)
+
+async def call_api(prompt, options, context):
+    errors = []
+    for add in (loop.add_reader, loop.add_writer):
+        try:
+            add(-1, lambda: None)
+        except Exception as error:
+            errors.append([type(error).__name__, str(error)])
+    return {"output": errors}
+"""
+            results = self.run_worker(Path(temp), source, ["first"])
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {
+                        "output": [
+                            ["NotImplementedError", "provider reader unavailable"],
+                            ["NotImplementedError", "provider writer unavailable"],
+                        ]
+                    },
+                }
+            ],
+        )
+
     def test_cancels_request_timers_before_provider_exit_hooks(self) -> None:
         for eager in (
             (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
@@ -2465,6 +2776,7 @@ provider_context = contextvars.copy_context()
 snapshot_started = threading.Event()
 producer_started = threading.Event()
 producer_done = threading.Event()
+producer = None
 observed = {}
 retained = []
 provider_callbacks = []
@@ -2479,7 +2791,7 @@ class ControlledRegistry(weakref.WeakKeyDictionary):
             if selected and self.armed and not self.triggered:
                 self.triggered = True
                 snapshot_started.set()
-                # Suspend the real dictionary iterator while the executor thread
+                # Suspend the real dictionary iterator while the producer thread
                 # posts a callback. A locked writer resumes after this bound.
                 observed["writer_finished_inside_snapshot"] = producer_done.wait(0.5)
 
@@ -2528,6 +2840,7 @@ async def values():
         observed["generator_finalized"] = True
 
 async def call_api(prompt, options, context):
+    global producer
     # Keep multiple real handles alive so the underlying iterator has another
     # entry after the controlled writer is released.
     retained.extend(loop.call_later(3600, lambda: None) for _ in range(3))
@@ -2536,7 +2849,13 @@ async def call_api(prompt, options, context):
     generator = values()
     retained.append(generator)
     assert await generator.__anext__() == "ready"
-    retained.append(asyncio.create_task(asyncio.to_thread(produce, loop.call_soon_threadsafe)))
+    # This independent writer exercises the registry lock while shutdown takes
+    # its snapshot; a request executor job must finish before that cleanup phase.
+    producer = threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(produce, loop.call_soon_threadsafe),
+    )
+    producer.start()
     while not producer_started.is_set():
         await asyncio.sleep(0)
     worker._request_callbacks.armed = True
@@ -2545,8 +2864,10 @@ async def call_api(prompt, options, context):
 @atexit.register
 def finish():
     global clock_offset
-    # A failed worker must not leave this fixture's executor thread blocked.
+    # A failed worker must not leave this fixture's producer thread blocked.
     snapshot_started.set()
+    if producer is not None:
+        producer.join(5)
     observed["producer_finished"] = producer_done.wait(5)
     observed["snapshot_triggered"] = worker._request_callbacks.triggered
     observed["task_finalized_before_exit"] = observed.get("task_finalized", False)
@@ -3908,6 +4229,741 @@ atexit.register(cleanup)
                     "closed_after_cleanup": True,
                 },
             )
+
+    def test_drains_executor_jobs_after_request_future_cancellation(self) -> None:
+        for executor_mode in ("lazy default", "provider default", "custom"):
+            with self.subTest(executor_mode=executor_mode):
+                with tempfile.TemporaryDirectory() as temp:
+                    directory = Path(temp)
+                    marker = directory / "cancelled-executor.json"
+                    source = """
+import asyncio
+import atexit
+import concurrent.futures
+import contextvars
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+mode = __MODE__
+payload = object()
+request_started = threading.Event()
+request_release = threading.Event()
+callback_done = threading.Event()
+provider_context = contextvars.Context()
+awaiting_request = asyncio.Event()
+request_task = None
+request_future = None
+public_future = None
+unrelated_future = None
+unrelated_source = concurrent.futures.Future()
+submission_checks = []
+request_sources = []
+shutdown_calls = []
+
+def request_job(argument):
+    assert argument is payload
+    request_started.set()
+    request_release.wait()
+    loop.call_soon_threadsafe(callback_done.set)
+    callback_done.wait()
+    return "request executor finished"
+
+def provider_job():
+    return "provider executor preserved"
+
+class ProviderExecutor(concurrent.futures.ThreadPoolExecutor):
+    def submit(self, fn, /, *args, **kwargs):
+        result = super().submit(fn, *args, **kwargs)
+        if fn is request_job:
+            submission_checks.append(args == (payload,) and not kwargs)
+            request_sources.append(result)
+        return result
+
+    def shutdown(self, *args, **kwargs):
+        shutdown_calls.append("provider executor shutdown")
+        return super().shutdown(*args, **kwargs)
+
+executor = None if mode == "lazy default" else ProviderExecutor(max_workers=2)
+if mode == "provider default":
+    loop.set_default_executor(executor)
+selected = executor if mode == "custom" else None
+provider_future = None
+native_run = loop.run_in_executor
+native_bridge = asyncio.futures.wrap_future
+
+def provider_run(executor_arg, func, *args):
+    global public_future, unrelated_future
+    if func is request_job:
+        submission_checks.append(executor_arg is selected and args == (payload,))
+        # A custom submission can create an unrelated bridge before returning.
+        # Only the actual returned Future belongs to this request invocation.
+        unrelated_future = asyncio.futures.wrap_future(unrelated_source, loop=loop)
+    result = native_run(executor_arg, func, *args)
+    if func is request_job:
+        public_future = result
+    return result
+
+loop.run_in_executor = provider_run
+
+def provider_after_request(future):
+    global provider_future
+    provider_future = loop.run_in_executor(selected, provider_job)
+
+def release_job(remaining):
+    if remaining:
+        loop.call_soon(release_job, remaining - 1, context=provider_context)
+    else:
+        request_release.set()
+
+async def background():
+    global request_future
+    request_future = loop.run_in_executor(selected, request_job, payload)
+    request_future.add_done_callback(provider_after_request, context=provider_context)
+    while not request_started.is_set():
+        await asyncio.sleep(0)
+    try:
+        awaiting_request.set()
+        await request_future
+    finally:
+        # Keep the job alive beyond task cancellation, without timing sleeps.
+        # Its provider callbacks must run while cleanup waits for the real job.
+        loop.call_soon(release_job, 10, context=provider_context)
+
+async def call_api(prompt, options, context):
+    global request_task
+    request_task = asyncio.create_task(background())
+    await awaiting_request.wait()
+    return {"output": "executor running"}
+
+@atexit.register
+def finish():
+    state = {
+        "request_done": request_task.done(),
+        "public_future_preserved": request_future is public_future,
+        "public_future_cancelled": request_future.cancelled(),
+        "callback_completed": callback_done.is_set(),
+        "submission_preserved": all(submission_checks),
+        "sources_completed": all(future.done() for future in request_sources),
+        "provider_submitted": provider_future is not None,
+        "unrelated_pending": not unrelated_future.done(),
+        "shutdown_calls": list(shutdown_calls),
+        "run_method_preserved": loop.run_in_executor is provider_run,
+        "bridge_restored": asyncio.futures.wrap_future is native_bridge,
+        "loop_open": not loop.is_closed(),
+    }
+    try:
+        unrelated_source.set_result("unrelated bridge preserved")
+        if provider_future is not None:
+            state["provider_result"] = loop.run_until_complete(provider_future)
+        loop.run_until_complete(unrelated_future)
+        if executor is not None:
+            executor.shutdown()
+        else:
+            loop.run_until_complete(loop.shutdown_default_executor())
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MODE__", repr(executor_mode)).replace("__MARKER__", repr(str(marker)))
+                    results = self.run_worker(directory, source, ["first"])
+                    state = json.loads(marker.read_text(encoding="utf-8"))
+
+                expected = {
+                    "request_done": True,
+                    "public_future_preserved": True,
+                    "public_future_cancelled": True,
+                    "callback_completed": True,
+                    "submission_preserved": True,
+                    "sources_completed": True,
+                    "provider_submitted": True,
+                    "unrelated_pending": True,
+                    "shutdown_calls": [],
+                    "run_method_preserved": True,
+                    "bridge_restored": True,
+                    "loop_open": True,
+                }
+                expected["provider_result"] = "provider executor preserved"
+                self.assertEqual(
+                    results,
+                    [{"type": "result", "data": {"output": "executor running"}}],
+                )
+                self.assertEqual(state, expected)
+
+    def test_drains_executor_with_pending_cancellation_callbacks(self) -> None:
+        for cancel_mode in ("before cleanup", "before return"):
+            with self.subTest(cancel_mode=cancel_mode):
+                with tempfile.TemporaryDirectory() as temp:
+                    directory = Path(temp)
+                    marker = directory / "executor-cancellation-order.json"
+                    source = """
+import asyncio
+import atexit
+import contextvars
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_context = contextvars.Context()
+started = threading.Event()
+release = threading.Event()
+callback_done = threading.Event()
+mode = __MODE__
+future = None
+native_run = loop.run_in_executor
+native_bridge = asyncio.futures.wrap_future
+
+def work():
+    started.set()
+    release.wait()
+    loop.call_soon_threadsafe(callback_done.set)
+    callback_done.wait()
+
+def provider_run(executor, func, *args):
+    result = native_run(executor, func, *args)
+    if mode == "before return":
+        assert started.wait(2)
+        result.cancel()
+    return result
+
+loop.run_in_executor = provider_run
+
+def release_job(remaining):
+    if remaining:
+        loop.call_soon(release_job, remaining - 1, context=provider_context)
+    else:
+        release.set()
+
+def cancel_job():
+    future.cancel()
+    loop.call_soon(release_job, 10, context=provider_context)
+
+def schedule_cancel():
+    loop.call_soon(cancel_job, context=provider_context)
+
+async def call_api(prompt, options, context):
+    global future
+    future = loop.run_in_executor(None, work)
+    while not started.is_set():
+        await asyncio.sleep(0)
+    # The outer callback runs before run_until_complete stops. The inner one
+    # stays queued before the next cleanup Task, and queues done callbacks after it.
+    loop.call_soon(schedule_cancel, context=provider_context)
+    return {"output": "executor submitted"}
+
+@atexit.register
+def finish():
+    state = {
+        "future_cancelled": future.cancelled(),
+        "callback_completed": callback_done.is_set(),
+        "bridge_restored": asyncio.futures.wrap_future is native_bridge,
+        "method_preserved": loop.run_in_executor is provider_run,
+        "loop_open": not loop.is_closed(),
+    }
+    try:
+        loop.run_until_complete(loop.shutdown_default_executor())
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MODE__", repr(cancel_mode)).replace("__MARKER__", repr(str(marker)))
+                    results = self.run_worker(directory, source, ["first"])
+                    state = json.loads(marker.read_text(encoding="utf-8"))
+
+                self.assertEqual(
+                    results,
+                    [{"type": "result", "data": {"output": "executor submitted"}}],
+                )
+                self.assertEqual(
+                    state,
+                    {
+                        "future_cancelled": True,
+                        "callback_completed": True,
+                        "bridge_restored": True,
+                        "method_preserved": True,
+                        "loop_open": True,
+                    },
+                )
+
+    def test_preserves_executor_queued_cancellation_and_exception_delivery(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "executor-contract.json"
+            source = """
+import asyncio
+import atexit
+import concurrent.futures
+import contextvars
+import gc
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_context = contextvars.Context()
+provider_started = threading.Event()
+provider_release = threading.Event()
+queued_ran = threading.Event()
+cleanup_release = threading.Event()
+failure = RuntimeError("awaited executor failure")
+cleanup_failure = RuntimeError("unawaited cleanup failure")
+sources = {}
+returned = {}
+shutdown_calls = []
+errors = []
+state = {}
+
+def handle_error(loop, context):
+    errors.append({
+        "message": context["message"],
+        "cleanup_exception": context.get("exception") is cleanup_failure,
+    })
+
+loop.set_exception_handler(handle_error)
+
+class ProviderExecutor(concurrent.futures.ThreadPoolExecutor):
+    def submit(self, fn, /, *args, **kwargs):
+        future = super().submit(fn, *args, **kwargs)
+        sources[fn] = future
+        return future
+
+    def shutdown(self, *args, **kwargs):
+        shutdown_calls.append("shutdown")
+        return super().shutdown(*args, **kwargs)
+
+executor = ProviderExecutor(max_workers=1)
+
+def provider_job():
+    provider_started.set()
+    provider_release.wait()
+    return "provider completed"
+
+provider_future = executor.submit(provider_job)
+assert provider_started.wait(2)
+
+def queued_job():
+    queued_ran.set()
+
+def failing_job():
+    raise failure
+
+def cleanup_job():
+    cleanup_release.wait()
+    raise cleanup_failure
+
+native_run = loop.run_in_executor
+native_bridge = asyncio.futures.wrap_future
+
+def provider_run(executor_arg, func, *args):
+    assert executor_arg is executor
+    result = native_run(executor_arg, func, *args)
+    returned[func] = result
+    return result
+
+loop.run_in_executor = provider_run
+
+def release_cleanup(remaining):
+    if remaining:
+        loop.call_soon(release_cleanup, remaining - 1, context=provider_context)
+    else:
+        cleanup_release.set()
+
+async def call_api(prompt, options, context):
+    queued = loop.run_in_executor(executor, queued_job)
+    state["queued_identity"] = queued is returned[queued_job]
+    queued.cancel()
+    for _ in range(4):
+        await asyncio.sleep(0)
+    state["queued_cancelled"] = queued.cancelled() and sources[queued_job].cancelled()
+    provider_release.set()
+    state["provider_result"] = await asyncio.wrap_future(provider_future, loop=loop)
+    awaited = loop.run_in_executor(executor, failing_job)
+    state["exception_identity"] = awaited is returned[failing_job]
+    try:
+        await awaited
+    except RuntimeError as error:
+        state["exception_preserved"] = error is failure
+    for _ in range(4):
+        await asyncio.sleep(0)
+    gc.collect()
+    state["awaited_errors"] = list(errors)
+    state["executor_usable"] = executor.submit(str, "still usable").result()
+    # This exception remains pending until shutdown, which must report it once
+    # and retrieve the original public Future just as ordinary cleanup does.
+    loop.run_in_executor(executor, cleanup_job)
+    loop.call_soon(release_cleanup, 10, context=provider_context)
+    return {"output": "executor contract preserved"}
+
+@atexit.register
+def finish():
+    gc.collect()
+    state.update({
+        "queued_ran": queued_ran.is_set(),
+        "errors": errors,
+        "shutdown_calls": list(shutdown_calls),
+        "method_preserved": loop.run_in_executor is provider_run,
+        "bridge_restored": asyncio.futures.wrap_future is native_bridge,
+        "loop_open": not loop.is_closed(),
+    })
+    try:
+        executor.shutdown()
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "executor contract preserved"}}],
+        )
+        self.assertEqual(
+            state,
+            {
+                "queued_identity": True,
+                "queued_cancelled": True,
+                "provider_result": "provider completed",
+                "exception_identity": True,
+                "exception_preserved": True,
+                "awaited_errors": [],
+                "queued_ran": False,
+                "errors": [
+                    {
+                        "message": "Error in a request executor job",
+                        "cleanup_exception": True,
+                    }
+                ],
+                "shutdown_calls": [],
+                "method_preserved": True,
+                "bridge_restored": True,
+                "loop_open": True,
+                "executor_usable": "still usable",
+            },
+        )
+
+    def test_consumes_private_executor_errors_before_cleanup_callbacks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "executor-private-error.json"
+            source = """
+import asyncio
+import atexit
+import concurrent.futures
+import contextvars
+import gc
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_context = contextvars.Context()
+started = threading.Event()
+release = threading.Event()
+bridges_queued = threading.Event()
+failure = RuntimeError("executor completed before cleanup")
+source_future = None
+future = None
+errors = []
+loop.set_exception_handler(lambda loop, context: errors.append(context["message"]))
+
+class ProviderExecutor(concurrent.futures.ThreadPoolExecutor):
+    def submit(self, fn, /, *args, **kwargs):
+        global source_future
+        source_future = super().submit(fn, *args, **kwargs)
+        return source_future
+
+executor = ProviderExecutor(max_workers=1)
+
+def work():
+    started.set()
+    release.wait()
+    raise failure
+
+def release_before_loop_stops():
+    release.set()
+    assert bridges_queued.wait(2)
+
+async def call_api(prompt, options, context):
+    global future
+    future = loop.run_in_executor(executor, work)
+    assert started.wait(2)
+    # Registered after submission, this runs after all installed bridges have
+    # queued their state setters, while the loop is still in the outer callback.
+    source_future.add_done_callback(lambda completed: bridges_queued.set())
+    loop.call_soon(release_before_loop_stops, context=provider_context)
+    return {"output": "executor error queued"}
+
+@atexit.register
+def finish():
+    global source_future
+    state = {"public_exception_preserved": future.exception() is failure}
+    source_future = None
+    gc.collect()
+    state["errors"] = list(errors)
+    state["loop_open"] = not loop.is_closed()
+    executor.shutdown()
+    loop.close()
+    Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "executor error queued"}}],
+        )
+        self.assertEqual(
+            state,
+            {"public_exception_preserved": True, "errors": [], "loop_open": True},
+        )
+
+    def test_preserves_process_executor_callable_and_future_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "process-executor.json"
+            source = """
+import asyncio
+import atexit
+import concurrent.futures
+import gc
+import json
+import multiprocessing
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+submissions = []
+returned = []
+errors = []
+shutdown_calls = []
+state = {}
+
+class ProviderExecutor(concurrent.futures.ProcessPoolExecutor):
+    def submit(self, fn, /, *args, **kwargs):
+        submissions.append((fn, args, kwargs))
+        return super().submit(fn, *args, **kwargs)
+
+    def shutdown(self, *args, **kwargs):
+        shutdown_calls.append("shutdown")
+        return super().shutdown(*args, **kwargs)
+
+executor = ProviderExecutor(
+    max_workers=1, mp_context=multiprocessing.get_context("spawn")
+)
+native_run = loop.run_in_executor
+native_bridge = asyncio.futures.wrap_future
+loop.set_exception_handler(lambda loop, context: errors.append(context["message"]))
+
+def provider_run(executor_arg, func, *args):
+    assert executor_arg is executor
+    future = native_run(executor_arg, func, *args)
+    returned.append(future)
+    return future
+
+loop.run_in_executor = provider_run
+
+async def call_api(prompt, options, context):
+    successful = loop.run_in_executor(executor, pow, 2, 5)
+    state["success_identity"] = successful is returned[-1]
+    state["result"] = await successful
+    failed = loop.run_in_executor(executor, int, "invalid")
+    state["failure_identity"] = failed is returned[-1]
+    try:
+        await failed
+    except ValueError:
+        state["exception_preserved"] = True
+    state["submissions_preserved"] = submissions == [
+        (pow, (2, 5), {}), (int, ("invalid",), {})
+    ]
+    state["executor_usable"] = executor.submit(pow, 3, 2).result()
+    for _ in range(4):
+        await asyncio.sleep(0)
+    gc.collect()
+    return {"output": "process executor preserved"}
+
+@atexit.register
+def finish():
+    gc.collect()
+    state.update({
+        "errors": errors,
+        "shutdown_calls": list(shutdown_calls),
+        "method_preserved": loop.run_in_executor is provider_run,
+        "bridge_restored": asyncio.futures.wrap_future is native_bridge,
+        "loop_open": not loop.is_closed(),
+    })
+    try:
+        executor.shutdown()
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "process executor preserved"}}],
+        )
+        self.assertEqual(
+            state,
+            {
+                "success_identity": True,
+                "result": 32,
+                "failure_identity": True,
+                "exception_preserved": True,
+                "submissions_preserved": True,
+                "errors": [],
+                "shutdown_calls": [],
+                "method_preserved": True,
+                "bridge_restored": True,
+                "loop_open": True,
+                "executor_usable": 9,
+            },
+        )
+
+    def test_restores_executor_bridge_after_overlapping_submissions(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "executor-bridge.json"
+            source = """
+import asyncio
+import atexit
+import concurrent.futures
+import contextvars
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+native_run = loop.run_in_executor
+native_bridge = asyncio.futures.wrap_future
+native_public_bridge = asyncio.wrap_future
+entered = [threading.Event(), threading.Event()]
+release = [threading.Event(), threading.Event()]
+observed = [None, None]
+returned = {}
+futures = {}
+errors = []
+state = {}
+failure = RuntimeError("synchronous submit failure")
+
+def provider_bridge(*args, **kwargs):
+    return native_bridge(*args, **kwargs)
+
+def work(argument):
+    return argument
+
+def provider_run(executor_arg, func, *args):
+    assert executor_arg is executor and func is work
+    argument = args[0]
+    if argument in (0, 1):
+        observed[argument] = asyncio.futures.wrap_future
+        entered[argument].set()
+        assert release[argument].wait(2)
+    elif argument == "outer":
+        futures["inner"] = loop.run_in_executor(executor, work, "inner")
+    elif argument == "replace":
+        asyncio.futures.wrap_future = provider_bridge
+    elif argument == "raise":
+        raise failure
+    result = native_run(executor_arg, func, *args)
+    returned[argument] = result
+    return result
+
+loop.run_in_executor = provider_run
+
+def submit(index):
+    try:
+        futures[index] = loop.run_in_executor(executor, work, index)
+    except BaseException as error:
+        errors.append(str(error))
+
+async def call_api(prompt, options, context):
+    threads = []
+    try:
+        for index in (0, 1):
+            thread = threading.Thread(
+                target=contextvars.copy_context().run, args=(submit, index)
+            )
+            threads.append(thread)
+            thread.start()
+            assert entered[index].wait(2)
+        release[0].set()
+        threads[0].join(2)
+        assert not threads[0].is_alive()
+        state["overlap_preserved"] = (
+            asyncio.futures.wrap_future is observed[1]
+            and observed[0] is observed[1]
+        )
+    finally:
+        for event in release:
+            event.set()
+        for thread in threads:
+            thread.join(2)
+    state["concurrent_restored"] = asyncio.futures.wrap_future is native_bridge
+    state["concurrent_results"] = await asyncio.gather(futures[0], futures[1])
+    futures["outer"] = loop.run_in_executor(executor, work, "outer")
+    state["nested_results"] = await asyncio.gather(futures["inner"], futures["outer"])
+    state["nested_restored"] = asyncio.futures.wrap_future is native_bridge
+    futures["replace"] = loop.run_in_executor(executor, work, "replace")
+    state["replacement_preserved"] = asyncio.futures.wrap_future is provider_bridge
+    state["replacement_result"] = await futures["replace"]
+    asyncio.futures.wrap_future = native_bridge
+    try:
+        loop.run_in_executor(executor, work, "raise")
+    except RuntimeError as error:
+        state["exception_preserved"] = error is failure
+    state["exception_restored"] = asyncio.futures.wrap_future is native_bridge
+    state["public_futures_preserved"] = all(
+        future is returned[key] for key, future in futures.items()
+    )
+    state["public_bridge_preserved"] = asyncio.wrap_future is native_public_bridge
+    state["thread_errors"] = errors
+    return {"output": "executor bridges preserved"}
+
+@atexit.register
+def finish():
+    state["method_preserved"] = loop.run_in_executor is provider_run
+    state["bridge_restored"] = asyncio.futures.wrap_future is native_bridge
+    executor.shutdown()
+    loop.close()
+    Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "executor bridges preserved"}}],
+        )
+        self.assertEqual(
+            state,
+            {
+                "overlap_preserved": True,
+                "concurrent_restored": True,
+                "concurrent_results": [0, 1],
+                "nested_results": ["inner", "outer"],
+                "nested_restored": True,
+                "replacement_preserved": True,
+                "replacement_result": "replace",
+                "exception_preserved": True,
+                "exception_restored": True,
+                "public_futures_preserved": True,
+                "public_bridge_preserved": True,
+                "thread_errors": [],
+                "method_preserved": True,
+                "bridge_restored": True,
+            },
+        )
 
 
 if __name__ == "__main__":

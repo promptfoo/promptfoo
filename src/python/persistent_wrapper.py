@@ -21,6 +21,7 @@ Note: Using pipe (|) delimiter to avoid conflicts with Windows drive letters (C:
 """
 
 import asyncio
+import concurrent.futures
 import contextlib
 import contextvars
 import importlib.util
@@ -56,9 +57,13 @@ _request_finalizer_submit = contextvars.ContextVar(
 _request_tasks = set()
 _provider_tasks = weakref.WeakSet()
 _request_finalizer_tasks = set()
-_request_executor_futures = set()
+_request_executor_futures = {}
+_executor_bridge_lock = threading.Lock()
+_executor_bridge_state = None
+_wrap_executor_future = asyncio.wrap_future
 _request_asyncgens = weakref.WeakKeyDictionary()
 _request_callbacks = weakref.WeakKeyDictionary()
+_request_io_watchers = weakref.WeakKeyDictionary()
 _request_callbacks_lock = threading.Lock()
 _native_asyncgen_finalizer_code = getattr(
     getattr(asyncio.BaseEventLoop, "_asyncgen_finalizer_hook", None), "__code__", None
@@ -658,6 +663,7 @@ def _track_request_tasks(loop):
     with (
         _replace_loop_method(loop, "create_task", create_task) as installed,
         _track_request_executors(loop),
+        _track_request_io_watchers(loop),
     ):
         with _track_request_callbacks(loop):
             try:
@@ -677,17 +683,168 @@ def _track_request_tasks(loop):
 
 
 @contextlib.contextmanager
+def _track_request_io_watchers(loop):
+    """Remember selector handles without wrapping their callbacks or arguments."""
+    selector = getattr(loop, "_selector", None)
+    if not callable(getattr(selector, "get_key", None)):
+        yield
+        return
+
+    def observe(add, direction):
+        def register(fd, callback, *args):
+            requested = _request_scope.get()
+            handle = add(fd, callback, *args)
+            if not isinstance(handle, asyncio.Handle):
+                return handle
+            get_context = getattr(asyncio.Handle, "get_context", None)
+            if get_context is not None:
+                requested = get_context(handle).get(_request_scope, False)
+            if requested:
+                try:
+                    key = selector.get_key(fd)
+                    current = key.data
+                except Exception:
+                    # Custom loops retain their original registration behavior.
+                    return handle
+                if isinstance(current, tuple) and len(current) == 2:
+                    if current[direction] is handle:
+                        with _request_callbacks_lock:
+                            _request_io_watchers[handle] = (loop, key.fd, direction)
+            return handle
+
+        return register
+
+    with contextlib.ExitStack() as tracking:
+        for direction, name in enumerate(("_add_reader", "_add_writer")):
+            previous = getattr(loop, name, None)
+            if callable(previous):
+                tracking.enter_context(
+                    _replace_loop_method(loop, name, observe(previous, direction))
+                )
+        yield
+
+
+def _cancel_request_io_watchers(loop):
+    """Retire one still-owned selector registration before draining new cleanup."""
+    with _request_callbacks_lock:
+        pending = [
+            (handle, fd, direction)
+            for handle, (owner, fd, direction) in list(_request_io_watchers.items())
+            if owner is loop
+        ]
+    for handle, fd, direction in pending:
+        with _request_callbacks_lock:
+            _request_io_watchers.pop(handle, None)
+        selector = getattr(loop, "_selector", None)
+        try:
+            current = selector.get_key(fd).data
+        except Exception:
+            continue
+        if (
+            not isinstance(current, tuple)
+            or len(current) != 2
+            or current[direction] is not handle
+        ):
+            continue
+        remove = getattr(loop, ("_remove_reader", "_remove_writer")[direction], None)
+        if callable(remove):
+            remove(fd)
+            # Releasing callback arguments may create tasks that need another
+            # watcher. Drain them before removing another registration.
+            return True
+    return False
+
+
+@contextlib.contextmanager
+def _observe_executor_submission(loop):
+    """Observe a synchronous executor bridge without changing its returned Future."""
+    global _executor_bridge_state
+
+    records = {}
+    observer = (object(), threading.get_ident(), loop, records)
+    with _executor_bridge_lock:
+        state = _executor_bridge_state
+        if state is None:
+            previous = asyncio.futures.wrap_future
+            observers = []
+
+            def wrap_future(*args, **kwargs):
+                wrapped = previous(*args, **kwargs)
+                source = args[0] if args else kwargs.get("future")
+                if isinstance(source, concurrent.futures.Future) and isinstance(
+                    wrapped, asyncio.Future
+                ):
+                    owner = asyncio.Future.get_loop(wrapped)
+                    thread = threading.get_ident()
+                    with _executor_bridge_lock:
+                        for _, observed_thread, observed_loop, observed in observers:
+                            if thread == observed_thread and owner is observed_loop:
+                                observed[id(wrapped)] = (wrapped, source)
+                return wrapped
+
+            state = (previous, wrap_future, observers)
+            _executor_bridge_state = state
+            asyncio.futures.wrap_future = wrap_future
+        state[2].append(observer)
+
+    try:
+        yield records
+    finally:
+        with _executor_bridge_lock:
+            state[2].remove(observer)
+            if not state[2]:
+                # Concurrent invocations share one installation. The last exit
+                # restores it, unless the provider replaced the bridge itself.
+                if asyncio.futures.wrap_future is state[1]:
+                    asyncio.futures.wrap_future = state[0]
+                if _executor_bridge_state is state:
+                    _executor_bridge_state = None
+
+
+@contextlib.contextmanager
 def _track_request_executors(loop):
     """Remember executor futures without changing executor or callable semantics."""
     previous_run_in_executor = loop.run_in_executor
 
     def run_in_executor(executor, func, *args):
-        future = previous_run_in_executor(executor, func, *args)
-        if (
+        requested = (
             _request_scope.get() or asyncio.current_task(loop=loop) in _request_tasks
-        ) and isinstance(future, asyncio.Future):
-            _request_executor_futures.add(future)
-            future.add_done_callback(_request_executor_futures.discard)
+        )
+        if not requested:
+            return previous_run_in_executor(executor, func, *args)
+
+        with _observe_executor_submission(loop) as submissions:
+            future = previous_run_in_executor(executor, func, *args)
+        if isinstance(future, asyncio.Future):
+            submission = submissions.get(id(future))
+            source = submission[1] if submission and submission[0] is future else None
+            # Cancelling the public asyncio Future does not finish a running
+            # executor job. A private wrapper keeps observing that same job.
+            completion = (
+                _wrap_executor_future(source, loop=loop)
+                if source is not None
+                else future
+            )
+            _request_executor_futures[future] = completion
+
+            def discard(completed):
+                if not completed.cancelled() or completion.done():
+                    _request_executor_futures.pop(completed, None)
+
+            future.add_done_callback(discard)
+            if completion is not future:
+
+                def completed(job):
+                    if future.cancelled():
+                        _request_executor_futures.pop(future, None)
+                    # The public Future owns delivery of the result or exception.
+                    # The private completion waiter must not emit a second warning.
+                    if not job.cancelled():
+                        job.exception()
+
+                # Internal exception retrieval must survive cancellation of
+                # ordinary request callbacks, including already-queued ones.
+                completion.add_done_callback(completed, context=contextvars.Context())
         return future
 
     with _replace_loop_method(loop, "run_in_executor", run_in_executor):
@@ -779,14 +936,24 @@ async def _shutdown_request_work():
                 if owner is loop
             ]
             if not generators:
+                # Cancellation can precede cleanup while its done callbacks are
+                # still queued. Select the live completion without relying on them.
                 if await _drain_request_futures(
-                    _request_executor_futures,
+                    {
+                        completion if future.cancelled() else future
+                        for future, completion in _request_executor_futures.copy().items()
+                    },
                     "Error in a request executor job",
                 ):
                     continue
                 # Task and generator finalizers may await callbacks registered
                 # during the request. Discard leftovers only after both have drained.
-                if not _cancel_request_callbacks(loop):
+                if _cancel_request_callbacks(loop):
+                    # Released callback arguments can create cleanup that relies
+                    # on an existing I/O watcher. Drain that work first.
+                    await asyncio.sleep(0)
+                    continue
+                if not _cancel_request_io_watchers(loop):
                     return
                 # Cancelling a handle can release arguments whose finalizers create
                 # more request work. Drain that work before reaching the fixed point.
@@ -1063,6 +1230,7 @@ def main():
                 _request_asyncgens.clear()
                 with _request_callbacks_lock:
                     _request_callbacks.clear()
+                    _request_io_watchers.clear()
                 if provider_loop is not None and not provider_loop.is_closed():
                     if _current_loop() is not provider_loop:
                         asyncio.set_event_loop(provider_loop)
