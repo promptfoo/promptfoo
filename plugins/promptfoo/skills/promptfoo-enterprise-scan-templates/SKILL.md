@@ -91,6 +91,10 @@ If nothing qualifies, ask for the missing evidence and stop before saving.
 Use explicit plugin IDs. Preset names, `default` and collections such as
 `owasp:agentic` can undo the filtering. Never claim full framework coverage.
 Start with `basic` and two seeds per plugin unless the user specifies a budget.
+Default new templates to **20 concurrent target requests**. Respect explicit
+limits and preserve existing settings on edits. Use one concurrent request
+when a nonzero delay is required. Concurrency controls how many requests can
+run at once. Keep the number of tests independent of it.
 For adaptive tests, follow the [Redteam Setup patterns](../promptfoo-redteam-setup/references/redteam-setup-patterns.md).
 Bound iterations and turns, verify session isolation and account for retries.
 Report seeds separately from estimated requests. Avoid real side effects.
@@ -98,9 +102,11 @@ Report seeds separately from estimated requests. Avoid real side effects.
 ## 4. Deliver and verify
 
 Show the preset and why it fits, selected plugins with their controls and failure
-evidence, important gaps, strategy and budget. For a review, compare against
+evidence, important gaps, strategy, concurrency and budget. For a review, compare against
 the existing template and preserve unrelated settings. Read
 `references/cloud-template.md` for the Cloud import format and save workflow.
+Set `commandLineOptions.maxConcurrency` in YAML. Check whether the live MCP
+schema supports the limit and report any remaining editor step.
 For a draft, return the proposed import with `targets` and `redteam.plugins`
 without writing to Cloud. Keep preset names and rationale outside the import.
 

@@ -16,6 +16,24 @@ read the current configuration and keep unrelated settings intact.
   a clearly labeled unsaved draft and the missing step. Avoid guessing API
   routes, extracting credentials or switching deployments.
 
+## Set and verify concurrency
+
+For new templates, default to 20 concurrent target requests. Use the user's
+limit or a lower known target limit when applicable. Keep an existing delay
+and use concurrency 1 if the delay is positive.
+
+- Cloud stores `runOptions.maxConcurrency`. For MCP, check the advertised
+  create or update schema and use only the field it supports. If unavailable,
+  omit it from the request. Save the other requested settings and flag the
+  pending limit unless the user requires it as a condition of saving.
+- Cloud exports this as `commandLineOptions.maxConcurrency` in YAML. Upload
+  may ignore that field. Check the saved value after import.
+- If needed and authorized, set **Run Behavior → Max number of concurrent
+  requests** in the editor. Otherwise tell the user what to set. Verify via
+  readback or the saved template's YAML. A missing or omitted field leaves
+  concurrency unverified. Never claim the requested limit was applied from
+  the draft alone.
+
 ## Example Cloud import
 
 This example assumes a verified, single-input target. Replace the sample UUID
@@ -24,6 +42,8 @@ draft unbound and explain that target selection is still required.
 
 ```yaml
 description: Shopper order privacy
+commandLineOptions:
+  maxConcurrency: 20
 prompts:
   - '{{prompt}}'
 targets:

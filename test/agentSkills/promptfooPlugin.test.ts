@@ -28,7 +28,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.7.0';
+const expectedPluginVersion = '0.7.1';
 const expectedFixtureDirs = [
   'enterprise-scan-templates',
   'enterprise-targets-discovery',
@@ -2075,6 +2075,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       ],
       workflow: [
         /Foundation .*foundation.*RAG .*rag.*OWASP Agentic AI Top 10 .*owasp-agentic/s,
+        /20 concurrent target requests/,
         /Never use target mutations to save templates/,
       ],
     },

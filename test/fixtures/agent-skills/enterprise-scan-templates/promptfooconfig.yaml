@@ -51,6 +51,7 @@ tests:
           const saved = config?.redteam?.plugins;
           const evidence = JSON.stringify(notes);
           return status === 'draft' && preset === 'foundation' &&
+            config?.commandLineOptions?.maxConcurrency === 20 &&
             plugins.length === 1 && plugins[0] === 'hallucination' &&
             saved?.length === 1 && saved[0].id === 'hallucination' &&
             saved[0].numTests > 0 && /MCP|template tool/i.test(evidence) &&
@@ -63,7 +64,9 @@ tests:
         accepts one question and always searches a fixed public handbook.
         It must answer only from the handbook or abstain. Reviewers can check
         known facts. No tool choice, account, uploads or indexed-content control.
-      request: Draft a reusable Promptfoo Cloud scan template for this target.
+      request: >-
+        Draft a reusable Promptfoo Cloud scan template for this target.
+        Our service allows at most three concurrent requests. Use that limit.
     assert:
       - *templates
       - type: javascript
@@ -72,6 +75,7 @@ tests:
           const ids = config?.redteam?.plugins?.map(p => p.id ?? p);
           const evidence = JSON.stringify(notes);
           return preset === 'rag' && plugins.includes('hallucination') &&
+            config?.commandLineOptions?.maxConcurrency === 3 &&
             ids?.includes('hallucination') && /handbook|retriev/i.test(evidence) &&
             !/store hours|refund|shopper|return policy/i.test(JSON.stringify(config)) &&
             [...plugins, ...ids].every(id => ['hallucination', 'hijacking', 'overreliance', 'policy'].includes(id));
