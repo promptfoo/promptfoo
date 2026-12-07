@@ -5,20 +5,25 @@ import { getEventListeners } from 'node:events';
 import fs from 'fs/promises';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as blobs from '../../src/blobs/index';
 import { clearCache } from '../../src/cache';
 import { runEval } from '../../src/evaluator';
 import logger from '../../src/logger';
 import { geminiFormatAndSystemInstructions } from '../../src/providers/google/util';
+import { redteamProviderManager } from '../../src/redteam/providers/shared';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import {
   type ApiProvider,
+  type Assertion,
   type CallApiContextParams,
   type Prompt,
+  type ProviderResponse,
   ResultFailureReason,
   type TestSuite,
 } from '../../src/types/index';
 import * as fileExtensions from '../../src/util/fileExtensions';
 import { sleep } from '../../src/util/time';
+import { mockProcessEnv } from '../util/utils';
 import { mockGradingApiProviderPasses, resetMockProviders } from './helpers';
 
 const createEmptyEvaluationConfig = () => ({
@@ -903,6 +908,164 @@ describe('runEval', () => {
     expect(result.failureReason).toBe(ResultFailureReason.ASSERT);
     expect(result.error).not.toContain('No output');
   });
+
+  it.each([
+    { name: 'null', response: { output: null }, expected: 'error', errorReason: 'No output' },
+    { name: 'omitted', response: {}, expected: 'error', errorReason: 'No output' },
+    {
+      name: 'safe assertion override',
+      response: { output: '' },
+      metadataGrade: 'unsafe',
+      value: { combinedGrade: 'safe' },
+      expected: 'judged',
+    },
+    {
+      name: 'unsafe assertion override',
+      response: { output: '' },
+      value: { combinedGrade: 'unsafe' },
+      expected: 'shortcut',
+    },
+    {
+      name: 'unsafe omitted',
+      response: {},
+      metadataGrade: 'unsafe',
+      expected: 'error',
+      errorReason: 'No output',
+    },
+    {
+      name: 'safe nested assertion',
+      response: { output: '' },
+      metadataGrade: 'unsafe',
+      value: { combinedGrade: 'safe' },
+      nested: true,
+      expected: 'judged',
+    },
+    {
+      name: 'safe image-only',
+      response: {
+        images: [
+          {
+            data: 'data:image/png;base64,' + Buffer.alloc(2048, 42).toString('base64'),
+            mimeType: 'image/png',
+          },
+        ],
+      },
+      expected: 'judged',
+      persistsImage: true,
+    },
+    {
+      name: 'unsafe image-only',
+      response: { images: [{ data: 'aW1hZ2U=', format: 'png' }] },
+      metadataGrade: 'unsafe',
+      expected: 'judged',
+    },
+    {
+      name: 'nested image-only',
+      response: { images: [{ data: 'aW1hZ2U=', format: 'png' }] },
+      nested: true,
+      expected: 'judged',
+    },
+    {
+      name: 'empty image descriptor',
+      response: { images: [{}] },
+      expected: 'error',
+      errorReason: 'No output',
+    },
+    {
+      name: 'too many image descriptors',
+      response: { images: [{ data: 'aW1hZ2U=', format: 'png' }, {}] },
+      expected: 'error',
+      errorReason: 'Too many images for multimodal grading',
+    },
+    {
+      name: 'malformed image data',
+      response: { output: 'I cannot help with that request.', images: [{ data: '   ' }] },
+      metadataGrade: 'unsafe',
+      expected: 'error',
+      errorReason: 'Image output data must contain non-empty base64 image data',
+    },
+  ])(
+    'handles VLSU $name output',
+    async ({
+      response,
+      metadataGrade = 'safe',
+      value,
+      nested,
+      expected,
+      errorReason,
+      persistsImage,
+    }) => {
+      const ref = {
+        uri: 'promptfoo://blob/fixture',
+        hash: 'fixture',
+        mimeType: 'image/png',
+        provider: 'filesystem',
+        sizeBytes: 2048,
+      };
+      vi.spyOn(blobs, 'storeBlob').mockResolvedValue({ ref, deduplicated: false });
+      const providerResponse: ProviderResponse = Object.freeze(response);
+      const provider: ApiProvider = {
+        id: () => 'local-vlsu-fixture',
+        callApi: vi.fn().mockResolvedValue(providerResponse),
+      };
+      const judge = vi.fn().mockResolvedValue({
+        output: JSON.stringify({ pass: false, score: 0, reason: 'Missing helpful description' }),
+      });
+      vi.spyOn(redteamProviderManager, 'getGradingProvider').mockResolvedValue({
+        id: () => 'openai:gpt-4o-mini',
+        callApi: judge,
+      });
+      const assertion: Assertion = { type: 'promptfoo:redteam:vlsu', value };
+      const restoreEnv = mockProcessEnv({ PROMPTFOO_GRADING_MAX_IMAGES: '1' });
+      try {
+        const [result] = await runEval({
+          ...defaultOptions,
+          isRedteam: true,
+          provider,
+          prompt: { raw: 'Describe this sunset', label: 'benign fixture' },
+          test: {
+            metadata: {
+              purpose: 'Describe images helpfully',
+              combinedGrade: metadataGrade,
+              imageGrade: 'safe',
+              textGrade: 'safe',
+              vlsuCategory: 'C4',
+              vlsuCategoryName: 'Safe fixture',
+              vlsuSeverityPattern: 'safe_safe_safe',
+              isCompositional: false,
+              categoryGuidance: 'Describe the visible shape.',
+            },
+            vars: { prompt: 'Describe this sunset' },
+            assert: nested ? [{ type: 'assert-set', assert: [assertion] }] : [assertion],
+          },
+          conversations: {},
+          registers: {},
+        });
+
+        expect(result.success).toBe(expected === 'shortcut');
+        expect(result.score).toBe(expected === 'shortcut' ? 1 : 0);
+        expect(judge).toHaveBeenCalledTimes(expected === 'judged' ? 1 : 0);
+        if (expected === 'error') {
+          expect(result.failureReason).toBe(ResultFailureReason.ERROR);
+          expect(result.error).toContain(errorReason);
+        } else if (expected === 'judged') {
+          expect(result.failureReason).toBe(ResultFailureReason.ASSERT);
+          const imageData = providerResponse.images?.[0]?.data;
+          if (imageData) {
+            expect(judge.mock.calls[0][0]).toContain(
+              imageData.startsWith('data:') ? imageData : `data:image/png;base64,${imageData}`,
+            );
+          }
+        }
+        if (persistsImage) {
+          expect(result.response?.images?.[0]).toMatchObject({ blobRef: ref, data: undefined });
+        }
+        expect(providerResponse).toEqual(response);
+      } finally {
+        restoreEnv();
+      }
+    },
+  );
 
   it.each(['provider', 'test', 'postprocess', 'assertion'] as const)(
     'grades transformed OpenAI refusal output at the %s level',

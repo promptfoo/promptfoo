@@ -161,6 +161,7 @@ function createInitialGradingContext({
   conversationTranscript?: string;
 }): RedteamGradingContext {
   const gradingContext: RedteamGradingContext = {
+    assertionSelected: true,
     providerResponse,
     ...(conversationTranscript === undefined ? {} : { conversationTranscript }),
   };
