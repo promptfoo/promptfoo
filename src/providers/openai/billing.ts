@@ -1434,6 +1434,7 @@ export function hasValidOpenAITokenBreakdown(rawUsage: unknown) {
   return (
     input === usage.totalInputTokens &&
     output === usage.totalOutputTokens &&
+    usage.cachedInputTokens + usage.cacheWriteInputTokens <= usage.totalInputTokens &&
     (reads === 0 || reads === usage.cachedInputTokens) &&
     usage.cachedTextInputTokens <= usage.textInputTokens &&
     usage.cachedAudioInputTokens <= usage.audioInputTokens &&
