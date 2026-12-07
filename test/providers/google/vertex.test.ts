@@ -3895,6 +3895,29 @@ describe('VertexChatProvider.callClaudeApi', () => {
     },
   );
 
+  it('returns Claude refusal details on fresh and cached partial answers', async () => {
+    const request = mockVertexRequest({
+      content: [{ type: 'text', text: 'Partial response' }],
+      stop_reason: 'refusal',
+      stop_details: { type: 'refusal', category: 'general_harms', explanation: 'Fixture reason' },
+      usage: { input_tokens: 10, output_tokens: 5 },
+    });
+    provider = new VertexChatProvider('claude-sonnet-4-6', { config: { region: 'global' } });
+    const expected = {
+      output: 'Partial response',
+      finishReason: 'content_filter',
+      isRefusal: true,
+      guardrails: { flagged: true, reason: expect.stringContaining('Fixture reason') },
+    };
+    await expect(provider.callClaudeApi('Hello')).resolves.toMatchObject(expected);
+    mockCacheGet.mockResolvedValue(mockCacheSet.mock.calls[0][1]);
+    await expect(provider.callClaudeApi('Hello')).resolves.toMatchObject({
+      ...expected,
+      cached: true,
+    });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it('rejects a Claude response without a content array', async () => {
     const data = { id: 'test-id', type: 'message', role: 'assistant', stop_reason: 'end_turn' };
     mockVertexRequest(data);
@@ -3903,6 +3926,79 @@ describe('VertexChatProvider.callClaudeApi', () => {
     const response = await provider.callClaudeApi('test prompt');
 
     expect(response.error).toBe(`No output found in Claude API response: ${JSON.stringify(data)}`);
+  });
+
+  it.each([
+    {
+      name: 'nested max tokens, temperature, and top_k',
+      config: {
+        max_tokens: 1000,
+        temperature: 0.7,
+        top_k: 10,
+        generationConfig: { maxOutputTokens: 2048, temperature: 0.2, topK: 40 },
+      },
+      expected: { max_tokens: 2048, temperature: 0.2, top_k: 40 },
+    },
+    {
+      name: 'nested top_p',
+      config: { max_tokens: 1000, top_p: 0.5, generationConfig: { topP: 0.9 } },
+      expected: { max_tokens: 1000, top_p: 0.9 },
+    },
+    {
+      name: 'a nested zero max tokens',
+      config: { max_tokens: 1000, generationConfig: { maxOutputTokens: 0 } },
+      expected: { max_tokens: 1000 },
+    },
+    {
+      name: 'top-level settings only',
+      config: { max_tokens: 1000, temperature: 0.7 },
+      expected: { max_tokens: 1000, temperature: 0.7 },
+    },
+  ])(
+    'sends and traces the effective Claude sampling options ($name)',
+    async ({ config, expected }) => {
+      using span = vi.spyOn(genaiTracer, 'withGenAISpan');
+      const request = mockVertexRequest({
+        content: [{ type: 'text', text: 'ok' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 5, output_tokens: 1 },
+      });
+      provider = new VertexChatProvider('claude-sonnet-4-6', {
+        config: { region: 'global', ...config },
+      });
+
+      await provider.callApi('test prompt');
+
+      expect(request.mock.calls[0][0].data).toMatchObject(expected);
+      expect(span.mock.calls[0][0]).toMatchObject({
+        maxTokens: expected.max_tokens,
+        temperature: expected.temperature,
+        topP: expected.top_p,
+        topK: expected.top_k,
+      });
+    },
+  );
+
+  it('keeps nested max tokens but omits nested sampling for models that deprecate it', async () => {
+    const request = mockVertexRequest({
+      content: [{ type: 'text', text: 'ok' }],
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 5, output_tokens: 1 },
+    });
+    provider = new VertexChatProvider('claude-opus-4-7', {
+      config: {
+        region: 'global',
+        generationConfig: { maxOutputTokens: 2048, temperature: 0.2, topP: 0.9, topK: 40 },
+      },
+    });
+
+    await provider.callApi('test prompt');
+
+    const body = request.mock.calls[0][0].data;
+    expect(body.max_tokens).toBe(2048);
+    expect(body).not.toHaveProperty('temperature');
+    expect(body).not.toHaveProperty('top_p');
+    expect(body).not.toHaveProperty('top_k');
   });
 
   it('should accept anthropicVersion parameter', async () => {
