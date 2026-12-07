@@ -22,6 +22,12 @@ const standaloneEvalCache = new LRUCache<string, StandaloneEval[]>({
   max: 2000,
 });
 
+let cacheGeneration = 0;
+
+export function getStandaloneEvalCacheGeneration(): number {
+  return cacheGeneration;
+}
+
 export function getStandaloneEvalCacheKey({
   limit = DEFAULT_QUERY_LIMIT,
   tag,
@@ -39,5 +45,6 @@ export function setCachedStandaloneEvals(cacheKey: string, evals: StandaloneEval
 }
 
 export function clearStandaloneEvalCache(): void {
+  cacheGeneration++;
   standaloneEvalCache.clear();
 }

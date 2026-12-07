@@ -17,21 +17,29 @@ type ClouderaAiProviderOptions = ProviderOptions & {
 export class ClouderaAiChatCompletionProvider extends OpenAiChatCompletionProvider {
   constructor(modelName: string, providerOptions: ClouderaAiProviderOptions) {
     // https://docs.cloudera.com/machine-learning/cloud/ai-inference/topics/ml-caii-openai-inference-protocol-using-curl.html
-    const domain =
-      providerOptions.config?.domain ||
-      getProviderEnvString(providerOptions.env, 'CDP_DOMAIN') ||
-      getEnvString('CDP_DOMAIN');
-    const namespace = providerOptions.config?.namespace || 'serving-default';
-    const endpoint = providerOptions.config?.endpoint || modelName;
+    const { config, env } = providerOptions;
+    let apiBaseUrl = config?.apiBaseUrl;
+    if (!apiBaseUrl && !config?.apiHost) {
+      const domain = (
+        config?.domain ||
+        (getProviderEnvString(env, 'CDP_DOMAIN') ?? getEnvString('CDP_DOMAIN'))
+      )?.trim();
+      if (!domain) {
+        throw new Error(
+          'Cloudera provider requires a domain. Set CDP_DOMAIN environment variable or specify domain, apiBaseUrl, or apiHost in config.',
+        );
+      }
+      const namespace = config?.namespace || 'serving-default';
+      const endpoint = config?.endpoint || modelName;
+      apiBaseUrl = `https://${domain}/namespaces/${namespace}/endpoints/${endpoint}/v1`;
+    }
 
     super(modelName, {
       ...providerOptions,
       config: {
-        ...providerOptions.config,
-        apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'CDP_TOKEN',
-        apiBaseUrl:
-          providerOptions.config?.apiBaseUrl ||
-          `https://${domain}/namespaces/${namespace}/endpoints/${endpoint}/v1`,
+        ...config,
+        apiKeyEnvar: config?.apiKeyEnvar || 'CDP_TOKEN',
+        apiBaseUrl,
       },
     });
   }
