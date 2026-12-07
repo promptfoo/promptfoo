@@ -76,7 +76,7 @@ describe.each([
       expect(datesOnPage).toContain(`Conference: Aug ${dates}, 2026`);
       expect(datesOnPage).toMatch(boothLabel);
       expect(container).toHaveTextContent(venue);
-      expect(container).toHaveTextContent(/past event/i);
+      expect(container).toHaveTextContent(/has ended/i);
       expect(container).toHaveTextContent(/Promptfoo is part of OpenAI/i);
       expectRecap(container.textContent!);
       expect(container.innerHTML).not.toMatch(liveInvite);
