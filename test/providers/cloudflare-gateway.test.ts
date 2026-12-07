@@ -691,6 +691,36 @@ describe('CloudflareGateway Provider', () => {
         }),
       );
     });
+
+    it('keeps the gateway credentials when a prompt sets its own headers', async () => {
+      const provider = new CloudflareGatewayOpenAiProvider('azure-openai', 'gpt-4', {
+        config: {
+          ...minimumConfig,
+          apiKey: 'fake-azure-key-for-test',
+          cfAigToken: 'fake-cf-aig-token-for-test',
+          resourceName: 'my-resource',
+          deploymentName: 'my-deployment',
+          headers: { 'x-provider-header': 'from-provider' },
+        },
+      });
+      mockChatCompletion();
+
+      await provider.callApi('Test prompt', {
+        prompt: {
+          raw: 'Test prompt',
+          label: 'Test prompt',
+          config: { headers: { 'x-prompt-header': 'from-prompt' } },
+        },
+        vars: {},
+      });
+
+      expect(getSentRequest().headers).toMatchObject({
+        'api-key': 'fake-azure-key-for-test',
+        'cf-aig-authorization': 'Bearer fake-cf-aig-token-for-test',
+        'x-provider-header': 'from-provider',
+        'x-prompt-header': 'from-prompt',
+      });
+    });
   });
 
   describe('Provider Loading via loadApiProviders', () => {

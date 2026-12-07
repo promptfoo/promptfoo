@@ -350,6 +350,17 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
     });
   }
 
+  /**
+   * A prompt-level `headers` block replaces config.headers, which carries the gateway token and
+   * the Azure key, so merge it over the provider headers instead.
+   */
+  override getOpenAiRequestHeaders(
+    customHeaders?: Record<string, string>,
+    config?: OpenAiCompletionOptions,
+  ): Record<string, string> {
+    return super.getOpenAiRequestHeaders({ ...this.config.headers, ...customHeaders }, config);
+  }
+
   id(): string {
     return `cloudflare-gateway:${this.underlyingProvider}:${this.modelName}`;
   }
