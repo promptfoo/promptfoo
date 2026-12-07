@@ -9,7 +9,6 @@ import { type AgentClient, createAgentClient } from '../../util/agent/agentClien
 import { sleepWithAbort } from '../../util/time';
 import type ora from 'ora';
 
-import type { AgentErrorPayload } from '../../types/agent';
 import type {
   FileRecord,
   GitMetadata,
@@ -119,7 +118,8 @@ export async function executeScanRequest(
       cleanup();
       reject(error);
     };
-    const onError = (error: AgentErrorPayload) => fail(new Error(error.message || error.type));
+    const onError: Parameters<AgentClient['onError']>[0] = ({ message, type }) =>
+      fail(new Error(message || type));
     const onCancelled = () => fail(new Error('Scan cancelled by server'));
     const onReconnectFailed = () => fail(new Error('Lost connection to server during scan'));
     const onAbort = () => {
