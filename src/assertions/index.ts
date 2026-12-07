@@ -1,5 +1,3 @@
-import fs from 'fs/promises';
-
 import async from 'async';
 import cliState from '../cliState';
 import { getEnvInt } from '../envars';
@@ -36,12 +34,11 @@ import {
   type TraceData,
   type VarValue,
 } from '../types/index';
-import { resolveAssertionFileUrl } from '../util/functions/loadFunction';
+import { isJavascriptFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
-import { loadYaml } from '../util/yamlLoad';
 import { handleAgentRubric } from './agentRubric';
 import { handleAnswerRelevance } from './answerRelevance';
 import { AssertionsResult } from './assertionsResult';
@@ -103,6 +100,7 @@ import {
   coerceString,
   getFinalTest,
   processFileReference,
+  resolveAssertionFileUrl,
   resolveJavaScriptFileFunction,
 } from './utils';
 import { handleWebhook } from './webhook';
@@ -495,10 +493,9 @@ async function runAssertionInternal({
     applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion.weight);
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
-      const basePath = cliState.basePath || '';
-      const { filePath, functionName, language } = resolveAssertionFileUrl(renderedValue, basePath);
+      const { filePath, functionName } = resolveAssertionFileUrl(renderedValue);
 
-      if (language === 'javascript') {
+      if (isJavascriptFile(filePath)) {
         // Load errors (missing file or export) are config mistakes and still throw.
         const assertionFunction = await resolveJavaScriptFileFunction(filePath, functionName);
         try {
@@ -509,10 +506,11 @@ async function runAssertionInternal({
           );
         }
         logger.debug(`Javascript script ${filePath} output: ${valueFromScript}`);
-      } else if (language === 'python' || language === 'ruby') {
+      } else if (filePath.endsWith('.py') || filePath.endsWith('.rb')) {
         try {
-          const runScript =
-            language === 'python' ? runPython : (await import('../ruby/rubyUtils.js')).runRuby;
+          const runScript = filePath.endsWith('.py')
+            ? runPython
+            : (await import('../ruby/rubyUtils.js')).runRuby;
           valueFromScript = await runScript<ValueFromScriptType>(
             filePath,
             functionName || 'get_assert',
@@ -927,17 +925,7 @@ export async function runCompareAssertion(
   }));
 }
 
-export async function readAssertions(filePath: string): Promise<Assertion[]> {
-  try {
-    const assertions = loadYaml(await fs.readFile(filePath, 'utf-8')) as Assertion[];
-    if (!Array.isArray(assertions) || assertions[0]?.type === undefined) {
-      throw new Error('Assertions file must be an array of assertion objects');
-    }
-    return assertions;
-  } catch (err) {
-    throw new Error(`Failed to read assertions from ${filePath}:\n${err}`);
-  }
-}
+export { readAssertions } from './utils';
 
 // These exports are used by the node.js package (index.ts)
 export default {

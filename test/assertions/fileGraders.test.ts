@@ -7,6 +7,8 @@ import { runAssertion } from '../../src/assertions';
 import cliState from '../../src/cliState';
 import { createTempDir, removeTempDir } from '../util/utils';
 
+const canonicalUrl = (file: string) => decodeURIComponent(pathToFileURL(file).href);
+
 it.each([
   { format: 'native', suffix: '', score: 0.25 },
   { format: 'native', suffix: ':grade/safety', score: 0.5 },
@@ -24,10 +26,7 @@ module.exports.grade = () => 0.75;
 module.exports['grade/safety'] = () => 0.5;`,
     );
 
-    const reference =
-      format === 'canonical'
-        ? decodeURIComponent(pathToFileURL(filename).href)
-        : `file://${filename}`;
+    const reference = format === 'canonical' ? canonicalUrl(filename) : `file://${filename}`;
     const result = await cliState.withSafeMode(true, () =>
       runAssertion({
         assertion: { type: 'javascript', value: `${reference}${suffix}` },
@@ -40,7 +39,7 @@ module.exports['grade/safety'] = () => 0.5;`,
   },
 );
 
-it('reads a data file with colons in its path', async () => {
+it('reads a canonical data file URL with colons in its path', async () => {
   // On Windows the colon occurs in the drive prefix. POSIX also permits colons in filenames.
   const isWindows = process.platform === 'win32';
   const directory = createTempDir(isWindows ? 'fixtures-' : 'fixtures:');
@@ -49,7 +48,7 @@ it('reads a data file with colons in its path', async () => {
   writeFileSync(filename, 'expected output');
 
   const result = await runAssertion({
-    assertion: { type: 'equals', value: `file://${filename}` },
+    assertion: { type: 'equals', value: canonicalUrl(filename) },
     providerResponse: { output: 'expected output' },
     test: {},
   });
