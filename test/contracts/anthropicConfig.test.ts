@@ -140,6 +140,12 @@ const validMessages = [
       },
     ],
   },
+  {
+    tools: [
+      { type: 'function', function: { name: 'ping', strict: null } },
+      { type: 'function', name: 'lookup', description: null, parameters: null, strict: null },
+    ],
+  },
   { tool_choice: { type: 'function', name: 'lookup' } },
   {
     tools: [

@@ -68,16 +68,25 @@ const BuiltInTool = JsonObjectInputSchema.and(
     name: z.string(),
   }),
 );
-const OpenAiFunction = {
-  name: z.string(),
-  description: z.string().optional(),
-  parameters: JsonObjectInputSchema.optional(),
-  strict: z.boolean().optional(),
-};
-// Chat Completions nests the function; the Responses API puts its fields at the top level.
+// As in the OpenAI contract: Chat Completions nests the function, and the Responses API puts its
+// fields, which may be null, at the top level.
 const OpenAiFunctionTool = z.union([
-  z.strictObject({ type: z.literal('function'), function: z.strictObject(OpenAiFunction) }),
-  z.strictObject({ type: z.literal('function'), ...OpenAiFunction }),
+  z.strictObject({
+    type: z.literal('function'),
+    function: z.strictObject({
+      name: z.string(),
+      description: z.string().optional(),
+      parameters: JsonObjectInputSchema.optional(),
+      strict: z.boolean().nullable().optional(),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('function'),
+    name: z.string(),
+    description: z.string().nullable().optional(),
+    parameters: JsonObjectInputSchema.nullable().optional(),
+    strict: z.boolean().nullable().optional(),
+  }),
 ]);
 const ServerTool = JsonObjectInputSchema.and(
   z.object({
