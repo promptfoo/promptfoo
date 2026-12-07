@@ -5,7 +5,6 @@ import path from 'node:path';
 import { Presets, SingleBar } from 'cli-progress';
 import cliState from '../../cliState';
 import logger from '../../logger';
-import invariant from '../../util/invariant';
 import { runCommand } from '../../util/runCommand';
 import {
   createSecureTempDirectory,
@@ -159,10 +158,9 @@ export async function addVideoToBase64(
   try {
     for (const testCase of testCases) {
       try {
-        invariant(
-          testCase.vars,
-          `Video encoding: testCase.vars is required, but got ${JSON.stringify(testCase)}`,
-        );
+        if (!testCase.vars) {
+          throw new Error('Video encoding: testCase.vars is required');
+        }
 
         const originalText = String(testCase.vars[injectVar]);
         const base64Video = await videoGenerator(originalText);
