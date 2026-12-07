@@ -22,6 +22,21 @@ export interface TestWithMetadata {
   };
 }
 
+export function getPromptDisplayString(prompt: string): string {
+  try {
+    const parsedPrompt = JSON.parse(prompt);
+    if (Array.isArray(parsedPrompt)) {
+      const lastPrompt = parsedPrompt[parsedPrompt.length - 1];
+      if (typeof lastPrompt?.content === 'string' && lastPrompt.content) {
+        return lastPrompt.content;
+      }
+    }
+  } catch {
+    // Raw prompt strings are valid display input.
+  }
+  return prompt;
+}
+
 export function getStrategyIdFromTest(test: TestWithMetadata): string {
   // Check metadata directly on test
   if (test.metadata?.strategyId) {
