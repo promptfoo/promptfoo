@@ -38,7 +38,7 @@ let provider: NovaSonicProvider;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   vi.setTimerTickMode('nextTimerAsync');
-  provider = new NovaSonicProvider();
+  provider = new NovaSonicProvider(undefined, { config: { region: 'us-east-1' } });
   send.mockReset();
   vi.spyOn(BedrockRuntimeClient.prototype, 'send').mockImplementation((command) => {
     return send((command as InvokeModelWithBidirectionalStreamCommand).input.body!);
