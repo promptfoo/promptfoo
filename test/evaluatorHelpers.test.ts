@@ -1590,20 +1590,21 @@ describe('evaluatorHelpers', () => {
     });
 
     describe('Python hooks', () => {
-      const target = createMockProvider({ id: 'target' });
-      const judge = createMockProvider({ id: 'judge' });
-      const embedder = createMockProvider({ id: 'embedder' });
       const scorer = () => ({ pass: false, score: 0, reason: 'scorer ran' });
-      // A Python hook gets its context as JSON and returns parsed JSON.
+      // A Python hook gets its context as JSON and returns parsed JSON. Custom function names
+      // use the legacy convention, which passes the context after the hook name.
       const roundTrip = (edit: (value: any) => void = () => {}) =>
-        vi.mocked(transform).mockImplementation(async (_extension, input) => {
-          const value = JSON.parse(JSON.stringify(input));
+        vi.mocked(transform).mockImplementation(async (_extension, first, second) => {
+          const value = JSON.parse(JSON.stringify(typeof first === 'string' ? second : first));
           edit(value);
           return value;
         });
 
-      it('sends live providers as ids and restores them and the scorer afterwards', async () => {
+      it('sends live values as tagged stand-ins and restores them afterwards', async () => {
         roundTrip((value) => value.test.assert.unshift({ type: 'contains', value: 'x' }));
+        const target = createMockProvider({ id: 'target' });
+        const judge = createMockProvider({ id: 'judge' });
+        const embedder = createMockProvider({ id: 'embedder' });
         const test = {
           provider: target,
           options: { provider: judge },
@@ -1624,9 +1625,8 @@ describe('evaluatorHelpers', () => {
         });
 
         const sent = vi.mocked(transform).mock.calls[0][1] as { test: any };
-        expect(sent.test.provider).toBe('target');
-        expect(sent.test.options.provider).toBe('judge');
-        expect(sent.test.assert[0].assert[0].provider).toEqual({ embedding: 'embedder' });
+        expect(sent.test.provider).toEqual({ id: 'target', __promptfoo_ref: expect.any(Number) });
+        expect(sent.test.assertScoringFunction).toEqual({ __promptfoo_ref: expect.any(Number) });
         expect(out.test.provider).toBe(target);
         expect(out.test.options?.provider).toBe(judge);
         expect(out.test.assertScoringFunction).toBe(scorer);
@@ -1636,40 +1636,55 @@ describe('evaluatorHelpers', () => {
         expect(test.provider).toBe(target);
       });
 
-      it('restores graders in the suite after a beforeAll hook', async () => {
+      it('restores instances that share an id to their own tests after beforeAll', async () => {
         roundTrip((value) => value.suite.tests.reverse());
+        const first = createMockProvider({ id: 'reply' });
+        const second = createMockProvider({ id: 'reply' });
         const suite = {
-          providers: [target],
+          providers: [],
           prompts: [],
-          defaultTest: { options: { provider: judge } },
-          tests: [{ vars: { n: 1 } }, { assert: [{ type: 'llm-rubric', provider: target }] }],
+          defaultTest: { assertScoringFunction: scorer, options: { provider: 'reply' } },
+          tests: [{ provider: first }, { provider: second }],
         } as unknown as TestSuite;
 
-        const out = await runExtensionHook(['file://hooks.py:beforeAll'], 'beforeAll', { suite });
-
-        expect((out.suite.defaultTest as TestCase).options?.provider).toBe(judge);
-        expect(out.suite.tests?.[0].assert?.[0]).toMatchObject({ provider: target });
-      });
-
-      it('never swaps a provider id the config also wrote as a plain string', async () => {
-        roundTrip();
-        const out = await runExtensionHook(['file://hooks.py:beforeEach'], 'beforeEach', {
-          test: { provider: target, options: { provider: 'target' } } as TestCase,
+        const out = await runExtensionHook(['file://hooks.py:Hooks.before_all'], 'beforeAll', {
+          suite,
         });
 
-        expect(out.test.options?.provider).toBe('target');
+        expect(out.suite.tests?.map((test) => test.provider)).toEqual([second, first]);
+        expect(out.suite.tests?.[0].provider).toBe(second);
+        const defaultTest = out.suite.defaultTest as TestCase;
+        expect(defaultTest.assertScoringFunction).toBe(scorer);
+        expect(defaultTest.options?.provider).toBe('reply');
+      });
+
+      it('keeps providers the hook edited or replaced', async () => {
+        roundTrip((value) => {
+          value.test.provider.id = 'other';
+          value.test.options.provider = 'replacement';
+          delete value.test.assertScoringFunction;
+        });
+        const out = await runExtensionHook(['file://hooks.py:beforeEach'], 'beforeEach', {
+          test: {
+            provider: createMockProvider({ id: 'target' }),
+            options: { provider: createMockProvider({ id: 'judge' }) },
+            assertScoringFunction: scorer,
+          } as TestCase,
+        });
+
+        expect(out.test.provider).toEqual({ id: 'other', __promptfoo_ref: expect.any(Number) });
+        expect(out.test.options?.provider).toBe('replacement');
+        expect(out.test.assertScoringFunction).toBeUndefined();
       });
 
       it('passes live providers to JavaScript hooks unchanged', async () => {
-        const context = { test: { provider: target } as TestCase };
+        const context = { test: { provider: createMockProvider({ id: 'target' }) } as TestCase };
         await runExtensionHook(['file://hooks.js:beforeEach'], 'beforeEach', context);
 
         expect(transform).toHaveBeenCalledWith(
           'file://hooks.js:beforeEach',
           context,
-          {
-            hookName: 'beforeEach',
-          },
+          { hookName: 'beforeEach' },
           false,
         );
       });

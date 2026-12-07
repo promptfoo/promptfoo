@@ -751,9 +751,9 @@ function restorePromptFunctions(returnedPrompts: Prompt[], originalPrompts: Prom
   return restored;
 }
 
-type ProviderMapper = (provider: unknown) => unknown;
+type LiveValueMapper = (value: unknown) => unknown;
 
-function mapGraderProviders(provider: unknown, map: ProviderMapper): unknown {
+function mapGraderProviders(provider: unknown, map: LiveValueMapper): unknown {
   if (!isProviderTypeMap(provider)) {
     return map(provider);
   }
@@ -766,7 +766,7 @@ function mapGraderProviders(provider: unknown, map: ProviderMapper): unknown {
   return mapped;
 }
 
-function mapAssertionProviders(assertion: unknown, map: ProviderMapper): unknown {
+function mapAssertionProviders(assertion: unknown, map: LiveValueMapper): unknown {
   if (!assertion || typeof assertion !== 'object') {
     return assertion;
   }
@@ -779,12 +779,12 @@ function mapAssertionProviders(assertion: unknown, map: ProviderMapper): unknown
     : { ...assertion, provider: mapGraderProviders(provider, map) };
 }
 
-/** Copies a test case, passing its target provider and every grader through `map`. */
-function mapTestProviders<T>(test: T, map: ProviderMapper): T {
-  if (!test || typeof test !== 'object') {
+/** Copies a test case, passing its providers, graders and scoring function through `map`. */
+function mapTestLiveValues<T>(test: T, map: LiveValueMapper): T {
+  if (!test || typeof test !== 'object' || Array.isArray(test)) {
     return test;
   }
-  const { provider, options, assert } = test as TestCase;
+  const { provider, options, assert, assertScoringFunction } = test as TestCase;
   return {
     ...test,
     ...(provider !== undefined && { provider: map(provider) }),
@@ -793,6 +793,9 @@ function mapTestProviders<T>(test: T, map: ProviderMapper): T {
     }),
     ...(Array.isArray(assert) && {
       assert: assert.map((assertion) => mapAssertionProviders(assertion, map)),
+    }),
+    ...(assertScoringFunction !== undefined && {
+      assertScoringFunction: map(assertScoringFunction),
     }),
   };
 }
@@ -818,60 +821,40 @@ function mapHookTests<C>(hookName: string, context: C, map: <T>(test: T) => T): 
   return context;
 }
 
+const LIVE_VALUE_REF = '__promptfoo_ref';
+
 /**
  * Python hooks receive their context as JSON, which flattens live provider instances into
- * plain objects that can neither run nor be resolved, and drops functions. Send each instance
- * as its id and put it back wherever that id returns: matching by id survives a hook that
- * adds, removes or reorders tests and assertions. Ids shared by two instances, or also written
- * as plain strings, are left alone so no reference is swapped for the wrong provider.
+ * plain objects that can neither run nor be resolved, and drops functions such as a loaded
+ * scorer. Send each one as a stand-in tagged with a reference (providers keep their id and
+ * label) and put the live value back wherever its stand-in returns unchanged, so hooks can
+ * still add, remove or reorder tests and assertions. A hook that edits a stand-in's id keeps
+ * its edit.
  */
 function prepareSerializedHookContext<C>(hookName: string, context: C) {
-  const instances = new Map<string, ApiProvider>();
-  const ambiguous = new Set<string>();
-  mapHookTests(hookName, context, (test) =>
-    mapTestProviders(test, (provider) => {
-      if (typeof provider === 'string') {
-        ambiguous.add(provider);
-      } else if (isApiProvider(provider)) {
-        const id = provider.id();
-        if (instances.has(id) && instances.get(id) !== provider) {
-          ambiguous.add(id);
-        }
-        instances.set(id, provider);
-      }
-      return provider;
-    }),
-  );
-  for (const id of ambiguous) {
-    instances.delete(id);
-  }
-
-  const scorer =
-    hookName === 'beforeEach'
-      ? (context as BeforeHookContext | undefined)?.test?.assertScoringFunction
-      : undefined;
+  const live: { value: unknown; id?: string }[] = [];
+  const toStandIn = (value: unknown) => {
+    if (isApiProvider(value)) {
+      const id = value.id();
+      live.push({ value, id });
+      return { id, label: value.label, [LIVE_VALUE_REF]: live.length - 1 };
+    }
+    if (typeof value === 'function') {
+      live.push({ value });
+      return { [LIVE_VALUE_REF]: live.length - 1 };
+    }
+    return value;
+  };
+  const fromStandIn = (value: unknown) => {
+    const standIn = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+    const ref = standIn[LIVE_VALUE_REF];
+    const entry = Number.isInteger(ref) ? live[ref as number] : undefined;
+    return entry && standIn.id === entry.id ? entry.value : value;
+  };
   return {
-    input: mapHookTests(hookName, context, (test) =>
-      mapTestProviders(test, (provider) =>
-        isApiProvider(provider) && instances.get(provider.id()) === provider
-          ? provider.id()
-          : provider,
-      ),
-    ),
+    input: mapHookTests(hookName, context, (test) => mapTestLiveValues(test, toStandIn)),
     restore: <R>(returned: R): R =>
-      mapHookTests(hookName, returned, (test) => {
-        const restored = mapTestProviders(test, (provider) =>
-          typeof provider === 'string' ? (instances.get(provider) ?? provider) : provider,
-        );
-        // A loaded scoring function cannot cross JSON either; keep it unless the hook set one.
-        if (
-          typeof scorer === 'function' &&
-          (restored as TestCase | undefined)?.assertScoringFunction === undefined
-        ) {
-          return { ...restored, assertScoringFunction: scorer };
-        }
-        return restored;
-      }),
+      mapHookTests(hookName, returned, (test) => mapTestLiveValues(test, fromStandIn)),
   };
 }
 
@@ -928,12 +911,15 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
       `Running extension ${extension} for hook ${hookName} (${useNewCallingConvention ? 'new' : 'legacy'} convention)`,
     );
 
-    const { input, restore } = /\.py(:[\w$]*)?$/i.test(extension)
-      ? prepareSerializedHookContext(hookName, updatedContext)
-      : { input: updatedContext, restore: <R>(returned: R): R => returned };
+    const extensionPath = extensionHookName
+      ? extension.slice(0, -extensionHookName.length - 1)
+      : extension;
 
     let extensionReturnValue;
     try {
+      const { input, restore } = extensionPath.endsWith('.py')
+        ? prepareSerializedHookContext(hookName, updatedContext)
+        : { input: updatedContext, restore: <R>(returned: R): R => returned };
       if (useNewCallingConvention) {
         // NEW convention: fn(context, { hookName })
         // Use updatedContext so each extension sees changes from previous extensions
