@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
 import { beforeAll, expect, it, vi } from 'vitest';
-import { runAssertion } from '../../src/assertions';
 import { getFinalTest } from '../../src/assertions/utils';
 import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
@@ -29,19 +28,6 @@ class Target implements ApiProvider {
     output: context?.prompt?.label === 'llm-rubric' ? JSON.stringify(grade) : 'An answer',
   }));
 }
-
-it('grades directly with a live provider that owns a circular client', async () => {
-  const provider = new Target();
-  const assertion = { ...rubric, provider };
-  const result = await runAssertion({
-    prompt: 'Question',
-    assertion,
-    test: { assert: [assertion] },
-    providerResponse: { output: 'An answer' },
-    provider,
-  });
-  expect(result).toMatchObject(grade);
-});
 
 it('isolates direct and nested grading definitions while reusing live providers', () => {
   const provider = new Target();

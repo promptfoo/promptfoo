@@ -12,12 +12,11 @@ const azure = 'cloudflare-gateway:azure-openai:gpt-4';
 const deployment = { ...gateway, resourceName: 'resource', deploymentName: 'production' };
 
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
 async function send(id: string, config: CloudflareGatewayConfig) {
-  const transport = vi
+  using transport = vi
     .spyOn(globalThis, 'fetch')
     .mockResolvedValue(Response.json({ choices: [{ message: { content: 'Gateway reply' } }] }));
   const provider = createCloudflareGatewayProvider(id, { config });
