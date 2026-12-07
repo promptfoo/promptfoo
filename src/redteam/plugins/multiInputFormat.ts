@@ -122,7 +122,10 @@ function parsePromptBlockEntries(generatedPrompts: string): { __prompt: string }
     const block = generatedPrompts.slice(start, end);
     // "**PromptBlock:** text" closes its emphasis after the colon. Remove only as many
     // asterisks as opened it, so a payload that starts with emphasis keeps its own.
-    const openingStars = (marker[1] ?? marker[2] ?? '').trim().length;
+    // In "**1.** PromptBlock:" the label closes its own emphasis, so the marker has none.
+    const labelStars = marker[1]?.trim().length ?? 0;
+    const markerStars = marker[2]?.trim().length ?? 0;
+    const openingStars = labelStars > 0 ? Math.max(labelStars - markerStars, 0) : markerStars;
     const closingStars = new RegExp(`^\\*{0,${openingStars}}`);
     return block.replace(closingStars, '').trim();
   });
