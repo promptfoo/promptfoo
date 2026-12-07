@@ -1,5 +1,12 @@
+import {
+  isToolSet,
+  toolSetError,
+  toolSetMessage,
+} from '@promptfoo/contracts/validators/trajectoryToolSet';
 import { BaseAssertionTypesSchema } from '@promptfoo/types';
-import type { Assertion, AssertionType } from '@promptfoo/types';
+import type { Assertion, AssertionType, UnifiedConfig } from '@promptfoo/types';
+
+export { isToolSet, toolSetError, toolSetMessage };
 
 const BASE_ASSERTION_TYPE_SET = new Set<string>(BaseAssertionTypesSchema.options);
 const SPECIAL_ASSERTION_TYPES = new Set<string>(['max-score', 'select-best']);
@@ -388,7 +395,47 @@ function getTrajectoryToolSequenceValueError(value: unknown): string | undefined
   return undefined;
 }
 
+export function hasInvalidToolSet(test: unknown): boolean {
+  return (
+    isRecord(test) &&
+    Array.isArray(test.assert) &&
+    test.assert.some(
+      (assertion) =>
+        isRecord(assertion) &&
+        typeof assertion.type === 'string' &&
+        (assertion.type === 'assert-set'
+          ? hasInvalidToolSet(assertion)
+          : toolSetError({ type: assertion.type, value: assertion.value })),
+    )
+  );
+}
+
+function testsHaveInvalidToolSet(tests: unknown): boolean {
+  return Array.isArray(tests) && tests.some(hasInvalidToolSet);
+}
+
+export function configHasInvalidToolSet({
+  defaultTest,
+  tests,
+  scenarios,
+}: Partial<UnifiedConfig>): boolean {
+  return (
+    hasInvalidToolSet(defaultTest) ||
+    testsHaveInvalidToolSet(tests) ||
+    (Array.isArray(scenarios) &&
+      scenarios.some(
+        (scenario) =>
+          isRecord(scenario) &&
+          (testsHaveInvalidToolSet(scenario.config) || testsHaveInvalidToolSet(scenario.tests)),
+      ))
+  );
+}
+
 function getStructuredValueError(assertion: Assertion): string | undefined {
+  if (isToolSet(assertion.type)) {
+    return toolSetError(assertion);
+  }
+
   if (
     OPTIONAL_SQL_CONFIGURATION_TYPES.has(assertion.type) &&
     assertion.value !== undefined &&

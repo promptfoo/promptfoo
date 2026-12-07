@@ -151,6 +151,27 @@ describe('RunTestSuiteButton', () => {
     expect(button).not.toBeDisabled();
   });
 
+  it.each(['test', 'scenario config', 'scenario test'] as const)(
+    'blocks invalid tool sets in a %s before submitting an eval',
+    (placement) => {
+      const invalidTest = { assert: [{ type: 'trajectory:tool-set' as const, value: '[' }] };
+      useStore.getState().updateConfig({
+        prompts: ['prompt 1'],
+        providers: ['echo'],
+        tests: [placement === 'test' ? invalidTest : {}],
+        scenarios: [
+          {
+            config: placement === 'scenario config' ? [invalidTest] : [],
+            tests: placement === 'scenario test' ? [invalidTest] : [],
+          },
+        ],
+      });
+      renderWithProvider(<RunTestSuiteButton />);
+      expect(screen.getByRole('button', { name: 'Run Eval' })).toBeDisabled();
+      expect(screen.getByText(/array of tool names/)).toBeVisible();
+    },
+  );
+
   it('should be enabled for scalar provider, prompt, and test configs', () => {
     useStore.getState().updateConfig({
       prompts: 'file://prompt.txt',
