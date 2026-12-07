@@ -105,7 +105,7 @@ describe('Sora generation', () => {
 
   it('propagates the per-prompt credential and route across a query-authenticated gateway', async () => {
     const gateway = 'https://gateway.example/v1';
-    const provider = create({ apiBaseUrl: `${gateway}?api_key=test` });
+    const provider = create({ apiBaseUrl: `${gateway}?api_key=test`, apiKey: 'default-key' });
     const result = await provider.callApi(prompt, {
       prompt: {
         raw: prompt,
