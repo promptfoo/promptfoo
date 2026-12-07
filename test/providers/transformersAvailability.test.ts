@@ -55,9 +55,9 @@ it.each(['3.8.1', '5.0.0', 'not-a-version', null])(
 );
 
 it('reports the missing transitive runtime', async () => {
-  await expect(load('4.3.0', 'import "onnxruntime-node"')).rejects.toMatchObject({
+  await expect(load('4.3.0', 'import "./missing-runtime.mjs"')).rejects.toMatchObject({
     code: 'ERR_MODULE_NOT_FOUND',
-    message: expect.stringContaining('onnxruntime-node'),
+    message: expect.stringContaining('missing-runtime.mjs'),
   });
 });
 
@@ -73,7 +73,11 @@ it('preserves native initialization errors', async () => {
 });
 
 it('offers the local and global co-install commands for a missing SDK entry', async () => {
-  await expect(load('4.3.0', 'import "@huggingface/transformers/missing-entry"')).rejects.toThrow(
+  const source = `
+    import { createRequire } from 'node:module';
+    createRequire(import.meta.url).resolve('${name}/missing-entry', { paths: [] });
+  `;
+  await expect(load('4.3.0', source)).rejects.toThrow(
     /npm install promptfoo @huggingface\/transformers@\^4\.0\.0.*npm install -g promptfoo @huggingface\/transformers@\^4\.0\.0/,
   );
 });
