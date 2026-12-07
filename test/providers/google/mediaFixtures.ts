@@ -59,7 +59,11 @@ export function mockGoogleMedia() {
   beforeEach(() => {
     grant.mockClear();
     const restore = mockProcessEnv(
-      { GOOGLE_APPLICATION_CREDENTIALS: file('detected') },
+      {
+        GOOGLE_APPLICATION_CREDENTIALS: file('detected'),
+        gcloud_project: undefined,
+        google_cloud_project: undefined,
+      },
       { clearPrefixes: ['GEMINI_', 'PALM_', 'VERTEX_', 'GCLOUD_'] },
     );
     // Route the SDK's token exchange and authenticated requests through local HTTP fixtures.
