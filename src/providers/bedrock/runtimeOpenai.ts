@@ -1,7 +1,11 @@
 import { getEnvInt } from '../../envars';
 import { calculateOpenAIUsageCost, getBedrockGptInferenceProfile } from '../openai/billing';
 import { isGpt6Model } from '../openai/gpt6';
-import { getOpenAICacheWriteInputTokens } from '../openai/util';
+import {
+  classifyChatTokenCounts,
+  getOpenAICacheWriteInputTokens,
+  getTokenUsage,
+} from '../openai/util';
 import { getResponsesTokenUsage } from '../responses/processor';
 import { BedrockChatStreamError, collectBedrockChatStream } from './chatStream';
 import { resolveBedrockMantleRegion } from './mantle';
@@ -267,11 +271,21 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
     return body.stream && typeof data === 'string' ? collectBedrockChatStream(data) : data;
   }
 
-  protected getChatResponseErrorAccounting(error: unknown, config: OpenAiBillingConfig) {
-    if (error instanceof BedrockChatStreamError) {
-      return this.getReportedErrorAccounting(error.response, config, false);
+  protected getChatResponseErrorAccounting(
+    error: unknown,
+    config: OpenAiBillingConfig,
+    response?: OpenAiChatCompletionCostData,
+  ) {
+    const data = error instanceof BedrockChatStreamError ? error.response : response;
+    if (!data || !classifyChatTokenCounts(data.usage)) {
+      return undefined;
     }
-    return undefined;
+    const cost = this.calculateResponseCost(data, config, false);
+    return {
+      tokenUsage: getTokenUsage(data, false),
+      cached: false,
+      ...(cost === undefined ? {} : { cost }),
+    };
   }
 
   protected calculateResponseCost(
