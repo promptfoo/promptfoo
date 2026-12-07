@@ -8,7 +8,12 @@ import { expect, it, vi } from 'vitest';
 import { evaluate } from '../../src/evaluator';
 import { runExtensionHook } from '../../src/evaluatorHelpers';
 import Eval from '../../src/models/eval';
-import { type ApiProvider, ResultFailureReason, type TestSuite } from '../../src/types/index';
+import {
+  type ApiProvider,
+  ResultFailureReason,
+  type TestCase,
+  type TestSuite,
+} from '../../src/types/index';
 import { mockApiProvider, mockApiProvider2, toPrompt } from './helpers';
 import { describeEvaluator } from './lifecycle';
 
@@ -262,6 +267,58 @@ describeEvaluator('evaluator options and hooks', () => {
       }),
     );
     expect(testSuite).not.toHaveProperty('providerPromptMap');
+  });
+
+  it('resolves graders after a beforeEach hook that returns a JSON copy', async () => {
+    const target: ApiProvider = {
+      id: () => 'claude-fake-99',
+      callApi: vi.fn(async (_prompt, context) => ({
+        output:
+          context?.prompt?.label === 'llm-rubric'
+            ? JSON.stringify({ pass: true, score: 1, reason: 'Graded by the target' })
+            : 'An answer',
+      })),
+    };
+    const hookTests: TestCase[] = [];
+    // Python hooks receive the context as JSON and return a parsed copy.
+    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hookName, context) => {
+      if (hookName !== 'beforeEach') {
+        return context;
+      }
+      const copy = JSON.parse(JSON.stringify(context));
+      hookTests.push(structuredClone(copy.test));
+      copy.test.assert.unshift({ type: 'contains', value: 'answer' });
+      return copy;
+    });
+    const rubric = { type: 'llm-rubric' as const, value: 'Is an answer' };
+    const testSuite: TestSuite = {
+      providers: [target],
+      prompts: [toPrompt('Ask a question')],
+      extensions: ['file://hook.py:beforeEach'],
+      tests: [
+        {
+          options: { provider: 'claude-fake-99' },
+          assert: [
+            rubric,
+            { ...rubric, provider: 'claude-fake-99' },
+            { ...rubric, provider: { text: 'claude-fake-99' } },
+            { type: 'assert-set', assert: [{ ...rubric, provider: 'claude-fake-99' }] },
+          ],
+        },
+      ],
+    };
+
+    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
+    await evaluate(testSuite, evalRecord, {});
+    const summary = await evalRecord.toEvaluateSummary();
+
+    // The hook sees the grader ids as configured, not serialized provider instances.
+    expect(hookTests[0].options?.provider).toBe('claude-fake-99');
+    expect(hookTests[0].assert?.[1]).toEqual({ ...rubric, provider: 'claude-fake-99' });
+    expect(summary.results[0].error).toBeUndefined();
+    expect(summary.stats.successes).toBe(1);
+    // One target call, then each grader reuses the configured target instance.
+    expect(target.callApi).toHaveBeenCalledTimes(5);
   });
 
   it('retains an in-memory timeout row for afterAll and summary reads', async () => {
