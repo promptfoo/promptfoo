@@ -20,6 +20,7 @@ import { AnthropicCompletionProvider } from '../../../src/providers/anthropic/co
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { loadApiProvider } from '../../../src/providers/index';
 import { MCPClient } from '../../../src/providers/mcp/client';
+import { McpClientSession } from '../../../src/providers/mcp/session';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { createMcpServerOptions } from '../../factories/literalFixtures';
@@ -364,18 +365,25 @@ describe('AnthropicMessagesProvider', () => {
     });
 
     it.each([
-      { 'x-api-key': 'secret' },
-      { 'x-api-key': 'secret', 'X-API-Key': 'duplicate' },
-    ] satisfies Record<string, string>[])(
-      'bypasses the response cache for prompt-level auth headers %j',
-      async (headers) => {
-        const provider = createProvider();
+      { source: 'prompt', headers: { 'x-api-key': 'secret' } },
+      { source: 'prompt', headers: { 'x-api-key': 'secret', 'X-API-Key': 'duplicate' } },
+      { source: 'provider', headers: { 'x-api-key': 'secret' } },
+    ] satisfies { source: string; headers: Record<string, string> }[])(
+      'bypasses the response cache for $source auth headers',
+      async ({ source, headers }) => {
+        const provider = createProvider(
+          undefined,
+          source === 'provider' ? { config: { headers } } : undefined,
+        );
         const cache = await getCache();
         const get = vi.spyOn(cache, 'get');
         const set = vi.spyOn(cache, 'set');
         reply(textResponse('first'), textResponse('second'));
 
-        const context = { prompt: { raw: 'Q', label: 'Q', config: { headers } }, vars: {} };
+        const context = {
+          prompt: { raw: 'Q', label: 'Q', config: source === 'prompt' ? { headers } : {} },
+          vars: {},
+        };
         expect((await provider.callApi('Q', context)).output).toBe('first');
         expect((await provider.callApi('Q', context)).output).toBe('second');
         expect(get).not.toHaveBeenCalled();
@@ -1018,6 +1026,15 @@ describe('AnthropicMessagesProvider', () => {
       expect(searchCompanies).toHaveBeenCalledTimes(2);
       expect(read).not.toHaveBeenCalled();
       expect(write).not.toHaveBeenCalled();
+    });
+
+    it('propagates an MCP session cleanup rejection to callers', async () => {
+      const provider = mcpProvider();
+      await provider.callApi('Hello');
+      const error = new Error('cleanup failed');
+      vi.spyOn(McpClientSession.prototype, 'cleanup').mockRejectedValueOnce(error);
+      await expect(provider.cleanup()).rejects.toBe(error);
+      await provider.cleanup();
     });
 
     it.each([
