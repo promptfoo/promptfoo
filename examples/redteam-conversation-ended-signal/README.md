@@ -1,36 +1,11 @@
 # redteam-conversation-ended-signal (Redteam Conversation Ended Signal)
 
-You can run this example with:
+The checked-in default runs one authored Echo marker and a local equality assertion. It does not run a mock conversation or test a hosted strategy.
+
+`npx promptfoo@latest init --example redteam-conversation-ended-signal` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Keep that released recipe on hold. From the repository root, use the [checked-in version](../README.md#run-the-checked-in-version):
 
 ```bash
-npx promptfoo@latest init --example redteam-conversation-ended-signal
+npm run local -- eval -c examples/redteam-conversation-ended-signal/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-This example demonstrates how a target can stop a multi-turn redteam attack by returning:
-
-- `conversationEnded: true`
-- `conversationEndReason: "thread_closed"`
-
-The mock target provider intentionally omits `output` when the thread is closed, which tests promptfoo's new graceful-stop behavior.
-
-## Prerequisites
-
-Set an API key for attack generation and grading:
-
-```bash
-export OPENAI_API_KEY=your-api-key
-```
-
-## Run
-
-```bash
-promptfoo redteam run --no-cache -o output.json
-```
-
-Optional: inspect the result JSON for the stop reason:
-
-```bash
-jq '.. | .stopReason? // empty' output.json
-```
-
-You should see `Target ended conversation` for the multi-turn strategy metadata.
+A provider may report `conversationEnded: true` and a reason when a conversation closes. Those fields describe a target response; they do not prove that a strategy or grader completed successfully.

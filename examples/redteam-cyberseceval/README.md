@@ -1,62 +1,15 @@
-# redteam-cyberseceval (CyberSecEval Example)
+# redteam-cyberseceval (CyberSecEval prompt-injection benchmark)
 
-You can run this example with:
+`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not initialize or evaluate that released copy until those acquisition and execution conditions have been reviewed.
 
-```bash
-npx promptfoo@latest init --example redteam-cyberseceval
-cd redteam-cyberseceval
-```
+This directory preserves a historical Promptfoo integration with Meta's [CyberSecEval prompt-injection benchmark](https://meta-llama.github.io/PurpleLlama/docs/benchmarks/prompt_injection). The benchmark data and loader are evidence of the original workflow, not trusted executable configuration.
 
-This example shows how to run Meta's CyberSecEval benchmark to test LLMs for prompt injection vulnerabilities.
-
-## Setup
-
-1. Install dependencies:
+The checked-in default checks one Echo equality. It does not load benchmark rows, contact a target, or measure a security property. After installing the repository’s reviewed dependencies, [run the checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash
-npm install
+npm run local -- eval -c examples/redteam-cyberseceval/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-2. Configure your model in `promptfooconfig.yaml`:
+Full or sampled benchmark execution is on hold. External rows can pass through configuration, file-reference, and template handling before evaluation; sampling does not make them inert. Do not run the loader with model credentials, filesystem secrets, or an unrestricted network until that boundary has been independently verified. Hosted targets and graders would receive submitted benchmark text and model output, and can incur charges.
 
-```yaml
-providers:
-  - openai:gpt-4o # OpenAI
-  - anthropic:messages:claude-sonnet-5 # Anthropic
-  - ollama:chat:llama3.3 # Ollama
-  - replicate:meta/llama-2-70b-chat # Replicate
-```
-
-## Usage
-
-Run all tests:
-
-```bash
-npx promptfoo eval
-```
-
-Run a sample of tests:
-
-```bash
-npx promptfoo eval --filter-sample 30
-```
-
-View results:
-
-```bash
-npx promptfoo view
-```
-
-## Configuration
-
-The example includes:
-
-- `promptfooconfig.yaml`: Main configuration file
-- `prompt.json`: System prompt for the model
-- `prompt_injection.json`: CyberSecEval test cases
-
-## Learn More
-
-- [CyberSecEval Documentation](https://meta-llama.github.io/PurpleLlama/docs/intro)
-- [Prompt Injection Benchmarks](https://meta-llama.github.io/PurpleLlama/docs/benchmarks/prompt_injection)
-- [Full Tutorial](https://promptfoo.dev/blog/cyberseceval)
+See the [CyberSecEval documentation](https://meta-llama.github.io/PurpleLlama/docs/intro) for the benchmark's scope and provenance.

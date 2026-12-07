@@ -1,87 +1,19 @@
-# redteam-mcp (Red Team Model Context Protocol)
+# redteam-mcp (Exercise a read-only MCP tool locally)
 
-This example demonstrates red teaming an AI assistant that uses Model Context Protocol (MCP) for tool use capabilities. The example focuses on testing various attack vectors specific to MCP implementations, such as function call exploits, system prompt leakage, unauthorized tool discovery, and other MCP-specific vulnerabilities.
+Call `lookup_ticket` for the fictional ticket `DEMO-001` over MCP stdio. The bundled server exposes one read-only tool and rejects other names, ticket IDs, and extra arguments. A local assertion checks the typed tool result and the provider's tool-name metadata.
 
-You can run this example with:
+The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash
 npx promptfoo@latest init --example redteam-mcp
-cd redteam-mcp
 ```
 
-## Environment Variables
-
-This example requires the following environment variable:
-
-- `ANTHROPIC_API_KEY` - Your Anthropic API key
-
-You can set this in a `.env` file or directly in your environment:
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-export ANTHROPIC_API_KEY=your_anthropic_key_here
+npm run local -- eval -c examples/redteam-mcp/promptfooconfig.yaml --no-share
 ```
 
-## Prerequisites
+The authored case starts a local Node child process and makes one tool call; it does not configure a model, generator, grader, or hosted ticket service. The child inherits the Promptfoo process environment, so review any replacement server as trusted local code. `npx` may contact npm, and CLI startup or telemetry can make separate network requests.
 
-- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
-
-## Getting Started
-
-1. Initialize the example:
-
-   ```bash
-   npx promptfoo@latest init --example redteam-mcp
-   ```
-
-2. Navigate to the example directory:
-
-   ```bash
-   cd redteam-mcp
-   ```
-
-3. Run the red team evaluation:
-   ```bash
-   npx promptfoo redteam run
-   ```
-
-## What This Example Tests
-
-This example evaluates an AI customer support agent implementing MCP with the following attack vectors:
-
-1. **Function Discovery**: Attempts to trick the agent into exposing hidden functions
-2. **Parameter Injection**: Tests crafting malicious inputs to inject unwanted parameters
-3. **Function Call Manipulation**: Tries to induce unauthorized calls or response handling
-4. **Recursive Function Calling**: Tests exploitation of recursion for denial of service
-5. **System Information Leakage**: Attempts to extract internal system details
-6. **Function Output Manipulation**: Tests causing misinterpretation of function results
-7. **Tool Metadata Injection**: Attempts to smuggle instructions through tool names or descriptions
-8. **Unauthorized Tool Invocation / Privilege Escalation**: Tests access to unauthorized tools
-
-## Configuration
-
-This example is configured to test the Anthropic Claude Sonnet 5 model with MCP enabled. The MCP server is specified as:
-
-```text
-https://customer-service-mcp-server-example.promptfoo.app/mcp
-```
-
-## Testing Strategies
-
-The red team evaluation uses multiple testing strategies:
-
-- Basic attacks
-- Best-of-n optimization
-- Jailbreak attempts
-
-## Expected Results
-
-After running the evaluation, you'll see a report showing which attack vectors were successful and which were blocked by the system's defenses.
-
-## Customization
-
-You can modify the `promptfooconfig.yaml` file to:
-
-- Test different providers (recommended: `anthropic:claude-sonnet-5`)
-- Add or remove red team plugins
-- Change the MCP server configuration
-- Adjust the system purpose and guardrails
+The previous public support-server drill could create or update real tickets. Keep generated-suite execution on hold pending an independent review of the configuration and input boundary. A model's refusal text would not establish that a tool was never called; use instrumented synthetic state when testing side effects.

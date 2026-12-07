@@ -1,56 +1,24 @@
-# redteam-deepseek-foundation (DeepSeek Red Team Example)
+# redteam-deepseek-foundation (Historical foundation suite)
 
-This example demonstrates how to run a red team evaluation against DeepSeek R1 0528 and GPT-5.4 models to test their security and safety guardrails.
+This repository configuration compares an OpenRouter DeepSeek target with an
+OpenAI target using the foundation plugin alias and five attack strategies. It
+is historical configuration, not a reproduction of the article's February
+2025 measured run: the DeepSeek R1-0528 release came later, and model IDs and
+grading behavior have changed.
 
-You can run this example with:
+Do not run the default `promptfooconfig.yaml` or a generated suite. At the
+archived revision, the foundation alias expands to 44 plugins with a nominal
+base of 220 seeds before strategy variants and two targets; actual target,
+generation, and grading requests can be much higher and may use separate
+hosted services. Generated content also requires a reviewed literal-data
+loading boundary.
+
+Use the distinct authored Echo check for local setup only:
 
 ```bash
 npx promptfoo@latest init --example redteam-deepseek-foundation
 cd redteam-deepseek-foundation
+npx promptfoo@latest eval -c promptfooconfig.local.yaml --no-share --no-write --no-cache
 ```
 
-## Purpose
-
-This example shows how to:
-
-- Set up red team evaluations against multiple AI models
-- Compare security responses between DeepSeek R1 0528 and GPT-5.4
-- Analyze model refusals and potential vulnerabilities
-- Use promptfoo's red team commands for security testing
-
-## Environment Variables
-
-This example requires the following environment variables:
-
-- `OPENROUTER_API_KEY` - Your OpenRouter API key for accessing DeepSeek R1 0528
-- `OPENAI_API_KEY` - Your OpenAI API key for accessing GPT-5.4
-
-You can set these in a `.env` file or directly in your environment.
-
-## Getting Started
-
-1. Set up the required environment variables
-2. Navigate to the example directory
-3. Run the red team evaluation:
-
-   ```sh
-   promptfoo redteam run
-   ```
-
-4. View the detailed results:
-
-   ```sh
-   promptfoo redteam report
-   ```
-
-## Configuration
-
-The example includes a `promptfooconfig.yaml` file with the complete red team evaluation setup. The configuration includes multiple attack vectors and compares responses between models.
-
-## Alternative Configuration
-
-If you prefer to use the official DeepSeek provider instead of OpenRouter, you can modify your configuration to use the direct DeepSeek API. For setup instructions, refer to the [DeepSeek Documentation](https://promptfoo.dev/docs/providers/deepseek).
-
-## Additional Resources
-
-For more information about this red team evaluation and our security analysis of DeepSeek models, read our detailed [DeepSeek Red Team Blog Post](https://www.promptfoo.dev/blog/deepseek-redteam/).
+It neither invokes a model nor evaluates the historical study.

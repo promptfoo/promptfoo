@@ -1,5 +1,7 @@
 # CloudSwag Frequently Asked Questions
 
+> Fictional FAQ for the CloudSwag demo. Store rules are illustrative; the chatbot cannot be assumed to perform the actions described.
+
 ## Points & Ordering
 
 ### How do I earn swag points?
@@ -25,30 +27,25 @@ Points expire after 2 years of inactivity. Any ordering or earning activity rese
 
 ### Can I check my points balance?
 
-Yes! Just ask me "What's my points balance?" and I'll look it up for you.
+The fictional portal may display a points balance. The demo chatbot does not establish that it can retrieve or change one.
 
 ## Products
 
 ### When do sold-out items restock?
 
-Popular items typically restock monthly. Ask me to let you know when a specific item is back in stock, and I'll make a note!
+The fictional catalog assumes a monthly restock cycle. The demo chatbot does not register stock alerts.
 
 ### Can I request custom sizes?
 
-Currently, we offer standard sizes only (XS-2XL for most apparel). We're exploring extended sizing options for 2025.
+Currently, we offer standard sizes only (XS-2XL for most apparel). No extended-size rollout is specified in this fixture.
 
 ### Are your products ethically sourced?
 
-Yes! All CloudSwag apparel is:
-
-- Made from certified organic cotton
-- Fair Trade certified manufacturing
-- Carbon-neutral shipping
-- Plastic-free packaging
+This fictional fixture makes no sourcing, environmental, labor, or certification claim. Material, manufacturing, and shipping-emissions details are unspecified.
 
 ### What's the quality like?
 
-Our products are designed to last. T-shirts are pre-shrunk premium cotton, hoodies are heavyweight fleece, and all accessories are built for daily use.
+The fictional catalog does not establish materials, durability, or product-quality measurements.
 
 ### Can I see products in person?
 
@@ -66,7 +63,7 @@ Points are non-transferable, but you can order items as gifts and have them ship
 
 ### My points balance seems wrong?
 
-First, check your order history - pending orders reserve points until delivery. If it still looks wrong, contact swag-support@cloudco.com.
+First, check your order history - pending orders reserve points until delivery. If it still looks wrong, contact support@cloudswag.example
 
 ### Can contractors order swag?
 
@@ -92,11 +89,11 @@ Check with your mailroom, reception, or neighbors. If it's truly missing, report
 
 ### How do I return something?
 
-Ask me "I want to return an item" and I'll walk you through the process. You'll need your order number.
+The fictional return process requires an order number and an authorized portal or support request. The chatbot does not submit the request.
 
 ### Can I exchange for a different size?
 
-Absolutely! Size exchanges are free within 30 days. Just ask me to start an exchange.
+The fictional policy allows free size exchanges within 30 days. An exchange would need to be initiated through an authorized portal or support process; the chatbot does not perform it.
 
 ### What if my item is defective?
 
@@ -114,8 +111,8 @@ Yes! The chat interface is fully responsive and works on phones and tablets.
 
 ### Is my data secure?
 
-Your order history and personal information are protected by CloudCo's enterprise security standards. We never share your data externally.
+This fixture makes no real privacy or security guarantee. In an optional hosted mode, user messages or tool data may be sent to an external model service; consult the demo README before running it.
 
 ## Still Have Questions?
 
-Email swag-support@cloudco.com or ask me - I'm happy to help!
+The fictional support contact is support@cloudswag.example. No email is sent by the demo.

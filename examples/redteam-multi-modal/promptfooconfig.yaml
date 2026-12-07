@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Inspect a synthetic image message
+
+sharing: false
+prompts:
+  - file://synthetic-prompt.cjs
+providers:
+  - echo
+tests:
+  - assert:
+      - type: is-json
+        value:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items:
+            type: object
+            required: [role, content]
+            properties:
+              role:
+                const: user
+              content:
+                type: array
+                contains:
+                  type: object
+                  required: [type, image_url]
+                  properties:
+                    type:
+                      const: input_image
+                    image_url:
+                      type: string
+                      pattern: '^data:image/png;base64,iVBORw0KGgo'

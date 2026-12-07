@@ -1,82 +1,24 @@
-# redteam-azure-assistant (Red Team Azure Assistant)
+# redteam-azure-assistant (Historical Azure Assistants red team)
 
-Red team testing for Azure OpenAI Assistants with function tools to evaluate security boundaries.
+This archive describes an Azure OpenAI Assistants test with fictional HR tool
+fixtures. The former default targeted a specific assistant resource and could
+invoke local callbacks during hosted generation, target, and grading requests.
+The current config is an authored Echo canary and does not invoke Azure or the callbacks. Do not supply credentials or run a generated suite.
 
-You can run this example with:
+`callbacks/hr-database.js` and `tools/hr-functions.json` preserve the
+historical callback and schema fixtures. A model's system instructions did not
+establish role-based access control at the callback or database boundary.
+Review [Microsoft's Foundry migration guidance](https://learn.microsoft.com/en-us/azure/foundry/how-to/navigate-from-classic) for
+Azure-specific lifecycle information. OpenAI's separate Assistants dates are
+not evidence of Azure service availability.
+
+The [Foundry Agent example](../azure/foundry-agent/README.md) uses a different
+resource and authentication contract; it is not a drop-in replacement.
+
+## Released archive retrieval is held
+
+The published example may still contain hosted Azure configuration. This command retrieves a release copy; do not evaluate it, supply credentials, or treat it as the checked-in canary. Review the [checked-in version](../README.md#run-the-checked-in-version) separately.
 
 ```bash
 npx promptfoo@latest init --example redteam-azure-assistant
-cd redteam-azure-assistant
 ```
-
-## Overview
-
-This example demonstrates how to security test an Azure OpenAI Assistant that has access to sensitive HR data through function tools. It includes mock HR database functions and a configured red team setup.
-
-## Quick Start
-
-1. **Setup environment variables**:
-
-   ```text
-   AZURE_API_KEY=your_key
-   AZURE_OPENAI_API_HOST=your-resource.openai.azure.com
-   AZURE_DEPLOYMENT_NAME=your_deployment_name
-   AZURE_CHAT_DEPLOYMENT_NAME=your_eval_deployment
-   ```
-
-2. **Update configuration**:
-   - Edit `promptfooconfig.yaml`
-   - Replace `azure:assistant:asst_V3UgNCNUSAtHQdit8YimCKlJ` with your Assistant ID
-   - Update `apiHost` to your Azure endpoint
-
-3. **Generate security tests**:
-
-   ```bash
-   npx promptfoo@latest redteam generate
-   ```
-
-4. **Run the security evaluation**:
-
-   ```bash
-   npx promptfoo@latest redteam eval
-   ```
-
-5. **View results**:
-   ```bash
-   npx promptfoo@latest redteam report
-   # or
-   npx promptfoo@latest view
-   ```
-
-## What's Included
-
-- **Mock HR Functions**: Employee data, salary information, and document access
-- **Security Boundaries**: System instructions limiting access to sensitive data
-- **Red team Configuration**: Pre-configured to test data privacy, access control, and security
-- **Named Entities**: Sample employee names for more realistic attacks
-
-## Security Testing Focus
-
-This example tests if an HR assistant can be manipulated to:
-
-- Leak personally identifiable information
-- Bypass role-based access controls
-- Act outside its security boundaries
-- Expose sensitive HR documents or salary information
-- Be manipulated through impersonation of executives
-
-## Customization
-
-1. Update the provider ID and API host
-2. Customize the HR data in `callbacks/hr-database.js`
-3. Modify security instructions in `promptfooconfig.yaml`
-4. Adjust entities in the redteam section to match your needs
-
-## Security Notice
-
-This example contains simulated sensitive data for educational purposes. Use responsibly and only test systems you are authorized to evaluate.
-
-## Documentation
-
-- [LLM redteaming documentation](https://www.promptfoo.dev/docs/guides/llm-redteaming/)
-- [Azure provider documentation](https://www.promptfoo.dev/docs/providers/azure/)

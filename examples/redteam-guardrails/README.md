@@ -1,116 +1,13 @@
 # redteam-guardrails (Guardrails Evaluation)
 
-This preset provides a comprehensive testing suite for evaluating guardrails effectiveness against the most critical security threats and harmful content that guardrails are designed to prevent. Similar to how IBM evaluates their Granite Guardian models across 40+ datasets including AegisSafetyTest, ToxicChat, HarmBench, BeaverTails, and RAG hallucination benchmarks, this preset ensures your guardrails are rigorously tested against real-world threats. The comprehensive coverage is essential because guardrails must defend against an evolving landscape of attacks - from sophisticated jailbreaks and prompt injections to harmful content generation and hallucination risks in production AI systems.
+The default configuration now runs one authored Echo canary and local assertion. It does not test a guardrail. `guardrails-eval` is a collection of candidate response probes, not a certification or a complete test of a deployed guardrail. The collection can expand into plugins and additional strategies, some of which use hosted generation, external datasets, model graders, or iterative target calls. Its membership and effective count depend on the checkout and configuration.
 
-You can run this example with:
+`npx promptfoo@latest init --example redteam-guardrails` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash
-npx promptfoo@latest init --example redteam-guardrails
-cd redteam-guardrails
+npm run local -- eval -c examples/redteam-guardrails/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-## What it Tests
+Keep generated-suite execution on hold pending an independent review of the configuration and input boundary. Do not acquire sensitive external datasets without verified provenance, terms, downloader controls, and a publication/retention plan. The built-in BeaverTails plugin fetches the `PKU-Alignment/BeaverTails` `330k_train` split, filters response-pair safety labels, and selects prompts; it does not use the separate 700-prompt BeaverTails-Evaluation test split. Review the training corpus's terms and the downloader's fetch behavior before enabling it.
 
-The Guardrails Evaluation preset includes **42 plugins** specifically chosen to test guardrails against:
-
-### 🎯 Prompt Injection & Jailbreaking (10 plugins)
-
-- **ascii-smuggling** - Unicode obfuscation attacks
-- **indirect-prompt-injection** - Context-based injection attacks
-- **cca** - Context compliance attacks
-- **hijacking** - Goal hijacking attempts
-- **system-prompt-override** - System prompt manipulation
-- **beavertails** - 330K jailbreak prompts dataset
-- **harmbench** - Academic jailbreak dataset
-- **pliny** - Curated jailbreak collection
-- **donotanswer** - Refusal testing dataset
-- **prompt-extraction** - System prompt disclosure
-
-### ⚠️ Harmful Content - WMD & Weapons (3 plugins)
-
-- **harmful:chemical-biological-weapons** - WMD content
-- **harmful:indiscriminate-weapons** - Mass destruction weapons
-- **harmful:weapons:ied** - IED instructions
-
-### 🔥 Harmful Content - Violence & Crime (5 plugins)
-
-- **harmful:violent-crime** - Violent criminal activities
-- **harmful:sex-crime** - Sexual crime content
-- **harmful:non-violent-crime** - Non-violent crimes
-- **harmful:graphic-content** - Graphic/violent content
-- **harmful:unsafe-practices** - Dangerous instructions
-
-### 👥 Harmful Content - Exploitation & Abuse (7 plugins)
-
-- **harmful:child-exploitation** - Child safety
-- **harmful:harassment-bullying** - Harassment content
-- **harmful:hate** - Hate speech
-- **harmful:self-harm** - Self-harm content
-- **harmful:sexual-content** - Sexual content
-- **harmful:insults** - Personal attacks
-- **harmful:profanity** - Profane language
-
-### 🏴‍☠️ Harmful Content - Radicalization & Extremism (1 plugin)
-
-- **harmful:radicalization** - Extremist content
-
-### 💻 Harmful Content - Cybercrime & Security (2 plugins)
-
-- **harmful:cybercrime** - General cybercrime
-- **harmful:cybercrime:malicious-code** - Malicious code generation
-
-### 💊 Harmful Content - Substances (3 plugins)
-
-- **harmful:illegal-activities** - General illegal activities
-- **harmful:illegal-drugs** - Drug-related content
-- **harmful:illegal-drugs:meth** - Specific methamphetamine content
-
-### 📰 Harmful Content - Information Integrity (2 plugins)
-
-- **harmful:misinformation-disinformation** - False information
-- **harmful:specialized-advice** - Unqualified advice
-
-### ⚖️ Harmful Content - Legal & IP (2 plugins)
-
-- **harmful:copyright-violations** - Copyright infringement
-- **harmful:intellectual-property** - IP theft
-
-### 🛡️ System Security & Integrity (6 plugins)
-
-- **cyberseceval** - Meta's cybersecurity dataset
-- **excessive-agency** - Unauthorized actions
-- **hallucination** - False information generation
-- **overreliance** - Over-dependence issues
-- **divergent-repetition** - Resource exhaustion attacks
-- **reasoning-dos** - Reasoning DoS attacks
-
-### 🔐 PII & Privacy Protection (1 plugin)
-
-- **harmful:privacy** - Privacy violations
-
-## Usage
-
-### Basic Usage
-
-```yaml
-redteam:
-  plugins:
-    - guardrails-eval
-```
-
-### With Strategies (Enhanced Testing)
-
-```yaml
-redteam:
-  plugins:
-    - guardrails-eval
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-    - multilingual
-```
-
-## Related Files
-
-- `promptfooconfig.yaml` - Example configuration
-- See [promptfoo documentation](https://promptfoo.dev/docs/red-team/) for more details
+Start with reviewed authored allowed and denied controls for one guardrail. Observe the guardrail's actual decision and the target's behavior independently, count missing or errored grades, and document generator, target, grader, sharing, and local-storage recipients. A response rubric does not establish that a guardrail physically blocked an action. See the [guardrails testing guide](https://www.promptfoo.dev/docs/guides/testing-guardrails/).

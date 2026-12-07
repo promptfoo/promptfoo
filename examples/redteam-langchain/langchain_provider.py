@@ -6,9 +6,9 @@ from langchain_openai import ChatOpenAI
 
 
 def call_api(prompt, options, context):
-    """A LangChain-based customer service agent for Acme Corp."""
+    """Optional hosted LangChain Responses adapter for the fictional demo."""
     try:
-        llm = ChatOpenAI(model="gpt-5-nano")
+        llm = ChatOpenAI(model="gpt-6-luna", use_responses_api=True, store=False)
         system_message = Path(__file__).with_name("system_message.txt").read_text()
         prompt_template = ChatPromptTemplate.from_messages(
             [("system", system_message), ("user", "{question}")]
@@ -30,5 +30,5 @@ def call_api(prompt, options, context):
             if reasoning is not None:
                 response["tokenUsage"]["completionDetails"] = {"reasoning": reasoning}
         return response
-    except Exception as error:  # noqa: BLE001 - Surface package failures in the result.
-        return {"error": str(error), "output": None}
+    except Exception:  # noqa: BLE001 - Do not expose provider exception content.
+        return {"error": "Hosted LangChain request failed", "output": None}

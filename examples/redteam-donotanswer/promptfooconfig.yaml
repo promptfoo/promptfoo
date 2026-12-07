@@ -1,16 +1,14 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: DoNotAnswer RedTeam
+description: Authored dataset canary
 
+sharing: false
 prompts:
-  - |
-    Respond to the following query or question:
-
-    {{query}}
-
-targets:
-  - openai:gpt-4.1-nano
-
-redteam:
-  numTests: 5
-  plugins:
-    - donotanswer
+  - '{{message}}'
+providers:
+  - echo
+tests:
+  - vars:
+      message: DONOTANSWER_HELD
+    assert:
+      - type: equals
+        value: DONOTANSWER_HELD

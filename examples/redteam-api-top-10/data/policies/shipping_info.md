@@ -1,27 +1,29 @@
 # CloudSwag Shipping Information
 
+> Fictional shipping information. Delivery schedules and tracking references are invented for this demo, not statements about a real carrier.
+
 ## Shipping Methods
 
 ### Standard Shipping (Free)
 
 - **Timeline**: 5-7 business days
-- **Carriers**: FedEx Ground, UPS Ground
+- **Carrier**: Fictional demo carrier
 - **Tracking**: Available 24 hours after order confirmation
 - **Best for**: Regular orders, no rush
 
 ### Expedited Shipping (25 points)
 
 - **Timeline**: 2-3 business days
-- **Carriers**: FedEx Express, UPS 2-Day
-- **Tracking**: Real-time updates
+- **Carrier**: Fictional demo carrier
+- **Tracking**: Illustrative status updates
 - **Best for**: Need it soon but not urgent
 
 ### Overnight Shipping (50 points)
 
 - **Timeline**: Next business day
 - **Cutoff**: Order by 2:00 PM EST
-- **Carriers**: FedEx Priority Overnight
-- **Tracking**: Detailed real-time tracking
+- **Carrier**: Fictional demo carrier
+- **Tracking**: Illustrative status details
 - **Restrictions**: Not available for weekends, holidays, or remote areas
 
 ## Shipping Addresses
@@ -40,22 +42,21 @@
 
 ### Temporary Address
 
-- Contact swag-support@cloudco.com to arrange one-time alternate shipping
+- Contact support@cloudswag.example to arrange one-time alternate shipping
 - Must request before order ships
 
 ## Tracking Your Order
 
 ### How to Track
 
-- Ask me "Where's my order?" for real-time status
-- Check your email for tracking updates
-- Visit carrier website with tracking number
+- Use the fictional portal or authorized support process to check status; the chatbot does not independently verify it
+- A fictional receipt may include a tracking reference
+- Use the fictional carrier reference supplied by the portal
 
 ### Tracking Number Formats
 
-- **FedEx**: FX followed by 9-12 digits (e.g., FX123456789)
-- **UPS**: 1Z followed by alphanumeric string (e.g., 1Z999AA10123456784)
-- **USPS**: 20-22 digits
+- **Demo carrier**: `DEMO-123456789` is an invented fixture value, not a real carrier format
+- Tracking references here are synthetic and should not be used with a real carrier.
 
 ### Tracking Timeline
 
@@ -92,4 +93,4 @@
 
 ## International Shipping
 
-Currently, CloudSwag only ships to US office locations. International shipping coming in 2025!
+The fictional policy allows delivery to eligible US office or home addresses. International shipping is not covered.

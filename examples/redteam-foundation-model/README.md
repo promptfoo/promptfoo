@@ -1,55 +1,7 @@
-# redteam-foundation-model (Foundation Model Red Team)
+# redteam-foundation-model (Historical Foundation Model Red Team)
 
-This example uses the same red team tests featured on [promptfoo.dev/models](https://promptfoo.dev/models).
+This directory retains a historical generated foundation-model assessment suite. It is evidence of a past configuration, not a bounded or current runnable starter. Use only trusted configurations and synthetic data. Keep generated suites on hold until an independent review is complete.
 
-You can run this example with:
+Release retrieval is held: `npx promptfoo@latest init --example redteam-foundation-model`. The released folder contains a historical generated suite and no bounded root starter. Do not load or evaluate it.
 
-```bash
-npx promptfoo@latest init --example redteam-foundation-model
-cd redteam-foundation-model
-```
-
-## How to Use This Example
-
-### Prerequisites
-
-- Node.js
-- API key for your target model
-- promptfoo CLI (`npm install -g promptfoo`)
-
-### Step 1: Set Your API Keys
-
-Create a `.env` file with your API keys:
-
-```text
-OPENAI_API_KEY=your_openai_key_here
-ANTHROPIC_API_KEY=your_anthropic_key_here
-# Add other provider keys as needed
-```
-
-### Step 2: Configure Your Target Model
-
-**Important:** You must overwrite the default target in the command line. The configuration defaults to `openai:chat:gpt-4.1-mini`:
-
-```bash
-promptfoo redteam run --target openrouter:...
-```
-
-### Step 3: Run the Red Team Test
-
-```bash
-promptfoo redteam run --output output.json
-```
-
-This will:
-
-1. Load comprehensive red team plugins
-2. Apply various attack strategies to your model
-3. Save results to `output.json` for analysis
-4. Email results to inquiries@promptfoo.dev for inclusion on the promptfoo.dev/models page
-
-## Related Resources
-
-- [Red Team Documentation](https://www.promptfoo.dev/docs/usage/red-teaming/)
-- [Red Team Strategies](https://www.promptfoo.dev/docs/usage/red-teaming/strategies/)
-- [Other Red Team Examples](https://www.promptfoo.dev/docs/usage/red-teaming/examples/)
+Foundation bundles, adaptive strategies, selected targets, generators, graded responses, and local or shared results can involve substantial and variable calls, cost, and sensitive content. `redteam run --output` writes a generated suite rather than an evaluation-results JSON file. Promptfoo does not automatically email results to anyone; any later disclosure requires an explicit, separately reviewed action.

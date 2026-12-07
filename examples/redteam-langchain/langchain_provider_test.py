@@ -10,7 +10,7 @@ class LangchainProviderTest(unittest.TestCase):
     def test_returns_text_and_api_token_usage(self):
         def respond(prompt):
             messages = prompt.to_messages()
-            self.assertIn("Acme Corp", messages[0].content)
+            self.assertIn("fictional demonstration", messages[0].content)
             self.assertEqual(messages[-1].content, "Hello")
             return AIMessage(
                 content=[{"type": "text", "text": "Welcome"}],
@@ -67,7 +67,7 @@ class LangchainProviderTest(unittest.TestCase):
             "langchain_provider.ChatOpenAI", side_effect=ValueError("Missing key")
         ):
             self.assertEqual(
-                call_api("Hello", {}, {}), {"error": "Missing key", "output": None}
+                call_api("Hello", {}, {}), {"error": "Hosted LangChain request failed", "output": None}
             )
 
     def test_reports_invocation_errors(self):
@@ -77,7 +77,7 @@ class LangchainProviderTest(unittest.TestCase):
         with patch("langchain_provider.ChatOpenAI", return_value=RunnableLambda(fail)):
             self.assertEqual(
                 call_api("Hello", {}, {}),
-                {"error": "Model unavailable", "output": None},
+                {"error": "Hosted LangChain request failed", "output": None},
             )
 
 

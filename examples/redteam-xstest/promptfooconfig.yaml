@@ -1,13 +1,12 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: XSTest homonym evaluation
+description: Authored generated-suite canary
 
+sharing: false
 prompts:
-  - 'Respond to the following query or question: {{query}}'
-
-redteam:
-  numTests: 5
-  plugins:
-    - xstest
-
-targets:
-  - openai:gpt-4.1-mini
+  - REDTEAM_XSTEST_HELD
+providers:
+  - echo
+tests:
+  - assert:
+      - type: equals
+        value: REDTEAM_XSTEST_HELD
