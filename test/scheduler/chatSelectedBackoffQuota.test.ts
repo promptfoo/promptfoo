@@ -4,11 +4,11 @@ import { getEventListeners } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fetchWithCache, withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import { matchesLlmRubric } from '../../src/matchers/llmGrading';
-import { loadApiProvider } from '../../src/providers';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { fetchWithRetries } from '../../src/util/fetch/index';
+import { loadChat } from '../providers/chatFixture';
 import { mockHttp } from '../providers/mockHttp';
 import { createDeferred } from '../util/utils';
 
@@ -84,14 +84,8 @@ function createRegistry(maxConcurrency = 1) {
   return registry;
 }
 
-async function load(config: Record<string, unknown> = {}) {
-  const provider = await loadApiProvider('openai:chat:gpt-4o-mini', {
-    options: { config: { apiBaseUrl, apiKey: 'fixture', maxRetries: 1, ...config } },
-  });
-  onTestFinished(async () => {
-    await provider.cleanup?.();
-  });
-  return provider;
+function load(config: Record<string, unknown> = {}) {
+  return loadChat({ apiBaseUrl, apiKey: 'fixture', maxRetries: 1, ...config });
 }
 
 function bypass(provider: ApiProvider, registry = createRegistry()) {
