@@ -19,6 +19,11 @@ function upcoming(count: number) {
   return screen.getByRole('button', { name: new RegExp(`^Upcoming\\s*${count}$`, 'i') });
 }
 
+function upcomingCount() {
+  const button = screen.getByRole('button', { name: /^Upcoming\s*\d+$/i });
+  return Number(button.textContent?.match(/\d+/)?.[0]);
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('__SITE_BUILD_TIMESTAMP__', new Date(blackHatClose).toISOString());
@@ -33,6 +38,7 @@ afterEach(() => {
 it('updates the featured event and filtered cards at both closing instants without a reload', async () => {
   const Page = await loadPage(blackHatClose - 1000);
   render(<Page />);
+  const initialAllYearsCount = upcomingCount();
   fireEvent.click(screen.getByRole('button', { name: '2025' }));
   const cards = screen.getAllByRole('heading', { level: 3 }).length;
   expect(screen.getByRole('button', { name: 'All ' + cards })).toBeInTheDocument();
@@ -42,13 +48,12 @@ it('updates the featured event and filtered cards at both closing instants witho
   expect(screen.getByRole('heading', { name: 'SecTor 2025' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '2026' }));
   expect(screen.queryByRole('heading', { name: 'SecTor 2025' })).not.toBeInTheDocument();
-  const upcomingButton = screen.getByRole('button', { name: /^Upcoming\s*\d+$/i });
-  const initialUpcoming = Number(upcomingButton.textContent?.match(/\d+/)?.[0]);
-  expect(initialUpcoming).toBeGreaterThanOrEqual(2);
-  fireEvent.click(upcomingButton);
+  const initial2026Count = upcomingCount();
+  expect(initial2026Count).toBeGreaterThanOrEqual(2);
+  fireEvent.click(upcoming(initial2026Count));
   expect(screen.getByText('Upcoming Event')).toBeVisible();
   act(() => vi.advanceTimersByTime(1000));
-  expect(upcoming(initialUpcoming)).toBeInTheDocument();
+  expect(upcoming(initial2026Count)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: blackHat })).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Black Hat 2026' })).toBeInTheDocument();
 
@@ -58,17 +63,17 @@ it('updates the featured event and filtered cards at both closing instants witho
   expect(upcoming(0)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: defCon })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'All Years' }));
-  expect(upcoming(initialUpcoming - 1)).toBeInTheDocument();
+  expect(upcoming(initialAllYearsCount - 1)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '2026' }));
-  expect(upcoming(initialUpcoming - 1)).toBeInTheDocument();
+  expect(upcoming(initial2026Count - 1)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: defCon })).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Black Hat 2026' })).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'DEF CON 34' })).toBeInTheDocument();
 
   act(() => vi.advanceTimersByTime(defConClose - Date.now()));
-  expect(upcoming(initialUpcoming - 1)).toBeInTheDocument();
+  expect(upcoming(initial2026Count - 1)).toBeInTheDocument();
   act(() => vi.advanceTimersByTime(1));
-  expect(upcoming(initialUpcoming - 2)).toBeInTheDocument();
+  expect(upcoming(initial2026Count - 2)).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: defCon })).not.toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'DEF CON 34' })).not.toBeInTheDocument();
 
