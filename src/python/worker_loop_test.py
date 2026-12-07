@@ -944,6 +944,81 @@ atexit.register(cleanup)
             },
         )
 
+    def test_dropped_request_generators_finalize_during_the_request(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "abandoned-generators.json"
+            source = """
+import asyncio
+import atexit
+import gc
+import json
+import weakref
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+finalized = []
+
+async def call_api(prompt, options, context):
+    released = asyncio.Event()
+
+    async def values():
+        try:
+            yield "first"
+        finally:
+            await asyncio.sleep(0)
+            finalized.append(prompt)
+            released.set()
+
+    generator = values()
+    assert await generator.__anext__() == "first"
+    reference = weakref.ref(generator)
+    del generator
+    gc.collect()
+    try:
+        await asyncio.wait_for(released.wait(), timeout=2)
+        output = "released within request"
+    except asyncio.TimeoutError:
+        output = "release timed out"
+    return {
+        "output": output,
+        "reference_cleared": reference() is None,
+        "finalized": list(finalized),
+    }
+
+def cleanup():
+    state = {
+        "finalized_at_exit": list(finalized),
+        "loop_open": not loop.is_closed(),
+    }
+    loop.close()
+    Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first", "second"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {
+                        "output": "released within request",
+                        "reference_cleared": True,
+                        "finalized": completed,
+                    },
+                }
+                for completed in (["first"], ["first", "second"])
+            ],
+        )
+        self.assertEqual(
+            state,
+            {"finalized_at_exit": ["first", "second"], "loop_open": True},
+        )
+
     def test_closes_request_generators_without_closing_provider_generators(
         self,
     ) -> None:

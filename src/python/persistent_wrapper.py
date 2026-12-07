@@ -30,6 +30,7 @@ import os
 import sys
 import traceback
 import warnings
+import weakref
 
 # ============================================================================
 # OpenTelemetry Tracing Support (Optional)
@@ -49,7 +50,7 @@ _owns_worker_loop = False
 _provider_loop = None
 _request_scope = contextvars.ContextVar("promptfoo_request_scope", default=False)
 _request_tasks = set()
-_request_asyncgens = {}
+_request_asyncgens = weakref.WeakKeyDictionary()
 
 
 def _init_tracing():
