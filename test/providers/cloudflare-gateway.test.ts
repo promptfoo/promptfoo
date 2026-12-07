@@ -7,6 +7,7 @@ import { clearCache } from '../../src/cache';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import {
   CloudflareGatewayAnthropicProvider,
+  CloudflareGatewayOpenAiProvider,
   createCloudflareGatewayProvider,
 } from '../../src/providers/cloudflare-gateway';
 import { loadApiProvider, loadApiProviders } from '../../src/providers/index';
@@ -425,4 +426,153 @@ it('requires an API key before sending a gateway request with a saved Claude Cod
   } finally {
     fs.rmSync(claudeConfigDir, { recursive: true, force: true });
   }
+});
+
+it.each([
+  ['openai', {}, undefined],
+  ['groq', {}, undefined],
+  ['openai', { apiKeyEnvar: 'FAKE_CUSTOM_KEY' }, 'Bearer fake-custom-key-for-test'],
+  ['groq', { useDefaultApiKey: undefined }, 'Bearer fake-groq-key-for-test'],
+])(
+  'selects the %s route key with useDefaultApiKey: false overridden by %o',
+  async (route, keyConfig, expectedAuthorization) => {
+    const restoreEnv = mockProcessEnv({
+      OPENAI_API_KEY: 'sk-fake-openai-for-test',
+      GROQ_API_KEY: 'fake-groq-key-for-test',
+      FAKE_CUSTOM_KEY: 'fake-custom-key-for-test',
+    });
+    try {
+      const provider = new CloudflareGatewayOpenAiProvider(route, 'test-model', {
+        config: {
+          accountId: 'testAccountId',
+          gatewayId: 'testGatewayId',
+          cfAigToken: 'fake-cf-aig-token-for-test',
+          apiKeyRequired: false,
+          useDefaultApiKey: false,
+          ...keyConfig,
+        },
+      });
+      http.mockResolvedValueOnce(Response.json(chatReply));
+
+      await provider.callApi('Test prompt');
+
+      expect(http).toHaveBeenCalledOnce();
+      const headers = Object.fromEntries(http.mock.calls[0][0].headers);
+      expect(headers['cf-aig-authorization']).toBe('Bearer fake-cf-aig-token-for-test');
+      expect(headers.authorization).toBe(expectedAuthorization);
+    } finally {
+      restoreEnv();
+    }
+  },
+);
+
+it.each([
+  ['openai', 'org-fake-for-test'],
+  ['groq', undefined],
+  ['azure-openai', undefined],
+])('sends OPENAI_ORGANIZATION on the %s route only if it is OpenAI', async (route, expected) => {
+  const restoreEnv = mockProcessEnv({ OPENAI_ORGANIZATION: 'org-fake-for-test' });
+  try {
+    const provider = new CloudflareGatewayOpenAiProvider(route, 'test-model', {
+      config: {
+        ...gateway,
+        apiKey: 'testApiKey',
+        resourceName: 'my-resource',
+        deploymentName: 'my-deployment',
+      },
+    });
+    http.mockResolvedValueOnce(Response.json(chatReply));
+
+    await provider.callApi('Test prompt');
+
+    expect(http).toHaveBeenCalledOnce();
+    expect(http.mock.calls[0][0].headers.get('openai-organization') ?? undefined).toBe(expected);
+  } finally {
+    restoreEnv();
+  }
+});
+
+it('keeps the gateway token when a prompt sets its own headers', async () => {
+  const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
+    config: {
+      ...gateway,
+      apiKey: 'testApiKey',
+      cfAigToken: 'fake-cf-aig-token-for-test',
+      headers: { 'x-provider-header': 'from-provider' },
+    },
+  });
+  http.mockImplementation(async () => Response.json(anthropicReply));
+
+  await provider.callApi('Test prompt', {
+    prompt: {
+      raw: 'Test prompt',
+      label: 'Test prompt',
+      config: { headers: { 'x-prompt-header': 'from-prompt' } },
+    },
+    vars: {},
+  });
+
+  const headers = http.mock.calls[0][0].headers;
+  expect(headers.get('cf-aig-authorization')).toBe('Bearer fake-cf-aig-token-for-test');
+  expect(headers.get('x-provider-header')).toBe('from-provider');
+  expect(headers.get('x-prompt-header')).toBe('from-prompt');
+});
+
+it('does not cache gateway-token requests when a prompt sets empty headers', () =>
+  withCompletedCache(async () => {
+    const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
+      label: 'gateway-cache-test',
+      config: { ...gateway, apiKey: 'testApiKey', cfAigToken: 'fake-cf-aig-token-for-test' },
+    });
+    const create = vi
+      .spyOn(provider.anthropic.messages, 'create')
+      .mockResolvedValue(anthropicReply as any);
+    const context = {
+      prompt: { raw: 'Same prompt', label: 'Same prompt', config: { headers: {} } },
+      vars: {},
+    };
+
+    await provider.callApi('Same prompt', context);
+    const second = await provider.callApi('Same prompt', context);
+
+    expect(second.cached).toBeFalsy();
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[1][1]?.headers).toMatchObject({
+      'cf-aig-authorization': 'Bearer fake-cf-aig-token-for-test',
+    });
+  }));
+
+it('keeps the gateway credentials when a prompt sets its own headers', async () => {
+  const provider = new CloudflareGatewayOpenAiProvider('azure-openai', 'gpt-4', {
+    config: {
+      ...gateway,
+      apiKey: 'fake-azure-key-for-test',
+      cfAigToken: 'fake-cf-aig-token-for-test',
+      resourceName: 'my-resource',
+      deploymentName: 'my-deployment',
+      headers: { 'x-provider-header': 'from-provider', 'X-Tenant': 'from-provider' },
+    },
+  });
+  http.mockResolvedValueOnce(Response.json(chatReply));
+
+  await provider.callApi('Test prompt', {
+    prompt: {
+      raw: 'Test prompt',
+      label: 'Test prompt',
+      config: { headers: { 'x-prompt-header': 'from-prompt', 'x-tenant': 'from-prompt' } },
+    },
+    vars: {},
+  });
+
+  const sentHeaders = (vi.mocked(fetch).mock.calls[0][1] as { headers: Record<string, string> })
+    .headers;
+  expect(sentHeaders).toMatchObject({
+    'api-key': 'fake-azure-key-for-test',
+    'cf-aig-authorization': 'Bearer fake-cf-aig-token-for-test',
+    'x-provider-header': 'from-provider',
+    'x-prompt-header': 'from-prompt',
+    'x-tenant': 'from-prompt',
+  });
+  // A prompt header replaces a provider header of the same name in any letter case.
+  expect(sentHeaders).not.toHaveProperty('X-Tenant');
 });
