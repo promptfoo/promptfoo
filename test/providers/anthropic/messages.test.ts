@@ -4948,26 +4948,6 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.guardrails).toBeUndefined();
     });
 
-    it('preserves partial text and classifier signals on fresh and cached refusals with null details', async () => {
-      enableCache();
-      const provider = createProvider('claude-sonnet-4-6', { config: {} });
-      const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Partial response' }],
-        stop_reason: 'refusal',
-        stop_details: null,
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-      const expected = {
-        output: 'Partial response',
-        isRefusal: true,
-        finishReason: 'content_filter',
-        guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
-      };
-      await expect(provider.callApi('Hello')).resolves.toMatchObject(expected);
-      await expect(provider.callApi('Hello')).resolves.toMatchObject({ ...expected, cached: true });
-      expect(create).toHaveBeenCalledOnce();
-    });
-
     it('should include guardrails in cached response when stop_reason is refusal', async () => {
       const provider = createProvider('claude-sonnet-4-6', { config: {} });
       vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({

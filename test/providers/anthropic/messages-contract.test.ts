@@ -25,8 +25,8 @@ const text = (text: string) => ({ type: 'text', text });
 const send = vi.fn<(request: Request) => Promise<Response>>();
 
 function reply(
-  content: ReturnType<typeof text> | typeof grade,
-  overrides: { model?: string; stop_reason?: string } = {},
+  content: object,
+  overrides: { model?: string; stop_reason?: string; stop_details?: object | null } = {},
 ) {
   send.mockResolvedValueOnce(
     Response.json({
@@ -34,7 +34,7 @@ function reply(
       type: 'message',
       role: 'assistant',
       model: servedModel,
-      content: [content],
+      content: Array.isArray(content) ? content : [content],
       stop_reason: 'end_turn',
       stop_sequence: null,
       usage: { input_tokens: 4, output_tokens: 1 },
@@ -169,23 +169,43 @@ it('requires an API key before sending a gateway request with a saved Claude Cod
   expect(send).not.toHaveBeenCalled();
 });
 
-it('keeps the served model on fresh and cached Messages replies', async () => {
-  const provider = new AnthropicMessagesProvider(alias, { config: { stream: false } });
-  reply(text('Paris'));
-  await withCacheNamespace(randomUUID(), () =>
-    withCacheEnabled(true, async () => {
-      const fresh = await provider.callApi('Capital of France?');
-      const cached = await provider.callApi('Capital of France?');
-      expect(cached.cached).toBe(true);
-      for (const response of [fresh, cached]) {
-        expect(response.output).toBe('Paris');
-        expect(response.metadata).toEqual({ model: servedModel });
-      }
-    }),
-  );
-  expect(send).toHaveBeenCalledOnce();
-  expect(await send.mock.calls[0][0].json()).toMatchObject({ model: alias, stream: false });
-});
+const refusal = 'Content refused by Anthropic safety filters';
+
+it.each([
+  {
+    stop_reason: 'end_turn',
+    output: 'Paris',
+    expected: { finishReason: 'stop' },
+  },
+  {
+    stop_reason: 'refusal',
+    output: 'Partial response',
+    expected: {
+      finishReason: 'content_filter',
+      isRefusal: true,
+      guardrails: { flagged: true, reason: refusal },
+    },
+  },
+])(
+  'keeps the text, served model and $stop_reason signals on a cache hit',
+  async ({ stop_reason, output, expected }) => {
+    const provider = new AnthropicMessagesProvider(alias, { config: { stream: false } });
+    reply(text(output), { stop_reason, stop_details: null });
+    await withCacheNamespace(randomUUID(), () =>
+      withCacheEnabled(true, async () => {
+        const fresh = await provider.callApi('Capital of France?');
+        const cached = await provider.callApi('Capital of France?');
+        expect(cached.cached).toBe(true);
+        for (const response of [fresh, cached]) {
+          expect(response.metadata).toEqual({ model: servedModel });
+          expect(response).toMatchObject({ output, ...expected });
+        }
+      }),
+    );
+    expect(send).toHaveBeenCalledOnce();
+    expect(await send.mock.calls[0][0].json()).toMatchObject({ model: alias, stream: false });
+  },
+);
 
 it.each([undefined, ''])('omits metadata when the served model is %j', async (model) => {
   const provider = new AnthropicMessagesProvider(alias);
@@ -219,4 +239,58 @@ it('keeps the model and file references when the grader unwraps a parent verdict
   using parent = vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi');
   parent.mockResolvedValueOnce({ output: JSON.stringify(grade), metadata });
   expect(await provider.callApi('Grade')).toEqual({ output: verdict, metadata });
+});
+
+const refusalReason = refusal + ' — category: general_harms — explanation: Declined by classifier';
+const partialGrade = { ...grade, input: { pass: true } };
+it.each([
+  {
+    stop_reason: 'tool_use',
+    content: grade,
+    expected: { output: verdict },
+  },
+  {
+    stop_reason: 'max_tokens',
+    content: partialGrade,
+    expected: {
+      output: JSON.stringify(partialGrade),
+      error: expect.stringContaining('incomplete grade_output call'),
+    },
+  },
+  {
+    stop_reason: 'refusal',
+    stop_details: {
+      type: 'refusal',
+      category: 'general_harms',
+      explanation: 'Declined by classifier',
+    },
+    content: [],
+    expected: {
+      error: refusalReason,
+      isRefusal: true,
+      finishReason: 'content_filter',
+      guardrails: { flagged: true, reason: refusalReason },
+    },
+  },
+])(
+  'reports the grader outcome, usage and cost for $stop_reason',
+  async ({ content, expected, ...stop }) => {
+    const provider = new AnthropicLlmRubricProvider(alias);
+    reply(content, stop);
+    const result = await provider.callApi('Grade this output');
+    expect(result).toMatchObject({
+      ...expected,
+      metadata: { model: servedModel },
+      tokenUsage: { prompt: 4, completion: 1, total: 5 },
+    });
+    expect(result.cost).toBeGreaterThan(0);
+  },
+);
+
+it('preserves the API error and request count from a failed grading call', async () => {
+  const provider = new AnthropicLlmRubricProvider(alias);
+  const failure = { error: 'API call error: 529 overloaded', tokenUsage: { numRequests: 1 } };
+  using parent = vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi');
+  parent.mockResolvedValueOnce(failure);
+  expect(await provider.callApi('Grade')).toEqual(failure);
 });

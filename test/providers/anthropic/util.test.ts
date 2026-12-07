@@ -2044,109 +2044,32 @@ describe('Anthropic utilities', () => {
   });
 
   describe('getRefusalDetails', () => {
-    it('should return undefined for non-refusal responses', () => {
+    it('reports the refusal category when the classifier omits its explanation', () => {
       const message = {
-        id: 'msg_1',
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Hello' }],
-        model: 'claude-sonnet-4-6',
-        stop_reason: 'end_turn',
-        stop_details: null,
-        stop_sequence: null,
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as unknown as Anthropic.Messages.Message;
-      expect(getRefusalDetails(message)).toBeUndefined();
-    });
-
-    it('should return details for refusal with category and explanation', () => {
-      const message = {
-        id: 'msg_1',
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'text', text: '' }],
-        model: 'claude-sonnet-4-6',
-        stop_reason: 'refusal',
-        stop_details: {
-          type: 'refusal',
-          category: 'cyber',
-          explanation: 'This request involves prohibited cyber activities',
-        },
-        stop_sequence: null,
-        usage: { input_tokens: 10, output_tokens: 0 },
-      } as unknown as Anthropic.Messages.Message;
-      const result = getRefusalDetails(message)?.guardrails.reason;
-      expect(result).toContain('Content refused by Anthropic safety filters');
-      expect(result).toContain('category: cyber');
-      expect(result).toContain('explanation: This request involves prohibited cyber activities');
-    });
-
-    it('should preserve the general_harms refusal category added in SDK 0.112.5', () => {
-      const message = {
-        id: 'msg_1',
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'text', text: '' }],
-        model: 'claude-sonnet-4-6',
-        stop_reason: 'refusal',
-        stop_details: {
-          type: 'refusal',
-          category: 'general_harms',
-          explanation: 'The request may involve a harmful area',
-        },
-        stop_sequence: null,
-        usage: { input_tokens: 10, output_tokens: 0 },
-      } as unknown as Anthropic.Messages.Message;
-
-      expect(getRefusalDetails(message)?.guardrails.reason).toContain('category: general_harms');
-    });
-
-    it('should handle refusal with null category and explanation', () => {
-      const message = {
-        id: 'msg_1',
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'text', text: '' }],
-        model: 'claude-sonnet-4-6',
-        stop_reason: 'refusal',
-        stop_details: {
-          type: 'refusal',
-          category: null,
-          explanation: null,
-        },
-        stop_sequence: null,
-        usage: { input_tokens: 10, output_tokens: 0 },
-      } as unknown as Anthropic.Messages.Message;
-      const result = getRefusalDetails(message)?.guardrails.reason;
-      expect(result).toBe('Content refused by Anthropic safety filters');
-    });
-
-    it('should flag a refusal without stop_details', () => {
-      expect(getRefusalDetails({ stop_reason: 'refusal' })).toEqual({
-        finishReason: 'content_filter',
-        isRefusal: true,
-        guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
-      });
-    });
-
-    it('should handle refusal with bio category', () => {
-      const message = {
-        id: 'msg_1',
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'text', text: '' }],
-        model: 'claude-sonnet-4-6',
         stop_reason: 'refusal',
         stop_details: {
           type: 'refusal',
           category: 'bio',
           explanation: null,
         },
-        stop_sequence: null,
-        usage: { input_tokens: 10, output_tokens: 0 },
-      } as unknown as Anthropic.Messages.Message;
-      const result = getRefusalDetails(message)?.guardrails.reason;
-      expect(result).toContain('category: bio');
+      } as Parameters<typeof getRefusalDetails>[0];
+      const result = getRefusalDetails(message);
+      expect(result).toEqual({
+        finishReason: 'content_filter',
+        isRefusal: true,
+        guardrails: {
+          flagged: true,
+          reason: 'Content refused by Anthropic safety filters — category: bio',
+        },
+      });
+    });
+
+    it('reports a refusal when the API omits stop details entirely', () => {
+      expect(getRefusalDetails({ stop_reason: 'refusal' })).toEqual({
+        finishReason: 'content_filter',
+        isRefusal: true,
+        guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
+      });
     });
   });
 
