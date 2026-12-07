@@ -1054,4 +1054,73 @@ describe('QuiverAI Provider', () => {
       expect(provider.id()).toBe('my-custom-id');
     });
   });
+
+  describe('callApi - cancellation', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('should pass the abort signal to fetchWithCache when not streaming', async () => {
+      vi.mocked(fetchWithCache).mockResolvedValue({
+        data: makeSvgResponse(['<svg>ok</svg>']),
+        cached: false,
+        status: 200,
+        statusText: 'OK',
+      } as any);
+      const controller = new AbortController();
+
+      const provider = createProvider({ stream: false });
+      await provider.callApi('test', undefined, { abortSignal: controller.signal });
+
+      expect(vi.mocked(fetchWithCache).mock.calls[0][1]!.signal).toBe(controller.signal);
+    });
+
+    it('should abort the streaming request when the abort signal fires', async () => {
+      vi.mocked(fetchWithProxy).mockResolvedValue({
+        ok: true,
+        body: createSSEStream(
+          'data: {"type":"content","id":"r1","svg":"<svg>ok</svg>"}\n\ndata: [DONE]\n\n',
+        ),
+      } as any);
+      const controller = new AbortController();
+
+      const provider = createProvider();
+      await provider.callApi('test', undefined, { abortSignal: controller.signal });
+      const requestSignal = vi.mocked(fetchWithProxy).mock.calls[0][1]!.signal!;
+      controller.abort();
+
+      expect(requestSignal.aborted).toBe(true);
+    });
+
+    it('should stop waiting to retry a 429 when the abort signal fires', async () => {
+      vi.useFakeTimers();
+      vi.mocked(fetchWithProxy)
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 429,
+          headers: new Headers({ 'retry-after': '1' }),
+          json: () => Promise.resolve({ code: 'rate_limit_exceeded', message: 'Slow down' }),
+        } as any)
+        .mockResolvedValueOnce({
+          ok: true,
+          body: createSSEStream(
+            'data: {"type":"content","id":"r1","svg":"<svg>ok</svg>"}\n\ndata: [DONE]\n\n',
+          ),
+        } as any);
+      const controller = new AbortController();
+
+      const provider = createProvider();
+      const promise = provider.callApi('test', undefined, { abortSignal: controller.signal });
+      const settled = promise.then(
+        () => 'resolved',
+        () => 'rejected',
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(await settled).toBe('rejected');
+      expect(fetchWithProxy).toHaveBeenCalledTimes(1);
+    });
+  });
 });
