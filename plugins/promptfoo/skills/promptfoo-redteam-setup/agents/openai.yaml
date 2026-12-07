@@ -1,7 +1,7 @@
 interface:
   display_name: 'Promptfoo Redteam Setup'
-  short_description: 'Plan red team scans from endpoints or code'
-  default_prompt: 'Use $promptfoo-redteam-setup to create a focused red team config from a live endpoint, OpenAPI spec, or code.'
+  short_description: 'Plan red team scans with saved or local targets'
+  default_prompt: 'Use $promptfoo-redteam-setup to resolve my target and create a focused red team config from the app or docs.'
 
 policy:
   allow_implicit_invocation: true

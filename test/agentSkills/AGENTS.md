@@ -56,7 +56,7 @@ done
 For bundle behavior changes, also run a live Promptfoo skill eval with positive
 and near-miss routing prompts, following `site/docs/guides/test-agent-skills.md`.
 
-## Enterprise target discovery eval
+## Enterprise target discovery and redteam routing evals
 
 Run from the repo root with a model API key available to the Codex SDK. This
 optional eval sends synthetic project and skill content to the model. It runs
@@ -70,6 +70,7 @@ cp -R "$fixture/project" "$SKILL_EVAL_DIR/project"
 mkdir -p "$SKILL_EVAL_DIR/project/.agents" "$SKILL_EVAL_DIR/codex-home"
 cp -R plugins/promptfoo/skills "$SKILL_EVAL_DIR/project/.agents/"
 npm run local -- eval -c "$fixture/promptfooconfig.yaml" --no-cache --no-share --no-write -o "$SKILL_EVAL_DIR/output.json"
+npm run local -- eval -c test/fixtures/agent-skills/redteam-setup-routing/promptfooconfig.yaml --no-cache --no-share --no-write -o "$SKILL_EVAL_DIR/routing.json"
 ```
 
 Check each skill read and proposed MCP request, including the reason for any

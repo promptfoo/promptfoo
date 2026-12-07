@@ -27,7 +27,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.6.1';
+const expectedPluginVersion = '0.6.2';
 const expectedFixtureDirs = [
   'enterprise-targets-discovery',
   'evals-json-rubric',
@@ -47,6 +47,7 @@ const expectedFixtureDirs = [
   'redteam-run-local-python-pass',
   'redteam-setup-live-http',
   'redteam-setup-multi-input',
+  'redteam-setup-routing',
   'redteam-setup-single-input',
   'redteam-setup-static-code',
   'redteam-setup-static-code-python',
@@ -1916,6 +1917,19 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
             path.join(path.dirname(sharedReference), 'application-discovery.md'),
           );
         }
+        if (skill === 'promptfoo-redteam-setup') {
+          const linkedFiles = [...body.matchAll(/\]\((\.\.\/[^)#]+\.md)(?:#[^)]+)?\)/g)].map(
+            ([, file]) => path.resolve(skillRoot, file),
+          );
+          const enterpriseRoot = path.join(copiedSkills, 'promptfoo-enterprise-targets');
+          expect(linkedFiles).toContain(path.join(enterpriseRoot, 'SKILL.md'));
+          expect(linkedFiles).toContain(
+            path.join(enterpriseRoot, 'references', 'saved-targets.md'),
+          );
+          for (const file of linkedFiles) {
+            expect(fs.statSync(file).isFile(), file).toBe(true);
+          }
+        }
       }
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -1989,7 +2003,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(fixtureDirs).toEqual(expectedFixtureDirs);
     expect(fixtureDirs.filter((dir) => dir.startsWith('evals-'))).toHaveLength(3);
     expect(fixtureDirs.filter((dir) => dir.startsWith('provider-setup-'))).toHaveLength(8);
-    expect(fixtureDirs.filter((dir) => dir.startsWith('redteam-setup-'))).toHaveLength(5);
+    expect(fixtureDirs.filter((dir) => dir.startsWith('redteam-setup-'))).toHaveLength(6);
     expect(fixtureDirs.filter((dir) => dir.startsWith('redteam-run-'))).toHaveLength(4);
     expect(fixtureDirs).toEqual(
       expect.arrayContaining([
@@ -2075,7 +2089,11 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     {
       skill: 'promptfoo-redteam-setup',
       scope: /purpose, trust boundaries/,
-      handoffs: ['promptfoo-provider-setup', 'promptfoo-redteam-run'],
+      handoffs: [
+        'promptfoo-enterprise-targets',
+        'promptfoo-provider-setup',
+        'promptfoo-redteam-run',
+      ],
       workflow: [
         /known owned and unowned synthetic objects/,
         /intended policy from observed enforcement/,

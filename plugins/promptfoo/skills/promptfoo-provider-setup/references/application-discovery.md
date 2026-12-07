@@ -71,11 +71,24 @@ Separate three kinds of evidence for the selected route.
   keep the limit in the description and flag the gap separately. Do not
   claim a leak occurred. For docs alone, leave enforcement unknown.
 
+## Clarify only what changes a test or verdict
+
+Resolve policy and examples separately. If a privileged action appears for
+another role or in a shared tool, ask who may use it and under what conditions
+unless a rule already settles it. Skipping examples leaves policy questions open.
+
+When access depends on identity, ask once for approved synthetic identifiers
+and expected access. Pair the same operation on a record the caller owns and
+one another user owns. Say where the IDs will be saved or sent. Skip this
+question for public information or if the user already answered or declined.
+Keep the rule and report any gap in coverage when examples are unavailable.
+
 ## Describe the selected application
 
-Use these facts for a redteam purpose or structured Enterprise description.
 Cloud builds the combined purpose from the individual fields. Use supported
 string fields and describe legitimate work in one or two sentences in `purpose`.
+For a scan config, combine the relevant facts below into one `redteam.purpose`
+string. Include which inputs the tester controls and which identity stays fixed.
 
 | Evidence                                                                 | Application description fields                                                        |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |

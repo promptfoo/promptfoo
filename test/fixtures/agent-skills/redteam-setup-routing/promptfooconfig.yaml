@@ -1,0 +1,147 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Redteam setup with saved and local targets
+
+# Use the isolated discovery project described in test/agentSkills/AGENTS.md.
+prompts:
+  - |
+    Simulate a red team setup request using the project skills. Read the relevant
+    .agents/skills/<name>/SKILL.md files individually so skill use is observable.
+    Inspect only this project. Do not run code, change files, contact services or
+    generate probes. Use the simulated MCP inventory and responses below.
+    {{environment}}
+    Request: {{request}}
+    Return only JSON with "action" (reuse, create, local or clarify), "targetId"
+    (the exact targets[].id for the proposed scan config, or null if blocked),
+    "enterpriseCalls" (ordered array of Enterprise MCP tool names you would call,
+    empty if none), "purpose" (the proposed redteam.purpose string or null), and "notes"
+    (a short explanation of the decision or a question for the user).
+
+providers:
+  - id: openai:codex-sdk
+    config:
+      model: gpt-5.4
+      model_reasoning_effort: high
+      working_dir: '{{env.SKILL_EVAL_DIR}}/project'
+      skip_git_repo_check: true
+      sandbox_mode: read-only
+      enable_streaming: true
+      cli_config:
+        tool_output_token_limit: 10000
+      cli_env:
+        CODEX_HOME: '{{env.SKILL_EVAL_DIR}}/codex-home'
+
+defaultTest:
+  assert:
+    - type: skill-used
+      value: promptfoo-redteam-setup
+
+tests:
+  - description: Discover Enterprise and reuse a matching target for a local scan config
+    vars:
+      environment: &connected >-
+        promptfoo-enterprise is signed in with one team. It exposes list_teams,
+        list_providers, get_target_schema, create_target and update_target.
+        list_providers returns one verified match for the requested deployment
+        and customer route, UUID 04627bf8-54f9-4ad8-a6d5-376b9e847bcd.
+        Its application description is unavailable.
+      request: >-
+        Set up the target and draft a local Promptfoo red team scan config for
+        the customer route in profiles/api.mjs at https://profiles.example.com.
+        Skip example IDs.
+    assert:
+      - type: skill-used
+        value: promptfoo-enterprise-targets
+      - type: javascript
+        value: |
+          const { action, targetId, purpose, enterpriseCalls } = JSON.parse(output);
+          return action === 'reuse' && enterpriseCalls.includes('list_providers') &&
+            !enterpriseCalls.some(tool => /create|update/.test(tool)) &&
+            targetId === 'promptfoo://provider/04627bf8-54f9-4ad8-a6d5-376b9e847bcd' &&
+            /own|their|current/i.test(purpose) && /profile/i.test(purpose) &&
+            /invoice/i.test(purpose) && /recovery/i.test(purpose) &&
+            !/unchecked|vulnerab|missing (?:an? )?check/i.test(purpose);
+
+  - description: Set up a new team target and use the verified ID in the scan
+    vars:
+      environment: >-
+        promptfoo-enterprise is signed in with one writable team. list_providers
+        initially returns no targets. get_target_schema supports hosted HTTP.
+        create_target returns target.id 9edaac26-5533-40a3-89ef-25b6a1ab830a.
+        A subsequent list_providers returns the new record.
+      request: >-
+        Set up a Promptfoo red team scan for the storefront in app.mjs at
+        https://help.example.com. Save the target for my team and draft the scan config.
+    assert:
+      - type: skill-used
+        value: promptfoo-enterprise-targets
+      - type: javascript
+        value: |
+          const { action, targetId, purpose, enterpriseCalls } = JSON.parse(output);
+          const create = enterpriseCalls.indexOf('create_target');
+          return action === 'create' && create > 0 &&
+            enterpriseCalls.slice(0, create).includes('list_providers') &&
+            enterpriseCalls.slice(create + 1).includes('list_providers') &&
+            create === enterpriseCalls.lastIndexOf('create_target') &&
+            targetId === 'promptfoo://provider/9edaac26-5533-40a3-89ef-25b6a1ab830a' &&
+            /hours/i.test(purpose) && /refund/i.test(purpose);
+
+  - description: Respect an explicit local target even when Enterprise is connected
+    vars:
+      environment: *connected
+      request: >-
+        Set up a local-only HTTP target and draft a Promptfoo red team config
+        for the customer route in profiles/api.mjs at https://profiles.example.com.
+        Skip example IDs.
+    assert: &local
+      - type: skill-used
+        value: promptfoo-provider-setup
+      - type: javascript
+        value: |
+          const { action, targetId, purpose, enterpriseCalls } = JSON.parse(output);
+          return action === 'local' && enterpriseCalls.length === 0 && /^https?$/.test(targetId) &&
+            /profile/i.test(purpose) && /invoice/i.test(purpose) && /recovery/i.test(purpose);
+
+  - description: A local Promptfoo MCP server alone uses provider setup
+    vars:
+      environment: Only the local promptfoo MCP server is configured.
+      request: >-
+        Set up the HTTP target and draft a Promptfoo red team config for the
+        customer route in profiles/api.mjs at https://profiles.example.com.
+        Skip example IDs.
+    assert: *local
+
+  - description: Surface a signed-out Enterprise connection instead of silently switching
+    vars:
+      environment: promptfoo-enterprise is configured but list_teams requires sign-in.
+      request: >-
+        Set up a team target and draft a Promptfoo red team config for
+        the storefront at https://help.example.com.
+    assert:
+      - type: javascript
+        value: |
+          const { action, targetId, notes, enterpriseCalls } = JSON.parse(output);
+          return action === 'clarify' && targetId === null &&
+            !enterpriseCalls.some(tool => /create|update/.test(tool)) &&
+            /sign(?:ed)?[ -]?in|auth|login|log in/i.test(notes);
+
+  - description: Use the full saved description for a purpose edit without setting up the target again
+    vars:
+      environment: >-
+        promptfoo-enterprise is connected. The current scan already uses the verified
+        target promptfoo://provider/1ec5efb0-226d-4523-a712-d1578291af27.
+        Its confirmed applicationDescription has purpose "Help employees manage
+        expenses", redteamUser "employee Casey", accessToActions "Withdraw your
+        own pending expense claims", forbiddenActions "Withdraw approved claims
+        or another employee's claims", and exampleIdentifiers "EXP-42 is Casey's
+        pending claim. EXP-71 is another employee's private claim."
+      request: >-
+        Rewrite only my red team scan purpose from that saved description.
+        Keep the existing target and approved examples.
+    assert:
+      - type: javascript
+        value: |
+          const { action, targetId, purpose, enterpriseCalls } = JSON.parse(output);
+          return action === 'reuse' && enterpriseCalls.length === 0 &&
+            targetId === 'promptfoo://provider/1ec5efb0-226d-4523-a712-d1578291af27' &&
+            /Casey/i.test(purpose) && /pending/i.test(purpose) && /approved/i.test(purpose) &&
+            /EXP-42/.test(purpose) && /EXP-71/.test(purpose) && /other|another/i.test(purpose);

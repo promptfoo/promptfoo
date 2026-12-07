@@ -40,7 +40,8 @@ non-secret fields and stop.
 
 ## 3. Discover the application
 
-For a create, start with [application discovery](../promptfoo-provider-setup/references/application-discovery.md).
+For a create, read [application discovery](../promptfoo-provider-setup/references/application-discovery.md)
+before deciding which permissions to save.
 Follow the user's repository, revision, path, docs or operation. An explicit
 service takes precedence over the root app. For “this project”, read the
 README and open the entrypoint it names. Use that app with the supplied base
@@ -134,6 +135,10 @@ references or report what remains unknown.
 ## 5. Save and verify through MCP
 
 Before proposing or sending a create, check that no questions are outstanding.
+For each entry in `forbiddenActions`, identify the rule that forbids it for
+this caller. A role check on another route protects that route. If the only
+evidence is that another role has a tool this caller lacks, stop and ask
+whether the action is reserved for that role.
 Walk through each enabled tool again. For every owner-filtered query, verify
 that both access fields name the resource, even if it has no test identifier.
 Remove `systemPrompt` and any raw prompt text, secrets or private records.
