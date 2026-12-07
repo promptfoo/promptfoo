@@ -1,9 +1,15 @@
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+import { Command } from 'commander';
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { importCommand } from '../../src/commands/import';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import * as ids from '../../src/util/createHash';
 import { deleteAllEvals, writeResultsToDatabase } from '../../src/util/database';
 import { createEvaluateSummaryV2 } from '../factories/eval';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 const first = new Date('2026-01-01T00:00:00.001Z');
 const next = new Date('2026-01-01T00:00:00.002Z');
@@ -50,6 +56,28 @@ it.each([
     }
   },
 );
+
+it('retries a generated ID collision on import --new-id for a legacy table', async () => {
+  const dir = createTempDir();
+  const exitCode = process.exitCode;
+  onTestFinished(() => {
+    process.exitCode = exitCode;
+    removeTempDir(dir);
+  });
+  const file = path.join(dir, 'legacy.json');
+  const original = await Eval.create(originalConfig, [], { createdAt: first });
+  const results = createEvaluateSummaryV2({ timestamp: next.toISOString() });
+  writeFileSync(file, JSON.stringify({ evalId: original.id, config: newConfig, results }));
+
+  const program = new Command();
+  importCommand(program);
+  await program.parseAsync(['import', file, '--new-id'], { from: 'user' });
+
+  expect(await Eval.getMany()).toMatchObject([
+    { createdAt: next.getTime(), config: newConfig },
+    { id: original.id, createdAt: first.getTime(), config: originalConfig },
+  ]);
+});
 
 it('keeps a copy distinct when its generated ID matches its source', async () => {
   vi.useFakeTimers({ toFake: ['Date'], now: first });

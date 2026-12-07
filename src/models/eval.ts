@@ -119,7 +119,7 @@ export async function insertEval(
   for (let attempt = 0; attempt < MAX_EVAL_ID_ATTEMPTS; attempt++) {
     const id = createEvalId(createdAt);
     const { rowsAffected } = await insert(id).onConflictDoNothing({ target: evalsTable.id });
-    if (rowsAffected > 0) {
+    if (rowsAffected !== 0) {
       return id;
     }
   }
