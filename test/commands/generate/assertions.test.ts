@@ -1,10 +1,14 @@
 import fs from 'fs';
 
+import { Command } from 'commander';
 import * as yaml from 'js-yaml';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { synthesizeFromTestSuite } from '../../../src/assertions/synthesis';
 import { disableCache } from '../../../src/cache';
-import { doGenerateAssertions } from '../../../src/commands/generate/assertions';
+import {
+  doGenerateAssertions,
+  generateAssertionsCommand,
+} from '../../../src/commands/generate/assertions';
 import telemetry from '../../../src/telemetry';
 import { resolveConfigs } from '../../../src/util/config/load';
 import { loadYaml } from '../../../src/util/yamlLoad';
@@ -108,6 +112,17 @@ describe('assertion generation', () => {
         config: {},
         basePath: '',
       });
+    });
+
+    it.each([false, true])('disables cache only with --no-cache (%s)', async (noCache) => {
+      const program = new Command();
+      generateAssertionsCommand(program, {}, 'config.yaml');
+
+      await program.parseAsync(noCache ? ['assertions', '--no-cache'] : ['assertions'], {
+        from: 'user',
+      });
+
+      expect(disableCache).toHaveBeenCalledTimes(noCache ? 1 : 0);
     });
 
     it('should write YAML output', async () => {
