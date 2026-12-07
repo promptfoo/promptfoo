@@ -39,12 +39,6 @@ describe('Google callback file ownership through the public loader', () => {
       cliState.basePath = basePath;
       cliState.config = config;
     });
-    onTestFinished(
-      mockProcessEnv(
-        { PROMPTFOO_DISABLE_CALLBACK_PATH_GUARD: undefined },
-        { clearPrefixes: ['VERTEX_', 'GEMINI_', 'PALM_'] },
-      ),
-    );
     root = createTempDir();
     onTestFinished(() => removeTempDir(root));
     [providerDir, promptDir, contextDir] = ['provider', 'prompt', 'context'].map((name) =>
@@ -66,6 +60,10 @@ export function getWeather(args) {
       record.mockRestore();
     });
     useResponseForm('native');
+    return mockProcessEnv(
+      { PROMPTFOO_DISABLE_CALLBACK_PATH_GUARD: undefined },
+      { clearPrefixes: ['VERTEX_', 'GEMINI_', 'PALM_'] },
+    );
   });
 
   function call(
