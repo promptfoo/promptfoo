@@ -3920,7 +3920,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       const providerMap = buildConfiguredProviderMap(testSuite.providers);
       for (const step of runEvalOptions) {
         if (rowsWithSelectBestAssertion.has(step.testIdx)) {
-          // Steps resolve graders after their beforeEach hook; resolve a copy for completed rows.
+          // Steps resolve graders after their beforeEach hook, which completed rows skip.
           const test = { ...step.test };
           resolveRuntimeGradingProviderReferences(test, providerMap);
           this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(test));
