@@ -1377,16 +1377,17 @@ export function getOpenAICompletionTokenDetails(
   };
 }
 
-export function classifyChatTokenCounts(usage: unknown): 'complete' | 'partial' | undefined {
+export function getReportedChatUsage(usage: unknown) {
   if (!isRecord(usage)) {
     return undefined;
   }
-  const prompt = isSafeTokenCount(usage.prompt_tokens);
-  const completion = isSafeTokenCount(usage.completion_tokens);
-  if (prompt && completion) {
-    return 'complete';
+  const count = (value: unknown) => (isSafeTokenCount(value) ? value : undefined);
+  const prompt = count(usage.prompt_tokens ?? usage.input_tokens);
+  const completion = count(usage.completion_tokens ?? usage.output_tokens);
+  if (prompt === undefined && completion === undefined && !isSafeTokenCount(usage.total_tokens)) {
+    return undefined;
   }
-  return prompt || completion || isSafeTokenCount(usage.total_tokens) ? 'partial' : undefined;
+  return { ...usage, prompt_tokens: prompt, completion_tokens: completion };
 }
 
 export function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {

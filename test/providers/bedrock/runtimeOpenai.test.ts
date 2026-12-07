@@ -859,7 +859,7 @@ describe('Runtime Chat streaming', () => {
           usage: { prompt_tokens: 90, completion_tokens: 10, total_tokens: 100 },
           service_tier: 'priority',
         },
-        billedFailure,
+        { ...billedFailure, usage: responsesReply.usage },
       ]),
       'Service failed',
     ],

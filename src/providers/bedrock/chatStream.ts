@@ -1,4 +1,4 @@
-import { classifyChatTokenCounts, isOpenAiErrorOnlyResponse } from '../openai/util';
+import { getReportedChatUsage, isOpenAiErrorOnlyResponse } from '../openai/util';
 
 export class BedrockChatStreamError extends Error {
   constructor(
@@ -12,7 +12,11 @@ export class BedrockChatStreamError extends Error {
 
 function preferErrorUsage(previous: unknown, terminal: unknown): boolean {
   // A complete terminal report can revise the charge. Partial reports fill an absent snapshot.
-  return classifyChatTokenCounts(terminal) === 'complete' || !classifyChatTokenCounts(previous);
+  const latest = getReportedChatUsage(terminal);
+  return (
+    (latest?.prompt_tokens !== undefined && latest?.completion_tokens !== undefined) ||
+    !getReportedChatUsage(previous)
+  );
 }
 
 /** Collect SSE before dispatching any client tools. A failed/truncated stream is never a completion. */
