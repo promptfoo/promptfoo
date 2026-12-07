@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { generateTable, wrapTable } from '../src/table';
 import { ResultFailureReason } from '../src/types/index';
 import { convertResultsToTable } from '../src/util/convertEvalResultsToTable';
@@ -9,6 +9,11 @@ import {
   createEvaluateResult,
   createEvaluateSummaryV2,
 } from './factories/eval';
+
+vi.mock(import('../src/constants'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  TERMINAL_MAX_WIDTH: 120,
+}));
 
 const { NONE, ASSERT, ERROR } = ResultFailureReason;
 const question = 'I want my user to sign NDA. How can I do that?';
