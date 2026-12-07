@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 
 import logger from '../../logger';
+import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import { fetchWithTimeout } from '../../util/fetch/index';
+import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import { safeJsonStringify } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
@@ -720,6 +722,14 @@ export class A2AProvider implements ApiProvider {
         },
       };
     } catch (error) {
+      const abortSignal = options?.abortSignal;
+      if (
+        abortSignal &&
+        getProviderCallExecutionContext()?.onTargetResponse &&
+        isCallerAbortError(error, abortSignal)
+      ) {
+        throw getCallerAbortError(abortSignal);
+      }
       logger.error(`[A2A Provider] ${error instanceof Error ? error.message : String(error)}`);
       return providerError(error);
     }
