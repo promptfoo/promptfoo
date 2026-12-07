@@ -552,6 +552,10 @@ describeEvaluator('evaluator assertions', () => {
   it.each<[string, AssertionOrSet]>([
     ['llm-rubric', { type: 'llm-rubric', value: 'Is an answer', provider: 'claude-fake-99' }],
     [
+      'typed llm-rubric',
+      { type: 'llm-rubric', value: 'Is an answer', provider: { text: 'claude-fake-99' } },
+    ],
+    [
       'assert-set',
       {
         type: 'assert-set',
