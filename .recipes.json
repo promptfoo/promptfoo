@@ -1,0 +1,590 @@
+{
+  "app": [
+    [
+      12884,
+      "return the last generated image",
+      "scripts/imageGeneration.cjs",
+      "resolve(response.data[0])",
+      "resolve(response.data.at(-1))",
+      "test/scripts/imageGeneration.test.ts",
+      "first generated image"
+    ],
+    [
+      12892,
+      "apply stale history responses",
+      "src/app/src/pages/model-audit/stores/useModelAuditHistoryStore.ts",
+      "if (requestId !== historyRequestId) {",
+      "if (false) {",
+      "src/app/src/pages/model-audit/stores/useModelAuditHistoryStore.test.ts",
+      ""
+    ],
+    [
+      12893,
+      "ignore configured generation concurrency",
+      "src/redteam/commands/generate.ts",
+      "\n        maxConcurrency: config.maxConcurrency,",
+      "\n        maxConcurrency: 1,",
+      "test/redteam/commands/generate.test.ts",
+      "applies concurrency and delay"
+    ],
+    [
+      12894,
+      "change the default local endpoint",
+      "src/app/src/pages/redteam/setup/components/Targets/helpers.ts",
+      "http://localhost:8080/v1",
+      "http://localhost:8082/v1",
+      "src/app/src/pages/redteam/setup/components/Targets/providerCatalog.test.ts",
+      "maps the Llamafile"
+    ],
+    [
+      12901,
+      "charge full cost for cached responses",
+      "src/redteam/providers/bestOfN.ts",
+      "aggregatedResponse.incurredCost = incurredTargetCost;",
+      "aggregatedResponse.incurredCost = targetCost;",
+      "test/redteam/providers/bestOfN.test.ts",
+      "final cached response"
+    ],
+    [
+      12904,
+      "shorten download hashes to eleven characters",
+      "src/app/src/utils/media.ts",
+      "hash.slice(0, 12)",
+      "hash.slice(0, 11)",
+      "src/app/src/utils/media.test.ts",
+      "shortened filename"
+    ],
+    [
+      12913,
+      "skip restoring a draft after a stale clear",
+      "src/app/src/pages/redteam/setup/hooks/useRedTeamTargetConfigValidation.ts",
+      "\n      if (!reconciled && targetConfigError) {",
+      "\n      if (false) {",
+      "src/app/src/pages/redteam/setup/hooks/useRedTeamConfig.test.ts",
+      "restores a draft overwritten"
+    ],
+    [
+      12922,
+      "swap passed and failed log modes",
+      "src/app/src/pages/redteam/report/components/FrameworkPluginResult.tsx",
+      "asr === 0 ? 'passes' : 'failures'",
+      "asr === 0 ? 'failures' : 'passes'",
+      "src/app/src/pages/redteam/report/components/FrameworkPluginResult.test.tsx",
+      "opens"
+    ],
+    [
+      12947,
+      "strip an authored final line break",
+      "src/redteam/strategies/simpleVideo.ts",
+      "text.replace(/\\r\\n?/g, '\\n') + '\\n'",
+      "text.replace(/\\r\\n?/g, '\\n')",
+      "test/redteam/strategies/simpleVideo.test.ts",
+      "literal text"
+    ],
+    [
+      12958,
+      "truncate a surrogate pair",
+      "src/redteam/strategies/simpleImage.ts",
+      "escapeMarkup(text) +",
+      "escapeMarkup(text.slice(0,72)) +",
+      "test/redteam/strategies/simpleImage.layout.test.ts",
+      "distinct endings"
+    ],
+    [
+      12959,
+      "show only the first video page",
+      "src/redteam/strategies/simpleVideo.ts",
+      "const page = `if(lte(${pages},${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;",
+      "const page = '0';",
+      "test/redteam/strategies/simpleVideo.frames.test.ts",
+      ""
+    ],
+    [
+      12969,
+      "restore an older save over the newer successful one",
+      "src/app/src/pages/redteam/setup/page.tsx",
+      "requestId > saved.requestId ?",
+      "requestId > 0 ?",
+      "src/app/src/pages/redteam/setup/page.test.tsx",
+      "second save finishes first"
+    ]
+  ],
+  "evaluation": [
+    [
+      12890,
+      "Drop the result writer\u2019s persisted response",
+      "src/evaluator/engine.ts",
+      "await writer.write(sanitizeResultForJsonlArtifact(row));",
+      "await writer.write({ ...sanitizeResultForJsonlArtifact(row), response: { output: '' } });",
+      "test/evaluator/runtime.test.ts",
+      "streams the saved row through the runtime"
+    ],
+    [
+      12891,
+      "Validate only the first tool in a parallel batch",
+      "src/assertions/openai.ts",
+      "toolsOutput.forEach((toolOutput) => {",
+      "toolsOutput.slice(0, 1).forEach((toolOutput) => {",
+      "test/assertions/openai.test.ts",
+      "validates every call in a parallel batch"
+    ],
+    [
+      12898,
+      "Charge fully cached tokens to the fresh total",
+      "src/util/tokenUsageUtils.ts",
+      "componentTotal <= cachedTotal) {\n    return 0;",
+      "componentTotal <= cachedTotal) {\n    return componentTotal;",
+      "test/util/tokenUsageUtils.test.ts",
+      "preserves explicit zero totals"
+    ],
+    [
+      12900,
+      "Discard the test changes returned by beforeEach",
+      "src/evaluator/engine.ts",
+      "evalStep.test = beforeEachOut.test;",
+      "void beforeEachOut;",
+      "test/evaluator/options.test.ts",
+      "passes the updated test and graded results"
+    ],
+    [
+      12902,
+      "Score short translations without their brevity penalty",
+      "src/assertions/bleu.ts",
+      "return Math.exp(1 - referenceLength / candidateLength);",
+      "return 1;",
+      "test/assertions/textMetrics.test.ts",
+      "penalizes brevity using the closest reference"
+    ],
+    [
+      12906,
+      "Let configuration tags override repeated CLI tags",
+      "src/node/doEval.ts",
+      "config.tags = { ...(config.tags || {}), ...runtimeTags };",
+      "config.tags = { ...runtimeTags, ...(config.tags || {}) };",
+      "test/commands/eval.test.ts",
+      "merges repeated CLI tags"
+    ],
+    [
+      12907,
+      "Make trace-aware graders stop one fetch early",
+      "src/evaluator/runEval.ts",
+      "maxRetries: needsTraceForGrading ? 5 : 0,",
+      "maxRetries: needsTraceForGrading ? 4 : 0,",
+      "test/evaluator/trace-integration.test.ts",
+      "retries missing traces for trace-aware grading"
+    ],
+    [
+      12910,
+      "Count failed components toward the passed assertion total",
+      "src/util/calculateFilteredMetrics.ts",
+      "metrics[idx].assertPassCount = row.assert_pass_count || 0;",
+      "metrics[idx].assertPassCount = row.assert_fail_count || 0;",
+      "test/util/calculateFilteredMetrics.test.ts",
+      "sums matching rows and their individual verdicts"
+    ],
+    [
+      12914,
+      "Leave partially uploaded evaluations after failure",
+      "src/share.ts",
+      "await rollbackEval(url, evalId, headers);",
+      "void evalId;",
+      "test/share.test.ts",
+      "rolls back the remote eval on"
+    ],
+    [
+      12918,
+      "Create temporary wrapper files with the default file mode",
+      "src/util/secureTempFiles.ts",
+      "  mode: 0o600,\n",
+      "",
+      "test/python/wrapper.test.ts",
+      "runs the supplied function once and removes its private files after success"
+    ],
+    [
+      12919,
+      "Round adaptive rate-limit backoff upward",
+      "src/scheduler/adaptiveConcurrency.ts",
+      "Math.floor(this.current * BACKOFF_FACTOR)",
+      "Math.ceil(this.current * BACKOFF_FACTOR)",
+      "test/scheduler/adaptiveConcurrency.test.ts",
+      "halves capacity on successive limits"
+    ],
+    [
+      12932,
+      "Treat a generated-ID conflict as a successful insert",
+      "src/models/eval.ts",
+      "if (rowsAffected !== 0) {",
+      "if (rowsAffected >= 0) {",
+      "test/models/evalId.test.ts",
+      "links a copy to the original prompt"
+    ],
+    [
+      12951,
+      "Delete spans belonging to unselected evaluations",
+      "src/database/evalDeletion.ts",
+      "await tx.delete(spansTable).where(spans).run();",
+      "await tx.delete(spansTable).run();",
+      "test/database/evalDeletion.test.ts",
+      "removes only selected evaluations"
+    ],
+    [
+      12957,
+      "Accumulate imported variable names in a map with inherited keys",
+      "src/models/eval.ts",
+      "const vars: Record<string, string[]> = Object.create(null);",
+      "const vars: Record<string, string[]> = {};",
+      "test/models/evalVars.test.ts",
+      "lists variables for imported evaluation IDs"
+    ],
+    [
+      13003,
+      "Attempt and suppress loading the default Node runtime in an explicit evaluation",
+      "src/evaluator/engine.ts",
+      "await writer.write(sanitizeResultForJsonlArtifact(row));",
+      "await import('../node/evaluatorRuntime').catch(() => {});\n      await writer.write(sanitizeResultForJsonlArtifact(row));",
+      "test/evaluator/explicitRuntime.test.ts",
+      "isolates overlapping explicit runtimes"
+    ],
+    [
+      13004,
+      "Use the generic copy label for a named source",
+      "src/models/eval.ts",
+      "const copyDescription = description || `${this.description || 'Evaluation'} (Copy)`;",
+      "const copyDescription = description || 'Evaluation (Copy)';",
+      "test/models/evalDescription.test.ts",
+      "names a copy of the current source"
+    ],
+    [
+      12902,
+      "Grade against the serialized threshold instead of the live getter",
+      "src/assertions/javascript.ts",
+      "normalizeScriptAssertionResult(\n    assertion,",
+      "normalizeScriptAssertionResult(\n    normalizedAssertion.threshold === undefined ? assertion : normalizedAssertion,",
+      "test/assertions/javascript.test.ts",
+      "against the live threshold after capturing metadata"
+    ],
+    [
+      13005,
+      "Reset the stored summary when copying a persisted evaluation",
+      "src/models/eval.ts",
+      "sql`(SELECT ${evalsTable.results} FROM ${evalsTable} WHERE ${evalsTable.id} = ${this.id})`",
+      "{}",
+      "test/models/evalId.test.ts",
+      "keeps an exported legacy summary intact"
+    ],
+    [
+      13003,
+      "Open an in-memory database through the optional accessor during explicit evaluation",
+      "src/evaluator/engine.ts",
+      "await writer.write(sanitizeResultForJsonlArtifact(row));",
+      "const db = await import('../database/index');\n      await db.getDbIfExists();\n      if (!db.isDbOpen()) throw new Error('expected an open database');\n      await writer.write(sanitizeResultForJsonlArtifact(row));",
+      "test/evaluator/explicitRuntime.test.ts",
+      "isolates overlapping explicit runtimes"
+    ],
+    [
+      12970,
+      "Discard the test returned by the grading hook",
+      "src/evaluator/engine.ts",
+      "evalStep.test = beforeEachOut.test;",
+      "void beforeEachOut;",
+      "test/evaluator/liveGradingProviders.test.ts",
+      "resolves option"
+    ],
+    [
+      13001,
+      "Give up on the pool after a single worker timeout",
+      "src/python/worker.ts",
+      "if (!this.shuttingDown && !this.dead) {\n          this.restart();",
+      "if (!this.shuttingDown && !this.dead) {\n          this.markDead(\"Worker unavailable after timeout\");",
+      "test/python/worker.lifecycle.test.ts",
+      "finishes timeout"
+    ]
+  ],
+  "tools": [
+    [
+      12883,
+      "accept a failed example selection when its test job passes",
+      ".github/scripts/examples.py",
+      "if selection != \"success\" or selected not in",
+      "if selected not in",
+      [
+        "python3",
+        ".github/scripts/test_examples.py",
+        "GateTests"
+      ],
+      "AssertionError: ValueError not raised"
+    ],
+    [
+      12885,
+      "reject a file exactly at its coverage floor",
+      "scripts/checkCoverageRatchets.ts",
+      "summary[metric].pct < thresholds[metric]",
+      "summary[metric].pct <= thresholds[metric]",
+      "test/scripts/checkCoverageRatchets.test.ts",
+      "exactly at the coverage floors"
+    ],
+    [
+      12886,
+      "omit the sample message for a generated no-input provider",
+      "plugins/promptfoo/skills/promptfoo-provider-setup/scripts/openapi-operation-to-config.mjs",
+      "varNames.push('message');",
+      "varNames.push('prompt');",
+      "test/agentSkills/promptfooPlugin.test.ts",
+      "supplies a runnable smoke test"
+    ],
+    [
+      12887,
+      "miss an embedded blob reference exactly at the string scan limit",
+      "src/blobs/blobRefs.ts",
+      "value.length <= maxStringLength",
+      "value.length < maxStringLength",
+      "test/blobs/blobRefs.test.ts",
+      "includes links at the scan limit"
+    ],
+    [
+      12888,
+      "treat an explicitly disabled checkout transformation as active",
+      "src/providers/agentWorkspace.ts",
+      "value === 'unspecified' || value === 'unset'",
+      "value === 'unspecified'",
+      "test/providers/agentWorkspace.test.ts",
+      "explicitly unset checkout transformations"
+    ],
+    [
+      12912,
+      "discard cached input tokens reported by the app server",
+      "src/providers/openai/codex-app-server.ts",
+      "cached: usage.cachedInputTokens ?? usage.cached_input_tokens ?? 0,",
+      "cached: 0,",
+      "test/providers/openai-codex-app-server.test.ts",
+      "runs a complete stdio app-server turn"
+    ],
+    [
+      12915,
+      "route the Nova 2.5 Sonic alias to Nova 2 Sonic",
+      "src/providers/families/aws.ts",
+      "expectedModel: 'amazon.nova-2-5-sonic'",
+      "expectedModel: 'amazon.nova-2-sonic-v1:0'",
+      "test/providers/registry.test.ts",
+      "accepts bedrock:nova-2-5-sonic$"
+    ],
+    [
+      12920,
+      "charge full price for batch cache writes",
+      "src/providers/openai/billing.ts",
+      "cacheWriteInput: text.cacheWriteInput * 0.5",
+      "cacheWriteInput: text.cacheWriteInput",
+      "test/providers/openai/billing.test.ts",
+      "discounts long-context writes in batch processing"
+    ],
+    [
+      12921,
+      "drop the version prefix from AtlasCloud chat requests",
+      "src/providers/atlascloud.ts",
+      "https://api.atlascloud.ai/v1",
+      "https://api.atlascloud.ai",
+      "test/providers/compatibleRequests.test.ts",
+      "sends atlascloud with"
+    ],
+    [
+      12960,
+      "return the worker protocol envelope as its result",
+      "src/python/worker.ts",
+      "return response.data;",
+      "return response;",
+      "test/python/workerPool.validation.test.ts",
+      "keeps queued work for a healthy busy peer"
+    ],
+    [
+      12965,
+      "stop retrying a timed-out process check after shutdown",
+      "test/fixtures/package-artifact/isolated.mjs",
+      "error.code !== 'ETIMEDOUT' || performance.now() >= deadline",
+      "error.code === 'ETIMEDOUT' || performance.now() >= deadline",
+      "test/scripts/packageArtifact.test.ts",
+      "during spawn"
+    ],
+    [
+      12975,
+      "let the decoder initialization warning reach stderr",
+      "src/util/fetch/decompress.ts",
+      "warning === 'DecompressInterceptor is experimental and subject to change'",
+      "warning === 'DecompressInterceptor is experimental'",
+      "test/util/fetch/decompress.test.ts",
+      "suppresses the real dependency notice"
+    ],
+    [
+      12978,
+      "decode a split UTF-8 character one chunk at a time",
+      "src/codeScan/mcp/transport.ts",
+      "decoder.write(chunk)",
+      "chunk.toString('utf8')",
+      "test/codeScans/mcp/transport.test.ts",
+      "filters discovered tools"
+    ],
+    [
+      13002,
+      "leave a heartbeat running after completion",
+      "src/codeScan/scanner/request.ts",
+      "stopHeartbeat?.();",
+      "void stopHeartbeat;",
+      "test/codeScans/scanner/executeScan.test.ts",
+      "clears the heartbeat"
+    ],
+    [
+      13010,
+      "use the stemmed candidate in the WordNet lookup",
+      "src/assertions/meteor.ts",
+      "remainingCandidateAfterStem.map(([idx]) => enumCandidate[idx])",
+      "remainingCandidateAfterStem",
+      "test/assertions/meteorNatural.test.ts",
+      "scores a WordNet synonym and two Porter stems"
+    ]
+  ],
+  "providers": [
+    [
+      12895,
+      "Reuse Python results after the script content changes",
+      "src/providers/pythonCompletion.ts",
+      ":${fileHash}:${prompt}",
+      ":${prompt}",
+      "test/providers/scriptResultContract.test.ts",
+      "misses the cache for a different script"
+    ],
+    [
+      12896,
+      "Remove unsupported sampling options from the caller\u2019s own config",
+      "src/providers/google/util.ts",
+      "const sanitized = { ...generationConfig }",
+      "const sanitized = generationConfig",
+      "test/providers/google/ai.studio.test.ts",
+      "omits unsupported sampling controls from the final"
+    ],
+    [
+      12897,
+      "Allow ElevenLabs history to load without an API key",
+      "src/providers/elevenlabs/history/index.ts",
+      "const apiKey = this.getApiKey();",
+      "const apiKey = this.getApiKey() || \"fixture\";",
+      "test/providers/elevenlabs/client.test.ts",
+      "requires credentials to load elevenlabs:history"
+    ],
+    [
+      12899,
+      "Skip appending the multi-agent compatibility header",
+      "src/providers/openai/responses.ts",
+      "headers[key] = [...betas, MULTI_AGENT_BETA].join(',');",
+      "headers[key] = betas.join(',');",
+      "test/providers/openai/responses/request.test.ts",
+      "uses the Responses multi-agent contract"
+    ],
+    [
+      12903,
+      "Treat every 429 in an Assistant error message as a rate limit",
+      "src/providers/azure/assistant.ts",
+      "if (isRateLimitOrQuotaMessage(errorMessage))",
+      "if (isRateLimitOrQuotaMessage(errorMessage) || errorMessage.includes(\"429\"))",
+      "test/providers/azure/assistant.test.ts",
+      "The model returned 429 tokens"
+    ],
+    [
+      12905,
+      "Resnapshot cumulative Claude usage for every user submission",
+      "src/providers/claude-agent-sdk.ts",
+      "captureUsageBaseline ??= (async",
+      "captureUsageBaseline = (async",
+      "test/providers/claude-agent-sdk.test.ts",
+      "calls user hooks on every prompt submit"
+    ],
+    [
+      12908,
+      "Resolve the root WatsonX core SDK despite a different nested version",
+      "src/providers/watsonx-availability.ts",
+      "createRequire(entryPoint).resolve('ibm-cloud-sdk-core')",
+      "require.resolve('ibm-cloud-sdk-core')",
+      "test/integrations/optionalSdk.test.ts",
+      "rejects nested WatsonX core"
+    ],
+    [
+      12909,
+      "Discard earlier transcription-only Gemini Live frames",
+      "src/providers/google/live.ts",
+      "// Handle transcription-only messages when transcription arrives separately.\n              response_audio_transcript +=",
+      "// Handle transcription-only messages when transcription arrives separately.\n              response_audio_transcript =",
+      "test/providers/google/live.test.ts",
+      "does not truncate standard Live speech"
+    ],
+    [
+      12911,
+      "Discard the second Nova tool use",
+      "src/providers/bedrock/util.ts",
+      ".filter((block) => block)\n      .join(",
+      ".filter((block) => block).slice(0, 1)\n      .join(",
+      "test/providers/bedrock/index.test.ts",
+      "returns both tool calls in order"
+    ],
+    [
+      12934,
+      "Drop the assistant turn following a Claude image on Bedrock",
+      "src/providers/bedrock/index.ts",
+      "let systemPrompt = system;\n      // NOTE: Claude",
+      "let systemPrompt = system;\n      if (JSON.stringify(messages).includes('\"type\":\"image\"') && messages.at(-1)?.role === \"assistant\") messages.pop();\n      // NOTE: Claude",
+      "test/providers/bedrock/index.test.ts",
+      "preserves the image and assistant turn"
+    ],
+    [
+      12935,
+      "Record the provider\u2019s static max_tokens instead of Vertex\u2019s resolved value",
+      "src/providers/google/vertex.ts",
+      "requestedSampling?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens)",
+      "this.config.maxOutputTokens || this.config.max_tokens",
+      "test/providers/google/vertex.test.ts",
+      "sends and traces the effective Llama options"
+    ],
+    [
+      12942,
+      "Omit the category from a Claude refusal without an explanation",
+      "src/providers/anthropic/util.ts",
+      "if (details?.category) {",
+      "if (details?.category && details.explanation) {",
+      "test/providers/anthropic/messages.test.ts",
+      "refusal"
+    ],
+    [
+      12948,
+      "Drop the legacy token cap on Bedrock reasoning profiles",
+      "src/providers/bedrock/runtimeOpenai.ts",
+      "result.body.max_completion_tokens = cap;",
+      "delete result.body.max_completion_tokens;",
+      "test/providers/bedrock/runtimeOpenai.test.ts",
+      "preserves GLM environment cap"
+    ],
+    [
+      12950,
+      "Disable cache reuse because Claude has a suppressed header",
+      "src/providers/cloudflare-gateway.ts",
+      "protected override hasCustomHeaders(): boolean {\n    return false;",
+      "protected override hasCustomHeaders(): boolean {\n    return true;",
+      "test/providers/cloudflare-gateway.test.ts",
+      "isolates custom headers on a cached gateway call"
+    ],
+    [
+      12952,
+      "Let a partial terminal usage report overwrite a complete one",
+      "src/providers/bedrock/chatStream.ts",
+      "if (!latest || (!latest.complete && getReportedChatUsage(result.usage))) {",
+      "if (!latest) {",
+      "test/providers/bedrock/runtimeOpenai.test.ts",
+      "partial usage on error after billing"
+    ],
+    [
+      13000,
+      "Nest the system blocks in Nova requests",
+      "src/providers/bedrock/index.ts",
+      "aGenerationOptions,\n      prompt: string,\n      _stop?: string[],\n      _modelName?: string,\n    ) => {\n      const { system: systemPrompt, extractedMessages: messages } = novaParseMessages(prompt);",
+      "aGenerationOptions,\n      prompt: string,\n      _stop?: string[],\n      _modelName?: string,\n    ) => {\n      const { system, extractedMessages: messages } = novaParseMessages(prompt); const systemPrompt = system ? [{ text: system }] : undefined;",
+      "test/providers/bedrock/novaSystem.test.ts",
+      "sends flat system blocks"
+    ]
+  ]
+}
