@@ -1588,6 +1588,92 @@ describe('evaluatorHelpers', () => {
         });
       });
     });
+
+    describe('Python hooks', () => {
+      const target = createMockProvider({ id: 'target' });
+      const judge = createMockProvider({ id: 'judge' });
+      const embedder = createMockProvider({ id: 'embedder' });
+      const scorer = () => ({ pass: false, score: 0, reason: 'scorer ran' });
+      // A Python hook gets its context as JSON and returns parsed JSON.
+      const roundTrip = (edit: (value: any) => void = () => {}) =>
+        vi.mocked(transform).mockImplementation(async (_extension, input) => {
+          const value = JSON.parse(JSON.stringify(input));
+          edit(value);
+          return value;
+        });
+
+      it('sends live providers as ids and restores them and the scorer afterwards', async () => {
+        roundTrip((value) => value.test.assert.unshift({ type: 'contains', value: 'x' }));
+        const test = {
+          provider: target,
+          options: { provider: judge },
+          assertScoringFunction: scorer,
+          assert: [
+            {
+              type: 'assert-set',
+              assert: [
+                { type: 'similar', value: 'x', provider: { embedding: embedder } },
+                { type: 'llm-rubric', value: 'x', provider: judge },
+              ],
+            },
+          ],
+        } as TestCase;
+
+        const out = await runExtensionHook(['file://hooks.py:beforeEach'], 'beforeEach', {
+          test,
+        });
+
+        const sent = vi.mocked(transform).mock.calls[0][1] as { test: any };
+        expect(sent.test.provider).toBe('target');
+        expect(sent.test.options.provider).toBe('judge');
+        expect(sent.test.assert[0].assert[0].provider).toEqual({ embedding: 'embedder' });
+        expect(out.test.provider).toBe(target);
+        expect(out.test.options?.provider).toBe(judge);
+        expect(out.test.assertScoringFunction).toBe(scorer);
+        const assertSet = out.test.assert?.[1] as any;
+        expect(assertSet.assert[0].provider.embedding).toBe(embedder);
+        expect(assertSet.assert[1].provider).toBe(judge);
+        expect(test.provider).toBe(target);
+      });
+
+      it('restores graders in the suite after a beforeAll hook', async () => {
+        roundTrip((value) => value.suite.tests.reverse());
+        const suite = {
+          providers: [target],
+          prompts: [],
+          defaultTest: { options: { provider: judge } },
+          tests: [{ vars: { n: 1 } }, { assert: [{ type: 'llm-rubric', provider: target }] }],
+        } as unknown as TestSuite;
+
+        const out = await runExtensionHook(['file://hooks.py:beforeAll'], 'beforeAll', { suite });
+
+        expect((out.suite.defaultTest as TestCase).options?.provider).toBe(judge);
+        expect(out.suite.tests?.[0].assert?.[0]).toMatchObject({ provider: target });
+      });
+
+      it('never swaps a provider id the config also wrote as a plain string', async () => {
+        roundTrip();
+        const out = await runExtensionHook(['file://hooks.py:beforeEach'], 'beforeEach', {
+          test: { provider: target, options: { provider: 'target' } } as TestCase,
+        });
+
+        expect(out.test.options?.provider).toBe('target');
+      });
+
+      it('passes live providers to JavaScript hooks unchanged', async () => {
+        const context = { test: { provider: target } as TestCase };
+        await runExtensionHook(['file://hooks.js:beforeEach'], 'beforeEach', context);
+
+        expect(transform).toHaveBeenCalledWith(
+          'file://hooks.js:beforeEach',
+          context,
+          {
+            hookName: 'beforeEach',
+          },
+          false,
+        );
+      });
+    });
   });
 
   describe('getExtensionHookName', () => {

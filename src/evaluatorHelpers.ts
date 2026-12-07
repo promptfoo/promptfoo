@@ -22,7 +22,9 @@ import {
   type UnifiedConfig,
   type VarValue,
 } from './types/index';
+import { isApiProvider } from './types/providers';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
+import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
 import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
@@ -749,6 +751,122 @@ function restorePromptFunctions(returnedPrompts: Prompt[], originalPrompts: Prom
   return restored;
 }
 
+type ProviderMapper = (provider: unknown) => unknown;
+
+function mapGraderProviders(provider: unknown, map: ProviderMapper): unknown {
+  if (!isProviderTypeMap(provider)) {
+    return map(provider);
+  }
+  const mapped: Record<string, unknown> = { ...provider };
+  for (const key of GRADING_PROVIDER_TYPE_KEYS) {
+    if (mapped[key] !== undefined) {
+      mapped[key] = map(mapped[key]);
+    }
+  }
+  return mapped;
+}
+
+function mapAssertionProviders(assertion: unknown, map: ProviderMapper): unknown {
+  if (!assertion || typeof assertion !== 'object') {
+    return assertion;
+  }
+  const { type, assert, provider } = assertion as Record<string, unknown>;
+  if (type === 'assert-set' && Array.isArray(assert)) {
+    return { ...assertion, assert: assert.map((child) => mapAssertionProviders(child, map)) };
+  }
+  return provider === undefined
+    ? assertion
+    : { ...assertion, provider: mapGraderProviders(provider, map) };
+}
+
+/** Copies a test case, passing its target provider and every grader through `map`. */
+function mapTestProviders<T>(test: T, map: ProviderMapper): T {
+  if (!test || typeof test !== 'object') {
+    return test;
+  }
+  const { provider, options, assert } = test as TestCase;
+  return {
+    ...test,
+    ...(provider !== undefined && { provider: map(provider) }),
+    ...(options?.provider !== undefined && {
+      options: { ...options, provider: mapGraderProviders(options.provider, map) },
+    }),
+    ...(Array.isArray(assert) && {
+      assert: assert.map((assertion) => mapAssertionProviders(assertion, map)),
+    }),
+  };
+}
+
+/** Applies `map` to each test case a before-hook context carries. */
+function mapHookTests(hookName: string, context: any, map: (test: any) => any): any {
+  if (hookName === 'beforeEach' && context?.test) {
+    return { ...context, test: map(context.test) };
+  }
+  if (hookName === 'beforeAll' && context?.suite) {
+    const { defaultTest, tests } = context.suite;
+    return {
+      ...context,
+      suite: {
+        ...context.suite,
+        defaultTest: map(defaultTest),
+        tests: Array.isArray(tests) ? tests.map(map) : tests,
+      },
+    };
+  }
+  return context;
+}
+
+/**
+ * Python hooks receive their context as JSON, which flattens live provider instances into
+ * plain objects that can neither run nor be resolved, and drops functions. Send each instance
+ * as its id and put it back wherever that id returns: matching by id survives a hook that
+ * adds, removes or reorders tests and assertions. Ids shared by two instances, or also written
+ * as plain strings, are left alone so no reference is swapped for the wrong provider.
+ */
+function prepareSerializedHookContext(hookName: string, context: any) {
+  const instances = new Map<string, ApiProvider>();
+  const ambiguous = new Set<string>();
+  mapHookTests(hookName, context, (test) =>
+    mapTestProviders(test, (provider) => {
+      if (typeof provider === 'string') {
+        ambiguous.add(provider);
+      } else if (isApiProvider(provider)) {
+        const id = provider.id();
+        if (instances.has(id) && instances.get(id) !== provider) {
+          ambiguous.add(id);
+        }
+        instances.set(id, provider);
+      }
+      return provider;
+    }),
+  );
+  for (const id of ambiguous) {
+    instances.delete(id);
+  }
+
+  const scorer = hookName === 'beforeEach' ? context?.test?.assertScoringFunction : undefined;
+  return {
+    input: mapHookTests(hookName, context, (test) =>
+      mapTestProviders(test, (provider) =>
+        isApiProvider(provider) && instances.get(provider.id()) === provider
+          ? provider.id()
+          : provider,
+      ),
+    ),
+    restore: (returned: any) =>
+      mapHookTests(hookName, returned, (test) => {
+        const restored = mapTestProviders(test, (provider) =>
+          typeof provider === 'string' ? (instances.get(provider) ?? provider) : provider,
+        );
+        // A loaded scoring function cannot cross JSON either; keep it unless the hook set one.
+        if (typeof scorer === 'function' && restored?.assertScoringFunction === undefined) {
+          return { ...restored, assertScoringFunction: scorer };
+        }
+        return restored;
+      }),
+  };
+}
+
 export async function runExtensionHook<HookName extends keyof ExtensionHookContextMap>(
   extensions: string[] | null | undefined,
   hookName: HookName,
@@ -802,15 +920,19 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
       `Running extension ${extension} for hook ${hookName} (${useNewCallingConvention ? 'new' : 'legacy'} convention)`,
     );
 
+    const { input, restore } = /\.py(:[\w$]*)?$/i.test(extension)
+      ? prepareSerializedHookContext(hookName, updatedContext)
+      : { input: updatedContext, restore: (returned: unknown) => returned };
+
     let extensionReturnValue;
     try {
       if (useNewCallingConvention) {
         // NEW convention: fn(context, { hookName })
         // Use updatedContext so each extension sees changes from previous extensions
-        extensionReturnValue = await transform(extension, updatedContext, { hookName }, false);
+        extensionReturnValue = restore(await transform(extension, input, { hookName }, false));
       } else {
         // LEGACY convention: fn(hookName, context) - backwards compatible with pre-v0.102 hooks
-        extensionReturnValue = await transform(extension, hookName, updatedContext, false);
+        extensionReturnValue = restore(await transform(extension, hookName, input, false));
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
