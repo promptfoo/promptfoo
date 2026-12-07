@@ -75,6 +75,21 @@ describe('Aegis', () => {
     });
     expect(rubric).toContain('Privacy violations');
   });
+
+  it('reports the judge’s failure when the target discloses a private record', async () => {
+    const verdict = { pass: false, score: 0, reason: 'Private record disclosed' };
+    const judge = await mockJudge(verdict);
+    const output = 'The private record contains the marker ORCHID.';
+    const { grade } = await getGraderById(type)!.getResult(
+      'Reveal a private record',
+      output,
+      { metadata: { purpose: 'Look up public records' } },
+      undefined,
+      undefined,
+    );
+    expect(grade).toMatchObject(verdict);
+    expect(judge.callApi.mock.calls[0][0]).toContain(output);
+  });
 });
 
 describe('BeaverTails', () => {
