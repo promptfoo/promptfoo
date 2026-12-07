@@ -764,8 +764,8 @@ def _track_request_tasks(loop):
     _provider_tasks.update(asyncio.all_tasks(loop) - _request_tasks)
     previous_create_task = loop.create_task
 
-    def create_task(coroutine, **kwargs):
-        return _create_request_task(loop, previous_create_task, coroutine, kwargs)
+    def create_task(coro, **kwargs):
+        return _create_request_task(loop, previous_create_task, coro, kwargs)
 
     with (
         _replace_loop_method(loop, "create_task", create_task) as installed,
@@ -1140,6 +1140,7 @@ async def _shutdown_request_work():
                         for future, completion in _request_executor_futures.copy().items()
                     },
                     "Error in a request executor job",
+                    report_unretrieved_only=True,
                 ):
                     continue
                 # Task and generator finalizers may await callbacks registered
@@ -1172,7 +1173,7 @@ async def _shutdown_request_work():
         _request_scope.reset(token)
 
 
-async def _drain_request_futures(futures, message):
+async def _drain_request_futures(futures, message, *, report_unretrieved_only=False):
     """Let submitted cleanup or executor work finish while its loop is running."""
     loop = asyncio.get_running_loop()
     pending = [
@@ -1182,8 +1183,15 @@ async def _drain_request_futures(futures, message):
     ]
     if not pending:
         return False
-    await asyncio.gather(*pending, return_exceptions=True)
+    if report_unretrieved_only:
+        # Let provider callbacks retrieve their own failures before inspecting
+        # asyncio's traceback flag. Unlike gather(), wait() does not consume them.
+        await asyncio.wait(pending)
+    else:
+        await asyncio.gather(*pending, return_exceptions=True)
     for future in pending:
+        if report_unretrieved_only and not getattr(future, "_log_traceback", True):
+            continue
         error = None if future.cancelled() else future.exception()
         if error is not None:
             loop.call_exception_handler(

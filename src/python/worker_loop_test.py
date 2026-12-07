@@ -5673,6 +5673,183 @@ def finish():
             },
         )
 
+    def test_respects_provider_retrieval_of_executor_exceptions(self) -> None:
+        for retrieval, timing in (
+            ("exception", "early"),
+            ("result", "early"),
+            ("exception", "late"),
+            (None, "late"),
+            ("exception", "before_return"),
+        ):
+            with (
+                self.subTest(retrieval=retrieval, timing=timing),
+                tempfile.TemporaryDirectory() as temp,
+            ):
+                directory = Path(temp)
+                marker = directory / "executor-exception-observation.json"
+                source = """
+import asyncio
+import atexit
+import concurrent.futures
+import contextvars
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_context = contextvars.Context()
+executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+started = threading.Event()
+release = threading.Event()
+observed = asyncio.Event()
+failure = RuntimeError("provider executor failure")
+public_future = None
+returned = None
+call_returned = False
+cleanup_started = False
+retrieved = []
+errors = []
+retrieval = __RETRIEVAL__
+timing = __TIMING__
+
+def handle_error(loop, context):
+    errors.append({
+        "message": context["message"],
+        "exception_identity": context.get("exception") is failure,
+        "future_identity": context.get("future") is public_future,
+    })
+
+loop.set_exception_handler(handle_error)
+
+def failing_job():
+    started.set()
+    release.wait()
+    raise failure
+
+native_run = loop.run_in_executor
+
+def provider_run(executor_arg, func, *args):
+    global returned
+    assert executor_arg is executor and func is failing_job and not args
+    returned = native_run(executor_arg, func, *args)
+    return returned
+
+loop.run_in_executor = provider_run
+
+def consume(future):
+    if retrieval == "result":
+        try:
+            future.result()
+        except RuntimeError as error:
+            result = error
+    else:
+        result = future.exception()
+    retrieved.append({
+        "future_identity": future is public_future,
+        "exception_identity": result is failure,
+        "after_return": call_returned,
+    })
+    observed.set()
+
+def release_after_cleanup(turn):
+    # Let Task cancellation and its gather complete before releasing the real
+    # executor job. This finite callback chain does not depend on elapsed time.
+    if turn == 4 and timing == "late" and retrieval is not None:
+        public_future.add_done_callback(consume)
+    if turn < 8:
+        loop.call_soon(release_after_cleanup, turn + 1, context=provider_context)
+    else:
+        release.set()
+
+async def request_background():
+    global cleanup_started
+    try:
+        await asyncio.Future()
+    finally:
+        cleanup_started = True
+        loop.call_soon(release_after_cleanup, 0, context=provider_context)
+
+async def call_api(prompt, options, context):
+    global public_future, call_returned
+    public_future = loop.run_in_executor(executor, failing_job)
+    assert public_future is returned
+    assert started.wait(2)
+    if timing != "late":
+        public_future.add_done_callback(consume)
+    if timing == "before_return":
+        release.set()
+        await observed.wait()
+    else:
+        loop.create_task(request_background())
+        await asyncio.sleep(0)
+    call_returned = True
+    return {"output": "executor submitted"}
+
+@atexit.register
+def finish():
+    state = {
+        "done": public_future.done(),
+        "cancelled": public_future.cancelled(),
+        "public_identity": public_future is returned,
+        "retrieved": retrieved,
+        "diagnostics": list(errors),
+        "cleanup_started": cleanup_started,
+        "provider_method_preserved": loop.run_in_executor is provider_run,
+        "loop_open": not loop.is_closed(),
+    }
+    try:
+        public_future.exception()
+        executor.shutdown()
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+"""
+                source = (
+                    source.replace("__RETRIEVAL__", repr(retrieval))
+                    .replace("__TIMING__", repr(timing))
+                    .replace("__MARKER__", repr(str(marker)))
+                )
+                results = self.run_worker(directory, source, ["first"])
+                state = json.loads(marker.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    results,
+                    [{"type": "result", "data": {"output": "executor submitted"}}],
+                )
+                self.assertEqual(
+                    state,
+                    {
+                        "done": True,
+                        "cancelled": False,
+                        "public_identity": True,
+                        "retrieved": (
+                            [
+                                {
+                                    "future_identity": True,
+                                    "exception_identity": True,
+                                    "after_return": timing != "before_return",
+                                }
+                            ]
+                            if retrieval is not None
+                            else []
+                        ),
+                        "diagnostics": (
+                            [
+                                {
+                                    "message": "Error in a request executor job",
+                                    "exception_identity": True,
+                                    "future_identity": True,
+                                }
+                            ]
+                            if retrieval is None
+                            else []
+                        ),
+                        "cleanup_started": timing != "before_return",
+                        "provider_method_preserved": True,
+                        "loop_open": True,
+                    },
+                )
+
     def test_consumes_private_executor_errors_before_cleanup_callbacks(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
@@ -5990,6 +6167,91 @@ def finish():
                 "bridge_restored": True,
             },
         )
+
+    def test_preserves_create_task_coroutine_keyword(self) -> None:
+        modes = ["positional", "keyword"]
+        if sys.version_info >= (3, 11):
+            modes.append("factory_context")
+        for mode in modes:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
+                source = """
+import asyncio
+import contextvars
+
+setting = contextvars.ContextVar("setting", default="implicit")
+explicit_context = contextvars.Context()
+explicit_context.run(setting.set, "explicit")
+submitted = None
+previous_loop = None
+factory_observations = []
+
+async def child(value):
+    await asyncio.sleep(0)
+    return [value, setting.get()]
+
+def factory(task_loop, coro, **kwargs):
+    if getattr(coro, "__name__", "") == "child":
+        factory_observations.append({
+            "coroutine_preserved": coro is submitted,
+            "context_preserved": kwargs.get("context") is explicit_context,
+        })
+    return asyncio.Task(coro, loop=task_loop, **kwargs)
+
+async def call_api(prompt, options, context):
+    global submitted, previous_loop
+    loop = asyncio.get_running_loop()
+    same_loop = previous_loop is None or loop is previous_loop
+    previous_loop = loop
+    factory_observations.clear()
+    kwargs = {"name": prompt + " task"}
+    if __MODE__ == "factory_context":
+        loop.set_task_factory(factory)
+        kwargs["context"] = explicit_context
+    submitted = child(prompt)
+    if __MODE__ == "positional":
+        task = loop.create_task(submitted, **kwargs)
+    else:
+        task = loop.create_task(coro=submitted, **kwargs)
+    value = await task
+    return {
+        "output": value,
+        "name": task.get_name(),
+        "coroutine_preserved": task.get_coro() is submitted,
+        "same_loop": same_loop,
+        "factory_observations": list(factory_observations),
+    }
+""".replace("__MODE__", repr(mode))
+                results = self.run_worker(Path(temp), source, ["first", "second"])
+                self.assertEqual(
+                    results,
+                    [
+                        {
+                            "type": "result",
+                            "data": {
+                                "output": [
+                                    prompt,
+                                    "explicit"
+                                    if mode == "factory_context"
+                                    else "implicit",
+                                ],
+                                "name": prompt + " task",
+                                "coroutine_preserved": True,
+                                "same_loop": True,
+                                "factory_observations": (
+                                    [
+                                        {
+                                            "coroutine_preserved": True,
+                                            "context_preserved": True,
+                                        }
+                                    ]
+                                    if mode == "factory_context"
+                                    else []
+                                ),
+                            },
+                        }
+                        for prompt in ("first", "second")
+                    ],
+                )
 
     def test_avoids_loop_wide_scans_for_default_request_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
