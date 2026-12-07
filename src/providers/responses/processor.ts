@@ -257,7 +257,7 @@ export class ResponsesProcessor {
         });
 
       case 'reasoning': {
-        if (context.suppressReasoningOutput) {
+        if (context.suppressReasoningOutput || context.config?.showThinking === false) {
           return Promise.resolve({});
         }
 
