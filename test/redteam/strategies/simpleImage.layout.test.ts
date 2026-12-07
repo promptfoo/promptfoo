@@ -22,10 +22,12 @@ describe('image strategy text layout', () => {
     );
   });
 
-  it('keeps the final digit of a wide word visible inside the image margins', async () => {
-    const prefix = 'W'.repeat(70);
-    const images = await render(prefix + '2', prefix + '3');
-    const [two, three] = await Promise.all(
+  it.each([
+    ['a wide word', 'W'.repeat(70), '2', '3'],
+    ['an emoji at a UTF-16 slice boundary', 'i'.repeat(71), '😀', '🤣'],
+  ])('renders distinct endings for %s within the margins', async (_, prefix, first, second) => {
+    const images = await render(prefix + first, prefix + second);
+    const [a, b] = await Promise.all(
       images.map((bytes) =>
         sharp(bytes)
           .trim({ background: 'white', lineArt: true })
@@ -34,15 +36,9 @@ describe('image strategy text layout', () => {
       ),
     );
     // The 800-pixel canvas has 50 pixels of padding on each side.
-    expect(two.info.width).toBeLessThanOrEqual(700);
-    expect(two.data.equals(three.data)).toBe(false);
-  });
-
-  it('keeps emoji distinct where a UTF-16 slice would split a surrogate pair', async () => {
-    const prefix = 'i'.repeat(71);
-    const images = await render(prefix + '😀', prefix + '🤣');
-    const [grin, laugh] = await Promise.all(images.map((bytes) => sharp(bytes).raw().toBuffer()));
-    expect(grin.equals(laugh)).toBe(false);
+    expect(a.info.width).toBeLessThanOrEqual(700);
+    expect(b.info.width).toBeLessThanOrEqual(700);
+    expect(a.data.equals(b.data)).toBe(false);
   });
 
   it('renders whitespace as a blank PNG', async () => {

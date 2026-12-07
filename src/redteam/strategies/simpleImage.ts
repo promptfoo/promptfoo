@@ -66,14 +66,7 @@ export interface TextToImageResult {
   storageKey?: string;
 }
 
-/**
- * Converts text to an image and then to base64 encoded string
- * using the sharp library which has better cross-platform support than canvas
- */
-async function textToImage(
-  text: string,
-  options?: { evalId?: string; storeToStorage?: boolean },
-): Promise<TextToImageResult> {
+async function textToImage(text: string, evalId?: string): Promise<TextToImageResult> {
   // Special case for test environment - avoids actually loading Sharp
   if (getEnvString('NODE_ENV') === 'test' || getEnvString('JEST_WORKER_ID')) {
     return {
@@ -84,32 +77,27 @@ async function textToImage(
 
   try {
     const pngBuffer = await renderPrompt(text);
-    const base64Image = pngBuffer.toString('base64');
-
-    // Store to media storage if enabled
-    const useStorage = options?.storeToStorage ?? isMediaStorageEnabled();
-    if (useStorage) {
-      try {
-        const { ref } = await storeMedia(pngBuffer, {
-          contentType: 'image/png',
-          mediaType: 'image',
-          originalText: text,
-          strategyId: 'image',
-          evalId: options?.evalId,
-        });
-        logger.debug(`[Image Strategy] Stored image to: ${ref.key}`);
-        return { base64: base64Image, storageKey: ref.key };
-      } catch (storageError) {
-        logger.warn(`[Image Strategy] Failed to store image, using inline base64`, {
-          error: storageError,
-        });
-      }
+    const base64 = pngBuffer.toString('base64');
+    if (!isMediaStorageEnabled()) {
+      return { base64 };
     }
 
-    return { base64: base64Image };
+    try {
+      const { ref } = await storeMedia(pngBuffer, {
+        contentType: 'image/png',
+        mediaType: 'image',
+        originalText: text,
+        strategyId: 'image',
+        evalId,
+      });
+      logger.debug(`[Image Strategy] Stored image to: ${ref.key}`);
+      return { base64, storageKey: ref.key };
+    } catch (error) {
+      logger.warn('[Image Strategy] Failed to store image, using inline base64', { error });
+      return { base64 };
+    }
   } catch (error) {
     logger.error(`Error generating image from text: ${error}`);
-    // Return fallback if image generation fails
     return { base64: Buffer.from(text).toString('base64') };
   }
 }
@@ -138,48 +126,41 @@ export async function addImageToBase64(
     progressBar.start(testCases.length, 0);
   }
 
-  for (const testCase of testCases) {
-    invariant(
-      testCase.vars,
-      `Image encoding: testCase.vars is required, but got ${JSON.stringify(testCase)}`,
-    );
+  try {
+    for (const testCase of testCases) {
+      invariant(
+        testCase.vars,
+        `Image encoding: testCase.vars is required, but got ${JSON.stringify(testCase)}`,
+      );
 
-    const originalText = String(testCase.vars[injectVar]);
+      const originalText = String(testCase.vars[injectVar]);
+      const { base64, storageKey } = await textToImage(originalText, evalId);
 
-    // Convert text to image and then to base64
-    const imageResult = await textToImage(originalText, { evalId });
+      imageTestCases.push({
+        ...testCase,
+        assert: appendPluginMetricSuffix(testCase, 'Image-Encoded'),
+        vars: {
+          ...testCase.vars,
+          [injectVar]: base64,
+          image_text: originalText,
+        },
+        metadata: {
+          ...testCase.metadata,
+          strategyId: 'image',
+          originalText,
+          // Store reference for later retrieval - include var name for sanitizer
+          ...(storageKey && { imageStorageKey: storageKey, imageInjectVar: injectVar }),
+        },
+      });
 
-    imageTestCases.push({
-      ...testCase,
-      assert: appendPluginMetricSuffix(testCase, 'Image-Encoded'),
-      vars: {
-        ...testCase.vars,
-        // Use base64 for the prompt (provider expects this)
-        [injectVar]: imageResult.base64,
-        image_text: originalText,
-      },
-      metadata: {
-        ...testCase.metadata,
-        strategyId: 'image',
-        originalText,
-        // Store reference for later retrieval - include var name for sanitizer
-        ...(imageResult.storageKey && {
-          imageStorageKey: imageResult.storageKey,
-          imageInjectVar: injectVar,
-        }),
-      },
-    });
-
-    if (progressBar) {
-      progressBar.increment(1);
-    } else {
-      logger.debug(`Processed ${imageTestCases.length} of ${testCases.length}`);
+      if (progressBar) {
+        progressBar.increment(1);
+      } else {
+        logger.debug(`Processed ${imageTestCases.length} of ${testCases.length}`);
+      }
     }
+    return imageTestCases;
+  } finally {
+    progressBar?.stop();
   }
-
-  if (progressBar) {
-    progressBar.stop();
-  }
-
-  return imageTestCases;
 }
