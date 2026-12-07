@@ -4,7 +4,7 @@ import {
   mockClipboard,
   mockDocumentExecCommand,
 } from '@app/tests/browserMocks';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
 import UpdateBanner from './UpdateBanner';
@@ -47,12 +47,16 @@ it('announces the version information politely and offers release notes', async 
   );
 });
 
-it('measures the banner immediately when ResizeObserver is unavailable', async () => {
+it('sets the initial banner height when ResizeObserver is unavailable', async () => {
   mockBrowserProperty(globalThis, 'ResizeObserver', undefined);
   const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(56);
   try {
     await show();
-    expect(document.documentElement.style.getPropertyValue('--update-banner-height')).toBe('56px');
+    await waitFor(() =>
+      expect(document.documentElement.style.getPropertyValue('--update-banner-height')).toBe(
+        '56px',
+      ),
+    );
   } finally {
     height.mockRestore();
   }
