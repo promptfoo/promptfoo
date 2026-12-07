@@ -1,4 +1,4 @@
-import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import { AnthropicLlmRubricProvider } from '../../../src/providers/anthropic/defaults';
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
@@ -100,28 +100,25 @@ it.each([
   },
 );
 
-describe.each([false, true])(
-  'forced grader verdicts with thinking and redacted blocks (stream=%s)',
-  (stream) => {
-    it.each([undefined, true])(
-      'parses grades with showThinking %s while retaining billing and served metadata',
-      async (showThinking) => {
-        const provider = new AnthropicLlmRubricProvider(model, {
-          config: { apiKey: 'test-key', showThinking, stream },
-        });
-        const served = { ...graded, model: 'claude-sonnet-5-served' };
-        send.mockResolvedValueOnce(stream ? streamed(served) : Response.json(served));
-        expect(await provider.callApi('Grade this output')).toMatchObject({
-          output: grade,
-          tokenUsage: { prompt: 10, completion: 5, total: 15 },
-          cost: expect.any(Number),
-          metadata: { model: served.model },
-        });
-        expect(send).toHaveBeenCalledOnce();
-      },
-    );
-  },
-);
+it.each([
+  { stream: false },
+  { stream: true },
+  { stream: false, showThinking: true },
+  { stream: true, showThinking: true },
+])('parses a grade beside thinking and redacted blocks with %j', async (options) => {
+  const provider = new AnthropicLlmRubricProvider(model, {
+    config: { apiKey: 'test-key', ...options },
+  });
+  const served = { ...graded, model: 'claude-sonnet-5-served' };
+  send.mockResolvedValueOnce(options.stream ? streamed(served) : Response.json(served));
+  expect(await provider.callApi('Grade this output')).toMatchObject({
+    output: grade,
+    tokenUsage: { prompt: 10, completion: 5, total: 15 },
+    cost: expect.any(Number),
+    metadata: { model: served.model },
+  });
+  expect(send).toHaveBeenCalledOnce();
+});
 
 it.each([
   ['Invalid JSON', {}, 'invalid JSON'],
