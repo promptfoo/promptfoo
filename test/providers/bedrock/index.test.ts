@@ -4704,13 +4704,17 @@ describe('AwsBedrockCompletionProvider', () => {
     expect(first).not.toBe(second);
   });
 
-  it('should keep Bedrock auth cache metadata stable across module reloads', async () => {
+  it('uses a fresh auth namespace after module state is discarded', async () => {
     const first = await readCacheKey(credentials);
     vi.resetModules();
     const { AwsBedrockCompletionProvider: FreshProvider } = await import(
       '../../../src/providers/bedrock/index'
     );
-    expect(await readCacheKey(credentials, FreshProvider)).toBe(first);
+    const fresh = await readCacheKey(credentials, FreshProvider);
+    expect(fresh).not.toBe(first);
+    expect(fresh.slice(0, fresh.lastIndexOf(':'))).toBe(first.slice(0, first.lastIndexOf(':')));
+    expect(mockInvokeModel).toHaveBeenCalledTimes(2);
+    expect([...mockCache.entries.keys()]).toEqual(expect.arrayContaining([first, fresh]));
   });
 
   it('should ignore undefined auth config values in cache auth metadata', async () => {
