@@ -1,41 +1,21 @@
-# compare-claude-vs-gpt-image (Image Analysis Example)
+# compare-claude-vs-gpt-image (Image Analysis)
 
-You can run this example with:
+A trusted local prompt function formats one authored red PNG for Anthropic Claude Haiku 4.5 and OpenAI GPT-6 Luna. The local assertion requires the exact answer `red`; it checks this simple response, not general image understanding.
+
+Hold `npx promptfoo@latest init --example compare-claude-vs-gpt-image` for release 0.126.0: the released image matrix is not the authored two-target fixture. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash
-npx promptfoo@latest init --example compare-claude-vs-gpt-image
-cd compare-claude-vs-gpt-image
+export ANTHROPIC_API_KEY=your_anthropic_key
+export OPENAI_API_KEY=your_openai_key
+npm run local -- eval -c examples/compare-claude-vs-gpt-image/promptfooconfig.yaml --no-cache --no-share
 ```
 
-## Usage
+An uncached run sends the PNG and question once to Anthropic and once to OpenAI. There is no separate grader call. OpenAI's `store: false` setting does not prevent Promptfoo from retaining local evaluation results.
 
-This example compares an image analysis task using:
+To add Amazon Bedrock Claude Sonnet 4.6 and Google's Gemini 3.8 Flash, configure AWS access and `GOOGLE_API_KEY` or `GEMINI_API_KEY`, then run:
 
-- gpt-4.1 via OpenAI
-- claude-sonnet-4-6 via Amazon Bedrock
-- claude-sonnet-5 via Anthropic
-- gemini-3.1-flash-image-preview (Nano Banana 2) via Google AI Studio
-
-GPT-4.1, Claude, and Gemini have different prompt formats. We use custom provider functions in Python and JavaScript to dynamically format the prompt based on context about the provider. The responses are scored using `llm-rubric` with a vision-capable OpenAI model.
-
-To get started, set your environment variables:
-
-- `OPENAI_API_KEY`
-- `ANTHROPIC_API_KEY`
-- `GEMINI_API_KEY`
-- `AWS_ACCESS_KEY_ID`
-- `AWS_SECRET_ACCESS_KEY`
-
-If you do not have access to all of these providers, simply comment out the providers you do not have access to in `promptfooconfig.yaml`.
-
-Then run:
-
-```sh
-npx promptfoo@latest eval
+```bash
+npm run local -- eval -c examples/compare-claude-vs-gpt-image/promptfooconfig.comparison.yaml --no-cache --no-share
 ```
 
-Afterwards, you can view the results by running:
-
-```sh
-npx promptfoo@latest view
-```
+The comparison sends the same PNG and question to all four services. Retries and reruns can add requests. The older `prompt.js` and `prompt.py` helpers are not loaded by either configuration.

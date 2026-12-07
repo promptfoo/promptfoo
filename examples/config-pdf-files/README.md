@@ -1,42 +1,12 @@
-# config-pdf-files (PDF Document Analysis)
+# config-pdf-files (PDF Prompt Formatting)
 
-This example demonstrates how to analyze PDF documents using vision-capable LLMs from multiple providers.
-
-You can run this example with:
+`prompt.py` reads the selected local PDF, base64-encodes its bytes, and formats the input for Google, Anthropic, and OpenAI. The single bundled row therefore uploads the document to three separate hosted targets. The local `contains: '2'` assertion checks only for that character in the answer; it does not verify that the document was read correctly or that the diagram count is accurate.
 
 ```bash
 npx promptfoo@latest init --example config-pdf-files
 cd config-pdf-files
 ```
 
-## Setup
+The command above retrieves the installed CLI version's example (falling back to `main`), not this checkout. Inspect the downloaded files before evaluation. For the checkout, see [Run the checked-in version](../README.md#run-the-checked-in-version).
 
-Set your API keys for the providers you want to use:
-
-- **Google Gemini**: Set `GOOGLE_API_KEY` or `GEMINI_API_KEY`
-- **Anthropic Claude**: Set `ANTHROPIC_API_KEY`
-- **OpenAI GPT**: Set `OPENAI_API_KEY`
-
-## Usage
-
-This example is pre-configured in `promptfooconfig.yaml`. Run:
-
-```bash
-promptfoo eval
-```
-
-View results:
-
-```bash
-promptfoo view
-```
-
-## How It Works
-
-The `prompt.py` file handles provider-specific PDF formatting:
-
-- **Anthropic**: Uses the `document` content type with base64 data
-- **OpenAI**: Uses `input_file` with data URI format
-- **Google Gemini**: Uses `inline_data` within message parts
-
-Each provider has different requirements for sending PDF documents, which is why a Python prompt function is used to dynamically format the request.
+Review the Python function as trusted host code and use one user-owned synthetic PDF and one approved target first. Its file path is read locally with the process's permissions; do not allow an untrusted row to select it. Confirm document rights and confidentiality, model support, recipient, and retention before uploading. Disable sharing if intended; that does not prevent the upload or local/provider storage.

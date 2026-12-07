@@ -15,6 +15,10 @@ providers:
     config:
       temperature: 0.5
 
+defaultTest:
+  options:
+    provider: openrouter:mistralai/mistral-small-3.2-24b-instruct
+
 tests:
   - vars:
       message: hello world

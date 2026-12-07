@@ -1,34 +1,14 @@
 # getting-started (Getting Started Example)
 
-This example compares GPT-6 Sol and GPT-6 Luna on two translation tasks.
-
-Initialize it with:
+Compare GPT-6 Sol and GPT-6 Luna on French and Spanish translation prompts.
 
 ```bash
 npx promptfoo@latest init --example getting-started
 cd getting-started
+export OPENAI_API_KEY=your_openai_key
+npx promptfoo@latest eval --no-share
 ```
 
-## Setup
+The two test cases run against both models, producing four target rows when uncached. OpenAI receives the input sentences and requested languages; the `contains` and `icontains` assertions run locally without a model grader. These checks accept only the configured phrases, so a valid alternative translation can fail.
 
-1. Set your OpenAI API key:
-
-```bash
-export OPENAI_API_KEY=your-key-here
-```
-
-To load the key from a `.env` file instead, add `--env-file .env` to the evaluation command. Do not commit the file.
-
-2. Run the evaluation:
-
-```bash
-npx promptfoo@latest eval --no-cache
-```
-
-## What's happening?
-
-In `promptfooconfig.yaml`, the prompt uses `{{language}}` and `{{input}}` variables. Each test supplies their values and checks for the expected translation. Both models run each test, producing four results.
-
-The config also includes commented-out alternatives for Claude Sonnet 5 and Gemini 3.8 Flash. To use them, set `ANTHROPIC_API_KEY` or `GOOGLE_API_KEY`, respectively, and uncomment the provider.
-
-See the [Getting Started guide](https://promptfoo.dev/docs/getting-started) for a walkthrough.
+Promptfoo automatically reads a `.env` file in the current directory; use `--env-file path/to/file` to select another file, and keep credentials out of version control. Add `--no-cache` only when you need fresh paid requests. `--no-share` prevents automatic Cloud sharing, but results can still be saved locally. The commented Anthropic and Google targets require their respective credentials if enabled.

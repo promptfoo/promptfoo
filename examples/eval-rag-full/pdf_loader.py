@@ -12,12 +12,21 @@ def load_pdf_pages(
     url: str, *, timeout: tuple[float, float] = (10, 60)
 ) -> list[Document]:
     """Load pages with finite connection and read-inactivity timeouts, in seconds."""
-    with requests.get(url, timeout=timeout) as response:
+    max_bytes = 20 * 1024 * 1024
+    with requests.get(url, timeout=timeout, stream=True, allow_redirects=False) as response:
         if response.status_code != 200:
-            raise ValueError(
-                f"Check the url of your file; returned status code {response.status_code}"
-            )
-        pdf_bytes = response.content
+            raise ValueError(f"PDF download returned HTTP {response.status_code}")
+        length = response.headers.get("Content-Length")
+        if length is not None and (not length.isdigit() or int(length) > max_bytes):
+            raise ValueError("PDF download length is invalid or exceeds 20 MiB")
+        data = bytearray()
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            data.extend(chunk)
+            if len(data) > max_bytes:
+                raise ValueError("PDF download exceeds 20 MiB")
+        pdf_bytes = bytes(data)
+        if not pdf_bytes.startswith(b"%PDF-"):
+            raise ValueError("Downloaded content has no PDF signature")
     with BytesIO(pdf_bytes) as pdf_stream:
         reader = PdfReader(pdf_stream)
         raw = {"producer": "PyPDF", "creator": "PyPDF", "creationdate": ""}

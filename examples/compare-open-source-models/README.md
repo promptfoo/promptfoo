@@ -1,30 +1,12 @@
-# compare-open-source-models (Open-Source Model Comparison)
+# compare-open-source-models (OpenRouter Model Comparison)
 
-This example compares DeepSeek, Mistral, Llama, and Qwen on various tasks with factual assertions using OpenRouter.
+The config sends eight authored requests to four model routes through OpenRouter, for 32 logical target attempts. Four request rows have model-rubric assertions, so grading can add up to 16 model-grader attempts; the other rows have no assertions and should not be counted as demonstrated successes. OpenRouter and the selected upstream model providers receive the routed prompts. A separately selected grader may receive target outputs and rubric context.
 
-See the [guide](https://www.promptfoo.dev/docs/guides/compare-open-source-models/) for more details.
-
-## Setup
-
-```sh
+```bash
 npx promptfoo@latest init --example compare-open-source-models
 cd compare-open-source-models
 ```
 
-Set the required environment variable:
+The command above retrieves the installed CLI version's example (falling back to `main`), not this checkout. Inspect the downloaded files before evaluation. For the checkout, see [Run the checked-in version](../README.md#run-the-checked-in-version).
 
-```sh
-export OPENROUTER_API_KEY=your-openrouter-key
-```
-
-## Run
-
-```sh
-npx promptfoo@latest eval
-```
-
-## View
-
-```sh
-npx promptfoo@latest view
-```
+Verify current route availability, upstream selection, data policy, and pricing rather than assuming open weights mean local execution or unrestricted licensing. Start with one target and one authored allowed case, add a task-specific correctness check, and record actual target and grader attempts. Disable sharing if intended, while accounting for local and provider-side retention.

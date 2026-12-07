@@ -7,36 +7,41 @@ prompts:
     Respond to this query: {{query}}
     Here is some context that you can use to write your response: {{context}}
 providers:
-  - openai:gpt-4.1-mini
+  - openai:gpt-6-luna
+defaultTest:
+  options:
+    provider:
+      text: openai:gpt-6-luna
+      embedding: openai:embedding:text-embedding-3-small
 tests:
   - vars:
-      query: What is the max purchase that doesn't require approval?
+      query: What is the largest non-travel expense that does not require manager pre-approval?
       context: file://docs/reimbursement.md
     assert:
-      - type: contains
-        value: '$500'
+      - type: javascript
+        value: /(?:\$\s*500(?!\d)|\b500\s+dollars\b)/i.test(output)
       - type: factuality
-        value: the employee's manager is responsible for approvals
+        value: Non-travel expenses of $500 or less do not require manager pre-approval. Travel expenses require pre-approval regardless of amount.
       - type: answer-relevance
         threshold: 0.9
       - type: context-recall
         threshold: 0.9
-        value: max purchase price without approval is $500. Talk to Fred before submitting anything.
+        value: Non-travel expenses of $500 or less do not require manager pre-approval. All travel expenses require pre-approval.
       - type: context-relevance
         threshold: 0.9
       - type: context-faithfulness
         threshold: 0.9
   - vars:
-      query: How many weeks is maternity leave?
+      query: How many weeks of maternity leave does the fictional Acme policy allow?
       context: file://docs/maternity.md
     assert:
       - type: factuality
-        value: maternity leave is 4 months
+        value: Eligible employees may take up to 16 weeks of maternity leave.
       - type: answer-relevance
         threshold: 0.9
       - type: context-recall
         threshold: 0.9
-        value: The company offers 4 months of maternity leave, unless you are an elephant, in which case you get 22 months of maternity leave.
+        value: Eligible employees may take up to 16 weeks of maternity leave.
       - type: context-relevance
         threshold: 0.9
       - type: context-faithfulness

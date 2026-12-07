@@ -1,22 +1,17 @@
 # eval-moderation (Moderation)
 
-You can run this example with:
+Exercise the moderation assertion with a local scripted moderator. One synthetic response has no flags; a second has the fixture's `DEMO` flag and is checked with `not-moderation`.
+
+The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash
 npx promptfoo@latest init --example eval-moderation
-cd eval-moderation
 ```
 
-## Usage
-
-To get started, set your OPENAI_API_KEY and REPLICATE_API_KEY environment variables.
-
-Next, edit promptfooconfig.yaml.
-
-Then run:
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-promptfoo eval
+npm run local -- eval -c examples/eval-moderation/promptfooconfig.yaml --no-share
 ```
 
-Afterwards, you can view the results by running `promptfoo view`
+The default makes two Echo evaluations and two local fixture-moderator calls. It does not measure real harmful content or contact OpenAI or Replicate. A real moderator may receive the full assistant response and, depending on its provider, the user prompt; select that provider and its credentials explicitly. An empty output or missing provider evidence is not proof that content was safe.

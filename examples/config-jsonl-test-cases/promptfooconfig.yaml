@@ -5,7 +5,7 @@ prompts:
   - 'Translate the following text to {{target_language}}: {{text}}'
 
 providers:
-  # Just repeats the markdown back to us
+  # Return the rendered prompt for inspection
   - echo
 
 tests: file://cases.jsonl

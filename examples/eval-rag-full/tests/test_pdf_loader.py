@@ -175,9 +175,12 @@ class PDFLoaderTest(unittest.TestCase):
                 },
             )
 
-    def test_redirect_keeps_original_source(self) -> None:
+    def test_redirect_is_rejected_without_following(self) -> None:
         url = self.base_url + "redirect.pdf"
-        self.assertEqual(load_pdf_pages(url)[0].metadata["source"], url)
+        before = self.request_paths.count("/report%20one.pdf")
+        with self.assertRaisesRegex(ValueError, "302"):
+            load_pdf_pages(url)
+        self.assertEqual(self.request_paths.count("/report%20one.pdf"), before)
 
     def test_download_requires_complete_success(self) -> None:
         for filename, status in [("missing.pdf", 404), ("partial.pdf", 206)]:
@@ -188,7 +191,7 @@ class PDFLoaderTest(unittest.TestCase):
                 load_pdf_pages(self.base_url + filename)
 
     def test_malformed_pdf_fails(self) -> None:
-        with self.assertRaises(PdfReadError):
+        with self.assertRaisesRegex(ValueError, "PDF signature"):
             load_pdf_pages(self.base_url + "invalid.pdf")
 
     def test_parser_security_regressions(self) -> None:

@@ -1,36 +1,17 @@
-# config-javascript-test-cases (JavaScript/TypeScript Test Cases Example)
+# config-javascript-test-cases (Generate cases with TypeScript)
 
-You can run this example with:
+Load two static cases from `staticTests.ts` and ten cases from five configured calls to `dynamicTests.ts`. The dynamic function filters an in-memory translation fixture by dataset, difficulty, language, and result limit; it does not query a database. Both files execute as trusted local code.
+
+The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash
 npx promptfoo@latest init --example config-javascript-test-cases
-cd config-javascript-test-cases
 ```
 
-This example demonstrates different ways to generate test cases using JavaScript/TypeScript functions. It shows both static and dynamic test case generation with optional type checking.
+After the [checkout setup](../README.md#run-the-checked-in-version), use the supported Node version, set `OPENAI_API_KEY` privately and run from the repository root:
 
-## Files
+```bash
+npm run local -- eval -c examples/config-javascript-test-cases/promptfooconfig.yaml --no-share
+```
 
-- `promptfooconfig.yaml` - Configuration file specifying prompts and providers
-- `staticTests.ts` - Static test cases with type checking examples
-- `dynamicTests.ts` - Dynamic test case generation from a simulated database
-
-## Usage
-
-1. Install dependencies:
-
-   ```bash
-   npm install promptfoo
-   ```
-
-2. Set up your API key:
-
-   ```bash
-   export OPENAI_API_KEY=your_api_key_here
-   ```
-
-3. Run the evaluation:
-
-   ```bash
-   npx promptfoo eval
-   ```
+The config sends 12 translation prompts to OpenAI before retries or cache hits. Its local substring assertions can reject a valid alternative translation; no separate model judge is configured.

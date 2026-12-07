@@ -1,66 +1,19 @@
 # eval-search-rubric (Search Rubric)
 
-You can run this example with:
+Compare answers to eight time-sensitive questions across five search-capable targets. Each answer is sent separately to a search-capable grading provider, which returns a verdict against the supplied rubric. A passing verdict is a model judgment; it does not prove that a search actually ran or that the answer is current or correct.
 
 ```bash
 npx promptfoo@latest init --example eval-search-rubric
 cd eval-search-rubric
 ```
 
-This example demonstrates how to use the `search-rubric` assertion type to verify that LLM outputs contain accurate, current information.
-
-## Overview
-
-The `search-rubric` assertion allows you to verify facts by searching the web in real-time. This is particularly useful for:
-
-- Current events and news
-- Stock prices and financial data
-- Weather information
-- Recent company information
-- Any time-sensitive data
-
-## Running the Example
+For an opt-in trial using Perplexity for both the target and the independent grading request:
 
 ```bash
-npx promptfoo eval
+export PERPLEXITY_API_KEY=your_perplexity_key
+npx promptfoo@latest eval --filter-first-n 1 --filter-providers '^perplexity:sonar-pro$' --grader perplexity:sonar-pro --no-share
 ```
 
-## How It Works
+That selects one target row and one grading attempt before retries. Perplexity receives the question, then the answer and rubric for grading; search infrastructure may receive queries. The full config has 40 target rows across Anthropic, OpenAI, Google, xAI, and Perplexity, plus up to 40 attempts by the selected grader. Set credentials only for the services you intend to use. Target search tools and the search grader are separate settings; without an explicit grader, credential precedence can change the grading recipient.
 
-1. The LLM generates a response to your prompt
-2. The search-rubric assertion extracts the claim you want to verify
-3. A provider with web search capabilities searches for current information
-4. The assertion passes or fails based on whether the output matches current web data
-
-## Provider Support
-
-### Anthropic Claude
-
-- Web search capabilities via tool configuration (launched in 2025)
-- Requires explicit `web_search_20260209` tool configuration
-- Pricing: $10 per 1,000 searches plus standard token costs
-
-### OpenAI
-
-- Requires `web_search_preview` tool configuration
-- Works with gpt-5.1, o4-mini, and other Responses API models
-
-### Perplexity
-
-- Built-in web search capabilities
-- No additional configuration needed
-
-## Configuration
-
-```yaml
-assert:
-  - type: search-rubric
-    value: 'search query to verify'
-    threshold: 0.8 # Optional: minimum accuracy score (0-1)
-```
-
-## Notes
-
-- Search rubric assertions add latency (2-5 seconds per assertion)
-- Use caching during development: `npx promptfoo eval --cache`
-- Be specific with your search queries for better results
+Review the dated CEO, stock-price, and market-cap rubrics before relying on them. A configured threshold requires both a passing grader verdict and a score at least as high as the threshold; it cannot make stale reference claims accurate. Search availability, tool parameters, latency, and billing depend on the selected service. `--no-share` stops Cloud sharing, while local results, caches, and provider retention remain separate.

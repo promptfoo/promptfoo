@@ -1,91 +1,25 @@
 # mistral (Mistral AI Chat Models)
 
-Compare Mistral chat and reasoning models, then grade their responses with Mistral models and embeddings.
+Compare responses from four configured Mistral targets and grade them with a separate Mistral text judge and embedding model. The main config contains nine authored rows: 36 target evaluations, up to 36 rubric-judge calls, and up to 32 embedding requests before retries or caching. Mistral receives the target prompts, judge inputs, and text submitted for embedding.
 
-You can run this example with:
+The `0.126.0` copy retrieved by `npx promptfoo@latest init --example mistral` includes the older live AIME dataset configuration. Do not run that released secondary configuration as the checked-in Echo hold. Use the [source checkout](../README.md#run-the-checked-in-version).
 
-```bash
-npx promptfoo@latest init --example mistral
-cd mistral
-```
-
-## Environment Variables
-
-This example requires:
-
-- `MISTRAL_API_KEY` - Your Mistral API key (get it from [console.mistral.ai](https://console.mistral.ai))
-
-## What This Example Shows
-
-- **Mathematical Reasoning**: AIME2024 competition problems with Mistral Medium 3.5
-- **Model Comparison**: Compare Mistral's different model capabilities
-- **Reasoning Models**: Compare Mistral Medium 3.5 and Mistral Small 4 with reasoning enabled
-- **Chat Capabilities**: General conversation and task completion
-- **Mistral-powered Evaluation**: Use Mistral models for grading instead of OpenAI
-- **Mistral Embeddings**: Use Mistral's embedding model for similarity checks
-
-## Models Demonstrated
-
-### Reasoning Models
-
-- **Mistral Medium 3.5** (`mistral-medium-3-5`): Multimodal model with adjustable reasoning. The reasoning configs set `reasoning_effort: high`.
-
-> `magistral-small-latest` still resolves to the deprecated `magistral-small-2509` native-reasoning snapshot. These examples use the **Mistral Small 4** alias, `mistral-small-latest`. Enable Small 4's reasoning mode with `reasoning_effort: high`.
-
-### Chat Models
-
-- **Mistral Medium 3.5** (`mistral-medium-latest` / `mistral-medium-3-5`): Text, vision, and reasoning model
-- **Mistral Large 3** (`mistral-large-latest` → `mistral-large-2512`): Text and vision model
-- **Mistral Small 4** (`mistral-small-latest` → `mistral-small-2603`): Text, vision, and reasoning model
-
-### Evaluation Models
-
-- **Grading**: Uses `mistral-large-latest` for LLM-as-a-judge evaluation
-- **Embeddings**: Uses `mistral-embed` for semantic similarity checks
-
-## Running the Example
+Provide a destination-specific `MISTRAL_API_KEY` through an approved secret mechanism. Before running the main configuration, verify current model availability, desired reasoning settings, and budget:
 
 ```bash
-# Set your API key
-export MISTRAL_API_KEY=your_api_key_here
-
-# Run the evaluation
-promptfoo eval
-
-# View results in the web UI
-promptfoo view
+npm run local -- eval -c examples/mistral/promptfooconfig.yaml --no-share --no-write
 ```
 
-## Available Configurations
+`--no-share` prevents automatic Cloud sharing for the run, while `--no-write` avoids saving the evaluation to the local database. Neither controls upstream retention or all caches and logs.
 
-This example includes multiple configuration files for different use cases:
+## Model aliases and lifecycle
 
-### Mathematical Reasoning
+The main config selects `mistral-medium-3-5`, `mistral-large-latest`, `mistral-medium-latest`, and `mistral-small-latest`. The `latest` aliases can change without a config change. As of December 2026, `mistral-large-latest` refers to Mistral Large 4, not Large 3; record the actual resolved snapshot for reproducible comparisons. Do not assume that a deprecated Magistral alias or the older `mistral-large-2512` snapshot in the multimodal config remains available. Check the [current model catalog](https://docs.mistral.ai/models/overview) before choosing any target or judge.
 
-- **`promptfooconfig.aime2024.yaml`** - Advanced mathematical competition problems (AIME2024 dataset)
-- **`promptfooconfig.reasoning.yaml`** - Step-by-step logical problem solving
+## Other configurations
 
-### Model Capabilities
+The comparison, reasoning, code-generation, JSON-mode, tool-use, and tool-routing configs exercise different request shapes and can make additional paid requests. A function-call response does not by itself prove a tool was dispatched. The multimodal config requires separate review of the image recipient and model lifecycle.
 
-- **`promptfooconfig.comparison.yaml`** - Compare the configured Mistral reasoning and chat models
-- **`promptfooconfig.code-generation.yaml`** - Multi-language programming with Codestral
-- **`promptfooconfig.multimodal.yaml`** - Vision and text processing
+The checked-in `promptfooconfig.aime2024.yaml` is a separate one-row Echo hold canary; it does not load AIME data or call a model. Keep any future external AIME-row evaluation on hold until external values are treated literally throughout config loading and rendering, and the selected revision, row count, target, judge, and budget have been verified.
 
-### Advanced Features
-
-- **`promptfooconfig.tool-use.yaml`** - Function calling and tool integration
-- **`promptfooconfig.tool-routing.yaml`** - End-to-end QA for tool-only, mixed content+tool_calls, file-based tools, and plain chat output
-- **`promptfooconfig.json-mode.yaml`** - Structured JSON output generation
-- **`promptfooconfig.yaml`** - Main example with evaluation using Mistral models
-
-Run any specific configuration:
-
-```bash
-npx promptfoo@latest eval -c promptfooconfig.aime2024.yaml  # Mathematical reasoning
-npx promptfoo@latest eval -c promptfooconfig.comparison.yaml  # Model comparison
-```
-
-## Additional Resources
-
-- **[Mistral Provider Documentation](https://www.promptfoo.dev/docs/providers/mistral/)** - Configuration options
-- **[Mistral model catalog](https://docs.mistral.ai/models/overview)** - Availability and pricing
+See the [Mistral provider guide](https://www.promptfoo.dev/docs/providers/mistral/) for configuration details.

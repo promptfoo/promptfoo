@@ -1,111 +1,19 @@
 # eval-python-assert (Python Assertions)
 
-Example configurations for testing LLM outputs using Python assertions with promptfoo.
+Check two scripted outputs with trusted Python assertion files. One returns a detailed result whose parent and child scores agree; the other reads an allowed fruit list from assertion configuration.
 
-You can run this example with:
+The released or fallback copy is not this checkout. Inspect it separately before evaluation; the checked-in fixture is the version described here. The following command retrieves the released copy only:
 
 ```bash
 npx promptfoo@latest init --example eval-python-assert
-cd eval-python-assert
 ```
 
-## Purpose
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
-This example demonstrates how to use Python assertions for custom output validation with:
-
-- External Python files with assertion functions
-- Inline Python code directly in configuration files
-- Configuration-based assertions with custom parameters
-- Different assertion return formats (boolean, score, detailed results)
-
-## Prerequisites
-
-- Python 3.7+ installed and available in your PATH
-- OpenAI API key (or other LLM provider)
-
-## Environment Variables
-
-- `OPENAI_API_KEY` - Your OpenAI API key (required)
-
-## Configurations
-
-This example includes two different approaches:
-
-### External Python Files (`promptfooconfig-external.yaml`)
-
-Uses external Python files for complex assertion logic:
-
-- `promptfooconfig-external.yaml` - Configuration with external Python assertions
-- `assert.py` - Basic assertion function with detailed scoring
-- `assert_with_config.py` - Configuration-based assertion function
-
-### Inline Python Code (`promptfooconfig-inline.yaml`)
-
-Demonstrates inline Python assertions directly in the configuration:
-
-- `promptfooconfig-inline.yaml` - Configuration with inline Python code
-- Shows simple boolean checks and complex scoring logic
-
-## Running the Examples
-
-1. **External Python assertions example:**
-
-   ```sh
-   promptfoo eval -c promptfooconfig-external.yaml
-   ```
-
-2. **Inline Python assertions example:**
-
-   ```sh
-   promptfoo eval -c promptfooconfig-inline.yaml
-   ```
-
-3. **View results:**
-
-   ```sh
-   promptfoo view
-   ```
-
-## Python Assertion Patterns
-
-### Basic Boolean Return
-
-```python
-def get_assert(output, context):
-    return "expected_word" in output.lower()
+```bash
+npm run local -- eval -c examples/eval-python-assert/promptfooconfig.yaml --no-share
 ```
 
-### Score-Based Return
+Python must be available to Promptfoo. The default makes two Echo evaluations and runs the Python files locally, with no hosted model or grader. `promptfooconfig-external.yaml` is the same external-file setup. To try the two inline checks instead, run `npm run local -- eval -c examples/eval-python-assert/promptfooconfig-inline.yaml --no-share`; the numeric result uses an explicit `0.75` threshold.
 
-```python
-def get_assert(output, context):
-    if "perfect" in output.lower():
-        return 1.0
-    elif "good" in output.lower():
-        return 0.5
-    else:
-        return 0.0
-```
-
-### Detailed Result Object
-
-```python
-def get_assert(output, context):
-    return {
-        "pass": True,
-        "score": 0.8,
-        "reason": "Contains expected content",
-        "namedScores": {"quality": 0.9, "relevance": 0.7}
-    }
-```
-
-## Expected Results
-
-- **External example**: Shows advanced assertion patterns with detailed scoring and configuration support
-- **Inline example**: Demonstrates quick assertions and simple validation logic
-
-## Learn More
-
-- [Python Assertions Documentation](https://www.promptfoo.dev/docs/configuration/expected-outputs/python/)
-- [promptfoo Configuration Guide](https://www.promptfoo.dev/docs/configuration/guide/)
-- [Assertion Types](https://www.promptfoo.dev/docs/configuration/expected-outputs/)
+Python assertions execute trusted code with the host process's privileges, including in safe mode. The bundled functions do not print prompt, variables, context, or configuration. An explicitly enabled Python debug mode can expose inherited subprocess streams, and evaluation results may still be written locally.

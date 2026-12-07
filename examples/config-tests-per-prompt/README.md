@@ -1,54 +1,18 @@
-# config-tests-per-prompt (Filter Tests by Prompt)
+# config-tests-per-prompt (Tests for Specific Prompts)
 
-This example demonstrates how to run specific tests only with specific prompts using the test-level `prompts` field.
-
-## Overview
-
-By default, promptfoo runs each test against all prompts (a cartesian product). The `prompts` field on test cases lets you break this pattern and associate specific tests with specific prompts.
-
-## Use Cases
-
-- Different assertion criteria for different prompt styles
-- Testing prompt-specific behaviors
-- Organizing large test suites with mixed prompt types
-
-## Quick Start
+Use a test's `prompts` field to select prompt IDs or labels. The bundled configuration defines three prompts, five cases limited to one prompt each, one case selecting two prompts, and one unrestricted case selecting all three. With one Echo target, that expands to ten local evaluation cases. Echo returns the rendered prompt; the assertions check matching words in that prompt, not a model's answer.
 
 ```bash
 npx promptfoo@latest init --example config-tests-per-prompt
-npx promptfoo@latest eval
+cd config-tests-per-prompt
 ```
 
-## Key Features
+The command above retrieves the installed CLI version's example (falling back to `main`), not this checkout. Inspect the downloaded files before evaluation. For the checkout, see [Run the checked-in version](../README.md#run-the-checked-in-version).
 
-- **Exact matching**: Reference prompts by label or ID
-- **Wildcard patterns**: `Math:*` matches `Math:Basic`, `Math:Advanced`
-- **Strict validation**: Invalid references error at config load time
-- **defaultTest inheritance**: Set a default prompt filter for all tests
+After installing the repository's reviewed dependencies, run the checked-in config from the repository root:
 
-## Configuration
-
-The example uses the echo provider for demonstration. In production, replace with your preferred LLM provider.
-
-```yaml
-prompts:
-  - id: factual
-    label: Factual Assistant
-    raw: 'You are factual. Answer: {{question}}'
-  - id: creative
-    label: Creative Writer
-    raw: 'Be creative. Answer: {{question}}'
-
-tests:
-  - vars:
-      question: 'What is 2+2?'
-    prompts:
-      - Factual Assistant # Only runs with this prompt
-    assert:
-      - type: contains
-        value: '4'
+```bash
+npm run local -- eval -c examples/config-tests-per-prompt/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-## Learn More
-
-See the [Filtering Tests by Prompt documentation](https://www.promptfoo.dev/docs/configuration/test-cases#filtering-tests-by-prompt) for more details.
+The built-in string assertions run locally. `--no-write` disables Promptfoo result writing for this command, and `--no-share` disables Cloud sharing.

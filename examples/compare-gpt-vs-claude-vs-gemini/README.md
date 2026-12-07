@@ -1,34 +1,10 @@
-# compare-gpt-vs-claude-vs-gemini (GPT vs Claude vs Gemini Comparison)
+# compare-gpt-vs-claude-vs-gemini (GPT, Claude, and Gemini Comparison)
 
-This example compares OpenAI's GPT-5.4, Anthropic's Claude Sonnet 5, and Google's Gemini 3.1 Pro Preview on riddle-solving tasks with cost, latency, and quality assertions.
-
-You can run this example with:
+Compare three configured provider routes on three authored riddles. The config can make nine paid target requests and up to six model-rubric judge calls before retries or caching. The judge is not explicitly selected, so choose and authorize its recipient before running. The five-second latency check and local length score are sample criteria, not a cost or general-quality benchmark.
 
 ```bash
 npx promptfoo@latest init --example compare-gpt-vs-claude-vs-gemini
 cd compare-gpt-vs-claude-vs-gemini
 ```
 
-See the [guide](https://www.promptfoo.dev/docs/guides/gpt-vs-claude-vs-gemini/) for more details.
-
-## Setup
-
-Set the required environment variables:
-
-```sh
-export OPENAI_API_KEY=your-openai-key
-export ANTHROPIC_API_KEY=your-anthropic-key
-export GOOGLE_API_KEY=your-google-key
-```
-
-## Run
-
-```sh
-npx promptfoo@latest eval
-```
-
-## View
-
-```sh
-npx promptfoo@latest view
-```
+Verify the current availability of each configured OpenAI, Anthropic, and Google model ID and provide only its destination-specific credential. Each target receives the riddle; the judge can receive the response and rubric. After selecting a bounded trial, use `--no-share` and decide separately whether to save local results or cache responses. Three riddles do not establish a universal model ranking.

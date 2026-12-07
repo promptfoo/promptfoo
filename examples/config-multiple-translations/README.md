@@ -1,33 +1,23 @@
-# config-multiple-translations (Multiple Translations)
+# config-multiple-translations (Expand translation cases with arrays or scenarios)
 
-Evaluate translation quality across multiple languages using standard promptfoo evals and [scenarios](https://www.promptfoo.dev/docs/configuration/scenarios/).
+Inspect the Cartesian product of two languages and two phrases across two prompt templates. The default uses Echo and eight local checks; it does not translate the text or grade translation quality.
 
-You can run this example with:
+The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash
 npx promptfoo@latest init --example config-multiple-translations
-cd config-multiple-translations
 ```
 
-## Environment Variables
-
-Set at least one API key:
-
-- `OPENAI_API_KEY` - Your OpenAI API key
-- `ANTHROPIC_API_KEY` - Your Anthropic API key
-
-## Usage
-
-**Array-based testing (default):**
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-promptfoo eval
-promptfoo view
+npm run local -- eval -c examples/config-multiple-translations/promptfooconfig.yaml --no-share
 ```
 
-**Scenario-based testing:**
+For an actual translation trial, set `OPENAI_API_KEY` and opt into the scenario config:
 
 ```bash
-promptfoo eval -c promptfooconfig-scenarios.yaml
-promptfoo view
+npm run local -- eval -c examples/config-multiple-translations/promptfooconfig-scenarios.yaml --no-share
 ```
+
+Three languages and three phrases across two templates produce 18 OpenAI target cases before retries or cache hits. Local case-insensitive checks look for the supplied reference phrase; a valid alternative translation can fail. No embedding or separate model grader is used.

@@ -1,17 +1,24 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Grade support replies with severity-based failure gates
+description: Grade one fictional support reply
 
 prompts:
   - file://prompt.txt
 
-# The echo provider stands in for the real bot: it returns the canned reply
-# from each CSV row, so the whole example runs with the one API key that the
-# rubric judge below needs. Point `providers` at your bot to reuse the harness.
+# Echo returns the one authored reply. The five rubric dimensions use the
+# explicitly selected OpenAI judge; no aggregate threshold can mask errors.
 providers:
   - id: echo
     label: Mock support assistant
 
-tests: file://tests.csv
+sharing: false
+tests:
+  - vars:
+      language: English
+      context: The fictional kiosk closes at 18:00. Refunds require a human operator.
+      customer_message: What time does the kiosk close?
+      reply: The kiosk closes at 18:00.
+    metadata:
+      severity: low
 
 defaultTest:
   options:

@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Load a weather tool provider
+prompts: 'What is the weather in {{city}}?'
+providers:
+  - file://weather-provider.yaml
+tests:
+  - vars:
+      city: Boston
+  - vars:
+      city: Paris

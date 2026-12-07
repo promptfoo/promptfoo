@@ -1,20 +1,17 @@
-# openinterpreter (Open Interpreter Provider)
+# openinterpreter (Open Interpreter coding-agent fixture)
 
-Evaluate the Rust-based Open Interpreter coding agent in a disposable, read-only workspace.
+This example asks the Rust Open Interpreter app-server to read a synthetic README and return its project codename. The assertion checks the answer only; it does not verify that writes were blocked or establish OS isolation. The configured model backend can receive the prompt, selected file contents, and tool context.
 
-## Quick Start
+Install a reviewed, pinned Rust Open Interpreter release using the publisher's instructions; inspect the installer before executing it, rather than piping a remote script into a shell. Then run:
 
 ```bash
 npx promptfoo@latest init --example openinterpreter
 cd openinterpreter
-curl -fsSL https://www.openinterpreter.com/install | sh
 interpreter --version
-export OPENAI_API_KEY=your_api_key_here
-npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache -o output.json
+# Configure the selected backend credential privately.
+npx promptfoo@latest eval -c promptfooconfig.yaml --no-share
 ```
 
-The example asks Open Interpreter to read `workspace/README.md`. The provider defaults to an isolated home, a read-only sandbox, ephemeral threads, declined approvals, and a minimal child environment.
+Promptfoo requests `sandbox_mode: read-only`, an isolated home, ephemeral threads, declined approvals, and a limited child environment. Verify what the installed interpreter actually enforces in a disposable environment; requested policy is not proof of enforcement. The agent may make multiple billable backend calls, and local eval results can retain the response.
 
-To test writes, use a disposable directory and set `sandbox_mode: workspace-write` plus explicit `server_request_policy` decisions. Never grant full access or inherit a shared environment when evaluating untrusted prompts.
-
-See the [Open Interpreter provider documentation](https://www.promptfoo.dev/docs/providers/openinterpreter/) for backend, harness, approval, session, structured-input, and troubleshooting options.
+See the [Open Interpreter provider guide](https://www.promptfoo.dev/docs/providers/openinterpreter/).

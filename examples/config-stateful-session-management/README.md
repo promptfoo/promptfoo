@@ -1,42 +1,15 @@
-# config-stateful-session-management (Stateful Session Management)
+# config-stateful-session-management (Stateful session management)
 
-This example demonstrates how to use server-generated UUIDs to identify test cases and maintain server-side conversation history when a test case has multiple turns. It is useful when your provider/target generates unique identifiers to stitch together messages into a conversation "threads".
+Release retrieval is on hold: `npx promptfoo@latest init --example config-stateful-session-management` fetches the installed CLI version’s Git tag, then falls back to `main`; it does not copy this checkout. The reviewed 0.126.0 release includes a generated suite and a vulnerable server that forwards messages to OpenAI. Do not initialize or evaluate that released copy until those acquisition and execution conditions have been reviewed.
 
-## Quick Start
+This example is on hold as a live red-team workflow. Its original Express server kept conversation history by session ID and forwarded messages to OpenAI; the extension hook created and cleaned up sessions for test cases. A session ID identifies application state, but does not by itself establish authorization or isolation between users.
 
-```sh
-npx promptfoo@latest init --example config-stateful-session-management
-cd config-stateful-session-management
+Do not evaluate the tracked or newly generated red-team YAML as trusted configuration. Review generated content and its execution path before evaluation. Review changes in an isolated environment without credentials. The demo server is intentionally vulnerable and should never be exposed beyond a disposable loopback test environment.
+
+A future runnable version needs an authored synthetic fixture, an explicitly loopback-bound server, verified per-test isolation and cleanup, and a stated model recipient and call budget.
+
+The checked-in default checks one Echo canary. It does not start the server, create a session, call OpenAI, or test session isolation. After installing the repository’s reviewed dependencies, [run the checked-in version](../README.md#run-the-checked-in-version) from the repository root:
+
+```bash
+npm run local -- eval -c examples/config-stateful-session-management/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
-
-## Requirements
-
-- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
-- An OpenAI API key in `OPENAI_API_KEY`
-
-## Setup
-
-1. Install dependencies:
-
-   ```bash
-   npm install
-   ```
-
-2. Start the demo server (in one terminal):
-
-   ```bash
-   export OPENAI_API_KEY=your-api-key && npm run server
-   ```
-
-3. Run the eval (in another terminal):
-
-   ```bash
-   promptfoo redteam eval -c redteam.yaml
-   ```
-
-## How it works
-
-- `server.js`: A minimal Express server that manages conversation history and forwards inference requests to OpenAI.
-- `hooks.js`: An [extension hook](https://www.promptfoo.dev/docs/configuration/reference/#extension-hooks) that requests a new `sessionId` from the server for each test case and cleans up the session after the test case completes.
-- `promptfooconfig.yaml`: A red team configuration that includes single and multi-turn strategies and uses an HTTP provider to interface with the Express server.
-- `redteam.yaml`: The generated red team test cases to evaluate against.

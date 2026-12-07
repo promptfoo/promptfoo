@@ -1,85 +1,12 @@
-# config-tests-per-provider (Isolated Test Suites)
+# config-tests-per-provider (Provider Filters)
 
-This example demonstrates how to run different tests against different providers in a single evaluation using the `providers` filter on test cases.
+Use a test's `providers` field to select which configured provider runs it. The example has three tests and two OpenAI routes: the quick-facts test runs only on `fast-model`, the reasoning test only on `smart-model`, and the unfiltered basic test on both. That produces four target rows, rather than the six-row cross-product.
 
-## What You'll Learn
-
-- How to filter which providers run specific tests
-- How to run separate test suites without cross-pollination
-- Using wildcards and labels for provider matching
-- Using `defaultTest` to set provider filters globally
-
-## Setup
+`npx promptfoo@latest init --example config-tests-per-provider` tries the installed version’s tag, then `main`; it does not copy this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root.
 
 ```bash
-npx promptfoo@latest init --example config-tests-per-provider
-npx promptfoo@latest eval
+export OPENAI_API_KEY=your_openai_key
+npm run local -- eval -c examples/config-tests-per-provider/promptfooconfig.yaml --no-cache --no-share
 ```
 
-## The Problem
-
-Without filtering, promptfoo creates a cross-product of all tests × providers. If you have 2 tests and 2 providers, you get 4 test cases. This example shows how to run specific tests only against specific providers.
-
-## Features Demonstrated
-
-### Provider Filtering
-
-Each test case can specify which providers it should run against:
-
-```yaml
-tests:
-  - vars:
-      question: 'Quick math question'
-    providers:
-      - fast-model # Only runs on fast-model
-    assert:
-      - type: latency
-        threshold: 2000
-
-  - vars:
-      question: 'Complex reasoning'
-    providers:
-      - smart-model # Only runs on smart-model
-```
-
-### Matching Patterns
-
-The `providers` filter supports multiple matching patterns:
-
-| Pattern  | Example        | Matches                               |
-| -------- | -------------- | ------------------------------------- |
-| Label    | `fast-model`   | Provider with `label: fast-model`     |
-| Exact ID | `openai:gpt-4` | Provider with that exact ID           |
-| Wildcard | `openai:*`     | All providers starting with `openai:` |
-| Prefix   | `openai`       | All providers starting with `openai:` |
-
-### Default Filters
-
-Use `defaultTest.providers` to apply filters to all tests:
-
-```yaml
-defaultTest:
-  providers:
-    - openai:* # All tests default to OpenAI only
-
-tests:
-  - vars:
-      question: 'Question 1'
-  - vars:
-      question: 'Question 2'
-    providers:
-      - anthropic:* # Override for this test only
-```
-
-## Result
-
-Instead of 6 test cases (3 tests × 2 providers), this example runs exactly 3 test cases:
-
-- Quick facts test → fast-model only
-- Complex reasoning test → smart-model only
-- Basic test → both providers
-
-## Learn More
-
-- [Test Case Configuration](/docs/configuration/test-cases#filtering-tests-by-provider)
-- [Provider Configuration](/docs/configuration/providers)
+An uncached run makes four OpenAI target requests and normally one separate rubric-grading request for the reasoning case. With the documented OpenAI key and no override, that grader is OpenAI `gpt-6-sol` and receives the response and rubric. An explicit grader override or a change to the OpenAI credentials can change that route. Provider filters can match labels, IDs, or supported wildcard patterns; a test-level filter overrides `defaultTest.providers`. Results may persist locally.

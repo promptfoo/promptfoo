@@ -1,3 +1,3 @@
-# openinterpreter/workspace (Orchard Workspace)
+# Orchard fixture
 
-Orchard is a small example project used to verify read-only Open Interpreter evals.
+Orchard is a synthetic project codename for a read task. Finding it in an answer does not test whether the workspace is read-only.

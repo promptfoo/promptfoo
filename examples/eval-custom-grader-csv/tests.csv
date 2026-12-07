@@ -1,5 +1,5 @@
-language,body,__expected
-French,Hello world,javascript:file://customAssertion.ts
-French,I'm hungry,javascript:file://customAssertion.ts
-Pirate,Hello world,javascript:file://customAssertion.ts
-Pirate,I'm hungry,javascript:file://customAssertion.ts
+language,body,fixture,__expected
+French,Hello world,Bonjour le monde,javascript:file://customAssertion.ts
+French,I'm hungry,J'ai faim,javascript:file://customAssertion.ts
+Pirate,Hello world,Ahoy world,javascript:file://customAssertion.ts
+Pirate,I'm hungry,"Arrr, I be hungry",javascript:file://customAssertion.ts

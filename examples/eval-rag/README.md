@@ -1,24 +1,24 @@
 # eval-rag (Rag Eval)
 
-You can run this example with:
+Evaluate answers to two questions about fictional Acme policies: manager
+pre-approval for non-travel expenses and the duration of maternity leave.
+The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash
 npx promptfoo@latest init --example eval-rag
-cd eval-rag
 ```
 
-## Usage
-
-To get started, set your OPENAI_API_KEY environment variable.
-
-Next, edit promptfooconfig.yaml.
-
-Then run:
+After the [checkout setup](../README.md#run-the-checked-in-version), set `OPENAI_API_KEY` privately and run from the repository root:
 
 ```bash
-npx promptfoo@latest eval
+npm run local -- eval -c examples/eval-rag/promptfooconfig.yaml --no-share
 ```
 
-Afterwards, you can view the results by running `npx promptfoo@latest view`.
-
-The config intentionally includes a couple of unsupported `context-recall` facts so the results show both successful and failing RAG metrics. Other model-graded scores can vary with the grading model.
+OpenAI receives the questions, fictional policy text, target answers, and grading
+inputs. The config uses GPT-6 Luna for
+the two target requests and text grading, plus an OpenAI embedding provider for
+metrics that require embeddings. Grading can make several additional requests;
+scores can vary. The 0.9 thresholds are illustrative and may fail even on
+supporting context. The local amount check accepts `$500` and “500 dollars”
+but does not recognize every equivalent phrasing. Promptfoo may store or export
+the resulting text.

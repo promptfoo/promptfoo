@@ -1,18 +1,15 @@
-# config-nunjucks-custom-filters (Nunjucks Custom Filters)
+# config-nunjucks-custom-filters (Add a Nunjucks filter)
 
-You can run this example with:
+`allcaps.js` registers a custom filter that uppercases the `body` variable in two prompt templates. Echo returns the rendered prompts for two cases, giving four local outputs to inspect. The filter is trusted JavaScript executed on your machine.
+
+The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash
 npx promptfoo@latest init --example config-nunjucks-custom-filters
-cd config-nunjucks-custom-filters
 ```
 
-## Usage
-
-This example is pre-configured in `promptfooconfig.yaml`. That means you can just run:
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-promptfoo eval
+npm run local -- eval -c examples/config-nunjucks-custom-filters/promptfooconfig.yaml --no-share
 ```
-
-`allcaps.js` is a standard [Nunjucks custom filter](https://mozilla.github.io/nunjucks/api.html#custom-filters).

@@ -1,16 +1,17 @@
-# compare-gpt-model-tiers (Comparing GPT Model Tiers)
+# compare-gpt-model-tiers (Compare GPT-5.4 model tiers)
 
-You can run this example with:
+Run the same riddles against GPT-5.4, Mini, and Nano, then inspect their answers, estimated costs, and measured latency. Cost and latency thresholds are example criteria, not expected service guarantees.
+
+The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash
 npx promptfoo@latest init --example compare-gpt-model-tiers
-cd compare-gpt-model-tiers
 ```
 
-## Usage
+After the [checkout setup](../README.md#run-the-checked-in-version), set `OPENAI_API_KEY` privately and run from the repository root:
 
-Set your OPENAI_API_KEY environment variable, then run `npx promptfoo@latest eval`.
+```bash
+npm run local -- eval -c examples/compare-gpt-model-tiers/promptfooconfig.yaml --filter-first-n 1 --no-cache --no-share
+```
 
-This example compares `gpt-5.4`, `gpt-5.4-mini`, and `gpt-5.4-nano` on the same prompts so you can compare quality, latency, and cost across model tiers.
-
-Note: this example uses a [latency assertion](https://www.promptfoo.dev/docs/configuration/expected-outputs/deterministic/#latency), so use `--no-cache` to get accurate timing results.
+The first riddle produces three target requests and up to three separate GPT-6 Luna rubric grades. Without the filter, the config has 45 target cases and up to six rubric grades. OpenAI receives the target prompts and the answers selected for grading; retries can add requests.

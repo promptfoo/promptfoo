@@ -1,25 +1,18 @@
 # simple-test (Simple Test)
 
-You can run this example with:
+Run five inline test cases against an OpenAI chat model. The suite includes local equality, substring, JSON, JavaScript, and Python checks, plus a similarity assertion and an LLM rubric.
 
 ```bash
 npx promptfoo@latest init --example simple-test
 cd simple-test
 ```
 
-## Usage
-
-This example shows a YAML configuration with inline tests.
-
-Run the test suite with:
+Set `OPENAI_API_KEY`, review the default grading providers, then run:
 
 ```bash
-promptfoo eval
+npx promptfoo@latest eval --no-share
 ```
 
-Note that you can edit the configuration to use a CSV test input instead. Set
-`tests: tests.csv` and try running it again, or run:
+An uncached run has five target rows, up to two logical embedding requests for the similarity check, and one rubric-grader request. The target receives the prompts; the embedding provider receives response/reference text, and the rubric grader receives grading context. Local JavaScript and Python assertions execute trusted code. The config also requests a local CSV export; `--no-share` does not disable that export, local results, or caches.
 
-```bash
-promptfoo eval --tests tests.csv
-```
+Use CSV test files only after reviewing them as trusted configuration input. Loading external rows is not a sandbox and can trigger special file references or template expansion.

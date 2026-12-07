@@ -39,9 +39,11 @@ node full-eval.js
 
 ## Expected Results
 
+The configured model providers receive their prompts, and any selected model grader can receive responses separately. The script prints the full evaluation summary to the terminal and writes it to `output.json`; it also enables local evaluation persistence. Treat terminal logs, exported JSON, and the local database as sensitive. Review any sharing configuration separately.
+
 The script will:
 
 - Run evaluations programmatically using the promptfoo Node.js API
 - Save results to `output.json`
 - Display evaluation metrics in the console
-- Allow you to view detailed results with `promptfoo view`
+- Allow you to view detailed results with `npx promptfoo@latest view`

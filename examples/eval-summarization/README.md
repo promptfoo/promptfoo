@@ -1,22 +1,18 @@
 # eval-summarization (Summarization)
 
-You can run this example with:
+Summarize one fictional service-hours notice with GPT-6 Luna. Local checks look for two times and a length limit; they do not prove that the summary is complete, faithful, or useful.
+
+The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash
 npx promptfoo@latest init --example eval-summarization
-cd eval-summarization
 ```
 
-## Usage
-
-To get started, set your OPENAI_API_KEY environment variable.
-
-Next, edit promptfooconfig.yaml.
-
-Then run:
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-promptfoo eval
+# Set OPENAI_API_KEY privately before evaluating.
+npm run local -- eval -c examples/eval-summarization/promptfooconfig.yaml --no-share
 ```
 
-Afterwards, you can view the results by running `promptfoo view`
+The default sends the synthetic notice to OpenAI once before retries and uses no separate judge. Historical files under `articles/` are not loaded; their provenance and redistribution rights have not been independently verified. Results may be stored locally.

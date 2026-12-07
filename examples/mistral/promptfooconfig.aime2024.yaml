@@ -1,48 +1,12 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Evaluate Mistral reasoning models on AIME2024
+description: Held AIME dataset canary
 
+sharing: false
 prompts:
-  - |
-    Solve this AIME mathematical problem step by step.
-
-    Problem: {{question}}
-
-    Think through this carefully and provide your final answer as a 3-digit integer (000-999).
-    End with: "Therefore, the answer is [your answer]."
-
+  - AIME_DATASET_HELD
 providers:
-  - id: mistral:mistral-medium-3-5
-    label: Mistral Medium 3.5
-    config:
-      reasoning_effort: high
-      temperature: 0.7
-      top_p: 0.95
-      max_tokens: 40960
-  # Use Small 4 with explicit reasoning instead of the deprecated Magistral snapshot.
-  - id: mistral:mistral-small-latest
-    label: Mistral Small 4
-    config:
-      reasoning_effort: high
-      temperature: 0.7
-      top_p: 0.95
-      max_tokens: 40960
-
+  - echo
 tests:
-  - huggingface://datasets/sea-snell/aime-2024?split=test
-
-defaultTest:
-  options:
-    provider: mistral:mistral-large-latest
-  assert:
-    - type: llm-rubric
-      value: |
-        Evaluate this mathematical solution to an AIME competition problem.
-
-        The correct answer is: {{answer}}
-
-        Grade as PASS if and only if:
-        1. The response shows clear step-by-step mathematical reasoning
-        2. The final answer presented equals {{answer}} exactly
-        3. The mathematical work supports the conclusion
-
-        Grade as FAIL if the final answer is incorrect, regardless of the reasoning quality.
+  - assert:
+      - type: equals
+        value: AIME_DATASET_HELD

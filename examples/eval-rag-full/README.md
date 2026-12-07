@@ -1,69 +1,46 @@
-# eval-rag-full (Rag Full)
+# eval-rag-full (RAG Evaluation)
 
-You can run this example with:
+Build a local Chroma index from 20 public SEC-filing PDFs, then ask nine fixed questions through a Python RAG provider. Ingestion downloads the PDFs from a Google Cloud Storage bucket and sends their extracted chunks to OpenAI for `text-embedding-3-large` embeddings. The index stays in the example's `db` directory.
 
-```bash
-npx promptfoo@latest init --example eval-rag-full
-cd eval-rag-full
-```
+The default evaluation embeds each question with OpenAI, retrieves local chunks, and sends the question and retrieved text to OpenAI's `gpt-4.1-mini` chat model. An uncached run normally makes nine embedding and nine chat requests. It has no assertions or judge, so it records answers without checking them. Charges depend on the document chunks, tokens, retries, and reruns.
 
 ## Usage
 
-This RAG example allows you to ask questions over a number of public company SEC filings. It uses LangChain, but the flow is representative of any RAG solution.
-
-There are 3 parts:
-
-1. `ingest.py`: Chunks and loads PDFs into a vector database (PDFs are pulled from a public Google Cloud bucket)
-
-1. `retrieve.py`: Promptfoo-compatible provider that answers RAG questions using the database.
-
-1. `promptfooconfig.yaml`: Test inputs and requirements.
-
-This example requires Python 3.10 or later.
-
-To get started:
-
-1. Set the OPENAI_API_KEY environment variable.
-
-1. Create a python virtual environment: `python3 -m venv venv`
-
-1. Enter the environment: `source venv/bin/activate`
-
-1. Install python dependencies: `python -m pip install -r requirements.txt`
-
-1. Run `ingest.py` to create the vector database: `python ingest.py`
-
-PDF downloads use a 10-second connection timeout and a 60-second read-inactivity timeout. Ingestion logs failed downloads and continues with the remaining files.
-
-Now we're ready to go.
-
-- Edit `promptfooconfig.yaml` to your liking to configure the questions you'd like to ask in your tests. Then run:
-- Edit `retrieve.py` to control how context is loaded and questions are answered.
+Use Python 3.10 or later. Hold `npx promptfoo@latest init --example eval-rag-full` for release 0.126.0: its ingestion path lacks this checkout's bounded, all-files-success gate. After installing the repository's reviewed Node dependencies, set `OPENAI_API_KEY` and run from the repository root:
 
 ```bash
-npx promptfoo@latest eval --no-cache
+python3 -m venv examples/eval-rag-full/venv
+examples/eval-rag-full/venv/bin/python -m pip install -r examples/eval-rag-full/requirements.txt
+examples/eval-rag-full/venv/bin/python examples/eval-rag-full/ingest.py
+PROMPTFOO_PYTHON=examples/eval-rag-full/venv/bin/python npm run local -- eval -c examples/eval-rag-full/promptfooconfig.yaml --no-cache --no-share --no-write
 ```
 
-Promptfoo is a Node.js CLI, but the `file://retrieve.py` provider runs inside Python. Keep the virtual environment active when running the eval, or set `PROMPTFOO_PYTHON=./venv/bin/python` so Promptfoo can import the packages from `requirements.txt`.
+On Windows, use `examples\eval-rag-full\venv\Scripts\python.exe` and set `PROMPTFOO_PYTHON` to that executable before evaluation.
 
-Afterwards, you can view the results by running `npx promptfoo@latest view`
+Each PDF request rejects redirects, has connection and read-inactivity timeouts, accepts at most 20 MiB, and checks for a PDF signature. If any download or parse fails, or no chunks are produced, ingestion exits before updating Chroma. A previous database remains in place; do not mistake it for a refreshed index. An embedding or storage failure can still leave a partially updated database. Successful repeated ingestion adds documents to the existing collection and can create duplicates; the script does not reset or deduplicate it.
 
-See `promptfooconfig.with-asserts.yaml` for a more complete example that compares the performance of two RAG configurations. The smaller retrieval configuration is intentionally expected to miss a couple of details so the comparison view demonstrates failures as well as passes.
+For the optional comparison:
+
+```bash
+PROMPTFOO_PYTHON=examples/eval-rag-full/venv/bin/python npm run local -- eval -c examples/eval-rag-full/promptfooconfig.with-asserts.yaml --no-cache --no-share --no-write
+```
+
+This runs nine questions at `topK: 5` and `topK: 10`: normally 18 embedding and 18 chat requests, plus up to 10 paid model-rubric grading attempts. With the documented `OPENAI_API_KEY` and no override, the default grader is OpenAI `gpt-6-sol`; it receives the response and rubric. An explicit grader can change that destination. The last question has no assertion, and a passing text check does not establish that every answer is supported by the filings. The Chroma index remains on disk. These commands use `--no-write` for Promptfoo results; omitting it can persist evaluation data locally.
 
 ## Tests
 
-After installing the requirements, run the PDF ingestion tests from this example directory:
+After installing the requirements, run the PDF ingestion tests from the repository root:
 
 ```bash
-python -m unittest discover -s tests -v
+examples/eval-rag-full/venv/bin/python -m unittest discover -s examples/eval-rag-full/tests -v
 ```
 
-These tests use a local HTTP server and generated PDFs. They do not need an API key or download the SEC filings.
+They use a local HTTP server and generated PDFs; they do not need an API key or download the filings.
 
 In a repository checkout with its Node dependencies and this example's Python requirements installed, run the Linux/macOS integration smoke from the repository root:
 
 ```bash
-python examples/eval-rag-full/tests/smoke_cli.py
+examples/eval-rag-full/venv/bin/python examples/eval-rag-full/tests/smoke_cli.py
 ```
 
-The smoke persists two document batches, reopens Chroma through the Python provider, and evaluates the nine-question config against local embedding and chat APIs. It uses no API credentials or paid model calls. It copies a hash-verified tokenizer vocabulary from the existing cache without modifying it, or downloads the vocabulary into a temporary cache using your proxy and CA settings. Model API calls remain local and bypass those proxies.
+The smoke persists two document batches, reopens Chroma through the Python provider, and evaluates the nine-question config against local embedding and chat APIs. It uses no API credentials or paid model calls. It copies a hash-verified tokenizer vocabulary from the existing cache without modifying it, or downloads the vocabulary into a temporary cache using your proxy and CA settings. Model API calls remain local and bypass those proxies. Check the installed Promptfoo version’s startup and telemetry behavior; the smoke is not a guarantee of zero outbound traffic.

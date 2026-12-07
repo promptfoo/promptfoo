@@ -1,31 +1,11 @@
-# eval-javascript-assert-params (JavaScript Assertion Params)
+# eval-javascript-assert-params (JavaScript Assertion Parameters)
 
-## What this demonstrates
-
-Prototype for comparing two ways to parameterize `type: javascript` assertions.
-
-The recommended pattern uses assertion-local `config` values and reads them from
-`context.config` inside the JavaScript assertion. That keeps prompt/test vars
-focused on prompt rendering data and allows the same assertion script to run
-with different parameters in the same test case.
-
-## Environment Variables
-
-No environment variables are required to run this example.
+The default Echo case runs the same trusted local `assert-length.js` twice with assertion-local `config.minLength` values of 5 and 20. The script reads those values from `context.config`; the 26-character synthetic reply meets both thresholds. The script also reports the raw character count as its score, so that score is not normalized to a 0–1 grading scale. `promptfooconfig.test-vars.yaml` shows the alternative of keeping both thresholds in test-wide variables, which requires distinct variable names.
 
 ```bash
 npx promptfoo@latest init --example eval-javascript-assert-params
 cd eval-javascript-assert-params
+npx promptfoo@latest eval -c promptfooconfig.yaml --no-share
 ```
 
-Run the config-based version:
-
-```bash
-promptfoo eval -c promptfooconfig.yaml --no-cache
-```
-
-Run the test-vars workaround version for comparison:
-
-```bash
-promptfoo eval -c promptfooconfig.test-vars.yaml --no-cache
-```
+The Echo target and assertions do not call a hosted model. The JavaScript file executes as trusted host code; a custom assertion could contact other services even though this one does not. Local evaluation storage is separate from sharing.

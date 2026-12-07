@@ -1,11 +1,11 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Example showing how to load test cases from JavaScript/TypeScript functions with configuration
+description: Load authored test cases from TypeScript functions and configuration
 
 prompts:
   - 'Translate the following text to {{target_language}}: {{text}}'
 
 providers:
-  - id: openai:o3-mini
+  - id: openai:gpt-6-luna
     config:
       reasoning_effort: low
 
