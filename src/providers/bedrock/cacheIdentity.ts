@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 
 import type { BedrockAgentRuntimeClient } from '@aws-sdk/client-bedrock-agent-runtime';
 import type { BedrockRuntime } from '@aws-sdk/client-bedrock-runtime';
@@ -22,101 +22,44 @@ interface ClientState<Client> extends ClientScopes {
 interface NamespaceCache {
   get(key: string): Promise<unknown>;
   set(key: string, value: string): Promise<unknown>;
-  mset?(entries: { key: string; value: string }[]): Promise<unknown>;
 }
 
-type NamespaceRecord = { namespace: string; proof: string };
-
 const clients = new WeakMap<object, ClientState<BedrockClient>>();
-const pendingWrites = new Map<string, Promise<void>>();
+const namespaces = new WeakMap<NamespaceCache, Map<string, string>>();
 const MAX_NAMESPACES = 64;
-const HEX_32_BYTES = /^[a-f0-9]{64}$/;
 const SDK_REFRESH_WINDOW_MS = 5 * 60 * 1000;
 
-/** In-memory fingerprint for comparing client settings and authenticating random namespaces. */
+/** In-memory fingerprint for comparing client settings and credential snapshots. */
 export function fingerprintBedrockIdentity(...values: (string | undefined)[]): string {
   return createHmac('sha256', JSON.stringify(values))
     .update('promptfoo:bedrock:cache-identity:v2')
     .digest('hex');
 }
 
-function parseNamespaces(value: unknown): NamespaceRecord[] {
-  if (typeof value !== 'string') {
-    return [];
-  }
-  try {
-    const records: unknown = JSON.parse(value);
-    if (Array.isArray(records)) {
-      return records
-        .slice(0, MAX_NAMESPACES)
-        .filter(
-          (record) =>
-            typeof record?.namespace === 'string' &&
-            HEX_32_BYTES.test(record.namespace) &&
-            typeof record.proof === 'string' &&
-            HEX_32_BYTES.test(record.proof),
-        );
-    }
-  } catch {
-    // Replace a malformed index on the next write.
-  }
-  return [];
-}
-
-async function serializeWrite(indexKey: string, write: () => Promise<void>) {
-  const result = (pendingWrites.get(indexKey) ?? Promise.resolve()).then(write, write);
-  pendingWrites.set(indexKey, result);
-  try {
-    await result;
-  } finally {
-    if (pendingWrites.get(indexKey) === result) {
-      pendingWrites.delete(indexKey);
-    }
-  }
-}
-
 /**
- * Index by the auth scheme and public access key ID. Each proof in the value binds
- * a random response-cache namespace to the full credential and configuration snapshot.
+ * Bind cached responses to a random, process-local namespace. The credential
+ * fingerprint only lives in memory; persisting an index or verifier would let a
+ * reader of the disk cache test candidate credentials offline. A new process
+ * deliberately cannot reuse these entries without an independent public tenant ID.
  */
-function bindCache(store: NamespaceCache, proofKey: string, accessKeyId?: string): NamespaceCache {
-  const scope = accessKeyId ? `sigv4:${accessKeyId}` : 'bearer';
-  const indexKey = `bedrock:identity-index:v1:${createHash('sha256').update(scope).digest('hex')}`;
-  const proofFor = (namespace: string) =>
-    createHmac('sha256', proofKey).update(`${indexKey}:${namespace}`).digest();
-  const readIndex = async () => parseNamespaces(await store.get(indexKey));
-  const matches = ({ namespace, proof }: NamespaceRecord) =>
-    timingSafeEqual(Buffer.from(proof, 'hex'), proofFor(namespace));
-
+function bindCache(store: NamespaceCache, identity: string): NamespaceCache {
+  let scopes = namespaces.get(store);
+  if (!scopes) {
+    scopes = new Map();
+    namespaces.set(store, scopes);
+  }
+  let namespace = scopes.get(identity);
+  if (!namespace) {
+    namespace = randomBytes(32).toString('hex');
+    scopes.set(identity, namespace);
+    if (scopes.size > MAX_NAMESPACES) {
+      scopes.delete(scopes.keys().next().value!);
+    }
+  }
+  const suffix = namespace;
   return {
-    async get(key) {
-      const records = await readIndex().catch(() => []);
-      const record = records.find(matches);
-      return record ? store.get(`${key}:${record.namespace}`) : undefined;
-    },
-    set(key, value) {
-      return serializeWrite(indexKey, async () => {
-        const records = await readIndex();
-        let record = records.find(matches);
-        if (!record) {
-          const namespace = randomBytes(32).toString('hex');
-          record = { namespace, proof: proofFor(namespace).toString('hex') };
-        }
-        const ordered = [record, ...records.filter((entry) => entry !== record)];
-        const registry = JSON.stringify(ordered.slice(0, MAX_NAMESPACES));
-        const responseKey = `${key}:${record.namespace}`;
-        // Refresh the index TTL with each write so it covers the latest response.
-        if (store.mset) {
-          await store.mset([
-            { key: responseKey, value },
-            { key: indexKey, value: registry },
-          ]);
-        } else {
-          await store.set(responseKey, value);
-          await store.set(indexKey, registry);
-        }
-      });
-    },
+    get: (key) => store.get(`${key}:${suffix}`),
+    set: (key, value) => store.set(`${key}:${suffix}`, value),
   };
 }
 
@@ -200,7 +143,7 @@ export async function prepareClientForCache<Client extends BedrockClient>(
     }
     return {
       client: state.pinned.client,
-      cache: bindCache(store, proofKey, credentials.accessKeyId),
+      cache: bindCache(store, proofKey),
     };
   } catch {
     // Preserve the original SDK auth and error handling when no identity can be pinned.

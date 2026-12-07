@@ -93,7 +93,7 @@ describe('Bedrock cache signing identity', () => {
       await second.cache!.set('prompt', 'second');
       const restored = await fixture(initial).prepare();
       expect(await restored.cache!.get('prompt')).toBe('first');
-      expect(store.keysWithPrefix(INDEX_PREFIX)).toHaveLength(1);
+      expect(store.keysWithPrefix(INDEX_PREFIX)).toHaveLength(0);
     },
   );
 
@@ -115,7 +115,7 @@ describe('Bedrock cache signing identity', () => {
     },
   );
 
-  it('retains both identities when clients initialize a shared index concurrently', async () => {
+  it('retains both identities when clients initialize namespaces concurrently', async () => {
     const first = await fixture(credential, 'first').prepare();
     const same = await fixture(credential, 'first').prepare();
     const other = await fixture(credential, 'second').prepare();
@@ -129,48 +129,32 @@ describe('Bedrock cache signing identity', () => {
     expect(await same.cache!.get('prompt')).toBe('a');
     expect(await first.cache!.get('follow-up')).toBe('b');
     expect(await other.cache!.get('prompt')).toBe('c');
-    expect(store.keysWithPrefix(INDEX_PREFIX)).toHaveLength(1);
+    expect(store.keysWithPrefix(INDEX_PREFIX)).toHaveLength(0);
   });
 
-  it('rejects a namespace whose proof no longer matches and preserves valid entries', async () => {
-    const first = await fixture(credential, 'first').prepare();
-    const second = await fixture(credential, 'second').prepare();
-    await first.cache!.set('prompt', 'first');
-    await second.cache!.set('prompt', 'second');
-    const [indexKey] = store.keysWithPrefix(INDEX_PREFIX);
-    const [b, a] = JSON.parse(store.entries.get(indexKey)!);
-    a.namespace = b.namespace;
-    store.entries.set(indexKey, JSON.stringify([a, b]));
-    expect(await first.cache!.get('prompt')).toBeUndefined();
-    await first.cache!.set('prompt', 'updated');
-    expect(await first.cache!.get('prompt')).toBe('updated');
-    expect(await second.cache!.get('prompt')).toBe('second');
+  it('does not persist an identity index or credential verifier', async () => {
+    const first = await fixture(credential, 'first-token').prepare();
+    await first.cache!.set('prompt', 'response');
+    expect([...store.entries.keys()]).toEqual([expect.stringMatching(/^prompt:[0-9a-f]{64}$/)]);
+    expect([...store.entries.values()]).toEqual(['response']);
+
+    // A new store handle represents a later process opening the same disk data.
+    const reopened = createBedrockTestCache();
+    for (const [key, value] of store.entries) {
+      reopened.entries.set(key, value);
+    }
+    const freshClient = fixture(credential, 'first-token').source;
+    const fresh = await prepareClientForCache(freshClient, reopened);
+    expect(await fresh.cache!.get('prompt')).toBeUndefined();
   });
 
-  it.each(['{', '{}', '[null,{"namespace":"invalid"}]'])(
-    'rebuilds an unreadable namespace index (%s)',
-    async (value) => {
-      const { cache } = await fixture(credential).prepare();
-      await cache!.set('prompt', 'response');
-      const [indexKey] = store.keysWithPrefix(INDEX_PREFIX);
-      store.entries.set(indexKey, value);
-      expect(await cache!.get('prompt')).toBeUndefined();
-      await cache!.set('prompt', 'recovered');
-      expect(await cache!.get('prompt')).toBe('recovered');
-    },
-  );
-
-  it('treats registry errors as misses and recovers from a failed write', async () => {
+  it('propagates cache store errors without persisting identity material', async () => {
     const { cache } = await fixture(credential).prepare();
-    await cache!.set('prompt', 'initial');
-    store.get.mockRejectedValueOnce(new Error('unavailable'));
-    expect(await cache!.get('prompt')).toBeUndefined();
     store.set.mockRejectedValueOnce(new Error('unavailable'));
-    const write = cache!.set('prompt', 'failed');
-    const retry = cache!.set('prompt', 'retried');
-    await expect(write).rejects.toThrow('unavailable');
-    await retry;
+    await expect(cache!.set('prompt', 'failed')).rejects.toThrow('unavailable');
+    await cache!.set('prompt', 'retried');
     expect(await cache!.get('prompt')).toBe('retried');
+    expect(store.keysWithPrefix(INDEX_PREFIX)).toHaveLength(0);
   });
 
   it('keeps each response reachable for its full TTL while earlier responses expire', async () => {
