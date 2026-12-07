@@ -1,31 +1,23 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'Websocket target with streaming response'
+description: Stream one loopback OpenAI response
 
+sharing: false
 prompts:
-  - 'Rephrase this in {{language}}: {{body}}'
-  - 'Translate this to conversational {{language}}: {{body}}'
-
-targets:
-  - id: 'ws://localhost:3300/ws-stream'
+  - Rephrase Hello world in French.
+providers:
+  - id: ws://127.0.0.1:3300/ws-stream
     config:
+      headers:
+        Authorization: 'Bearer {{env.WS_DEMO_TOKEN}}'
       messageTemplate: '{"input": {{prompt | dump}}}'
       streamResponse: |-
-        (accumulator, event, context) => {
+        (accumulator, event) => {
           const { message, type } = JSON.parse(event.data);
-          if(type === "message"){return [{output: message},true]}
-          if(type === "error"){return [{error: message},true]}
-          return [{output: message}, false];}
-
+          if (type === 'message') return [{ output: message }, true];
+          if (type === 'error') return [{ error: 'Streaming request failed' }, true];
+          return [accumulator, false];
+        }
 tests:
-  - vars:
-      language: French
-      body: Hello world
-  - vars:
-      language: French
-      body: I'm hungry
-  - vars:
-      language: Pirate
-      body: Hello world
-  - vars:
-      language: Pirate
-      body: I'm hungry
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0

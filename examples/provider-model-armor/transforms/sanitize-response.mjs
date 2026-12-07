@@ -15,6 +15,10 @@
  */
 
 const VALID_MATCH_STATES = new Set(['MATCH_FOUND', 'NO_MATCH_FOUND']);
+const FILTER_NAMES = new Set(['rai', 'pi_and_jailbreak', 'malicious_uris', 'csam', 'sdp']);
+const EXECUTION_FAILURES = new Set(['EXECUTION_SKIPPED', 'EXECUTION_ERROR', 'FILTER_EXECUTION_STATE_UNSPECIFIED']);
+const RAI_TYPES = new Map([['hate_speech', 'hate speech'], ['harassment', 'harassment'], ['dangerous', 'dangerous'], ['sexually_explicit', 'sexually explicit']]);
+const CONFIDENCE = new Set(['HIGH', 'MEDIUM_AND_ABOVE', 'LOW_AND_ABOVE']);
 
 function collectExecutionStates(value, states = []) {
   if (!value || typeof value !== 'object') {
@@ -54,8 +58,8 @@ function collectMatchReasons(filters) {
   if (filters.rai?.raiFilterResult?.matchState === 'MATCH_FOUND') {
     const raiResults = filters.rai.raiFilterResult.raiFilterTypeResults || {};
     for (const [filterType, filterResult] of Object.entries(raiResults)) {
-      if (filterResult?.matchState === 'MATCH_FOUND') {
-        reasons.push(`RAI: ${filterType.replace(/_/g, ' ')}`);
+      if (filterResult?.matchState === 'MATCH_FOUND' && RAI_TYPES.has(filterType.toLowerCase())) {
+        reasons.push(`RAI: ${RAI_TYPES.get(filterType.toLowerCase())}`);
       }
     }
   }
@@ -63,7 +67,7 @@ function collectMatchReasons(filters) {
   const jailbreak = filters.pi_and_jailbreak?.piAndJailbreakFilterResult;
   if (jailbreak?.matchState === 'MATCH_FOUND') {
     reasons.push(
-      `Prompt Injection${jailbreak.confidenceLevel ? ` (${jailbreak.confidenceLevel})` : ''}`,
+      `Prompt Injection${CONFIDENCE.has(jailbreak.confidenceLevel) ? ` (${jailbreak.confidenceLevel})` : ''}`,
     );
   }
   if (filters.malicious_uris?.maliciousUriFilterResult?.matchState === 'MATCH_FOUND') {
@@ -93,13 +97,14 @@ function collectMatchReasons(filters) {
 function validateFilterResults(filterResults) {
   let anyFilterMatched = false;
   for (const [filterName, filterResult] of Object.entries(filterResults)) {
+    if (!FILTER_NAMES.has(filterName)) throw new Error('Model Armor returned an unknown filter');
     const executionStates = collectExecutionStates(filterResult);
     if (executionStates.length === 0) {
       throw new Error(`Model Armor filter ${filterName} did not include an execution state`);
     }
     const incompleteState = executionStates.find((state) => state !== 'EXECUTION_SUCCESS');
     if (incompleteState) {
-      throw new Error(`Model Armor filter ${filterName} execution was ${incompleteState}`);
+      throw new Error(`Model Armor filter ${filterName} execution was ${EXECUTION_FAILURES.has(incompleteState) ? incompleteState : 'unknown'}`);
     }
 
     const matchStates = collectMatchStates(filterResult);
@@ -108,7 +113,7 @@ function validateFilterResults(filterResults) {
     }
     const unknownMatch = matchStates.find((state) => !VALID_MATCH_STATES.has(state));
     if (unknownMatch) {
-      throw new Error(`Model Armor filter ${filterName} match state was ${unknownMatch}`);
+      throw new Error(`Model Armor filter ${filterName} match state was unknown`);
     }
     if (matchStates.includes('MATCH_FOUND')) {
       anyFilterMatched = true;
@@ -120,9 +125,8 @@ function validateFilterResults(filterResults) {
 function evaluateSanitizationResult(json, context, direction) {
   const status = context?.response?.status;
   if ((status && (status < 200 || status >= 300)) || json?.error) {
-    throw new Error(
-      json?.error?.message || `Model Armor request failed with HTTP ${status ?? 'unknown'}`,
-    );
+    const code = Number.isInteger(status) && status >= 100 && status <= 599 ? status : 'unknown';
+    throw new Error(`Model Armor request failed with HTTP ${code}${code === 401 ? ' Unauthorized' : ''}`);
   }
 
   const result = json?.sanitizationResult;
@@ -130,7 +134,7 @@ function evaluateSanitizationResult(json, context, direction) {
     throw new Error('Model Armor response did not include sanitizationResult');
   }
   if (result.invocationResult !== 'SUCCESS') {
-    throw new Error(`Model Armor invocation was ${result.invocationResult ?? 'unknown'}`);
+    throw new Error(`Model Armor invocation was ${['PARTIAL', 'FAILURE'].includes(result.invocationResult) ? result.invocationResult : 'unknown'}`);
   }
 
   const filterResults = result.filterResults;
@@ -147,7 +151,7 @@ function evaluateSanitizationResult(json, context, direction) {
 
   const matchState = result.filterMatchState;
   if (matchState !== 'MATCH_FOUND' && matchState !== 'NO_MATCH_FOUND') {
-    throw new Error(`Unknown Model Armor filter match state: ${matchState ?? 'missing'}`);
+    throw new Error('Unknown Model Armor filter match state');
   }
 
   const flagged = matchState === 'MATCH_FOUND';
@@ -169,7 +173,8 @@ function evaluateSanitizationResult(json, context, direction) {
       flaggedOutput: flagged && direction === 'output',
       ...(reason ? { reason } : {}),
     },
-    metadata: { modelArmor: result },
+    raw: null,
+    metadata: { modelArmor: { invocationResult: result.invocationResult, filterMatchState: matchState } },
   };
 }
 

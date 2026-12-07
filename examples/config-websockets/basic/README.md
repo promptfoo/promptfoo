@@ -1,43 +1,21 @@
-# config-websockets/basic (Websockets Provider Example)
+# config-websockets/basic (WebSocket Provider Example)
 
-You can run this example with:
+Send one authored marker to a loopback WebSocket echo server and check the returned text. No LLM key or model service is needed.
 
-```bash
-npx promptfoo@latest init --example config-websockets/basic
-cd config-websockets/basic
-```
+The `0.126.0` copy retrieved by `npx promptfoo@latest init --example config-websockets/basic` predates the checked-in loopback and authentication changes. Do not run that released server as this example. Use the [source checkout](../../README.md#run-the-checked-in-version).
 
-This example shows how to connect promptfoo to a WebSocket-based LLM service.
-
-## Prerequisites
-
-- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
-- API keys for LLM providers set as environment variables:
-  - `OPENAI_API_KEY` - Get from [OpenAI API keys page](https://platform.openai.com/api-keys)
-  - `ANTHROPIC_API_KEY` - Get from [Anthropic Console](https://console.anthropic.com/) (optional)
-
-## Quick Start
-
-1. Start the test server (simulates a WebSocket LLM service):
+In one terminal, install the test server's declared dependency and start it:
 
 ```bash
-cd test-server
+cd examples/config-websockets/basic/test-server
 npm install
 node server.js
 ```
 
-2. In a new terminal, run the evaluation:
+From the repository root in a second terminal:
 
 ```bash
-promptfoo eval
+npm run local -- eval -c examples/config-websockets/basic/promptfooconfig.yaml --no-share --no-write
 ```
 
-## Expected Results
-
-This example will:
-
-- Start a mock WebSocket server that simulates an LLM service
-- Connect promptfoo to the WebSocket server using the custom provider
-- Run evaluations through the WebSocket connection
-- Demonstrate how to integrate promptfoo with custom WebSocket-based APIs
-- Save results that can be viewed with `promptfoo view`
+The server binds to `127.0.0.1:4000`; the config sends one message and checks for `DEMO_MARKER`. Installing packages contacts the registry. This fixture tests message formatting and response transformation, not LLM quality or a production server's authentication. Stop the server with Ctrl+C.
