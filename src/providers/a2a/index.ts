@@ -991,10 +991,12 @@ export class A2AProvider implements ApiProvider {
     let buffer = '';
     const decoder = new TextDecoder();
     const reader = response.body.getReader();
+    let streamDone = false;
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) {
+          streamDone = true;
           break;
         }
         buffer += decoder.decode(value, { stream: true });
@@ -1022,6 +1024,13 @@ export class A2AProvider implements ApiProvider {
         }
       }
     } finally {
+      if (!streamDone) {
+        // Stop the response body on early return or parse failure. Cleanup must not
+        // delay or replace the selected result if the transport stalls or rejects.
+        void reader.cancel().catch((error) => {
+          logger.debug(`[A2A Provider] Stream cleanup failed: ${String(error)}`);
+        });
+      }
       reader.releaseLock();
     }
 
