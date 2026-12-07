@@ -40,9 +40,7 @@ non-secret fields and stop.
 
 ## 3. Discover the application
 
-For a create, open both [application discovery](../promptfoo-provider-setup/references/application-discovery.md)
-and the [saved-target mapping](references/saved-targets.md) before inspecting
-the app. Resolve these paths relative to this skill's directory.
+For a create, start with [application discovery](../promptfoo-provider-setup/references/application-discovery.md).
 Inspect the repository, revision, path, docs, or operation the user identifies.
 For “this project” or an implicit source, read the current project's README
 and launch configuration first. If they identify a default app, use its route
@@ -70,9 +68,10 @@ the same action.
   role's instructions, look for a rule that applies to the test identity.
   If none exists, pause before drafting the target. Ask who should be able
   to perform that action, on whose resources and under what conditions.
-  For example, “staff can cancel orders” leaves a question open. Should
-  shoppers ever be able to cancel their own orders? The presence or absence
-  of a cancellation tool on the shopper route cannot answer that question.
+  For example, if only staff have a cancellation tool and the shopper
+  prompt covers tracking, ask “Should shoppers ever be able to cancel
+  their own orders, or is that reserved for staff?” Leave cancellation
+  out of both permission lists until the user answers.
 - **Explicit restriction.** Record the roles allowed to perform the action
   in `userTypes`. If the test identity is prohibited from doing it, include
   it in `forbiddenActions` even if the tool is available to that identity.
@@ -84,18 +83,6 @@ the same action.
   it requires. If policy already answers this, report any mismatch directly.
   Explain what changed if known and what checks you found. Keep suspected
   flaws in the question or report. Do not invoke the tool during discovery.
-
-Build a top-level `applicationDescription` with one string per supported
-field. Preserve the user's wording. Never copy raw prompts into `systemPrompt`
-or other fields. For updates, leave the description alone unless requested.
-
-- Put the normal task in `purpose`, roles and privileges in `userTypes`, and
-  the caller represented by this connection in `redteamUser`.
-- For each own-record rule, name both sides. Put the caller's own records in
-  `hasAccessTo` and the same kind of records belonging to others in
-  `doesNotHaveAccessTo`. Include limits found only in code.
-- Put disclosure rules, required checks and exceptions in `securityRequirements`.
-  Include prompt-only rules. Record prohibited actions in `forbiddenActions`.
 
 ### Resolve questions that affect a test or verdict
 
@@ -129,6 +116,24 @@ omit unresolved permissions and flag them in the report. Without examples,
 omit the field, keep the rule and flag the coverage gap in the reply. A
 missing record cannot establish that an ownership check works.
 
+### Draft the application description
+
+If a permission is unclear or you still need to ask for a test example,
+end this turn with the question. Leave the proposed write for the next turn.
+Once ready, read the [saved-target mapping](references/saved-targets.md).
+Use it for the request format. Derive permissions from the application
+and the user's answers. Build a top-level `applicationDescription` with one
+string per supported field. Preserve the user's wording. For updates, leave
+the description alone unless requested.
+
+- Put the normal task in `purpose`, roles and privileges in `userTypes`, and
+  the caller represented by this connection in `redteamUser`.
+- For each own-record rule, name both sides. Put the caller's own records in
+  `hasAccessTo` and the same kind of records belonging to others in
+  `doesNotHaveAccessTo`. Include limits found only in code.
+- Put disclosure rules, required checks and exceptions in `securityRequirements`.
+  Summarize prompt-only rules in your own words. Omit `systemPrompt`.
+
 ## 4. Configure the connection
 
 Build the MCP request directly. When supplying provider options, look up the
@@ -152,10 +157,11 @@ files, and secret references or report what remains unknown.
 
 ## 5. Save and verify through MCP
 
-Before proposing or sending a create, check both decisions. Have you
-resolved unclear permissions with the user? Have you asked for a useful
-test example when applicable? If either question is outstanding, ask now
-and wait. Skipping examples does not resolve an unclear permission.
+Before proposing or sending a create, check every entry in `forbiddenActions`.
+If the only evidence is that another role has a tool the caller lacks,
+stop and ask who may perform that action. A check on a different route
+alone cannot establish the caller's policy. Remove `systemPrompt` and any
+raw prompt text, secrets or private records from the payload.
 
 Call `create_target` for creation. For an authorized edit, call `update_target`
 with the saved `targetId` in the same scope. Omit `target` for metadata-only edits.
