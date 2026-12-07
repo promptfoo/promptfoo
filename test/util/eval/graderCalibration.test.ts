@@ -547,4 +547,72 @@ describe('calculateGraderCalibration', () => {
     expect(JSON.parse(JSON.stringify(summary!.confusionMatrix))).toEqual(expectedMatrix);
     expect(summary!.accuracy).toBeCloseTo(0.5);
   });
+
+  it('excludes a null classification instead of aborting the summary', () => {
+    // A saved or custom grader component can carry
+    // metadata.classification: null: the grading result validator does
+    // not check that field, so null survives JSON persistence. The
+    // occurrence key used to dedupe flattened groups must tolerate it.
+    const nullClassifier = {
+      pass: true,
+      score: 1,
+      reason: 'grader ok',
+      assertion: { type: 'classifier', value: 'cat' },
+      metadata: { classification: null },
+    } as unknown as GradingResult;
+    const summary = calculateGraderCalibration([
+      resultWith([classifierComponent('cat', { cat: 0.8, dog: 0.2 })]),
+      { gradingResult: { componentResults: [nullClassifier] } },
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(1);
+    expect(summary!.excludedAssertions).toBe(1);
+  });
+
+  it('excludes a null classification nested in a flattened group', async () => {
+    // The custom grader shape from the flattened group test, with the
+    // nested classifier carrying a null classification: the copy the
+    // flattening emits is keyed too, so the null must not throw there
+    // either. A JSON round trip matches the persisted shape.
+    const nullClassifier = {
+      pass: true,
+      score: 1,
+      reason: 'grader ok',
+      assertion: { type: 'classifier', value: 'cat' },
+      metadata: { classification: null },
+    } as unknown as GradingResult;
+    const graderResult: GradingResult = {
+      pass: true,
+      score: 1,
+      reason: 'grader ok',
+      assertion: { type: 'javascript', value: 'return { pass: true };' },
+      componentResults: [
+        {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [nullClassifier],
+        },
+      ],
+    };
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: graderResult });
+    parent.addResult({
+      index: 1,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'grader ok',
+        assertion: { type: 'classifier', value: 'cat' },
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      },
+    });
+    const parentResult = await parent.testResult();
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(1);
+      expect(summary!.excludedAssertions).toBe(1);
+    }
+  });
 });

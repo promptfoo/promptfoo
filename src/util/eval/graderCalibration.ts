@@ -112,7 +112,10 @@ function stableStringify(value: unknown, seen = new Set<object>()): string {
 // not as a sorted map: scoreComponent() breaks ties on the first label
 // in the distribution's key order, so two distributions with the same
 // scores in a different order predict different labels and must not
-// share a key.
+// share a key. A classification that is not a record is left as it is:
+// null passes the grading result validator and survives JSON
+// persistence, and scoreComponent() already counts it as excluded, so
+// expanding it here would throw and abort the whole summary.
 function componentOccurrenceKey(component: GraderCalibrationGradingResult): string {
   const classification = component.metadata?.classification;
   return stableStringify({
@@ -122,9 +125,11 @@ function componentOccurrenceKey(component: GraderCalibrationGradingResult): stri
         ? undefined
         : {
             ...component.metadata,
-            ...(classification !== undefined && {
-              classification: Object.entries(classification),
-            }),
+            ...(classification !== undefined &&
+              classification !== null &&
+              typeof classification === 'object' && {
+                classification: Object.entries(classification),
+              }),
           },
     pass: component.pass,
     score: component.score,
