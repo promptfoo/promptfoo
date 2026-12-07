@@ -27,7 +27,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.3.0';
+const expectedPluginVersion = '0.3.1';
 const expectedFixtureDirs = [
   'evals-json-rubric',
   'evals-local-js',
@@ -2088,6 +2088,31 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       }
     },
   );
+
+  it('shows a scoped MCP create request with nested HTTP provider options', () => {
+    const reference = readText(
+      path.join(pluginRoot, 'skills/promptfoo-enterprise-targets/references/saved-targets.md'),
+    );
+    const example = reference.match(/```json\n([\s\S]*?)\n```/)?.[1];
+    expect(example).toBeDefined();
+    const request = JSON.parse(example ?? '{}');
+    expect(request).toMatchObject({
+      organizationId: expect.any(String),
+      teamId: expect.any(String),
+      name: expect.any(String),
+      target: {
+        id: 'http',
+        config: {
+          url: expect.stringMatching(/^https?:\/\//),
+          body: { message: '{{prompt}}' },
+          transformResponse: 'json.output',
+        },
+      },
+    });
+    for (const field of ['type', 'config', 'targetId']) {
+      expect(request).not.toHaveProperty(field);
+    }
+  });
 
   it('documents the shared plugin bundle on both marketplaces', () => {
     const docs = readText(path.join(repoRoot, 'site', 'docs', 'integrations', 'agent-skill.md'));

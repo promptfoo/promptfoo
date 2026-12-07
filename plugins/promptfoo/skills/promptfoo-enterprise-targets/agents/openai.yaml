@@ -1,6 +1,6 @@
 interface:
   display_name: 'Promptfoo Enterprise Targets'
-  short_description: 'Create and manage saved Enterprise team targets'
-  default_prompt: 'Use $promptfoo-enterprise-targets to create or update a saved target in my Promptfoo Enterprise team.'
+  short_description: 'Save and verify Cloud team targets through MCP'
+  default_prompt: 'Use $promptfoo-enterprise-targets to save a target in my Promptfoo Enterprise team and verify it through MCP.'
 policy:
   allow_implicit_invocation: true

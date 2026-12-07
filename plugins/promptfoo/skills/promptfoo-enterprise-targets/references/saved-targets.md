@@ -1,71 +1,79 @@
 # Mapping a provider to a saved Enterprise target
 
-Use the deployment's discovered MCP tool schema as the wire contract. Enterprise
-internally calls saved targets providers. Its provider API uses the following
-shape; an MCP adapter may rename or wrap these fields.
+Use the connected deployment's MCP schemas. For the current `create_target`
+tool, pass the organization, team, and display name alongside the provider
+options in `target`. For hosted HTTP and HTTPS endpoints use provider ID
+`http` and put the full URL in `target.config.url`. Check the options against
+`get_target_schema({ providerId: "http" })`.
 
-| Saved field                 | Meaning                                                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `id`                        | Enterprise record ID returned after creation. Not the provider implementation ID.                       |
-| `teamId`                    | Team that owns the saved target.                                                                        |
-| `name`                      | Target's display name.                                                                                  |
-| `type`                      | Enterprise target category, such as `http`, `openai`, `python`, or `javascript`. Use a supported value. |
-| `config`                    | Provider options, including the provider implementation `id` and its nested `config`.                   |
-| `applicationDescription`    | Structured target context, such as `purpose`, `redteamUser`, and data/action boundaries.                |
-| `inputs`                    | Caller-controlled named input definitions, when needed.                                                 |
-| `stateful`, `sessionSource` | Saved session settings, when supported.                                                                 |
-| `secretFieldPaths`          | Deployment-managed mapping of secret-bearing config fields, when supported.                             |
-
-For example, a local provider `{ id: 'https', config: { url, method, body,
-transformResponse } }` becomes the saved target's `config`, rather than being
-flattened into the target record. A conceptual creation payload is:
+For example, this request maps the prompt to `message` and selects the answer
+from the response's `output` field.
 
 ```json
 {
+  "organizationId": "org-example",
   "teamId": "team-example",
   "name": "Support assistant",
-  "type": "http",
-  "config": {
-    "id": "https",
+  "target": {
+    "id": "http",
     "config": {
       "url": "https://support.example.com/chat",
       "method": "POST",
       "body": { "message": "{{prompt}}" },
-      "validateStatus": "status >= 200 && status < 300",
-      "transformResponse": "(json) => { if (typeof json?.output !== 'string') throw new Error('Missing answer'); return json.output; }"
+      "transformResponse": "json.output"
     }
   },
+  "stateful": false,
   "applicationDescription": { "purpose": "Answer support questions" }
 }
 ```
 
-This is a field-mapping illustration, not a validated target or a universal MCP
-request. Reuse the guarded response transform and error/guardrail handling from
-`promptfoo-provider-setup`; do not weaken an existing validated configuration.
-Keep authenticated identity separate from named attacker-controlled inputs.
+The response's `target.id` identifies the saved record. The request's `target.id`
+selects the provider implementation. The service derives the target type.
+Keep session settings and application context at the level the tool specifies.
+Keep authenticated identity separate from caller-controlled inputs.
+
+The example assumes a simple success envelope. A selector alone cannot detect
+missing fields or distinguish errors and guardrail blocks. Check the actual API
+contract. Some hosted schemas allow only selectors and omit local options such
+as `validateStatus`. Preserve required error handling when converting a provider.
 
 ## Credentials and execution
 
-Use existing Enterprise team-secret references or the deployment's supported
-secret fields. Verify references belong to the selected team without retrieving
-or printing their values. A local `{{env.VAR}}` reference only works if the
-actual execution environment supplies that variable; do not assume a local `.env`
-is available to Enterprise. Never inline local tokens into a saved config or
-report. If the secret must be provisioned separately, report its name and the
-required authorized action rather than inventing a reference format. Some reads
-can resolve secrets: request redacted data when supported, minimize fields, and
-do not echo raw tool responses.
-
-A local `file://` provider also requires its files and interpreter on the actual
-runner. A private URL may be reachable locally but not from hosted Enterprise.
-Verify the intended execution path rather than claiming persistence proves access.
+Use supported team-secret references. Check their scope without retrieving
+values. Never inline local tokens, print raw tool responses, or assume a local
+`{{env.VAR}}` is available on the runner. If a secret needs provisioning,
+report the required name and action. Request redacted reads when available.
+A `file://` provider needs its files and interpreter on the runner. A private
+endpoint may only be reachable from a CLI runner.
 
 ## Updates and retries
 
-Inspect whether the deployment updates individual fields or replaces the entire
-nested `config`. Merge only intended changes against the latest accessible record;
-never send redaction markers as real credentials, erase fields not included in a
-read, or round-trip resolved secret values. If safe preservation is impossible,
-stop and request the supported update path. Check for concurrent changes when the
-service exposes a version or timestamp. Reconcile an uncertain mutation by ID or
-team/name before making another write; never blindly retry target creation.
+Pass the saved ID as `targetId` to `update_target`. Omit `target` for metadata-only
+edits. Supplying it replaces all provider options, including inputs. Merge changes
+into the complete current options, checking for concurrent edits when possible.
+An identity listing is insufficient to reconstruct them. If options are missing
+or redacted, obtain the complete intended replacement or stop. Never write back
+redaction markers or resolved secrets. Reconcile uncertain writes by ID or team
+and name before retrying. A name alone cannot prove which record was created.
+
+## Optional CLI validation
+
+MCP sign-in and CLI authentication are separate. Use an available CLI signed
+in to the same deployment with access to the saved target. If unavailable,
+report the skipped check and the missing prerequisite. Do not install software
+or change accounts solely for this optional check.
+
+With the verified CLI invocation, run `promptfoo validate target -t <saved-uuid>`
+without a config file. The CLI recognizes UUID versions 1–5. Other IDs are
+treated as provider names. This calls the target locally and can send config,
+headers, and responses to Promptfoo's remote validation helper. Only proceed
+when those calls and destinations are authorized. Local success does not prove
+hosted connectivity.
+
+Review connectivity, session results, and suggestions separately. Check failures
+against the API contract and runner environment. Missing local credentials,
+placeholder inputs, and network errors alone do not justify changing Cloud settings.
+For a confirmed configuration issue within scope, use `update_target` on the same
+ID with the preservation rules above, verify through MCP again, and repeat the
+check. Stop if the failure persists or a decision is needed.
