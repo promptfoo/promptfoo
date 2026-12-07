@@ -848,11 +848,16 @@ describe('Runtime Chat streaming', () => {
   const billedFailure = { error: { message: 'Service failed' }, usage, service_tier: 'default' };
   it.each([
     ['billed JSON error', billedFailure, 'Service failed'],
+    ['billed SSE error', sse([toolDelta(0), finish(), billedFailure]), 'Service failed'],
     [
-      'billed SSE error',
+      'revised usage on error after billing',
       sse([
         toolDelta(0),
-        { ...finish(), usage: { prompt_tokens: 100 }, service_tier: 'priority' },
+        {
+          ...finish(),
+          usage: { prompt_tokens: 90, completion_tokens: 10, total_tokens: 100 },
+          service_tier: 'priority',
+        },
         billedFailure,
       ]),
       'Service failed',

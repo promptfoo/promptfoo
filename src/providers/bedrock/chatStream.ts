@@ -11,9 +11,8 @@ export class BedrockChatStreamError extends Error {
 }
 
 function preferErrorUsage(previous: unknown, terminal: unknown): boolean {
-  // Use the stream's billing snapshot, including its tier and cache details, when available.
-  const received = classifyChatTokenCounts(previous);
-  return !received || (received === 'partial' && classifyChatTokenCounts(terminal) === 'complete');
+  // A complete terminal report can revise the charge. Partial reports fill an absent snapshot.
+  return classifyChatTokenCounts(terminal) === 'complete' || !classifyChatTokenCounts(previous);
 }
 
 /** Collect SSE before dispatching any client tools. A failed/truncated stream is never a completion. */
