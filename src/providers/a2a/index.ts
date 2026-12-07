@@ -966,6 +966,10 @@ export class A2AProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<A2AFinalResponse> {
     const auth = await this.requestAuth(vars, context, endpoint.url);
+    const streamController = new AbortController();
+    const signal = options?.abortSignal
+      ? AbortSignal.any([options.abortSignal, streamController.signal])
+      : streamController.signal;
     const response = await fetchWithTimeout(
       this.requestUrl(endpoint, '/message:stream', auth),
       {
@@ -974,7 +978,7 @@ export class A2AProvider implements ApiProvider {
           Accept: 'text/event-stream',
         }),
         method: 'POST',
-        signal: options?.abortSignal,
+        signal,
       },
       this.getTimeoutMs(),
     );
@@ -1025,6 +1029,9 @@ export class A2AProvider implements ApiProvider {
       }
     } finally {
       if (!streamDone) {
+        // The fetch logger clones the body. Abort the owned transport as well,
+        // otherwise cancelling only this tee branch leaves its sibling active.
+        streamController.abort();
         // Stop the response body on early return or parse failure. Cleanup must not
         // delay or replace the selected result if the transport stalls or rejects.
         void reader.cancel().catch((error) => {
