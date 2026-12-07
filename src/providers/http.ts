@@ -337,14 +337,19 @@ export function urlEncodeRawRequestPath(rawRequest: string) {
   }
 }
 
-/**
- * Detects if a string is likely base64-encoded
- */
-function isBase64(str: string): boolean {
-  // Check for common base64 patterns
-  // Must be divisible by 4, only contain valid base64 chars, and optionally end with padding
-  const base64Regex = /^[A-Za-z0-9+/]*={0,2}$/;
-  return str.length % 4 === 0 && base64Regex.test(str) && str.length > 100;
+function decodeInlinePfx(pfx: string | Buffer): string | Buffer {
+  if (typeof pfx !== 'string') {
+    return pfx;
+  }
+  let binary: string;
+  try {
+    // atob accepts line breaks and omitted padding, and rejects stray characters.
+    binary = atob(pfx);
+  } catch {
+    // Leave raw strings for the TLS implementation to parse.
+    return pfx;
+  }
+  return Buffer.from(binary, 'latin1');
 }
 
 /**
@@ -1619,22 +1624,8 @@ async function createHttpsAgent(
 
   // Load PFX certificate
   if (tlsConfig.pfx) {
-    // Handle inline PFX content
-    if (typeof tlsConfig.pfx === 'string') {
-      // Check if it's base64-encoded (common for embedding binary data in config files)
-      if (isBase64(tlsConfig.pfx)) {
-        tlsOptions.pfx = Buffer.from(tlsConfig.pfx, 'base64');
-        logger.debug(`[HTTP Provider] Using base64-encoded inline PFX certificate`);
-      } else {
-        // Assume it's already in the correct format
-        tlsOptions.pfx = tlsConfig.pfx;
-        logger.debug(`[HTTP Provider] Using inline PFX certificate`);
-      }
-    } else {
-      // It's already a Buffer
-      tlsOptions.pfx = tlsConfig.pfx;
-      logger.debug(`[HTTP Provider] Using inline PFX certificate buffer`);
-    }
+    tlsOptions.pfx = decodeInlinePfx(tlsConfig.pfx);
+    logger.debug(`[HTTP Provider] Using inline PFX certificate`);
   } else if (pfxResult) {
     tlsOptions.pfx = pfxResult.contents;
     logger.debug(`[HTTP Provider] Loaded PFX certificate from ${pfxResult.resolved}`);

@@ -94,12 +94,25 @@ it('decodes the response on the HTTP provider’s mutual TLS connection', async 
 it.each([
   ['file', undefined],
   ['inline base64', pfx],
+  ['line-wrapped base64', pfx.replace(/.{1,76}/g, '$&\n')],
+  ['unpadded base64', pfx.replace(/=+$/, '')],
   ['inline Buffer', bytes],
 ] as const)('authenticates using the %s PFX and its passphrase', async (_, value) => {
   const dir = configDirectory(value ? {} : { 'client.pfx': bytes });
   await send(await endpoint(), {
     tls: { ca: cert, pfx: value, pfxPath: path.join(dir, 'client.pfx'), passphrase: password },
   });
+});
+
+it('rejects a stray character in an inline base64 PFX', async () => {
+  const provider = new HttpProvider(await endpoint(), {
+    config: {
+      method: 'GET',
+      maxRetries: 0,
+      tls: { ca: cert, pfx: '!' + pfx, passphrase: password },
+    },
+  });
+  await expect(provider.callApi('test')).rejects.toThrow();
 });
 
 it('negotiates TLS controls for a raw request', async () => {
