@@ -94,13 +94,16 @@ export async function loadApiProvider(
   setExplicitProviderEnv(env, undefined);
   const basePath = context.basePath ?? cliState.basePath;
   return cliState.withBasePath(basePath, () =>
-    cliState.withEnv(env, () =>
-      createApiProvider(
-        providerPath,
-        { ...context, basePath, env },
-        undefined,
-        context.env ? env : undefined,
-      ),
+    cliState.withEnv(
+      env,
+      () =>
+        createApiProvider(
+          providerPath,
+          { ...context, basePath, env },
+          undefined,
+          context.env ? env : undefined,
+        ),
+      { providerLoad: true },
     ),
   );
 }

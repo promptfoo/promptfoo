@@ -926,6 +926,7 @@ export async function resolveConfigs(
   cmdObj: Partial<CommandLineOptions>,
   _defaultConfig: Partial<UnifiedConfig>,
   type?: 'DatasetGeneration' | 'AssertionGeneration',
+  loadConfigEnv?: (envPath: NonNullable<CommandLineOptions['envPath']>) => void,
 ): Promise<{
   testSuite: TestSuite;
   config: Partial<UnifiedConfig>;
@@ -960,6 +961,7 @@ export async function resolveConfigs(
           type,
           testSources,
           promptBasePaths,
+          loadConfigEnv,
         ),
       ),
     ),
@@ -997,8 +999,26 @@ async function resolveLoadedConfig(
   type?: 'DatasetGeneration' | 'AssertionGeneration',
   testSources?: TestSource[],
   promptBasePaths?: string[],
+  loadConfigEnv?: (envPath: NonNullable<CommandLineOptions['envPath']>) => void,
 ) {
   const configPaths = cmdObj.config;
+  const basePath = path.resolve(
+    fileConfig.basePath ??
+      defaultConfig.basePath ??
+      (configPaths ? path.dirname(configPaths[0]) : ''),
+  );
+  let commandLineOptions = normalizeConfiguredCommandLineOptions(
+    fileConfig.commandLineOptions || defaultConfig.commandLineOptions,
+    configPaths ? `configuration file ${configPaths[0]}` : 'default configuration',
+  );
+  if (commandLineOptions?.envPath) {
+    const paths = [commandLineOptions.envPath].flat().map((p) => path.resolve(basePath, p));
+    const envPath = paths.length === 1 ? paths[0] : paths;
+    commandLineOptions = { ...commandLineOptions, envPath };
+    loadConfigEnv?.(envPath);
+  }
+  cliState.basePath = basePath;
+
   // Standalone assertion mode
   if (cmdObj.assertions) {
     telemetry.record('feature_used', {
@@ -1021,19 +1041,6 @@ async function resolveLoadedConfig(
       };
     });
   }
-
-  // Use base path in cases where path was supplied in the config file
-  const basePath = path.resolve(
-    fileConfig.basePath ??
-      defaultConfig.basePath ??
-      (configPaths ? path.dirname(configPaths[0]) : ''),
-  );
-  let commandLineOptions = normalizeConfiguredCommandLineOptions(
-    fileConfig.commandLineOptions || defaultConfig.commandLineOptions,
-    configPaths ? `configuration file ${configPaths[0]}` : 'default configuration',
-  );
-
-  cliState.basePath = basePath;
 
   // Get the raw defaultTest value which could be a string (file://), object (TestCase), or undefined
   const defaultTestRaw: any = fileConfig.defaultTest || defaultConfig.defaultTest;
@@ -1331,22 +1338,6 @@ async function resolveLoadedConfig(
   );
 
   cliState.selectedProviderConfigs = filteredProviderConfigs;
-
-  // Extract commandLineOptions from either explicit config files or default config
-  // Resolve relative envPath(s) against the config file directory
-  if (commandLineOptions?.envPath && basePath) {
-    const envPaths = Array.isArray(commandLineOptions.envPath)
-      ? commandLineOptions.envPath
-      : [commandLineOptions.envPath];
-
-    const resolvedPaths = envPaths.map((p) => (path.isAbsolute(p) ? p : path.resolve(basePath, p)));
-
-    commandLineOptions = {
-      ...commandLineOptions,
-      // Keep as single string if only one path, array otherwise
-      envPath: resolvedPaths.length === 1 ? resolvedPaths[0] : resolvedPaths,
-    };
-  }
 
   return {
     config,
