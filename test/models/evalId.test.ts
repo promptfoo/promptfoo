@@ -6,9 +6,14 @@ import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from
 import { importCommand } from '../../src/commands/import';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { generateIdFromPrompt } from '../../src/models/prompt';
 import * as ids from '../../src/util/createHash';
-import { deleteAllEvals, writeResultsToDatabase } from '../../src/util/database';
-import { createEvaluateSummaryV2 } from '../factories/eval';
+import {
+  deleteAllEvals,
+  getStandaloneEvals,
+  writeResultsToDatabase,
+} from '../../src/util/database';
+import { createCompletedPrompt, createEvaluateSummaryV2 } from '../factories/eval';
 import { createTempDir, removeTempDir } from '../util/utils';
 
 const first = new Date('2026-01-01T00:00:00.001Z');
@@ -79,12 +84,23 @@ it('retries a generated ID collision on import --new-id for a legacy table', asy
   ]);
 });
 
-it('keeps a copy distinct when its generated ID matches its source', async () => {
+it('links a copy to the original prompt, dataset and tag after a generated ID collision', async () => {
   vi.useFakeTimers({ toFake: ['Date'], now: first });
-  const original = await Eval.create(originalConfig, []);
+  const prompt = createCompletedPrompt();
+  const config = { ...originalConfig, tags: { suite: 'sample' } };
+  const original = await Eval.create(config, [prompt]);
+  await original.addPrompts([prompt]);
   const copy = await original.copy('copied');
   expect(copy.id).not.toBe(original.id);
   expect(copy.config.description).toBe('copied');
+  const tagged = await getStandaloneEvals({ tag: { key: 'suite', value: 'sample' } });
+  expect(tagged).toHaveLength(2);
+  for (const evalId of [original.id, copy.id]) {
+    expect(tagged.find((row) => row.evalId === evalId)).toMatchObject({
+      promptId: generateIdFromPrompt(prompt),
+      datasetId: ids.sha256(JSON.stringify(config.tests)),
+    });
+  }
 });
 
 it('rejects a duplicate caller-supplied ID without renaming either record', async () => {

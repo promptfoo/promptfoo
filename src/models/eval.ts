@@ -156,13 +156,15 @@ export async function insertEvalDatasetAndTags(
     .run();
   logger.debug(`Inserting dataset ${dataset.id}`);
 
-  if (config.tags) {
-    for (const [name, value] of Object.entries(config.tags)) {
-      const tagId = sha256(`${name}:${value}`);
-      await tx.insert(tagsTable).values({ id: tagId, name, value }).onConflictDoNothing().run();
-      await tx.insert(evalsToTagsTable).values({ evalId, tagId }).onConflictDoNothing().run();
-      logger.debug(`Inserting tag ${tagId}`);
-    }
+  await insertEvalTags(tx, evalId, config.tags);
+}
+
+async function insertEvalTags(tx: EvalInsertDb, evalId: string, tags: UnifiedConfig['tags']) {
+  for (const [name, value] of Object.entries(tags ?? {})) {
+    const tagId = sha256(`${name}:${value}`);
+    await tx.insert(tagsTable).values({ id: tagId, name, value }).onConflictDoNothing().run();
+    await tx.insert(evalsToTagsTable).values({ evalId, tagId }).onConflictDoNothing().run();
+    logger.debug(`Inserting tag ${tagId}`);
   }
 }
 
@@ -1697,72 +1699,17 @@ export default class Eval {
         distinctTestCount: testCount,
       });
 
-      // Copy prompts relationships
-      // Note: prompts already exist in promptsTable from when the source eval was created
-      // We just need to create new relationships pointing to those same prompts
-      const promptRels = await tx
-        .select()
-        .from(evalsToPromptsTable)
-        .where(eq(evalsToPromptsTable.evalId, this.id))
-        .all();
-
-      if (promptRels.length > 0) {
-        await tx
-          .insert(evalsToPromptsTable)
-          .values(
-            promptRels.map((rel) => ({
-              evalId: id,
-              promptId: rel.promptId,
-            })),
-          )
-          .onConflictDoNothing()
-          .run();
-      }
-
-      // Copy tags relationships (from config.tags)
-      if (this.config.tags) {
-        for (const [tagKey, tagValue] of Object.entries(this.config.tags)) {
-          const tagId = sha256(`${tagKey}:${tagValue}`);
-
-          await tx
-            .insert(tagsTable)
-            .values({
-              id: tagId,
-              name: tagKey,
-              value: tagValue,
-            })
-            .onConflictDoNothing()
-            .run();
-
-          await tx
-            .insert(evalsToTagsTable)
-            .values({
-              evalId: id,
-              tagId,
-            })
-            .onConflictDoNothing()
-            .run();
-        }
-      }
-
-      // Copy dataset relationship
-      const datasetRel = await tx
-        .select()
-        .from(evalsToDatasetsTable)
-        .where(eq(evalsToDatasetsTable.evalId, this.id))
-        .limit(1)
-        .all();
-
-      if (datasetRel.length > 0) {
-        await tx
-          .insert(evalsToDatasetsTable)
-          .values({
-            evalId: id,
-            datasetId: datasetRel[0].datasetId,
-          })
-          .onConflictDoNothing()
-          .run();
-      }
+      await tx.run(sql`
+        INSERT INTO ${evalsToPromptsTable} (eval_id, prompt_id)
+        SELECT ${id}, prompt_id FROM ${evalsToPromptsTable} WHERE eval_id = ${this.id}
+        ON CONFLICT DO NOTHING
+      `);
+      await insertEvalTags(tx, id, this.config.tags);
+      await tx.run(sql`
+        INSERT INTO ${evalsToDatasetsTable} (eval_id, dataset_id)
+        SELECT ${id}, dataset_id FROM ${evalsToDatasetsTable} WHERE eval_id = ${this.id} LIMIT 1
+        ON CONFLICT DO NOTHING
+      `);
 
       // Copy results in batches to avoid memory exhaustion
       const BATCH_SIZE = 1000;
