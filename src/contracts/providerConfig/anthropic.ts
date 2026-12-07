@@ -20,6 +20,26 @@ export const AnthropicSharedConfigInputSchema = z.strictObject({
   cost: z.number().optional(),
   inputCost: z.number().optional(),
   outputCost: z.number().optional(),
+  openTelemetry: z
+    .union([
+      z.boolean(),
+      z.strictObject({
+        propagation: z.boolean().optional(),
+        traces: z
+          .union([
+            z.boolean(),
+            z.strictObject({
+              enabled: z.boolean().optional(),
+              contentMode: z.enum(['metadata_only', 'content']).optional(),
+              maxContentBytes: z.number().int().positive().optional(),
+            }),
+          ])
+          // YAML gives null for a `traces:` key whose children are commented out.
+          .nullable()
+          .optional(),
+      }),
+    ])
+    .optional(),
 });
 const CacheControl = z.strictObject({
   type: z.literal('ephemeral'),
@@ -76,11 +96,11 @@ const Thinking = z.union([
   z.strictObject({
     type: z.literal('enabled'),
     budget_tokens: z.number().int().min(1024),
-    display: z.enum(['summarized', 'omitted']).optional(),
+    display: z.enum(['summarized', 'omitted']).nullish(),
   }),
   z.strictObject({
     type: z.literal('adaptive'),
-    display: z.enum(['summarized', 'omitted']).optional(),
+    display: z.enum(['summarized', 'omitted']).nullish(),
   }),
   z.strictObject({ type: z.literal('disabled') }),
   z.strictObject({ type: z.literal('between_tools') }),
@@ -98,6 +118,14 @@ const ToolChoice = z.union([
   }),
   z.strictObject({ type: z.literal('function'), function: z.strictObject({ name: z.string() }) }),
 ]);
+const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
+const OutputFormat = z.union([
+  FileReferenceInputSchema,
+  z.strictObject({
+    type: z.literal('json_schema'),
+    schema: z.union([JsonObjectInputSchema, FileReferenceInputSchema]),
+  }),
+]);
 export const AnthropicMessagesConfigInputSchema = AnthropicSharedConfigInputSchema.extend({
   max_tokens: z.number().optional(),
   temperature: z.number().optional(),
@@ -105,7 +133,7 @@ export const AnthropicMessagesConfigInputSchema = AnthropicSharedConfigInputSche
   top_k: z.number().optional(),
   stop_sequences: z.array(z.string()).optional(),
   cache_control: CacheControl.nullable().optional(),
-  effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
+  effort: Effort.optional(),
   extra_body: JsonObjectInputSchema.optional(),
   metadata: z.strictObject({ user_id: z.string().nullable().optional() }).optional(),
   service_tier: z.enum(['auto', 'standard_only']).optional(),
@@ -119,14 +147,9 @@ export const AnthropicMessagesConfigInputSchema = AnthropicSharedConfigInputSche
     enabled: z.boolean().describe('Set true to initialize MCP tools'),
   }).optional(),
   max_tool_calls: z.number().int().nonnegative().optional(),
-  output_format: z
-    .union([
-      FileReferenceInputSchema,
-      z.strictObject({
-        type: z.literal('json_schema'),
-        schema: z.union([JsonObjectInputSchema, FileReferenceInputSchema]),
-      }),
-    ])
+  output_format: OutputFormat.optional(),
+  output_config: z
+    .strictObject({ format: OutputFormat.optional(), effort: Effort.optional() })
     .optional(),
 }).describe('Serializable Anthropic Messages configuration');
 export const AnthropicCompletionConfigInputSchema = AnthropicSharedConfigInputSchema.omit({
