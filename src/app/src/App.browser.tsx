@@ -4,10 +4,11 @@ import './index.css';
 
 import { act, cleanup, render } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import App from './App';
 import { useFilterMode } from './pages/eval/components/FilterModeProvider';
+import { useSetupState } from './pages/redteam/setup/hooks/useSetupState';
 import { createAppRoutes } from './routes';
 import useApiConfig from './stores/apiConfig';
 import { useUserStore } from './stores/userStore';
@@ -170,6 +171,11 @@ it.each([
   ['/model-audit/history', '/model-audits', 'Scan History'],
   ['/redteam', '/redteam/setup', 'LLM Red Team Configuration Setup'],
 ])('lets Back leave a redirected %s bookmark', async (path, target, name) => {
+  if (path === '/redteam') {
+    const previous = useSetupState.getState();
+    onTestFinished(() => useSetupState.setState(previous));
+    useSetupState.setState({ hasSeenSetup: false });
+  }
   visit(path, '/datasets');
   await expectPage(target, name);
   history.back();
