@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 
-import { expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { getDb } from '../../src/database/index';
 import { evaluate } from '../../src/evaluator/engine';
 import {
@@ -20,6 +20,12 @@ vi.mock('../../src/node/evaluatorRuntime', () => {
   throw new Error('Explicit evaluation imported the default Node runtime');
 });
 vi.mock('../../src/database/index', { spy: true });
+
+// Check module initialization before the per-test reset.
+beforeAll(() => expect(loadNodeRuntime).not.toHaveBeenCalled());
+beforeEach(() => {
+  loadNodeRuntime.mockReset();
+});
 
 function fixture(id: string, waitForBoth: () => Promise<void>) {
   const record: InMemoryEvaluation = {
