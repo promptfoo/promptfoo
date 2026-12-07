@@ -15,6 +15,7 @@ import {
   type ApiProvider,
   type CompletedPrompt,
   type EvaluateResult,
+  isApiProvider,
   type NunjucksFilterMap,
   type Prompt,
   type TestCase,
@@ -22,7 +23,6 @@ import {
   type UnifiedConfig,
   type VarValue,
 } from './types/index';
-import { isApiProvider } from './types/providers';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
 import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
@@ -797,19 +797,21 @@ function mapTestProviders<T>(test: T, map: ProviderMapper): T {
   };
 }
 
+type BeforeHookContext = Partial<BeforeEachExtensionHookContext & BeforeAllExtensionHookContext>;
+
 /** Applies `map` to each test case a before-hook context carries. */
-function mapHookTests(hookName: string, context: any, map: (test: any) => any): any {
-  if (hookName === 'beforeEach' && context?.test) {
-    return { ...context, test: map(context.test) };
+function mapHookTests<C>(hookName: string, context: C, map: <T>(test: T) => T): C {
+  const { test, suite } = (context ?? {}) as BeforeHookContext;
+  if (hookName === 'beforeEach' && test) {
+    return { ...context, test: map(test) };
   }
-  if (hookName === 'beforeAll' && context?.suite) {
-    const { defaultTest, tests } = context.suite;
+  if (hookName === 'beforeAll' && suite) {
     return {
       ...context,
       suite: {
-        ...context.suite,
-        defaultTest: map(defaultTest),
-        tests: Array.isArray(tests) ? tests.map(map) : tests,
+        ...suite,
+        defaultTest: map(suite.defaultTest),
+        tests: Array.isArray(suite.tests) ? suite.tests.map(map) : suite.tests,
       },
     };
   }
@@ -823,7 +825,7 @@ function mapHookTests(hookName: string, context: any, map: (test: any) => any): 
  * adds, removes or reorders tests and assertions. Ids shared by two instances, or also written
  * as plain strings, are left alone so no reference is swapped for the wrong provider.
  */
-function prepareSerializedHookContext(hookName: string, context: any) {
+function prepareSerializedHookContext<C>(hookName: string, context: C) {
   const instances = new Map<string, ApiProvider>();
   const ambiguous = new Set<string>();
   mapHookTests(hookName, context, (test) =>
@@ -844,7 +846,10 @@ function prepareSerializedHookContext(hookName: string, context: any) {
     instances.delete(id);
   }
 
-  const scorer = hookName === 'beforeEach' ? context?.test?.assertScoringFunction : undefined;
+  const scorer =
+    hookName === 'beforeEach'
+      ? (context as BeforeHookContext | undefined)?.test?.assertScoringFunction
+      : undefined;
   return {
     input: mapHookTests(hookName, context, (test) =>
       mapTestProviders(test, (provider) =>
@@ -853,13 +858,16 @@ function prepareSerializedHookContext(hookName: string, context: any) {
           : provider,
       ),
     ),
-    restore: (returned: any) =>
+    restore: <R>(returned: R): R =>
       mapHookTests(hookName, returned, (test) => {
         const restored = mapTestProviders(test, (provider) =>
           typeof provider === 'string' ? (instances.get(provider) ?? provider) : provider,
         );
         // A loaded scoring function cannot cross JSON either; keep it unless the hook set one.
-        if (typeof scorer === 'function' && restored?.assertScoringFunction === undefined) {
+        if (
+          typeof scorer === 'function' &&
+          (restored as TestCase | undefined)?.assertScoringFunction === undefined
+        ) {
           return { ...restored, assertScoringFunction: scorer };
         }
         return restored;
@@ -922,7 +930,7 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
 
     const { input, restore } = /\.py(:[\w$]*)?$/i.test(extension)
       ? prepareSerializedHookContext(hookName, updatedContext)
-      : { input: updatedContext, restore: (returned: unknown) => returned };
+      : { input: updatedContext, restore: <R>(returned: R): R => returned };
 
     let extensionReturnValue;
     try {
