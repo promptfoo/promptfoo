@@ -17,27 +17,22 @@ describe('shared code-scanning sections', () => {
       name: 'code-scanning landing page',
       Page: CodeScanningPage,
       eyebrow: 'LLM-SPECIFIC DETECTION',
-      title: 'Find what other scanners miss',
-      description: 'Purpose-built for AI security risks that general SAST tools overlook',
-      otherTitle: 'Catch issues that other review tools miss',
+      description: /code that uses models, tools, and application data/i,
     },
     {
       name: 'GitHub Action landing page',
       Page: GitHubActionPage,
       eyebrow: 'LLM-specific vulnerabilities',
-      title: 'Catch issues that other review tools miss',
-      description:
-        'Our scanner is laser-focused on the kinds of vulnerabilities that apps built on LLMs and agents are uniquely susceptible to.',
-      otherTitle: 'Find what other scanners miss',
+      description: /code that handles model inputs, outputs, and tools/i,
     },
   ])('preserves the content and proof link on the $name', ({ Page, ...copy }) => {
     render(<Page />);
 
-    const title = screen.getByRole('heading', { level: 2, name: copy.title });
+    const title = screen.getByRole('heading', { level: 2, name: /AI-specific findings/i });
     const section = within(title.closest('section')!);
     expect(section.getByText(copy.eyebrow)).toBeInTheDocument();
     expect(section.getByText(copy.description)).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: copy.otherTitle })).not.toBeInTheDocument();
+    expect(section.getByText(/severity labels are illustrative/i)).toBeInTheDocument();
     expect(section.getAllByRole('heading', { level: 3 })).toHaveLength(6);
 
     for (const [name, severity] of [

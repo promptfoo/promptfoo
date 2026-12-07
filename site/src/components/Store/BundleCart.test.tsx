@@ -153,7 +153,7 @@ describe('bundle shopping', () => {
       );
       await user.click(screen.getByRole('option', { name: 'Large' }));
       await user.click(screen.getByRole('button', { name: 'Add to Cart' }));
-      await screen.findByRole('button', { name: 'Checkout' });
+      await screen.findByRole('button', { name: /Fourthwall checkout/i });
       const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST');
       expect(writes).toHaveLength(1);
       expect(new URL(String(writes[0][0])).pathname).toBe(
