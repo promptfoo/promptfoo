@@ -14,7 +14,7 @@ import {
 
 import type { ApiProvider } from '../../src/types/index';
 
-vi.mock('../../src/cache');
+vi.mock('../../src/cache', () => ({ getCache: vi.fn(), isCacheEnabled: vi.fn() }));
 
 describe('agentic-utils', () => {
   let mockCache: { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> };
