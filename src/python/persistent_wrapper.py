@@ -64,9 +64,21 @@ _wrap_executor_future = asyncio.wrap_future
 _request_asyncgens = weakref.WeakKeyDictionary()
 _request_callbacks = weakref.WeakKeyDictionary()
 _request_event_handles = weakref.WeakKeyDictionary()
-_request_callbacks_lock = threading.Lock()
+_request_callbacks_lock = threading.RLock()
 _native_asyncgen_finalizer_code = getattr(
     getattr(asyncio.BaseEventLoop, "_asyncgen_finalizer_hook", None), "__code__", None
+)
+_native_create_task = asyncio.BaseEventLoop.create_task
+_native_get_task_factory = asyncio.BaseEventLoop.get_task_factory
+_native_check_closed = asyncio.BaseEventLoop._check_closed
+_native_task_type = asyncio.Task
+_native_loop_types = tuple(
+    loop_type
+    for loop_type in (
+        asyncio.SelectorEventLoop,
+        getattr(asyncio, "ProactorEventLoop", None),
+    )
+    if loop_type is not None
 )
 
 
@@ -357,18 +369,33 @@ def _create_request_task(loop, create_task, coroutine, kwargs):
         # Eager factories may execute before the returned Task can be recorded.
         # Keep the original coroutine, keyword arguments and Context identity.
         with _track_request_asyncgens(loop):
-            provider_tasks_before_creation = _provider_tasks.copy()
-            get_context = getattr(asyncio.Task, "get_context", None)
-            if get_context is not None:
-                # A direct eager Task may suspend before the step observer sees
-                # it. Preserve an already-existing provider Context in that case.
-                provider_tasks_before_creation.update(
-                    existing
-                    for existing in asyncio.all_tasks(loop)
-                    if isinstance(existing, asyncio.Task)
-                    and existing not in _request_tasks
-                    and not get_context(existing).get(_request_scope, False)
-                )
+            # The native creator with its default factory always returns a new
+            # Task. Avoid scanning growing fan-out on that ordinary path. Check
+            # the actual factory afresh, even if a provider overrides its getter.
+            native_creation = (
+                task_context is None
+                and type(loop) in _native_loop_types
+                and getattr(create_task, "__self__", None) is loop
+                and getattr(create_task, "__func__", None) is _native_create_task
+                and getattr(loop._check_closed, "__func__", None)
+                is _native_check_closed
+                and asyncio.tasks.Task is _native_task_type
+                and _native_get_task_factory(loop) is None
+            )
+            provider_tasks_before_creation = None
+            if not native_creation:
+                provider_tasks_before_creation = _provider_tasks.copy()
+                get_context = getattr(asyncio.Task, "get_context", None)
+                if get_context is not None:
+                    # A direct eager Task may suspend before the step observer sees
+                    # it. Preserve an already-existing provider Context in that case.
+                    provider_tasks_before_creation.update(
+                        existing
+                        for existing in asyncio.all_tasks(loop)
+                        if isinstance(existing, asyncio.Task)
+                        and existing not in _request_tasks
+                        and not get_context(existing).get(_request_scope, False)
+                    )
             task = create_task(coroutine, **kwargs)
     finally:
         try:
@@ -381,7 +408,11 @@ def _create_request_task(loop, create_task, coroutine, kwargs):
     # A factory may coalesce work onto an existing provider Task. Only ownership
     # known before creation takes precedence; a new Task may first step in a
     # factory-selected empty Context before this request boundary records it.
-    if task in _request_tasks or task not in provider_tasks_before_creation:
+    if (
+        provider_tasks_before_creation is None
+        or task in _request_tasks
+        or task not in provider_tasks_before_creation
+    ):
         _remember_request_task(task, finalizing=finalizing)
     else:
         _provider_tasks.add(task)
@@ -548,6 +579,21 @@ def _track_request_loop_iterations(loop):
         yield
 
 
+def _snapshot_request_registry(registry, *, items=False):
+    """Snapshot under the registry RLock, retrying same-thread GC mutations."""
+    while True:
+        try:
+            return list(registry.items() if items else registry)
+        except RuntimeError as error:
+            if type(error) is not RuntimeError or error.args not in (
+                ("dictionary changed size during iteration",),
+                ("dictionary keys changed during iteration",),
+            ):
+                raise
+            # Cross-thread writers remain serialized by the caller's lock. A GC
+            # finalizer on this thread may have scheduled another request handle.
+
+
 @contextlib.contextmanager
 def _track_request_callbacks(loop):
     """Observe callback work and remember request-owned handles for shutdown."""
@@ -705,7 +751,7 @@ def _track_request_callbacks(loop):
                     yield
     finally:
         with _request_callbacks_lock:
-            for handle in list(_request_callbacks):
+            for handle in _snapshot_request_registry(_request_callbacks):
                 if handle.cancelled():
                     del _request_callbacks[handle]
 
@@ -790,15 +836,19 @@ def _track_request_io_watchers(loop):
         yield
 
 
-def _is_request_signal_handle(handle):
+def _handle_context(handle):
     if not isinstance(handle, asyncio.Handle):
-        return False
+        return None
     get_context = getattr(asyncio.Handle, "get_context", None)
-    context = (
+    return (
         get_context(handle)
         if get_context is not None
         else getattr(handle, "_context", None)
     )
+
+
+def _is_request_signal_handle(handle):
+    context = _handle_context(handle)
     return isinstance(context, contextvars.Context) and context.get(
         _request_scope, False
     )
@@ -842,7 +892,9 @@ def _cancel_request_event_handles(loop):
     with _request_callbacks_lock:
         pending = [
             (handle, fd, direction)
-            for handle, (owner, fd, direction) in list(_request_event_handles.items())
+            for handle, (owner, fd, direction) in _snapshot_request_registry(
+                _request_event_handles, items=True
+            )
             if owner is loop
         ]
     for handle, fd, direction in pending:
@@ -1143,18 +1195,31 @@ async def _drain_request_futures(futures, message):
 def _cancel_request_callbacks(loop):
     """Discard queued request callbacks without touching provider handles."""
     with _request_callbacks_lock:
-        handles = [
+        pending = [
             handle
-            for handle, owner in list(_request_callbacks.items())
+            for handle, owner in _snapshot_request_registry(
+                _request_callbacks, items=True
+            )
             if owner is loop
         ]
-        for handle in handles:
+        handles = []
+        for handle in pending:
+            context = _handle_context(handle)
+            if (
+                not handle.cancelled()
+                and isinstance(context, contextvars.Context)
+                and context.get(_request_finalizer_submit, False)
+            ):
+                # A GC finalizer can re-enter while this snapshot is allocated.
+                # Let its submission create the aclose Task before the next drain.
+                continue
             del _request_callbacks[handle]
+            handles.append(handle)
     # Cancelling releases callback arguments, whose finalizers can schedule work.
     # Never run those provider finalizers while holding the registry lock.
     for handle in handles:
         handle.cancel()
-    return bool(handles)
+    return bool(pending)
 
 
 def _truncate_body(text, max_length=4096):

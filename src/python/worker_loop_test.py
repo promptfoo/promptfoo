@@ -3454,6 +3454,320 @@ def finish():
                             },
                         )
 
+    def test_callback_registration_allows_cyclic_generator_gc_reentry(self) -> None:
+        for cyclic in (False, True):
+            with self.subTest(cyclic=cyclic), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                marker = directory / "cyclic-generator-cleanup.json"
+                source = """
+import asyncio
+import atexit
+import gc
+import json
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+thresholds = gc.get_threshold()
+closed = []
+callbacks = []
+provider_events = []
+
+async def provider_work():
+    try:
+        await asyncio.Future()
+    finally:
+        provider_events.append("task")
+
+async def provider_values():
+    try:
+        yield "provider"
+    finally:
+        await asyncio.sleep(0)
+        provider_events.append("generator")
+
+provider_task = loop.create_task(provider_work())
+provider_generator = provider_values()
+assert loop.run_until_complete(provider_generator.__anext__()) == "provider"
+
+async def values(cycle, index):
+    try:
+        yield index
+    finally:
+        await asyncio.sleep(0)
+        closed.append(index)
+
+async def call_api(prompt, options, context):
+    assert gc.isenabled()
+    for index in range(1000):
+        cycle = []
+        generator = values(cycle, index)
+        if __CYCLIC__:
+            cycle.append(generator)
+        assert await generator.__anext__() == index
+        del generator, cycle
+        loop.call_soon(callbacks.append, index)
+    return {
+        "output": "scheduled",
+        "gc_enabled": gc.isenabled(),
+        "thresholds_unchanged": gc.get_threshold() == thresholds,
+    }
+
+@atexit.register
+def finish():
+    state = {
+        "flushed_all": sorted(closed) == list(range(1000)),
+        "callbacks_ran": callbacks == list(range(1000)),
+        "provider_pending": not provider_task.done(),
+        "provider_generator_open": provider_generator.ag_frame is not None,
+        "provider_events_before_exit": list(provider_events),
+        "gc_enabled": gc.isenabled(),
+        "thresholds_unchanged": gc.get_threshold() == thresholds,
+        "loop_open": not loop.is_closed(),
+    }
+    try:
+        provider_task.cancel()
+        loop.run_until_complete(asyncio.gather(provider_task, return_exceptions=True))
+        loop.run_until_complete(provider_generator.aclose())
+        state["provider_events_after_exit"] = sorted(provider_events)
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker))).replace("__CYCLIC__", repr(cyclic))
+                results = self.run_worker(directory, source, ["first"])
+                state = json.loads(marker.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    results,
+                    [
+                        {
+                            "type": "result",
+                            "data": {
+                                "output": "scheduled",
+                                "gc_enabled": True,
+                                "thresholds_unchanged": True,
+                            },
+                        }
+                    ],
+                )
+                self.assertEqual(
+                    state,
+                    {
+                        "flushed_all": True,
+                        "callbacks_ran": True,
+                        "provider_pending": True,
+                        "provider_generator_open": True,
+                        "provider_events_before_exit": [],
+                        "provider_events_after_exit": ["generator", "task"],
+                        "gc_enabled": True,
+                        "thresholds_unchanged": True,
+                        "loop_open": True,
+                    },
+                )
+
+    def test_callback_snapshots_allow_generator_finalizer_reentry(self) -> None:
+        for iteration in ("items", "keys"):
+            with (
+                self.subTest(iteration=iteration),
+                tempfile.TemporaryDirectory() as temp,
+            ):
+                directory = Path(temp)
+                marker = directory / "reentrant-snapshot.json"
+                source = """
+import __main__ as worker
+import asyncio
+import atexit
+import gc
+import json
+import weakref
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+timers = []
+observed = {}
+post = None
+
+class Argument:
+    def __del__(self):
+        post(lambda: None)
+        observed["argument_finalizer_posted"] = True
+
+class ReentrantRegistry(weakref.WeakKeyDictionary):
+    armed = False
+    triggered = False
+
+    def iterate(self, original, selected):
+        for value in original:
+            yield value
+            if selected and self.armed and not self.triggered:
+                self.triggered = True
+                # Collect a real suspended generator while the actual weak-dict
+                # iterator is paused, exercising same-thread native scheduling.
+                if __ITERATION__ == "items":
+                    cycle = []
+                    generator = values(cycle)
+                    cycle.append(generator)
+                    try:
+                        generator.__anext__().send(None)
+                    except StopIteration as result:
+                        assert result.value == "ready"
+                    del generator, cycle
+                else:
+                    argument = Argument()
+                    argument.cycle = argument
+                    del argument
+                gc.collect()
+                observed["collector_returned"] = True
+
+    def items(self):
+        return self.iterate(super().items(), __ITERATION__ == "items")
+
+    def __iter__(self):
+        return self.iterate(super().__iter__(), __ITERATION__ == "keys")
+
+worker._request_callbacks = ReentrantRegistry()
+provider_timer = loop.call_later(10000, lambda: None)
+
+async def values(cycle):
+    try:
+        yield "ready"
+    finally:
+        await asyncio.sleep(0)
+        observed["generator_flushed"] = True
+
+async def call_api(prompt, options, context):
+    global post
+    timers.extend(loop.call_later(3600, lambda: None) for _ in range(3))
+    # A provider can retain the wrapped scheduler even after the temporary
+    # public method override is restored before the keys snapshot.
+    post = loop.call_soon_threadsafe
+    worker._request_callbacks.armed = True
+    return {"output": "ready"}
+
+@atexit.register
+def finish():
+    observed["snapshot_triggered"] = worker._request_callbacks.triggered
+    observed["request_timers_cancelled"] = all(timer.cancelled() for timer in timers)
+    observed["provider_timer_preserved"] = not provider_timer.cancelled()
+    observed["loop_open"] = not loop.is_closed()
+    before_fallback = dict(observed)
+    try:
+        provider_timer.cancel()
+        loop.run_until_complete(loop.shutdown_asyncgens())
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(before_fallback), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker))).replace("__ITERATION__", repr(iteration))
+                results = self.run_worker(directory, source, ["first"])
+                state = json.loads(marker.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    results, [{"type": "result", "data": {"output": "ready"}}]
+                )
+                self.assertEqual(
+                    state,
+                    {
+                        "collector_returned": True,
+                        "snapshot_triggered": True,
+                        "request_timers_cancelled": True,
+                        "provider_timer_preserved": True,
+                        "loop_open": True,
+                    }
+                    | {
+                        "generator_flushed"
+                        if iteration == "items"
+                        else "argument_finalizer_posted": True
+                    },
+                )
+
+    def test_retires_cancelled_generator_submission_handles(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "cancelled-generator-submission.json"
+            source = """
+import asyncio
+import atexit
+import gc
+import json
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+original_post = loop.call_soon_threadsafe
+submissions = []
+events = []
+capture = False
+background_task = None
+
+def observe_post(callback, *args, **kwargs):
+    handle = original_post(callback, *args, **kwargs)
+    if capture:
+        submissions.append(handle)
+    return handle
+
+loop.call_soon_threadsafe = observe_post
+
+async def values(cycle):
+    try:
+        yield "ready"
+    finally:
+        await asyncio.sleep(0)
+        events.append("generator flushed")
+
+async def background():
+    global capture
+    try:
+        await asyncio.Future()
+    finally:
+        # Native GC submits a real aclose callback while this request task's
+        # cancellation is draining. Retain its public Handle after cancelling it.
+        cycle = []
+        generator = values(cycle)
+        cycle.append(generator)
+        assert await generator.__anext__() == "ready"
+        del generator, cycle
+        capture = True
+        try:
+            gc.collect()
+        finally:
+            capture = False
+        assert len(submissions) == 1
+        submissions[0].cancel()
+        events.append("task finalized")
+
+async def call_api(prompt, options, context):
+    global background_task
+    background_task = loop.create_task(background())
+    await asyncio.sleep(0)
+    return {"output": "ready"}
+
+@atexit.register
+def finish():
+    state = {
+        "events": events,
+        "submissions": len(submissions),
+        "submission_cancelled": submissions[0].cancelled(),
+        "task_cancelled": background_task.cancelled(),
+        "provider_method_preserved": loop.call_soon_threadsafe is observe_post,
+        "loop_open": not loop.is_closed(),
+    }
+    loop.close()
+    Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+            self.assertEqual(results, [{"type": "result", "data": {"output": "ready"}}])
+            self.assertEqual(
+                state,
+                {
+                    "events": ["task finalized"],
+                    "submissions": 1,
+                    "submission_cancelled": True,
+                    "task_cancelled": True,
+                    "provider_method_preserved": True,
+                    "loop_open": True,
+                },
+            )
+
     def test_threadsafe_request_callbacks_serialize_registry_updates(self) -> None:
         eager_modes = (
             (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
@@ -5675,6 +5989,238 @@ def finish():
                 "bridge_restored": True,
             },
         )
+
+    def test_avoids_loop_wide_scans_for_default_request_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "default-task-fanout.json"
+            source = """
+import asyncio
+import atexit
+import json
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_release = asyncio.Event()
+request_started = asyncio.Event()
+request_task = None
+finalized = []
+
+async def provider_work():
+    await provider_release.wait()
+    return "provider finished"
+
+async def request_work():
+    try:
+        request_started.set()
+        await asyncio.Future()
+    finally:
+        finalized.append("request finished")
+
+provider_task = loop.create_task(provider_work())
+loop.run_until_complete(asyncio.sleep(0))
+
+async def call_api(prompt, options, context):
+    global request_task
+    previous_all_tasks = asyncio.all_tasks
+    scans = 0
+    def observed_all_tasks(task_loop=None):
+        nonlocal scans
+        scans += 1
+        return previous_all_tasks(task_loop)
+    asyncio.all_tasks = observed_all_tasks
+    try:
+        values = await asyncio.gather(
+            *(asyncio.sleep(0, result=value) for value in range(64))
+        )
+        request_task = loop.create_task(request_work())
+        await request_started.wait()
+    finally:
+        asyncio.all_tasks = previous_all_tasks
+    return {"output": values, "loop_scans": scans}
+
+@atexit.register
+def finish():
+    state = {
+        "request_done": request_task.done(),
+        "provider_pending": not provider_task.done(),
+        "finalized": list(finalized),
+        "loop_open": not loop.is_closed(),
+    }
+    try:
+        provider_release.set()
+        state["provider_result"] = loop.run_until_complete(provider_task)
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+            self.assertEqual(
+                state,
+                {
+                    "request_done": True,
+                    "provider_pending": True,
+                    "finalized": ["request finished"],
+                    "loop_open": True,
+                    "provider_result": "provider finished",
+                },
+            )
+            self.assertEqual(
+                results,
+                [
+                    {
+                        "type": "result",
+                        "data": {"output": list(range(64)), "loop_scans": 0},
+                    }
+                ],
+            )
+
+    def test_rechecks_custom_factories_after_default_task_creation(self) -> None:
+        for shadow_getter in (False, True):
+            with self.subTest(shadow_getter=shadow_getter):
+                with tempfile.TemporaryDirectory() as temp:
+                    directory = Path(temp)
+                    marker = directory / "changed-task-factory.json"
+                    source = """
+import asyncio
+import atexit
+import contextvars
+import json
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_release = asyncio.Event()
+request_started = asyncio.Event()
+provider_task = None
+request_task = None
+reused = None
+submitted = None
+coroutine_preserved = False
+native_get_task_factory = loop.get_task_factory
+direct_eager = hasattr(asyncio, "eager_task_factory")
+
+async def provider_work():
+    await provider_release.wait()
+    return "provider finished"
+
+async def request_work():
+    request_started.set()
+    await asyncio.Future()
+
+async def coalesced_work():
+    raise AssertionError("the factory reuses provider work")
+
+def provider_factory(task_loop, coroutine, **kwargs):
+    global coroutine_preserved
+    assert task_loop is loop
+    if getattr(coroutine, "__name__", "") == "coalesced_work":
+        coroutine_preserved = coroutine is submitted
+        coroutine.close()
+        return provider_task
+    return asyncio.Task(coroutine, loop=loop, **kwargs)
+
+def provider_factory_view():
+    # Native create_task still uses the factory selected by set_task_factory.
+    return None
+
+if not direct_eager:
+    provider_task = loop.create_task(provider_work())
+    loop.run_until_complete(asyncio.sleep(0))
+
+async def call_api(prompt, options, context):
+    global provider_task, request_task, reused, submitted
+    previous_all_tasks = asyncio.all_tasks
+    scans = 0
+    def observed_all_tasks(task_loop=None):
+        nonlocal scans
+        scans += 1
+        return previous_all_tasks(task_loop)
+    asyncio.all_tasks = observed_all_tasks
+    try:
+        values = await asyncio.gather(
+            *(asyncio.sleep(0, result=value) for value in range(16))
+        )
+        ordinary_scans = scans
+        if direct_eager:
+            # Suspend before a native Task step is observed or an entry snapshot
+            # can record this provider Context. A custom creator may reuse it.
+            provider_task = asyncio.Task(
+                provider_work(), loop=loop,
+                context=contextvars.Context(), eager_start=True,
+            )
+        loop.set_task_factory(provider_factory)
+        if __SHADOW_GETTER__:
+            loop.get_task_factory = provider_factory_view
+        submitted = coalesced_work()
+        reused = loop.create_task(submitted)
+        request_task = loop.create_task(request_work())
+        factory_scans = scans - ordinary_scans
+        await request_started.wait()
+    finally:
+        asyncio.all_tasks = previous_all_tasks
+    return {
+        "output": values,
+        "ordinary_scans": ordinary_scans,
+        "custom_factory_observed": factory_scans > 0,
+    }
+
+@atexit.register
+def finish():
+    state = {
+        "request_done": request_task.done(),
+        "provider_pending": not provider_task.done(),
+        "returned_task_preserved": reused is provider_task,
+        "coroutine_preserved": coroutine_preserved,
+        "factory_preserved": native_get_task_factory() is provider_factory,
+        "getter_preserved": (
+            loop.get_task_factory is provider_factory_view
+            if __SHADOW_GETTER__ else "get_task_factory" not in vars(loop)
+        ),
+        "loop_open": not loop.is_closed(),
+    }
+    try:
+        provider_release.set()
+        state["provider_result"] = loop.run_until_complete(provider_task)
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+"""
+                    source = source.replace("__MARKER__", repr(str(marker))).replace(
+                        "__SHADOW_GETTER__", repr(shadow_getter)
+                    )
+                    results = self.run_worker(directory, source, ["first"])
+                    state = json.loads(marker.read_text(encoding="utf-8"))
+                    self.assertEqual(
+                        state,
+                        {
+                            "request_done": True,
+                            "provider_pending": True,
+                            "returned_task_preserved": True,
+                            "coroutine_preserved": True,
+                            "factory_preserved": True,
+                            "getter_preserved": True,
+                            "loop_open": True,
+                            "provider_result": "provider finished",
+                        },
+                    )
+                    self.assertEqual(
+                        results,
+                        [
+                            {
+                                "type": "result",
+                                "data": {
+                                    "output": list(range(16)),
+                                    "ordinary_scans": 0,
+                                    "custom_factory_observed": hasattr(
+                                        asyncio.Task, "get_context"
+                                    ),
+                                },
+                            }
+                        ],
+                    )
 
     def test_preserves_provider_tasks_reused_by_creation_hooks(self) -> None:
         eager_modes = (
