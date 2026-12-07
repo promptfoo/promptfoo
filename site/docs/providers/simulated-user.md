@@ -157,6 +157,7 @@ For complex scenarios with function calling, you can define structured APIs with
 providers:
   - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       tools:
         - file://functions/search_flights.json
       functionToolCallbacks:
