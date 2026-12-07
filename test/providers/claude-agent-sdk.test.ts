@@ -1136,6 +1136,13 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(mockQuery).toHaveBeenCalledOnce();
       });
 
+      it('does not warn about truncation for a single legacy success result', async () => {
+        const warn = vi.spyOn(logger, 'warn');
+        const result = await callWithMessages(success('ok'));
+        expect(result.output).toBe('ok');
+        expect(warn).not.toHaveBeenCalledWith(expect.stringMatching(/truncat/i));
+      });
+
       it('warns and requests ERROR status when the last of multiple results has no terminal reason', async () => {
         const warn = vi.spyOn(logger, 'warn');
         const { result, status } = await callAndObserveStatus([

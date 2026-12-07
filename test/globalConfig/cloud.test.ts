@@ -80,6 +80,17 @@ describe('CloudConfig', () => {
     expect(saved.isEnabled()).toBe(true);
   });
 
+  it('validates a login token under its requested header instead of the saved header', async () => {
+    writeGlobalConfig({ cloud: { authHeaderName: 'X-Saved' } });
+    const saved = new CloudConfig();
+    await saved.validateApiToken('candidate-token', privateApi, 'X-Login');
+    const [url, options] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe(`${privateApi}/api/v1/users/me`);
+    const headers = new Headers(options?.headers);
+    expect(headers.get('X-Login')).toBe('Bearer candidate-token');
+    expect(headers.has('X-Saved')).toBe(false);
+  });
+
   it('warns once if the generic API_HOST might be mistaken for the cloud destination', () => {
     const warn = vi.spyOn(logger, 'warn');
     vi.stubEnv('API_HOST', privateApi);
