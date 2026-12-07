@@ -1046,6 +1046,8 @@ describe('Anthropic utilities', () => {
       '[1, 2, 3]',
       '[{"name":"Ada"},{"name":"Sam"}]',
       '[{"role":"user","content":"sample"},{"score":2}]',
+      '- role: user\n  content: Note: invalid YAML',
+      '- role: user\n  content: sample\n- score: 2',
     ])('sends a prompt without chat structure verbatim: %j', (prompt) => {
       expect(parseMessages(prompt)).toEqual({
         extractedMessages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
@@ -1299,6 +1301,25 @@ describe('Anthropic utilities', () => {
           content: [{ type: 'text', text: 'Hi there!' }],
         },
       ]);
+    });
+
+    it('should parse YAML chat prompts like JSON message arrays', () => {
+      const inputMessages = dedent`
+        - role: system
+          content: You are a helpful assistant.
+        - role: user
+          content: Hello!
+        - role: assistant
+          content: Hi there!
+      `;
+
+      expect(parseMessages(inputMessages)).toEqual({
+        system: [{ type: 'text', text: 'You are a helpful assistant.' }],
+        extractedMessages: [
+          { role: 'user', content: [{ type: 'text', text: 'Hello!' }] },
+          { role: 'assistant', content: [{ type: 'text', text: 'Hi there!' }] },
+        ],
+      });
     });
 
     it('should handle system messages with array content in JSON format', () => {
