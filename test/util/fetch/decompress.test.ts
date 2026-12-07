@@ -4,10 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { interceptors } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
 import { HttpProvider } from '../../../src/providers/http';
-import {
-  createDecompressionInterceptor,
-  stripDecompressionHeaders,
-} from '../../../src/util/fetch/decompress';
+import { createDecompressionInterceptor } from '../../../src/util/fetch/decompress';
 import { clearAgentCache } from '../../../src/util/fetch/index';
 import { PROXY_ENV_KEYS } from '../utils';
 
@@ -108,7 +105,7 @@ describe('decompression warnings', () => {
         'tsx',
         '--input-type=module',
         '--eval',
-        `import { createDecompressionInterceptor, stripDecompressionHeaders } from ${JSON.stringify(helperUrl)};
+        `import { createDecompressionInterceptor } from ${JSON.stringify(helperUrl)};
          createDecompressionInterceptor();
          process.emitWarning('Unrelated runtime notice', 'ExperimentalWarning');`,
       ],
@@ -125,16 +122,3 @@ describe('decompression warnings', () => {
     expect(result.stderr).toContain('ExperimentalWarning: Unrelated runtime notice');
   });
 });
-
-it.each([true, false])(
-  'forwards the legacy response callback and dispatch backpressure (%s)',
-  (writable) => {
-    const onResponseStarted = vi.fn();
-    const dispatch = stripDecompressionHeaders()((_opts, handler) => {
-      handler.onResponseStarted?.();
-      return writable;
-    });
-    expect(dispatch({ path: '/', method: 'GET' }, { onResponseStarted })).toBe(writable);
-    expect(onResponseStarted).toHaveBeenCalledOnce();
-  },
-);
