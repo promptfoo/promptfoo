@@ -441,6 +441,17 @@ describe('Shared Provider Functions', () => {
         expect(transformToolChoice('required', 'anthropic')).toEqual({ type: 'any' });
       });
 
+      it('should transform a named function choice in either OpenAI shape for Anthropic', () => {
+        const expected = { type: 'tool', name: 'get_weather' };
+
+        expect(
+          transformToolChoice({ type: 'function', function: { name: 'get_weather' } }, 'anthropic'),
+        ).toEqual(expected);
+        expect(transformToolChoice({ type: 'function', name: 'get_weather' }, 'anthropic')).toEqual(
+          expected,
+        );
+      });
+
       it('should transform OpenAI format for Bedrock', () => {
         expect(transformToolChoice('auto', 'bedrock')).toEqual({ auto: {} });
         expect(transformToolChoice('required', 'bedrock')).toEqual({ any: {} });
@@ -676,6 +687,73 @@ describe('Shared Provider Functions', () => {
         const result = transformTools(sampleTools, 'anthropic') as any[];
         expect(result[0].name).toBe('get_weather');
         expect(result[0].input_schema).toBeDefined();
+      });
+
+      it('should keep strict when transforming OpenAI tools for Anthropic', () => {
+        const parameters = {
+          type: 'object',
+          properties: { location: { type: 'string' } },
+          required: ['location'],
+          additionalProperties: false,
+        };
+
+        expect(
+          transformTools(
+            [{ type: 'function', function: { name: 'get_weather', parameters, strict: true } }],
+            'anthropic',
+          ),
+        ).toEqual([{ name: 'get_weather', input_schema: parameters, strict: true }]);
+      });
+
+      it('should transform Responses API function tools for Anthropic', () => {
+        const parameters = {
+          type: 'object',
+          properties: { query: { type: 'string' } },
+          required: ['query'],
+          additionalProperties: false,
+        };
+
+        expect(
+          transformTools(
+            [
+              {
+                type: 'function',
+                name: 'search',
+                description: 'Search the web',
+                parameters,
+                strict: true,
+              },
+            ],
+            'anthropic',
+          ),
+        ).toEqual([
+          { name: 'search', description: 'Search the web', input_schema: parameters, strict: true },
+        ]);
+      });
+
+      it('should transform each OpenAI tool in a mixed list for Anthropic', () => {
+        const nativeTool = { name: 'lookup', input_schema: { type: 'object' } };
+        const serverTool = { type: 'web_search_20250305', name: 'web_search' };
+        const [weatherTool, searchTool] = sampleTools;
+        const convertedWeatherTool = {
+          name: 'get_weather',
+          description: 'Get the current weather',
+          input_schema: weatherTool.function.parameters,
+        };
+        const convertedSearchTool = {
+          name: 'search',
+          description: 'Search the web',
+          input_schema: searchTool.function.parameters,
+        };
+
+        expect(transformTools([nativeTool, weatherTool], 'anthropic')).toEqual([
+          nativeTool,
+          convertedWeatherTool,
+        ]);
+        expect(transformTools([searchTool, serverTool], 'anthropic')).toEqual([
+          convertedSearchTool,
+          serverTool,
+        ]);
       });
 
       it('should transform OpenAI tools for Bedrock', () => {

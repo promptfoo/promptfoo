@@ -232,12 +232,14 @@ tool_choice: none
 
 For built-in providers, tool definitions in the nested Chat Completions format are automatically converted to the provider's native format. For the [HTTP provider](/docs/providers/http), set `transformToolsFormat` to specify the target format. Definitions in other formats pass through without transformation.
 
+The Anthropic conversion also accepts the flat Responses format, for tool definitions and a named `tool_choice`. It converts each tool in a list separately, so converted tools can be listed alongside native Claude tools such as `web_search`.
+
 | Chat Completions Field | Anthropic      | Bedrock Converse            | Google                               |
 | ---------------------- | -------------- | --------------------------- | ------------------------------------ |
 | `function.name`        | `name`         | `toolSpec.name`             | `functionDeclarations[].name`        |
 | `function.description` | `description`  | `toolSpec.description`      | `functionDeclarations[].description` |
 | `function.parameters`  | `input_schema` | `toolSpec.inputSchema.json` | `functionDeclarations[].parameters`  |
-| `function.strict`      | _(ignored)_    | _(ignored)_                 | _(ignored)_                          |
+| `function.strict`      | `strict`       | _(ignored)_                 | _(ignored)_                          |
 
 ### Tool Choice Mappings
 
