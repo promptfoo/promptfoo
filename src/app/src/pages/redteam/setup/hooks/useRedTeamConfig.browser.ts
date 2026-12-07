@@ -228,10 +228,14 @@ it('restores a persistent quota marker after cookie eviction, another edit and c
   replace(first, 'danger-full-access');
   blockMarkerWrites(first);
   invalidate(first);
-  expect(await cookieStore.get(markerKey)).toMatchObject({ expires: expect.any(Number) });
+  await expect
+    .poll(() => cookieStore.get(markerKey))
+    .toMatchObject({ expires: expect.any(Number) });
   document.cookie = markerKey + '=; Path=/; Max-Age=0';
   first.config().updateApplicationDefinition('purpose', 'an unrelated edit');
-  expect(await cookieStore.get(markerKey)).toMatchObject({ expires: expect.any(Number) });
+  await expect
+    .poll(() => cookieStore.get(markerKey))
+    .toMatchObject({ expires: expect.any(Number) });
   first.close();
   const reopened = await openTab();
   expect(reopened.sessionStorage.getItem(markerKey)).toBeNull();
