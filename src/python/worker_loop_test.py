@@ -430,6 +430,7 @@ import os
 
 initialization_loop = asyncio.new_event_loop()
 asyncio.set_event_loop(initialization_loop)
+last_loop = initialization_loop
 closed_loops = []
 call_number = 0
 
@@ -442,7 +443,7 @@ def record_call():
     }
 
 def call_embedding_api(prompt, options):
-    current_loop = asyncio.get_event_loop()
+    current_loop = last_loop
     current_loop.close()
     closed_loops.append(current_loop)
     return {
@@ -452,7 +453,9 @@ def call_embedding_api(prompt, options):
     }
 
 async def call_api(prompt, options, context):
+    global last_loop
     current_loop = asyncio.get_running_loop()
+    last_loop = current_loop
     await asyncio.sleep(0)
     return {
         **record_call(),
@@ -807,8 +810,12 @@ atexit.register(cleanup)
         )
 
     def test_preserves_loop_registered_during_a_sync_handler(self) -> None:
-        for async_after in (False, True):
-            with self.subTest(async_after=async_after):
+        for async_before, async_after, expected_worker_closed in (
+            (False, False, None),
+            (False, True, False),
+            (True, True, True),
+        ):
+            with self.subTest(async_before=async_before, async_after=async_after):
                 with tempfile.TemporaryDirectory() as temp:
                     directory = Path(temp)
                     marker = directory / "dynamic-loop.json"
@@ -822,13 +829,15 @@ provider_loop = None
 worker_loop = None
 
 def call_embedding_api(prompt, options):
-    global provider_loop, worker_loop
-    worker_loop = asyncio.get_event_loop()
+    global provider_loop
     provider_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(provider_loop)
     return {"embedding": [1.0]}
 
 async def call_api(prompt, options, context):
+    global worker_loop
+    if worker_loop is None:
+        worker_loop = asyncio.get_running_loop()
     await asyncio.sleep(0)
     return {
         "output": prompt,
@@ -843,7 +852,7 @@ def cleanup():
     state = {
         "registered": asyncio.get_event_loop() is provider_loop,
         "provider_open": not provider_loop.is_closed(),
-        "worker_closed": worker_loop.is_closed(),
+        "worker_closed": worker_loop.is_closed() if worker_loop is not None else None,
     }
     try:
         state["value"] = asyncio.get_event_loop().run_until_complete(flush())
@@ -853,13 +862,27 @@ def cleanup():
 
 atexit.register(cleanup)
 """.replace("__MARKER__", repr(str(marker)))
-                    calls = [("call_embedding_api", ["register", {}])]
+                    calls = []
+                    if async_before:
+                        calls.append(("call_api", ["initialize worker", {}, {}]))
+                    calls.append(("call_embedding_api", ["register", {}]))
                     if async_after:
                         calls.append(("call_api", ["after registration", {}, {}]))
                     results = self.run_worker(directory, source, calls=calls)
                     state = json.loads(marker.read_text(encoding="utf-8"))
 
-                expected = [{"type": "result", "data": {"embedding": [1.0]}}]
+                expected = []
+                if async_before:
+                    expected.append(
+                        {
+                            "type": "result",
+                            "data": {
+                                "output": "initialize worker",
+                                "uses_worker_loop": True,
+                            },
+                        }
+                    )
+                expected.append({"type": "result", "data": {"embedding": [1.0]}})
                 if async_after:
                     expected.append(
                         {
@@ -876,7 +899,7 @@ atexit.register(cleanup)
                     {
                         "registered": True,
                         "provider_open": True,
-                        "worker_closed": True,
+                        "worker_closed": expected_worker_closed,
                         "value": "flushed",
                     },
                 )
@@ -935,6 +958,384 @@ atexit.register(cleanup)
                 "open": True,
             },
         )
+
+    def test_sync_dispatch_keeps_the_providers_running_loop_registered(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "running-sync-loop.json"
+            source = """
+import asyncio
+import atexit
+import json
+import threading
+from pathlib import Path
+
+provider_loop = asyncio.new_event_loop()
+asyncio.set_event_loop(provider_loop)
+started = threading.Event()
+provider_thread = threading.Thread(target=provider_loop.run_forever, daemon=True)
+
+def cleanup():
+    state = {
+        "registered": asyncio.get_event_loop() is provider_loop,
+        "running": provider_loop.is_running(),
+        "open": not provider_loop.is_closed(),
+    }
+    try:
+        provider_loop.call_soon_threadsafe(provider_loop.stop)
+        provider_thread.join(timeout=5)
+        state["thread_stopped"] = not provider_thread.is_alive()
+        if not provider_thread.is_alive():
+            provider_loop.close()
+        state["closed"] = provider_loop.is_closed()
+    finally:
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+provider_loop.call_soon(started.set)
+provider_thread.start()
+if not started.wait(timeout=5):
+    raise RuntimeError("provider loop did not start")
+
+async def identify_thread():
+    return threading.get_ident()
+
+def call_embedding_api(prompt, options):
+    current = asyncio.get_event_loop()
+    pending = asyncio.run_coroutine_threadsafe(identify_thread(), current)
+    try:
+        thread_id = pending.result(timeout=5)
+    finally:
+        if not pending.done():
+            pending.cancel()
+    return {
+        "embedding": [1.0],
+        "registered_provider": current is provider_loop,
+        "background_thread": thread_id == provider_thread.ident,
+    }
+
+async def call_api(prompt, options, context):
+    if prompt == "fail":
+        raise ValueError("async provider failure")
+    loop = asyncio.get_running_loop()
+    await asyncio.sleep(0)
+    return {
+        "output": prompt,
+        "loop_id": id(loop),
+        "uses_provider_loop": loop is provider_loop,
+    }
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(
+                directory,
+                source,
+                calls=[
+                    ("call_embedding_api", ["before async", {}]),
+                    ("call_api", ["first async", {}, {}]),
+                    ("call_api", ["fail", {}, {}]),
+                    ("call_embedding_api", ["after async failure", {}]),
+                    ("call_api", ["reuse async", {}, {}]),
+                ],
+            )
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            [result["type"] for result in results],
+            ["result", "result", "error", "result", "result"],
+            results,
+        )
+        for index in (0, 3):
+            self.assertEqual(
+                results[index]["data"],
+                {
+                    "embedding": [1.0],
+                    "registered_provider": True,
+                    "background_thread": True,
+                },
+            )
+        self.assertEqual(results[2]["error"], "async provider failure")
+        self.assertEqual(results[1]["data"]["output"], "first async")
+        self.assertEqual(results[4]["data"]["output"], "reuse async")
+        self.assertEqual(results[1]["data"]["loop_id"], results[4]["data"]["loop_id"])
+        self.assertFalse(results[1]["data"]["uses_provider_loop"])
+        self.assertFalse(results[4]["data"]["uses_provider_loop"])
+        self.assertEqual(
+            state,
+            {
+                "registered": True,
+                "running": True,
+                "open": True,
+                "thread_stopped": True,
+                "closed": True,
+            },
+        )
+
+    def test_sync_provider_tasks_remain_available_to_its_exit_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "sync-flush-tasks.json"
+            source = """
+import asyncio
+import atexit
+import json
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+release = asyncio.Event()
+tasks = []
+flushed = []
+
+async def flush(prompt):
+    await release.wait()
+    flushed.append(prompt)
+    return prompt
+
+async def call_embedding_api(prompt, options):
+    await asyncio.sleep(0)
+    return {"embedding": [1.0], "uses_provider_loop": asyncio.get_running_loop() is loop}
+
+def call_api(prompt, options, context):
+    tasks.append(loop.create_task(flush(prompt)))
+    loop.run_until_complete(asyncio.sleep(0))
+    return {"output": prompt}
+
+def cleanup():
+    state = {
+        "registered": asyncio.get_event_loop() is loop,
+        "open": not loop.is_closed(),
+        "pending": [not task.done() for task in tasks],
+        "cancelled": [task.cancelled() for task in tasks],
+    }
+    try:
+        release.set()
+        state["results"] = loop.run_until_complete(asyncio.gather(*tasks))
+        state["flushed"] = flushed
+    except BaseException as error:
+        state["error"] = type(error).__name__
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(
+                directory,
+                source,
+                calls=[
+                    ("call_embedding_api", ["borrow provider loop", {}]),
+                    ("call_api", ["first", {}, {}]),
+                    ("call_api", ["second", {}, {}]),
+                ],
+            )
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {"embedding": [1.0], "uses_provider_loop": True},
+                },
+                *[
+                    {"type": "result", "data": {"output": prompt}}
+                    for prompt in ("first", "second")
+                ],
+            ],
+        )
+        self.assertEqual(
+            state,
+            {
+                "registered": True,
+                "open": True,
+                "pending": [True, True],
+                "cancelled": [False, False],
+                "results": ["first", "second"],
+                "flushed": ["first", "second"],
+            },
+        )
+
+    def test_sync_provider_creates_its_own_loop_after_an_async_request(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "sync-after-async-loop.json"
+            source = """
+import asyncio
+import atexit
+import json
+from pathlib import Path
+
+worker_loop = None
+provider_loop = None
+
+async def call_api(prompt, options, context):
+    global worker_loop
+    current = asyncio.get_running_loop()
+    if worker_loop is None:
+        worker_loop = current
+    await asyncio.sleep(0)
+    return {"output": prompt, "uses_worker_loop": current is worker_loop}
+
+def call_embedding_api(prompt, options):
+    global provider_loop
+    created = False
+    try:
+        provider_loop = asyncio.get_event_loop()
+    except RuntimeError:
+        provider_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(provider_loop)
+        created = True
+    return {
+        "embedding": [1.0],
+        "created": created,
+        "uses_worker_loop": provider_loop is worker_loop,
+    }
+
+async def flush():
+    await asyncio.sleep(0)
+    return "flushed"
+
+def cleanup():
+    try:
+        current = asyncio.get_event_loop()
+    except RuntimeError:
+        current = None
+    state = {
+        "registered": current is provider_loop,
+        "provider_open": not provider_loop.is_closed(),
+        "worker_closed": worker_loop.is_closed(),
+        "separate_loops": provider_loop is not worker_loop,
+    }
+    try:
+        if not provider_loop.is_closed():
+            state["value"] = provider_loop.run_until_complete(flush())
+            provider_loop.close()
+        state["provider_closed"] = provider_loop.is_closed()
+    finally:
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(
+                directory,
+                source,
+                calls=[
+                    ("call_api", ["initialize worker", {}, {}]),
+                    ("call_embedding_api", ["initialize provider", {}]),
+                    ("call_api", ["reuse worker", {}, {}]),
+                    ("call_embedding_api", ["reuse provider", {}]),
+                ],
+            )
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {"output": "initialize worker", "uses_worker_loop": True},
+                },
+                {
+                    "type": "result",
+                    "data": {
+                        "embedding": [1.0],
+                        "created": True,
+                        "uses_worker_loop": False,
+                    },
+                },
+                {
+                    "type": "result",
+                    "data": {"output": "reuse worker", "uses_worker_loop": True},
+                },
+                {
+                    "type": "result",
+                    "data": {
+                        "embedding": [1.0],
+                        "created": False,
+                        "uses_worker_loop": False,
+                    },
+                },
+            ],
+            state,
+        )
+        self.assertEqual(
+            state,
+            {
+                "registered": True,
+                "provider_open": True,
+                "worker_closed": True,
+                "separate_loops": True,
+                "value": "flushed",
+                "provider_closed": True,
+            },
+        )
+
+    def test_sync_lazy_loop_keeps_native_lookup_and_exit_hook_behavior(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "lazy-sync-loop.json"
+            source = """
+import asyncio
+import atexit
+import json
+from pathlib import Path
+
+provider_loop = None
+
+async def value(text):
+    await asyncio.sleep(0)
+    return text
+
+def call_api(prompt, options, context):
+    global provider_loop
+    provider_loop = asyncio.get_event_loop()
+    return {"output": provider_loop.run_until_complete(value(prompt))}
+
+def cleanup():
+    state = {"created": provider_loop is not None}
+    try:
+        if provider_loop is not None:
+            state["open_before_cleanup"] = not provider_loop.is_closed()
+            if not provider_loop.is_closed():
+                state["registered"] = asyncio.get_event_loop() is provider_loop
+                state["value"] = provider_loop.run_until_complete(value("flushed"))
+                provider_loop.close()
+            state["closed_after_cleanup"] = provider_loop.is_closed()
+    finally:
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(
+                directory,
+                source,
+                ["first", "second"],
+                extra_env={"PYTHONWARNINGS": "default"},
+            )
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        if sys.version_info >= (3, 14):
+            self.assertEqual([result["type"] for result in results], ["error", "error"])
+            for result in results:
+                self.assertIn("There is no current event loop", result["error"])
+            self.assertEqual(state, {"created": False})
+        else:
+            self.assertEqual(
+                results,
+                [
+                    {"type": "result", "data": {"output": prompt}}
+                    for prompt in ("first", "second")
+                ],
+            )
+            self.assertEqual(
+                state,
+                {
+                    "created": True,
+                    "open_before_cleanup": True,
+                    "registered": True,
+                    "value": "flushed",
+                    "closed_after_cleanup": True,
+                },
+            )
 
 
 if __name__ == "__main__":

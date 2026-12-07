@@ -43,6 +43,7 @@ import warnings
 
 _tracer = None
 _tracing_enabled = False
+_worker_mode = False
 _worker_loop = None
 _owns_worker_loop = False
 _provider_loop = None
@@ -181,24 +182,35 @@ def get_callable(module, method_name):
 def call_method(method_callable, args):
     """Call the method, handling both sync and async functions."""
     is_async = inspect.iscoroutinefunction(method_callable)
-    if _worker_loop is None:
+    if not _worker_mode:
         if is_async:
             return asyncio.run(method_callable(*args))
         return method_callable(*args)
 
-    loop = _ensure_worker_loop() if is_async else _worker_loop
+    if not is_async:
+        # Synchronous providers manage their own loops and exit-hook work.
+        try:
+            return method_callable(*args)
+        finally:
+            _remember_provider_loop()
+
+    loop = _ensure_worker_loop()
     token = _request_scope.set(True)
     try:
-        if not is_async and (loop.is_closed() or loop.is_running()):
-            # A synchronous provider may manage its own loop or move it to a thread.
-            return method_callable(*args)
         with _track_request_tasks(loop):
-            if is_async:
-                return loop.run_until_complete(method_callable(*args))
-            return method_callable(*args)
+            return loop.run_until_complete(method_callable(*args))
     finally:
         _request_scope.reset(token)
         _remember_provider_loop()
+        # A separate worker loop is only needed while dispatching async methods.
+        # Restore a provider's loop before a later synchronous method reads it.
+        provider_loop = _provider_loop
+        if provider_loop is not None and not provider_loop.is_closed():
+            if _current_loop() is not provider_loop:
+                asyncio.set_event_loop(provider_loop)
+        elif _current_loop() is loop:
+            # Keep the worker-owned loop private from later synchronous methods.
+            asyncio.set_event_loop(None)
 
 
 def _current_loop():
@@ -461,7 +473,7 @@ def _traced_call(method_callable, args, function_name):
 
 
 def main():
-    global _worker_loop, _owns_worker_loop, _provider_loop
+    global _worker_mode, _worker_loop, _owns_worker_loop, _provider_loop
     if len(sys.argv) < 3:
         print(
             "Usage: persistent_wrapper.py <script_path> <function_name>",
@@ -485,22 +497,22 @@ def main():
         print(traceback.format_exc(), file=sys.stderr, flush=True)
         sys.exit(1)
 
-    # Preserve idle loop-bound state initialized while importing the provider.
-    # A loop already running elsewhere remains the provider's responsibility.
-    _ensure_worker_loop()
-
-    # Signal ready. Leading newline: the user module may have left stdout
-    # mid-line during import (same rationale as the \nDONE| signals below).
-    print("\nREADY", flush=True)
-
+    _worker_mode = True
     try:
+        # Remember import-time state without creating or replacing a loop.
+        # A synchronous provider may rely on the policy's original lazy lookup.
+        _remember_provider_loop()
+
+        # Signal ready. Leading newline: the user module may have left stdout
+        # mid-line during import (same rationale as the \nDONE| signals below).
+        print("\nREADY", flush=True)
         _read_commands(user_module, function_name)
     finally:
         loop = _worker_loop
         owns_loop = _owns_worker_loop
         try:
             _remember_provider_loop()
-            if not loop.is_closed() and not loop.is_running():
+            if loop is not None and not loop.is_closed() and not loop.is_running():
                 asyncio.set_event_loop(loop)
                 try:
                     with _track_request_tasks(loop):
@@ -520,13 +532,17 @@ def main():
                 # Request work is drained independently of loop ownership. Provider
                 # exit hooks still retain their loop, other tasks and generators.
                 provider_loop = _provider_loop
+                _worker_mode = False
                 _worker_loop = None
                 _owns_worker_loop = False
                 _provider_loop = None
                 _request_tasks.clear()
                 if provider_loop is not None and not provider_loop.is_closed():
-                    asyncio.set_event_loop(provider_loop)
-                else:
+                    if _current_loop() is not provider_loop:
+                        asyncio.set_event_loop(provider_loop)
+                elif loop is not None:
+                    # No async worker means the provider's policy was never ours
+                    # to reset, including the legacy getter's lazy-create state.
                     asyncio.set_event_loop(None)
 
 
