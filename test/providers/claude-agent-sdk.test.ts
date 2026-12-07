@@ -2004,6 +2004,195 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(result.sessionId).toBe('main-session');
       });
 
+      describe('dynamic workflows', () => {
+        // Stream shapes recorded from CLI 2.1.332: a workflow's completion wakes the main
+        // agent for another turn, whose result carries the workflow's run id.
+        const startTask = (
+          taskType: 'local_workflow' | 'local_bash',
+          runId: string,
+          parentToolUseId: string | null = null,
+        ): Partial<SDKMessage>[] => [
+          {
+            type: 'assistant',
+            message: createMockBetaMessage([
+              {
+                type: 'tool_use',
+                id: `toolu-${runId}`,
+                name: taskType === 'local_workflow' ? 'Workflow' : 'Bash',
+                input: {},
+              },
+            ]) as any,
+            parent_tool_use_id: parentToolUseId,
+            session_id: 'main-session',
+          },
+          {
+            type: 'system',
+            subtype: 'task_started',
+            task_id: `task-${runId}`,
+            run_id: runId,
+            tool_use_id: `toolu-${runId}`,
+            task_type: taskType,
+            description: taskType,
+            session_id: 'main-session',
+          } as Partial<SDKMessage>,
+        ];
+        const turnResult = (
+          result: string,
+          runId?: string,
+          extra: Partial<SDKResultMessage> = {},
+        ): Partial<SDKMessage> => ({
+          type: 'result',
+          subtype: 'success',
+          session_id: 'main-session',
+          result,
+          usage: createMockUsage(10, 10),
+          total_cost_usd: 0.01,
+          duration_ms: 100,
+          duration_api_ms: 80,
+          is_error: false,
+          num_turns: 1,
+          permission_denials: [],
+          terminal_reason: 'completed',
+          ...(runId ? { origin: { kind: 'task-notification', runId } } : {}),
+          ...extra,
+        });
+        const callWith = async (messages: Partial<SDKMessage>[]) => {
+          mockQuery.mockReturnValue(createMockQuery(messages));
+          const provider = new ClaudeCodeSDKProvider({
+            ...createAnthropicEnvOptions(),
+            config: { custom_allowed_tools: ['Workflow', 'Bash'] },
+          });
+          return provider.callApi('Use a workflow to check the sums');
+        };
+
+        it('grades the answer written after the workflow finishes', async () => {
+          const result = await callWith([
+            ...startTask('local_workflow', 'run-wf'),
+            turnResult('Workflow launched'),
+            turnResult('VERIFIED', 'run-wf', { total_cost_usd: 0.03 }),
+          ]);
+
+          expect(result.error).toBeUndefined();
+          expect(result.output).toBe('VERIFIED');
+          expect(result.cost).toBe(0.03);
+        });
+
+        it.each([
+          ['after', ['run-wf', 'run-sh']],
+          ['before', ['run-sh', 'run-wf']],
+        ])(
+          "ignores another background task's follow-up %s the workflow answer",
+          async (_order, runIds) => {
+            const result = await callWith([
+              ...startTask('local_bash', 'run-sh'),
+              ...startTask('local_workflow', 'run-wf'),
+              turnResult('Workflow launched'),
+              ...runIds.map((runId) =>
+                turnResult(runId === 'run-wf' ? 'VERIFIED' : 'build-ok', runId),
+              ),
+            ]);
+
+            expect(result.output).toBe('VERIFIED');
+          },
+        );
+
+        it.each([
+          ['first', ['run-wf'], 'run-sh'],
+          ['last', ['run-sh'], 'run-wf'],
+          ['first of three', ['run-wf', 'run-sh'], 'run-sh2'],
+        ])(
+          'grades the answer to a batch whose workflow completion came %s',
+          async (_position, placeholderRunIds, answerRunId) => {
+            // Completions queued together share one model call: every one gets a
+            // result, and all but the last are empty.
+            const result = await callWith([
+              ...startTask('local_bash', 'run-sh'),
+              ...startTask('local_bash', 'run-sh2'),
+              ...startTask('local_workflow', 'run-wf'),
+              turnResult('An essay written while the tasks ran'),
+              ...placeholderRunIds.map((runId) =>
+                turnResult('', runId, { num_turns: 0, terminal_reason: undefined }),
+              ),
+              turnResult('VERIFIED', answerRunId),
+              turnResult('A later follow-up', 'run-sh3'),
+            ]);
+
+            expect(result.output).toBe('VERIFIED');
+          },
+        );
+
+        it("hands a batch's answer past a sub-agent result from another session", async () => {
+          const result = await callWith([
+            ...startTask('local_bash', 'run-sh'),
+            ...startTask('local_workflow', 'run-wf'),
+            turnResult('Workflow launched'),
+            turnResult('', 'run-wf', { num_turns: 0, terminal_reason: undefined }),
+            turnResult('Sub-agent summary', 'run-agent', { session_id: 'sub-session' }),
+            turnResult('VERIFIED', 'run-sh'),
+          ]);
+
+          expect(result.output).toBe('VERIFIED');
+          expect(result.sessionId).toBe('main-session');
+        });
+
+        it("reports an error from the workflow's follow-up turn", async () => {
+          const result = await callWith([
+            ...startTask('local_workflow', 'run-wf'),
+            turnResult('Workflow launched'),
+            {
+              type: 'result',
+              subtype: 'error_max_budget_usd',
+              session_id: 'main-session',
+              usage: createMockUsage(10, 10),
+              total_cost_usd: 0.02,
+              duration_ms: 100,
+              duration_api_ms: 80,
+              is_error: true,
+              num_turns: 0,
+              permission_denials: [],
+              errors: [],
+              origin: { kind: 'task-notification', runId: 'run-wf' },
+            },
+          ]);
+
+          expect(result.error).toBe('Claude Agent SDK call failed: error_max_budget_usd');
+        });
+
+        it('grades structured output written after the workflow finishes', async () => {
+          const result = await callWith([
+            ...startTask('local_workflow', 'run-wf'),
+            turnResult('Workflow launched'),
+            turnResult('', 'run-wf', { num_turns: 2, structured_output: { verdict: 'VERIFIED' } }),
+          ]);
+
+          expect(result.output).toEqual({ verdict: 'VERIFIED' });
+        });
+
+        it('keeps the workflow answer when a later batch holds only other tasks', async () => {
+          const result = await callWith([
+            ...startTask('local_bash', 'run-sh'),
+            ...startTask('local_bash', 'run-sh2'),
+            ...startTask('local_workflow', 'run-wf'),
+            turnResult('Workflow launched'),
+            turnResult('VERIFIED', 'run-wf'),
+            turnResult('', 'run-sh', { num_turns: 0, terminal_reason: undefined }),
+            turnResult('build-ok', 'run-sh2'),
+          ]);
+
+          expect(result.output).toBe('VERIFIED');
+        });
+
+        it("does not grade the follow-up to a sub-agent's workflow", async () => {
+          const result = await callWith([
+            ...startTask('local_workflow', 'run-wf', 'toolu-subagent'),
+            turnResult('Main agent answer'),
+            turnResult('Sub-agent workflow summary', 'run-wf'),
+          ]);
+
+          expect(result.output).toBe('Main agent answer');
+        });
+      });
+
       it('should not warn about truncation when origin identifies the main result without terminal_reason', async () => {
         // With SDK >= 0.2.126 the `origin` field is authoritative. If the
         // human-origin result has no terminal_reason, that's the legitimate
