@@ -223,7 +223,7 @@ Supported Claude models require explicit access enablement through the [Vertex A
 Claude context limits vary by model. Fable and Mythos 5 through 5.2, Opus 5.5, Opus 5, and
 Sonnet 5 have a 1M-token context window.
 
-Set Claude sampling options at the top level (`max_tokens`, `temperature`, `top_p`, `top_k`) or in `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `topK`). A nested setting takes precedence over the same top-level setting, except that a `maxOutputTokens` of `0` counts as unset.
+Set Claude sampling options at the top level (`max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`) or in `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `topK`, `stopSequences`). A nested setting takes precedence over the same top-level setting, except that a `maxOutputTokens` of `0` counts as unset. A setting in a prompt's `config` overrides the provider's value.
 
 ### Llama Models
 
@@ -767,7 +767,7 @@ Llama Guard settings apply only to older Llama models. Omit them for Llama 4. Go
 
 ### Claude Model Features
 
-The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`. Use `systemInstruction` for a system message and `thinking` or `effort` where supported. The [Google-managed Claude model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude) lists features, endpoints, and quotas for each model.
+The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`. Use `systemInstruction` for a system message and `thinking` or `effort` where supported. `output_config` (or its `output_format` and `effort` aliases), `tools`, and `tool_choice` take the same values as the [Anthropic provider](./anthropic.md#tool-calling), and OpenAI Chat Completions function tools are converted. Structured output is returned as JSON text. A prompt's `config` overrides any of these. The [Google-managed Claude model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude) lists features, endpoints, and quotas for each model.
 
 ## Advanced Usage
 
