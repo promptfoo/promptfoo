@@ -1,23 +1,58 @@
-import './setup';
+import { setImmediate } from 'node:timers/promises';
 
-import { randomUUID } from 'node:crypto';
-
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { evaluate } from '../../src/evaluator';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { MCPProvider } from '../../src/providers/mcp';
 import { ProviderRegistry, providerRegistry } from '../../src/providers/providerRegistry';
-import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
+import { createDeferred } from '../util/utils';
 
-import type { ApiProvider, CallApiOptionsParams, TestSuite } from '../../src/types/index';
+import type {
+  ApiProvider,
+  CallApiOptionsParams,
+  EvaluateOptions,
+  TestCase,
+} from '../../src/types/index';
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
+let registry: ProviderRegistry;
+const releases: (() => void)[] = [];
+const jobs: Promise<unknown>[] = [];
+const id = () => 'target';
+
+beforeAll(() => runDbMigrations());
+beforeEach(() => {
+  registry = new ProviderRegistry(false);
+});
+afterEach(async () => {
+  for (const release of releases.splice(0)) {
+    release();
+  }
+  await Promise.allSettled(jobs.splice(0));
+  vi.useRealTimers();
+  await providerRegistry.shutdownAll();
+  vi.restoreAllMocks();
+});
+
+// Release held responses and teardown even if an assertion fails between them.
+function heldCall() {
+  const started = createDeferred<void>();
+  const done = createDeferred<void>();
+  releases.push(done.resolve);
+  const run = vi.fn(() => {
+    started.resolve();
+    return done.promise;
   });
-  return { promise, resolve };
+  return { run, started: started.promise, finish: done.resolve };
+}
+
+function track<T>(call: Promise<T>) {
+  jobs.push(call);
+  return call;
+}
+
+function inEvaluation<T>(run: () => Promise<T>) {
+  return track(registry.withEvaluation(run));
 }
 
 it('keeps the registry reusable across nonterminal beforeExit events', async () => {
@@ -50,1199 +85,600 @@ it('keeps the registry reusable across nonterminal beforeExit events', async () 
   }
 });
 
-it('drains an active call that registers a resource after process shutdown starts', async () => {
-  const registry = new ProviderRegistry(false);
-  const callStarted = deferred();
-  const finishInitialization = deferred();
-  const resourceClosing = deferred();
-  const finishResourceClose = deferred();
-  const finishCall = deferred();
-  const provider = { id: () => 'late-process-registration' };
-  const resource = {
-    shutdown: vi.fn(async () => {
-      resourceClosing.resolve();
-      await finishResourceClose.promise;
-    }),
-  };
-  let physical: Promise<void> | undefined;
-  const evaluation = registry.withEvaluation(async () => {
-    physical = registry.withProvider(provider, async () => {
-      callStarted.resolve();
-      await finishInitialization.promise;
-      registry.register(resource);
-      await finishCall.promise;
+it.each(['call', 'borrower', 'transport', 'cleanup'] as const)(
+  'keeps terminal shutdown pending until the %s has finished',
+  async (last) => {
+    const idle = { id, cleanup: vi.fn() };
+    await inEvaluation(() => registry.cleanupWhenIdle([idle]));
+    const opening = heldCall();
+    const pending = {
+      call: heldCall(),
+      borrower: heldCall(),
+      transport: heldCall(),
+      cleanup: heldCall(),
+    };
+    const owned = { id, cleanup: pending.cleanup.run };
+    const borrowed = { id, cleanup: vi.fn() };
+    const evaluation = inEvaluation(async () => {
+      await registry.cleanupWhenIdle([owned]);
+      track(
+        registry.withProvider(owned, async () => {
+          await opening.run();
+          registry.register({ shutdown: pending.transport.run });
+          await pending.call.run();
+        }),
+      );
+      track(registry.withProvider(borrowed, pending.borrower.run));
+      await Promise.all([opening.started, pending.borrower.started]);
     });
-    await callStarted.promise;
-  });
-  const shutdownFinished = vi.fn();
-  let shuttingDown: Promise<void> | undefined;
-  try {
-    await evaluation;
-    shuttingDown = registry.shutdownForProcess().then(shutdownFinished);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(shutdownFinished).not.toHaveBeenCalled();
-
-    finishInitialization.resolve();
-    await resourceClosing.promise;
-    expect(resource.shutdown).toHaveBeenCalledOnce();
-    expect(shutdownFinished).not.toHaveBeenCalled();
-    finishResourceClose.resolve();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(shutdownFinished).not.toHaveBeenCalled();
-
-    finishCall.resolve();
-    await Promise.all([physical, shuttingDown]);
-    expect(shutdownFinished).toHaveBeenCalledOnce();
-    expect(resource.shutdown).toHaveBeenCalledOnce();
-  } finally {
-    finishInitialization.resolve();
-    finishResourceClose.resolve();
-    finishCall.resolve();
-    await Promise.allSettled([
-      evaluation,
-      ...(physical ? [physical] : []),
-      ...(shuttingDown ? [shuttingDown] : []),
-    ]);
-  }
-});
-
-it('closes registrations after an empty process shutdown and preserves a later re-registration', async () => {
-  const registry = new ProviderRegistry(false);
-  const firstClose = deferred();
-  const finishFirstClose = deferred();
-  let shutdowns = 0;
-  const resource = {
-    shutdown: vi.fn(async () => {
-      if (++shutdowns === 1) {
-        firstClose.resolve();
-        await finishFirstClose.promise;
-      }
-      registry.unregister(resource);
-    }),
-  };
-  const run = vi.fn(async () => {});
-  await registry.shutdownForProcess();
-  try {
-    registry.register(resource);
-    await firstClose.promise;
-    registry.register(resource);
-    const draining = registry.shutdownForProcess();
-    finishFirstClose.resolve();
-    await draining;
-    expect(resource.shutdown).toHaveBeenCalledTimes(2);
-
-    await expect(registry.withEvaluation(run)).rejects.toMatchObject({ name: 'AbortError' });
-    await expect(registry.withProvider({ id: () => 'new-call' }, run)).rejects.toMatchObject({
-      name: 'AbortError',
-    });
-    expect(run).not.toHaveBeenCalled();
-  } finally {
-    finishFirstClose.resolve();
-    await registry.shutdownForProcess();
-  }
-});
-
-it('forces CLI-owned cleanup-only providers while their calls are active without cleaning borrowed providers', async () => {
-  const registry = new ProviderRegistry(false);
-  const idle = { id: () => 'already-cleaned-cli-provider', cleanup: vi.fn() };
-  await registry.withEvaluation(() => registry.cleanupWhenIdle([idle]));
-  expect(idle.cleanup).toHaveBeenCalledOnce();
-
-  const callsStarted = deferred();
-  const finishCalls = deferred();
-  const cleanupStarted = deferred();
-  const finishCleanup = deferred();
-  const owned = {
-    id: () => 'cleanup-only-cli-provider',
-    cleanup: vi.fn(async () => {
-      cleanupStarted.resolve();
-      await finishCleanup.promise;
-    }),
-  };
-  const borrowed = { id: () => 'borrowed-provider', cleanup: vi.fn() };
-  let started = 0;
-  const run = async () => {
-    if (++started === 2) {
-      callsStarted.resolve();
-    }
-    await finishCalls.promise;
-  };
-  const physical: Promise<void>[] = [];
-  const evaluation = registry.withEvaluation(async () => {
-    await registry.cleanupWhenIdle([owned]);
-    physical.push(registry.withProvider(owned, run), registry.withProvider(borrowed, run));
-    await callsStarted.promise;
-  });
-  let shuttingDown: Promise<void> | undefined;
-  const shutdownFinished = vi.fn();
-  try {
-    await evaluation;
+    await setImmediate();
+    expect(idle.cleanup).toHaveBeenCalledOnce();
     expect(owned.cleanup).not.toHaveBeenCalled();
-    shuttingDown = registry.shutdownForProcess().then(shutdownFinished);
-    await cleanupStarted.promise;
+    await evaluation;
+    const finished = vi.fn();
+    const shutdown = track(registry.shutdownForProcess().then(finished));
+    await pending.cleanup.started;
+    opening.finish();
+    await pending.transport.started;
+    for (const [kind, operation] of Object.entries(pending)) {
+      if (kind !== last) {
+        operation.finish();
+      }
+    }
+    await setImmediate();
+    expect(finished).not.toHaveBeenCalled();
+    pending[last].finish();
+    await shutdown;
+    expect(pending.transport.run).toHaveBeenCalledOnce();
     expect(owned.cleanup).toHaveBeenCalledExactlyOnceWith();
     expect(borrowed.cleanup).not.toHaveBeenCalled();
     expect(idle.cleanup).toHaveBeenCalledOnce();
-    expect(shutdownFinished).not.toHaveBeenCalled();
+  },
+);
 
-    finishCleanup.resolve();
-    finishCalls.resolve();
-    await Promise.all([...physical, shuttingDown]);
-    expect(owned.cleanup).toHaveBeenCalledOnce();
-    expect(borrowed.cleanup).not.toHaveBeenCalled();
-    expect(idle.cleanup).toHaveBeenCalledOnce();
-  } finally {
-    finishCleanup.resolve();
-    finishCalls.resolve();
-    await Promise.allSettled([evaluation, ...physical, ...(shuttingDown ? [shuttingDown] : [])]);
-  }
-});
-
-it('starts an owned provider’s explicit process cleanup even when its separate idle hook is blocked', async () => {
-  const registry = new ProviderRegistry(false);
-  const idleStarted = deferred();
-  const finishIdle = deferred();
-  const provider = {
-    id: () => 'distinct-owned-cleanups',
-    cleanupAfterEvaluation: vi.fn(async () => {
-      idleStarted.resolve();
-      await finishIdle.promise;
-    }),
-    cleanup: vi.fn(async () => {}),
-  };
-  const evaluation = registry.withEvaluation(() => registry.cleanupWhenIdle([provider]));
-  try {
-    await idleStarted.promise;
-    await registry.shutdownForProcess();
-    expect(provider.cleanup).toHaveBeenCalledExactlyOnceWith();
-    expect(provider.cleanupAfterEvaluation).toHaveBeenCalledOnce();
-    finishIdle.resolve();
-    await evaluation;
-    expect(provider.cleanup).toHaveBeenCalledOnce();
-  } finally {
-    finishIdle.resolve();
-    await Promise.allSettled([evaluation]);
-  }
-});
-
-it('keeps a standalone provider and resources it opens alive when a concurrent evaluation finishes', async () => {
-  const registry = new ProviderRegistry(false);
-  const started = deferred();
-  const finish = deferred();
-  const resource = { shutdown: vi.fn(async () => {}) };
-  const provider = {
-    id: () => 'standalone-self-registered-provider',
-    shutdown: vi.fn(async () => {}),
-  };
-  registry.register(provider);
-  const standalone = registry.withProvider(provider, async () => {
-    registry.register(resource);
-    started.resolve();
-    await finish.promise;
-  });
-  try {
-    await started.promise;
-    await registry.withEvaluation(() => registry.withProvider(provider, async () => {}));
-    expect(provider.shutdown).not.toHaveBeenCalled();
-    expect(resource.shutdown).not.toHaveBeenCalled();
-
-    finish.resolve();
-    await standalone;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(provider.shutdown).toHaveBeenCalledOnce();
-    expect(resource.shutdown).toHaveBeenCalledOnce();
-  } finally {
-    finish.resolve();
-    await Promise.allSettled([standalone]);
-    await registry.shutdownAll();
-  }
-});
-
-it('waits for earlier provider cleanup in standalone calls and cancels one waiter independently', async () => {
-  const registry = new ProviderRegistry(false);
-  const started = deferred();
-  const finish = deferred();
-  const provider = {
-    id: () => 'standalone-waits-for-evaluation',
+it('drains a second registration during terminal shutdown and rejects new work', async () => {
+  const closing = heldCall();
+  const resource = {
     shutdown: vi.fn(async () => {
-      if (provider.shutdown.mock.calls.length === 1) {
-        started.resolve();
-        await finish.promise;
-      }
+      await closing.run();
+      registry.unregister(resource);
     }),
   };
-  registry.register(provider);
-  const earlier = registry.withEvaluation(() => registry.withProvider(provider, async () => {}));
-  const controller = new AbortController();
-  const reason = new Error('cancel one standalone call');
-  const cancelledRun = vi.fn(async () => {});
-  const liveRun = vi.fn(async () => {});
-  let cancelled: Promise<void> | undefined;
-  let live: Promise<void> | undefined;
-  try {
-    await started.promise;
-    cancelled = registry.withProvider(provider, cancelledRun, controller.signal);
-    const rejected = expect(cancelled).rejects.toBe(reason);
-    const setup = registry.useProvider(provider, controller.signal);
-    const rejectedSetup = expect(setup).rejects.toBe(reason);
-    live = registry.withProvider(provider, liveRun);
-    controller.abort(reason);
-    await Promise.all([rejected, rejectedSetup]);
-    expect(cancelledRun).not.toHaveBeenCalled();
-    expect(liveRun).not.toHaveBeenCalled();
+  await registry.shutdownForProcess();
+  registry.register(resource);
+  await closing.started;
+  registry.register(resource);
+  const shutdown = track(registry.shutdownForProcess());
+  closing.finish();
+  await shutdown;
+  expect(resource.shutdown).toHaveBeenCalledTimes(2);
 
-    finish.resolve();
-    await Promise.all([earlier, live]);
-    expect(liveRun).toHaveBeenCalledOnce();
-    expect(cancelledRun).not.toHaveBeenCalled();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(provider.shutdown).toHaveBeenCalledTimes(2);
-  } finally {
-    finish.resolve();
-    await Promise.allSettled([earlier, ...(cancelled ? [cancelled] : []), ...(live ? [live] : [])]);
-    await registry.shutdownAll();
-  }
+  const run = vi.fn();
+  await expect(registry.withEvaluation(run)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(registry.withProvider({ id }, run)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(run).not.toHaveBeenCalled();
 });
 
-describeEvaluator('registered resources across overlapping evaluations', () => {
-  it('waits for a shared resource release without delaying an unrelated evaluation', async () => {
-    const shutdownStarted = deferred();
-    const releaseShutdown = deferred();
-    const registered = {
-      shutdown: vi.fn(async () => {
-        shutdownStarted.resolve();
-        await releaseShutdown.promise;
-      }),
-    };
-    const earlier = providerRegistry.withEvaluation(async () =>
-      providerRegistry.register(registered),
+it('forces registered shutdown and CLI cleanup while separate idle hooks are held', async () => {
+  const idle = heldCall();
+  const cli = { id, cleanup: vi.fn(), cleanupAfterEvaluation: idle.run };
+  const self = { id, shutdown: vi.fn(), cleanupAfterEvaluation: idle.run };
+  const scope = inEvaluation(async () => {
+    await registry.cleanupWhenIdle([cli, self]);
+    await registry.withProvider(self, async () => registry.register(self));
+  });
+  await idle.started;
+  expect(idle.run).toHaveBeenCalledTimes(2);
+  expect(self.shutdown).not.toHaveBeenCalled();
+  await registry.shutdownAll();
+  expect(self.shutdown).toHaveBeenCalledOnce();
+  expect(cli.cleanup).not.toHaveBeenCalled();
+  await registry.shutdownForProcess();
+  expect(cli.cleanup).toHaveBeenCalledExactlyOnceWith();
+  idle.finish();
+  await scope;
+  expect(self.shutdown).toHaveBeenCalledOnce();
+  expect(idle.run).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a standalone provider and its lazy resource alive through concurrent evaluation', async () => {
+  const call = heldCall();
+  const resource = { shutdown: vi.fn() };
+  const provider = { id, shutdown: vi.fn() };
+  registry.register(provider);
+  const solo = track(
+    registry.withProvider(provider, () => {
+      registry.register(resource);
+      return call.run();
+    }),
+  );
+  await call.started;
+  await inEvaluation(() => registry.withProvider(provider, async () => {}));
+  expect(provider.shutdown).not.toHaveBeenCalled();
+  expect(resource.shutdown).not.toHaveBeenCalled();
+  call.finish();
+  await solo;
+  await setImmediate();
+  expect(provider.shutdown).toHaveBeenCalledOnce();
+  expect(resource.shutdown).toHaveBeenCalledOnce();
+});
+
+it('cancels a standalone call and reservation queued on shutdown independently of a sibling', async () => {
+  const { provider, close, previous } = await startRegisteredTeardown();
+  const abort = new AbortController();
+  const reason = new Error('cancelled');
+  const stale = vi.fn();
+  const live = vi.fn();
+  const call = registry.withProvider(provider, stale, abort.signal);
+  const reservation = registry.useProvider(provider, abort.signal);
+  const sibling = track(registry.withProvider(provider, live));
+  abort.abort(reason);
+  await Promise.all([expect(call).rejects.toBe(reason), expect(reservation).rejects.toBe(reason)]);
+  expect(live).not.toHaveBeenCalled();
+  close.finish();
+  await Promise.all([sibling, previous]);
+  expect(stale).not.toHaveBeenCalled();
+  expect(live).toHaveBeenCalledOnce();
+  await setImmediate();
+  expect(provider.shutdown).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['provider', 'alone'],
+  ['resource', 'alone'],
+  ['provider', 'paired'],
+  ['resource', 'paired'],
+])(
+  'cancels acquisition via the %s signal (%s) while a sibling waits for the same resource',
+  async (source, mode) => {
+    const close = heldCall();
+    const resource = { shutdown: close.run };
+    const earlier = inEvaluation(async () => registry.register(resource));
+    await close.started;
+    const abort = new AbortController();
+    const peer = mode === 'paired' ? new AbortController().signal : undefined;
+    const reason = new Error('step expired');
+    const access = inEvaluation(() =>
+      registry.withProvider(
+        { id },
+        async () => {
+          await registry.useResource(resource, source === 'resource' ? abort.signal : peer);
+          return 'acquired';
+        },
+        source === 'provider' ? abort.signal : peer,
+      ),
     );
-    const run = vi.fn(async () => {});
-    let next: Promise<void> | undefined;
-    try {
-      await shutdownStarted.promise;
-      await expect(providerRegistry.withEvaluation(async () => 'unrelated')).resolves.toBe(
-        'unrelated',
-      );
-      next = providerRegistry.withEvaluation(async () => {
-        await providerRegistry.useResource(registered);
-        await run();
-      });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(run).not.toHaveBeenCalled();
-      releaseShutdown.resolve();
-      await Promise.all([earlier, next]);
-      expect(run).toHaveBeenCalledOnce();
-      expect(registered.shutdown).toHaveBeenCalledOnce();
-    } finally {
-      releaseShutdown.resolve();
-      await Promise.allSettled([earlier, ...(next ? [next] : [])]);
-      providerRegistry.unregister(registered);
-    }
-  });
-
-  it.each(['provider call', 'resource reservation'] as const)(
-    'abandons a pending shared resource on %s cancellation without interrupting a sibling',
-    async (signalSource) => {
-      const registry = new ProviderRegistry(false);
-      const shutdownStarted = deferred();
-      const finishShutdown = deferred();
-      const waiting = deferred();
-      const siblingWaiting = deferred();
-      const finishEvaluation = deferred();
-      const resource = {
-        shutdown: vi.fn(async () => {
-          shutdownStarted.resolve();
-          await finishShutdown.promise;
-        }),
-      };
-      const controller = new AbortController();
-      const reason = new Error('evaluation step expired');
-      const abandoned = vi.fn();
-      const sibling = vi.fn();
-      const first = registry.withEvaluation(async () => registry.register(resource));
-      let physical: Promise<void> | undefined;
-      let unaffected: Promise<void> | undefined;
-      let later: Promise<void> | undefined;
-      try {
-        await shutdownStarted.promise;
-        later = registry.withEvaluation(async () => {
-          physical = registry.withProvider(
-            { id: () => 'cancelled-shared-resource-user' },
-            async () => {
-              const ready = registry.useResource(
-                resource,
-                signalSource === 'resource reservation' ? controller.signal : undefined,
-              );
-              waiting.resolve();
-              await ready;
-              registry.throwIfResourceUseAborted();
-              abandoned();
-            },
-            signalSource === 'provider call' ? controller.signal : undefined,
-          );
-          void physical.catch(() => {});
-          unaffected = registry.withProvider(
-            { id: () => 'other-shared-resource-user' },
-            async () => {
-              const ready = registry.useResource(resource);
-              siblingWaiting.resolve();
-              await ready;
-              sibling();
-            },
-          );
-          void unaffected.catch(() => {});
-          await finishEvaluation.promise;
-        });
-        await Promise.all([waiting.promise, siblingWaiting.promise]);
-        controller.abort(reason);
-        await expect(physical).rejects.toBe(reason);
-        expect(abandoned).not.toHaveBeenCalled();
-        expect(sibling).not.toHaveBeenCalled();
-
-        finishShutdown.resolve();
-        await Promise.all([first, unaffected]);
-        expect(abandoned).not.toHaveBeenCalled();
-        expect(sibling).toHaveBeenCalledOnce();
-        finishEvaluation.resolve();
-        await later;
-        expect(resource.shutdown).toHaveBeenCalledOnce();
-      } finally {
-        finishShutdown.resolve();
-        finishEvaluation.resolve();
-        await Promise.allSettled([
-          first,
-          ...(later ? [later] : []),
-          ...(physical ? [physical] : []),
-          ...(unaffected ? [unaffected] : []),
-        ]);
-      }
-    },
-  );
-
-  it('blocks only the reused provider while its cleanup is still running, even after a minute', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const cleanupStarted = deferred();
-    const releaseCleanup = deferred();
-    const provider = {
-      id: () => 'held-provider',
-      cleanupAfterEvaluation: vi.fn(async () => {
-        cleanupStarted.resolve();
-        await releaseCleanup.promise;
-      }),
-    };
-    const unrelated = { shutdown: vi.fn(async () => {}) };
-    const run = vi.fn(async () => {});
-    const earlier = providerRegistry.withEvaluation(async () => {
-      await providerRegistry.cleanupWhenIdle([provider]);
+    const live = vi.fn();
+    const sibling = inEvaluation(async () => {
+      await registry.useResource(resource);
+      live();
     });
-    let next: Promise<void> | undefined;
-    try {
-      await cleanupStarted.promise;
-      next = providerRegistry.withEvaluation(async () => {
-        await providerRegistry.useProvider(provider);
-        await providerRegistry.withProvider(provider, run);
-      });
-      await expect(
-        providerRegistry.withEvaluation(() =>
-          providerRegistry.withEvaluation(async () => {
-            providerRegistry.register(unrelated);
-            return 'ran';
-          }),
-        ),
-      ).resolves.toBe('ran');
-      expect(unrelated.shutdown).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(run).not.toHaveBeenCalled();
-      releaseCleanup.resolve();
-      await Promise.all([earlier, next]);
-      expect(run).toHaveBeenCalledOnce();
-      expect(provider.cleanupAfterEvaluation).toHaveBeenCalledOnce();
-    } finally {
-      releaseCleanup.resolve();
-      await Promise.allSettled([earlier, ...(next ? [next] : [])]);
-      providerRegistry.unregister(unrelated);
-      vi.useRealTimers();
-    }
+    const other = { shutdown: vi.fn() };
+    await inEvaluation(async () => registry.register(other));
+    expect(other.shutdown).toHaveBeenCalledOnce();
+    abort.abort(reason);
+    expect(await Promise.race([access.catch((err) => err), setImmediate()])).toBe(reason);
+    expect(live).not.toHaveBeenCalled();
+    close.finish();
+    await Promise.all([earlier, sibling]);
+    expect(live).toHaveBeenCalledOnce();
+    expect(resource.shutdown).toHaveBeenCalledOnce();
+  },
+);
+
+it('releases short nested evaluations independently of an ongoing evaluation', async () => {
+  const call = heldCall();
+  const owned = { shutdown: vi.fn() };
+  const long = inEvaluation(async () => {
+    registry.register(owned);
+    await call.run();
   });
-
-  it.each(['signal', 'scope'] as const)(
-    'does not start a queued provider call after its %s ends',
-    async (mode) => {
-      const cleanupStarted = deferred();
-      const releaseCleanup = deferred();
-      const stopEvaluation = deferred();
-      const queuedStarted = deferred();
-      const provider = {
-        id: () => 'cancelled-queued-provider',
-        cleanup: vi.fn(async () => {
-          cleanupStarted.resolve();
-          await releaseCleanup.promise;
-        }),
-      };
-      const run = vi.fn(async () => {});
-      const abort = new AbortController();
-      const reason = new Error('grading was cancelled');
-      const preceding = providerRegistry.withEvaluation(async () => {
-        await providerRegistry.cleanupWhenIdle([provider]);
+  await call.started;
+  for (const _ of [1, 2]) {
+    const short = { shutdown: vi.fn() };
+    const provider = { id, cleanup: vi.fn() };
+    await inEvaluation(async () => {
+      await inEvaluation(async () => {
+        await registry.cleanupWhenIdle([provider]);
+        await registry.withProvider(provider, async () => registry.register(short));
       });
-      let evaluation: Promise<void> | undefined;
-      let queued: Promise<void> | undefined;
-      try {
-        await cleanupStarted.promise;
-        evaluation = providerRegistry.withEvaluation(async () => {
-          queued = providerRegistry.withProvider(
-            provider,
-            run,
-            mode === 'signal' ? abort.signal : undefined,
-          );
-          void queued.catch(() => {});
-          queuedStarted.resolve();
-          await stopEvaluation.promise;
-        });
-        await queuedStarted.promise;
-        if (mode === 'signal') {
-          abort.abort(reason);
-          await expect(queued).rejects.toBe(reason);
-        } else {
-          stopEvaluation.resolve();
-          await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
-        }
-        stopEvaluation.resolve();
-        await evaluation;
-        expect(run).not.toHaveBeenCalled();
-        releaseCleanup.resolve();
-        await preceding;
-        expect(run).not.toHaveBeenCalled();
-      } finally {
-        abort.abort(reason);
-        stopEvaluation.resolve();
-        releaseCleanup.resolve();
-        await Promise.allSettled([
-          preceding,
-          ...(evaluation ? [evaluation] : []),
-          ...(queued ? [queued] : []),
-        ]);
-      }
-    },
-  );
+      expect(short.shutdown).not.toHaveBeenCalled();
+      expect(provider.cleanup).not.toHaveBeenCalled();
+      await registry.useResource(short);
+    });
+    expect(short.shutdown).toHaveBeenCalledOnce();
+    expect(provider.cleanup).toHaveBeenCalledOnce();
+    expect(owned.shutdown).not.toHaveBeenCalled();
+  }
+  call.finish();
+  await long;
+  expect(owned.shutdown).toHaveBeenCalledOnce();
+});
 
-  it('stops provider setup on caller cancellation without waiting for an earlier cleanup', async () => {
-    const cleanupStarted = deferred();
-    const releaseCleanup = deferred();
-    const setupStarted = deferred();
-    const provider = {
-      id: () => 'cancelled-provider-setup',
-      cleanup: vi.fn(async () => {
-        cleanupStarted.resolve();
-        await releaseCleanup.promise;
-      }),
-    };
+it.each(['returns', 'attempts another reservation'])(
+  'retains early and late resources until the outliving call %s',
+  async (outcome) => {
+    const close = heldCall();
+    const busy = { shutdown: close.run };
+    const earlier = inEvaluation(async () => registry.register(busy));
+    await close.started;
+    const opening = heldCall();
+    const response = heldCall();
+    const early = { shutdown: vi.fn() };
+    const late = { shutdown: vi.fn() };
+    const provider = { id, cleanup: vi.fn() };
+    let physical!: Promise<string>;
+    await inEvaluation(async () => {
+      await registry.cleanupWhenIdle([provider]);
+      physical = track(
+        registry.withProvider(provider, async () => {
+          registry.register(early);
+          await opening.run();
+          registry.register(late);
+          await response.run();
+          if (outcome !== 'returns') {
+            await registry.useResource(busy);
+          }
+          return 'result';
+        }),
+      );
+      await opening.started;
+    });
+    opening.finish();
+    await response.started;
+    const hooks = [provider.cleanup, early.shutdown, late.shutdown];
+    for (const hook of hooks) {
+      expect(hook).not.toHaveBeenCalled();
+    }
+    response.finish();
+    const settled = await Promise.race([physical.catch((err) => err), setImmediate()]);
+    expect(settled).toEqual(
+      outcome === 'returns' ? 'result' : expect.objectContaining({ name: 'AbortError' }),
+    );
+    close.finish();
+    await earlier;
+    expect(busy.shutdown).toHaveBeenCalledOnce();
+    for (const hook of hooks) {
+      expect(hook).toHaveBeenCalledOnce();
+    }
+  },
+);
+
+it.each(['owned', 'borrowed'])(
+  'blocks reuse of the %s provider through slow cleanup without blocking setup or unrelated work',
+  async (ownership) => {
+    const idle = heldCall();
+    const provider = { id, cleanupAfterEvaluation: idle.run };
+    const earlier = inEvaluation(() => registry.cleanupWhenIdle([provider]));
+    await idle.started;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const reserved = vi.fn();
+    const run = vi.fn();
+    const claimed = createDeferred<void>();
+    const next = inEvaluation(async () => {
+      if (ownership === 'owned') {
+        await registry.cleanupWhenIdle([provider]);
+      }
+      claimed.resolve();
+      await Promise.all([
+        Promise.resolve(registry.useProvider(provider)).then(reserved),
+        registry.withProvider(provider, run),
+      ]);
+    });
+    await claimed.promise;
+    const unrelated = { shutdown: vi.fn() };
+    await inEvaluation(async () => registry.register(unrelated));
+    expect(unrelated.shutdown).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reserved).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    idle.finish();
+    await Promise.all([earlier, next]);
+    expect(reserved).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledOnce();
+    expect(idle.run).toHaveBeenCalledTimes(ownership === 'owned' ? 2 : 1);
+  },
+);
+
+it.each(['signal', 'scope'])(
+  'abandons a queued call and its setup when the %s ends',
+  async (mode) => {
+    const release = heldCall();
+    const provider = { id, cleanup: release.run };
+    const earlier = inEvaluation(() => registry.cleanupWhenIdle([provider]));
+    await release.started;
     const run = vi.fn();
     const abort = new AbortController();
-    const reason = new Error('setup was cancelled');
-    const preceding = providerRegistry.withEvaluation(async () => {
-      await providerRegistry.cleanupWhenIdle([provider]);
+    const reason = new Error('step cancelled');
+    const waiting = heldCall();
+    let attempts!: Promise<unknown[]>;
+    const next = inEvaluation(() => {
+      attempts = Promise.all([
+        registry.withProvider(provider, run, abort.signal).catch((err) => err),
+        Promise.resolve(registry.useProvider(provider, abort.signal)).then(run, (err) => err),
+      ]);
+      return waiting.run();
     });
-    let current: Promise<void> | undefined;
-    try {
-      await cleanupStarted.promise;
-      current = providerRegistry.withEvaluation(async () => {
-        setupStarted.resolve();
-        await providerRegistry.useProvider(provider, abort.signal);
-        run();
-      });
-      void current.catch(() => {});
-      await setupStarted.promise;
+    await waiting.started;
+    if (mode === 'signal') {
       abort.abort(reason);
-      await expect(current).rejects.toBe(reason);
-      expect(run).not.toHaveBeenCalled();
-      releaseCleanup.resolve();
-      await preceding;
-      expect(run).not.toHaveBeenCalled();
-    } finally {
-      releaseCleanup.resolve();
-      await Promise.allSettled([preceding, ...(current ? [current] : [])]);
+    } else {
+      waiting.finish();
     }
-  });
-
-  it('starts the global evaluation timeout before waiting for an earlier provider cleanup', async () => {
-    const cleanupStarted = deferred();
-    const releaseCleanup = deferred();
-    const provider = {
-      id: () => 'globally-timed-out-provider-setup',
-      callApi: vi.fn(async () => ({ output: 'should not start' })),
-      cleanupAfterEvaluation: vi.fn(async () => {
-        cleanupStarted.resolve();
-        await releaseCleanup.promise;
-      }),
-    } satisfies ApiProvider;
-    const suite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('ping')],
-      tests: [{}],
-    };
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    const preceding = providerRegistry.withEvaluation(() =>
-      providerRegistry.cleanupWhenIdle([provider]),
-    );
-    let evaluation: Promise<Eval> | undefined;
-    try {
-      await cleanupStarted.promise;
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      evaluation = evaluate(suite, record, { maxEvalTimeMs: 100 });
-      const rejection = expect(evaluation).rejects.toMatchObject({ name: 'AbortError' });
-
-      await vi.advanceTimersByTimeAsync(100);
-      await rejection;
-      expect(provider.callApi).not.toHaveBeenCalled();
-
-      releaseCleanup.resolve();
-      await preceding;
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(provider.callApi).not.toHaveBeenCalled();
-    } finally {
-      releaseCleanup.resolve();
-      await Promise.allSettled([preceding, ...(evaluation ? [evaluation] : [])]);
-      vi.useRealTimers();
+    const errors = await Promise.race([attempts, setImmediate().then(() => undefined)]);
+    if (mode === 'signal') {
+      expect(errors?.[0]).toBe(reason);
+      expect(errors?.[1]).toBe(reason);
+    } else {
+      expect(errors).toMatchObject([{ name: 'AbortError' }, { name: 'AbortError' }]);
     }
+    waiting.finish();
+    release.finish();
+    await Promise.all([earlier, next]);
+    expect(run).not.toHaveBeenCalled();
+  },
+);
+
+it('drops CLI cleanup ownership if setup fails before a preceding teardown finishes', async () => {
+  const release = heldCall();
+  const provider = { id, cleanup: release.run };
+  const earlier = inEvaluation(() => registry.cleanupWhenIdle([provider]));
+  await release.started;
+  const failure = new Error('setup failed');
+  await expect(
+    inEvaluation(async () => {
+      await registry.cleanupWhenIdle([provider]);
+      throw failure;
+    }),
+  ).rejects.toBe(failure);
+  release.finish();
+  await earlier;
+  await registry.shutdownForProcess();
+  expect(provider.cleanup).toHaveBeenCalledExactlyOnceWith();
+});
+
+it('delegates CLI cleanup to self-registered shutdown or its separate idle hook', async () => {
+  const legacy = { id, cleanup: vi.fn() };
+  const aware = { id, cleanup: vi.fn(), cleanupAfterEvaluation: vi.fn() };
+  const registered = {
+    id,
+    cleanup: vi.fn(),
+    shutdown: vi.fn(async () => {
+      registered.cleanup();
+      registry.unregister(registered);
+    }),
+  };
+  const idle = { id, cleanup: vi.fn(), cleanupAfterEvaluation: vi.fn(), shutdown: vi.fn() };
+  registry.register(registered);
+  registry.register(idle);
+  await inEvaluation(async () => {
+    await registry.cleanupWhenIdle([legacy, aware, registered, idle]);
+    await registry.withProvider(registered, async () => {});
+    await registry.withProvider(idle, async () => {});
   });
-
-  it('releases cleanup ownership when a later setup ends before preceding cleanup settles', async () => {
-    const registry = new ProviderRegistry(false);
-    const cleanupStarted = deferred();
-    const finishCleanup = deferred();
-    const setupError = new Error('Setup cancelled before using the provider');
-    const provider = {
-      id: () => 'cancelled-setup-with-pending-cleanup',
-      cleanup: vi.fn(async () => {
-        cleanupStarted.resolve();
-        await finishCleanup.promise;
-      }),
-    };
-    const preceding = registry.withEvaluation(() => registry.cleanupWhenIdle([provider]));
-    try {
-      await cleanupStarted.promise;
-      await expect(
-        registry.withEvaluation(async () => {
-          await registry.cleanupWhenIdle([provider]);
-          throw setupError;
-        }),
-      ).rejects.toBe(setupError);
-
-      finishCleanup.resolve();
-      await preceding;
-      await registry.shutdownForProcess();
-      expect(provider.cleanup).toHaveBeenCalledExactlyOnceWith();
-    } finally {
-      finishCleanup.resolve();
-      await preceding;
-    }
-  });
-
-  it('records CLI cleanup ownership without blocking setup on an earlier teardown', async () => {
-    const cleanupStarted = deferred();
-    const releaseCleanup = deferred();
-    const claimed = deferred();
-    const provider = {
-      id: () => 'cli-setup-with-pending-cleanup',
-      cleanupAfterEvaluation: vi.fn(async () => {
-        cleanupStarted.resolve();
-        await releaseCleanup.promise;
-      }),
-    };
-    const run = vi.fn(async () => {});
-    const preceding = providerRegistry.withEvaluation(() =>
-      providerRegistry.cleanupWhenIdle([provider]),
-    );
-    let next: Promise<void> | undefined;
-    try {
-      await cleanupStarted.promise;
-      next = providerRegistry.withEvaluation(async () => {
-        await providerRegistry.cleanupWhenIdle([provider]);
-        claimed.resolve();
-        await providerRegistry.withProvider(provider, run);
-      });
-      await claimed.promise;
-      expect(run).not.toHaveBeenCalled();
-
-      releaseCleanup.resolve();
-      await Promise.all([preceding, next]);
-      expect(run).toHaveBeenCalledOnce();
-      expect(provider.cleanupAfterEvaluation).toHaveBeenCalledTimes(2);
-    } finally {
-      releaseCleanup.resolve();
-      await Promise.allSettled([preceding, ...(next ? [next] : [])]);
-    }
-  });
-
-  it('keeps cleanup with the target behind an evaluation wrapper until its cancelled call drains', async () => {
-    const entered = deferred();
-    const finish = deferred();
-    const settled = deferred();
-    let signal: AbortSignal | undefined;
-    const cleanup = vi.fn(async () => {});
-    const target: MCPProvider = Object.assign(Object.create(MCPProvider.prototype), {
-      config: { enabled: false },
-      getAvailableTools: vi.fn(async () => []),
-      callApi: vi.fn(async (_prompt: string, _context: unknown, options?: CallApiOptionsParams) => {
-        signal = options?.abortSignal;
-        entered.resolve();
-        try {
-          await finish.promise;
-          signal?.throwIfAborted();
-          return { output: 'finished' };
-        } finally {
-          settled.resolve();
-        }
-      }),
-      cleanup,
-    });
-    const suite: TestSuite = {
-      providers: [target],
-      prompts: [toPrompt('ping')],
-      tests: [{ metadata: { pluginId: 'custom' } }],
-    };
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    const evaluation = providerRegistry.withEvaluation(async () => {
-      await providerRegistry.cleanupWhenIdle([target]);
-      return evaluate(suite, record, { timeoutMs: 50 });
-    });
-    try {
-      await entered.promise;
-      await evaluation;
-      expect(signal?.aborted).toBe(true);
-      expect(cleanup).not.toHaveBeenCalled();
-      finish.resolve();
-      await settled.promise;
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(cleanup).toHaveBeenCalledOnce();
-    } finally {
-      finish.resolve();
-      await Promise.allSettled([evaluation]);
-    }
-  });
-
-  it('releases each short evaluation while a different evaluation is still active', async () => {
-    const started = deferred();
-    const finish = deferred();
-    const longResource = { shutdown: vi.fn(async () => {}) };
-    const long = providerRegistry.withEvaluation(async () => {
-      providerRegistry.register(longResource);
-      started.resolve();
-      await finish.promise;
-    });
-    try {
-      await started.promise;
-      for (let i = 0; i < 4; i++) {
-        const shortResource = { shutdown: vi.fn(async () => {}) };
-        const shortProvider = { id: () => 'short-' + i, cleanup: vi.fn(async () => {}) };
-        await providerRegistry.withEvaluation(async () => {
-          await providerRegistry.cleanupWhenIdle([shortProvider]);
-          await providerRegistry.withProvider(shortProvider, async () => {
-            providerRegistry.register(shortResource);
-          });
-        });
-        expect(shortResource.shutdown).toHaveBeenCalledOnce();
-        expect(shortProvider.cleanup).toHaveBeenCalledOnce();
-        expect(longResource.shutdown).not.toHaveBeenCalled();
-      }
-      finish.resolve();
-      await long;
-      expect(longResource.shutdown).toHaveBeenCalledOnce();
-    } finally {
-      finish.resolve();
-      await Promise.allSettled([long]);
-      providerRegistry.unregister(longResource);
-    }
-  });
-
-  it('reuses a nested evaluation scope and only closes its resources after the outer scope ends', async () => {
-    const resource = { shutdown: vi.fn(async () => {}) };
-    await providerRegistry.withEvaluation(async () => {
-      providerRegistry.register(resource);
-      await providerRegistry.withEvaluation(async () => {
-        await providerRegistry.useResource(resource);
-      });
-      expect(resource.shutdown).not.toHaveBeenCalled();
-    });
-    expect(resource.shutdown).toHaveBeenCalledOnce();
-  });
-
-  it('only calls registered CLI cleanup through shutdown when shutdown delegates to it', async () => {
-    const provider = {
-      id: () => 'self-registered-cli-provider',
-      cleanup: vi.fn(async () => {}),
-      shutdown: vi.fn(async () => {
-        await provider.cleanup();
-        providerRegistry.unregister(provider);
-      }),
-    };
-    providerRegistry.register(provider);
-    try {
-      await providerRegistry.withEvaluation(async () => {
-        await providerRegistry.cleanupWhenIdle([provider]);
-        await providerRegistry.withProvider(provider, async () => {});
-      });
-      expect(provider.shutdown).toHaveBeenCalledOnce();
-      expect(provider.cleanup).toHaveBeenCalledExactlyOnceWith();
-    } finally {
-      providerRegistry.unregister(provider);
-    }
-  });
-
-  it('runs only an explicit idle cleanup hook for a registered CLI provider', async () => {
-    const provider = {
-      id: () => 'self-registered-cli-provider-with-idle-cleanup',
-      cleanup: vi.fn(),
-      cleanupAfterEvaluation: vi.fn(),
-      shutdown: vi.fn(async () => {}),
-    };
-    providerRegistry.register(provider);
-    try {
-      await providerRegistry.withEvaluation(async () => {
-        await providerRegistry.cleanupWhenIdle([provider]);
-        await providerRegistry.withProvider(provider, async () => {});
-      });
-      expect(provider.cleanupAfterEvaluation).toHaveBeenCalledExactlyOnceWith({
-        reason: 'evaluation-complete',
-      });
-      expect(provider.shutdown).not.toHaveBeenCalled();
-      expect(provider.cleanup).not.toHaveBeenCalled();
-      await providerRegistry.shutdownAll();
-      expect(provider.shutdown).toHaveBeenCalledOnce();
-      expect(provider.cleanupAfterEvaluation).toHaveBeenCalledOnce();
-    } finally {
-      providerRegistry.unregister(provider);
-    }
-  });
-
-  it('tracks each sequential programmatic evaluation of a provider that registered only once', async () => {
-    let open = false;
-    const provider = {
-      id: () => 'constructor-registered-reused-provider',
-      callApi: vi.fn(async (prompt: string) => {
-        open = true;
-        return { output: prompt };
-      }),
-      shutdown: vi.fn(async () => {
-        open = false;
-        providerRegistry.unregister(provider);
-      }),
-    } satisfies ApiProvider & { shutdown(): Promise<void> };
-    providerRegistry.register(provider);
-    try {
-      for (const [index, prompt] of ['first', 'second'].entries()) {
-        const suite = { providers: [provider], prompts: [toPrompt(prompt)], tests: [{}] };
-        const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-        const completed = await evaluate(suite, record, {});
-        expect(await completed.getResults()).toEqual([
-          expect.objectContaining({
-            success: true,
-            response: expect.objectContaining({ output: prompt }),
-          }),
-        ]);
-        expect(provider.callApi).toHaveBeenCalledTimes(index + 1);
-        expect(provider.shutdown).toHaveBeenCalledTimes(index + 1);
-        expect(open).toBe(false);
-      }
-    } finally {
-      providerRegistry.unregister(provider);
-    }
-  });
-
-  it('waits for an old shutdown before restoring a reused provider for process shutdown', async () => {
-    const shutdownStarted = deferred();
-    const releaseShutdown = deferred();
-    const secondStarted = deferred();
-    const releaseSecond = deferred();
-    const cleanup = vi.fn(async () => {});
-    const provider = {
-      id: () => 'constructor-registered-provider-with-pending-shutdown',
-      cleanup,
-      shutdown: vi.fn(async () => {
-        if (provider.shutdown.mock.calls.length === 1) {
-          shutdownStarted.resolve();
-          await releaseShutdown.promise;
-        }
-        await cleanup();
-        providerRegistry.unregister(provider);
-      }),
-    };
-    providerRegistry.register(provider);
-    const first = providerRegistry.withEvaluation(() =>
-      providerRegistry.withProvider(provider, async () => {}),
-    );
-    const secondRun = vi.fn(async () => {
-      secondStarted.resolve();
-      await releaseSecond.promise;
-    });
-    let second: Promise<void> | undefined;
-    try {
-      await shutdownStarted.promise;
-      second = providerRegistry.withEvaluation(async () => {
-        await providerRegistry.cleanupWhenIdle([provider]);
-        await providerRegistry.withProvider(provider, secondRun);
-      });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(secondRun).not.toHaveBeenCalled();
-
-      releaseShutdown.resolve();
-      await Promise.all([first, secondStarted.promise]);
-      expect(provider.shutdown).toHaveBeenCalledOnce();
-      expect(cleanup).toHaveBeenCalledOnce();
-
-      await providerRegistry.shutdownAll();
-      expect(provider.shutdown).toHaveBeenCalledTimes(2);
-      expect(cleanup).toHaveBeenCalledTimes(2);
-      releaseSecond.resolve();
-      await second;
-      expect(cleanup).toHaveBeenCalledTimes(2);
-    } finally {
-      releaseShutdown.resolve();
-      releaseSecond.resolve();
-      await Promise.allSettled([first, ...(second ? [second] : [])]);
-      providerRegistry.unregister(provider);
-    }
-  });
-
-  it('does not restore a reused provider after its queued call has been cancelled', async () => {
-    const shutdownStarted = deferred();
-    const releaseShutdown = deferred();
-    const provider = {
-      id: () => 'constructor-registered-cancelled-provider',
-      shutdown: vi.fn(async () => {
-        shutdownStarted.resolve();
-        await releaseShutdown.promise;
-        providerRegistry.unregister(provider);
-      }),
-    };
-    const controller = new AbortController();
-    const reason = new Error('cancel queued reuse');
-    const run = vi.fn(async () => {});
-    providerRegistry.register(provider);
-    const first = providerRegistry.withEvaluation(() =>
-      providerRegistry.withProvider(provider, async () => {}),
-    );
-    let queued: Promise<void> | undefined;
-    try {
-      await shutdownStarted.promise;
-      queued = providerRegistry.withEvaluation(() =>
-        providerRegistry.withProvider(provider, run, controller.signal),
-      );
-      const rejection = expect(queued).rejects.toBe(reason);
-      controller.abort(reason);
-      await rejection;
-      expect(run).not.toHaveBeenCalled();
-
-      releaseShutdown.resolve();
-      await first;
-      await providerRegistry.shutdownAll();
-      expect(provider.shutdown).toHaveBeenCalledOnce();
-    } finally {
-      releaseShutdown.resolve();
-      await Promise.allSettled([first, ...(queued ? [queued] : [])]);
-      providerRegistry.unregister(provider);
-    }
-  });
-
-  it('directly closes a pending registered resource on process shutdown while its provider cleanup is held', async () => {
-    const cleanupStarted = deferred();
-    const releaseCleanup = deferred();
-    const provider = {
-      id: () => 'shutdown-during-cleanup',
-      cleanupAfterEvaluation: vi.fn(async () => {
-        cleanupStarted.resolve();
-        await releaseCleanup.promise;
-      }),
-      shutdown: vi.fn(async () => {}),
-    };
-    const evaluation = providerRegistry.withEvaluation(async () => {
-      await providerRegistry.cleanupWhenIdle([provider]);
-      await providerRegistry.withProvider(provider, async () =>
-        providerRegistry.register(provider),
-      );
-    });
-    try {
-      await cleanupStarted.promise;
-      expect(provider.shutdown).not.toHaveBeenCalled();
-      await providerRegistry.shutdownAll();
-      expect(provider.shutdown).toHaveBeenCalledOnce();
-      releaseCleanup.resolve();
-      await evaluation;
-      expect(provider.shutdown).toHaveBeenCalledOnce();
-    } finally {
-      releaseCleanup.resolve();
-      await Promise.allSettled([evaluation]);
-      providerRegistry.unregister(provider);
-    }
-  });
-
-  it('keeps cleanup and transport release pending until an unawaited underlying provider call settles', async () => {
-    const started = deferred();
-    const finish = deferred();
-    const resource = { shutdown: vi.fn(async () => {}) };
-    const provider = { id: () => 'unawaited-provider', cleanup: vi.fn(async () => {}) };
-    let physical: Promise<void> | undefined;
-    const evaluation = providerRegistry.withEvaluation(async () => {
-      await providerRegistry.cleanupWhenIdle([provider]);
-      physical = providerRegistry.withProvider(provider, async () => {
-        providerRegistry.register(resource);
-        started.resolve();
-        await finish.promise;
-      });
-      await started.promise;
-    });
-    try {
-      await evaluation;
-      expect(provider.cleanup).not.toHaveBeenCalled();
-      expect(resource.shutdown).not.toHaveBeenCalled();
-      finish.resolve();
-      await physical;
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(provider.cleanup).toHaveBeenCalledOnce();
-      expect(resource.shutdown).toHaveBeenCalledOnce();
-    } finally {
-      finish.resolve();
-      await Promise.allSettled([evaluation, ...(physical ? [physical] : [])]);
-      providerRegistry.unregister(resource);
-    }
-  });
-
-  it.each([false, true])(
-    'closes a resource initialized after its evaluation ends when the physical call settles (failure: %s)',
-    async (fails) => {
-      const startInitialization = deferred();
-      const registered = deferred();
-      const finish = deferred();
-      const resource = { shutdown: vi.fn(async () => {}) };
-      const provider = { id: () => 'late-unawaited-provider', cleanup: vi.fn(async () => {}) };
-      const failure = new Error('underlying provider failed');
-      let physical: Promise<void> | undefined;
-      const evaluation = providerRegistry.withEvaluation(async () => {
-        await providerRegistry.cleanupWhenIdle([provider]);
-        physical = providerRegistry.withProvider(provider, async () => {
-          await startInitialization.promise;
-          providerRegistry.register(resource);
-          registered.resolve();
-          await finish.promise;
-          if (fails) {
-            throw failure;
-          }
-        });
-        void physical.catch(() => {});
-      });
-      try {
-        await evaluation;
-        startInitialization.resolve();
-        await registered.promise;
-        expect(resource.shutdown).not.toHaveBeenCalled();
-        expect(provider.cleanup).not.toHaveBeenCalled();
-
-        finish.resolve();
-        if (fails) {
-          await expect(physical).rejects.toBe(failure);
-        } else {
-          await physical;
-        }
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(resource.shutdown).toHaveBeenCalledOnce();
-        expect(provider.cleanup).toHaveBeenCalledOnce();
-      } finally {
-        startInitialization.resolve();
-        finish.resolve();
-        await Promise.allSettled([evaluation, ...(physical ? [physical] : [])]);
-        providerRegistry.unregister(resource);
-      }
-    },
-  );
-
-  it('does not start using an earlier shared resource after the physical caller’s evaluation ends', async () => {
-    const shutdownStarted = deferred();
-    const releaseShutdown = deferred();
-    const startUse = deferred();
-    const using = deferred();
-    const resource = {
-      shutdown: vi.fn(async () => {
-        shutdownStarted.resolve();
-        await releaseShutdown.promise;
-      }),
-    };
-    const provider = { id: () => 'outliving-resource-caller' };
-    const touched = vi.fn();
-    const earlier = providerRegistry.withEvaluation(async () =>
-      providerRegistry.register(resource),
-    );
-    let physical: Promise<void> | undefined;
-    const evaluation = providerRegistry.withEvaluation(async () => {
-      physical = providerRegistry.withProvider(provider, async () => {
-        await startUse.promise;
-        using.resolve();
-        await providerRegistry.useResource(resource);
-        touched();
-        providerRegistry.register(resource);
-      });
-      void physical.catch(() => {});
-    });
-    try {
-      await Promise.all([shutdownStarted.promise, evaluation]);
-      startUse.resolve();
-      await using.promise;
-      await expect(physical).rejects.toMatchObject({ name: 'AbortError' });
-      expect(touched).not.toHaveBeenCalled();
-
-      releaseShutdown.resolve();
-      await earlier;
-      expect(touched).not.toHaveBeenCalled();
-      expect(resource.shutdown).toHaveBeenCalledOnce();
-    } finally {
-      startUse.resolve();
-      releaseShutdown.resolve();
-      await Promise.allSettled([earlier, evaluation, ...(physical ? [physical] : [])]);
-      providerRegistry.unregister(resource);
-    }
-  });
-
-  it('shares a lazily registered transport with evaluations already using the same provider', async () => {
-    const bothStarted = deferred();
-    const finishFirst = deferred();
-    const finishSecond = deferred();
-    const resource = { shutdown: vi.fn(async () => {}) };
-    const provider = { id: () => 'late-registration' };
-    let calls = 0;
-    const use = (first: boolean) =>
-      providerRegistry.withEvaluation(async () => {
-        await providerRegistry.useProvider(provider);
-        await providerRegistry.withProvider(provider, async () => {
-          if (++calls === 2) {
-            bothStarted.resolve();
-          }
-          await bothStarted.promise;
-          if (first) {
-            providerRegistry.register(resource);
-          }
-          await (first ? finishFirst : finishSecond).promise;
-        });
-      });
-    const first = use(true);
-    const second = use(false);
-    try {
-      await bothStarted.promise;
-      finishFirst.resolve();
-      await first;
-      expect(resource.shutdown).not.toHaveBeenCalled();
-      finishSecond.resolve();
-      await second;
-      expect(resource.shutdown).toHaveBeenCalledOnce();
-    } finally {
-      finishFirst.resolve();
-      finishSecond.resolve();
-      await Promise.allSettled([first, second]);
-      providerRegistry.unregister(resource);
-    }
-  });
-
-  it('calls legacy cleanup without arguments and uses the separate evaluation hook when present', async () => {
-    const legacy = {
-      id: () => 'legacy-optional-force',
-      callApi: async () => ({ output: 'ok' }),
-      cleanup: vi.fn((force?: boolean) => {
-        if (force) {
-          throw new Error('Unexpected forced cleanup');
-        }
-      }),
-    } satisfies ApiProvider;
-    const aware = {
-      id: () => 'evaluation-aware-cleanup',
-      callApi: async () => ({ output: 'ok' }),
-      cleanup: vi.fn(),
-      cleanupAfterEvaluation: vi.fn(),
-    } satisfies ApiProvider;
-
-    await providerRegistry.withEvaluation(async () => {
-      await providerRegistry.cleanupWhenIdle([legacy, aware]);
-    });
-
-    expect(legacy.cleanup).toHaveBeenCalledExactlyOnceWith();
-    expect(aware.cleanupAfterEvaluation).toHaveBeenCalledExactlyOnceWith({
+  expect(legacy.cleanup).toHaveBeenCalledExactlyOnceWith();
+  expect(registered.shutdown).toHaveBeenCalledOnce();
+  expect(registered.cleanup).toHaveBeenCalledExactlyOnceWith();
+  for (const { cleanup, cleanupAfterEvaluation } of [aware, idle]) {
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(cleanupAfterEvaluation).toHaveBeenCalledExactlyOnceWith({
       reason: 'evaluation-complete',
     });
-    expect(aware.cleanup).not.toHaveBeenCalled();
-  });
-
-  it.each(['distinct', 'shared', 'abort', 'error'] as const)(
-    'keeps the active registered request alive when the other %s run finishes',
-    async (mode) => {
-      const enteredA = deferred();
-      const enteredB = deferred();
-      const releaseA = deferred();
-      const releaseB = deferred();
-      const abortA = new AbortController();
-      const createProvider = (name: string) => {
-        let closed = false;
-        const id = `${name}-${randomUUID()}`;
-        const provider = {
-          id: () => id,
-          shutdown: vi.fn(async () => {
-            closed = true;
-          }),
-          async callApi(prompt: string, _context: unknown, options?: CallApiOptionsParams) {
-            // Registration is deliberately lazy, as with Python pools and MCP clients.
-            providerRegistry.register(provider);
-            const isA = prompt === 'A';
-            (isA ? enteredA : enteredB).resolve();
-            await (isA ? releaseA : releaseB).promise;
-            options?.abortSignal?.throwIfAborted();
-            if (isA && mode === 'error') {
-              throw new Error('fail only evaluation A');
-            }
-            if (closed) {
-              throw new Error('Registered transport closed during its request');
-            }
-            return { output: `completed ${prompt}` };
-          },
-        } satisfies ApiProvider & { shutdown(): Promise<void> };
-        return provider;
-      };
-      const providerA = createProvider('A');
-      const providerB = mode === 'shared' ? providerA : createProvider('B');
-      const suite = (provider: ApiProvider, prompt: string): TestSuite => ({
-        providers: [provider],
-        prompts: [toPrompt(prompt)],
-        tests: [{}],
-      });
-      const suiteA = suite(providerA, 'A');
-      const suiteB = suite(providerB, 'B');
-      const recordA = await Eval.create({}, suiteA.prompts, { id: randomUUID() });
-      const recordB = await Eval.create({}, suiteB.prompts, { id: randomUUID() });
-      const pendingB = evaluate(suiteB, recordB, {});
-      let pendingA: ReturnType<typeof evaluate> | undefined;
-      try {
-        await enteredB.promise;
-        pendingA = evaluate(suiteA, recordA, { abortSignal: abortA.signal });
-        await enteredA.promise;
-        if (mode === 'abort') {
-          abortA.abort(new Error('cancel only evaluation A'));
-        }
-        releaseA.resolve();
-        await pendingA;
-        expect(providerB.shutdown).not.toHaveBeenCalled();
-        releaseB.resolve();
-        const completed = await pendingB;
-        expect(await completed.getResults()).toEqual([
-          expect.objectContaining({
-            success: true,
-            response: expect.objectContaining({ output: 'completed B' }),
-          }),
-        ]);
-        expect(providerB.shutdown).toHaveBeenCalledOnce();
-        expect(providerA.shutdown).toHaveBeenCalledOnce();
-      } finally {
-        releaseA.resolve();
-        releaseB.resolve();
-        await Promise.allSettled([pendingB, ...(pendingA ? [pendingA] : [])]);
-        await providerRegistry.shutdownAll();
-      }
-    },
-  );
+  }
+  expect(idle.shutdown).not.toHaveBeenCalled();
+  await registry.shutdownAll();
+  expect(idle.shutdown).toHaveBeenCalledOnce();
+  expect(idle.cleanupAfterEvaluation).toHaveBeenCalledOnce();
 });
+
+async function startRegisteredTeardown() {
+  const close = heldCall();
+  const provider = {
+    id,
+    cleanup: vi.fn(),
+    shutdown: vi.fn(async () => {
+      await close.run();
+      provider.cleanup();
+      registry.unregister(provider);
+    }),
+  };
+  registry.register(provider);
+  const previous = inEvaluation(() => registry.withProvider(provider, async () => {}));
+  await close.started;
+  return { provider, close, previous };
+}
+
+it('does not restore a registration if the queued reuse is canceled', async () => {
+  const { provider, close, previous } = await startRegisteredTeardown();
+  const abort = new AbortController();
+  const reason = new Error('cancel queued reuse');
+  const skipped = vi.fn();
+  const queued = inEvaluation(() => registry.withProvider(provider, skipped, abort.signal));
+  abort.abort(reason);
+  await expect(queued).rejects.toBe(reason);
+  close.finish();
+  await previous;
+  await registry.shutdownAll();
+  expect(skipped).not.toHaveBeenCalled();
+  expect(provider.shutdown).toHaveBeenCalledOnce();
+});
+
+it('waits for teardown before restoring a queued reuse for forced shutdown', async () => {
+  const { provider, close, previous } = await startRegisteredTeardown();
+  const call = heldCall();
+  const live = inEvaluation(async () => {
+    await registry.cleanupWhenIdle([provider]);
+    await registry.withProvider(provider, call.run);
+  });
+  await setImmediate();
+  expect(call.run).not.toHaveBeenCalled();
+  close.finish();
+  await previous;
+  await call.started;
+  expect(provider.cleanup).toHaveBeenCalledOnce();
+  await registry.shutdownAll();
+  expect(provider.shutdown).toHaveBeenCalledTimes(2);
+  expect(provider.cleanup).toHaveBeenCalledTimes(2);
+  call.finish();
+  await live;
+  expect(provider.cleanup).toHaveBeenCalledTimes(2);
+});
+
+function evaluatePrompt(
+  providers: ApiProvider[],
+  raw: string,
+  options: EvaluateOptions = {},
+  test: TestCase = {},
+) {
+  const prompts = [{ raw, label: raw }];
+  const suite = { providers, prompts, tests: [test] };
+  return track(Eval.create({}, prompts).then((record) => evaluate(suite, record, options)));
+}
+
+it('aborts evaluation setup at its deadline while earlier provider cleanup is held', async () => {
+  const close = heldCall();
+  const provider = {
+    id,
+    callApi: vi.fn(async () => ({ output: 'should not start' })),
+    cleanupAfterEvaluation: close.run,
+  } satisfies ApiProvider;
+  const prompts = [{ raw: 'ping', label: 'ping' }];
+  const record = await Eval.create({}, prompts);
+  const previous = track(
+    providerRegistry.withEvaluation(() => providerRegistry.cleanupWhenIdle([provider])),
+  );
+  await close.started;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const run = track(
+    evaluate({ providers: [provider], prompts, tests: [{}] }, record, { maxEvalTimeMs: 100 }),
+  );
+  const rejection = expect(run).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.advanceTimersByTimeAsync(100);
+  await rejection;
+  expect(provider.callApi).not.toHaveBeenCalled();
+  close.finish();
+  await previous;
+  await setImmediate();
+  expect(provider.callApi).not.toHaveBeenCalled();
+});
+
+it('holds the underlying MCP target until its timed-out redteam wrapper drains', async () => {
+  const response = heldCall();
+  const target = new MCPProvider({ config: { enabled: false } });
+  const tools = vi.spyOn(target, 'getAvailableTools').mockResolvedValue([]);
+  let signal: AbortSignal | undefined;
+  vi.spyOn(target, 'callApi').mockImplementation(async (_prompt, _context, options) => {
+    signal = options?.abortSignal;
+    await response.run();
+    signal?.throwIfAborted();
+    return { output: 'answer' };
+  });
+  const cleanup = vi.spyOn(target, 'cleanup');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const run = track(
+    providerRegistry.withEvaluation(async () => {
+      await providerRegistry.cleanupWhenIdle([target]);
+      return evaluatePrompt(
+        [target],
+        'ping',
+        { timeoutMs: 3000 },
+        { metadata: { pluginId: 'custom' } },
+      );
+    }),
+  );
+  await response.started;
+  expect(tools).toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3000);
+  await run;
+  expect(signal?.aborted).toBe(true);
+  expect(cleanup).not.toHaveBeenCalled();
+  response.finish();
+  await setImmediate();
+  expect(cleanup).toHaveBeenCalledOnce();
+});
+
+it('closes a constructor-registered provider after each programmatic evaluation', async () => {
+  const provider = {
+    id,
+    callApi: async (prompt: string) => ({ output: prompt }),
+    shutdown: vi.fn(async () => providerRegistry.unregister(provider)),
+  };
+  providerRegistry.register(provider);
+  for (const [i, input] of ['first', 'second'].entries()) {
+    const result = await evaluatePrompt([provider], input);
+    expect(await result.getResults()).toMatchObject([
+      { success: true, response: { output: input } },
+    ]);
+    expect(provider.shutdown).toHaveBeenCalledTimes(i + 1);
+  }
+});
+
+it.each([
+  ['succeeded', { success: true, response: { output: 'target first' } }],
+  ['failed', { success: false, error: expect.stringContaining('target failed') }],
+  ['aborted', { success: false, error: expect.stringContaining('user aborted') }],
+] as const)(
+  'keeps active and reserved targets live after a concurrent evaluation has %s',
+  async (outcome, expected) => {
+    const lazy = { shutdown: vi.fn() };
+    const sibling = heldCall();
+    const shared = heldCall();
+    const separate = heldCall();
+    const abort = new AbortController();
+    function target(label: string, pending: ReturnType<typeof heldCall>) {
+      let closed = false;
+      const provider = {
+        id,
+        label,
+        shutdown: vi.fn(async () => {
+          closed = true;
+        }),
+        async callApi(input: string, _context: unknown, options?: CallApiOptionsParams) {
+          providerRegistry.register(provider);
+          if (input === 'first') {
+            providerRegistry.register(lazy);
+          }
+          await (input === 'first' ? sibling : pending).run();
+          options?.abortSignal?.throwIfAborted();
+          if (input === 'first' && outcome === 'failed') {
+            throw new Error('target failed');
+          }
+          if (closed) {
+            throw new Error('closed mid-request');
+          }
+          return { output: label + ' ' + input };
+        },
+      };
+      return provider;
+    }
+    const primary = target('target', shared);
+    const slow = target('blocker', separate);
+    // This evaluation selects both targets before its first call. Its second
+    // target acquires a transport lazily in another evaluation.
+    const queued = evaluatePrompt([slow, primary], 'reserved', { maxConcurrency: 1 });
+    await separate.started;
+    const active = evaluatePrompt([primary], 'shared');
+    await shared.started;
+    const first = evaluatePrompt([primary], 'first', { abortSignal: abort.signal });
+    await sibling.started;
+    if (outcome === 'aborted') {
+      abort.abort(new Error('user aborted'));
+    }
+    sibling.finish();
+    expect(await (await first).getResults()).toMatchObject([expected]);
+    shared.finish();
+    expect(await (await active).getResults()).toMatchObject([
+      { success: true, response: { output: 'target shared' } },
+    ]);
+    expect(lazy.shutdown).not.toHaveBeenCalled();
+    separate.finish();
+    const rows = await (await queued).getResults();
+    expect(rows.sort((a, b) => a.promptIdx - b.promptIdx)).toMatchObject([
+      { success: true, response: { output: 'blocker reserved' } },
+      { success: true, response: { output: 'target reserved' } },
+    ]);
+    expect(primary.shutdown).toHaveBeenCalledOnce();
+    expect(lazy.shutdown).toHaveBeenCalledOnce();
+    expect(slow.shutdown).toHaveBeenCalledOnce();
+  },
+);

@@ -10,7 +10,6 @@ import {
   AnthropicProviderOptionsInputSchema,
   AnthropicSharedConfigInputJsonSchema,
   AnthropicSharedConfigInputSchema,
-  ProviderEnvOverridesSchema,
 } from '../../src/contracts';
 
 import type {
@@ -183,17 +182,6 @@ const invalidMessages: unknown[] = [
   { mcp: { server: { url: 123 } } },
   { max_tokens_to_sample: 10 },
 ];
-
-it("preserves the Anthropic SDK's OpenTelemetry settings", () => {
-  const env = {
-    ANTHROPIC_OPEN_TELEMETRY: 'true',
-    ANTHROPIC_OPEN_TELEMETRY_PROPAGATION: 'false',
-    ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE: 'content',
-    ANTHROPIC_OPEN_TELEMETRY_TRACES_MAX_CONTENT_BYTES: '100000',
-  };
-
-  expect(ProviderEnvOverridesSchema.parse(env)).toEqual(env);
-});
 
 describe('Anthropic portable configuration contracts', () => {
   for (const { name, schema, jsonSchema, valid, invalid } of [

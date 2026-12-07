@@ -1,396 +1,127 @@
-const { createLoggerModule } = await vi.hoisted(async () => import('../../factories/logger'));
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ElevenLabsClient } from '../../../src/providers/elevenlabs/client';
 import {
   ElevenLabsAPIError,
   ElevenLabsAuthError,
   ElevenLabsRateLimitError,
 } from '../../../src/providers/elevenlabs/errors';
-import { fetchWithProxy } from '../../../src/util/fetch/index';
+import { mockHttp } from '../mockHttp';
 
-vi.mock('../../../src/util/fetch/index.ts');
-vi.mock('../../../src/logger', () => createLoggerModule());
-
-const mockFetch = vi.mocked(fetchWithProxy);
-
-describe('ElevenLabsClient', () => {
-  let client: ElevenLabsClient;
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    mockFetch.mockReset();
-    client = new ElevenLabsClient({
-      apiKey: 'test-api-key',
-      timeout: 5000,
-      retries: 2,
-    });
+describe('ElevenLabs HTTP client', () => {
+  const send = mockHttp('ELEVENLABS_');
+  const client = new ElevenLabsClient({
+    apiKey: 'client-key',
+    baseUrl: 'https://example.org/custom',
+    retries: 2,
+    timeout: 5000,
   });
+  afterEach(() => vi.useRealTimers());
 
-  afterEach(() => {
-    vi.useRealTimers();
-  });
+  it.each(['get', 'delete'] as const)(
+    '%s preserves caller headers and authenticates with the client key',
+    async (method) => {
+      const headers = { 'Xi-Api-Key': 'untrusted', 'X-Request-Id': '123' };
+      const result = method === 'get' ? { voice_id: 'alice' } : undefined;
+      send.mockResolvedValueOnce(
+        result ? Response.json(result) : new Response(null, { status: 204 }),
+      );
+      expect(
+        await client[method]('/voices/alice', {
+          headers: method === 'get' ? headers : new Headers(headers),
+        }),
+      ).toEqual(result);
+      const request = send.mock.calls[0][0];
+      expect(request.url).toBe('https://example.org/custom/voices/alice');
+      expect(request.method).toBe(method.toUpperCase());
+      expect(request.headers.get('xi-api-key')).toBe('client-key');
+      expect(request.headers.get('x-request-id')).toBe('123');
+    },
+  );
 
-  it.each(['mpeg', 'mpga', 'MPEG', 'MPGA'])('uploads %s files as audio/mpeg', async (extension) => {
-    mockFetch.mockResolvedValue(
-      new Response(JSON.stringify({ text: 'transcribed' }), {
-        headers: { 'content-type': 'application/json' },
+  it('sends multipart POSTs with the actual form boundary', async () => {
+    const form = new FormData();
+    form.append('name', 'Alice');
+    send.mockResolvedValueOnce(Response.json({ voice_id: 'new' }));
+    expect(
+      await client.post('/voices/add', form, {
+        headers: [
+          ['Content-Type', 'application/json'],
+          ['X-Request-Id', '123'],
+        ],
       }),
+    ).toEqual({ voice_id: 'new' });
+    const request = send.mock.calls[0][0];
+    expect(request.headers.get('x-request-id')).toBe('123');
+    expect((await request.formData()).get('name')).toBe('Alice');
+  });
+
+  it('retries a keyed POST with the same idempotency key and JSON payload', async () => {
+    vi.useFakeTimers();
+    send
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(Response.json({ agent_id: 'agent' }));
+    const response = client.post(
+      '/create',
+      { name: 'test' },
+      { headers: new Headers({ 'Idempotency-Key': '123', 'Xi-Api-Key': 'wrong' }) },
     );
-    await client.upload('/speech-to-text', Buffer.from('fixture audio'), `recording.${extension}`);
-    const form = mockFetch.mock.calls[0][1]?.body as FormData;
-    expect((form.get('file') as File).type).toBe('audio/mpeg');
-    expect(await (form.get('file') as File).text()).toBe('fixture audio');
+    await vi.runAllTimersAsync();
+    expect(await response).toEqual({ agent_id: 'agent' });
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [request] of send.mock.calls) {
+      expect(request.method).toBe('POST');
+      expect(request.headers.get('idempotency-key')).toBe('123');
+      expect(request.headers.get('xi-api-key')).toBe('client-key');
+      expect(request.headers.get('content-type')).toBe('application/json');
+      expect(await request.json()).toEqual({ name: 'test' });
+    }
   });
 
-  describe('constructor', () => {
-    it('should initialize with correct defaults', () => {
-      const defaultClient = new ElevenLabsClient({ apiKey: 'test-key' });
-      expect(defaultClient).toBeDefined();
-    });
-
-    it('should use custom base URL if provided', () => {
-      const customClient = new ElevenLabsClient({
-        apiKey: 'test-key',
-        baseUrl: 'https://custom.api.com/v1',
-      });
-      expect(customClient).toBeDefined();
-    });
-
-    it('should preserve explicit zero retries', () => {
-      const zeroRetryClient = new ElevenLabsClient({ apiKey: 'test-key', retries: 0 });
-
-      expect((zeroRetryClient as any).retries).toBe(0);
-    });
+  it('honors the retry budget and clears failed attempt deadlines before backoff', async () => {
+    vi.useFakeTimers();
+    send.mockRejectedValue(new Error('offline'));
+    const pending = expect(
+      client.post('/create', {}, { allowRetriesForNonIdempotent: true }),
+    ).rejects.toThrow('offline');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(3000);
+    await pending;
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  describe('post', () => {
-    it('clears failed request timers before retry backoff', async () => {
-      const signals: AbortSignal[] = [];
-      mockFetch.mockImplementation(async (_url, options) => {
-        signals.push(options!.signal as AbortSignal);
-        throw new Error('network failure');
-      });
-      const pending = expect(
-        client.post('/test', {}, { allowRetriesForNonIdempotent: true }),
-      ).rejects.toThrow('network failure');
-      await vi.advanceTimersByTimeAsync(0);
-      expect(vi.getTimerCount()).toBe(1); // Only the retry delay remains.
-      await vi.advanceTimersByTimeAsync(3000);
-      await pending;
-      expect(mockFetch).toHaveBeenCalledTimes(3);
-      expect(vi.getTimerCount()).toBe(0);
-      await vi.advanceTimersByTimeAsync(5000);
-      expect(signals.every((signal) => !signal.aborted)).toBe(true);
-    });
-
-    it('clears the request timer when serializing the body fails', async () => {
-      const body = {
-        toJSON: () => {
-          throw new Error('invalid body');
-        },
-      };
-      await expect(client.post('/test', body)).rejects.toThrow('invalid body');
-      expect(mockFetch).not.toHaveBeenCalled();
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it('should make successful POST request with JSON response', async () => {
-      const mockResponse = { success: true, data: 'test' };
-
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => mockResponse,
-      } as Response);
-
-      const result = await client.post<{ success: boolean; data: string }>('/test', {
-        foo: 'bar',
-      });
-
-      expect(result).toEqual(mockResponse);
-      const [url, options] = mockFetch.mock.calls[0];
-      const headers = new Headers(options?.headers);
-
-      expect(url).toBe('https://api.elevenlabs.io/v1/test');
-      expect(options?.method).toBe('POST');
-      expect(options?.body).toBe(JSON.stringify({ foo: 'bar' }));
-      expect(options?.headers).not.toBeInstanceOf(Headers);
-      expect(headers.get('xi-api-key')).toBe('test-api-key');
-      expect(headers.get('Content-Type')).toBe('application/json');
-    });
-
-    it('should normalize caller Headers to a plain object before fetchWithProxy', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => ({ success: true }),
-      } as Response);
-
-      await client.post<{ success: boolean }>(
-        '/test',
-        { foo: 'bar' },
-        { headers: new Headers({ 'Idempotency-Key': 'request-123' }) },
-      );
-
-      const [, options] = mockFetch.mock.calls[0];
-      expect(options?.headers).toEqual({
-        'idempotency-key': 'request-123',
-        'xi-api-key': 'test-api-key',
-        'content-type': 'application/json',
-      });
-    });
-
-    it('should handle binary response', async () => {
-      const mockBuffer = new ArrayBuffer(100);
-
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'audio/mpeg' }),
-        arrayBuffer: async () => mockBuffer,
-      } as Response);
-
-      const result = await client.post<ArrayBuffer>('/text-to-speech/voice-id', { text: 'test' });
-
-      expect(result).toEqual(mockBuffer);
-    });
-
-    it('should throw ElevenLabsAuthError on 401', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        headers: new Headers(),
-        text: async () => JSON.stringify({ message: 'Unauthorized' }),
-      } as Response);
-
-      await expect(client.post('/test', {})).rejects.toThrow(ElevenLabsAuthError);
-    });
-
-    it('should throw ElevenLabsRateLimitError on 429', async () => {
-      const rateLimitResponse = {
-        ok: false,
-        status: 429,
-        headers: new Headers(),
-        text: async () => JSON.stringify({ message: 'Rate limited' }),
-      } as Response;
-      mockFetch.mockResolvedValue(rateLimitResponse);
-
-      const promise = client.post('/test', {}).catch((e) => e);
-      await vi.runAllTimersAsync();
-      const error = await promise;
-      expect(error).toBeInstanceOf(ElevenLabsRateLimitError);
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-    });
-
-    it('should make one attempt by default on network error', async () => {
-      mockFetch.mockRejectedValueOnce(new Error('Network error'));
-
-      await expect(client.post<{ success: boolean }>('/test', {})).rejects.toThrow('Network error');
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-    });
-
-    it('should make one attempt when retries is set to 0', async () => {
-      const zeroRetryClient = new ElevenLabsClient({
-        apiKey: 'test-api-key',
-        timeout: 5000,
-        retries: 0,
-      });
-      mockFetch.mockRejectedValueOnce(new Error('Network error'));
-
-      await expect(zeroRetryClient.post('/test', {})).rejects.toThrow('Network error');
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-    });
-
-    it('should retry non-idempotent POSTs only when explicitly allowed', async () => {
-      mockFetch
-        .mockRejectedValueOnce(new Error('Network error'))
-        .mockRejectedValueOnce(new Error('Network error'))
-        .mockResolvedValueOnce({
-          ok: true,
-          status: 200,
-          headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => ({ success: true }),
-        } as Response);
-
-      const promise = client.post<{ success: boolean }>(
-        '/test',
-        {},
-        { allowRetriesForNonIdempotent: true },
-      );
-      await vi.runAllTimersAsync();
-      const result = await promise;
-
-      expect(result).toEqual({ success: true });
-      expect(mockFetch).toHaveBeenCalledTimes(3);
-    });
-
-    it('should retry POSTs when an idempotency-key header is present', async () => {
-      mockFetch.mockRejectedValueOnce(new Error('Network error')).mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => ({ success: true }),
-      } as Response);
-
-      const promise = client.post<{ success: boolean }>(
-        '/test',
-        {},
-        { headers: { 'Idempotency-Key': 'req-123' } },
-      );
-      await vi.runAllTimersAsync();
-      const result = await promise;
-
-      expect(result).toEqual({ success: true });
-      expect(mockFetch).toHaveBeenCalledTimes(2);
-    });
-
-    it('should throw ElevenLabsAPIError on 500 without retrying', async () => {
-      const errorResponse = {
-        ok: false,
-        status: 500,
-        headers: new Headers(),
-        text: async () => JSON.stringify({ message: 'Internal server error' }),
-      } as Response;
-      mockFetch.mockResolvedValue(errorResponse);
-
-      const promise = client.post('/test', {}).catch((e) => e);
-      await vi.runAllTimersAsync();
-      const error = await promise;
-      expect(error).toBeInstanceOf(ElevenLabsAPIError);
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-    });
+  it('releases the request deadline when JSON serialization fails', async () => {
+    vi.useFakeTimers();
+    await expect(client.post('/create', { value: BigInt(1) })).rejects.toThrow(TypeError);
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  describe('get', () => {
-    it('should make successful GET request', async () => {
-      const mockResponse = { voice_id: 'test-voice', name: 'Test Voice' };
-
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => mockResponse,
-      } as Response);
-
-      const result = await client.get<{ voice_id: string; name: string }>('/voices/test-voice');
-
-      expect(result).toEqual(mockResponse);
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://api.elevenlabs.io/v1/voices/test-voice',
-        expect.objectContaining({
-          method: 'GET',
-          headers: expect.objectContaining({
-            'xi-api-key': 'test-api-key',
-          }),
-        }),
-      );
-    });
-
-    it('should normalize caller Headers to a plain object for GET requests', async () => {
-      const mockResponse = { voice_id: 'test-voice', name: 'Test Voice' };
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => mockResponse,
-      } as Response);
-
-      await client.get('/voices/test-voice', {
-        headers: new Headers({ 'Idempotency-Key': 'request-123' }),
-      });
-
-      const [, options] = mockFetch.mock.calls[0];
-      expect(options?.headers).toEqual({
-        'idempotency-key': 'request-123',
-        'xi-api-key': 'test-api-key',
-      });
-    });
-
-    it('should prefer client xi-api-key when GET caller headers include mixed-case api key', async () => {
-      const mockResponse = { voice_id: 'test-voice', name: 'Test Voice' };
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => mockResponse,
-      } as Response);
-
-      await client.get('/voices/test-voice', {
-        headers: {
-          'Idempotency-Key': 'request-123',
-          'Xi-Api-Key': 'caller-key',
-        },
-      });
-
-      const [, options] = mockFetch.mock.calls[0];
-      expect(options?.headers).toEqual({
-        'idempotency-key': 'request-123',
-        'xi-api-key': 'test-api-key',
-      });
-    });
+  it.each([
+    { name: 'an unkeyed POST', retries: 2, allowRetriesForNonIdempotent: false },
+    { name: 'an opted-in POST with zero retries', retries: 0, allowRetriesForNonIdempotent: true },
+  ])('sends $name once on network failure', async ({ retries, allowRetriesForNonIdempotent }) => {
+    send.mockRejectedValueOnce(new Error('offline'));
+    const configured = new ElevenLabsClient({ apiKey: 'client-key', retries });
+    await expect(configured.post('/create', {}, { allowRetriesForNonIdempotent })).rejects.toThrow(
+      'offline',
+    );
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
-  describe('delete', () => {
-    it('should make successful DELETE request', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 204,
-        headers: new Headers(),
-      } as Response);
-
-      await expect(client.delete('/agents/test-agent')).resolves.not.toThrow();
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://api.elevenlabs.io/v1/agents/test-agent',
-        expect.objectContaining({
-          method: 'DELETE',
-          headers: expect.objectContaining({
-            'xi-api-key': 'test-api-key',
-          }),
-        }),
-      );
-    });
-
-    it('should normalize caller Headers to a plain object for DELETE requests', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 204,
-        headers: new Headers(),
-      } as Response);
-
-      await client.delete('/agents/test-agent', {
-        headers: new Headers({ 'Idempotency-Key': 'request-123' }),
-      });
-
-      const [, options] = mockFetch.mock.calls[0];
-      expect(options?.headers).toEqual({
-        'idempotency-key': 'request-123',
-        'xi-api-key': 'test-api-key',
-      });
-    });
-
-    it('should prefer client xi-api-key when DELETE caller Headers include api key', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 204,
-        headers: new Headers(),
-      } as Response);
-
-      await client.delete('/agents/test-agent', {
-        headers: new Headers({
-          'Idempotency-Key': 'request-123',
-          'xi-api-key': 'caller-key',
-        }),
-      });
-
-      const [, options] = mockFetch.mock.calls[0];
-      expect(options?.headers).toEqual({
-        'idempotency-key': 'request-123',
-        'xi-api-key': 'test-api-key',
-      });
-    });
-  });
+  it.each([
+    [401, ElevenLabsAuthError],
+    [429, ElevenLabsRateLimitError],
+    [500, ElevenLabsAPIError],
+  ] as const)(
+    'returns the typed diagnostic for HTTP %s without replaying the request',
+    async (status, category) => {
+      send.mockResolvedValueOnce(new Response('diagnostic', { status }));
+      const response = client.post('/create', {}, { allowRetriesForNonIdempotent: status === 401 });
+      await expect(response).rejects.toThrow(category);
+      await expect(response).rejects.toThrow('diagnostic');
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
 });

@@ -1,230 +1,184 @@
-import { BedrockRuntime } from '@aws-sdk/client-bedrock-runtime';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import logger from '../../../src/logger';
-import { AwsBedrockEmbeddingProvider } from '../../../src/providers/bedrock/index';
+import { devNull } from 'node:os';
 
-function mockEmbedding(model: string, data: unknown, inputType?: 'search_query') {
-  const provider = new AwsBedrockEmbeddingProvider(model, {
+import { NodeHttpHandler } from '@smithy/node-http-handler';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import logger from '../../../src/logger';
+import { AwsBedrockEmbeddingProvider } from '../../../src/providers/bedrock';
+import { mockProcessEnv } from '../../util/utils';
+
+const v3 = 'cohere.embed-english-v3';
+const v4 = 'cohere.embed-v4:0';
+const titan = 'amazon.titan-embed-text-v2:0';
+const nova = 'amazon.nova-2-multimodal-embeddings-v1:0';
+const marengo = 'twelvelabs.marengo-embed-3-0-v1:0';
+const profile = 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.' + marengo;
+const text = 'A quiet garden';
+const document = { texts: [text], input_type: 'search_document' };
+const vector = [0.1, 0.2];
+
+const marengoBody = { inputType: 'text', text: { inputText: text } };
+const novaReply = { embeddings: [{ embeddingType: 'TEXT', embedding: vector }] };
+const selection = {
+  embeddingPurpose: 'TEXT_RETRIEVAL',
+  embeddingDimension: 256,
+  truncationMode: 'END',
+} as const;
+
+function provider(model: string, config: AwsBedrockEmbeddingProvider['config'] = {}) {
+  return new AwsBedrockEmbeddingProvider(model, {
     id: 'custom-embedding',
-    config: { region: 'us-east-1', input_type: inputType },
+    config: { region: 'us-east-1', accessKeyId: 'local', secretAccessKey: 'local', ...config },
   });
-  const invokeModel = vi.fn().mockResolvedValue({
-    body: { transformToString: vi.fn().mockReturnValueOnce(JSON.stringify(data)) },
-  });
-  vi.spyOn(provider, 'getBedrockInstance').mockResolvedValue({ invokeModel } as any);
-  return { provider, invokeModel };
 }
 
-describe('AwsBedrockEmbeddingProvider wire contract', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+function reply(data: unknown) {
+  return vi.spyOn(NodeHttpHandler.prototype, 'handle').mockResolvedValueOnce({
+    response: {
+      statusCode: 200,
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from(typeof data === 'string' ? data : JSON.stringify(data)),
+    },
   });
-  it.each([
-    ['cohere.embed-english-v3', { embeddings: [[0.1, 0.2]] }],
-    ['cohere.embed-v4:0', { embeddings: [[0.1, 0.2]] }],
-    ['cohere.embed-v4:0', { embeddings: { float: [[0.1, 0.2]] } }],
-  ])('sends required Cohere input_type and normalizes %s vectors', async (model, data) => {
-    const { provider, invokeModel } = mockEmbedding(model, data);
-    expect(await provider.callEmbeddingApi('A quiet garden')).toEqual({ embedding: [0.1, 0.2] });
-    expect(provider.id()).toBe('custom-embedding');
-    expect(invokeModel).toHaveBeenCalledWith({
-      modelId: model,
-      accept: 'application/json',
-      contentType: 'application/json',
-      body: JSON.stringify({ texts: ['A quiet garden'], input_type: 'search_document' }),
-    });
-  });
+}
 
-  it('preserves an explicit retrieval query input type', async () => {
-    const { provider, invokeModel } = mockEmbedding(
-      'cohere.embed-english-v3',
-      { embeddings: [[0.1]] },
-      'search_query',
-    );
-    await provider.callEmbeddingApi('Where is the garden?');
-    expect(JSON.parse(invokeModel.mock.calls[0][0].body)).toEqual({
-      texts: ['Where is the garden?'],
-      input_type: 'search_query',
-    });
-  });
+beforeEach(() =>
+  mockProcessEnv({
+    AWS_CONFIG_FILE: devNull,
+    AWS_SHARED_CREDENTIALS_FILE: devNull,
+    AWS_ENDPOINT_URL_BEDROCK_RUNTIME: undefined,
+  }),
+);
 
-  it('keeps Titan requests and flat vectors unchanged', async () => {
-    const { provider, invokeModel } = mockEmbedding('amazon.titan-embed-text-v2:0', {
-      embedding: [0.1, 0.2],
-    });
-    expect(await provider.callEmbeddingApi('A quiet garden')).toEqual({ embedding: [0.1, 0.2] });
-    expect(JSON.parse(invokeModel.mock.calls[0][0].body)).toEqual({ inputText: 'A quiet garden' });
-  });
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
-  const text = 'A quiet garden';
-  const vector = [0.1, 0.2];
-  it.each([
+it.each([
+  [v3, { embeddings: [vector] }, document, {}],
+  [v4, { embeddings: [vector] }, document, {}],
+  [v4, { embeddings: { float: [vector] } }, document, {}],
+  [titan, { embedding: vector }, { inputText: text }, {}],
+  [
+    nova,
+    novaReply,
     {
-      model: 'amazon.nova-2-multimodal-embeddings-v1:0',
-      expectedBody: {
-        taskType: 'SINGLE_EMBEDDING',
-        singleEmbeddingParams: {
-          embeddingPurpose: 'TEXT_RETRIEVAL',
-          embeddingDimension: 256,
-          text: { value: text, truncationMode: 'END' },
-        },
-      },
-      reply: { embeddings: [{ embeddingType: 'TEXT', embedding: vector }] },
-    },
-    {
-      model: 'us.twelvelabs.marengo-embed-3-0-v1:0',
-      expectedBody: { inputType: 'text', text: { inputText: text } },
-      reply: { data: [{ embedding: vector }] },
-    },
-  ])(
-    'serializes and decodes $model through the Bedrock SDK',
-    async ({ model, expectedBody, reply }) => {
-      const handle = vi.fn(async (_request: { body?: unknown }) => ({
-        response: {
-          statusCode: 200,
-          headers: { 'content-type': 'application/json' },
-          body: new TextEncoder().encode(JSON.stringify(reply)),
-        },
-      }));
-      const client = new BedrockRuntime({
-        region: 'us-east-1',
-        credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
-        requestHandler: { handle },
-      });
-      const provider = new AwsBedrockEmbeddingProvider(model, {
-        config: {
-          embeddingPurpose: 'TEXT_RETRIEVAL',
-          embeddingDimension: 256,
-          truncationMode: 'END',
-        },
-      });
-      vi.spyOn(provider, 'getBedrockInstance').mockResolvedValue(client);
-      try {
-        expect(await provider.callEmbeddingApi(text)).toEqual({ embedding: vector });
-        expect(handle).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(String(handle.mock.calls[0][0].body))).toEqual(expectedBody);
-      } finally {
-        client.destroy();
-      }
-    },
-  );
-
-  it('defaults Nova to generic indexing without truncation', async () => {
-    const { provider, invokeModel } = mockEmbedding('amazon.nova-2-multimodal-embeddings-v1:0', {
-      embeddings: [{ embeddingType: 'TEXT', embedding: [0.1] }],
-    });
-    await provider.callEmbeddingApi('A quiet garden');
-    expect(JSON.parse(invokeModel.mock.calls[0][0].body)).toEqual({
       taskType: 'SINGLE_EMBEDDING',
       singleEmbeddingParams: {
         embeddingPurpose: 'GENERIC_INDEX',
         embeddingDimension: 3072,
-        text: { value: 'A quiet garden', truncationMode: 'NONE' },
+        text: { value: text, truncationMode: 'NONE' },
       },
-    });
-  });
-
-  it('accepts the documented Marengo single-object response', async () => {
-    const { provider } = mockEmbedding('twelvelabs.marengo-embed-3-0-v1:0', {
-      data: { embedding: [0.1] },
-    });
-    expect(await provider.callEmbeddingApi('A quiet garden')).toEqual({ embedding: [0.1] });
-  });
-
-  it('matches the exact model ID in a system profile ARN', async () => {
-    const model =
-      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.twelvelabs.marengo-embed-3-0-v1:0';
-    const { provider, invokeModel } = mockEmbedding(model, { data: { embedding: vector } });
-    expect(await provider.callEmbeddingApi(text)).toEqual({ embedding: vector });
-    expect(invokeModel.mock.calls[0][0].modelId).toBe(model);
-    expect(JSON.parse(invokeModel.mock.calls[0][0].body)).toEqual({
-      inputType: 'text',
-      text: { inputText: text },
-    });
-  });
-
-  it('keeps unknown embedding IDs on the existing generic route', async () => {
-    const { provider, invokeModel } = mockEmbedding('twelvelabs.marengo-embed-3-0-v1:01', {
-      embedding: vector,
-    });
-    expect(await provider.callEmbeddingApi(text)).toEqual({ embedding: vector });
-    expect(JSON.parse(invokeModel.mock.calls[0][0].body)).toEqual({ inputText: text });
-  });
-
-  it.each([
-    [
-      'amazon.nova-2-multimodal-embeddings-v1:0',
-      { embeddings: [{ embedding: [0.1] }, { embedding: [0.2] }] },
-    ],
-    ['amazon.nova-2-multimodal-embeddings-v1:0', { embeddings: [{ embedding: ['invalid'] }] }],
-    ['twelvelabs.marengo-embed-3-0-v1:0', { data: [{ embedding: [0.1] }, { embedding: [0.2] }] }],
-    ['twelvelabs.marengo-embed-3-0-v1:0', { data: [{ embedding: [null] }] }],
-  ])('rejects ambiguous or malformed model-specific vectors for %s', async (model, data) => {
-    const { provider } = mockEmbedding(model, data);
-    expect(await provider.callEmbeddingApi('A quiet garden')).toEqual({
-      error: expect.stringContaining('No valid embedding found'),
-    });
-  });
-
-  it('forwards cancellation for Nova embeddings', async () => {
-    const { provider, invokeModel } = mockEmbedding('amazon.nova-2-multimodal-embeddings-v1:0', {});
-    const controller = new AbortController();
-    const reason = new Error('cancelled');
-    invokeModel.mockImplementation(() => {
-      controller.abort(reason);
-      throw reason;
-    });
-    await expect(
-      provider.callEmbeddingApi('A quiet garden', undefined, { abortSignal: controller.signal }),
-    ).rejects.toThrow('cancelled');
-    expect(invokeModel).toHaveBeenCalledWith(expect.any(Object), {
-      abortSignal: controller.signal,
-    });
-  });
-
-  it.each([
+    },
     {},
-    { embeddings: [] },
-    { embeddings: [['invalid']] },
-    { embedding: [null] },
-    { embeddings: [[0.1], [0.2]] },
-    { embeddings: { float: [[0.1], [0.2]] } },
-    { embeddings: { int8: [[1, 2]] } },
-  ])('returns a normalized error for malformed vectors %j', async (data) => {
-    const { provider } = mockEmbedding('cohere.embed-english-v3', data);
-    expect(await provider.callEmbeddingApi('A quiet garden')).toEqual({
-      error: expect.stringContaining('No valid embedding found'),
+  ],
+  [
+    nova,
+    novaReply,
+    {
+      taskType: 'SINGLE_EMBEDDING',
+      singleEmbeddingParams: {
+        embeddingPurpose: 'TEXT_RETRIEVAL',
+        embeddingDimension: 256,
+        text: { value: text, truncationMode: 'END' },
+      },
+    },
+    selection,
+  ],
+  ['us.' + marengo, { data: [{ embedding: vector }] }, marengoBody, selection],
+  [marengo, { data: { embedding: vector } }, marengoBody, {}],
+  [profile, { data: { embedding: vector } }, marengoBody, {}],
+  [marengo + '1', { embedding: vector }, { inputText: text }, {}],
+] as const)(
+  'posts the native request for $0 with $3',
+  async (model, response, expected, config) => {
+    const sent = reply(response);
+    expect(await provider(model, config).callEmbeddingApi(text)).toEqual({ embedding: vector });
+    const [req] = sent.mock.calls[0];
+    expect(decodeURIComponent(req.path)).toBe(`/model/${model}/invoke`);
+    expect(req.headers).toMatchObject({
+      accept: 'application/json',
+      'content-type': 'application/json',
     });
-  });
+    expect(JSON.parse(String(req.body))).toEqual(expected);
+  },
+);
 
-  it('keeps input text and raw response data out of diagnostics', async () => {
-    const secret = 'synthetic-private-text';
-    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
-    const { provider } = mockEmbedding('amazon.nova-2-multimodal-embeddings-v1:0', {
-      embeddings: [{ embedding: vector }],
-      echoed: secret,
-    });
-    expect(await provider.callEmbeddingApi(secret)).toEqual({ embedding: vector });
-    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
-    const malformed = mockEmbedding('twelvelabs.marengo-embed-3-0-v1:0', { echoed: secret });
-    expect(await malformed.provider.callEmbeddingApi(secret)).toEqual({
-      error: 'API response error: No valid embedding found in AWS Bedrock API response',
-    });
+it('honors an explicit Cohere retrieval query', async () => {
+  const sent = reply({ embeddings: [vector] });
+  const target = provider(v3, { input_type: 'search_query' });
+  expect(target.id()).toBe('custom-embedding');
+  await target.callEmbeddingApi(text);
+  expect(JSON.parse(String(sent.mock.calls[0][0].body))).toEqual({
+    texts: [text],
+    input_type: 'search_query',
   });
+});
 
-  it('reports unreadable responses without copying their contents into errors', async () => {
-    const { provider, invokeModel } = mockEmbedding('test-model', {});
-    invokeModel.mockResolvedValue({ body: { transformToString: () => 'not JSON: sensitive' } });
-    expect(await provider.callEmbeddingApi(text)).toEqual({
-      error: 'API response error: Could not decode AWS Bedrock embedding response as JSON',
-    });
+it.each([
+  {},
+  { embeddings: [] },
+  { embeddings: [[]] },
+  { embeddings: [['invalid']] },
+  { embedding: [null] },
+  { embeddings: [[0.1], [0.2]] },
+  { embeddings: { float: [[0.1], [0.2]] } },
+  { embeddings: { int8: [[1, 2]] } },
+])('rejects malformed or multi-vector responses %j', async (data) => {
+  reply(data);
+  expect(await provider(v3).callEmbeddingApi(text)).toEqual({
+    error: expect.stringContaining('No valid embedding found'),
   });
+});
 
-  it('returns a normalized transport error', async () => {
-    const { provider, invokeModel } = mockEmbedding('cohere.embed-english-v3', {});
-    invokeModel.mockRejectedValue(new Error('mock service failure'));
-    expect(await provider.callEmbeddingApi('A quiet garden')).toEqual({
-      error: 'API call error: Error: mock service failure',
-    });
+it('preserves the transport failure in a provider error', async () => {
+  vi.spyOn(NodeHttpHandler.prototype, 'handle').mockRejectedValue(new Error('service failure'));
+  expect(await provider(v3).callEmbeddingApi(text)).toEqual({
+    error: 'API call error: Error: service failure',
+  });
+});
+
+it.each([
+  [nova, { embeddings: [{ embedding: [0.1] }, { embedding: [0.2] }] }],
+  [nova, { embeddings: [{ embedding: ['invalid'] }] }],
+  [marengo, { data: [{ embedding: [0.1] }, { embedding: [0.2] }] }],
+  [marengo, { data: [{ embedding: [null] }] }],
+])('rejects ambiguous or malformed model-specific vectors for %s: %j', async (model, data) => {
+  reply(data);
+  expect(await provider(model).callEmbeddingApi(text)).toEqual({
+    error: expect.stringContaining('No valid embedding found'),
+  });
+});
+
+it('forwards cancellation for Nova embeddings', async () => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  const handle = vi.spyOn(NodeHttpHandler.prototype, 'handle').mockImplementation(async () => {
+    controller.abort(reason);
+    throw reason;
+  });
+  await expect(
+    provider(nova).callEmbeddingApi(text, undefined, {
+      abortSignal: controller.signal,
+    }),
+  ).rejects.toThrow('cancelled');
+  expect(handle.mock.calls[0][1]?.abortSignal).toBe(controller.signal);
+});
+
+it('keeps input text and raw response data out of diagnostics', async () => {
+  const secret = 'synthetic-private-text';
+  const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+  reply({ embeddings: [{ embedding: vector }], echoed: secret });
+  expect(await provider(nova).callEmbeddingApi(secret)).toEqual({ embedding: vector });
+  expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+  reply({ echoed: secret });
+  expect(await provider(marengo).callEmbeddingApi(secret)).toEqual({
+    error: 'API response error: No valid embedding found in AWS Bedrock API response',
+  });
+});
+
+it('reports unreadable responses without copying their contents into errors', async () => {
+  reply('not JSON: sensitive');
+  expect(await provider('test-model').callEmbeddingApi(text)).toEqual({
+    error: 'API response error: Could not decode AWS Bedrock embedding response as JSON',
   });
 });

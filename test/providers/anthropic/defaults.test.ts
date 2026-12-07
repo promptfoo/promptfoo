@@ -1,152 +1,218 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache } from '../../../src/cache';
+import { afterEach, aroundEach, expect, it, vi } from 'vitest';
+import cliState from '../../../src/cliState';
+import { matchesLlmRubric } from '../../../src/matchers/llmGrading';
 import {
   AnthropicLlmRubricProvider,
   DEFAULT_ANTHROPIC_MODEL,
-  getAnthropicProviders,
 } from '../../../src/providers/anthropic/defaults';
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
-import { createPassingGrade } from '../../factories/literalFixtures';
-import type Anthropic from '@anthropic-ai/sdk';
+import { getDefaultProviders } from '../../../src/providers/defaults';
+import { mockHttp } from '../mockHttp';
+import { withoutCache } from '../openai/shared';
+import { message, streamed, textResponse } from './wireMessage';
 
-vi.mock('proxy-agent', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
+import type { WireMessage } from './wireMessage';
 
-    ProxyAgent: vi.fn().mockImplementation(function () {
-      return {};
-    }),
-  };
+const send = mockHttp('');
+const model = 'claude-sonnet-5';
+const grade = { pass: false, score: 0.2, reason: 'Missing citations.' };
+const tool = { type: 'tool_use', id: 'grade-id', name: 'grade_output', input: grade };
+const graded = message(
+  [
+    { type: 'thinking', thinking: 'Checking the criteria.', signature: 'signature' },
+    { type: 'redacted_thinking', data: 'redacted' },
+    tool,
+  ],
+  'tool_use',
+);
+
+aroundEach(withoutCache);
+afterEach(() => vi.restoreAllMocks());
+function reply(response: WireMessage) {
+  send.mockImplementationOnce(async (r) => {
+    const body = await r.clone().json();
+    return body.stream ? streamed(response) : Response.json(response);
+  });
+}
+const request = () => send.mock.lastCall![0];
+
+it.each([
+  ['unscoped', undefined, undefined],
+  ['overlapping', undefined, undefined],
+  [
+    'overlapping',
+    { ANTHROPIC_BASE_URL: 'https://explicit.example.test' },
+    'https://explicit.example.test',
+  ],
+  ['overlapping', { ANTHROPIC_BASE_URL: '' }, 'https://api.anthropic.com'],
+] as const)(
+  'retains each Anthropic role, credential and endpoint after %s selections (override %j)',
+  async (source, override, endpoint) => {
+    const select = (name: string) => {
+      const env = {
+        ANTHROPIC_API_KEY: name,
+        ANTHROPIC_BASE_URL: `https://${name}.example.test`,
+        ANTHROPIC_CUSTOM_HEADERS: `X-Scope: ${name}`,
+      };
+      if (source === 'unscoped') {
+        return getDefaultProviders(env);
+      }
+      return cliState.withEnv(env, async () => {
+        await Promise.resolve();
+        return getDefaultProviders(override);
+      });
+    };
+    const [a, b] = await Promise.all([select('a'), select('b')]);
+    for (const [key, p] of [
+      ['a', a],
+      ['b', b],
+    ] as const) {
+      for (const role of [
+        'gradingProvider',
+        'gradingJsonProvider',
+        'llmRubricProvider',
+        'suggestionsProvider',
+        'synthesizeProvider',
+        'webSearchProvider',
+      ] as const) {
+        const rubric = role === 'llmRubricProvider';
+        send.mockClear();
+        reply(rubric ? graded : textResponse('done'));
+        const result = await p[role]!.callApi('Grade');
+        expect(send).toHaveBeenCalledOnce();
+        expect(result.output, result.error).toEqual(rubric ? grade : 'done');
+        expect(result.cost).toBeGreaterThan(0);
+        expect(request().url).toBe((endpoint ?? `https://${key}.example.test`) + '/v1/messages');
+        expect(request().headers.get('x-scope')).toBe(key);
+        expect(request().headers.get('x-api-key')).toBe(key);
+        const body = await request().json();
+        expect(body.model).toBe(model);
+        if (role === 'webSearchProvider') {
+          expect(body.tools).toContainEqual(expect.objectContaining({ name: 'web_search' }));
+        }
+      }
+    }
+  },
+);
+
+it('extracts a forced grade beside thinking and redacted blocks when thinking is visible', async () => {
+  const p = new AnthropicLlmRubricProvider(model, {
+    config: { apiKey: 'test-key', showThinking: true },
+  });
+  reply({
+    ...graded,
+    model: 'claude-sonnet-5-served',
+  });
+  expect(await p.callApi('Grade this output')).toMatchObject({
+    output: grade,
+    tokenUsage: { prompt: 10, completion: 5, total: 15 },
+    cost: expect.any(Number),
+    metadata: {
+      model: 'claude-sonnet-5-served',
+    },
+  });
+  expect(await request().json()).toMatchObject({
+    model,
+    tool_choice: { type: 'tool', name: 'grade_output' },
+    tools: [
+      {
+        name: 'grade_output',
+        input_schema: { required: expect.arrayContaining(['pass', 'score', 'reason']) },
+      },
+    ],
+  });
 });
 
-describe('Anthropic Default Providers', () => {
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    await clearCache();
+it.each([
+  ['Invalid JSON', {}, 'invalid JSON'],
+  [
+    '{}',
+    { output_format: { type: 'json_schema', schema: { type: 'object', properties: {} } } },
+    'malformed non-string output',
+  ],
+] as const)('reports malformed grades from %s', async (text, config, error) => {
+  const p = new AnthropicLlmRubricProvider('claude-sonnet-4-6', {
+    config: { apiKey: 'test-key', ...config },
   });
+  reply(textResponse(text));
+  expect((await p.callApi('Grade')).error).toContain(error);
+  expect((await request().json()).model).toBe('claude-sonnet-4-6');
+});
 
-  describe('getAnthropicProviders', () => {
-    it('should return all provider implementations', () => {
-      const providers = getAnthropicProviders();
+const servedModel = 'claude-sonnet-5-20260101';
+const partialGrade = { ...tool, input: { pass: true } };
+const refusal =
+  'Content refused by Anthropic safety filters — category: general_harms — explanation: Declined by classifier';
 
-      expect(providers.gradingJsonProvider).toBeInstanceOf(AnthropicMessagesProvider);
-      expect(providers.gradingProvider).toBeInstanceOf(AnthropicMessagesProvider);
-      expect(providers.llmRubricProvider).toBeInstanceOf(AnthropicLlmRubricProvider);
-      expect(providers.suggestionsProvider).toBeInstanceOf(AnthropicMessagesProvider);
-      expect(providers.synthesizeProvider).toBeInstanceOf(AnthropicMessagesProvider);
-      expect(providers.webSearchProvider).toBeInstanceOf(AnthropicMessagesProvider);
-      for (const provider of Object.values(providers)) {
-        expect(provider.id()).toBe('anthropic:claude-sonnet-5');
-      }
+it.each([
+  {
+    stop_reason: 'refusal',
+    stop_details: {
+      type: 'refusal',
+      category: 'general_harms',
+      explanation: 'Declined by classifier',
+    },
+    content: [],
+    expected: {
+      error: refusal,
+      finishReason: 'content_filter',
+      isRefusal: true,
+      guardrails: { flagged: true, reason: refusal },
+    },
+  },
+  {
+    stop_reason: 'max_tokens',
+    content: [partialGrade],
+    expected: {
+      output: JSON.stringify(partialGrade),
+      error: expect.stringContaining('incomplete grade_output call'),
+    },
+  },
+])(
+  'reports the $stop_reason grading error with its cost, usage and served model',
+  async ({ expected, ...response }) => {
+    const provider = new AnthropicLlmRubricProvider(model, { config: { apiKey: 'test-key' } });
+    reply({ ...response, model: servedModel, usage: { input_tokens: 10, output_tokens: 20 } });
+    const result = await provider.callApi('Grade');
+    expect(result).toMatchObject({
+      ...expected,
+      metadata: { model: servedModel },
+      tokenUsage: { prompt: 10, completion: 20, total: 30 },
     });
+    expect(result.cost).toBeGreaterThan(0);
+  },
+);
 
-    it('should create independent clients on repeated calls', () => {
-      const providers1 = getAnthropicProviders();
-      const providers2 = getAnthropicProviders();
-
-      expect(providers1.gradingProvider).not.toBe(providers2.gradingProvider);
-      expect(providers1.gradingJsonProvider).not.toBe(providers2.gradingJsonProvider);
-      expect(providers1.llmRubricProvider).not.toBe(providers2.llmRubricProvider);
-    });
-
-    it('should share the grading instance only within a bundle', () => {
-      const providers = getAnthropicProviders();
-      const gradingProvider = providers.gradingProvider;
-      expect(gradingProvider).toBeInstanceOf(AnthropicMessagesProvider);
-
-      // Access multiple times should return the same instance
-      const sameGradingProvider = providers.gradingProvider;
-      expect(sameGradingProvider).toBe(gradingProvider);
-    });
+it('keeps the served model when the default rubric matcher returns a Claude verdict', async () => {
+  const verdict = { pass: true, score: 1, reason: 'Mentions the refund window' };
+  reply({ ...message([{ ...tool, input: verdict }], 'tool_use'), model: servedModel });
+  const result = await cliState.withEnv({ ANTHROPIC_API_KEY: 'test-key' }, () =>
+    matchesLlmRubric('Mentions the refund window', 'Refunds last 30 days.', {}),
+  );
+  expect(send).toHaveBeenCalledOnce();
+  expect(await request().json()).toMatchObject({
+    model: DEFAULT_ANTHROPIC_MODEL,
+    tool_choice: { type: 'tool', name: 'grade_output' },
   });
+  expect(result).toMatchObject({ ...verdict, metadata: { model: servedModel } });
+});
 
-  describe('AnthropicLlmRubricProvider', () => {
-    let provider: AnthropicLlmRubricProvider;
-
-    beforeEach(() => {
-      provider = new AnthropicLlmRubricProvider('claude-3-5-sonnet-20241022');
-    });
-
-    it('should initialize with forced tool configuration', () => {
-      expect(provider.modelName).toBe('claude-3-5-sonnet-20241022');
-      expect(provider.config.tool_choice).toEqual({ type: 'tool', name: 'grade_output' });
-    });
-
-    it('should call API and parse the result correctly', async () => {
-      const mockApiResponse = {
-        output: JSON.stringify({
-          type: 'tool_use',
-          id: 'test-id',
-          name: 'grade_output',
-          input: createPassingGrade(0.85, 'The output meets the criteria.'),
-        }),
-      };
-
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(mockApiResponse);
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result).toEqual({
-        output: {
-          pass: true,
-          score: 0.85,
-          reason: 'The output meets the criteria.',
-        },
-      });
-    });
-
-    it.each([undefined, true])(
-      'should parse grades with thinking blocks when showThinking is %s',
-      async (showThinking) => {
-        const provider = new AnthropicLlmRubricProvider(DEFAULT_ANTHROPIC_MODEL, {
-          config: showThinking === undefined ? {} : { showThinking },
-        });
-        const grade = createPassingGrade(0.85, 'The output meets the criteria.');
-        const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          content: [
-            { type: 'thinking', thinking: 'Checking the criteria.', signature: 'signature' },
-            { type: 'redacted_thinking', data: 'redacted' },
-            { type: 'tool_use', id: 'grade-id', name: 'grade_output', input: grade },
-          ],
-          stop_reason: 'tool_use',
-          usage: { input_tokens: 10, output_tokens: 20 },
-        } as Anthropic.Messages.Message);
-
-        const result = await provider.callApi('Grade this output');
-        expect(result.output).toEqual(grade);
-        expect(create).toHaveBeenCalledOnce();
-      },
-    );
-
-    it('should handle non-string API response', async () => {
-      const mockApiResponse = {
-        output: { confession: 'I am not a string' },
-      };
-
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(mockApiResponse);
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Anthropic LLM rubric grader - malformed non-string output');
-    });
-
-    it('should handle malformed API response', async () => {
-      const mockApiResponse = {
-        output: 'Invalid JSON',
-      };
-
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(mockApiResponse);
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Anthropic LLM rubric grader - invalid JSON');
-    });
-
-    it('should handle API errors', async () => {
-      const mockError = new Error('API Error');
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockRejectedValue(mockError);
-
-      await expect(provider.callApi('Test prompt')).rejects.toThrow('API Error');
-    });
+it('keeps the grading call served model and file metadata', async () => {
+  const metadata = {
+    model: 'claude-sonnet-5-served',
+    fileReferences: [{ type: 'container_upload' as const, file_id: 'file_upload' }],
+  };
+  vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue({
+    output: JSON.stringify(tool),
+    metadata,
   });
+  const p = new AnthropicLlmRubricProvider(model, { config: { apiKey: 'test-key' } });
+  expect(await p.callApi('Grade')).toEqual({ output: grade, metadata });
+});
+
+it('returns a grading call error unchanged', async () => {
+  const response = { error: 'API call error: 529 overloaded', tokenUsage: { numRequests: 1 } };
+  vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(response);
+  const p = new AnthropicLlmRubricProvider(model, { config: { apiKey: 'test-key' } });
+  expect(await p.callApi('Grade')).toEqual(response);
 });

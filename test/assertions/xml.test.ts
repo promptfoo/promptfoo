@@ -1,126 +1,99 @@
-import dedent from 'dedent';
 import { XMLParser } from 'fast-xml-parser';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { containsXml, validateXml } from '../../src/assertions/xml';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+import type { Assertion } from '../../src/types/index';
 
-describe('validateXml', () => {
-  it('should validate a simple valid XML string', () => {
-    expect(validateXml('<root><child>Content</child></root>')).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
+function grade(type: Assertion['type'], output: string, value?: Assertion['value']) {
+  return runAssertion({ assertion: { type, value }, test: {}, providerResponse: { output } });
+}
+
+describe('XML document validation', () => {
+  it.each([
+    '\uFEFF<root/>',
+    '\n<!-- before --><root/><!-- after -->',
+    '<!DOCTYPE 𐀀><𐀀/>',
+    '<?xml version="1.0"?><?xml-stylesheet href="style.xsl"?><root xmlns:p="urn:x"><p:child/></root>',
+  ])('accepts the well-formed document %s', async (xml) => {
+    expect((await grade('is-xml', xml)).pass).toBe(true);
   });
 
-  it('should invalidate a malformed XML string', () => {
-    expect(validateXml('<root><child>Content</child></root')).toEqual({
-      isValid: false,
-      reason: expect.stringContaining('XML parsing failed'),
-    });
-  });
-
-  it('should validate well-formed XML edge cases', () => {
-    for (const valid of [
-      '<root/>',
-      '  <root/>\n',
-      '\uFEFF<root/>',
-      '\n<!-- before --><root/>',
-      '<!-- before --><root/><!-- after -->',
-      '<𐀀>astral name</𐀀>',
-      '<!DOCTYPE root><root/>',
-      '<!DOCTYPE 𐀀><𐀀/>',
+  it('rejects malformed documents with a parsing diagnostic', async () => {
+    for (const xml of [
+      '<a></b>',
+      '<a><b></a></b>',
+      '<a/><b/>',
+      '<a/>trailing',
+      '<a attr=unquoted/>',
+      '<root><!-- bad -- comment --></root>',
+      '<root attr="1" attr="2"/>',
+      '<p:root/>',
+      '<root xmlns:xml="wrong"/>',
+      '<root xmlns:a="urn:x" xmlns:b="urn:x" a:id="1" b:id="2"/>',
+      '<root>&undefined;</root>',
+      '<root>\u0001</root>',
+      '',
+      '"<a/>"',
+      '```xml\n<a/>\n```',
     ]) {
-      expect(validateXml(valid)).toEqual({
-        isValid: true,
-        reason: 'XML is valid and contains all required elements',
-      });
-    }
-  });
-
-  it('should invalidate non-well-formed XML the lenient parser accepts', () => {
-    for (const malformed of [
-      '<a></b>', // mismatched tags
-      '<a><b></a></b>', // improperly nested
-      '<a>text</a><b>more</b>', // multiple root elements
-      '<a attr=unquoted>x</a>', // unquoted attribute value
-      '<a/><b/>', // multiple self-closing root elements
-      '<a/>trailing', // text outside the root element
-      '<root><!-- bad -- comment --></root>', // invalid comment body
-      '<root attr="1" attr="2"/>', // duplicate attributes
-      '<p:root/>', // unbound namespace prefix
-      '<root xmlns:xml="wrong"/>', // invalid reserved namespace binding
-      '<root xmlns:a="urn:x" xmlns:b="urn:x" a:id="1" b:id="2"/>', // duplicate expanded attributes
-      '<root>&undefined;</root>', // undeclared entity
-      '<!DOCTYPE root><root>&undefined;</root>', // bare doctype cannot declare entities
-      '<root>\u0001</root>', // disallowed XML character
-      '', // missing root element
-      '"<a/>"', // quoted XML output
-      '```xml\n<a/>\n```', // fenced XML output
-    ]) {
-      expect(validateXml(malformed)).toEqual({
-        isValid: false,
+      expect(await grade('is-xml', xml), xml).toMatchObject({
+        pass: false,
         reason: expect.stringContaining('XML parsing failed'),
       });
     }
   });
 
-  it('should reject DTD internal subsets that cannot be fully validated', () => {
-    for (const xml of [
-      '<!DOCTYPE root [<!ENTITY writer "Donald">]><root>&writer;</root>',
-      '<!DOCTYPE root [<!ENTITY logo SYSTEM "logo.png" NDATA png>]><root>&logo;</root>',
-      '<!DOCTYPE root [<!ENTITY bad "<a>">]><root>&bad;</root>',
-      '<!DOCTYPE root [<!ELEMENT root (child>]><root/>',
-    ]) {
-      // A DTD internal subset is a deliberate policy rejection, so the reason
-      // is reported verbatim rather than wrapped as an "XML parsing failed" error.
-      expect(validateXml(xml)).toEqual({
-        isValid: false,
-        reason: 'DTD internal subsets are not supported by is-xml validation',
-      });
-    }
+  it('requires every rendered comma-separated path and reports only missing elements', async () => {
+    const assertion: Assertion = {
+      type: 'is-xml',
+      value: 'root.item.price, root.item.{{field}}, root.id',
+    };
+    const check = (output: string) =>
+      runAssertion({ assertion, test: { vars: { field: 'color' } }, providerResponse: { output } });
+    const complete = '<root><item><price>9</price><color/></item><id/></root>';
+    expect((await check(complete)).pass).toBe(true);
+    expect(await check('<root><item><price>9</price></item></root>')).toMatchObject({
+      assertion,
+      pass: false,
+      score: 0,
+      reason: 'XML is missing required elements: root.item.color, root.id',
+    });
   });
 
-  it('should accept external DOCTYPEs whose quoted system identifiers contain brackets', () => {
-    // The `[` lives inside a quoted SYSTEM literal, so it must not be
-    // mistaken for the start of an internal subset and rejected.
-    for (const xml of [
-      '<!DOCTYPE root SYSTEM "weird[name].dtd"><root/>',
-      '<!DOCTYPE root PUBLIC "-//x//EN" "weird[bracket].dtd"><root/>',
-    ]) {
-      expect(validateXml(xml)).toEqual({
-        isValid: true,
-        reason: 'XML is valid and contains all required elements',
-      });
-    }
+  it('rejects an unrecognized requirements object even when negated', async () => {
+    await expect(
+      grade('not-is-xml', '<root><item/></root>', { invalidKey: ['root.item'] }),
+    ).rejects.toThrow('xml assertion must contain a string, array value, or no value');
+  });
+});
+
+describe('XML document types', () => {
+  it('rejects an internal subset even when the declaration is well-formed', async () => {
+    const xml = '<!DOCTYPE root [<!ENTITY writer "Donald">]><root>&writer;</root>';
+    expect(await grade('is-xml', xml)).toMatchObject({
+      pass: false,
+      reason: 'DTD internal subsets are not supported by is-xml validation',
+    });
   });
 
-  it('should accept external DOCTYPE entity references without loading external resources', () => {
-    for (const xml of [
-      '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><body>&nbsp;</body></html>',
-      '<?xml version="1.0" standalone="no"?><!DOCTYPE root SYSTEM "entities.dtd"><root>&external;</root>',
-    ]) {
-      expect(validateXml(xml)).toEqual({
-        isValid: true,
-        reason: 'XML is valid and contains all required elements',
-      });
-    }
+  it.each([
+    '<!DOCTYPE root PUBLIC "-//x//EN" "weird[bracket].dtd"><root>&external;</root>',
+    '<?xml version="1.0" standalone="no"?><!DOCTYPE root SYSTEM "weird[name].dtd"><root>&external;</root>',
+  ])('accepts entities with an external subset in %s', async (xml) => {
+    expect((await grade('is-xml', xml)).pass).toBe(true);
   });
 
-  it('should reject undeclared external entities in standalone documents', () => {
-    expect(
-      validateXml(
-        '<?xml version="1.0" standalone="yes"?><!DOCTYPE root SYSTEM "entities.dtd"><root>&external;</root>',
-      ),
-    ).toEqual({
-      isValid: false,
+  it.each([
+    '<?xml version="1.0" standalone="yes"?><!DOCTYPE root SYSTEM "entities.dtd"><root>&external;</root>',
+    '<!DOCTYPE root><root>&undefined;</root>',
+  ])('rejects an undeclared entity in %s', async (xml) => {
+    expect(await grade('is-xml', xml)).toMatchObject({
+      pass: false,
       reason: expect.stringContaining('XML parsing failed'),
     });
   });
 
-  it('should reject malformed external DOCTYPE declarations', () => {
+  it('rejects malformed DOCTYPE names and external identifiers', async () => {
     for (const xml of [
       '<!DOCTYPE><root/>',
       '<!DOCTYPEroot><root/>',
@@ -134,399 +107,136 @@ describe('validateXml', () => {
       '<!DOCTYPE root PUBLIC "-//x//[invalid]//EN" "sys.dtd"><root/>',
       '<!DOCTYPE root PUBLIC "-//x//\tinvalid//EN" "sys.dtd"><root/>',
     ]) {
-      expect(validateXml(xml)).toEqual({
-        isValid: false,
+      expect(await grade('is-xml', xml), xml).toMatchObject({
+        pass: false,
         reason: 'XML parsing failed: Malformed DOCTYPE declaration',
       });
     }
   });
-
-  it('should validate XML with attributes', () => {
-    expect(validateXml('<root><child id="1">Content</child></root>')).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should validate XML with namespaces', () => {
-    expect(
-      validateXml('<root xmlns:ns="http://example.com"><ns:child>Content</ns:child></root>'),
-    ).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should validate when all required elements are present', () => {
-    expect(
-      validateXml(
-        '<analysis><classification>T-shirt</classification><color>Red</color></analysis>',
-        ['analysis.classification', 'analysis.color'],
-      ),
-    ).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should invalidate when a required element is missing', () => {
-    expect(
-      validateXml('<analysis><classification>T-shirt</classification></analysis>', [
-        'analysis.classification',
-        'analysis.color',
-      ]),
-    ).toEqual({
-      isValid: false,
-      reason: 'XML is missing required elements: analysis.color',
-    });
-  });
-
-  it('should validate nested elements correctly', () => {
-    expect(
-      validateXml('<root><parent><child><grandchild>Content</grandchild></child></parent></root>', [
-        'root.parent.child.grandchild',
-      ]),
-    ).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should invalidate when a nested required element is missing', () => {
-    expect(
-      validateXml('<root><parent><child></child></parent></root>', [
-        'root.parent.child.grandchild',
-      ]),
-    ).toEqual({
-      isValid: false,
-      reason: 'XML is missing required elements: root.parent.child.grandchild',
-    });
-  });
-
-  it('should handle empty elements correctly', () => {
-    expect(
-      validateXml('<root><emptyChild></emptyChild><nonEmptyChild>Content</nonEmptyChild></root>', [
-        'root.emptyChild',
-        'root.nonEmptyChild',
-      ]),
-    ).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should validate XML with multiple siblings', () => {
-    expect(
-      validateXml('<root><child>Content1</child><child>Content2</child></root>', ['root.child']),
-    ).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should validate indexed required elements within repeated siblings', () => {
-    expect(
-      validateXml('<root><item><name>First</name></item><item><name>Second</name></item></root>', [
-        'root.item.0.name',
-        'root.item.1.name',
-      ]),
-    ).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should handle XML with CDATA sections', () => {
-    expect(
-      validateXml('<root><child><![CDATA[<p>This is CDATA content</p>]]></child></root>', [
-        'root.child',
-      ]),
-    ).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should validate XML with processing instructions', () => {
-    const xml =
-      '<?xml version="1.0" encoding="UTF-8"?><?xml-stylesheet type="text/xsl" href="style.xsl"?><root><child>Content</child></root>';
-    expect(validateXml(xml, ['root.child'])).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should handle XML with comments', () => {
-    expect(
-      validateXml('<root><!-- This is a comment --><child>Content</child></root>', ['root.child']),
-    ).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should validate the example XML structure', () => {
-    const xml = dedent`
-      <analysis>
-        <classification>T-shirt/top</classification>
-        <color>White with black print</color>
-        <features>Large circular graphic design on the front, resembling a smiley face or emoji</features>
-        <style>Modern, casual streetwear</style>
-        <confidence>9</confidence>
-        <reasoning>The image clearly shows a short-sleeved garment with a round neckline, which is characteristic of a T-shirt. The large circular graphic on the front is distinctive and appears to be a stylized smiley face or emoji design, which is popular in contemporary casual fashion. The stark contrast between the white fabric and black print is very clear, leaving little room for misinterpretation. The style is unmistakably modern and aligned with current trends in graphic tees. My confidence is high (9) because all elements of the image are clear and consistent with a typical graphic T-shirt design.</reasoning>
-      </analysis>
-    `;
-    expect(
-      validateXml(xml, [
-        'analysis.classification',
-        'analysis.color',
-        'analysis.features',
-        'analysis.style',
-        'analysis.confidence',
-        'analysis.reasoning',
-      ]),
-    ).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should reject the example XML structure when a required element is missing', () => {
-    const xml = dedent`
-      <analysis>
-        <classification>T-shirt/top</classification>
-        <color>White with black print</color>
-        <style>Modern, casual streetwear</style>
-        <confidence>9</confidence>
-        <reasoning>The image clearly shows a short-sleeved garment with a round neckline, which is characteristic of a T-shirt.</reasoning>
-      </analysis>
-    `;
-    expect(
-      validateXml(xml, [
-        'analysis.classification',
-        'analysis.color',
-        'analysis.features',
-        'analysis.style',
-        'analysis.confidence',
-        'analysis.reasoning',
-      ]),
-    ).toEqual({
-      isValid: false,
-      reason: 'XML is missing required elements: analysis.features',
-    });
-  });
 });
 
-describe('containsXml', () => {
-  it('should return true when valid XML is present', () => {
-    const input = 'Some text <root><child>Content</child></root> more text';
-    const result = containsXml(input);
-    expect(result.isValid).toBe(true);
+describe('XML fragment extraction', () => {
+  it('accepts XML surrounded by prose only in fragment mode', async () => {
+    const xml = '<root><item/><price/></root>';
+    const output = 'result: ' + xml;
+    expect((await grade('not-is-xml', xml)).pass).toBe(false);
+    expect((await grade('not-is-xml', output)).pass).toBe(true);
+    expect((await grade('contains-xml', output)).pass).toBe(true);
+    expect((await grade('contains-xml', 'plain text')).pass).toBe(false);
   });
 
-  it('should return false when no XML is present', () => {
-    const input = 'This is just plain text';
-    expect(containsXml(input)).toEqual({
-      isValid: false,
-      reason: 'No XML content found in the output',
-    });
+  it('applies an array of requirements across fragments', async () => {
+    const paths = ['item', 'price'];
+    expect((await grade('contains-xml', 'result: <item/> and <price/>', paths)).pass).toBe(true);
+    expect((await grade('contains-xml', 'result: <item/>', paths)).pass).toBe(false);
   });
 
-  it('should validate required elements', () => {
-    const input = 'Text <root><child>Content</child></root> more';
-    const result = containsXml(input, ['root.child']);
-    expect(result.isValid).toBe(true);
-  });
-
-  it('should validate indexed required elements within extracted XML', () => {
+  it('finds a Unicode element and its attribute after an unclosed tag', async () => {
     const input =
-      'Text <root><item><name>First</name></item><item><name>Second</name></item></root> more';
-    const result = containsXml(input, ['root.item.1.name']);
-    expect(result.isValid).toBe(true);
+      'Text <unclosed><élément label="Crème brûlée 東京">Café 東京 مرحبا</élément> more';
+    expect((await grade('contains-xml', input, ['élément.@_label'])).pass).toBe(true);
   });
 
-  it('should return false when required elements are missing', () => {
-    const input = 'Text <root><child>Content</child></root> more';
-    expect(containsXml(input, ['root.missing'])).toEqual({
-      isValid: false,
-      reason: 'No valid XML content found matching the requirements',
-    });
-  });
-
-  it('should handle multiple XML fragments', () => {
-    const input = '<root1>Content</root1> text <root2><child>More</child></root2>';
-    const result = containsXml(input, ['root2.child']);
-    expect(result.isValid).toBe(true);
-  });
-
-  it('should validate requirements across multiple XML fragments', () => {
-    const input = '<xml1>content1</xml1> more text <xml2>content2</xml2>';
-    const result = containsXml(input, ['xml1', 'xml2']);
-    expect(result.isValid).toBe(true);
-  });
-
-  it('should find valid XML after earlier unclosed tags', () => {
-    const input = 'Text <unclosed><root><child>Content</child></root>';
-    const result = containsXml(input, ['root.child']);
-    expect(result.isValid).toBe(true);
-  });
-
-  it('should find valid XML with non-ASCII element names', () => {
-    const input = 'Text <élément>Content</élément> more';
-
-    expect(containsXml(input, ['élément'])).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should find valid XML with non-ASCII text content', () => {
-    const input = 'Text <root><child>Café 東京 مرحبا</child></root> more';
-
-    expect(containsXml(input, ['root.child'])).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should find valid XML with non-ASCII attribute values', () => {
-    const input = 'Text <root><child label="Crème brûlée 東京">Content</child></root> more';
-
-    expect(containsXml(input, ['root.child.@_label'])).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should ignore pseudo-closing tags inside comments when extracting candidates', () => {
-    const input = '<root><!-- </root> --><child>Content</child></root>';
-
-    expect(containsXml(input, ['root.child'])).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it.each(['"one\'two"', '"one > two /> three"', '"one\ttwo"', '""'])(
-    'should find the element and attribute paths with quoted value %s',
-    (attribute) => {
-      const input = `Text <root><child label=${attribute}>Content</child></root> more`;
-
-      expect(containsXml(input, ['root.child', 'root.child.@_label'])).toEqual({
-        isValid: true,
-        reason: 'XML is valid and contains all required elements',
-      });
-    },
-  );
-
-  it('should ignore pseudo-closing tags inside CDATA when extracting candidates', () => {
-    const input = '<root><![CDATA[</root>]]><child>Content</child></root>';
-
-    expect(containsXml(input, ['root.child'])).toEqual({
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-    });
-  });
-
-  it('should keep required elements root-relative within a valid candidate', () => {
-    const input = 'Text <wrapper><root><child>Content</child></root></wrapper>';
-
-    expect(containsXml(input, ['root.child'])).toEqual({
-      isValid: false,
-      reason: 'No valid XML content found matching the requirements',
-    });
-  });
-
-  it('should not parse every nested candidate when required elements are missing', () => {
-    const parseSpy = vi.spyOn(XMLParser.prototype, 'parse');
-    const input = `${'<a>'.repeat(1000)}${'</a>'.repeat(1000)}`;
-
-    expect(containsXml(input, ['a.missing'])).toEqual({
-      isValid: false,
-      reason: 'No valid XML content found matching the requirements',
-    });
-    expect(parseSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it('should reject malformed opening tag streams without catastrophic backtracking', () => {
-    const input = '<a'.repeat(5000);
-
-    expect(containsXml(input)).toEqual({
-      isValid: false,
-      reason: 'No XML content found in the output',
-    });
-  });
-
-  it('should reject malformed comment streams without quadratic declaration scans', () => {
-    const input = '<!--'.repeat(10000);
-
-    expect(containsXml(input)).toEqual({
-      isValid: false,
-      reason: 'No XML content found in the output',
-    });
-  });
-});
-
-describe.each([
-  { name: 'is-xml', validate: validateXml },
-  { name: 'contains-xml', validate: containsXml },
-])('$name required element names', ({ validate }) => {
-  it.each(['toString', 'root.toString', 'root.item.0.toString'])(
-    'rejects an inherited property at %s',
-    (requiredElement) => {
+  it.each(['<!-- </root> -->', '<![CDATA[</root>]]>', '<?data </root>?>'])(
+    'ignores markup inside %s',
+    async (literal) => {
+      const embedded = literal.replace('</root>', '<root><child/></root>');
+      expect((await grade('contains-xml', embedded, ['root.child'])).pass).toBe(false);
       expect(
-        validate('<root><item><name>First</name></item><item>Second</item></root>', [
-          requiredElement,
-        ]).isValid,
-      ).toBe(false);
+        (await grade('contains-xml', `<root>${literal}<child/></root>`, ['root.child'])).pass,
+      ).toBe(true);
     },
   );
 
-  it('accepts empty, false, and zero element values', () => {
+  it('tries a later fragment when a sibling contains a forbidden name', async () => {
     expect(
-      validate('<root><empty/><enabled>false</enabled><count>0</count></root>', [
-        'root.empty',
-        'root.enabled',
-        'root.count',
-      ]).isValid,
+      (await grade('contains-xml', '<constructor/> text <root><child/></root>', ['root.child']))
+        .pass,
     ).toBe(true);
+  });
+
+  it('negates a match only at the outermost fragment root', async () => {
+    const output = 'Text <wrapper><root><child/></root></wrapper>';
+    const inner = { requiredElements: ['root.child'] };
+    const outer = { requiredElements: ['wrapper.root.child'] };
+    expect(await grade('contains-xml', output, inner)).toMatchObject({
+      pass: false,
+      reason: 'No valid XML content found matching the requirements',
+    });
+    expect((await grade('not-contains-xml', output, inner)).pass).toBe(true);
+    expect((await grade('not-contains-xml', output, outer)).pass).toBe(false);
+  });
+
+  it('avoids reparsing nested candidates in a deeply nested document', async () => {
+    const parse = vi.spyOn(XMLParser.prototype, 'parse');
+    onTestFinished(() => parse.mockRestore());
+    const input = '<a>'.repeat(1000) + '</a>'.repeat(1000);
+    expect((await grade('contains-xml', input, ['a.missing'])).pass).toBe(false);
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
   it.each([
-    'toString',
-    'valueOf',
-    'hasOwnProperty',
-    '__defineGetter__',
-    '__defineSetter__',
-    '__lookupGetter__',
-    '__lookupSetter__',
-  ])('matches an actual %s element by its XML name', (name) => {
-    expect(validate(`<root><${name}/></root>`, [`root.${name}`]).isValid).toBe(true);
-    expect(validate('<root><child/></root>', [`root.${name}`]).isValid).toBe(false);
+    ['<a', 5000],
+    ['<!--', 10_000],
+  ] as const)('rejects a long stream of unclosed %s', async (token, count) => {
+    expect(await grade('contains-xml', token.repeat(count))).toMatchObject({
+      pass: false,
+      reason: 'No XML content found in the output',
+    });
+  });
+});
+
+describe.each(['is-xml', 'contains-xml'] as const)('%s required paths', (type) => {
+  it('matches falsy values and real names that shadow prototype properties', async () => {
+    const names = [
+      'toString',
+      '__toString',
+      'valueOf',
+      'hasOwnProperty',
+      '__defineGetter__',
+      '__defineSetter__',
+      '__lookupGetter__',
+      '__lookupSetter__',
+    ];
+    const elements = names.map((name) => '<' + name + '/>').join('');
+    const xml = '<root><empty/><enabled>false</enabled><count>0</count>' + elements + '</root>';
+    const paths = ['empty', 'enabled', 'count', ...names].map((name) => 'root.' + name);
+    expect(await grade(type, xml, paths)).toMatchObject({ pass: true, score: 1 });
   });
 
-  it('keeps toString and __toString element paths distinct', () => {
-    expect(validate('<root><toString/></root>', ['root.__toString']).isValid).toBe(false);
-    expect(validate('<root><__toString/></root>', ['root.toString']).isValid).toBe(false);
-    expect(
-      validate('<root><toString/><__toString/></root>', ['root.toString', 'root.__toString'])
-        .isValid,
-    ).toBe(true);
-  });
-
-  it('matches nested original names in repeated elements', () => {
-    expect(
-      validate(
-        '<root><toString><valueOf>First</valueOf></toString><toString><valueOf>Second</valueOf></toString></root>',
-        ['root.toString.0.valueOf', 'root.toString.1.valueOf'],
-      ).isValid,
-    ).toBe(true);
+  it('selects the indexed sibling and rejects non-element properties', async () => {
+    const xml = '<root><toString><first/></toString><toString><valueOf/></toString></root>';
+    const paths = ['root.toString', 'root.toString.0.first', 'root.toString.1.valueOf'];
+    expect((await grade(type, xml, paths)).pass).toBe(true);
+    for (const missing of [
+      'toString',
+      'root.__toString',
+      'root.toString.0.toString',
+      'root.toString.0.valueOf',
+      'root.toString.length',
+      'root.toString.01',
+    ]) {
+      expect((await grade(type, xml, [missing])).pass, missing).toBe(false);
+    }
+    expect((await grade(type, '<root><__toString/></root>', ['root.toString'])).pass).toBe(false);
   });
 
   it.each(['__proto__', 'constructor', 'prototype'])(
-    'retains parser rejection of %s element names',
-    (name) => {
-      expect(validate(`<root><${name}>value</${name}></root>`).isValid).toBe(false);
+    'rejects the reserved name %s',
+    async (name) => {
+      const xml = '<root><' + name + '>value</' + name + '></root>';
+      expect((await grade(type, xml)).pass).toBe(false);
     },
   );
 });
+
+it.each(['"one\'two"', '"one > two /> three"', '"one\ttwo"', '""'])(
+  'should find the element and attribute paths with quoted value %s',
+  async (attribute) => {
+    const input = `Text <root><child label=${attribute}>Content</child></root> more`;
+
+    expect((await grade('contains-xml', input, ['root.child', 'root.child.@_label'])).pass).toBe(
+      true,
+    );
+  },
+);

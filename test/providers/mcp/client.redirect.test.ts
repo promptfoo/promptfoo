@@ -7,11 +7,18 @@ import {
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import cliState from '../../../src/cliState';
 import { MCPClient } from '../../../src/providers/mcp/client';
+import { mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
+
+import type { MCPServerConfig } from '../../../src/providers/mcp/types';
 
 interface RecordedRequest {
   method: string | undefined;
@@ -20,7 +27,8 @@ interface RecordedRequest {
   body: string;
 }
 
-const apiKey = 'local-redirect-test-key';
+const apiKeyHeader = { 'x-api-key': 'local-redirect-test-key' };
+const credentials = { ...apiKeyHeader, authorization: 'Bearer local-token' };
 const servers: Server[] = [];
 const mcpServers: McpServer[] = [];
 const clients: MCPClient[] = [];
@@ -52,16 +60,43 @@ async function startServer(
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests };
 }
 
-function createClient(url: string) {
-  const client = new MCPClient({
-    enabled: true,
-    server: { url, headers: { 'X-API-Key': apiKey } },
+function createEchoServer() {
+  const server = new McpServer({ name: 'redirect-test', version: '1.0.0' });
+  mcpServers.push(server);
+  server.registerTool('echo', { inputSchema: { message: z.string() } }, async ({ message }) => ({
+    content: [{ type: 'text', text: message }],
+  }));
+  return server;
+}
+
+async function startLegacyServer() {
+  const server = createEchoServer();
+  let transport: SSEServerTransport | undefined;
+  const origin = await startServer(async (record, req, res) => {
+    const { pathname } = new URL(record.path!, 'http://localhost');
+    if (pathname === '/legacy' && record.method === 'GET') {
+      transport = new SSEServerTransport('/messages', res);
+      await server.connect(transport);
+    } else if (pathname === '/messages' && transport) {
+      await transport.handlePostMessage(req, res, JSON.parse(record.body));
+    } else {
+      res.writeHead(405).end();
+    }
   });
+  return { server, origin };
+}
+
+function createClient(server: MCPServerConfig, timeout?: number) {
+  const client = new MCPClient({ server, timeout });
   clients.push(client);
   return client;
 }
 
+beforeEach(() => mockProcessEnv({ NO_PROXY: '127.0.0.1' }, { clearPrefixes: PROXY_ENV_KEYS }));
+
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   try {
     await Promise.all([
       ...clients.splice(0).map((client) => client.cleanup()),
@@ -80,7 +115,136 @@ afterEach(async () => {
   }
 });
 
-describe('MCP client HTTP redirects', () => {
+describe('MCP client HTTP transports', () => {
+  it('sends the rendered query key on the HTTP handshake and the SSE fallback', async () => {
+    const { server, origin } = await startLegacyServer();
+    const client = createClient({
+      url: origin.url + '/legacy?tenant=books',
+      auth: { type: 'api_key', placement: 'query', keyName: 'reader', value: '{{READER}}' },
+    });
+
+    await cliState.withEnvFileOverrides({ READER: 'key+with/slash' }, () => client.initialize());
+    expect(server.server.getClientVersion()).toMatchObject({
+      name: 'promptfoo-MCP',
+      version: expect.stringMatching(/\S/),
+      description: expect.stringMatching(/promptfoo/i),
+    });
+    for (const method of ['POST', 'GET']) {
+      const request = origin.requests.find((r) => r.method === method)!;
+      const url = new URL(request.path!, origin.url);
+      expect(url.pathname).toBe('/legacy');
+      expect(url.searchParams.get('tenant')).toBe('books');
+      expect(url.searchParams.get('reader')).toBe('key+with/slash');
+      expect(request.headers.reader).toBeUndefined();
+    }
+    await expect(client.callTool('echo', { message: 'from SSE' })).resolves.toMatchObject({
+      content: '[{"type":"text","text":"from SSE"}]',
+    });
+  });
+
+  it.each([
+    [
+      { type: 'api_key', keyName: 'x-reader', value: 'current', api_key: 'old' },
+      'x-reader',
+      'current',
+      null,
+    ],
+    [
+      { type: 'api_key', placement: 'query', api_key: 'old&key' },
+      'X-API-Key',
+      undefined,
+      'old&key',
+    ],
+    [{ type: 'bearer', token: '{{EMPTY_TOKEN}}' }, 'authorization', undefined, null],
+  ] as const)(
+    'uses only the configured credential location for %j',
+    async (auth, key, header, query) => {
+      const { origin } = await startLegacyServer();
+      const client = createClient({ url: origin.url + '/legacy', auth });
+      await cliState.withEnvFileOverrides({ EMPTY_TOKEN: '' }, () => client.initialize());
+
+      const handshake = origin.requests[0];
+      expect(handshake.headers[key.toLowerCase()]).toBe(header);
+      expect(new URL(handshake.path!, origin.url).searchParams.get(key)).toBe(query);
+    },
+  );
+
+  it('releases failed HTTP startup and refreshes a password grant over SSE', async () => {
+    vi.spyOn(StreamableHTTPClientTransport.prototype, 'start').mockRejectedValueOnce(
+      new Error('failed startup'),
+    );
+    const request = vi.spyOn(Client.prototype, 'request');
+    const { origin } = await startLegacyServer();
+    let issued = 0;
+    const tokens = await startServer((_record, _req, res) => {
+      res
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ access_token: 'token-' + ++issued, expires_in: 3600 }));
+    });
+    const client = createClient(
+      {
+        url: origin.url + '/legacy',
+        headers: apiKeyHeader,
+        auth: {
+          type: 'oauth',
+          grantType: 'password',
+          username: 'reader',
+          password: 'local-only',
+          tokenUrl: tokens.url,
+        },
+      },
+      300000,
+    );
+
+    await client.initialize();
+    expect(request.mock.calls.find(([m]) => m.method === 'initialize')?.[2]?.timeout).toBe(300000);
+    expect(origin.requests[0].headers).toMatchObject({
+      ...apiKeyHeader,
+      authorization: 'Bearer token-1',
+    });
+    vi.useFakeTimers({ now: Date.now() + 3_600_000, toFake: ['Date'] });
+    await expect(client.callTool('echo', { message: 'renewed' })).resolves.toMatchObject({
+      content: '[{"type":"text","text":"renewed"}]',
+    });
+    expect(tokens.requests).toHaveLength(2);
+    expect(Object.fromEntries(new URLSearchParams(tokens.requests[1].body))).toEqual({
+      grant_type: 'password',
+      username: 'reader',
+      password: 'local-only',
+    });
+    const call = origin.requests.find((r) => r.body && JSON.parse(r.body).method === 'tools/call');
+    expect(call?.headers).toMatchObject({ ...apiKeyHeader, authorization: 'Bearer token-2' });
+  });
+
+  it.each(['metadata', 'token'])(
+    'rejects a redirect during OAuth %s discovery or exchange',
+    async (phase) => {
+      const destination = await startServer((_, _req, res) => {
+        res.writeHead(403).end();
+      });
+      const origin = await startServer((record, _req, res) => {
+        if (phase === 'token' && record.method === 'GET') {
+          res
+            .writeHead(200, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ token_endpoint: origin.url + '/token' }));
+        } else {
+          res.writeHead(307, { location: destination.url }).end();
+        }
+      });
+      const client = createClient({
+        url: origin.url,
+        auth: { type: 'oauth', clientId: 'reader', clientSecret: 'local-secret' },
+      });
+      await expect(client.initialize()).rejects.toThrow('Failed to connect to MCP server');
+      expect(origin.requests[0].path).toBe('/.well-known/oauth-authorization-server');
+      if (phase === 'token') {
+        const exchange = origin.requests.find((req) => req.path === '/token');
+        expect(new URLSearchParams(exchange?.body).get('client_secret')).toBe('local-secret');
+      }
+      expect(destination.requests).toEqual([]);
+    },
+  );
+
   it.each([307, 308])(
     'does not send credentials or bodies to another origin after a %i',
     async (status) => {
@@ -90,20 +254,20 @@ describe('MCP client HTTP redirects', () => {
       const origin = await startServer((_record, _request, response) => {
         response.writeHead(status, { location: `${destination.url}/mcp` }).end();
       });
-      const client = createClient(`${origin.url}/mcp`);
+      const client = createClient({ url: origin.url + '/mcp', headers: credentials });
 
       await expect(client.initialize()).rejects.toThrow('Failed to connect to MCP server');
 
       expect(client.hasInitialized).toBe(false);
       const initialize = origin.requests.find((request) => request.method === 'POST');
-      expect(initialize?.headers['x-api-key']).toBe(apiKey);
+      expect(initialize?.headers).toMatchObject(credentials);
       expect(JSON.parse(initialize!.body)).toMatchObject({ method: 'initialize' });
       // Promptfoo also tries the SSE transport after Streamable HTTP fails.
       expect(origin.requests).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             method: 'GET',
-            headers: expect.objectContaining({ 'x-api-key': apiKey }),
+            headers: expect.objectContaining(credentials),
           }),
         ]),
       );
@@ -111,16 +275,21 @@ describe('MCP client HTTP redirects', () => {
     },
   );
 
+  const bearer = {
+    auth: { type: 'bearer', token: '{{REDIRECT_TOKEN}}' } as const,
+    authorization: 'Bearer static-token',
+  };
   it.each([
-    { name: 'a direct endpoint', status: undefined },
-    { name: 'a same-origin 307 redirect', status: 307 },
-    { name: 'a same-origin 308 redirect', status: 308 },
-  ])('initializes and calls tools through $name', async ({ status }) => {
-    const server = new McpServer({ name: 'redirect-test', version: '1.0.0' });
-    mcpServers.push(server);
-    server.registerTool('echo', { inputSchema: { message: z.string() } }, async ({ message }) => ({
-      content: [{ type: 'text', text: message }],
-    }));
+    {
+      name: 'a direct endpoint',
+      status: undefined,
+      auth: { type: 'basic', username: 'user', password: 'pass' } as const,
+      authorization: 'Basic dXNlcjpwYXNz',
+    },
+    { name: 'a same-origin 307 redirect', status: 307, ...bearer },
+    { name: 'a same-origin 308 redirect', status: 308, ...bearer },
+  ])('initializes and calls tools through $name', async ({ status, auth, authorization }) => {
+    const server = createEchoServer();
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => 'redirect-test-session',
       enableJsonResponse: true,
@@ -140,9 +309,15 @@ describe('MCP client HTTP redirects', () => {
         );
       }
     });
-    const client = createClient(`${origin.url}/${status ? 'redirect' : 'mcp'}`);
+    const client = createClient({
+      url: origin.url + (status ? '/redirect' : '/mcp'),
+      auth,
+      headers: apiKeyHeader,
+    });
 
-    await client.initialize();
+    await cliState.withEnvFileOverrides({ REDIRECT_TOKEN: 'static-token' }, () =>
+      client.initialize(),
+    );
     expect(client.getAllTools()).toEqual([expect.objectContaining({ name: 'echo' })]);
     const result = await client.callTool('echo', { message: 'local-private-tool-input' });
     expect(result).toMatchObject({
@@ -153,7 +328,8 @@ describe('MCP client HTTP redirects', () => {
         request.path === '/mcp' && request.body && JSON.parse(request.body).method === 'tools/call',
     );
     expect(toolCall?.headers).toMatchObject({
-      'x-api-key': apiKey,
+      ...apiKeyHeader,
+      authorization,
       'mcp-session-id': 'redirect-test-session',
     });
     expect(JSON.parse(toolCall!.body)).toMatchObject({

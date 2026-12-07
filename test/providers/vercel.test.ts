@@ -14,6 +14,7 @@ import {
   VercelAiProvider,
 } from '../../src/providers/vercel';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
+import { scheduledCalls } from '../scheduler/scheduledCalls';
 import { mockProcessEnv } from '../util/utils';
 
 const createFreshTextResult = () => ({
@@ -515,6 +516,32 @@ describe('VercelAiProvider', () => {
   });
 
   describe('callApi() - streaming', () => {
+    describe('scheduled streams', () => {
+      const { invoke } = scheduledCalls();
+
+      it('recovers a rate limit from an established Vercel stream', async () => {
+        const { streamText } = await import('ai');
+        vi.mocked(streamText)
+          .mockReturnValueOnce({
+            fullStream: [
+              { type: 'text-delta', text: 'Partial' },
+              { type: 'error', error: new Error('Rate limit exceeded') },
+            ],
+          } as any)
+          .mockReturnValueOnce({
+            ...createFreshTextResult(),
+            fullStream: [{ type: 'text-delta', text: 'recovered' }],
+          } as any);
+        const provider = new VercelAiProvider('fixture/model', {
+          config: { streaming: true, maxRetries: 1 },
+        });
+        const result = await invoke(provider);
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBe('recovered');
+        expect(streamText).toHaveBeenCalledTimes(2);
+      });
+    });
+
     it.each(['Stream failed', undefined, null, false, 0, ''])(
       'finishes native SDK spans after an in-band stream error: %s',
       async (error) => {

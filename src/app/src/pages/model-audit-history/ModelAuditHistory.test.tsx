@@ -1,330 +1,147 @@
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useModelAuditConfigStore, useModelAuditHistoryStore } from '../model-audit/stores';
-import ModelAuditHistory from './ModelAuditHistory';
+import { useModelAuditHistoryStore } from '@app/pages/model-audit/stores';
+import { mockCallApiRoutes } from '@app/tests/apiMocks';
+import {
+  expectEmptySetup,
+  installation,
+  listQuery,
+  openViewer,
+  resetViewer,
+  savedScan,
+  setDraft,
+} from '@app/tests/modelAudit';
+import { act, cleanup, screen, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
 
-vi.mock('../model-audit/stores');
-
-const mockNavigate = vi.fn();
-vi.mock('react-router', async () => {
-  const actual = await vi.importActual('react-router');
-  return {
-    ...actual,
-    useNavigate: () => mockNavigate,
-  };
+vi.mock('@app/utils/api');
+afterEach(resetViewer);
+const history = '/model-audits';
+const list = (url: string) => listQuery(url)?.sort === 'createdAt';
+const clean = savedScan();
+const failed = savedScan({
+  id: 'scan-abc-2025-12-06T10:30:45',
+  name: 'Parser scan',
+  hasErrors: true,
+  totalChecks: 7,
+  passedChecks: 6,
+  failedChecks: 1,
+  results: { ...clean.results, failed_checks: 1 },
 });
 
-const createMockScan = (id: string, name: string, hasErrors: boolean = false) => ({
-  id,
-  createdAt: Date.now(),
-  updatedAt: Date.now(),
-  name,
-  modelPath: '/test/model.bin',
-  hasErrors,
-  results: {
-    path: '/test',
-    success: true,
-    issues: [],
-  },
-  totalChecks: 5,
-  passedChecks: hasErrors ? 3 : 5,
-  failedChecks: hasErrors ? 2 : 0,
+it('opens the selected scan from its history row, including failures without individual issues', async () => {
+  mockCallApiRoutes([
+    { path: list, response: { scans: [clean, failed], total: 2 }, repeat: true },
+    {
+      path: (url) => decodeURIComponent(url) === `/model-audit/scans/${failed.id}`,
+      response: failed,
+    },
+  ]);
+  const { user, router } = openViewer(history);
+  expect(await screen.findByRole('row', { name: /Weights/ })).toHaveTextContent('Clean');
+  const row = screen.getByRole('row', { name: /Parser scan/ });
+  expect(row).toHaveTextContent('Issues Found');
+  expect(row).toHaveTextContent(/6\s*\/\s*7/);
+  await user.click(within(row).getByText('Parser scan'));
+  expect(decodeURIComponent(router.state.location.pathname)).toBe(`/model-audit/${failed.id}`);
+  expect(await screen.findByRole('heading', { name: 'Parser scan' })).toBeVisible();
+  expect(screen.getByText('No issue rows returned')).toBeVisible();
 });
 
-describe('ModelAuditHistory', () => {
-  const mockUseHistoryStore = vi.mocked(useModelAuditHistoryStore);
-  const mockUseConfigStore = vi.mocked(useModelAuditConfigStore);
-  const mockFetchHistoricalScans = vi.fn();
-  const mockFetchHistoricalScanRange = vi.fn();
-  const mockDeleteHistoricalScan = vi.fn();
-  const mockSetSortModel = vi.fn();
-  const mockStartNewScan = vi.fn();
+it('offers setup when history is empty and clears a draft through the toolbar', async () => {
+  mockCallApiRoutes([{ path: list, response: { scans: [], total: 0 } }, installation]);
+  setDraft();
+  const { user, router } = openViewer(history);
+  await screen.findByText('No scan history found');
+  expect(screen.getByRole('link', { name: 'New Scan' })).toHaveAttribute(
+    'href',
+    '/model-audit/setup',
+  );
+  await user.click(screen.getByRole('button', { name: 'New Scan' }));
+  await expectEmptySetup();
+  expect(router.state.location.pathname).toBe('/model-audit/setup');
+});
 
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
+it('shows the history request failure instead of the first-scan prompt', async () => {
+  mockCallApiRoutes([{ path: list, status: 503 }]);
+  openViewer(history);
+  expect(await screen.findByText('Failed to fetch historical scans')).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Error loading history' })).toBeVisible();
+  expect(screen.queryByText('No scan history found')).not.toBeInTheDocument();
+});
 
-  const getDefaultHistoryState = () => ({
-    historicalScans: [],
-    isLoadingHistory: false,
-    historyError: null,
-    totalCount: 0,
-    pageSize: 25,
-    sortModel: [{ field: 'createdAt', sort: 'desc' as const }],
-    fetchHistoricalScans: mockFetchHistoricalScans,
-    fetchHistoricalScanRange: mockFetchHistoricalScanRange,
-    fetchScanById: vi.fn(),
-    deleteHistoricalScan: mockDeleteHistoricalScan,
-    setSortModel: mockSetSortModel,
-  });
+it('hides stale rows, cancels the first page on exit and reloads an empty history', async () => {
+  useModelAuditHistoryStore.setState({ historicalScans: [clean], totalCount: 0 });
+  const api = mockCallApiRoutes([{ path: list, response: { scans: [], total: 0 }, repeat: true }]);
+  openViewer(history);
+  expect(screen.queryByText('Weights')).not.toBeInTheDocument();
+  expect(screen.queryByText('No scan history found')).not.toBeInTheDocument();
+  const [url, options] = api.mock.calls[0];
+  expect(listQuery(url)).toEqual({ offset: 0, limit: 25, sort: 'createdAt', order: 'desc' });
+  cleanup();
+  expect(options?.signal?.aborted).toBe(true);
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockFetchHistoricalScanRange.mockResolvedValue({ scans: [], offset: 0, total: 0 });
-    mockUseHistoryStore.mockReturnValue(getDefaultHistoryState() as any);
-    mockUseConfigStore.mockImplementation((selector: any) =>
-      selector({ startNewScan: mockStartNewScan }),
-    );
-  });
+  openViewer(history);
+  expect(await screen.findByText('No scan history found')).toBeVisible();
+});
 
-  const renderComponent = () => {
-    return render(
-      <TooltipProvider delayDuration={0}>
-        <MemoryRouter>
-          <ModelAuditHistory />
-        </MemoryRouter>
-      </TooltipProvider>,
-    );
-  };
+it('deletes only the confirmed unnamed scan and stays in history', async () => {
+  const remaining = [clean, savedScan({ id: 'one', name: null })];
+  const scans = [...remaining, savedScan({ id: 'two', name: null })];
+  const api = mockCallApiRoutes([
+    { path: list, response: { scans, total: 3 }, repeat: true },
+    { method: 'DELETE', path: '/model-audit/scans/two', response: {} },
+    { path: list, response: { scans: remaining, total: 2 }, repeat: true },
+  ]);
+  const { user, router } = openViewer(history);
+  await user.click(await screen.findByRole('button', { name: 'Delete Weights' }));
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+  expect(api.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+  await user.click(screen.getByRole('button', { name: 'Delete Unnamed scan two' }));
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(screen.queryByText('two')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Delete Unnamed scan one' })).toBeVisible();
+  expect(screen.getByText('Weights')).toBeVisible();
+  expect(router.state.location.pathname).toBe(history);
+  expect(api).toHaveBeenCalledWith(
+    '/model-audit/scans/two',
+    expect.objectContaining({ method: 'DELETE' }),
+  );
+});
 
-  it('should render the history page with New Scan button', () => {
-    renderComponent();
-
-    // Should have at least one "New Scan" button (toolbar + possibly empty state)
-    expect(screen.getAllByText('New Scan').length).toBeGreaterThanOrEqual(1);
-  });
-
-  it('should fetch historical scans on mount', async () => {
-    renderComponent();
-
-    await waitFor(() => {
-      expect(mockFetchHistoricalScans).toHaveBeenCalled();
-    });
-  });
-
-  it('should display loading state', () => {
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      isLoadingHistory: true,
-    } as any);
-
-    renderComponent();
-
-    // DataTable shows loading overlay with spinner
-    const spinner = document.querySelector('.animate-spin');
-    expect(spinner).toBeInTheDocument();
-  });
-
-  it('should display error alert when there is an error', () => {
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      historyError: 'Failed to load history',
-    } as any);
-
-    renderComponent();
-
-    expect(screen.getByText('Error loading history')).toBeInTheDocument();
-    expect(screen.getByText('Failed to load history')).toBeInTheDocument();
-  });
-
-  it('should display scans in the data grid', () => {
-    const mockScans = [createMockScan('1', 'Scan 1'), createMockScan('2', 'Scan 2', true)];
-
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      historicalScans: mockScans,
-      totalCount: 2,
-    } as any);
-
-    renderComponent();
-
-    expect(screen.getByText('Scan 1')).toBeInTheDocument();
-    expect(screen.getByText('Scan 2')).toBeInTheDocument();
-  });
-
-  it('labels icon-only scan actions', () => {
-    const mockScans = [createMockScan('1', 'Scan 1')];
-
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      historicalScans: mockScans,
-      totalCount: 1,
-    } as any);
-
-    renderComponent();
-
-    expect(screen.getByRole('button', { name: 'Delete Scan 1' })).toBeInTheDocument();
-  });
-
-  it('distinguishes delete actions for unnamed scans', () => {
-    const mockScans = [createMockScan('unnamed-1', '')];
-
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      historicalScans: mockScans,
-      totalCount: 1,
-    } as any);
-
-    renderComponent();
-
-    expect(
-      screen.getByRole('button', { name: 'Delete Unnamed scan unnamed-1' }),
-    ).toBeInTheDocument();
-  });
-
-  it('should not render stale scans when the API reports zero total scans', () => {
-    const staleScans = [createMockScan('stale', 'Stale Scan')];
-
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      historicalScans: staleScans,
-      totalCount: 0,
-    } as any);
-
-    renderComponent();
-
-    expect(screen.queryByText('Stale Scan')).not.toBeInTheDocument();
-    expect(screen.getByText('No data found')).toBeInTheDocument();
-  });
-
-  it('should have New Scan button in toolbar', async () => {
-    renderComponent();
-
-    // Verify the New Scan button is rendered in the toolbar
-    await waitFor(() => {
-      const newScanButtons = screen.getAllByText('New Scan');
-      expect(newScanButtons.length).toBeGreaterThanOrEqual(1);
-      // Verify at least one is inside a clickable element
-      expect(newScanButtons[0].closest('button, a')).not.toBeNull();
-    });
-  });
-
-  it('should reset the draft before navigating to a new scan', async () => {
-    const user = userEvent.setup();
-
-    renderComponent();
-
-    await user.click(screen.getAllByText('New Scan')[0]);
-
-    expect(mockStartNewScan).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith('/model-audit/setup');
-  });
-
-  it('should navigate to scan details when row is clicked', async () => {
-    const user = userEvent.setup();
-    const mockScans = [createMockScan('scan-123', 'Test Scan')];
-
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      historicalScans: mockScans,
-      totalCount: 1,
-    } as any);
-
-    renderComponent();
-
-    // Click on the row (the scan name is in the row)
-    const scanNameCell = screen.getByText('Test Scan');
-    const row = scanNameCell.closest('[data-rowindex]');
-    if (row) {
-      await user.click(row);
-      expect(mockNavigate).toHaveBeenCalledWith('/model-audit/scan-123');
-    } else {
-      // Fallback: verify the scan name is rendered correctly
-      expect(scanNameCell).toBeInTheDocument();
-    }
-  });
-
-  it('should show empty state when no scans exist', () => {
-    renderComponent();
-
-    expect(screen.getByText('No scan history found')).toBeInTheDocument();
-    expect(
-      screen.getByText('Run your first model security scan to see results here'),
-    ).toBeInTheDocument();
-  });
-
-  it('should display status chips correctly', () => {
-    const mockScans = [
-      createMockScan('1', 'Clean Scan', false),
-      createMockScan('2', 'Issues Scan', true),
-    ];
-
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      historicalScans: mockScans,
-      totalCount: 2,
-    } as any);
-
-    renderComponent();
-
-    // Should show Clean and Issues Found chips
-    expect(screen.getByText('Clean')).toBeInTheDocument();
-    expect(screen.getByText('Issues Found')).toBeInTheDocument();
-  });
-
-  it('should show issues found for persisted failed-check-only scans', () => {
-    const failedChecksOnly = {
-      ...createMockScan('failed', 'Failed Checks Only', true),
-      failedChecks: 1,
-      results: {
-        path: '/test',
-        success: true,
-        issues: [],
-        failed_checks: 1,
-        checks: [{ name: 'pickle', status: 'failed', message: 'Check failed' }],
-      },
-    };
-
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      historicalScans: [failedChecksOnly],
-      totalCount: 1,
-    } as any);
-
-    renderComponent();
-
-    expect(screen.getByText('Issues Found')).toBeInTheDocument();
-    expect(screen.queryByText('Clean')).not.toBeInTheDocument();
-  });
-
-  it('should request server-supported sorts for status and checks columns', async () => {
-    const user = userEvent.setup();
-    const mockScans = [
-      createMockScan('1', 'Clean Scan', false),
-      createMockScan('2', 'Issues Scan', true),
-    ];
-
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      historicalScans: mockScans,
-      totalCount: 2,
-    } as any);
-
-    renderComponent();
-
-    await user.click(screen.getByRole('columnheader', { name: 'Status' }));
-    expect(mockSetSortModel).toHaveBeenLastCalledWith([{ field: 'hasErrors', sort: 'asc' }]);
-
-    await user.click(screen.getByRole('columnheader', { name: 'Checks' }));
-    expect(mockSetSortModel).toHaveBeenLastCalledWith([
-      { field: 'totalChecks', sort: expect.stringMatching(/^(asc|desc)$/) },
+it.each([
+  ['Status', 'hasErrors', 'asc'],
+  ['Checks', 'totalChecks', 'desc'],
+])(
+  'requests a sorted range for %s and remembers the order on return',
+  async (column, field, order) => {
+    const first = savedScan({ totalChecks: 12 });
+    const added = savedScan({ id: 'third', name: 'Upload', hasErrors: true, totalChecks: 1 });
+    // A new scan can enter the count between the list and count queries.
+    const api = mockCallApiRoutes([
+      { path: list, response: { scans: [failed, first], total: 3 }, repeat: true },
     ]);
-  });
-
-  it('should let server virtualization reload rows after sorting without duplicate bootstrap fetches', async () => {
-    const user = userEvent.setup();
-    const mockScans = [
-      createMockScan('1', 'Clean Scan', false),
-      createMockScan('2', 'Issues Scan', true),
-    ];
-
-    mockUseHistoryStore.mockReturnValue({
-      ...getDefaultHistoryState(),
-      historicalScans: mockScans,
-      totalCount: 2,
-    } as any);
-
-    renderComponent();
-
-    await waitFor(() => expect(mockFetchHistoricalScans).toHaveBeenCalledTimes(1));
-    mockFetchHistoricalScans.mockClear();
-
-    await user.click(screen.getByRole('columnheader', { name: 'Status' }));
-
-    expect(mockSetSortModel).toHaveBeenLastCalledWith([{ field: 'hasErrors', sort: 'asc' }]);
-    expect(mockFetchHistoricalScans).not.toHaveBeenCalled();
-  });
-});
+    const { user, router } = openViewer(history);
+    const names = () =>
+      screen.getAllByText(/^(Parser scan|Weights|Upload)$/).map((el) => el.textContent);
+    await screen.findByText('Parser scan');
+    expect(names()).toEqual(['Parser scan', 'Weights']);
+    const sorted = {
+      path: (url: string) => {
+        const query = listQuery(url);
+        return query?.sort === field && query.order === order && query.offset === 0;
+      },
+      response: { scans: [first, failed, added], total: 3 },
+      repeat: true,
+    };
+    mockCallApiRoutes([sorted, installation, sorted]);
+    await user.click(screen.getByRole('columnheader', { name: column }));
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(sorted.path(api.mock.calls[0][0])).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'New Scan' }));
+    await act(async () => {
+      await router.navigate(-1);
+    });
+    await screen.findByText('Upload');
+    expect(names()).toEqual(['Weights', 'Parser scan', 'Upload']);
+  },
+);

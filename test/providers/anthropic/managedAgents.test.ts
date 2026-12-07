@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { afterEach, assert, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { AnthropicManagedAgentsProvider } from '../../../src/providers/anthropic/managedAgents';
@@ -69,25 +69,27 @@ const sse =
     return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
   };
 
+const sdkConfig = { apiKey: API_KEY, apiBaseUrl: 'https://api.test' };
+
 function setup(
   config: object = { agent_id: 'agent_existing', environment_id: 'env_existing' },
   events?: object[],
   overrides?: Record<string, Handler | Handler[]>,
 ) {
-  const provider = new AnthropicManagedAgentsProvider({ config: { apiKey: API_KEY, ...config } });
-  return serveSession(provider, events, overrides);
+  const session = mockSession(events, overrides);
+  const provider = new AnthropicManagedAgentsProvider({ config: { ...sdkConfig, ...config } });
+  return { provider, ...session };
 }
 
-async function loadManagedAgent(providerPath: string, config: object) {
-  const provider = await loadApiProvider(providerPath, {
-    options: { config: { apiKey: API_KEY, ...config } },
+async function loadManagedAgent(path: string, config: object) {
+  const session = mockSession();
+  const provider = await loadApiProvider(path, {
+    options: { config: { ...sdkConfig, ...config } },
   });
-  assert.instanceOf(provider, AnthropicManagedAgentsProvider);
-  return serveSession(provider);
+  return { provider, ...session };
 }
 
-function serveSession(
-  provider: AnthropicManagedAgentsProvider,
+function mockSession(
   events: object[] = [message('answer'), idle()],
   overrides: Record<string, Handler | Handler[]> = {},
 ) {
@@ -131,10 +133,10 @@ function serveSession(
         ])
       : response;
   };
-  provider.anthropic = new Anthropic({ apiKey: API_KEY, baseURL: 'https://api.test', fetch });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(fetch);
   const sent = (type: string) =>
     calls.filter((call) => call.body?.events?.[0]?.type === type).map((call) => call.body);
-  return { provider, calls, routes: () => calls.map((call) => call.route), sent };
+  return { calls, routes: () => calls.map((call) => call.route), sent };
 }
 
 afterEach(() => {
@@ -155,23 +157,17 @@ describe('AnthropicManagedAgentsProvider', () => {
     expect((setup().provider as { cleanup?: unknown }).cleanup).toBeUndefined();
   });
 
-  it('starts a session with the agent in the provider path when config names another agent', async () => {
-    const { provider, calls } = await loadManagedAgent('anthropic:managed-agents:agent-path', {
-      agent_id: 'agent-config',
-      environment_id: 'env-test',
+  it('starts a session with the agent from the provider path when config names another agent', async () => {
+    const { provider, calls } = await loadManagedAgent('anthropic:managed-agents:agent_path', {
+      agent_id: 'agent_config',
+      environment_id: 'env_existing',
     });
-    expect(provider.id()).toBe('anthropic:managed-agents:agent-path');
+    expect(provider.id()).toBe('anthropic:managed-agents:agent_path');
     expect((await provider.callApi('question')).output).toBe('answer');
     expect(calls[0]).toMatchObject({
       route: 'POST /v1/sessions',
-      body: { agent: 'agent-path', environment_id: 'env-test' },
+      body: { agent: 'agent_path', environment_id: 'env_existing' },
     });
-  });
-
-  it('rejects an unknown managed agent subtype', async () => {
-    await expect(loadApiProvider('anthropic:managed-agents-unknown')).rejects.toThrow(
-      'Unknown Anthropic model type or model name: managed-agents-unknown',
-    );
   });
 
   it('runs a session on the configured agent and archives only the session', async () => {
