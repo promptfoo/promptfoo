@@ -2140,12 +2140,19 @@ describe('ClaudeCodeSDKProvider', () => {
             ...startTask('local_workflow', 'run-wf'),
             turnResult('Workflow launched'),
             {
-              ...turnResult('', 'run-wf'),
+              type: 'result',
               subtype: 'error_max_budget_usd',
-              result: undefined,
+              session_id: 'main-session',
+              usage: createMockUsage(10, 10),
+              total_cost_usd: 0.02,
+              duration_ms: 100,
+              duration_api_ms: 80,
               is_error: true,
               num_turns: 0,
-            } as Partial<SDKMessage>,
+              permission_denials: [],
+              errors: [],
+              origin: { kind: 'task-notification', runId: 'run-wf' },
+            },
           ]);
 
           expect(result.error).toBe('Claude Agent SDK call failed: error_max_budget_usd');
