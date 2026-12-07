@@ -29,7 +29,7 @@ npm install -g promptfoo
 promptfoo init --example getting-started
 ```
 
-Also available via `brew install promptfoo` or `npx promptfoo@latest`. npm and npx require Node.js 22.22.0 or newer; npx downloads and caches the package if it is not already available.
+Also available via `brew install promptfoo` or `npx promptfoo@latest`. npm and npx require Node.js 22.x from 22.22.2, 24.x from 24.15.0, or 26 or later; npx downloads and caches the package if it is not already available.
 
 Most LLM providers require an API key. Set yours as an environment variable:
 
