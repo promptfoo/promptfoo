@@ -40,6 +40,7 @@ import traceback
 
 _tracer = None
 _tracing_enabled = False
+_worker_loop = None
 
 
 def _init_tracing():
@@ -173,9 +174,23 @@ def get_callable(module, method_name):
 def call_method(method_callable, args):
     """Call the method, handling both sync and async functions."""
     if inspect.iscoroutinefunction(method_callable):
+        if _worker_loop is not None:
+            return _worker_loop.run_until_complete(method_callable(*args))
         return asyncio.run(method_callable(*args))
     else:
         return method_callable(*args)
+
+
+async def _shutdown_async_work():
+    """Finish worker-owned asynchronous work before closing its event loop."""
+    pending = asyncio.all_tasks() - {asyncio.current_task()}
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    loop = asyncio.get_running_loop()
+    await loop.shutdown_asyncgens()
+    await loop.shutdown_default_executor()
 
 
 def _truncate_body(text, max_length=4096):
@@ -322,6 +337,7 @@ def _traced_call(method_callable, args, function_name):
 
 
 def main():
+    global _worker_loop
     if len(sys.argv) < 3:
         print(
             "Usage: persistent_wrapper.py <script_path> <function_name>",
@@ -349,7 +365,20 @@ def main():
     # mid-line during import (same rationale as the \nDONE| signals below).
     print("\nREADY", flush=True)
 
-    # Main loop - wait for commands
+    # Async clients and tasks belong to one loop for the lifetime of this worker.
+    _worker_loop = asyncio.new_event_loop()
+    try:
+        _read_commands(user_module, function_name)
+    finally:
+        try:
+            _worker_loop.run_until_complete(_shutdown_async_work())
+        finally:
+            _worker_loop.close()
+            _worker_loop = None
+
+
+def _read_commands(user_module, function_name):
+    """Read commands while the worker's event loop remains available."""
     while True:
         try:
             line = sys.stdin.readline()
