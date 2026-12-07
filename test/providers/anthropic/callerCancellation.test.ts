@@ -71,6 +71,7 @@ describe('Anthropic caller cancellation', () => {
   it('retains completed SDK request usage when a continuation is cancelled', async () => {
     const provider = createProvider();
     const controller = new AbortController();
+    const reason = new Error('pause the continuation');
     const failure = new APIUserAbortError();
     const partial = {
       id: 'msg_partial',
@@ -86,7 +87,7 @@ describe('Anthropic caller cancellation', () => {
       .spyOn(provider.anthropic.messages, 'create')
       .mockResolvedValueOnce(partial)
       .mockImplementationOnce(() => {
-        controller.abort(new Error('pause the continuation'));
+        controller.abort(reason);
         return Promise.reject(failure) as ReturnType<typeof provider.anthropic.messages.create>;
       });
 
@@ -94,7 +95,7 @@ describe('Anthropic caller cancellation', () => {
       abortSignal: controller.signal,
     });
 
-    expect(result.error).toBe(`API call error: ${failure.message}`);
+    expect(result.error).toBe(`API call error: ${reason.message}`);
     expect(result.output).toBeUndefined();
     expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 5, total: 15 });
     expect(result.cost).toBeGreaterThan(0);
