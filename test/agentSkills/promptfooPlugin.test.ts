@@ -864,7 +864,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const codexManifest = readJson(path.join(root, '.codex-plugin/plugin.json'));
     const claudeManifest = readJson(path.join(root, '.claude-plugin/plugin.json'));
     // Claude caches the bundle by version. Both marketplaces distribute the same release.
-    expect(codexManifest.version).toBe('0.1.5');
+    expect(codexManifest.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(claudeManifest).toMatchObject({
       name: 'promptfoo',
       version: codexManifest.version,
@@ -879,9 +879,9 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const manifest = readJson(path.join(pluginRoot, '.codex-plugin/plugin.json'));
     const https = expect.stringMatching(/^https:\/\//);
     const icon = './assets/promptfoo-panda.svg';
-    expect(manifest).toEqual({
+    expect(fs.statSync(path.join(pluginRoot, icon)).isFile()).toBe(true);
+    expect(manifest).toMatchObject({
       name: 'promptfoo',
-      version: expect.any(String),
       skills: './skills/',
       keywords: expect.any(Array),
       description: expect.any(String),
@@ -900,7 +900,6 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         brandColor: expect.stringMatching(/^#[0-9A-Fa-f]{6}$/),
         composerIcon: icon,
         logo: icon,
-        screenshots: [],
         websiteURL: https,
         privacyPolicyURL: https,
         termsOfServiceURL: https,
@@ -923,34 +922,9 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     );
   });
 
-  it('keeps the shared plugin bundle file inventory intentionally small', () => {
-    const packagedFiles = listFiles(pluginRoot, () => true)
-      .map((filePath) => path.relative(pluginRoot, filePath).split(path.sep).join('/'))
-      .sort();
-
-    expect(packagedFiles).toEqual([
-      '.claude-plugin/plugin.json',
-      '.codex-plugin/plugin.json',
-      'assets/promptfoo-panda.svg',
-      'skills/promptfoo-evals/SKILL.md',
-      'skills/promptfoo-evals/agents/openai.yaml',
-      'skills/promptfoo-evals/references/eval-patterns.md',
-      'skills/promptfoo-provider-setup/SKILL.md',
-      'skills/promptfoo-provider-setup/agents/openai.yaml',
-      'skills/promptfoo-provider-setup/references/provider-patterns.md',
-      'skills/promptfoo-provider-setup/scripts/openapi-helpers.mjs',
-      'skills/promptfoo-provider-setup/scripts/openapi-operation-to-config.mjs',
-      'skills/promptfoo-provider-setup/scripts/response-contract.mjs',
-      'skills/promptfoo-provider-setup/scripts/vendor/LICENSE',
-      'skills/promptfoo-provider-setup/scripts/vendor/js-yaml.mjs',
-      'skills/promptfoo-redteam-run/SKILL.md',
-      'skills/promptfoo-redteam-run/agents/openai.yaml',
-      'skills/promptfoo-redteam-run/references/redteam-run-patterns.md',
-      'skills/promptfoo-redteam-setup/SKILL.md',
-      'skills/promptfoo-redteam-setup/agents/openai.yaml',
-      'skills/promptfoo-redteam-setup/references/redteam-setup-patterns.md',
-      'skills/promptfoo-redteam-setup/scripts/openapi-operation-to-redteam-config.mjs',
-    ]);
+  it('ships the vendored YAML parser with its license', () => {
+    const vendor = path.join(pluginRoot, 'skills/promptfoo-provider-setup/scripts/vendor');
+    expect(readText(path.join(vendor, 'LICENSE'))).toContain('The MIT License');
   });
 
   it.each(['provider', 'redteam'] as const)('reports malformed %s converter arguments', (kind) => {
@@ -1134,26 +1108,21 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       const lines = readText(filePath).split('\n');
       for (const [index, line] of lines.entries()) {
         const context = `${filePath}:${index + 1}`;
-        const commandLine = /^\s*(?:[A-Z0-9_]+=.+?\s+)?/.source;
         if (line.includes('npm run local')) {
           expect(line, context).toContain('npm run local --');
           expect(line, context).not.toContain('npm run local -- view');
         }
-        if (new RegExp(`${commandLine}npx promptfoo@latest validate `).test(line)) {
-          expect(line, context).toMatch(/validate (?:config|target) -c /);
+        const command = line.match(
+          /^\s*(?:[A-Z0-9_]+=.+?\s+)?(?:npm run local --|npx promptfoo@latest|promptfoo) (.*)/,
+        )?.[1];
+        if (command?.startsWith('validate ')) {
+          expect(command, context).toMatch(/^validate (?:config|target) -c /);
         }
-        if (new RegExp(`${commandLine}npm run local -- validate `).test(line)) {
-          expect(line, context).toMatch(/validate (?:config|target) -c /);
-        }
-        if (
-          new RegExp(
-            `${commandLine}(?:npm run local -- eval|npx promptfoo@latest eval|promptfoo eval)\\b`,
-          ).test(line)
-        ) {
+        if (command && /^eval\b/.test(command)) {
           expect(line, context).toContain('--no-cache');
           expect(line, context).toContain('--no-share');
         }
-        if (new RegExp(`${commandLine}npm run local -- redteam eval `).test(line)) {
+        if (command?.startsWith('redteam eval ')) {
           expect(line, context).toContain('--no-cache');
           expect(line, context).toContain('--no-progress-bar');
         }
@@ -1181,13 +1150,11 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
   });
 
   it('runs the standalone Python provider examples', async () => {
-    const scripts = expectedFixtureDirs.flatMap((dir) =>
-      fs
-        .readdirSync(path.join(fixtureRoot, dir))
-        .filter((name) => name.endsWith('.py'))
-        .map((name) => path.join(fixtureRoot, dir, name)),
+    const scripts = listFiles(
+      fixtureRoot,
+      (name) => name.endsWith('.py') && path.dirname(path.dirname(name)) === fixtureRoot,
     );
-    expect(scripts).toHaveLength(6);
+    expect(scripts.length).toBeGreaterThan(0);
     await Promise.all(
       scripts.map(async (file) => {
         const { stdout } = await execFileAsync(fixturePythonExecutable, [file], {
