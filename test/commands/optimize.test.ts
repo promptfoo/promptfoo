@@ -44,7 +44,7 @@ beforeEach(() => {
   );
   vi.spyOn(logger, 'info');
   vi.spyOn(logger, 'error');
-  vi.spyOn(telemetry, 'record');
+  vi.spyOn(telemetry, 'record').mockImplementation(() => {});
 });
 
 afterEach(() => {
