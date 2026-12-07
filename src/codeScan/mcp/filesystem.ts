@@ -146,6 +146,11 @@ export function startFilesystemMcpServer(rootDir: string, checkout = rootDir): C
       logger.debug(`MCP server stderr: ${message.trim()}`);
     });
 
+    // A queued write may fail after the bridge disconnects and the child exits.
+    mcpProcess.stdin?.on('error', (error) => {
+      logger.debug(`MCP server input error: ${error.message}`);
+    });
+
     // Handle process errors
     mcpProcess.on('error', (error) => {
       logger.error(`MCP server process error: ${error.message}`);

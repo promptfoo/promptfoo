@@ -21,6 +21,7 @@ async function setup() {
   );
   await bridge.connect();
   return {
+    bridge,
     write,
     response,
     socket,
@@ -34,6 +35,32 @@ async function setup() {
 }
 
 describe('read-only code scan transport', () => {
+  it('drops pending responses and stops forwarding requests after disconnect', async () => {
+    const { bridge, fromServer, request, write, response } = await setup();
+    request({ id: 1, method: 'tools/list' });
+    const pending = JSON.parse(write.mock.calls[0][0]).id;
+    await bridge.disconnect();
+    request({ id: 1, method: 'tools/list' });
+    fromServer({ id: pending, result: { tools: [] } });
+    fromServer({ id: 2, method: 'ping' });
+    expect(write).toHaveBeenCalledOnce();
+    expect(response).not.toHaveBeenCalled();
+
+    await bridge.connect();
+    request({ id: 1, method: 'tools/list' });
+    expect(write).toHaveBeenCalledTimes(2);
+    const fresh = JSON.parse(write.mock.calls[1][0]).id;
+    fromServer({ id: pending, result: { tools: [{ name: 'read_text_file' }] } });
+    fromServer({ id: fresh, result: { tools: [] } });
+    await vi.waitFor(() =>
+      expect(response).toHaveBeenCalledExactlyOnceWith({
+        session_id: 'scan-session',
+        batch_id: 0,
+        message: { jsonrpc: '2.0', id: 1, result: { tools: [] } },
+      }),
+    );
+  });
+
   it('filters discovered tools and permits only known repository reads', async () => {
     const { request, fromServer, write, response } = await setup();
     request({ method: 'tools/list', id: 1, _batch_id: 8 });

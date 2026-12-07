@@ -124,6 +124,9 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
   let mcpBridge: SocketIoMcpBridge | null = null;
   let sessionId: string | undefined = undefined;
   const abortController = new AbortController();
+  const onMcpFailure = () => {
+    abortController.abort(new FilesystemMcpError('Filesystem MCP server disconnected during scan'));
+  };
   const originalLogLevel = getLogLevel();
   const structuredOutputRequested =
     options.json === true ||
@@ -225,29 +228,18 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
         compareRef,
         abortController.signal,
       );
-      const startedMcpProcess = startFilesystemMcpServer(snapshot.rootDir, snapshot.checkout);
-      try {
-        await waitForFilesystemMcpServerReady(startedMcpProcess);
-        logger.debug('Filesystem MCP server ready');
+      mcpProcess = startFilesystemMcpServer(snapshot.rootDir, snapshot.checkout);
+      await waitForFilesystemMcpServerReady(mcpProcess);
+      logger.debug('Filesystem MCP server ready');
+      mcpProcess.once('exit', onMcpFailure);
+      mcpProcess.stdin?.once('error', onMcpFailure);
+      mcpBridge = new SocketIoMcpBridge(mcpProcess, client.socket, sessionId);
+      await mcpBridge.connect();
 
-        const connectedMcpBridge = new SocketIoMcpBridge(
-          startedMcpProcess,
-          client.socket,
-          sessionId,
-        );
-        await connectedMcpBridge.connect();
-
-        client.socket.emit('runner:hello', {
-          session_id: sessionId,
-          repo_root: snapshot.rootDir,
-        });
-
-        mcpProcess = startedMcpProcess;
-        mcpBridge = connectedMcpBridge;
-      } catch (error) {
-        await stopFilesystemMcpServer(startedMcpProcess);
-        throw error;
-      }
+      client.socket.emit('runner:hello', {
+        session_id: sessionId,
+        repo_root: snapshot.rootDir,
+      });
     }
 
     // Validate branch and determine base branch
@@ -348,7 +340,10 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
 
     // Display results
     displayResults(scanResponse, outputFormat);
-  } catch (error) {
+  } catch (cause) {
+    // The request and its retry backoff share the user's cancellation path.
+    const reason = abortController.signal.reason;
+    const error = reason instanceof FilesystemMcpError ? reason : cause;
     const errorMessage = error instanceof Error ? error.message : String(error);
 
     // Handle fork PR auth rejection as success for interactive and JSON consumers — the
@@ -405,6 +400,8 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
     };
   } finally {
     // Cleanup: Stop MCP bridge and server, disconnect client
+    mcpProcess?.off('exit', onMcpFailure);
+    mcpProcess?.stdin?.off('error', onMcpFailure);
     if (mcpBridge) {
       await mcpBridge.disconnect().catch(() => {
         logger.debug('MCP bridge cleanup completed');
