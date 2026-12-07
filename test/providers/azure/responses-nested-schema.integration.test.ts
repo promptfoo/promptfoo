@@ -7,10 +7,10 @@ import type { AddressInfo } from 'node:net';
 import { expect, it, onTestFinished } from 'vitest';
 import { evaluate } from '../../../src/index';
 import { createResponseMessage } from '../../factories/literalFixtures';
-import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { createTempDir, mockProcessEnv, PROXY_ENV_KEYS, removeTempDir } from '../../util/utils';
 
 it('sends the prompt-selected schema from disk for each Azure Responses evaluation row', async () => {
-  onTestFinished(mockProcessEnv({ NO_PROXY: '127.0.0.1' }, { clearPrefixes: ['AZURE_'] }));
+  onTestFinished(mockProcessEnv({}, { clearPrefixes: ['AZURE_', ...PROXY_ENV_KEYS] }));
   const dir = createTempDir();
   onTestFinished(() => removeTempDir(dir));
   const file = (name: string) => 'file://' + join(dir, name + '.json');
