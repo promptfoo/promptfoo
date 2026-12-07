@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { referenceHash } from '../../src/evaluator/varFileReferences';
 import {
   isCredentialHeader,
   isSecretEnvVarName,
@@ -450,12 +451,15 @@ describe('sanitizeConfigForOutput', () => {
   });
 
   it.each([false, true])(
-    'preserves imported provider origins in every test location (strip metadata: %s)',
+    'preserves replay metadata in every test location (strip metadata: %s)',
     (stripMetadata) => {
       const providerBasePath = `/home/${'nested/'.repeat(15)}project/tests`;
       const test = {
         provider: 'python:provider.py',
-        metadata: { note: 'private-note', __promptfoo: { providerBasePath } },
+        metadata: {
+          note: 'private-note',
+          __promptfoo: { providerBasePath, varsFileRefs: [referenceHash('file://doc.txt')] },
+        },
       };
       const config = {
         tests: [test],
@@ -467,7 +471,7 @@ describe('sanitizeConfigForOutput', () => {
         ...test,
         metadata: {
           ...(!stripMetadata && { note: 'private-note' }),
-          __promptfoo: { providerBasePath },
+          __promptfoo: { providerBasePath, varsFileRefs: [referenceHash('file://doc.txt')] },
         },
       };
       expect(output.tests).toEqual([expected]);

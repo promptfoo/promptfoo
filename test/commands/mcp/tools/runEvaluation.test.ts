@@ -131,6 +131,10 @@ describe('runEvaluation tool', () => {
 
         expect(result.isError).toBe(false);
         expect(response.success).toBe(true);
+        const Eval = (await import('../../../../src/models/eval')).default;
+        expect((await Eval.findById(response.data.eval.id))?.runtimeOptions?.nestedFileVars).toBe(
+          true,
+        );
         expect(response.data.configuration.providers.ids).toEqual(expectedProviders);
         expect(response.data.results.stats).toMatchObject({
           successes: expectedProviders.length,

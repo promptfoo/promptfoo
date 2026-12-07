@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { evaluateWithSource } from '../src/evaluate';
 import { evaluate } from '../src/evaluator';
+import { referenceHash } from '../src/evaluator/varFileReferences';
+import { runExtensionHook } from '../src/evaluatorHelpers';
 import logger from '../src/logger';
 import Eval from '../src/models/eval';
 
@@ -110,6 +113,219 @@ describe('Transformation integration (real transform)', () => {
     const results = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
     expect(results.results[0].response?.output).toBe('HELLO WORLD');
   });
+
+  it('keeps imported references literal when transformVars copies and restructures data', async () => {
+    const suite = makeSuite({
+      prompts: [{ raw: '{{ copy.path }} {{ script }} {{ payload }}', label: 'Test' }],
+      tests: [
+        {
+          vars: { payload: { path: 'file://README.md', script: 'package:unknown:run' } },
+          metadata: {
+            __promptfoo: {
+              varsFileRefs: ['file://README.md', 'package:unknown:run'].map(referenceHash),
+            },
+          },
+          options: {
+            transformVars: (vars) => {
+              const { payload } = vars as { payload: { path: string; script: string } };
+              return {
+                copy: structuredClone(payload),
+                script: payload.script,
+                payload: 'replacement',
+              };
+            },
+          },
+        },
+      ],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toBe('file://README.md package:unknown:run replacement');
+  });
+
+  it('loads copied nested references but keeps decoded file paths literal', async () => {
+    const suite = makeSuite({
+      prompts: [{ raw: '{{ doc.path }}|{{ copy.path }}', label: 'Test' }],
+      tests: [
+        {
+          vars: { raw: '{"path":"file://missing.txt"}', original: { path: 'file://README.md' } },
+          options: { transformVars: '({ doc: JSON.parse(vars.raw), copy: vars.original })' },
+        },
+      ],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toMatch(/^file:\/\/missing\.txt\|/);
+    expect(results[0].prompt.raw).toContain('Promptfoo');
+  });
+
+  it('expands transformed scalar paths only for authored data', async () => {
+    const vars = { data: '["file://README.md"]' };
+    const suite = makeSuite({
+      defaultTest: { options: { transformVars: '({ docs: JSON.parse(vars.data) })' } },
+      prompts: [{ raw: '{{ docs }}', label: 'Test' }],
+      tests: [{ vars }, { vars, metadata: { __promptfoo: { varsFileRefs: [] } } }],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toContain('Promptfoo');
+    expect(results[1].prompt.raw).toBe('file://README.md');
+  });
+
+  it('keeps web replay variables literal through transforms and persistence', async () => {
+    const path = 'file://README.md';
+    const record = await evaluateWithSource(
+      {
+        providers: ['echo'],
+        prompts: ['{{ doc.path }} {{ copy }}'],
+        tests: [
+          {
+            vars: { doc: { path } },
+            options: { transformVars: '({ copy: vars.doc.path })' },
+          },
+          {
+            vars: { doc: { path }, copy: 'package:missing:run' },
+            metadata: { __promptfoo: { remote: true } },
+          },
+        ],
+      },
+      { eventSource: 'web', maxConcurrency: 1 },
+    );
+    expect(record.results.map((result) => result.response?.output)).toEqual([
+      `${path} ${path}`,
+      `${path} package:missing:run`,
+    ]);
+    expect(record.runtimeOptions?.nestedFileVars).toBe(false);
+  });
+
+  it('keeps imported references literal when extensions replace tests and drop metadata', async () => {
+    const payload = { path: 'file://README.md' };
+    const suite = makeSuite({
+      extensions: ['file://extension.js'],
+      prompts: [{ raw: '{{ copy.path }}', label: 'Test' }],
+      tests: [
+        {
+          vars: { payload },
+          metadata: { __promptfoo: { varsFileRefs: [referenceHash(payload.path)] } },
+        },
+      ],
+    });
+    vi.mocked(runExtensionHook)
+      .mockResolvedValueOnce({ suite: { ...suite, tests: [{ vars: { payload } }] } })
+      .mockResolvedValueOnce({ test: { vars: { copy: payload } } });
+
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toBe(payload.path);
+  });
+
+  it('lets remote rows inherit scalar defaults without redirecting their loaders', async () => {
+    const metadata = { __promptfoo: { remote: true } };
+    const suite = makeSuite({
+      defaultTest: { vars: { doc: 'file://README.md' } },
+      prompts: [{ raw: '{{doc}}|{{copy}}', label: 'Test' }],
+      tests: [
+        { vars: {}, metadata, options: { transformVars: '({copy: vars.doc})' } },
+        { vars: { doc: 'file://missing.txt' }, metadata },
+      ],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toContain('Promptfoo');
+    expect(results[0].prompt.raw.endsWith('|file://README.md')).toBe(true);
+    expect(results[1].prompt.raw).toBe('file://missing.txt|');
+  });
+
+  it('lets remote rows expand authored scalar defaults', async () => {
+    const suite = makeSuite({
+      defaultTest: { vars: { name: ['file://README.md', 'file://LICENSE'] } },
+      tests: [{ vars: {}, metadata: { __promptfoo: { remote: true } } }],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toContain('Promptfoo');
+    expect(results[1].prompt.raw).toContain('Permission is hereby granted');
+  });
+
+  it('preserves remote origins when hooks reorder rows, unpack JSON and drop metadata', async () => {
+    const doc = { path: 'file://README.md' };
+    const local = { vars: { doc } };
+    const remote = {
+      vars: { data: JSON.stringify(doc) },
+      metadata: { __promptfoo: { remote: true } },
+    };
+    const suite = makeSuite({
+      extensions: ['file://extension.js'],
+      prompts: [{ raw: '{{ doc.path }}', label: 'Test' }],
+      tests: [local, remote],
+    });
+    vi.mocked(runExtensionHook)
+      .mockResolvedValueOnce({ suite: { ...suite, tests: [{ vars: remote.vars }, local] } })
+      .mockResolvedValueOnce({
+        test: { vars: { doc: JSON.parse(remote.vars.data), copy: 'package:unknown:run' } },
+      });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toBe(doc.path);
+    expect(results[0].testCase.metadata?.__promptfoo?.remote).toBe(true);
+    expect(results[1].prompt.raw).toContain('Promptfoo');
+  });
+
+  it('preserves an unchanged local row when a serialized hook edits a remote row', async () => {
+    const suite = makeSuite({
+      extensions: ['file://extension.py'],
+      tests: [
+        { vars: { name: 'file://README.md' } },
+        { vars: { name: 'remote' }, metadata: { __promptfoo: { remote: true } } },
+      ],
+    });
+    const tests = JSON.parse(JSON.stringify(suite.tests));
+    tests[1].vars.name = 'file://missing.txt';
+    vi.mocked(runExtensionHook).mockResolvedValueOnce({ suite: { ...suite, tests } });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toContain('Promptfoo');
+    expect(results[1].prompt.raw).toBe('Hello file://missing.txt');
+  });
+
+  it('inherits only imported defaults that survive a variable override', async () => {
+    const path = 'file://README.md';
+    const suite = makeSuite({
+      defaultTest: {
+        vars: { doc: { path } },
+        metadata: { __promptfoo: { varsFileRefs: [referenceHash(path)] } },
+      },
+      prompts: [{ raw: '{{ doc.path or doc }}', label: 'Test' }],
+      tests: [{}, { vars: { doc: path } }],
+      scenarios: [{ config: [{ vars: { doc: path } }], tests: [{}] }],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toBe(path);
+    expect(results[1].prompt.raw).toContain('Promptfoo');
+    expect(results[2].prompt.raw).toContain('Promptfoo');
+  });
+
+  it.each(['unchanged', 'serialized', 'origins lost'])(
+    'scopes a URI shared by authored and imported rows (%s)',
+    async (mode) => {
+      const path = 'file://README.md';
+      const suite = makeSuite({
+        extensions: ['file://extension.js'],
+        prompts: [{ raw: '{{ doc.path }}', label: 'Test' }],
+        tests: [
+          {
+            vars: { doc: { path } },
+            metadata: { __promptfoo: { varsFileRefs: [referenceHash(path)] } },
+          },
+          { vars: { doc: { path } } },
+        ],
+      });
+
+      if (mode !== 'unchanged') {
+        const tests = JSON.parse(JSON.stringify(suite.tests)) as NonNullable<TestSuite['tests']>;
+        if (mode === 'origins lost') {
+          delete tests[0].metadata;
+          tests.reverse();
+        }
+        vi.mocked(runExtensionHook).mockResolvedValueOnce({ suite: { ...suite, tests } });
+      }
+      const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+      expect(results[0].prompt.raw).toBe(path);
+      expect(results[1].prompt.raw).toContain(mode === 'origins lost' ? path : 'Promptfoo');
+    },
+  );
 
   it('executes an inline function transformVars before rendering the prompt', async () => {
     const capturedPrompts: string[] = [];

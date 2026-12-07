@@ -4,6 +4,13 @@ import * as path from 'path';
 import cliState from './cliState';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
+import {
+  isImportedReference,
+  isVarReference,
+  loadedNestedFiles,
+  mapVarFileReferences,
+  scalarPermission,
+} from './evaluator/varFileReferences';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
 import { getPrompt as getLangfusePrompt } from './integrations/langfuse';
 import { getPrompt as getPortkeyPrompt } from './integrations/portkey';
@@ -23,10 +30,19 @@ import {
   type VarValue,
 } from './types/index';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
-import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
+import {
+  isRuntimeVar,
+  nestedTextPath,
+  renderVarsInObject,
+  setLoadedFileMimeTypes,
+} from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
-import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
+import {
+  analyzeTemplateReference,
+  extractVariablesFromTemplate,
+  getNunjucksEngine,
+} from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
@@ -55,10 +71,12 @@ export function resolveVariables(
   variables: Record<string, VarValue>,
   skipResolveVars?: string[],
   varsResolvedFromSkipped?: Set<string>,
+  engine?: ReturnType<typeof getNunjucksEngine>,
 ): Record<string, VarValue> {
   let resolved: boolean;
   const regex = /\{\{\s*(\w+)\s*\}\}/; // Matches {{variableName}}, {{ variableName }}, etc.
 
+  const deferred = new Map<string, RegExpExecArray>();
   let iterations = 0;
   do {
     resolved = true;
@@ -72,24 +90,32 @@ export function resolveVariables(
       }
       const value = variables[key] as string;
       const match = regex.exec(value);
-      if (match) {
-        const [placeholder, varName] = match;
-        if (variables[varName] === undefined) {
-          // Do nothing - final nunjucks render will fail if necessary.
-          // logger.warn(`Variable "${varName}" not found for substitution.`);
-        } else {
-          // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
-          variables[key] = value.replace(placeholder, () => variables[varName] as string);
-          if (skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName)) {
-            varsResolvedFromSkipped?.add(key);
-          }
-          resolved = false; // Indicate that we've made a replacement and should check again
-        }
+      if (!match || variables[match[1]] === undefined) {
+        continue;
       }
+      const [, source] = match;
+      if (skipResolveVars?.includes(source) || varsResolvedFromSkipped?.has(source)) {
+        deferred.set(key, match);
+        continue;
+      }
+      // Replace one reference per pass to bound the growth of recursive aliases.
+      variables[key] = value.replace(match[0], () => String(variables[source]));
+      resolved = false;
     }
     iterations++;
   } while (!resolved && iterations < 5);
 
+  // Resolve ordinary dependencies first. Render register aliases just once so that
+  // templates embedded in register contents remain literal.
+  for (const [key, [placeholder, source]] of deferred) {
+    const value = variables[key] as string;
+    variables[key] =
+      analyzeTemplateReference(value, source).parsed &&
+      !referencesUndefinedVariables(value, variables)
+        ? (engine ?? getNunjucksEngine()).renderString(value, variables)
+        : value.replace(placeholder, () => String(variables[source]));
+    varsResolvedFromSkipped?.add(key);
+  }
   return variables;
 }
 
@@ -226,6 +252,67 @@ function detectMimeFromBase64(base64Data: string): string | null {
   return null;
 }
 
+// Enumerable symbols survive strategy-level object spreads without changing serialized vars.
+const runtimeFileVarNames = Symbol('runtimeFileVarNames');
+const importedFileRefs = Symbol('importedFileRefs');
+const scalarFileRefs = Symbol('scalarFileRefs');
+
+type FileVars = Record<string, VarValue> & {
+  [runtimeFileVarNames]?: ReadonlySet<string>;
+  [importedFileRefs]?: ReadonlySet<string>;
+  [scalarFileRefs]?: { allowed: ReadonlySet<string>; nested?: boolean };
+  [loadedNestedFiles]?: Map<string, { source: unknown; contents: Map<string, string> }>;
+};
+
+async function renderNestedFiles(vars: FileVars, name: string, load: boolean) {
+  const value = vars[name];
+  const imported = vars[importedFileRefs];
+  if (load) {
+    const contents = new Map<string, string>();
+    // Snapshot the original fields so later transforms can safely recreate or mutate them.
+    const source = await mapVarFileReferences(value, async (ref) => {
+      const filePath = nestedTextPath(ref);
+      if (filePath && !contents.has(ref) && !isImportedReference(ref, imported)) {
+        const text = await fs.readFile(path.resolve(cliState.basePath || '', filePath), 'utf8');
+        contents.set(
+          ref,
+          /\.ya?ml$/i.test(filePath) ? JSON.stringify(loadYaml(text)) : text.trim(),
+        );
+      }
+      return ref;
+    });
+    if (contents.size) {
+      (vars[loadedNestedFiles] ??= new Map()).set(name, { source, contents });
+    }
+  }
+  const files = vars[loadedNestedFiles]?.get(name);
+  if (files) {
+    vars[name] = (await mapVarFileReferences(
+      value,
+      (ref) => (isImportedReference(ref, imported) ? ref : (files.contents.get(ref) ?? ref)),
+      files.source,
+    )) as VarValue;
+  }
+}
+
+export function setRuntimeFileVarNames(
+  vars: FileVars,
+  names: Iterable<string>,
+  permittedScalars?: ReadonlySet<string>,
+): void {
+  if (permittedScalars) {
+    vars[scalarFileRefs] = { allowed: permittedScalars };
+  }
+  const combined = new Set([...(vars[runtimeFileVarNames] ?? []), ...names]);
+  if (combined.size) {
+    vars[runtimeFileVarNames] = combined;
+  }
+}
+
+export function setImportedFileRefs(vars: FileVars, hashes: string[]): void {
+  vars[importedFileRefs] = new Set(hashes);
+}
+
 /**
  * Renders a prompt template with variable substitution using Nunjucks.
  *
@@ -237,6 +324,7 @@ function detectMimeFromBase64(base64Data: string): string | null {
  *                         rendering for. This is critical for red team testing where injection
  *                         variables contain attack payloads (e.g., SSTI, XSS) that should NOT be
  *                         evaluated by Promptfoo before reaching the target.
+ * @param nestedFileVarNames - Configured variables eligible for nested file loading.
  * @returns The rendered prompt string
  */
 export async function renderPrompt(
@@ -245,16 +333,38 @@ export async function renderPrompt(
   nunjucksFilters?: NunjucksFilterMap,
   provider?: ApiProvider,
   skipRenderVars?: string[],
+  nestedFileVarNames?: ReadonlySet<string>,
 ): Promise<string> {
   const nunjucks = getNunjucksEngine(nunjucksFilters);
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
-
+  const fileVars = vars as FileVars;
+  const runtimeVars = fileVars[runtimeFileVarNames] ?? [];
+  const imported = fileVars[importedFileRefs];
+  const priorScalars = fileVars[scalarFileRefs];
+  const scalarInputs = nestedFileVarNames?.size ? new Map<string, string>() : undefined;
+  const skipVars = [...(skipRenderVars ?? []), ...runtimeVars];
   let basePrompt = prompt.raw;
+
+  if (nestedFileVarNames) {
+    delete fileVars[loadedNestedFiles];
+  }
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
-    if (skipRenderVars?.includes(varName)) {
+    if (
+      isImportedReference(value, imported) ||
+      (priorScalars &&
+        typeof value === 'string' &&
+        (priorScalars.nested || isVarReference(value)) &&
+        !priorScalars.allowed.has(scalarPermission(varName, value)))
+    ) {
+      skipVars.push(varName);
+    }
+    if (skipVars.includes(varName) || isRuntimeVar(varName)) {
       continue;
+    }
+    if (typeof value === 'string') {
+      scalarInputs?.set(varName, value);
     }
 
     if (typeof value === 'string' && value.startsWith('file://')) {
@@ -391,6 +501,11 @@ export async function renderPrompt(
         );
       }
       vars[varName] = javascriptOutput.output;
+    } else if (value !== null && typeof value === 'object') {
+      await renderNestedFiles(fileVars, varName, nestedFileVarNames?.has(varName) ?? false);
+      if (priorScalars?.nested || fileVars[loadedNestedFiles]?.has(varName)) {
+        skipVars.push(varName);
+      }
     }
   }
 
@@ -423,13 +538,34 @@ export async function renderPrompt(
 
   // Remove any trailing newlines from vars, as this tends to be a footgun for JSON prompts.
   for (const key of Object.keys(vars)) {
-    if (typeof vars[key] === 'string' && !skipRenderVars?.includes(key)) {
+    if (typeof vars[key] === 'string' && !skipVars.includes(key)) {
       vars[key] = (vars[key] as string).replace(/\n$/, '');
     }
   }
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
-  resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
+  resolveVariables(vars, skipVars, varsResolvedFromSkipped, nunjucks);
+  // A strategy can restore an original template or reuse its resolved alias.
+  // Never authorize a loader or protected payload produced by resolution.
+  if (scalarInputs && fileVars[loadedNestedFiles]) {
+    const allowed = new Set<string>();
+    for (const [key, source] of scalarInputs) {
+      allowed.add(scalarPermission(key, source));
+      const value = vars[key];
+      if (
+        value !== source &&
+        typeof value === 'string' &&
+        !isVarReference(source) &&
+        !isVarReference(value) &&
+        !varsResolvedFromSkipped.has(key)
+      ) {
+        allowed.add(scalarPermission(key, value));
+      }
+    }
+    fileVars[scalarFileRefs] = { allowed, nested: true };
+  } else if (!priorScalars?.nested) {
+    setRuntimeFileVarNames(vars, varsResolvedFromSkipped);
+  }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);
@@ -522,7 +658,7 @@ export async function renderPrompt(
       Object.entries(vars).map(([key, value]) => {
         if (
           typeof value !== 'string' ||
-          skipRenderVars?.includes(key) ||
+          skipVars.includes(key) ||
           varsResolvedFromSkipped.has(key)
         ) {
           return [key, value];

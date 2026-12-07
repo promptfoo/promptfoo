@@ -659,6 +659,8 @@ evalRouter.post('/replay', async (req: Request, res: Response): Promise<void> =>
         tests: [
           {
             vars: (variables || {}) as Vars,
+            // The editor sends values from a result, without their original loader permissions.
+            metadata: { __promptfoo: { remote: true } },
           },
         ],
       },

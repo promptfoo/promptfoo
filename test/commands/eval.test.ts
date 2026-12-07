@@ -1995,7 +1995,7 @@ describe('evalCommand', () => {
       expect(findByIdSpy).toHaveBeenCalledWith('eval-123');
       expect(resolveConfigs).toHaveBeenCalledWith(
         { filterProviders: 'selected-target' },
-        resumeEval.config,
+        { ...resumeEval.config, evaluateOptions: { nestedFileVars: false } },
       );
     } finally {
       findByIdSpy.mockRestore();
@@ -2161,7 +2161,7 @@ describe('evalCommand', () => {
       expect(latestSpy).toHaveBeenCalledTimes(1);
       expect(resolveConfigs).toHaveBeenCalledWith(
         { filterProviders: 'selected-target' },
-        latestEval.config,
+        { ...latestEval.config, evaluateOptions: { nestedFileVars: false } },
       );
       expect(deleteErrorResults).toHaveBeenCalledWith(['result-1', 'result-2'], latestEval);
       expect(recalculatePromptMetrics).toHaveBeenCalledWith(latestEval);
@@ -2593,7 +2593,7 @@ describe('evalCommand', () => {
       // The stored filter, not the CLI value, drives config resolution.
       expect(resolveConfigs).toHaveBeenCalledWith(
         { filterProviders: 'selected-target' },
-        resumeEval.config,
+        { ...resumeEval.config, evaluateOptions: { nestedFileVars: false } },
       );
     } finally {
       warnSpy.mockClear();

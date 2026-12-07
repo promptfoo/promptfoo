@@ -789,6 +789,16 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
+export const collectConfigTests = (value: Partial<UnifiedConfig>) => [
+  ...(Array.isArray(value.tests) ? value.tests : []),
+  value.defaultTest,
+  ...(value.scenarios ?? []).flatMap((scenario) =>
+    typeof scenario === 'object'
+      ? [...(scenario.config ?? []), ...(Array.isArray(scenario.tests) ? scenario.tests : [])]
+      : [],
+  ),
+];
+
 /** Sanitize exported/shared configuration while preserving safe tracing env references. */
 export function sanitizeConfigForOutput(
   config: Partial<UnifiedConfig>,
@@ -838,17 +848,8 @@ export function sanitizeConfigForOutput(
     shouldStripMetadata: stripMetadata,
     shouldStripResponseOutput: stripOutput,
   } = options;
-  const collectTests = (value: Partial<UnifiedConfig>) => [
-    ...(Array.isArray(value.tests) ? value.tests : []),
-    value.defaultTest,
-    ...(value.scenarios ?? []).flatMap((scenario) =>
-      typeof scenario === 'object'
-        ? [...(scenario.config ?? []), ...(Array.isArray(scenario.tests) ? scenario.tests : [])]
-        : [],
-    ),
-  ];
-  const sourceTests = collectTests(safe);
-  for (const [index, test] of collectTests(sanitized).entries()) {
+  const sourceTests = collectConfigTests(safe);
+  for (const [index, test] of collectConfigTests(sanitized).entries()) {
     if (!test || typeof test !== 'object') {
       continue;
     }
@@ -875,12 +876,20 @@ export function sanitizeConfigForOutput(
       delete test.vars;
     }
     if (stripMetadata && 'metadata' in test) {
+      const imported = test.metadata?.__promptfoo?.varsFileRefs;
       // Remote-row safety and local replay origins are operational metadata.
       if (test.metadata?.__promptfoo?.remote === true) {
         test.metadata = { __promptfoo: { remote: true } };
-      } else if (typeof test.metadata?.__promptfoo?.providerBasePath === 'string') {
+      } else if (
+        typeof test.metadata?.__promptfoo?.providerBasePath === 'string' ||
+        (!stripVars && Array.isArray(imported))
+      ) {
+        const origin = test.metadata?.__promptfoo?.providerBasePath;
         test.metadata = {
-          __promptfoo: { providerBasePath: test.metadata.__promptfoo.providerBasePath },
+          __promptfoo: {
+            ...(typeof origin === 'string' && { providerBasePath: origin }),
+            ...(!stripVars && Array.isArray(imported) && { varsFileRefs: imported }),
+          },
         };
       } else {
         delete test.metadata;

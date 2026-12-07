@@ -315,6 +315,7 @@ export function registerRunEvaluationTool(server: McpServer) {
 
           const evalRecord = await Eval.create(config, filteredTestSuite.prompts, {
             id: `mcp-eval-${Date.now()}`,
+            runtimeOptions: { ...config.evaluateOptions, nestedFileVars: true },
           });
 
           logger.debug(

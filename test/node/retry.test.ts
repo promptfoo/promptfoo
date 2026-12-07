@@ -520,7 +520,7 @@ describe('retryCommand', () => {
     dbMocks.affectedEvalRows.push({ evalId: originalEval.id });
     mockResolvedConfig({
       commandLineOptions: { delay: 0, maxConcurrency: 4, share: true },
-      config: { sharing: true },
+      config: { sharing: true, evaluateOptions: { nestedFileVars: false } },
     });
     vi.mocked(evaluate).mockImplementation(async (receivedSuite, receivedEval, options) => {
       expect(cliState.resume).toBe(true);
@@ -532,6 +532,7 @@ describe('retryCommand', () => {
         delay: 0,
         eventSource: 'cli',
         maxConcurrency: 4,
+        nestedFileVars: false,
         restorePromptColumns: true,
         showProgressBar: true,
       });
@@ -545,7 +546,7 @@ describe('retryCommand', () => {
 
     expect(resolveConfigs).toHaveBeenCalledWith(
       { filterProviders: 'selected-target' },
-      originalEval.config,
+      { ...originalEval.config, evaluateOptions: { nestedFileVars: false } },
     );
     expect(dbMocks.deleteRun).toHaveBeenCalledTimes(1);
     expect(notifyEvaluationChanged).toHaveBeenCalledWith(originalEval.id);

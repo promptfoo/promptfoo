@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testCaseFromCsvRow } from '../../src/csv';
 import { getEnvBool, getEnvString } from '../../src/envars';
 import { importModule } from '../../src/esm';
+import { referenceHash } from '../../src/evaluator/varFileReferences';
 import { fetchCsvFromGoogleSheet } from '../../src/googleSheets';
 import { fetchHuggingFaceDataset } from '../../src/integrations/huggingfaceDatasets';
 import logger from '../../src/logger';
@@ -170,7 +171,8 @@ vi.mock('../../src/esm', () => ({
   importModule: vi.fn(),
 }));
 
-vi.mock('../../src/util/file', () => ({
+vi.mock(import('../../src/util/file'), async (importOriginal) => ({
+  ...(await importOriginal()),
   maybeLoadConfigFromExternalFile: vi.fn(mockMaybeLoadConfigFromExternalFileImpl),
 }));
 
@@ -913,6 +915,101 @@ describe('readTest', () => {
     await expect(readTest(input)).rejects.toThrow(
       'Test case must contain assert, vars, options, metadata, provider, providerOutput, threshold, or only a description.\n\nInstead got:\n{}',
     );
+  });
+
+  it('loads structured vars from their declaring file once and retains their provenance', async () => {
+    vi.mocked(globSync).mockReturnValueOnce(['/project/cases/vars.yaml']);
+    vi.mocked(fs.readFileSync).mockReturnValueOnce('nested: { data: file://payload.json }');
+    const payload = { path: 'file://from-payload.txt' };
+    vi.mocked(maybeLoadConfigFromExternalFile).mockReturnValueOnce(payload);
+    const result = await readTest({ vars: 'cases/vars.yaml' }, '/project');
+    expect(maybeLoadConfigFromExternalFile).toHaveBeenCalledWith(
+      'file://payload.json',
+      undefined,
+      path.dirname('/project/cases/vars.yaml'),
+    );
+    expect(result.vars).toEqual({ nested: { data: payload } });
+    expect(result.metadata?.__promptfoo?.varsFileRefs).toEqual([referenceHash(payload.path)]);
+  });
+
+  it('follows a vars file whose whole YAML content is a file:// reference to the real mapping', async () => {
+    vi.mocked(globSync).mockReturnValueOnce(['/project/cases/vars.yaml']);
+    vi.mocked(fs.readFileSync).mockReturnValueOnce('file://shared.yaml');
+    vi.mocked(maybeLoadConfigFromExternalFile).mockReturnValueOnce({ sharedVar: 'value1' });
+
+    const result = await readTest({ vars: 'cases/vars.yaml' }, '/project');
+
+    expect(maybeLoadConfigFromExternalFile).toHaveBeenCalledWith('file://shared.yaml');
+    expect(result.vars).toEqual({ sharedVar: 'value1' });
+  });
+
+  it('keeps nested file:// strings literal when the vars-file root was itself a file:// load', async () => {
+    vi.mocked(globSync).mockReturnValueOnce(['/project/cases/vars.yaml']);
+    vi.mocked(fs.readFileSync).mockReturnValueOnce('file://shared.json');
+    const mapping = { cfg: { path: 'file:///private/canary.txt' } };
+    vi.mocked(maybeLoadConfigFromExternalFile).mockReturnValueOnce(mapping);
+
+    const result = await readTest({ vars: 'cases/vars.yaml' }, '/project');
+
+    expect(maybeLoadConfigFromExternalFile).toHaveBeenCalledTimes(1);
+    expect(maybeLoadConfigFromExternalFile).toHaveBeenCalledWith('file://shared.json');
+    expect(result.vars).toEqual({ cfg: { path: 'file:///private/canary.txt' } });
+    expect(result.metadata?.__promptfoo?.varsFileRefs).toEqual([referenceHash(mapping.cfg.path)]);
+  });
+
+  it('leaves string array package references untouched in vars file and excludes them from varsFileRefs', async () => {
+    vi.mocked(globSync).mockReturnValueOnce(['/project/cases/vars.yaml']);
+    vi.mocked(fs.readFileSync).mockReturnValueOnce(
+      'source:\n  - package:pkg:first\n  - package:pkg:second',
+    );
+
+    const result = await readTest({ vars: 'cases/vars.yaml' }, '/project');
+
+    expect(result.vars?.source).toEqual(['package:pkg:first', 'package:pkg:second']);
+    expect(result.metadata?.__promptfoo?.varsFileRefs).toBeUndefined();
+  });
+
+  it('rebases string array vars when disableVarExpansion is true and preserves them without the option', async () => {
+    const disabledResult = await readTest(
+      {
+        options: { disableVarExpansion: true },
+        vars: {
+          docs: ['file://report.txt'],
+        },
+        assert: [{ type: 'equals', value: '1' }],
+      },
+      '/project/cases',
+    );
+    expect(disabledResult.vars?.docs).toEqual([
+      `file://${path.resolve('/project/cases', 'report.txt')}`,
+    ]);
+
+    const defaultResult = await readTest(
+      {
+        vars: {
+          docs: ['file://report.txt'],
+        },
+        assert: [{ type: 'equals', value: '1' }],
+      },
+      '/project/cases',
+    );
+    expect(defaultResult.vars?.docs).toEqual(['file://report.txt']);
+  });
+
+  it('rebases string array vars in a nested tests file when PROMPTFOO_DISABLE_VAR_EXPANSION is set', async () => {
+    vi.mocked(getEnvBool).mockImplementation((key) => key === 'PROMPTFOO_DISABLE_VAR_EXPANSION');
+    vi.mocked(fs.readFileSync).mockReturnValueOnce(dedent`
+      vars:
+        docs:
+          - file://report.txt
+      assert:
+        - type: equals
+          value: '1'
+    `);
+
+    const result = await readTest('cases/case.yaml', '/project');
+
+    expect(result.vars?.docs).toEqual([`file://${path.resolve('/project/cases', 'report.txt')}`]);
   });
 
   it('readTest with TestCase that contains a vars glob input', async () => {
