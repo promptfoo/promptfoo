@@ -1,4 +1,5 @@
 import useApiConfig from '@app/stores/apiConfig';
+import { deferred } from '@app/tests/apiMocks';
 import { mockBrowserProperty } from '@app/tests/browserMocks';
 import { useTestTimers } from '@app/tests/timers';
 import { renderWithProviders } from '@app/utils/testutils';
@@ -8,6 +9,11 @@ import { expect, it, vi } from 'vitest';
 import LauncherPage from './page';
 
 function renderLauncher() {
+  const timers = useTestTimers();
+  const advance = (ms: number) =>
+    act(async () => {
+      await timers.advanceByAsync(ms);
+    });
   const fetchHealth = vi.fn<typeof fetch>();
   mockBrowserProperty(globalThis, 'fetch', fetchHealth);
   useApiConfig.setState({ apiBaseUrl: '', persistApiBaseUrl: false });
@@ -21,16 +27,11 @@ function renderLauncher() {
       </Routes>
     </MemoryRouter>,
   );
-  return fetchHealth;
+  return { fetchHealth, advance };
 }
 
 it('waits for local server startup, retries and opens /eval after connecting', async () => {
-  const timers = useTestTimers();
-  const advance = (ms: number) =>
-    act(async () => {
-      await timers.advanceByAsync(ms);
-    });
-  const fetchHealth = renderLauncher();
+  const { fetchHealth, advance } = renderLauncher();
   fetchHealth.mockRejectedValue(new Error('Server starting'));
 
   await advance(2999);
@@ -67,17 +68,9 @@ it('offers setup commands, installation links and a theme control while waiting'
 });
 
 it('cancels a pending redirect if a poll disconnects or the user leaves', async () => {
-  const timers = useTestTimers();
-  const advance = (ms: number) =>
-    act(async () => {
-      await timers.advanceByAsync(ms);
-    });
-  let finish!: () => void;
-  const startup = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
+  const { promise: startup, resolve: finish } = deferred<void>();
   let connected = false;
-  const fetchHealth = renderLauncher();
+  const { fetchHealth, advance } = renderLauncher();
   fetchHealth.mockImplementation(async () => {
     await startup;
     return Response.json({ status: connected ? 'OK' : 'ERROR' });

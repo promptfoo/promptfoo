@@ -1,3 +1,4 @@
+import { deferred } from '@app/tests/apiMocks';
 import { useTestTimers } from '@app/tests/timers';
 import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
@@ -109,10 +110,7 @@ it('clears an already scheduled retry on unmount', async () => {
 });
 
 function pendingRequest() {
-  let reject!: (error: Error) => void;
-  const request = new Promise<Response>((_, fail) => {
-    reject = fail;
-  });
+  const { promise: request, reject } = deferred<Response>();
   const fetchApi = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(request);
   return { fetchApi, fail: () => act(async () => reject(new Error('stale'))) };
 }

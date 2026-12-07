@@ -1,5 +1,6 @@
 import LoginPage from '@app/pages/login';
 import { useUserStore } from '@app/stores/userStore';
+import { deferred } from '@app/tests/apiMocks';
 import { mockBrowserProperty } from '@app/tests/browserMocks';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -42,10 +43,7 @@ it('follows same-page selection and clearing of the report ID', async () => {
 });
 
 it('waits for the email lookup and takes a signed-out visitor through login back to the requested report', async () => {
-  let complete!: () => void;
-  const lookup = new Promise<void>((resolve) => {
-    complete = resolve;
-  });
+  const { promise: lookup, resolve: complete } = deferred<void>();
   mockBrowserProperty(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href).pathname;
     if (url === '/api/user/email') {
