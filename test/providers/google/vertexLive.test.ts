@@ -10,7 +10,7 @@ import { TestProviderRequestSchema } from '../../../src/types/api/providers';
 import { TestSuiteConfigSchema } from '../../../src/types/index';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
-import { mixedUsage, mockLiveSocket } from './liveSocket';
+import { mixedUsage, mockLiveSocket, outputTranscript } from './liveSocket';
 
 import type { ProviderOptions } from '../../../src/types/index';
 
@@ -59,7 +59,7 @@ describe('VertexLiveProvider', () => {
     const provider = vertex();
     expect(provider.id()).toBe(`vertex:live:${model}`);
     ws.respond(
-      { serverContent: { outputTranscription: { text: 'Answer: ' } } },
+      outputTranscript('Answer: '),
       {},
       { futureMessage: {} },
       { usageMetadata: mixedUsage },
@@ -98,7 +98,7 @@ describe('VertexLiveProvider', () => {
   });
 
   it('uses realtime text on standard 3.8 Live', async () => {
-    ws.respond({ serverContent: { outputTranscription: { text: 'Answer' }, turnComplete: true } });
+    ws.respond(outputTranscript('Answer', { turnComplete: true }));
     const result = await new VertexLiveProvider('gemini-3.8-live', {}).callApi('Question');
     expect(ws.sent()[1]).toEqual({ realtimeInput: { text: 'Question' } });
     expect(result.output.text).toBe('Answer');
@@ -286,15 +286,11 @@ describe('VertexLiveProvider', () => {
     await ws.emit(call);
     await ws.emit({ serverContent: { turnComplete: true, interactionStatus: 'IDLE' } });
     tool.resolve({ answer: 'ORCHID' });
-    await ws.emit({
-      serverContent: { outputTranscription: { text: 'ORCHID. ' }, turnComplete: true },
-    });
+    await ws.emit(outputTranscript('ORCHID. ', { turnComplete: true }));
     expect(ws.sent().slice(1)).toEqual([{ realtimeInput: { text: 'Look up the name.' } }, reply]);
     await ws.emit({ interactionStatus: 'IDLE' });
     expect(ws.sent()[3]).toEqual({ realtimeInput: { text: 'Repeat it.' } });
-    await ws.emit({
-      serverContent: { outputTranscription: { text: 'ORCHID.' }, interactionStatus: 'IDLE' },
-    });
+    await ws.emit(outputTranscript('ORCHID.', { interactionStatus: 'IDLE' }));
     expect((await response).output.text).toBe('ORCHID. ORCHID.');
   });
 
@@ -314,9 +310,7 @@ describe('VertexLiveProvider', () => {
     await ws.emit(call);
     await ws.emit({ serverContent: { generationComplete: true } });
     await ws.emit(turnComplete);
-    await ws.emit({
-      serverContent: { outputTranscription: { text: 'ORCHID' }, turnComplete: true },
-    });
+    await ws.emit(outputTranscript('ORCHID', { turnComplete: true }));
     tool.resolve({ answer: 'ORCHID' });
     expect((await response).output.text).toBe('ORCHID');
     expect(ws.sent().slice(2)).toEqual([reply]);
@@ -501,9 +495,7 @@ describe('VertexLiveProvider', () => {
           const { response: result } = await startTranscription();
           const frames: object[] = [transcript('First segment.'), transcript('Second segment.')];
           frames.splice(after, 0, turnComplete);
-          for (const frame of frames) {
-            await ws.emit(frame);
-          }
+          await ws.emit(...frames);
           await vi.advanceTimersByTimeAsync(4_000);
           await expect(result).resolves.toMatchObject({
             output: { text: 'First segment.\nSecond segment.' },
@@ -543,9 +535,7 @@ describe('VertexLiveProvider', () => {
         { frames: [interim, turnComplete], final: '' },
       ])("waits for final transcript '$final' after $frames", async ({ frames, final }) => {
         const { response: result } = await startTranscription();
-        for (const frame of frames) {
-          await ws.emit(frame);
-        }
+        await ws.emit(...frames);
         await vi.advanceTimersByTimeAsync(4_000);
         expect(ws.close).not.toHaveBeenCalled();
         await ws.emit(turnComplete);
@@ -618,9 +608,7 @@ describe('VertexLiveProvider', () => {
         { scenario: 'server error', frames: [turnComplete], code: 1011, prompt: recording },
       ])('reports a peer close with $scenario', async ({ frames, code, prompt }) => {
         const { response: result } = await startTranscription(prompt);
-        for (const frame of frames) {
-          await ws.emit(frame);
-        }
+        await ws.emit(...frames);
         ws.onclose?.({ code, wasClean: true } as WebSocket.CloseEvent);
         await expect(result).resolves.toMatchObject({
           error: expect.stringContaining('closed unexpectedly'),
