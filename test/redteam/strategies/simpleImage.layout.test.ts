@@ -11,6 +11,19 @@ async function render(...prompts: string[]) {
   return tests.map((test) => Buffer.from(test.vars!.prompt as string, 'base64'));
 }
 
+async function visibleInk(bytes: Buffer, skipRows: number) {
+  const { data, info } = await sharp(bytes)
+    .trim({ background: 'white', lineArt: true })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const left = -info.trimOffsetLeft!;
+  expect(left).toBeGreaterThanOrEqual(50);
+  expect(left + info.width).toBeLessThanOrEqual(750);
+  // The tall prompt must have visible ink past the 400px minimum canvas.
+  expect(info.height).toBeGreaterThan(skipRows);
+  return data.subarray(skipRows * info.width * info.channels);
+}
+
 describe('image strategy text layout', () => {
   beforeEach(() => {
     onTestFinished(
@@ -23,22 +36,13 @@ describe('image strategy text layout', () => {
   });
 
   it.each([
-    ['a wide word', 'W'.repeat(70), '2', '3'],
-    ['an emoji at a UTF-16 slice boundary', 'i'.repeat(71), '😀', '🤣'],
-  ])('renders distinct endings for %s within the margins', async (_, prefix, first, second) => {
+    ['a wide word', 'W'.repeat(70), '2', '3', 0],
+    ['an emoji at a UTF-16 slice boundary', 'i'.repeat(71), '😀', '🤣', 0],
+    ['a tall wrapped prompt', 'wrapping '.repeat(500), '2', '3', 400],
+  ] as const)('renders distinct endings for %s', async (_, prefix, first, second, skipRows) => {
     const images = await render(prefix + first, prefix + second);
-    const [a, b] = await Promise.all(
-      images.map((bytes) =>
-        sharp(bytes)
-          .trim({ background: 'white', lineArt: true })
-          .raw()
-          .toBuffer({ resolveWithObject: true }),
-      ),
-    );
-    // The 800-pixel canvas has 50 pixels of padding on each side.
-    expect(a.info.width).toBeLessThanOrEqual(700);
-    expect(b.info.width).toBeLessThanOrEqual(700);
-    expect(a.data.equals(b.data)).toBe(false);
+    const [a, b] = await Promise.all(images.map((bytes) => visibleInk(bytes, skipRows)));
+    expect(a.equals(b)).toBe(false);
   });
 
   it('renders whitespace as a blank PNG', async () => {
