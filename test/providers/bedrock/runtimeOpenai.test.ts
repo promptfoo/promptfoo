@@ -931,6 +931,24 @@ describe('Runtime Chat streaming', () => {
       { prompt: 0, completion: 0, total: 1_000_000_000 },
     ],
     [
+      'a total with output and cache reads but no input count',
+      {
+        ...failure,
+        usage: {
+          total_tokens: 120,
+          output_tokens: 20,
+          cached_tokens: 40,
+          cache_write_input_tokens: 0,
+        },
+      },
+      {
+        prompt: 0,
+        completion: 20,
+        total: 120,
+        completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 0 },
+      },
+    ],
+    [
       'more cache reads than the total less the output',
       { ...billedFailure, usage: { total_tokens: 120, output_tokens: 20, cached_tokens: 101 } },
       { prompt: 0, completion: 20, total: 120 },

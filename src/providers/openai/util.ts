@@ -1431,10 +1431,9 @@ export function getReportedChatUsage(usage: unknown) {
   const limit = prompts.length ? Math.min(...prompts) : (total ?? Infinity) - (completion ?? 0);
   const cacheFits = Math.max(0, ...reads) + Math.max(0, ...writes) <= limit;
   const complete = prompt !== undefined && completion !== undefined;
-  const sum = (prompt ?? 0) + (completion ?? 0);
   const valid =
     cacheFits &&
-    (total === undefined || (complete ? sum === total : sum <= total)) &&
+    (total === undefined || (complete && prompt + completion === total)) &&
     [prompts, completions, totals, reads, writes].every((counts) => new Set(counts).size <= 1) &&
     hasValidChatTokenCounts(usage);
 
