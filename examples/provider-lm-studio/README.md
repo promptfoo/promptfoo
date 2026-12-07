@@ -1,58 +1,21 @@
-# provider-lm-studio (LM Studio Example with Promptfoo)
+# provider-lm-studio (LM Studio HTTP example)
 
-You can run this example with:
+Retrieve the released example for inspection:
 
 ```bash
 npx promptfoo@latest init --example provider-lm-studio
-cd provider-lm-studio
 ```
 
-This example demonstrates how to use Promptfoo with LM Studio for prompt evaluation. It showcases configuration for interacting with the LM Studio API using a locally hosted language model.
+This downloads the installed CLI version’s tagged files, or `main` as a fallback; inspect them separately from the checkout.
 
-## Prerequisites
+This configuration targets an LM Studio Chat Completions server on your own machine. It uses the bundled `prompts.json`, `promptfooconfig.yaml`, and `parser.js`; do not replace them with a second configuration copied from this README.
 
-1. **LM Studio**: Install LM Studio from [lmstudio.ai](https://lmstudio.ai/).
-2. **Model**: Download the `bartowski/gemma-2-9b-it-GGUF` model in LM Studio.
+Before running, bind LM Studio to loopback, load a model you are authorized to use, and replace the configured model value with the exact API model ID shown by your server. The GGUF repository name is not necessarily that ID. Verify the actual request sends `messages` as a JSON array rather than a JSON-encoded string; that wire shape has not been validated here. Model downloads and package installation may contact external services even when inference is local.
 
-## Setup
+Once the request is verified and repository dependencies are installed, [run the checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
-1. **Start LM Studio Server**:
-   - Open LM Studio and load the `bartowski/gemma-2-9b-it-GGUF` model.
-   - Start a local server to host the model (usually at `http://localhost:1234`).
+```bash
+npm run local -- eval -c examples/provider-lm-studio/promptfooconfig.yaml --no-share --no-cache --no-write
+```
 
-2. **Configure Promptfoo**:
-
-   Create a `promptfooconfig.yaml` file with the following content:
-
-   ```yaml
-   providers:
-     - id: 'http://localhost:1234/v1/chat/completions'
-       config:
-         method: 'POST'
-         headers:
-           'Content-Type': 'application/json'
-         body:
-           messages: '{{ prompt }}'
-           model: 'bartowski/gemma-2-9b-it-GGUF'
-           temperature: 0.7
-           max_tokens: -1
-         transformResponse: 'json.choices[0].message.content'
-   ```
-
-   Note that you can view the specific configuration for each model within LM Studio's examples in the server tab.
-
-## Usage
-
-1. **Run Evaluation**:
-
-   ```bash
-   npx promptfoo eval
-   ```
-
-2. **View Results**:
-
-   ```sh
-   npx promptfoo view
-   ```
-
-See the [Promptfoo documentation](https://www.promptfoo.dev/docs/providers/http) on how to set up a custom HTTP provider.
+The bundled test makes one target attempt; the parser extracts `choices[0].message.content`.

@@ -1,35 +1,18 @@
 # provider-cometapi (CometAPI Provider)
 
-This example shows how to use CometAPI to access various language models through a unified OpenAI-compatible interface.
+Ask GPT-6.1 Terra for three capital cities through CometAPI and compare each answer with the expected city name. The checks run locally and require an exact match.
 
-You can run this example with:
+`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout:
 
 ```bash
 npx promptfoo@latest init --example provider-cometapi
-cd provider-cometapi
 ```
 
-## Setup
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
-1. Get your API key from [CometAPI](https://api.cometapi.com/console/token)
+```bash
+# Set COMETAPI_KEY privately before evaluating.
+npm run local -- eval -c examples/provider-cometapi/promptfooconfig.yaml --no-share
+```
 
-2. Set your API key:
-
-   ```bash
-   export COMETAPI_KEY=your_api_key_here
-   ```
-
-3. Run the evaluation:
-   ```bash
-   npx promptfoo@latest eval
-   ```
-
-## What this example does
-
-This example demonstrates:
-
-- Basic usage of CometAPI provider with chat models
-- Geography questions evaluation
-- How to configure CometAPI in your promptfoo setup
-
-The example uses the `gpt-5-mini` model to answer geography questions about different countries' capitals.
+The three logical target evaluations go to CometAPI, which routes them to its upstream model service. There is no separate model grader. Use a dedicated process with unrelated OpenAI organization or project identifiers unset: generic OpenAI-compatible configuration may otherwise send ambient account headers to the gateway. Results can be stored locally, and reruns or retries may add paid requests.

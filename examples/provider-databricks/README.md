@@ -1,61 +1,18 @@
-# provider-databricks (Databricks Provider)
+# provider-databricks (Databricks Serving Endpoint)
 
-Test Databricks Foundation Model APIs with promptfoo.
-
-## Getting Started
-
-You can run this example with:
+The configuration names one placeholder Databricks workspace endpoint and three questions. It can make three hosted target attempts plus up to two model-rubric grading attempts. The creative-writing JavaScript assertion checks only that the answer has at least three nonblank lines; it does not establish a valid haiku.
 
 ```bash
 npx promptfoo@latest init --example provider-databricks
 cd provider-databricks
 ```
 
-## Prerequisites
+`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. The checkout instead returns a boolean and uses JavaScript length checks. The command above downloads release files (with a `main` fallback), not this checkout. Do not evaluate the released config as though its checks match this page. See [Run the checked-in version](../README.md#run-the-checked-in-version).
 
-1. A Databricks workspace with Foundation Model APIs enabled
-2. A Databricks access token
-
-## Environment Variables
-
-This example requires the following environment variables:
-
-- `DATABRICKS_WORKSPACE_URL` - Your Databricks workspace URL (e.g., https://your-workspace.cloud.databricks.com)
-- `DATABRICKS_TOKEN` - Your Databricks access token
-
-You can set these in a `.env` file or directly in your environment:
+Replace the workspace URL and endpoint with an approved available deployment, configure its dedicated credential, and select a grader explicitly before a paid run. Reduce the config to one synthetic case and one target, authorize its target and grader requests, then run the checked-in config from the repository root:
 
 ```bash
-export DATABRICKS_WORKSPACE_URL=https://your-workspace.cloud.databricks.com
-export DATABRICKS_TOKEN=your-databricks-token
+npm run local -- eval -c examples/provider-databricks/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-## Running the Example
-
-```bash
-# Run the evaluation
-npx promptfoo@latest eval
-
-# View results in the web UI
-npx promptfoo@latest view
-```
-
-## What This Example Demonstrates
-
-- Using Databricks pay-per-token endpoints (Foundation Models)
-- Basic text generation with Llama 3.3
-- Cost tracking with usage context
-- Simple assertions and quality checks
-
-## Vision Models
-
-For vision capabilities, use the dedicated configuration:
-
-```bash
-npx promptfoo@latest eval -c promptfooconfig.vision.yaml
-```
-
-## Learn More
-
-- [Databricks Foundation Model APIs](https://docs.databricks.com/en/machine-learning/foundation-models/index.html)
-- [promptfoo Databricks provider documentation](https://www.promptfoo.dev/docs/providers/databricks)
+Usage-context labels are attribution metadata, not proof of price or billing accuracy. The target receives the question, and the grader may receive the answer and rubric. The flags disable Promptfoo sharing, caching, and result writing for this run; workspace and grader retention are separate.

@@ -1,55 +1,15 @@
 # provider-cloudflare/gateway (Cloudflare AI Gateway)
 
-You can run this example with:
+Route three technical questions through Cloudflare AI Gateway to OpenAI, Anthropic, and Groq. The config has nine target rows and local keyword assertions; it does not use a hosted judge. An uncached Promptfoo run does not necessarily bypass a separately configured gateway cache.
+
+`npx promptfoo@latest init --example provider-cloudflare/gateway` tries the installed version’s tag, then `main`; it does not copy this checkout. With the [source-checkout prerequisites](../../README.md) installed, run the checked-in configuration from the repository root.
+
+Create a gateway and set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_GATEWAY_ID`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GROQ_API_KEY`. This example’s adapters require the upstream keys before sending a request; a BYOK-only setup needs a separately verified configuration. If Authenticated Gateway is enabled, export `CF_AIG_TOKEN` directly. The provider reads it from the environment without rendering it into YAML. Then run:
 
 ```bash
-npx promptfoo@latest init --example provider-cloudflare/gateway
-cd provider-cloudflare/gateway
+npm run local -- eval -c examples/provider-cloudflare/gateway/promptfooconfig.yaml --no-cache --no-share
 ```
 
-This example demonstrates how to route AI requests through [Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/) for caching, rate limiting, and analytics.
+Cloudflare receives and forwards the requests to the selected model service. AI Gateway logs request and response bodies by default; review its logging, Logpush, and retention settings before using private data. Rate limiting can return 429 rather than queueing requests. Promptfoo can also retain local evaluation results.
 
-## Prerequisites
-
-1. A Cloudflare account with AI Gateway enabled
-2. An AI Gateway created in your Cloudflare dashboard
-3. API keys for the providers you want to use (OpenAI, Anthropic, Groq, etc.)
-
-## Setup
-
-Set the required environment variables:
-
-```bash
-export CLOUDFLARE_ACCOUNT_ID=your_account_id
-export CLOUDFLARE_GATEWAY_ID=your_gateway_id
-export OPENAI_API_KEY=your_openai_key
-export ANTHROPIC_API_KEY=your_anthropic_key
-export GROQ_API_KEY=your_groq_key
-```
-
-## Running the Example
-
-```bash
-npx promptfoo eval -c examples/provider-cloudflare/gateway/promptfooconfig.yaml
-```
-
-## What This Example Does
-
-The configuration compares responses from three different providers, all routed through Cloudflare AI Gateway:
-
-- **OpenAI** (gpt-4o-mini)
-- **Anthropic** (claude-haiku-4-5-20251001)
-- **Groq** (llama-3.1-8b-instant)
-
-Each provider answers questions about technical topics, and the assertions verify that responses contain relevant keywords.
-
-## Benefits of Using AI Gateway
-
-- **Caching**: Identical requests are cached, reducing costs during development
-- **Analytics**: View usage across all providers in your Cloudflare dashboard
-- **Rate Limiting**: Protect against quota issues with request queuing
-- **Logging**: All requests and responses are logged for debugging
-
-## Documentation
-
-See the [Cloudflare AI Gateway provider documentation](https://www.promptfoo.dev/docs/providers/cloudflare-gateway) for more details.
+See the [Cloudflare AI Gateway provider documentation](https://www.promptfoo.dev/docs/providers/cloudflare-gateway).

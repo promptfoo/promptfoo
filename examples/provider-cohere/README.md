@@ -1,30 +1,26 @@
 # provider-cohere (Cohere)
 
-You can run this example with:
+Ask Command A for a fictional ticket color and compare its answer with `violet` using Cohere Embed v3. Similarity is a numerical comparison, not proof that the answer is correct.
+
+`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout:
 
 ```bash
 npx promptfoo@latest init --example provider-cohere
-cd provider-cohere
 ```
 
-## Usage
-
-To get started, set your COHERE_API_KEY environment variable.
-
-The starter uses Command A for text generation and Embed v3 for similarity grading. It does not require managed web search, which [Cohere deprecated for new integrations](https://docs.cohere.com/docs/deprecations).
-
-Next, edit promptfooconfig.yaml.
-
-Then run:
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-promptfoo eval
+# Set COHERE_API_KEY privately before evaluating.
+npm run local -- eval -c examples/provider-cohere/promptfooconfig.yaml --no-share
 ```
 
-Or
+An uncached run makes one Cohere text-generation call and up to two Cohere embedding calls, one for the expected answer and one for the output. The embedding provider receives both strings. Evaluation results may still be stored locally.
+
+To try an authored chat history with two locally checked follow-up questions, run:
 
 ```bash
-promptfoo eval -c complex_config.yaml
+npm run local -- eval -c examples/provider-cohere/complex_config.yaml --no-share
 ```
 
-Afterwards, you can view the results by running `promptfoo view`
+That config makes two logical Cohere target evaluations and uses no embedding or model grader. Retries, reruns, and cache settings can change the number of upstream requests.

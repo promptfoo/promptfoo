@@ -6,7 +6,7 @@ defaultTest:
   options:
     provider:
       embedding:
-        id: cloudflare-ai:embedding:@cf/google/embeddinggemma-300m
+        id: cloudflare-ai:embedding:@cf/google/embeddinggemma-2
         config:
           accountId: your_account_id_here
 

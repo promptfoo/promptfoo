@@ -1,17 +1,14 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Custom provider implementation with embedding similarity
-
+description: Supply a local custom embedding provider to a similarity assertion
 prompts:
-  - 'Translate this to French: {{message}}'
-
+  - '{{message}}'
 providers:
-  - openai:chat:gpt-4.1-mini
-
+  - echo
 tests:
   - vars:
       message: Hello world
     assert:
       - type: similar
-        threshold: 0.25
-        value: 'Greetings earth'
+        threshold: 0.99
+        value: Hello world
         provider: ./customProvider.js

@@ -1,67 +1,14 @@
-# provider-hyperbolic (Hyperbolic AI Provider)
+# provider-hyperbolic (Historical Hyperbolic Configurations)
 
-This directory contains examples for testing Hyperbolic AI models with promptfoo.
+The bundled configurations are historical and are not a current live-service quickstart. They reference old chat model IDs and legacy image, audio, reasoning, and multimodal routes. The checked-in chat adapter still constructs requests for `api.hyperbolic.xyz`; a current Hyperbolic Flux credential must not be sent to that older origin on the assumption that the services are interchangeable.
 
-You can run this example with:
+Copy for inspection only:
 
 ```bash
 npx promptfoo@latest init --example provider-hyperbolic
 cd provider-hyperbolic
 ```
 
-## Examples
+The command above retrieves the installed CLI version's example (falling back to `main`), not this checkout. Inspect the downloaded files before evaluation. For the checkout, see [Run the checked-in version](../README.md#run-the-checked-in-version).
 
-### Quick Test (`promptfooconfig.yaml`)
-
-Basic functionality test with Llama-3.1-70B to verify API connectivity.
-
-### Reasoning Models (`promptfooconfig.reasoning.yaml`)
-
-Creative reasoning puzzles using DeepSeek-V3 and Llama-3.1-70B models.
-
-### Image Generation (`promptfooconfig.image-generation.yaml`)
-
-Text-to-image generation using SDXL1.0-base model.
-
-### Audio Generation (`promptfooconfig.audio-generation.yaml`)
-
-Text-to-speech synthesis through Hyperbolic's Melo TTS endpoint, using an English speaker and returning MP3 audio. The `hyperbolic:audio` route uses the local identity `Melo-TTS`; an optional route suffix does not select a different remote model. Hyperbolic has announced an [upcoming Melo TTS sunset](https://www.hyperbolic.ai/docs/inference/audio-apis) without a removal date.
-
-### Multimodal Vision (`promptfooconfig.multimodal.yaml`)
-
-Vision-language tasks using Qwen2.5-VL-7B model.
-
-## Running the Examples
-
-To run any of these examples:
-
-```bash
-# Quick connectivity test
-npx promptfoo eval -c promptfooconfig.yaml
-
-# Reasoning capabilities
-npx promptfoo eval -c promptfooconfig.reasoning.yaml
-
-# Image generation
-npx promptfoo eval -c promptfooconfig.image-generation.yaml
-
-# Audio synthesis
-npx promptfoo eval -c promptfooconfig.audio-generation.yaml
-
-# Vision-language tasks
-npx promptfoo eval -c promptfooconfig.multimodal.yaml
-
-# View results in web UI
-npx promptfoo view
-```
-
-## Prerequisites
-
-- Hyperbolic API key set in `HYPERBOLIC_API_KEY` environment variable
-- Get your API key from [https://app.hyperbolic.xyz](https://app.hyperbolic.xyz)
-
-## Notes
-
-- Free tier allows 60 requests/minute, Pro tier allows 600 requests/minute
-- Some models may require Pro tier access
-- See [Hyperbolic provider documentation](https://promptfoo.dev/docs/providers/hyperbolic) for detailed configuration options
+Do not run the configurations or supply a production key until the adapter, destination, destination-specific key, model ID, account eligibility, and response format have been independently reconciled with the current vendor API. The existence of legacy image/audio configs does not establish present first-party support. A custom compatibility gateway would be a separate trusted recipient and needs its own explicit credential and tested protocol.

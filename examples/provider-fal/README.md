@@ -1,64 +1,16 @@
-# provider-fal (fal.ai Image Generation Example)
+# provider-fal (fal.ai Image Generation)
 
-You can run this example with:
+Compare two configured fal.ai image routes on seven authored prompts. The matrix can generate 14 paid images before retries or caching. It has no assertions or image judge, so it does not automatically score image quality. A fixed seed may help compare a particular model configuration but does not guarantee identical output across versions or service changes.
 
 ```bash
 npx promptfoo@latest init --example provider-fal
 cd provider-fal
 ```
 
-Demonstrates how to evaluate and compare image generation models using promptfoo.
-
-## Setup
-
-1. **Get your API key** from [fal.ai dashboard](https://fal.ai/dashboard/keys)
-2. **Set environment variable**:
-   ```bash
-   export FAL_KEY=your-fal-key-here
-   ```
-3. **Install client**:
-   ```bash
-   npm install @fal-ai/client
-   ```
-4. **Run the evaluation**:
-   ```bash
-   promptfoo eval
-   ```
-
-## What This Example Shows
-
-- **Model comparison**: Two different fal.ai models side-by-side
-- **Creative prompts**: 7 test cases with artistic styles
-- **Reproducible results**: Fixed seeds for consistent outputs
-- **Configuration options**: Different settings per model
-
-## Example Output
-
-The evaluation generates a comparison table showing:
-
-- Model performance across different prompts
-- Generated images in markdown format
-- Execution time and caching behavior
-
-## View Results
+Install compatible Promptfoo and `@fal-ai/client` packages together, provide an approved `FAL_KEY`, and verify model availability and pricing. Then run a bounded trial:
 
 ```bash
-promptfoo view
+npx promptfoo@latest eval -c promptfooconfig.yaml --no-share
 ```
 
-Opens the web interface to browse generated images and compare model outputs.
-
-## Customize the Example
-
-Edit `promptfooconfig.yaml` to:
-
-- Try different models from [fal.ai/models](https://fal.ai/models)
-- Add your own prompts
-- Adjust model parameters
-- Add assertions to test output quality
-- Route SDK requests through a proxy with `config.client.proxyUrl` when your environment requires it
-
-## Documentation
-
-- [promptfoo fal provider](https://promptfoo.dev/docs/providers/fal)
-- [fal.ai models](https://fal.ai/models)
+fal.ai receives each prompt. The provider returns Markdown image links; viewing or opening a result can fetch the image from its referenced media origin. Results written locally can be inspected with View; use `--no-write` if local persistence is unnecessary. A custom SDK proxy is another possible prompt or credential recipient and must be reviewed. Package installation, media-origin requests, caches, and service retention are separate from Cloud sharing.

@@ -1,24 +1,15 @@
-# provider-custom/basic (Custom Provider)
+# provider-custom/basic (CommonJS Provider)
 
-You can run this example with:
+The configuration loads `customProvider.cjs`, combines two prompt templates with two CSV test rows, and sends the four rendered prompts to OpenAI's Chat Completions API using `OPENAI_API_KEY`. The provider is trusted local JavaScript, and its `fetchWithCache` call can cache API responses; Promptfoo can also retain evaluation results locally.
 
-```bash
-npx promptfoo@latest init --example provider-custom/basic
-cd provider-custom/basic
-```
+`npx promptfoo@latest init --example provider-custom/basic` tries the installed version’s tag, then `main`; it does not copy this checkout. The commands below use the checkout's config and provider; the provider separately imports the installed Promptfoo package for its cache API. Run from the repository root.
 
-## Usage
-
-This example uses a custom API provider in `customProvider.js`. It also uses CSV test cases.
-
-Run:
+With the [source-checkout prerequisites](../../README.md) installed:
 
 ```bash
-promptfoo eval
+npm install --prefix examples/provider-custom/basic promptfoo@latest
+export OPENAI_API_KEY=your_openai_key
+npm run local -- eval -c examples/provider-custom/basic/promptfooconfig.yaml --no-cache --no-share
 ```
 
-Full command-line equivalent:
-
-```bash
-promptfoo eval --prompts prompts.txt --tests vars.csv --providers openai:chat --output output.json --providers customProvider.js
-```
+With `--no-cache`, this makes four paid target requests in an uncached run. The example has no separate model grader. Inspect the CSV and provider before substituting private input.

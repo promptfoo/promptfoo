@@ -1,12 +1,10 @@
-# provider-elevenlabs (ElevenLabs)
+# provider-elevenlabs (ElevenLabs Audio Examples)
 
-Examples for using promptfoo with [ElevenLabs](https://elevenlabs.io/) audio APIs.
+Choose a focused audio example. Hosted operations send the selected text or audio to ElevenLabs; check each example's inputs, permissions, request count, and local output retention before running it.
 
-## Examples
-
-- [agents](./agents/) - Evaluate conversational AI agents with multi-turn interactions
-- [alignment](./alignment/) - Forced alignment for word-level timestamps in subtitle formats
-- [isolation](./isolation/) - Audio noise removal and background isolation
-- [stt](./stt/) - Speech-to-text transcription with speaker diarization
-- [tts](./tts/) - Text-to-speech with model comparison and streaming
-- [tts-advanced](./tts-advanced/) - Advanced TTS: pronunciation dictionaries, voice design, voice remixing
+- [agents](./agents/) — archived simulation endpoint; not runnable
+- [alignment](./alignment/) — align supplied audio and transcript
+- [isolation](./isolation/) — process audio for noise isolation
+- [stt](./stt/) — transcribe an authorized audio clip
+- [tts](./tts/) — synthesize one authored utterance
+- [tts-advanced](./tts-advanced/) — historical advanced voice configurations; review vendor availability and permissions

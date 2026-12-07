@@ -2,9 +2,9 @@
 # Usage: litellm --config litellm_config.yaml
 
 model_list:
-  - model_name: gpt-4.1
+  - model_name: gpt-6-luna
     litellm_params:
-      model: openai/gpt-4.1
+      model: openai/gpt-6-luna
       api_key: os.environ/OPENAI_API_KEY
 
   - model_name: claude-sonnet-5
@@ -12,9 +12,9 @@ model_list:
       model: anthropic/claude-sonnet-5
       api_key: os.environ/ANTHROPIC_API_KEY
 
-  - model_name: gemini-2.5-pro
+  - model_name: gemini-3.8-flash
     litellm_params:
-      model: gemini/gemini-2.5-pro
+      model: gemini/gemini-3.8-flash
       api_key: os.environ/GOOGLE_AI_API_KEY
 
   - model_name: text-embedding-3-large
@@ -24,3 +24,6 @@ model_list:
 
 litellm_settings:
   drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

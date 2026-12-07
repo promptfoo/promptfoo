@@ -14,15 +14,15 @@ Set your `MODEL_API_KEY` environment variable — Meta's official variable, the 
 Then run:
 
 ```bash
-promptfoo eval
+npx promptfoo@latest eval --no-share
 ```
 
-View the results with `promptfoo view`.
+View the results with `npx promptfoo@latest view`.
 
 ## What this shows
 
 - `muse-spark-1.3` — Meta's Muse Spark multimodal reasoning model — evaluated at two `reasoning_effort` levels (`minimal` vs `high`) on a short summarisation task, so you can compare answer quality, latency, and cost.
-- Cost is computed automatically from Meta's published pricing, including the cheaper cached-input rate for prompt-cache hits.
+- Cost is an estimate when provider pricing and token usage are available; check current Meta pricing and invoice details separately.
 - Plain `icontains` / `icontains-any` assertions, so the example runs with nothing but a `MODEL_API_KEY`.
 
-`meta:<model>` targets Meta's Responses API by default, so search grounding with inline citations is one config line away: add `tools: [{ type: web_search }]` to a provider. See the [provider docs](https://www.promptfoo.dev/docs/providers/meta/) for the chat completions (`meta:chat:`) and Anthropic-compatible (`meta:messages:`) surfaces.
+The two configurations and two cases make four Meta target requests; Meta receives the authored summary inputs and settings, and local results may retain them. `meta:<model>` targets Meta's Responses API by default. Enabling web search separately can introduce hosted search processing and additional calls or data transfers. See the [provider docs](https://www.promptfoo.dev/docs/providers/meta/) for the chat completions (`meta:chat:`) and Anthropic-compatible (`meta:messages:`) surfaces.

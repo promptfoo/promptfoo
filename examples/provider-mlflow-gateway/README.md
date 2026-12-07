@@ -1,8 +1,6 @@
 # provider-mlflow-gateway (MLflow AI Gateway)
 
-Use [MLflow AI Gateway](https://mlflow.org/docs/latest/genai/governance/ai-gateway/) as an LLM provider in promptfoo.
-
-To get started:
+Send two questions through an [MLflow AI Gateway](https://mlflow.org/docs/latest/genai/governance/ai-gateway/) endpoint and use that same endpoint to grade one answer.
 
 On Windows (PowerShell), use `npx.cmd` instead of `npx` for the Promptfoo commands in this guide.
 
@@ -50,12 +48,12 @@ $env:MLFLOW_GATEWAY_URL = "http://127.0.0.1:5000"
 4. Run the evaluation:
 
 ```bash
-npx promptfoo@latest eval
+npx promptfoo@latest eval --no-share
 ```
 
 ## Configuration
 
 Update `my-chat-endpoint` in `promptfooconfig.yaml` with the name of the gateway endpoint you created.
-The example also uses that endpoint as the `llm-rubric` grader, so it runs without a separate OpenAI API key.
+The example also uses that endpoint as its `llm-rubric` grader. An uncached run therefore makes two target calls and one grading call through MLflow, with prompts, answers, and grading context reaching the configured upstream model service. Its credentials belong in MLflow rather than the Promptfoo config. `--no-share` disables automatic Cloud sharing; MLflow logs, upstream retention, local results, and caches have separate settings.
 
 See the [MLflow Gateway provider docs](https://www.promptfoo.dev/docs/providers/mlflow-gateway/) for all configuration options.

@@ -1,110 +1,11 @@
-# provider-nscale (Nscale Example (Cost-Effective AI Inference))
+# provider-nscale (Nscale Inference Example)
 
-This example demonstrates how to use the Nscale provider with promptfoo to evaluate Nscale Serverless Inference API models, which offer cost-effective, high-performance AI inference with zero rate limits.
+Compare two configured Nscale text targets across four authored tasks. The default requests eight target responses on an uncached successful run and can make up to eight separate model-rubric grading calls. Nscale receives the prompts and settings; the selected grader receives the response and rubric. Local CSV/evaluation results can retain the data. Verify current model availability, pricing, and limits before running.
 
-You can run this example with:
-
-```bash
-npx promptfoo@latest init --example provider-nscale
-cd provider-nscale
-```
-
-## Prerequisites
-
-### Authentication Setup
-
-1. Sign up for an account at [Nscale](https://nscale.com/)
-2. Navigate to your account settings
-3. Go to "Service Tokens" section
-4. Generate a service token and set it as an environment variable:
+`npx promptfoo@latest init --example provider-nscale` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not run it as this checked-in example. Set `NSCALE_SERVICE_TOKEN`, choose an approved grader and its credential, and set `APPROVED_GRADER_ID` before running from the repository root using the [checkout setup](../README.md#run-the-checked-in-version):
 
 ```bash
-export NSCALE_SERVICE_TOKEN="your-service-token-here"
+npm run local -- eval -c examples/provider-nscale/promptfooconfig.yaml --grader "$APPROVED_GRADER_ID" --no-cache --no-share --no-write
 ```
 
-Alternatively, you can add it to your `.env` file:
-
-```env
-NSCALE_SERVICE_TOKEN=your-service-token-here
-```
-
-## Example Configuration
-
-This repository contains an example configuration demonstrating Nscale's capabilities:
-
-### Basic Model Evaluation (`promptfooconfig.yaml`)
-
-This configuration evaluates two popular Nscale models on their ability to solve reasoning problems and generate creative content.
-
-```bash
-promptfoo eval
-```
-
-**Expected output:** You'll see a comparison of how each model handles different types of tasks, with metrics on accuracy, creativity, and response quality.
-
-### Image Generation Evaluation (`image-promptfooconfig.yaml`)
-
-This configuration compares Nscale's image generation models on various prompts to evaluate their quality and consistency.
-
-```bash
-promptfoo eval -c image-promptfooconfig.yaml
-```
-
-**Expected output:** You'll see generated images from different models (Flux.1 Schnell, SDXL Lightning, Stable Diffusion XL) for comparison across various image types including landscapes, futuristic scenes, portraits, and abstract art.
-
-## Model Capabilities
-
-Nscale supports many popular models with competitive pricing:
-
-**Text Generation Models:**
-
-- `openai/gpt-oss-120b` - OpenAI's 120B open-weight model
-- `openai/gpt-oss-20b` - OpenAI's 20B model
-- `Qwen/Qwen3-235B-A22B` - Qwen 3 235B model
-- `Qwen/Qwen3-235B-A22B-Instruct-2507` - Qwen 3 235B Instruct 2507
-- `Qwen/Qwen3-4B-Thinking-2507` - Qwen 3 4B Thinking 2507
-- `Qwen/Qwen3-8B` - Qwen 3 8B model
-- `Qwen/Qwen3-14B` - Qwen 3 14B model
-- `Qwen/Qwen3-32B` - Qwen 3 32B model
-- `Qwen/Qwen2.5-Coder-3B-Instruct` - Qwen 2.5 Coder 3B Instruct
-- `Qwen/Qwen2.5-Coder-7B-Instruct` - Qwen 2.5 Coder 7B Instruct
-- `Qwen/Qwen2.5-Coder-32B-Instruct` - Qwen 2.5 Coder 32B Instruct
-- `Qwen/QwQ-32B` - Qwen QwQ 32B model
-- `meta-llama/Llama-3.3-70B-Instruct` - Meta's Llama 3.3 70B model
-- `meta-llama/Llama-3.1-8B-Instruct` - Meta's Llama 3.1 8B model
-- `meta-llama/Llama-4-Scout-17B-16E-Instruct` - Llama 4 Scout 17B model (Image-Text-to-Text)
-- `deepseek-ai/DeepSeek-R1-Distill-Llama-70B` - DeepSeek R1 Distill Llama 70B
-- `deepseek-ai/DeepSeek-R1-Distill-Llama-8B` - DeepSeek R1 Distill Llama 8B
-- `deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B` - DeepSeek R1 Distill Qwen 1.5B
-- `deepseek-ai/DeepSeek-R1-Distill-Qwen-7B` - DeepSeek R1 Distill Qwen 7B
-- `deepseek-ai/DeepSeek-R1-Distill-Qwen-14B` - DeepSeek R1 Distill Qwen 14B
-- `deepseek-ai/DeepSeek-R1-Distill-Qwen-32B` - DeepSeek R1 Distill Qwen 32B
-- `mistralai/Devstral-Small-2505` - Mistral's Devstral Small model
-- `mistralai/Mixtral-8x22B-Instruct-v0.1` - Mixtral 8x22B Instruct
-
-**Embedding Models:**
-
-- `Qwen3-Embedding-8B` - Qwen 3 8B Embedding model
-
-**Text-to-Image Models:**
-
-- `black-forest-labs/FLUX.1-schnell` - Flux.1 Schnell image generation model
-- `stabilityai/stable-diffusion-xl-base-1.0` - Stable Diffusion XL 1.0
-- `ByteDance/SDXL-Lightning` - SDXL Lightning
-
-## Pricing & Usage
-
-Nscale offers highly competitive pricing with up to 80% cost savings compared to other providers:
-
-- **Text Generation:** Starting from $0.01 input / $0.03 output per 1M tokens
-- **Image Generation:** Starting from $0.0008 per mega-pixel
-- **Zero rate limits** and **no cold starts**
-
-Check the [official pricing page](https://docs.nscale.com/pricing) for the most current rates.
-
-## Learn More
-
-- [Nscale Provider Documentation](https://promptfoo.dev/docs/providers/nscale)
-- [Nscale API Reference](https://docs.nscale.com/)
-- [Nscale Serverless Inference](https://nscale.com/serverless)
-- [Nscale Model Marketplace](https://nscale.com/models)
+The image-named configuration is now one authored Echo canary. It makes no image-generation request and does not assess image quality. Its former comparison could fan out to 48 predictions while checking only nonblank output; that hosted workflow remains held. Review current [Nscale documentation](https://docs.nscale.com/) and model-specific prices and limits separately.

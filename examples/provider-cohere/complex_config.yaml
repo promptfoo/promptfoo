@@ -1,17 +1,17 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Cohere authored chat history
 prompts:
   - file://prompt.yaml
-
 providers:
   - cohere:command-a-03-2025
-
-defaultTest:
-  options:
-    provider:
-      embedding: cohere:embedding:embed-english-v3.0
-
 tests:
   - vars:
-      question: What year was he born?
+      question: Which ticket was that?
+    assert:
+      - type: contains
+        value: DEMO-001
   - vars:
-      question: What did he like eating for breakfast?
+      question: Which color was assigned?
+    assert:
+      - type: icontains
+        value: violet

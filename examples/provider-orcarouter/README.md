@@ -1,34 +1,12 @@
-# provider-orcarouter (OrcaRouter Provider)
+# provider-orcarouter (OrcaRouter Geography Demo)
 
-This example shows how to use [OrcaRouter](https://www.orcarouter.ai/), an OpenAI-compatible adaptive routing gateway, to evaluate prompts against multiple upstream models through a single endpoint.
-
-You can run this example with:
+The config compares an explicit model route with `orcarouter/auto` on three geography questions. It can make six logical gateway target attempts. OrcaRouter and whichever upstream model it selects receive the prompt; `auto` does not guarantee a fixed provider, price, quality, or reproducible comparison. Check that the explicit historical model ID is still available.
 
 ```bash
 npx promptfoo@latest init --example provider-orcarouter
 cd provider-orcarouter
 ```
 
-## Setup
+The command above retrieves the installed CLI version's example (falling back to `main`), not this checkout. Inspect the downloaded files before evaluation. For the checkout, see [Run the checked-in version](../README.md#run-the-checked-in-version).
 
-1. Get your API key from [OrcaRouter](https://www.orcarouter.ai/).
-2. Set your API key:
-
-   ```bash
-   export ORCAROUTER_API_KEY=your_api_key_here
-   ```
-
-3. Run the evaluation:
-
-   ```bash
-   npx promptfoo@latest eval
-   ```
-
-## What this example does
-
-This example demonstrates:
-
-- Calling a specific upstream model (`openai/gpt-4o-mini`) through OrcaRouter.
-- Using the `orcarouter:orcarouter/auto` adaptive router, which picks an upstream per request according to the workspace-level strategy configured in the [routing console](https://www.orcarouter.ai/console/routing).
-
-For the full model catalog, see [orcarouter.ai/models](https://www.orcarouter.ai/models). For provider docs, see the [OrcaRouter provider page](https://www.promptfoo.dev/docs/providers/orcarouter).
+Start with one approved route and one synthetic question. The local case-insensitive substring checks are narrow answer checks, not a source-trust or general-knowledge benchmark. Review routing, destination-specific credentials, billing, provider retention, and local result storage before use; disable Cloud sharing if intended.

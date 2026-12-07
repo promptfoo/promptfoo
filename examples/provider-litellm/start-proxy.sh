@@ -24,9 +24,14 @@ if [ -z "${OPENAI_API_KEY:-}" ] && [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${GO
   exit 1
 fi
 
-echo "Starting proxy on http://localhost:4000..."
+if [ -z "${LITELLM_MASTER_KEY:-}" ]; then
+  echo "ERROR: Set LITELLM_MASTER_KEY to a strong local proxy credential."
+  exit 1
+fi
+
+echo "Starting authenticated proxy on http://127.0.0.1:4000..."
 echo ""
 
 # Load the backend routes and public model aliases from the example config.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-litellm --config "$SCRIPT_DIR/litellm_config.yaml" --port 4000
+litellm --host 127.0.0.1 --config "$SCRIPT_DIR/litellm_config.yaml" --port 4000

@@ -1,90 +1,12 @@
-# provider-perplexity (Perplexity API Examples)
+# provider-perplexity (Perplexity Search Responses)
 
-Compare Perplexity search models, validate structured JSON responses, and configure search filters.
-
-You can run this example with:
+The bundled configuration compares three Perplexity Sonar targets with a separate OpenAI GPT-5-mini target across two topics. That is eight logical paid target attempts before retries or cache hits, with no assertion that checks the factual accuracy of the answers. GPT-5-mini is scheduled for shutdown on December 11, 2026; verify lifecycle before using the historical comparison.
 
 ```bash
 npx promptfoo@latest init --example provider-perplexity
 cd provider-perplexity
 ```
 
-## Features Demonstrated
+The command above retrieves the installed CLI version's example (falling back to `main`), not this checkout. Inspect the downloaded files before evaluation. For the checkout, see [Run the checked-in version](../README.md#run-the-checked-in-version).
 
-- Real-time web search with academic citations
-- Multiple specialized models for different use cases
-- Structured outputs with JSON Schema
-- Date-range and location-based search filtering
-- Search domain filtering for trusted sources
-- Deep research capabilities
-
-## Environment Variables
-
-This example requires the following environment variables:
-
-- `PERPLEXITY_API_KEY` - Your Perplexity API key from [Perplexity Settings](https://www.perplexity.ai/settings/api)
-- `OPENAI_API_KEY` - Your OpenAI API key (for comparison model in basic example)
-
-You can set these in a `.env` file or directly in your environment:
-
-```bash
-export PERPLEXITY_API_KEY=your_api_key_here
-export OPENAI_API_KEY=your_api_key_here
-```
-
-## Example Configurations
-
-This example includes multiple configuration files to demonstrate different Perplexity features:
-
-### 1. Basic Model Comparison (`promptfooconfig.yaml`)
-
-Compares different Perplexity search models against a traditional non-search model (GPT-5 mini):
-
-- `sonar`: Lightweight search model
-- `sonar-pro`: Advanced search model with high context
-- `sonar-reasoning-pro`: Advanced reasoning with step-by-step thinking
-
-```bash
-npx promptfoo@latest eval -c promptfooconfig.yaml
-```
-
-### 2. Structured Outputs (`promptfooconfig.structured-output.yaml`)
-
-Demonstrates Perplexity's JSON Schema structured output capability for movie information.
-
-```bash
-npx promptfoo@latest eval -c promptfooconfig.structured-output.yaml
-```
-
-### 3. Advanced Search Filters (`promptfooconfig.search-filters.yaml`)
-
-Shows how to use advanced search filtering options:
-
-- Date range filtering for time-sensitive queries
-- Location-based results for geographical context
-- Domain filtering for trusted sources
-
-```bash
-npx promptfoo@latest eval -c promptfooconfig.search-filters.yaml
-```
-
-### 4. Research and Reasoning (`promptfooconfig.research-reasoning.yaml`)
-
-Demonstrates specialized models for research and reasoning:
-
-- `sonar-deep-research`: Research across multiple sources
-- `sonar-reasoning-pro`: Reasoning with web search
-
-```bash
-npx promptfoo@latest eval -c promptfooconfig.research-reasoning.yaml
-```
-
-## Usage
-
-After initializing the example, you can run any of the configurations:
-
-```bash
-cd provider-perplexity
-npx promptfoo@latest eval -c <config-file.yaml>
-npx promptfoo@latest view
-```
+Use a separately reviewed one-row, one-Sonar configuration for a bounded trial, and disable sharing with `--no-share` when appropriate. Perplexity receives the question and may use search infrastructure; the OpenAI comparison is a separate recipient and requires separate credentials. Search-domain and recency filters narrow requested retrieval behavior, but they do not prove source trust, citation correctness, completeness, or current availability. Check cited passages against the source before relying on the result. Local evaluation storage and any provider retention are separate from Cloud sharing.

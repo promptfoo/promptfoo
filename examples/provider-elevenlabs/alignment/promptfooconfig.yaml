@@ -1,54 +1,19 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: ElevenLabs Forced Alignment - Subtitle generation
+description: Align one user-owned recording
 
-# Alignment uses audio files + transcripts - pass via vars
+sharing: false
 prompts:
   - '{{transcript}}'
-
 providers:
-  # Basic alignment (JSON output)
-  - id: elevenlabs:alignment:json
-    label: Alignment (JSON)
-
-  # SRT subtitle format
-  - id: elevenlabs:alignment:srt
-    label: Alignment (SRT Subtitles)
-
-# Default test configuration
+  - elevenlabs:alignment:json
 defaultTest:
-  # All tests will require alignment to complete
-  assert:
-    - type: not-contains
-      value: error
-
+  options:
+    transformVars: file://audio-path.mjs
 tests:
-  - description: Align Armstrong moon landing speech
-    vars:
-      audioFile: examples/provider-elevenlabs/stt/audio/sample1.mp3
-      transcript: "That's one small step for man, one giant leap for mankind."
+  - vars:
+      audioFile: audio/user-owned.wav
+      transcript: Hello from the demo.
       format: json
     assert:
       - type: javascript
-        value: output.includes('words')
-      - type: not-contains
-        value: error
-
-  - description: Align Armstrong to SRT format
-    vars:
-      audioFile: examples/provider-elevenlabs/stt/audio/sample1.mp3
-      transcript: "That's one small step for man, one giant leap for mankind."
-      format: srt
-    assert:
-      - type: javascript
-        value: output.includes('-->') && output.includes('small step')
-
-  - description: Align sample2 hello message
-    vars:
-      audioFile: examples/provider-elevenlabs/stt/audio/sample2.wav
-      transcript: "Hello. What's today's date? Could you please let me know?"
-      format: json
-    assert:
-      - type: javascript
-        value: output.includes('words')
-      - type: not-contains
-        value: error
+        value: Number.isInteger(context.providerResponse.metadata?.wordCount) && context.providerResponse.metadata.wordCount > 0
