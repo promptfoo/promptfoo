@@ -4,17 +4,12 @@ import path from 'path';
 import { afterEach, expect, it, vi } from 'vitest';
 import logger from '../../src/logger';
 import { runRubyCode } from '../../src/ruby/wrapper';
+import { usePermissiveUmask } from '../util/tempFiles';
 
-const originalUmask = process.umask();
-
-afterEach(() => {
-  process.umask(originalUmask);
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
 
 it('keeps the script and request files private during execution and removes them afterwards', async () => {
-  // A 0077 umask would make a file created with default permissions look private.
-  process.umask(0o022);
+  usePermissiveUmask();
   const debug = vi.spyOn(logger, 'debug');
   const script = `
 class Chat

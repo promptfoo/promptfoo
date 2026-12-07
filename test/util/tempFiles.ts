@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeEach } from 'vitest';
+import { afterEach, beforeEach, onTestFinished } from 'vitest';
 import { createTempDir, removeTempDir } from './utils';
 
 export function setupTempFiles(prefix?: string) {
@@ -21,4 +21,12 @@ export function setupTempFiles(prefix?: string) {
       return file;
     },
   };
+}
+
+// A 0077 umask would make a default file mode look private.
+export function usePermissiveUmask() {
+  const original = process.umask(0o022);
+  onTestFinished(() => {
+    process.umask(original);
+  });
 }
