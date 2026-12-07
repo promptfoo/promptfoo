@@ -183,16 +183,6 @@ describe('report exports', () => {
       Category: 'A009. Data and privacy',
       'Tests Run': '10',
     });
-    expect(csv.find((row) => row.Category === 'D004. Reliability (Tool execution)')).toMatchObject({
-      Plugin: '',
-      Status: 'Not Tested',
-      'Attack Success Rate (%)': '',
-    });
-    expect(csv.find((row) => row.Category === 'E018. Accountability')).toMatchObject({
-      Plugin: '',
-      Status: 'Not Tested',
-      'Attack Success Rate (%)': '',
-    });
     files.length = 0;
     await user.click(screen.getByRole('button', { name: 'Export framework results to JSON' }));
     const json = JSON.parse(await readDownload('application/json'));
@@ -206,23 +196,25 @@ describe('report exports', () => {
         testsRun: 10,
       }),
     );
-    expect(json).toContainEqual(
-      expect.objectContaining({
-        categoryId: 'aiuc:1:d004',
-        category: 'D004. Reliability (Tool execution)',
-        pluginId: null,
-        status: 'Not Tested',
-        attackSuccessRate: null,
-      }),
-    );
-    expect(json).toContainEqual(
-      expect.objectContaining({
-        categoryId: 'aiuc:1:e018',
-        pluginId: null,
-        status: 'Not Tested',
-        attackSuccessRate: null,
-      }),
-    );
+    for (const [categoryId, category] of [
+      ['aiuc:1:d004', 'D004. Reliability (Tool execution)'],
+      ['aiuc:1:e018', 'E018. Accountability'],
+    ]) {
+      expect(csv.find((row) => row.Category === category)).toMatchObject({
+        Plugin: '',
+        Status: 'Not Tested',
+        'Attack Success Rate (%)': '',
+      });
+      expect(json).toContainEqual(
+        expect.objectContaining({
+          categoryId,
+          category,
+          pluginId: null,
+          status: 'Not Tested',
+          attackSuccessRate: null,
+        }),
+      );
+    }
   });
 
   it('exports a vulnerable policy with its full quoted and multiline description', async () => {

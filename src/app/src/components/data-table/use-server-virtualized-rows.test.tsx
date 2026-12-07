@@ -1,3 +1,4 @@
+import { deferred } from '@app/tests/apiMocks';
 import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { useServerVirtualizedRows } from './use-server-virtualized-rows';
@@ -30,12 +31,8 @@ function mountCache(initialProps: CacheOptions = {}) {
     endIndex = startIndex,
     signal = new AbortController().signal,
   ) {
-    let resolve!: (page: ResponsePage) => void;
-    fetchRows.mockReturnValueOnce(
-      new Promise<ResponsePage>((finish) => {
-        resolve = finish;
-      }),
-    );
+    const { promise, resolve } = deferred<ResponsePage>();
+    fetchRows.mockReturnValueOnce(promise);
     let pending: void | Promise<void>;
     act(() => {
       pending = cache().loadRows({ startIndex, endIndex, signal });

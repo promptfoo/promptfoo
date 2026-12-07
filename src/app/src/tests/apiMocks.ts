@@ -58,6 +58,16 @@ function describeRoute(route: MockApiRoute) {
   return `${getRequestMethod(route)} ${path}`;
 }
 
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 export function delayedJsonResponse(value: Promise<unknown>, status?: number) {
   const stream = new ReadableStream({
     async start(controller) {
