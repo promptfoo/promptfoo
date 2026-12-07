@@ -33,6 +33,8 @@ import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
 
 import type { ApiProvider, UnifiedConfig } from '../../src/types/index';
 
+vi.mock('../../src/telemetry');
+
 type Flags = Parameters<typeof doEval>[0] & { resume?: string | boolean };
 type Options = Parameters<typeof doEval>[3];
 const cli = { eventSource: 'cli' } as const;
