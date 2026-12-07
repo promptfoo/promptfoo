@@ -102,28 +102,22 @@ async function processPrompt(
     return [prompt as Prompt];
   }
 
-  // Handle exec: prefix for executable prompts
-  if (prompt.raw.startsWith('exec:')) {
-    const execSpec = prompt.raw.substring(5); // Remove 'exec:' prefix
-    const {
-      filePath,
-      functionName,
-      labelPath = filePath,
-    } = parsePathOrGlob(basePath, execSpec, labelBasePath);
-    return processExecutableFile(filePath, prompt, functionName, labelPath);
-  }
-
-  if (!maybeFilePath(prompt.raw)) {
+  const executable = prompt.raw.startsWith('exec:');
+  if (!executable && !maybeFilePath(prompt.raw)) {
     return processString(prompt);
   }
 
+  const reference = executable ? prompt.raw.slice('exec:'.length) : prompt.raw;
   const {
     extension,
     functionName,
     isPathPattern,
     filePath,
     labelPath = filePath,
-  } = parsePathOrGlob(basePath, prompt.raw, labelBasePath);
+  } = parsePathOrGlob(basePath, reference, labelBasePath);
+  if (executable) {
+    return processExecutableFile(filePath, prompt, functionName, labelPath);
+  }
 
   if (isPathPattern && maxRecursionDepth > 0) {
     const globbedPath = globSync(filePath.replace(/\\/g, '/'), {
