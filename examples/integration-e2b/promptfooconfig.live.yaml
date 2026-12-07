@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+# HOLD: candidate code and grading logic share a mutable interpreter. This file
+# intentionally makes no model request and does not create an E2B sandbox.
+description: Hold untrusted E2B candidate grading pending an independent execution boundary
+sharing: false
+prompts:
+  - '{{message}}'
+providers:
+  - echo
+tests:
+  - vars:
+      message: E2B_LIVE_GRADING_HELD
+    assert:
+      - type: equals
+        value: E2B_LIVE_GRADING_HELD

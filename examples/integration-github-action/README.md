@@ -1,38 +1,7 @@
-# integration-github-action (GitHub Action)
+# integration-github-action (GitHub Actions Fixture)
 
-You can run this example with:
+`standalone-action.yaml` runs one authored Echo marker check when a pull request changes `prompts/**`. It uses the reviewed `pull_request_target` workflow from the base branch, creates a literal fixture in the runner's temporary directory, and evaluates it with no model, judge, credential, checkout, result export, cache, or PR comment. It does not evaluate the pull request’s prompt content. Installing the pinned Promptfoo package can still contact the npm registry.
 
-```bash
-npx promptfoo@latest init --example integration-github-action
-cd integration-github-action
-```
+Hold the released GitHub Actions example until its workflow and permissions have been independently reviewed. The revised workflow exists only in this checkout until released. Copy the checked-in workflow into `.github/workflows/` only after reviewing it for your repository. Keep `permissions: {}` and never add a checkout of the pull request head, execute code from it, or evaluate its configuration in this job. A path filter only decides when the workflow starts; it does not make pull request content trusted. Review untrusted prompt changes as text or a diff artifact in a separate process.
 
-This folder contains a standalone GitHub Action that runs **promptfoo** when a pull request modifies prompts.
-
-## Prerequisites
-
-- GitHub repository with Actions enabled
-- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support) on the GitHub runner
-- API keys for LLM providers set as repository secrets:
-  - `OPENAI_API_KEY` - Get from [OpenAI API keys page](https://platform.openai.com/api-keys)
-  - `ANTHROPIC_API_KEY` - Get from [Anthropic Console](https://console.anthropic.com/) (optional)
-
-### Setting up GitHub Secrets:
-
-1. Go to your repository → Settings → Secrets and variables → Actions
-2. Click "New repository secret"
-3. Add `OPENAI_API_KEY` with your OpenAI API key as the value
-4. Repeat for other provider keys as needed
-
-## Usage
-
-Edit [standalone-action.yaml](./standalone-action.yaml) as needed and add it to your repository's `.github/workflows/` directory. The action will automatically run when pull requests modify prompt files.
-
-## Expected Results
-
-When triggered, the action will:
-
-- Install promptfoo in the GitHub runner environment
-- Run evaluations on the modified prompts
-- Post results as PR comments or check results
-- Fail the check if evaluations don't meet configured thresholds
+The command uses `--no-share --no-cache --no-write`, and the workflow disables update checks and requests telemetry opt-out. Check the installed version’s startup and telemetry behavior rather than assuming npm is the only possible outbound recipient. See the [GitHub Actions integration guide](https://www.promptfoo.dev/docs/integrations/github-action/) for other integration options.

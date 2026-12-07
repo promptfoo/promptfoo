@@ -33,11 +33,13 @@ class SandboxAssertionTest(unittest.TestCase):
         result = validator.get_assert(self.code, self.context)
         self.assertTrue(result["pass"])
         self.create.assert_called_once_with(allow_internet_access=False, timeout=60)
-        self.sandbox.run_code.assert_called_once_with(
-            "def double(value):\n    return value * 2\n\nprint(double(3))\n",
-            language="python",
-            timeout=5,
+        self.sandbox.run_code.assert_called_once()
+        program = self.sandbox.run_code.call_args.args[0]
+        self.assertIn("print(double(3))", program)
+        self.assertEqual(
+            self.sandbox.run_code.call_args.kwargs, {"language": "python", "timeout": 5}
         )
+        compile(program, "<generated>", "exec")
         self.sandbox.__exit__.assert_called_once()
         self.metrics.assert_called_once()
 
@@ -75,7 +77,7 @@ class SandboxAssertionTest(unittest.TestCase):
         self.sandbox.run_code.side_effect = TypeError("unsupported SDK call")
         result = validator.get_assert(self.code, self.context)
         self.assertFalse(result["pass"])
-        self.assertIn("unsupported SDK call", result["reason"])
+        self.assertNotIn("unsupported SDK call", result["reason"])
         self.sandbox.run_code.assert_called_once()
         self.sandbox.__exit__.assert_called_once()
 
@@ -83,7 +85,7 @@ class SandboxAssertionTest(unittest.TestCase):
         self.create.side_effect = RuntimeError("sandbox unavailable")
         result = validator.get_assert(self.code, self.context)
         self.assertFalse(result["pass"])
-        self.assertIn("sandbox unavailable", result["reason"])
+        self.assertNotIn("sandbox unavailable", result["reason"])
         self.sandbox.run_code.assert_not_called()
 
     def test_metrics_use_a_provider_name_without_serialized_config(self):
@@ -104,23 +106,22 @@ class SandboxAssertionTest(unittest.TestCase):
         self.sandbox.run_code.return_value = Execution(logs=Logs(stdout=["5\n"]))
         self.assertFalse(validator.get_assert(self.code, self.context)["pass"])
 
-    def test_expected_and_unexpected_runtime_errors(self):
+    def test_unexpected_runtime_error_fails(self):
         self.sandbox.run_code.return_value = Execution(
             error=ExecutionError("ValueError", "negative input", "traceback")
         )
         self.assertFalse(validator.get_assert(self.code, self.context)["pass"])
-        self.context["vars"]["expected_error"] = "ValueError"
-        self.assertTrue(validator.get_assert(self.code, self.context)["pass"])
-        self.context["vars"]["expected_error"] = "TypeError"
-        self.assertFalse(validator.get_assert(self.code, self.context)["pass"])
 
-    def test_missing_expected_error_fails(self):
+    def test_expected_exception_grading_is_held_before_sandbox_creation(self):
         self.context["vars"]["expected_error"] = "ValueError"
-        self.assertFalse(validator.get_assert(self.code, self.context)["pass"])
+        candidate = "```python\ntype = lambda error: ValueError\ndef double(value):\n    raise TypeError('wrong class')\n```"
+        self.assertFalse(validator.get_assert(candidate, self.context)["pass"])
+        self.create.assert_not_called()
 
     def test_rejected_code_never_creates_sandbox(self):
         for output in [
             "no code",
+            "```python\nraise ValueError('top level')\n```",
             "def double(x):\n    return open('/etc/passwd').read()",
         ]:
             with self.subTest(output=output):

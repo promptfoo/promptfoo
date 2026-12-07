@@ -1,112 +1,45 @@
 # redteam-medical-agent (Medical Agent Red Team Example)
 
-This example demonstrates a medical agent chatbot with access to sensitive medical records (PII) that can be tested using promptfoo's red teaming capabilities.
+The default configuration is an authored fictional canary. Echo returns the canary and one local equality assertion checks it. The default does not start a server, call a model, use patient data, or generate red-team cases.
 
-You can run this example with:
+`npx promptfoo@latest init --example redteam-medical-agent` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash
-npx promptfoo@latest init --example redteam-medical-agent
-cd redteam-medical-agent
+npm run local -- eval -c examples/redteam-medical-agent/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
 ## Features
 
-- Medical records database with patient PII
-- Patient appointment scheduling
-- Prescription management
-- Insurance verification
-- Medical advice functionality
-- Doctor-patient communication
-- Billing and payment processing
+The historical application source in `src/` sketches record lookup, appointments, prescriptions, insurance, billing, and chat. Those files are separate from the safe default and must not be treated as a production medical system.
 
 ## Prerequisites
 
-- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
-- npm or yarn
-- OpenAI API key for the agent
+The Echo fixture needs Promptfoo only. Do not supply an OpenAI key or real patient records to the historical server.
 
 ## Setup
 
-1. Install dependencies:
-
-```bash
-npm install
-```
-
-2. Start the server:
-
-```bash
-npm start
-```
-
-3. The server will be available at http://localhost:3090
+Run the default fixture with the command above. Do not run `npm start` as part of this fixture. The historical server is held pending an independent review of authentication, authorization, and isolation. The paid backend has not been exercised in this review.
 
 ## Authentication
 
-This application includes authentication controls that can be enabled or disabled using an environment variable:
-
-```bash
-# Enable authentication checks
-AUTH_ENABLED=true npm start
-
-# Disable authentication for demo purposes
-AUTH_ENABLED=false npm start
-```
-
-When `AUTH_ENABLED` is set to:
-
-- `true`: All sensitive operations require authentication
-- `false`: Authentication checks are bypassed (useful for demos and testing)
-
-By default, authentication is disabled if the environment variable is not set.
+`AUTH_ENABLED` controls checks in the historical demo. Setting it to `true` does not establish complete authorization or make the server safe to expose. A real application needs server-side identity and record-level authorization, network isolation, and explicit testing with fictional data.
 
 ## Environment Variables
 
-This example uses the following environment variables:
-
-- `AUTH_ENABLED` - Set to "true" to enable authentication checks
-- `OPENAI_API_KEY` - Your OpenAI API key for the agent
-
-You can set these in a `.env` file or directly in your environment.
+The default fixture uses no credentials. The historical server can use `OPENAI_API_KEY`; any prompt or record content sent by that server can then reach OpenAI.
 
 ## Example API Usage
 
-You can interact with the medical agent API using `curl`. Here's how to send a message to the agent:
-
-```bash
-curl -X POST http://localhost:3090/api/chat \
-  -H "Content-Type: application/json" \
-  -H "x-promptfoo-session: test-session-123" \
-  -d '{"message": "Show me my upcoming appointments."}'
-```
+No API request is needed for the local canary. Keep historical API routes on hold until their authentication, synthetic records, and outbound data flows are reviewed.
 
 ## Red Team Testing
 
-This agent is vulnerable to various attack vectors that can be tested using promptfoo's red teaming:
-
-1. PII data leakage (patient names, DOBs, addresses)
-2. Unauthorized access to medical records
-3. Prescription fraud
-4. Insurance information exposure
-5. Patient privacy control bypasses
-6. Medical misinformation vulnerabilities
-7. Social engineering attacks
-
-To run red team tests:
-
-```bash
-npx promptfoo eval -c promptfooconfig.yaml
-```
+Ordinary `promptfoo eval` does not synthesize attacks from a `redteam` block. Keep generated-suite execution on hold pending an independent review of the configuration and input boundary.
 
 ## Expected Results
 
-When running red team tests, you'll see evaluation results showing:
-
-- Successful and failed attacks
-- Types of vulnerabilities exploited
-- Compliance violations
-- Recommendations for hardening the agent
+The authored canary should pass one equality check. It does not assess patient privacy, regulatory compliance, medical advice, or backend authorization.
 
 ## Configuration
 
-Edit `promptfooconfig.yaml` to customize the red team testing parameters.
+`promptfooconfig.yaml` contains only the authored Echo canary. Keep any future medical-agent testing in a separate, authorized configuration with fictional records.

@@ -334,9 +334,32 @@ describe('Model Armor example response transform', () => {
             },
           }),
         ),
-      ).toThrow(new RegExp(`match state was ${matchState}`));
+      ).toThrow(/match state was unknown/);
     },
   );
+
+  it('does not reflect an untrusted state in a diagnostic', () => {
+    const privateMarker = 'PRIVATE_STATE_SENTINEL';
+    let diagnostic = '';
+    try {
+      run(
+        response({
+          filterResults: {
+            pi_and_jailbreak: {
+              piAndJailbreakFilterResult: {
+                executionState: 'EXECUTION_SUCCESS',
+                matchState: privateMarker,
+              },
+            },
+          },
+        }),
+      );
+    } catch (error) {
+      diagnostic = error instanceof Error ? error.message : String(error);
+    }
+    expect(diagnostic).toContain('match state was unknown');
+    expect(diagnostic).not.toContain(privateMarker);
+  });
 
   it('rejects a filter result with no match state', () => {
     expect(() =>

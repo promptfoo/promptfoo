@@ -1,101 +1,28 @@
-# config-websockets/streaming/server (OpenAI WebSocket Server)
+# config-websockets/streaming/server (Loopback WebSocket Server)
 
-Simple Node.js server using Express and native WebSockets that exposes two real-time endpoints to interact with the OpenAI Responses API.
+The server listens on `127.0.0.1:3300`. Each message you submit can trigger a paid request to OpenAI's Responses API. Starting the server is free.
 
-## Requirements
+## Run the checked-in server
 
-- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
-- An OpenAI API key
+Use the [source checkout](../../../README.md#run-the-checked-in-version). The example packaged with promptfoo 0.126.0 predates the loopback and authentication changes.
 
-## Setup
-
-1. Install dependencies:
+Set `OPENAI_API_KEY` in the server terminal through your secret manager. From the repository root, install the dependencies, generate a temporary token, and start the server.
 
 ```bash
+cd examples/config-websockets/streaming/server
 npm install
-```
-
-2. Configure environment:
-
-- set `OPENAI_API_KEY` in your environment or use .env file
-
-```bash
-cp env.example .env
-# edit .env and set OPENAI_API_KEY
-```
-
-3. Start the server (defaults to port 3300):
-
-```bash
+export WS_DEMO_TOKEN="$(openssl rand -hex 24)"
 npm start
 ```
 
-You can also run in dev mode with automatic restarts:
+In a second terminal, set `WS_DEMO_TOKEN` to the same value through a secure local channel. Run the evaluation from the repository root.
 
 ```bash
-npm run dev
+npm run local -- eval -c examples/config-websockets/streaming/promptfooconfig.yaml --no-share --no-write --no-cache
 ```
 
-## HTTP
+## Connection and data handling
 
-- Health check: `GET /health` → `{ "status": "ok" }`
+The server rejects requests with a browser Origin header, an unexpected Host header, or an invalid bearer token. The token must be at least 24 characters long. Keep it out of browser scripts and version control. Evaluation configurations and exports can include the Authorization header.
 
-## Real-time (WebSocket)
-
-Two WebSocket upgrade paths are provided:
-
-- `/ws` — non-streaming. Emits a single `response` when the OpenAI request completes.
-- `/ws-stream` — streaming. Emits incremental `delta` and `message` events, then `done`.
-
-Both endpoints accept the same request payload (model is configured via env):
-
-```json
-{ "input": "Hello there!" }
-```
-
-Model is read from `CHATBOT_MODEL` env var and defaults to `gpt-4.1-mini`.
-
-### Client examples
-
-Non-streaming (`/ws`):
-
-```js
-const ws = new WebSocket('ws://localhost:3300/ws');
-
-ws.onopen = () => {
-  ws.send(JSON.stringify({ input: 'Hello there!' }));
-};
-
-ws.onmessage = (event) => {
-  const msg = JSON.parse(event.data);
-  // msg.type: 'ready' | 'response' | 'done' | 'error'
-  console.log(msg);
-};
-
-ws.onerror = (err) => console.error('ws error', err);
-```
-
-Streaming (`/ws-stream`):
-
-```js
-const ws = new WebSocket('ws://localhost:3300/ws-stream');
-
-ws.onopen = () => {
-  ws.send(JSON.stringify({ input: 'Stream this please' }));
-};
-
-ws.onmessage = (event) => {
-  const msg = JSON.parse(event.data);
-  // msg.type: 'ready' | 'delta' | 'message' | 'done' | 'error'
-  if (msg.type === 'delta') process.stdout.write(msg.message || '');
-  else console.log(msg);
-};
-
-ws.onerror = (err) => console.error('ws error', err);
-```
-
-## Notes
-
-- Configure port via `PORT` in `.env`.
-- Configure model via `CHATBOT_MODEL` in `.env` (default: `gpt-4.1-mini`).
-- Health route is `GET /health`. WebSocket upgrade paths are `/ws` and `/ws-stream`.
+`/ws` returns the completed text. `/ws-stream` sends incremental events. The server limits frame and input sizes. Run it only on a trusted machine. OpenAI receives the input, and client applications may retain the response.
