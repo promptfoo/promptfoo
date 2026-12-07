@@ -101,7 +101,11 @@ it('accepts any match and requires all mismatches for negation (#9737)', async (
 it('reports the closest of several misses, including negative scores (#9721)', async () => {
   const refs = ['zero', 'east', 'opposite'];
   expect(await grade('similar', refs)).toMatchObject({ pass: false, score: 0.6 });
-  expect(await grade('not-similar', refs)).toMatchObject({ pass: true, score: 0.4 });
+  expect(await grade('not-similar', refs)).toMatchObject({
+    pass: true,
+    score: 0.4,
+    reason: 'Similarity 0.60 is less than threshold 0.75',
+  });
   expect(await grade('similar:dot', ['opposite'])).toMatchObject({ pass: false, score: -25 });
 });
 it('rejects missing, empty or invalid references', async () => {
