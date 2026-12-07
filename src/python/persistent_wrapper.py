@@ -29,6 +29,7 @@ import inspect
 import json
 import os
 import sys
+import time
 import traceback
 
 # ============================================================================
@@ -383,6 +384,24 @@ def _write_response(response_file, response):
         os.fsync(f.fileno())
 
 
+def _wait_for_legacy_response(response_file):
+    # Legacy callers wait for a separately created response file to become readable.
+    for attempt in range(3):
+        try:
+            with open(response_file, "r", encoding="utf-8") as f:
+                f.read(1)
+            return
+        except OSError as error:
+            if attempt == 2:
+                print(
+                    f"ERROR: Failed to verify response file after 3 attempts: {error}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return
+            time.sleep(0.1)
+
+
 def handle_call(command_line, user_module, default_function_name):
     """Handle a CALL command."""
     response_file = None
@@ -421,6 +440,8 @@ def handle_call(command_line, user_module, default_function_name):
             }
 
         _write_response(response_file, response)
+        if parts[0] == "CALL":
+            _wait_for_legacy_response(response_file)
 
     except Exception as e:
         print(f"ERROR handling call: {e}", file=sys.stderr, flush=True)
