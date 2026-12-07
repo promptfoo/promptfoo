@@ -9,15 +9,49 @@ function grade(assertion: Assertion, output: string) {
   return runAssertion({ assertion, test: {}, providerResponse: { output } });
 }
 
+async function expectPerfect(assertion: Assertion, output: string) {
+  await expect(grade(assertion, output)).resolves.toMatchObject({
+    pass: true,
+    score: 1,
+    reason: 'Assertion passed',
+    assertion,
+  });
+}
+
+it.each([
+  ['bleu', '', 'reference'],
+  ['bleu', ' \n\t', 'reference'],
+  ['bleu', 'output', ['', '\n\t']],
+  ['gleu', '...', '...'],
+  ['gleu', '...', 'a . b'],
+  ['gleu', 'a . b', '...'],
+  ['gleu', ' \n\t', ' \n\t'],
+  ['rouge-n', '', 'reference'],
+  ['rouge-l', ' \u0085\n', 'reference'],
+  ['rouge-s', 'output', ' \u0085\n'],
+  ['rouge-s', '', ''],
+] as const)('%s scores tokenless text as zero for %j against %j', async (type, output, value) => {
+  await expect(grade({ type, value }, output)).resolves.toMatchObject({ pass: false, score: 0 });
+});
+
+it.each([
+  ['not-gleu', 'GLEU score 0.0000'],
+  ['not-rouge-s', 'ROUGE-S score 0.00'],
+] as const)(
+  '%s compares empty output to a zero threshold before inversion',
+  async (type, score) => {
+    await expect(grade({ type, value: 'reference', threshold: 0 }, '')).resolves.toMatchObject({
+      pass: false,
+      score: 1,
+      reason: score + ' is greater than or equal to threshold 0',
+    });
+  },
+);
+
 describe('BLEU', () => {
   it('scores a perfect short translation using only available orders', async () => {
     const assertion = { type: 'bleu', value: ['red', 'BLUE', 'green'], threshold: 1 } as const;
-    await expect(grade(assertion, 'blue')).resolves.toMatchObject({
-      pass: true,
-      score: 1,
-      reason: 'Assertion passed',
-      assertion,
-    });
+    await expectPerfect(assertion, 'blue');
   });
 
   it('reweights a short translation while smoothing genuine zero overlap', async () => {
@@ -66,17 +100,6 @@ describe('BLEU', () => {
     expect(result.score).toBeCloseTo(0.367879441171, 10);
   });
 
-  it.each([
-    ['', 'reference'],
-    [' \n\t', 'reference'],
-    ['output', ['', '\n\t']],
-  ] as const)('scores blank text as zero for %j against %j', async (output, value) => {
-    await expect(grade({ type: 'bleu', value }, output)).resolves.toMatchObject({
-      pass: false,
-      score: 0,
-    });
-  });
-
   it('inverts a zero score for empty output', async () => {
     await expect(grade({ type: 'not-bleu', value: 'reference' }, '')).resolves.toMatchObject({
       pass: true,
@@ -110,12 +133,7 @@ describe('BLEU', () => {
 describe('GLEU', () => {
   it('takes the best normalized reference', async () => {
     const assertion = { type: 'gleu', value: ['bad', 'good dog', 'dog'] } as const;
-    await expect(grade(assertion, 'GOOD. dog.')).resolves.toMatchObject({
-      pass: true,
-      score: 1,
-      reason: 'Assertion passed',
-      assertion,
-    });
+    await expectPerfect(assertion, 'GOOD. dog.');
   });
 
   it('strips long trailing period runs on either side and preserves internal ones', () => {
@@ -143,28 +161,6 @@ describe('GLEU', () => {
     const result = await grade({ type: 'gleu', value, threshold: 0.3 }, output);
     expect(result.pass).toBe(true);
     expect(result.score).toBeCloseTo(1 / 3, 12);
-  });
-
-  it.each([
-    ['...', '...'],
-    ['...', 'a . b'],
-    ['a . b', '...'],
-    [' \n\t', ' \n\t'],
-  ])('scores tokenless text as zero for %j against %j', async (output, value) => {
-    await expect(grade({ type: 'gleu', value }, output)).resolves.toMatchObject({
-      pass: false,
-      score: 0,
-    });
-  });
-
-  it('compares empty output to an explicit zero threshold before inversion', async () => {
-    await expect(
-      grade({ type: 'not-gleu', value: 'cat', threshold: 0 }, ''),
-    ).resolves.toMatchObject({
-      pass: false,
-      score: 1,
-      reason: 'GLEU score 0.0000 is greater than or equal to threshold 0',
-    });
   });
 
   it('preserves word order and flips a partial score for not-gleu', async () => {
@@ -259,25 +255,6 @@ describe('ROUGE', () => {
     expect(result.score).toBe(expected);
   });
 
-  it.each([
-    ['rouge-n', '', 'reference'],
-    ['rouge-l', ' \u0085\n', 'reference'],
-    ['rouge-s', 'output', ' \u0085\n'],
-    ['rouge-s', '', ''],
-  ] as const)('%s scores blank text as zero for %j against %j', async (type, output, value) => {
-    await expect(grade({ type, value }, output)).resolves.toMatchObject({ pass: false, score: 0 });
-  });
-
-  it('honors an explicit zero threshold for blank text before inversion', async () => {
-    await expect(
-      grade({ type: 'not-rouge-s', value: 'reference', threshold: 0 }, ''),
-    ).resolves.toMatchObject({
-      pass: false,
-      score: 1,
-      reason: 'ROUGE-S score 0.00 is greater than or equal to threshold 0',
-    });
-  });
-
   it('rejects non-string references', async () => {
     await expect(grade({ type: 'rouge-n', value: 123 }, '123')).rejects.toThrow(
       '"rouge" assertion type must be a string value',
@@ -341,12 +318,7 @@ describe('word count', () => {
     [{ max: 3 }, 'two words'],
   ] as const)('accepts %j for %j', async (value, output) => {
     const assertion = { type: 'word-count', value } as const;
-    await expect(grade(assertion, output)).resolves.toMatchObject({
-      pass: true,
-      score: 1,
-      reason: 'Assertion passed',
-      assertion,
-    });
+    await expectPerfect(assertion, output);
   });
 
   it.each([

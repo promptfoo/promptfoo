@@ -1,3 +1,4 @@
+import { deferred } from '@app/tests/apiMocks';
 import { useTestTimers } from '@app/tests/timers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTableStore } from './store';
@@ -12,12 +13,8 @@ function respondWithTable(fields: Record<string, unknown> = {}) {
 }
 
 function holdResponse() {
-  let finish!: (response: Response) => void;
-  send.mockReturnValueOnce(
-    new Promise<Response>((resolve) => {
-      finish = resolve;
-    }),
-  );
+  const { promise, resolve: finish } = deferred<Response>();
+  send.mockReturnValueOnce(promise);
   return finish;
 }
 

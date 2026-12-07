@@ -35,22 +35,25 @@ describe('TokenUsageTracker', () => {
   });
 
   it('detaches snapshots of every logical and incurred role from edits and later updates', () => {
-    const amount = (total: number, reasoning: number) => ({
-      total,
-      completionDetails: { reasoning },
-    });
-    const original = {
-      ...amount(100, 20),
-      assertions: amount(30, 5),
-      attacker: amount(40, 6),
-      generation: amount(50, 7),
-      incurredTokenUsage: {
-        ...amount(60, 8),
-        assertions: amount(10, 2),
-        attacker: amount(15, 3),
-        generation: amount(20, 4),
-      },
-    };
+    function usageFor(requests: number) {
+      const amount = (total: number, reasoning: number) => ({
+        total: total * requests,
+        completionDetails: { reasoning: reasoning * requests },
+      });
+      return {
+        ...amount(100, 20),
+        assertions: amount(30, 5),
+        attacker: amount(40, 6),
+        generation: amount(50, 7),
+        incurredTokenUsage: {
+          ...amount(60, 8),
+          assertions: amount(10, 2),
+          attacker: amount(15, 3),
+          generation: amount(20, 4),
+        },
+      };
+    }
+    const original = usageFor(1);
     tracker.trackUsage('one', structuredClone(original));
     const earlier = tracker.getProviderUsage('one');
     const snapshot = tracker.getProviderUsage('one')!;
@@ -65,18 +68,7 @@ describe('TokenUsageTracker', () => {
     expect(tracker.getTotalUsage()).toMatchObject(original);
 
     tracker.trackUsage('one', structuredClone(original));
-    const doubled = {
-      ...amount(200, 40),
-      assertions: amount(60, 10),
-      attacker: amount(80, 12),
-      generation: amount(100, 14),
-      incurredTokenUsage: {
-        ...amount(120, 16),
-        assertions: amount(20, 4),
-        attacker: amount(30, 6),
-        generation: amount(40, 8),
-      },
-    };
+    const doubled = usageFor(2);
     expect(earlier).toMatchObject(original);
     expect(tracker.getProviderUsage('one')).toMatchObject(doubled);
     expect(tracker.getTotalUsage()).toMatchObject(doubled);
@@ -88,9 +80,8 @@ describe('TokenUsageTracker', () => {
       tokenUsage: { total: 40, prompt: 25, completion: 15, cached: 10, numRequests: 1 },
     };
     tracker.trackResponseUsage('cached', replay);
-    tracker.trackResponseUsage('mixed', {
-      tokenUsage: { total: 25, prompt: 15, completion: 10, cached: 5 },
-    });
+    const fresh = { total: 25, prompt: 15, completion: 10, cached: 5 };
+    tracker.trackResponseUsage('mixed', { tokenUsage: { ...fresh } });
     tracker.trackResponseUsage('mixed', replay);
     expect(tracker.getProviderUsage('cached')).toMatchObject({
       total: 0,
@@ -100,9 +91,7 @@ describe('TokenUsageTracker', () => {
       numRequests: 0,
     });
     expect(tracker.getProviderUsage('mixed')).toMatchObject({
-      total: 25,
-      prompt: 15,
-      completion: 10,
+      ...fresh,
       cached: 45,
       numRequests: 1,
     });

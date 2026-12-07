@@ -65,11 +65,11 @@ export const BedrockConverseConfigInputSchema = z.strictObject({
       z.strictObject({
         type: z.literal('enabled'),
         budget_tokens: z.number(),
-        display: z.enum(['summarized', 'omitted']).optional(),
+        display: z.enum(['summarized', 'omitted']).nullish(),
       }),
       z.strictObject({
         type: z.literal('adaptive'),
-        display: z.enum(['summarized', 'omitted']).optional(),
+        display: z.enum(['summarized', 'omitted']).nullish(),
       }),
       z.strictObject({ type: z.literal('disabled') }),
       z.strictObject({ type: z.literal('between_tools') }),
