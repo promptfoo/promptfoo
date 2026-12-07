@@ -1,4 +1,5 @@
 import { useRedteamJobStore } from '@app/stores/redteamJobStore';
+import { deferred } from '@app/tests/apiMocks';
 import { formatDataGridDate } from '@app/utils/date';
 import { act, screen, waitFor } from '@testing-library/react';
 import * as yaml from 'js-yaml';
@@ -100,7 +101,7 @@ it.each(['network', 'server', 'success'])(
     await user.click(button('Config'));
     await user.click(screen.getByRole('menuitem', { name: 'Save Config' }));
     await replace(screen.getByLabelText('Configuration Name'), 'Private');
-    expect(screen.getAllByText(/Unsaved changes/).length).toBeGreaterThan(0);
+    expect(unsaved()).toBe(true);
     if (outcome === 'network') {
       save = () => {
         throw new Error('Save failed');
@@ -121,7 +122,7 @@ it.each(['network', 'server', 'success'])(
       }),
     ]);
     expect(config().target).toEqual(target);
-    expect(screen.queryAllByText(/Unsaved changes/).length > 0).toBe(outcome !== 'success');
+    expect(unsaved()).toBe(outcome !== 'success');
   },
 );
 
@@ -137,10 +138,7 @@ async function namedWizard() {
 const unsaved = () => screen.queryAllByText(/Unsaved changes/).length > 0;
 
 function holdResponse() {
-  let finish!: (response: Response) => void;
-  const response = new Promise<Response>((resolve) => {
-    finish = resolve;
-  });
+  const { promise: response, resolve: finish } = deferred<Response>();
   return { response, finish: (body: object) => act(async () => finish(Response.json(body))) };
 }
 

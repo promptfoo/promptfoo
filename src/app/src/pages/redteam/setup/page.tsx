@@ -79,14 +79,14 @@ function configPayload(name: string, config: Config): string {
 
 const emptySnapshot = { requestId: 0, payload: '', date: '' };
 
-const readFileAsText = (file: File): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = reject;
-    reader.readAsText(file);
-  });
-};
+async function requestConfig(path: string, options: RequestInit, errorMessage: string) {
+  const response = await callApi(path, options);
+  const data = await response.json();
+  if (!response.ok || data.error) {
+    throw new Error(data.error || errorMessage);
+  }
+  return data;
+}
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== 'object' || value === null) {
@@ -262,6 +262,11 @@ export default function RedTeamSetupPage() {
     markSetupAsSeen();
   };
 
+  function showConfigError(message: string, error: unknown) {
+    console.error(message, error);
+    toast.showToast(error instanceof Error ? error.message : message, 'error');
+  }
+
   const handleSaveConfig = async () => {
     if (targetConfigError) {
       toast.showToast(targetConfigError, 'error');
@@ -286,19 +291,19 @@ export default function RedTeamSetupPage() {
     });
 
     const requestId = ++latestSave.current;
+    const errorMessage = 'Failed to save configuration';
     try {
-      const response = await callApi('/configs', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+      const data = await requestConfig(
+        '/configs',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: payload,
         },
-        body: payload,
-      });
-      const data = await response.json();
-
-      if (!response.ok || data.error) {
-        throw new Error(data.error || 'Failed to save configuration');
-      }
+        errorMessage,
+      );
 
       // An older successful save still counts if the more recent request failed.
       setSavedSnapshot((saved) =>
@@ -312,25 +317,18 @@ export default function RedTeamSetupPage() {
       if (requestId !== latestSave.current) {
         return;
       }
-      console.error('Failed to save configuration', error);
-      toast.showToast(
-        error instanceof Error ? error.message : 'Failed to save configuration',
-        'error',
-      );
+      showConfigError(errorMessage, error);
     }
   };
 
-  const loadConfigs = async () => {
+  const openLoadDialog = async () => {
+    setLoadDialogOpen(true);
     recordEvent('feature_used', { feature: 'redteam_config_load' });
     const signal = beginLoad();
+    const errorMessage = 'Failed to load configurations';
     try {
-      const response = await callApi('/configs?type=redteam', { signal });
-      const data = await response.json();
+      const data = await requestConfig('/configs?type=redteam', { signal }, errorMessage);
       signal.throwIfAborted();
-
-      if (data.error) {
-        throw new Error(data.error);
-      }
 
       setSavedConfigs(
         data.configs.sort(
@@ -342,25 +340,17 @@ export default function RedTeamSetupPage() {
       if (signal.aborted) {
         return;
       }
-      console.error('Failed to load configurations', error);
-      toast.showToast(
-        error instanceof Error ? error.message : 'Failed to load configurations',
-        'error',
-      );
+      showConfigError(errorMessage, error);
       setSavedConfigs([]);
     }
   };
 
   const handleLoadConfig = async (id: string) => {
     const signal = beginLoad();
+    const errorMessage = 'Failed to load configuration';
     try {
-      const response = await callApi(`/configs/redteam/${id}`, { signal });
-      const data = await response.json();
+      const data = await requestConfig(`/configs/redteam/${id}`, { signal }, errorMessage);
       signal.throwIfAborted();
-
-      if (!response.ok || data.error) {
-        throw new Error(data.error || 'Failed to load configuration');
-      }
 
       setFullConfig(data.config);
       const requestId = ++latestSave.current;
@@ -378,11 +368,7 @@ export default function RedTeamSetupPage() {
       if (signal.aborted) {
         return;
       }
-      console.error('Failed to load configuration', error);
-      toast.showToast(
-        error instanceof Error ? error.message : 'Failed to load configuration',
-        'error',
-      );
+      showConfigError(errorMessage, error);
     }
   };
 
@@ -395,7 +381,7 @@ export default function RedTeamSetupPage() {
     const signal = beginLoad();
 
     try {
-      const content = await readFileAsText(file);
+      const content = await file.text();
       signal.throwIfAborted();
       // biome-ignore lint/suspicious/noExplicitAny: FIXME
       const yamlConfig = loadYaml(content) as any;
@@ -449,11 +435,7 @@ export default function RedTeamSetupPage() {
       if (signal.aborted) {
         return;
       }
-      console.error('Failed to load configuration file', error);
-      toast.showToast(
-        error instanceof Error ? error.message : 'Failed to load configuration file',
-        'error',
-      );
+      showConfigError('Failed to load configuration file', error);
     }
   };
 
@@ -515,7 +497,34 @@ export default function RedTeamSetupPage() {
     return tab.label;
   };
 
-  // Root container
+  const configStatus = (
+    <>
+      <p className="mb-1 max-md:truncate text-base font-medium text-foreground">
+        {configName ? `Config: ${configName}` : 'New Configuration'}
+      </p>
+      {hasUnsavedChanges ? (
+        <div className="flex items-center gap-2 max-md:flex-wrap md:justify-between">
+          <span className="flex items-center gap-1 text-sm text-amber-600 dark:text-amber-500">
+            <span>●</span> Unsaved changes
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="min-w-0 border-amber-500 px-2 py-1 text-amber-600 hover:bg-amber-50 dark:border-amber-600 dark:text-amber-500 dark:hover:bg-amber-950/30"
+            onClick={handleSaveConfig}
+            disabled={!configName || Boolean(targetConfigError)}
+          >
+            Save now
+          </Button>
+        </div>
+      ) : (
+        configDate && (
+          <p className="text-sm text-muted-foreground">{formatDataGridDate(configDate)}</p>
+        )
+      )}
+    </>
+  );
+
   return (
     <div className="fixed flex w-full bg-background text-foreground">
       {/* Content wrapper */}
@@ -539,29 +548,7 @@ export default function RedTeamSetupPage() {
               className="border-b border-border bg-card px-5 py-6"
               style={{ width: SIDEBAR_WIDTH, minWidth: SIDEBAR_WIDTH }}
             >
-              <p className="mb-1 text-base font-medium text-foreground">
-                {configName ? `Config: ${configName}` : 'New Configuration'}
-              </p>
-              {hasUnsavedChanges ? (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1 text-sm text-amber-600 dark:text-amber-500">
-                    <span>●</span> Unsaved changes
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="min-w-0 border-amber-500 px-2 py-1 text-amber-600 hover:bg-amber-50 dark:border-amber-600 dark:text-amber-500 dark:hover:bg-amber-950/30"
-                    onClick={handleSaveConfig}
-                    disabled={!configName || Boolean(targetConfigError)}
-                  >
-                    Save now
-                  </Button>
-                </div>
-              ) : (
-                configDate && (
-                  <p className="text-sm text-muted-foreground">{formatDataGridDate(configDate)}</p>
-                )
-              )}
+              {configStatus}
             </div>
 
             {/* Tabs container */}
@@ -607,10 +594,7 @@ export default function RedTeamSetupPage() {
               <Button
                 variant="ghost"
                 className="justify-start p-2 text-sm font-normal text-muted-foreground hover:text-foreground"
-                onClick={() => {
-                  loadConfigs();
-                  setLoadDialogOpen(true);
-                }}
+                onClick={openLoadDialog}
               >
                 <FolderOpen className="mr-2 size-[18px]" />
                 Load Config
@@ -637,33 +621,7 @@ export default function RedTeamSetupPage() {
             className="border-b border-border bg-card p-4 md:hidden"
           >
             <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="mb-1 truncate text-base font-medium text-foreground">
-                  {configName ? `Config: ${configName}` : 'New Configuration'}
-                </p>
-                {hasUnsavedChanges ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="flex items-center gap-1 text-sm text-amber-600 dark:text-amber-500">
-                      <span>●</span> Unsaved changes
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="min-w-0 border-amber-500 px-2 py-1 text-amber-600 hover:bg-amber-50 dark:border-amber-600 dark:text-amber-500 dark:hover:bg-amber-950/30"
-                      onClick={handleSaveConfig}
-                      disabled={!configName || Boolean(targetConfigError)}
-                    >
-                      Save now
-                    </Button>
-                  </div>
-                ) : (
-                  configDate && (
-                    <p className="text-sm text-muted-foreground">
-                      {formatDataGridDate(configDate)}
-                    </p>
-                  )
-                )}
-              </div>
+              <div className="min-w-0">{configStatus}</div>
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -677,12 +635,7 @@ export default function RedTeamSetupPage() {
                     <Save className="mr-2 size-4" />
                     Save Config
                   </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => {
-                      loadConfigs();
-                      setLoadDialogOpen(true);
-                    }}
-                  >
+                  <DropdownMenuItem onClick={openLoadDialog}>
                     <FolderOpen className="mr-2 size-4" />
                     Load Config
                   </DropdownMenuItem>
