@@ -81,6 +81,7 @@ const manifest = load(
 };
 const sarifName = 'reports/findings.sarif';
 const npmRelativePath = path.join('node_modules', 'npm', 'bin', 'npm-cli.js');
+const npmExecutableName = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const inheritedSecrets = {
   ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
   ACTIONS_ID_TOKEN_REQUEST_URL: 'request-url',
@@ -255,7 +256,7 @@ function assertNoScan() {
 describe('scanner installation and credentials', () => {
   it('scans the stacked branch under the action runtime with the pinned CLI and a fresh token', async () => {
     const workflowBin = path.join(root, 'workflow');
-    write(path.join(workflowBin, 'npm'));
+    write(path.join(workflowBin, npmExecutableName));
     write(path.join(workflowBin, npmRelativePath));
     mockProcessEnv({ PATH: workflowBin });
     inputs['promptfoo-version'] = '  ';
@@ -406,12 +407,12 @@ describe('scanner installation and credentials', () => {
   it('skips unsafe PATH candidates before accepting a Windows-layout npm', async () => {
     fs.unlinkSync(bundledNpm);
     const trusted = path.join(root, 'trusted');
-    const executable = write(path.join(trusted, 'npm'));
+    const executable = write(path.join(trusted, npmExecutableName));
     const expected = write(path.join(trusted, npmRelativePath));
     const fake = write(path.join(workspace, npmRelativePath));
-    write(path.join(workspace, 'npm'));
+    write(path.join(workspace, npmExecutableName));
     const relative = path.join(root, 'relative');
-    write(path.join(relative, 'npm'));
+    write(path.join(relative, npmExecutableName));
     write(path.join(relative, npmRelativePath));
     const noExecutable = path.join(root, 'no-executable');
     write(path.join(noExecutable, npmRelativePath));
@@ -420,14 +421,14 @@ describe('scanner installation and credentials', () => {
     const dirLink = path.join(root, 'directory-link');
     const checkoutBin = path.join(workspace, 'bin');
     fs.mkdirSync(checkoutBin);
-    fs.symlinkSync(executable, path.join(checkoutBin, 'npm'), 'file');
+    fs.symlinkSync(executable, path.join(checkoutBin, npmExecutableName), 'file');
     write(path.join(root, 'lib', npmRelativePath));
     fs.symlinkSync(checkoutBin, dirLink, 'junction');
     const executableLink = path.join(root, 'executable-link');
     write(path.join(executableLink, npmRelativePath));
-    fs.symlinkSync(fake, path.join(executableLink, 'npm'), 'file');
+    fs.symlinkSync(fake, path.join(executableLink, npmExecutableName), 'file');
     const cliLink = path.join(root, 'cli-link', 'bin');
-    write(path.join(cliLink, 'npm'));
+    write(path.join(cliLink, npmExecutableName));
     fs.symlinkSync(
       path.join(workspace, 'node_modules'),
       path.join(cliLink, 'node_modules'),

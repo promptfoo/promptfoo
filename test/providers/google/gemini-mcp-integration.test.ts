@@ -340,6 +340,7 @@ describe('Google Providers MCP Integration (GitHub #6902)', () => {
       await (provider as any).initializationPromise;
       await provider.callApi('Test');
       await provider.cleanup();
+      expect(mcpMocks.mockCleanup).toHaveBeenCalledOnce();
 
       const functionDeclarations = capturedRequestBody.tools[0].functionDeclarations;
 

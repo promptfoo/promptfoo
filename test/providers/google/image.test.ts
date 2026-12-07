@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../../src/cache';
 import { GoogleImageProvider } from '../../../src/providers/google/image';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { claims, mockGoogleMedia, stall } from './mediaFixtures';
 
 const { http, body, request, file, reply } = mockGoogleMedia();
@@ -253,10 +253,21 @@ describe('Imagen via Vertex OAuth', () => {
 
   it('cancels a stalled Vertex prediction at the configured timeout', async () => {
     mockProcessEnv({ REQUEST_TIMEOUT_MS: '40' });
-    http.mockImplementationOnce(stall);
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const started = createDeferred<void>();
+    http.mockImplementationOnce((request) => {
+      const pending = stall(request);
+      started.resolve();
+      return pending;
+    });
     const provider = new GoogleImageProvider(model, { config: { projectId: 'scoped' } });
     provider.maxRetries = 1;
-    expect((await provider.callApi('Draw')).error).toMatch(/timeout|timed out/i);
+    const run = provider.callApi('Draw');
+    await started.promise;
+    expect(timeout).toHaveBeenCalledWith(40);
+    controller.abort(new DOMException('timed out', 'TimeoutError'));
+    expect((await run).error).toMatch(/timeout|timed out/i);
     expect(http.mock.calls[0][0].signal.aborted).toBe(true);
   });
 });
