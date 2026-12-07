@@ -3,7 +3,7 @@ import { loadApiProvider } from '../../src/providers';
 import { TrueFoundryEmbeddingProvider, TrueFoundryProvider } from '../../src/providers/truefoundry';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { createChatCompletion } from '../factories/literalFixtures';
-import { mockProcessEnv } from '../util/utils';
+import { createDeferred, mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
 import { withCompletedCache } from './openai/shared';
 
@@ -308,12 +308,27 @@ describe('TrueFoundry embeddings', () => {
     const provider = new TrueFoundryEmbeddingProvider('openai/text-embedding-3-large', {
       config: { headers: { 'X-Custom': 'original' }, metadata },
     });
-    reply(embeddingResponse);
-    reply(embeddingResponse);
-    const results = await Promise.all([
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    let count = 0;
+    http.mockImplementation(async () => {
+      if (++count === 2) {
+        started.resolve();
+      }
+      await release.promise;
+      return Response.json(embeddingResponse);
+    });
+    const pending = Promise.all([
       provider.callEmbeddingApi('first'),
       provider.callEmbeddingApi('second'),
     ]);
+    try {
+      await started.promise;
+      expect(provider.config.headers).toEqual({ 'X-Custom': 'original' });
+    } finally {
+      release.resolve();
+    }
+    const results = await pending;
     for (const result of results) {
       expect(result).toMatchObject({ embedding: [0.1, 0.2, 0.3] });
     }
