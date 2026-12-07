@@ -24,8 +24,6 @@ export function formatLegacyCompletionPrompt(prompt: string): string {
 // Model definitions with cost information
 export const ANTHROPIC_MODELS = [
   // Claude 5 models. These are pinned IDs, not `-latest` aliases.
-  // Fast mode on Fable/Mythos 5.2 ($16/$80) is not encoded here; set `inputCost` and
-  // `outputCost` to track it.
   ...modelsWithCost(['claude-fable-5-2', 'claude-mythos-5-2'], {
     input: 8 / 1e6, // $8 / MTok
     output: 40 / 1e6, // $40 / MTok
@@ -44,8 +42,7 @@ export const ANTHROPIC_MODELS = [
     output: 0.5 / 1e6,
     longContext: { threshold: 100_000, input: 0.5 / 1e6, output: 2.5 / 1e6 },
   }),
-  // Claude Opus 5.5 — 1M context billed at a flat rate. Fast mode ($8/$40, Claude API only)
-  // is a separate research-preview rate that is intentionally not encoded here.
+  // Claude Opus 5.5 — 1M context billed at a flat rate.
   ...modelsWithCost(['claude-opus-5-5'], {
     input: 4 / 1e6, // $4 / MTok
     output: 20 / 1e6, // $20 / MTok
@@ -53,8 +50,7 @@ export const ANTHROPIC_MODELS = [
   // Claude Opus 5 — the Opus-tier Claude 5 model. 1M context window (both the default
   // and the maximum) with the full low→max effort ladder, at the same list pricing as
   // Opus 4.8 ($5/$25), so it is a drop-in cost swap. The full 1M context bills at this
-  // flat rate. Fast mode ($10/$50, Claude API only) is a separate research-preview rate
-  // that is intentionally not encoded here; set an explicit `cost` to track it.
+  // flat rate.
   ...modelsWithCost(['claude-opus-5'], {
     input: 5 / 1e6, // $5 / MTok
     output: 25 / 1e6, // $25 / MTok
@@ -701,6 +697,8 @@ export function normalizeClaudeThinkingConfig<
 // the global endpoint (see isClaudeRegionalPremiumModel).
 export const CLAUDE_REGIONAL_ENDPOINT_PREMIUM = 1.1;
 const CLAUDE_US_INFERENCE_GEO_MULTIPLIER = 1.1;
+// Every model that offers fast mode bills it at twice its standard rates.
+const CLAUDE_FAST_MODE_MULTIPLIER = 2;
 const CLAUDE_46_OR_LATER_MODEL_PATTERN =
   /^claude-(?:(?:opus|sonnet)-4-(?:6|7|8)(?:-|$)|(?:fable|mythos|opus|sonnet|haiku)-5(?:-|$))/;
 
@@ -812,7 +810,13 @@ export function parseMessages(messages: string): {
   } catch {
     // Not JSON, parse as plain text below.
   }
-  if (Array.isArray(parsed) && parsed.every((msg) => msg != null)) {
+  // Treat a JSON array as a conversation only when every entry is a message (or a thinking
+  // config); any other array is prompt data and is sent verbatim below.
+  if (
+    Array.isArray(parsed) &&
+    parsed.some((msg) => msg?.role) &&
+    parsed.every((msg) => msg?.role || msg?.thinking)
+  ) {
     const extractedMessages: Anthropic.MessageParam[] = [];
     const systemMessages = parsed.filter(
       (msg) => msg.role === 'system' || msg.role === 'developer',
@@ -876,6 +880,10 @@ export function parseMessages(messages: string): {
         : undefined,
       thinking: parsed.find((msg) => msg.thinking)?.thinking,
     };
+  }
+  // Without role prefixes the prompt is a single user turn; keep its indentation and blank lines.
+  if (!/^\s*(?:system|user|assistant|thinking):/m.test(messages)) {
+    return { extractedMessages: [{ role: 'user', content: [{ type: 'text', text: messages }] }] };
   }
   const lines = messages
     .split('\n')
@@ -968,8 +976,11 @@ export function calculateAnthropicCost(
   cacheCreationTokens?: number,
   cacheCreation1hTokens?: number,
   reportedInferenceGeo?: string | null,
+  reportedSpeed?: string | null,
 ): number | undefined {
-  const pricingModelName = normalizeAnthropicModelName(modelName);
+  const normalizedModelName = normalizeAnthropicModelName(modelName);
+  // Foundry serves fast mode as separate `-fast` deployments of the same model.
+  const pricingModelName = normalizedModelName.replace(/-fast$/, '');
   const hasExplicitPricing =
     config.cost != null || config.inputCost != null || config.outputCost != null;
   const registeredModel =
@@ -979,7 +990,7 @@ export function calculateAnthropicCost(
       : undefined);
   const totalInputTokens =
     (promptTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreationTokens ?? 0);
-  const modelInfo =
+  const tierModel =
     registeredModel?.cost.longContext &&
     totalInputTokens > registeredModel.cost.longContext.threshold
       ? { ...registeredModel, cost: registeredModel.cost.longContext }
@@ -988,24 +999,38 @@ export function calculateAnthropicCost(
   // prefix. Bare and geo-prefixed Bedrock IDs bill at the regional premium;
   // only the `global.` endpoint bills at base rate.
   const usesRegionalBedrockPricing =
-    pricingModelName !== modelName && !modelName.startsWith('global.');
+    normalizedModelName !== modelName && !modelName.startsWith('global.');
   const effectiveConfig = usesRegionalBedrockPricing
     ? applyClaudeRegionalPremium(modelName, config)
     : config;
   // Apply the regional endpoint premium (if any) as a flat multiplier on the final cost, so it
   // composes with long-context and cache pricing rather than overriding either.
   const regionalPremiumMultiplier: number = effectiveConfig.regionalPremiumMultiplier ?? 1;
-  const inferenceGeo = reportedInferenceGeo ?? effectiveConfig?.extra_body?.inference_geo;
-  const usesUsInferenceGeo =
-    pricingModelName === modelName &&
-    inferenceGeo === 'us' &&
-    CLAUDE_46_OR_LATER_MODEL_PATTERN.test(pricingModelName) &&
-    effectiveConfig.cost == null &&
-    effectiveConfig.inputCost == null &&
-    effectiveConfig.outputCost == null;
-  const inferenceGeoMultiplier = usesUsInferenceGeo ? CLAUDE_US_INFERENCE_GEO_MULTIPLIER : 1;
   const withPricingMultipliers = (cost: number | undefined): number | undefined =>
-    cost == null ? cost : cost * regionalPremiumMultiplier * inferenceGeoMultiplier;
+    cost == null ? cost : cost * regionalPremiumMultiplier;
+  // Fast mode and US-only inference scale the model's own rates, so an explicit `inputCost`
+  // or `outputCost` replaces only its own direction.
+  const usesFastMode = reportedSpeed
+    ? reportedSpeed === 'fast'
+    : pricingModelName !== normalizedModelName;
+  const inferenceGeo = reportedInferenceGeo ?? config.extra_body?.inference_geo;
+  const usesUsInferenceGeo =
+    normalizedModelName === modelName &&
+    inferenceGeo === 'us' &&
+    CLAUDE_46_OR_LATER_MODEL_PATTERN.test(pricingModelName);
+  const rateMultiplier =
+    (usesFastMode ? CLAUDE_FAST_MODE_MULTIPLIER : 1) *
+    (usesUsInferenceGeo ? CLAUDE_US_INFERENCE_GEO_MULTIPLIER : 1);
+  const modelInfo =
+    tierModel && rateMultiplier !== 1
+      ? {
+          id: tierModel.id,
+          cost: {
+            input: tierModel.cost.input * rateMultiplier,
+            output: tierModel.cost.output * rateMultiplier,
+          },
+        }
+      : tierModel;
 
   // An explicit flat `cost` (with no separate input/output rates) intentionally overrides
   // tier-specific and cache pricing, so it short-circuits straight to the base calculation.
@@ -1057,22 +1082,29 @@ export function calculateAnthropicCost(
 }
 
 /**
- * Extract refusal details from the Anthropic stop_details field.
- * Returns a human-readable string if the response was refused, or undefined otherwise.
+ * Provider response fields for a Claude classifier refusal (`stop_reason: refusal`), or
+ * undefined otherwise. The optional stop_details add the category and explanation.
  */
-export function getRefusalDetails(data: Anthropic.Messages.Message): string | undefined {
-  if (data.stop_reason !== 'refusal' || !data.stop_details) {
+export function getRefusalDetails(data: {
+  stop_reason: string | null;
+  stop_details?: Anthropic.Messages.Message['stop_details'];
+}) {
+  if (data.stop_reason !== 'refusal') {
     return undefined;
   }
   const details = data.stop_details;
   const parts: string[] = ['Content refused by Anthropic safety filters'];
-  if (details.category) {
+  if (details?.category) {
     parts.push(`category: ${details.category}`);
   }
-  if (details.explanation) {
+  if (details?.explanation) {
     parts.push(`explanation: ${details.explanation}`);
   }
-  return parts.join(' — ');
+  return {
+    finishReason: 'content_filter',
+    isRefusal: true,
+    guardrails: { flagged: true, reason: parts.join(' — ') },
+  };
 }
 
 /**

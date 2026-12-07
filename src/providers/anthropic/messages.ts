@@ -67,6 +67,8 @@ import type { McpToolCallEntry } from '../mcp/types';
 import type { AnthropicMessageOptions, ClaudeEffort, ClaudeThinkingConfig } from './types';
 
 const DEFAULT_MAX_MCP_TOOL_CALLS = 8;
+// The web search tool's published rate: $10 per 1,000 searches.
+const WEB_SEARCH_COST_PER_REQUEST = 10 / 1000;
 // Each resume re-sends the turn so far, so a pausing run stops after this many.
 const MAX_PAUSE_TURN_RESUMES = 5;
 
@@ -272,6 +274,14 @@ type CachedAnthropicMessage = Anthropic.Messages.Message & {
   fileReferences?: ReturnType<typeof getFileReferences>;
 };
 
+/** Within one config scope, native `output_config` fields win over the aliases. */
+function getOutputSettings(config?: AnthropicMessageOptions) {
+  return {
+    format: config?.output_config?.format ?? config?.output_format,
+    effort: config?.output_config?.effort ?? config?.effort,
+  };
+}
+
 function toCachedMessage(
   message: Anthropic.Messages.Message,
   responses: Anthropic.Messages.Message[],
@@ -302,6 +312,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     message: BilledCall,
     modelName = this.modelName,
   ): number | undefined {
+    // Searches bill per request on top of tokens; a search that fails is not counted.
+    const searchCost =
+      (message.usage?.server_tool_use?.web_search_requests ?? 0) * WEB_SEARCH_COST_PER_REQUEST;
     // Since September 24, 2026, only these categories bill refusals before any output.
     if (
       message.stop_reason === 'refusal' &&
@@ -310,9 +323,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         message.stop_details?.category ?? '',
       )
     ) {
-      return 0;
+      return searchCost;
     }
-    return calculateAnthropicCost(
+    const tokenCost = calculateAnthropicCost(
       modelName,
       config,
       message.usage?.input_tokens,
@@ -321,7 +334,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       message.usage?.cache_creation_input_tokens ?? undefined,
       message.usage?.cache_creation?.ephemeral_1h_input_tokens ?? undefined,
       message.usage?.inference_geo,
+      message.usage?.speed,
     );
+    return tokenCost == null ? tokenCost : tokenCost + searchCost;
   }
 
   private calculateMessageCosts(
@@ -884,17 +899,23 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
     }
 
-    const refusalDetails = getRefusalDetails(message);
-    if (refusalDetails && !cached) {
-      logger.warn(refusalDetails);
+    const refusal = getRefusalDetails(message);
+    if (refusal && !cached) {
+      logger.warn(refusal.guardrails.reason);
     }
+
+    const metadata = {
+      // The model that served the reply, which can differ from the requested alias.
+      ...(message.model && { model: message.model }),
+      ...(fileReferences.length > 0 && { fileReferences }),
+    };
 
     return {
       output,
-      ...(fileReferences.length > 0 && { metadata: { fileReferences } }),
+      ...(Object.keys(metadata).length > 0 && { metadata }),
       tokenUsage: getTokenUsage(message, cached),
       ...(finishReason && { finishReason }),
-      ...(refusalDetails && { guardrails: { flagged: true, reason: refusalDetails } }),
+      ...refusal,
       cost: this.calculateMessageCosts(config, message.billedCalls ?? [message]),
       ...(cached && { cached: true }),
     };
@@ -932,9 +953,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     // Combine all tools
     const allTools = [...mcpTools, ...processedConfigTools];
 
-    // Process output_format with external file loading and variable rendering
+    // Resolve aliases per scope so prompt settings still override provider settings.
+    const providerOutput = getOutputSettings(this.config);
+    const promptOutput = getOutputSettings(context?.prompt?.config);
+    const effort = promptOutput.effort ?? providerOutput.effort;
+    // Process the output format with external file loading and variable rendering
     const processedOutputFormat = maybeLoadResponseFormatFromExternalFile(
-      config.output_format,
+      promptOutput.format ?? providerOutput.format,
       context?.vars,
     );
 
@@ -954,7 +979,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     } = this.resolveModelThinking(
       // Provider config wins over a thinking block embedded in the prompt.
       config.thinking ?? thinking,
-      config.effort,
+      effort,
       { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName },
     );
 
@@ -1056,11 +1081,11 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(resolvedThinking
         ? { thinking: resolvedThinking as Anthropic.Messages.ThinkingConfigParam }
         : {}),
-      ...(processedOutputFormat || config.effort
+      ...(processedOutputFormat || effort
         ? {
             output_config: {
               ...(processedOutputFormat ? { format: processedOutputFormat } : {}),
-              ...(config.effort ? { effort: config.effort } : {}),
+              ...(effort ? { effort } : {}),
             } as Anthropic.Messages.OutputConfig,
           }
         : {}),
