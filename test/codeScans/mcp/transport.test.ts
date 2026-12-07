@@ -22,6 +22,7 @@ async function setup() {
   await bridge.connect();
   return {
     bridge,
+    stdout,
     write,
     response,
     socket,
@@ -62,7 +63,7 @@ describe('read-only code scan transport', () => {
   });
 
   it('filters discovered tools and permits only known repository reads', async () => {
-    const { request, fromServer, write, response } = await setup();
+    const { request, fromServer, stdout, write, response } = await setup();
     request({ method: 'tools/list', id: 1, _batch_id: 8 });
     request({
       method: 'tools/call',
@@ -85,7 +86,13 @@ describe('read-only code scan transport', () => {
     ];
     const safe = { name: 'read_text_file', description: 'Read text' };
     const withSizes = { name: 'list_directory_with_sizes' };
-    fromServer({ id: read.id, result: { content: [] } });
+    const content = [{ type: 'text', text: 'before 📝 after' }];
+    const reply = Buffer.from(
+      JSON.stringify({ jsonrpc: '2.0', id: read.id, result: { content } }) + '\n',
+    );
+    const split = reply.indexOf('📝') + 2;
+    stdout.write(reply.subarray(0, split));
+    stdout.write(reply.subarray(split));
     fromServer({
       id: list.id,
       result: { tools: [safe, withSizes, ...hiddenTools.map((name) => ({ name }))] },
@@ -97,7 +104,7 @@ describe('read-only code scan transport', () => {
         event.message.result,
       ]),
     ).toEqual([
-      [9, 1, { content: [] }],
+      [9, 1, { content }],
       [8, 1, { tools: [safe, withSizes] }],
     ]);
     write.mockClear();

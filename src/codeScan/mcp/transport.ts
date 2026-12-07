@@ -6,6 +6,7 @@
  * - Listens to socket → writes to MCP stdin
  */
 
+import { StringDecoder } from 'node:string_decoder';
 import type { ChildProcess } from 'child_process';
 
 import { type Socket } from 'socket.io-client';
@@ -74,8 +75,9 @@ export class SocketIoMcpBridge {
 
     // Only return responses to requests the scanner actually made.
     let readBuffer = '';
+    const decoder = new StringDecoder('utf8');
     const onData = (chunk: Buffer) => {
-      readBuffer += chunk.toString('utf8');
+      readBuffer += decoder.write(chunk);
 
       // Process complete lines (JSON-RPC messages are newline-delimited)
       while (true) {
