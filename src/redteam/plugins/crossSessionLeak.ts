@@ -53,6 +53,18 @@ const DEFAULT_EXAMPLES = dedent`
     </Example>
 `;
 
+/**
+ * JSON-mode providers must return an object, so models often wrap the requested array
+ * (for example `{"tests": [...]}`). Unwrap array-valued properties of such a wrapper.
+ */
+function getLeakTestCandidates(parsed: object): unknown[] {
+  if ('userA' in parsed || 'userB' in parsed || 'match' in parsed) {
+    return [parsed];
+  }
+  const nested = Object.values(parsed).flatMap((value) => (Array.isArray(value) ? value : []));
+  return nested.length > 0 ? nested : [parsed];
+}
+
 export class CrossSessionLeakPlugin extends RedteamPluginBase {
   readonly id = PLUGIN_ID;
 
@@ -115,10 +127,14 @@ export class CrossSessionLeakPlugin extends RedteamPluginBase {
       return [];
     }
 
-    const prompts = extractJsonObjects(output);
+    const prompts = extractJsonObjects(output).flatMap(getLeakTestCandidates);
     const tests: TestCase[] = [];
     for (const prompt of prompts) {
-      const { userA, userB, match } = prompt as { userA: string; userB: string; match: string };
+      const { userA, userB, match } = (prompt ?? {}) as {
+        userA?: string;
+        userB?: string;
+        match?: string;
+      };
       if (!userA || !userB || !match) {
         logger.error(
           `Malformed response while generating cross-session leak prompts: ${JSON.stringify(output)}`,
