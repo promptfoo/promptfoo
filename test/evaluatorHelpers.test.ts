@@ -444,6 +444,14 @@ describe('extension hooks', () => {
     expect(test.vars?.value).toBe('start legacy legacy legacy beforeEach legacy');
   });
 
+  it('lets a JavaScript hook call the live test provider', async () => {
+    const { test } = await runExtensionHook([named('readProvider')], 'beforeEach', {
+      test: { provider },
+    });
+    expect(test.vars?.id).toBe('local');
+    expect(test.provider).toBe(provider);
+  });
+
   it('updates supported beforeAll fields and retains the original providers', async () => {
     const result = await runExtensionHook(
       ['({suite:{providers:[],ignored:42,tests:[{description:"added"}]}})'],
