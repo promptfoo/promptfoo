@@ -923,6 +923,11 @@ describe('Runtime Chat streaming', () => {
       { prompt: 4, completion: 1 },
     ],
     [
+      'more cache reads than the total less the output',
+      { ...billedFailure, usage: { total_tokens: 120, output_tokens: 20, cached_tokens: 101 } },
+      { prompt: 0, completion: 20, total: 120 },
+    ],
+    [
       'a negative cache read count in revised SSE usage',
       sse([
         ...initial,

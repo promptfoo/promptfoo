@@ -1399,6 +1399,10 @@ function hasValidChatTokenCounts(usage: Record<string, unknown>): boolean {
 function cacheFitsReportedInput(usage: Record<string, unknown>) {
   // Pricing and reporting prefer different input aliases when both are present.
   const inputs = [usage.prompt_tokens, usage.input_tokens].filter(isSafeTokenCount);
+  if (inputs.length === 0 && isSafeTokenCount(usage.total_tokens)) {
+    const output = [usage.completion_tokens, usage.output_tokens].find(isSafeTokenCount) ?? 0;
+    inputs.push(usage.total_tokens - output);
+  }
   const cached = (details: unknown) => (isRecord(details) ? details.cached_tokens : undefined);
   const reads = [
     usage.cached_tokens,
