@@ -452,12 +452,8 @@ describe('AnthropicMessagesProvider', () => {
             },
             webSearchTool,
             { type: 'function', name: 'search', parameters: searchSchema },
-          ] as AnthropicMessageOptions['tools'],
-          // The Responses API's flat shape, as a YAML config can supply it.
-          tool_choice: {
-            type: 'function',
-            name: 'get_weather',
-          } as unknown as AnthropicMessageOptions['tool_choice'],
+          ],
+          tool_choice: { type: 'function', name: 'get_weather' },
         },
       });
       const create = vi
