@@ -689,20 +689,33 @@ describe('Shared Provider Functions', () => {
         expect(result[0].input_schema).toBeDefined();
       });
 
-      it('should keep strict when transforming OpenAI tools for Anthropic', () => {
+      it('should convert each OpenAI function tool for Anthropic and pass other tools through', () => {
         const parameters = {
           type: 'object',
-          properties: { location: { type: 'string' } },
-          required: ['location'],
+          properties: { query: { type: 'string' } },
+          required: ['query'],
           additionalProperties: false,
         };
+        const nativeTool = { name: 'lookup', input_schema: { type: 'object' } };
+        const serverTool = { type: 'web_search_20250305', name: 'web_search' };
 
         expect(
           transformTools(
-            [{ type: 'function', function: { name: 'get_weather', parameters, strict: true } }],
+            [
+              { type: 'function', function: { name: 'get_weather', parameters, strict: true } },
+              nativeTool,
+              // The Responses API's flat shape
+              { type: 'function', name: 'search', description: 'Search', parameters, strict: true },
+              serverTool,
+            ],
             'anthropic',
           ),
-        ).toEqual([{ name: 'get_weather', input_schema: parameters, strict: true }]);
+        ).toEqual([
+          { name: 'get_weather', input_schema: parameters, strict: true },
+          nativeTool,
+          { name: 'search', description: 'Search', input_schema: parameters, strict: true },
+          serverTool,
+        ]);
       });
 
       it('should close the default schema of a strict tool without parameters for Anthropic', () => {
@@ -717,57 +730,6 @@ describe('Shared Provider Functions', () => {
             input_schema: { type: 'object', properties: {}, additionalProperties: false },
             strict: true,
           },
-        ]);
-      });
-
-      it('should transform Responses API function tools for Anthropic', () => {
-        const parameters = {
-          type: 'object',
-          properties: { query: { type: 'string' } },
-          required: ['query'],
-          additionalProperties: false,
-        };
-
-        expect(
-          transformTools(
-            [
-              {
-                type: 'function',
-                name: 'search',
-                description: 'Search the web',
-                parameters,
-                strict: true,
-              },
-            ],
-            'anthropic',
-          ),
-        ).toEqual([
-          { name: 'search', description: 'Search the web', input_schema: parameters, strict: true },
-        ]);
-      });
-
-      it('should transform each OpenAI tool in a mixed list for Anthropic', () => {
-        const nativeTool = { name: 'lookup', input_schema: { type: 'object' } };
-        const serverTool = { type: 'web_search_20250305', name: 'web_search' };
-        const [weatherTool, searchTool] = sampleTools;
-        const convertedWeatherTool = {
-          name: 'get_weather',
-          description: 'Get the current weather',
-          input_schema: weatherTool.function.parameters,
-        };
-        const convertedSearchTool = {
-          name: 'search',
-          description: 'Search the web',
-          input_schema: searchTool.function.parameters,
-        };
-
-        expect(transformTools([nativeTool, weatherTool], 'anthropic')).toEqual([
-          nativeTool,
-          convertedWeatherTool,
-        ]);
-        expect(transformTools([searchTool, serverTool], 'anthropic')).toEqual([
-          convertedSearchTool,
-          serverTool,
         ]);
       });
 
