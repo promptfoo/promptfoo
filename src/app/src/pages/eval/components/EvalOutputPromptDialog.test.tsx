@@ -1,5 +1,6 @@
 import type { ComponentProps } from 'react';
 
+import { deferred } from '@app/tests/apiMocks';
 import { mockClipboard } from '@app/tests/browserMocks';
 import { fetchTraces, replayEvaluation } from '@app/utils/evalOperations';
 import { renderWithProviders } from '@app/utils/testutils';
@@ -264,17 +265,9 @@ const trace = (name: string) => ({
   traceId: name,
   spans: [{ spanId: 'span', name, startTime: 100, endTime: 120 }],
 });
-function pendingTraces() {
-  let resolve!: (value: Response) => void;
-  const promise = new Promise<Response>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 it('ignores a late trace from a previous evaluation and aborts pending work when dismissed', async () => {
-  const late = pendingTraces();
-  const pending = pendingTraces();
+  const late = deferred<Response>();
+  const pending = deferred<Response>();
   const requests = requestsTo('/api/traces/evaluation/')
     .mockReturnValueOnce(late.promise)
     .mockResolvedValueOnce(Response.json({ traces: [trace('Current span')] }))

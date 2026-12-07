@@ -2,9 +2,10 @@ import { mockWindowOpen } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router';
+import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
 import RiskCategoryDrawer from './RiskCategoryDrawer';
+import { expectLogFilter, renderWithLogs } from './testUtils';
 import type { EvaluateResult, GradingResult } from '@promptfoo/types';
 
 const props = {
@@ -23,11 +24,7 @@ it('opens the plugin logs in a new tab for either modifier and in the current ta
   const open = mockWindowOpen();
   const result: Partial<EvaluateResult> = { metadata: { pluginId: 'bola' } };
   const failures = [{ prompt: 'attack', output: 'reply', result: result as EvaluateResult }];
-  const router = createMemoryRouter([
-    { path: '/', element: <RiskCategoryDrawer {...props} failures={failures} /> },
-    { path: '/eval/:evalId', element: null },
-  ]);
-  renderWithProviders(<RouterProvider router={router} />);
+  const router = renderWithLogs(<RiskCategoryDrawer {...props} failures={failures} />);
   const logs = screen.getByRole('button', { name: 'View All Logs' });
   for (const modifier of ['Control', 'Meta']) {
     await user.keyboard('{' + modifier + '>}');
@@ -37,10 +34,7 @@ it('opens the plugin logs in a new tab for either modifier and in the current ta
   }
   await user.click(logs);
   const { pathname, search } = router.state.location;
-  expect(pathname).toBe('/eval/scan');
-  expect(JSON.parse(new URLSearchParams(search).get('filter')!)).toEqual([
-    { type: 'plugin', operator: 'equals', value: 'bola' },
-  ]);
+  expectLogFilter(router, 'plugin', 'bola', null);
   expect(open.mock.calls).toEqual([
     [pathname + search, '_blank'],
     [pathname + search, '_blank'],
