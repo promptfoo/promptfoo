@@ -7,7 +7,7 @@ import * as createHash from '../../../../src/util/createHash';
 import { createResponseMessage } from '../../../factories/literalFixtures';
 import { createDeferred, mockProcessEnv } from '../../../util/utils';
 import { mockHttp } from '../../mockHttp';
-import { withCompletedCache } from '../shared';
+import { holdRequest, withCompletedCache } from '../shared';
 
 import type { OpenAiResponsesConfig } from '../../../../src/providers/openai/config';
 import type { ProviderResponse } from '../../../../src/types/providers';
@@ -74,21 +74,6 @@ function expectShared(results: ProviderResponse[]) {
   expect(results.find((r) => r.cached)).toMatchObject(cached);
 }
 
-function holdRequest() {
-  const started = createDeferred<AbortSignal>();
-  const response = createDeferred<Response>();
-  http.mockImplementationOnce(async ({ signal }) => {
-    started.resolve(signal);
-    signal.throwIfAborted();
-    signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
-    return response.promise;
-  });
-  return {
-    started: started.promise,
-    reply: (data: unknown) => response.resolve(Response.json(data)),
-  };
-}
-
 aroundEach(withCompletedCache);
 beforeEach(() =>
   mockProcessEnv({
@@ -113,7 +98,7 @@ describe('Responses requests', () => {
     'aborts %s after ten minutes',
     async (model, config) => {
       vi.useFakeTimers();
-      const held = holdRequest();
+      const held = holdRequest(http);
       const pending = responses({ ...config, maxRetries: 0 }, model).callApi('Question');
       const signal = await held.started;
       await vi.advanceTimersByTimeAsync(599_999);
@@ -200,48 +185,21 @@ describe('Responses requests', () => {
     expect(overridden).not.toHaveProperty('max_tokens');
   });
 
+  const native = 'https://api.openai.com/v1';
+  const azure = 'https://resource.openai.azure.com/openai/v1?api-version=preview';
+  const lookalike = 'https://resource.openai.azure.com.example/openai/v1?api-version=preview';
+  const beta = 'other=v1,responses_multi_agent=v1';
+  const root = 'Final answer';
+  const transcript = 'Checking the references.\nChild result\nFinal answer';
   it.each([
-    {
-      model: 'gpt-6.2-astra',
-      apiBaseUrl: 'https://api.openai.com/v1',
-      betaHeader: 'other=v1',
-      query: '?beta=true',
-      useOpenAiBeta: true,
-      gradeRootOnly: true,
-    },
-    {
-      model: 'gpt-6.2-sol',
-      apiBaseUrl: 'https://gateway.example/v1?tenant=team&beta=true',
-      betaHeader: 'other=v1,responses_multi_agent=v1',
-      query: '?tenant=team&beta=true',
-      useOpenAiBeta: true,
-      gradeRootOnly: true,
-    },
-    {
-      model: 'gpt-6.2-sol',
-      apiBaseUrl: 'https://gateway.example/v1?tenant=team',
-      betaHeader: 'other=v1',
-      query: '?tenant=team',
-      useOpenAiBeta: false,
-      gradeRootOnly: false,
-    },
-    {
-      model: 'gpt-6.2-sol',
-      apiBaseUrl: 'https://resource.openai.azure.com/openai/v1?api-version=preview',
-      query: '?api-version=preview',
-      useOpenAiBeta: false,
-      gradeRootOnly: true,
-    },
-    {
-      model: 'gpt-6.2-sol',
-      apiBaseUrl: 'https://resource.openai.azure.com.example/openai/v1?api-version=preview',
-      query: '?api-version=preview',
-      useOpenAiBeta: false,
-      gradeRootOnly: false,
-    },
-  ])(
-    'uses the Responses multi-agent contract for $apiBaseUrl',
-    async ({ model, apiBaseUrl, betaHeader, query, useOpenAiBeta, gradeRootOnly }) => {
+    [native, 'gpt-6.2-astra', 'other=v1', '?beta=true', beta, root],
+    [gateway + '?tenant=team&beta=true', 'gpt-6.2-sol', beta, '?tenant=team&beta=true', beta, root],
+    [gateway + '?tenant=team', 'gpt-6.2-sol', 'other=v1', '?tenant=team', 'other=v1', transcript],
+    [azure, 'gpt-6.2-sol', null, '?api-version=preview', null, root],
+    [lookalike, 'gpt-6.2-sol', null, '?api-version=preview', null, transcript],
+  ] as const)(
+    'uses the Responses multi-agent contract for %s',
+    async (apiBaseUrl, model, betaHeader, query, expectedHeader, expectedOutput) => {
       const message = (agent: string, phase: string, text: string) => ({
         type: 'message',
         role: 'assistant',
@@ -275,14 +233,10 @@ describe('Responses requests', () => {
       const create = http.mock.calls[0][0];
       expect(await create.json()).toMatchObject({ model, multi_agent });
       for (const [req] of http.mock.calls) {
-        expect(req.headers.get('openai-beta')).toBe(
-          useOpenAiBeta ? 'other=v1,responses_multi_agent=v1' : (betaHeader ?? null),
-        );
+        expect(req.headers.get('openai-beta')).toBe(expectedHeader);
       }
       expect(result.error).toBeUndefined();
-      expect(result.output).toBe(
-        gradeRootOnly ? 'Final answer' : 'Checking the references.\nChild result\nFinal answer',
-      );
+      expect(result.output).toBe(expectedOutput);
       expect(result.raw.output).toEqual(output);
     },
   );
@@ -379,7 +333,7 @@ describe('background identity and charges', () => {
     'shares one %s creation after a subscriber cancels and bills one remaining caller',
     async (status) => {
       const provider = background({ headers: {} });
-      const creation = holdRequest();
+      const creation = holdRequest(http);
       const caller = new AbortController();
       const call = (controller = new AbortController()) =>
         provider.callApi('Question', undefined, { abortSignal: controller.signal });
@@ -770,7 +724,7 @@ describe('background cancellation', () => {
     const provider = background({ headers: {} });
     const controller = new AbortController();
     reply(queued());
-    const held = holdRequest();
+    const held = holdRequest(http);
     const first = provider.callApi('Question', undefined, { abortSignal: controller.signal });
     const second = provider.callApi('Question');
     const upstream = await held.started;
@@ -786,7 +740,7 @@ describe('background cancellation', () => {
   it('allows a late subscriber to adopt a pending creation after the first leaves', async () => {
     const provider = background();
     const controller = new AbortController();
-    const held = holdRequest();
+    const held = holdRequest(http);
     const first = provider.callApi('Question', undefined, { abortSignal: controller.signal });
     await held.started;
     cancel(controller);
@@ -805,7 +759,7 @@ describe('background cancellation', () => {
     const provider = background();
     const controller = new AbortController();
     reply(queued());
-    const held = holdRequest();
+    const held = holdRequest(http);
     const first = provider.callApi('Question', undefined, { abortSignal: controller.signal });
     const second = provider.callApi('Question');
     await held.started;
@@ -828,7 +782,7 @@ describe('background cancellation', () => {
       if (stage === 'poll') {
         reply(queued());
       }
-      const held = holdRequest();
+      const held = holdRequest(http);
       reply({ status: 'cancelled' });
       const pending = provider.callApi(
         'Question',
@@ -864,7 +818,7 @@ describe('background cancellation', () => {
       if (origin !== 'cached') {
         reply(queued(id));
       }
-      const held = holdRequest();
+      const held = holdRequest(http);
       const pending = provider.callApi('Question', undefined, { abortSignal: controller.signal });
       const upstream = await held.started;
       http.mockClear();
@@ -911,7 +865,7 @@ describe('background deadlines', () => {
 
   it('limits a blocked poll and its retries to the budget left after creation', async () => {
     replyAfter(8000, queued());
-    const held = holdRequest();
+    const held = holdRequest(http);
     reply({});
     const pending = background({ maxRetries: 3, headers: {} }).callApi('Question');
     const signal = await held.started;
@@ -930,7 +884,7 @@ describe('background deadlines', () => {
       if (stage === 'poll') {
         replyAfter(4000, queued('replacement'));
       }
-      const held = holdRequest();
+      const held = holdRequest(http);
       const pending = provider.callApi('Question');
       const signal = await held.started;
       await vi.advanceTimersByTimeAsync(stage === 'poll' ? 1999 : 5999);
@@ -953,7 +907,7 @@ describe('background deadlines', () => {
   it('times each subscriber from its own start and keeps the job for the remaining subscriber', async () => {
     const provider = background();
     reply(queued());
-    const held = holdRequest();
+    const held = holdRequest(http);
     const early = provider.callApi('Question');
     await held.started;
     await vi.advanceTimersByTimeAsync(4000);
@@ -961,7 +915,7 @@ describe('background deadlines', () => {
     await vi.advanceTimersByTimeAsync(1000);
     const late = provider.callApi('Question');
     await nextTurn();
-    const continued = holdRequest();
+    const continued = holdRequest(http);
     await vi.advanceTimersByTimeAsync(5000);
     expect((await early).error).toMatch(/job.*timed out/);
     const signal = await continued.started;
@@ -1045,7 +999,7 @@ describe('background streams', () => {
 
   it('aborts immediately while waiting for stream headers', async () => {
     const controller = new AbortController();
-    const held = holdRequest();
+    const held = holdRequest(http);
     const pending = background({ stream: true }).callApi('Question', undefined, {
       abortSignal: controller.signal,
     });
