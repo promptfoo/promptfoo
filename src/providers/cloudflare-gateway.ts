@@ -18,6 +18,7 @@ import logger from '../logger';
 import invariant from '../util/invariant';
 import { buildIsolatedAnthropicClientOptions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
+import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
@@ -301,13 +302,12 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
     // Azure doesn't use Bearer auth, so we set the key via header and skip apiKeyEnvar
     let apiKeyEnvar: string | undefined;
     if (underlyingProvider === 'azure-openai') {
-      const azureApiKey =
-        providerOptions.config?.apiKey ||
-        (getProviderEnvString(providerOptions.env, 'AZURE_OPENAI_API_KEY') ??
-          getEnvString('AZURE_OPENAI_API_KEY'));
+      const azureApiKey = resolveProviderApiKey(providerOptions.config, providerOptions.env, [
+        'AZURE_OPENAI_API_KEY',
+      ]);
       invariant(
         azureApiKey,
-        'Azure OpenAI API key is required. Set the AZURE_OPENAI_API_KEY environment variable or add apiKey to the provider config.',
+        `Azure OpenAI API key is required. Set the ${providerOptions.config?.apiKeyEnvar || 'AZURE_OPENAI_API_KEY'} environment variable or add apiKey to the provider config.`,
       );
       headers['api-key'] = azureApiKey;
       // Don't set apiKeyEnvar - Azure uses api-key header, not Authorization Bearer
@@ -323,9 +323,17 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
 
     const config: OpenAiCompletionOptions = {
       ...passthrough,
+      // apiHost takes precedence over apiBaseUrl and would bypass the gateway.
+      apiHost: undefined,
       apiKeyEnvar,
       apiBaseUrl: finalGatewayUrl,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
+      // Azure authenticates with the api-key header alone, so send no bearer key.
+      ...(underlyingProvider === 'azure-openai' && {
+        apiKey: undefined,
+        apiKeyRequired: false,
+        useDefaultApiKey: false,
+      }),
     };
 
     super(modelName, {
