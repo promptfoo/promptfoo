@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../../src/cache';
 import { GoogleImageProvider } from '../../../src/providers/google/image';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
-import { createDeferred, mockProcessEnv } from '../../util/utils';
-import { claims, mockGoogleMedia, stall } from './mediaFixtures';
+import { mockProcessEnv } from '../../util/utils';
+import { claims, mockGoogleMedia } from './mediaFixtures';
 
-const { http, body, request, file, reply } = mockGoogleMedia();
+const { http, body, request, file, reply, expectRequestTimeout } = mockGoogleMedia();
 const model = 'imagen-4.0-fast-generate-001';
 const png = { bytesBase64Encoded: 'YQ==', mimeType: 'image/png' };
 const jpeg = { bytesBase64Encoded: 'Yg==', mimeType: 'image/jpeg' };
@@ -251,24 +251,10 @@ describe('Imagen via Vertex OAuth', () => {
     expect(await body(1)).toEqual(await body(0));
   });
 
-  it('cancels a stalled Vertex prediction at the configured timeout', async () => {
-    mockProcessEnv({ REQUEST_TIMEOUT_MS: '40' });
-    const controller = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-    const started = createDeferred<void>();
-    http.mockImplementationOnce((request) => {
-      const pending = stall(request);
-      started.resolve();
-      return pending;
-    });
+  it.each([40, 85])('cancels at the configured timeout of %i ms', async (ms) => {
     const provider = new GoogleImageProvider(model, { config: { projectId: 'scoped' } });
     provider.maxRetries = 1;
-    const run = provider.callApi('Draw');
-    await started.promise;
-    expect(timeout).toHaveBeenCalledWith(40);
-    controller.abort(new DOMException('timed out', 'TimeoutError'));
-    expect((await run).error).toMatch(/timeout|timed out/i);
-    expect(http.mock.calls[0][0].signal.aborted).toBe(true);
+    await expectRequestTimeout(ms, () => provider.callApi('Draw'));
   });
 });
 
