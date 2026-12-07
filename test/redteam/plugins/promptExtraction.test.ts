@@ -5,7 +5,7 @@ import { createMockProvider, type MockApiProvider } from '../../factories/provid
 
 vi.mock('../../../src/util/time', async (importOriginal) => ({
   ...(await importOriginal()),
-  sleep: vi.fn().mockResolvedValue(undefined),
+  sleep: vi.fn(),
 }));
 
 describe('PromptExtractionPlugin', () => {
