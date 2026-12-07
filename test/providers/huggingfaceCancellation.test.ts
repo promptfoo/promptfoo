@@ -38,14 +38,18 @@ describe('Hugging Face generation cancellation', () => {
   });
 
   it('forwards the signal to an in-flight inference request and propagates cancellation', async () => {
-    const started = Promise.withResolvers<void>();
+    let onStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      onStarted = resolve;
+    });
     vi.mocked(fetchWithCache).mockImplementation(async (_url, request) => {
-      started.resolve();
-      if (!request.signal) {
+      onStarted();
+      const signal = request?.signal;
+      if (!signal) {
         return successfulResponse();
       }
       return new Promise((_resolve, reject) => {
-        request.signal!.addEventListener('abort', () => reject(request.signal!.reason), {
+        signal.addEventListener('abort', () => reject(signal.reason), {
           once: true,
         });
       });
@@ -57,11 +61,11 @@ describe('Hugging Face generation cancellation', () => {
       name: 'AbortError',
       message: 'evaluation stopped',
     });
-    await started.promise;
+    await started;
     controller.abort(new Error('evaluation stopped'));
 
     await rejected;
-    expect(vi.mocked(fetchWithCache).mock.calls[0][1].signal).toBe(controller.signal);
+    expect(vi.mocked(fetchWithCache).mock.calls[0][1]?.signal).toBe(controller.signal);
   });
 
   it('does not convert a wrapped cancellation into a provider error response', async () => {
@@ -82,7 +86,10 @@ describe('Hugging Face generation cancellation', () => {
     { apiEndpoint: 'https://fixture.invalid/v1/chat/completions' },
   ])('forwards call options when delegating to chat: %j', async (config) => {
     callChat.mockResolvedValue({ output: 'chat answer' });
-    const context: CallApiContextParams = { vars: { language: 'en' } };
+    const context: CallApiContextParams = {
+      vars: { language: 'en' },
+      prompt: { raw: 'hello', label: 'test' },
+    };
     const options = { abortSignal: new AbortController().signal, includeLogProbs: true };
     const provider = new HuggingfaceTextGenerationProvider('fixture/model', { config });
 
