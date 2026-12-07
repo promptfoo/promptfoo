@@ -2,6 +2,7 @@ import { type EnvVarKey, getEnvString, getProviderEnvString } from '../../envars
 import logger from '../../logger';
 import { generateIdFromPrompt } from '../../models/prompt';
 import { OpenAiRealtimeProvider } from '../openai/realtime';
+import { isRealtimeConversationId } from '../openai/util';
 import { providerRegistry } from '../providerRegistry';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost, throwConfigurationError } from './util';
@@ -110,9 +111,7 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
     const realtimeBaseUrl = getAzureRealtimeBaseUrl(baseUrl);
     const realtimeUrl = new URL(realtimeBaseUrl);
     const conversationId = context?.test?.metadata?.conversationId;
-    const hasConversationId =
-      conversationId !== '' &&
-      (typeof conversationId === 'string' || typeof conversationId === 'number');
+    const hasConversationId = isRealtimeConversationId(conversationId);
     const realtimeConfig: OpenAiRealtimeOptions = {
       ...effectiveConfig,
       apiHost:

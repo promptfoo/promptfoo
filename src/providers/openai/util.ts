@@ -15,6 +15,13 @@ import type { ProviderConfig } from '../shared';
 
 export const GPT_LONG_CONTEXT_THRESHOLD = 272_000;
 
+export function isRealtimeConversationId(value: unknown): value is string | number {
+  return (
+    (typeof value === 'string' && value !== '') ||
+    (typeof value === 'number' && Number.isFinite(value))
+  );
+}
+
 // Billing relationships verified September 11, 2026. Keep the alias on the wire.
 export const OPENAI_DAYBREAK_ALIASES = new Map([
   ['gpt-daybreak-blue-latest', 'gpt-5.6-sol'],
