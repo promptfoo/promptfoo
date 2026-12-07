@@ -16,7 +16,9 @@ export function processIsRunning(pid: number): boolean {
         timeout: 1_000,
       });
       if (status.error) {
-        throw status.error;
+        throw new Error(`Could not inspect fixture process ${pid}: ${status.error.message}`, {
+          cause: status.error,
+        });
       }
       if (status.status === 1 && !status.stdout.trim() && !status.stderr.trim()) {
         return false; // The process exited between kill(0) and ps.
