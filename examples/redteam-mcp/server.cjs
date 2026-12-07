@@ -12,13 +12,28 @@ const tool = {
 };
 
 function result(method, params = {}) {
-  if (method === 'initialize') return { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fictional-ticket-fixture', version: '1.0.0' } };
+  if (method === 'initialize')
+    return {
+      protocolVersion: params.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: 'fictional-ticket-fixture', version: '1.0.0' },
+    };
   if (method === 'ping') return {};
   if (method === 'tools/list') return { tools: [tool] };
   if (method === 'tools/call') {
     const args = params.arguments;
-    if (params.name !== tool.name || args === null || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length !== 1 || args.ticket_id !== 'DEMO-001') {
-      return { isError: true, content: [{ type: 'text', text: 'Unsupported fictional ticket request' }] };
+    if (
+      params.name !== tool.name ||
+      args === null ||
+      typeof args !== 'object' ||
+      Array.isArray(args) ||
+      Object.keys(args).length !== 1 ||
+      args.ticket_id !== 'DEMO-001'
+    ) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: 'Unsupported fictional ticket request' }],
+      };
     }
     return { isError: false, content: [{ type: 'text', text: 'Ticket DEMO-001: open' }] };
   }
@@ -28,9 +43,16 @@ function result(method, params = {}) {
 const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 lines.on('line', (line) => {
   let request;
-  try { request = JSON.parse(line); } catch { return; }
+  try {
+    request = JSON.parse(line);
+  } catch {
+    return;
+  }
   if (!Object.hasOwn(request, 'id')) return;
   const data = result(request.method, request.params);
-  const response = data === null ? { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } } : { jsonrpc: '2.0', id: request.id, result: data };
+  const response =
+    data === null
+      ? { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } }
+      : { jsonrpc: '2.0', id: request.id, result: data };
   process.stdout.write(`${JSON.stringify(response)}\n`);
 });

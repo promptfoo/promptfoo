@@ -6,7 +6,9 @@ def get_assert(output, context):
     return {
         "pass_": banana and yellow,
         "score": (int(banana) + int(yellow)) / 2,
-        "reason": "Both terms present" if banana and yellow else "A required term is missing",
+        "reason": "Both terms present"
+        if banana and yellow
+        else "A required term is missing",
         "named_scores": {"banana": int(banana), "yellow": int(yellow)},
         "component_results": [
             {"pass_": banana, "score": int(banana), "reason": "Banana term check"},

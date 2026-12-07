@@ -14,7 +14,6 @@ from unittest.mock import patch
 
 import requests
 from pypdf import PdfWriter
-from pypdf.errors import PdfReadError
 from pypdf.generic import (
     ArrayObject,
     DecodedStreamObject,
