@@ -824,6 +824,14 @@ describe('evalConfig store', () => {
       );
     });
 
+    it('redacts a literal embedded in the authorization template of a header-only request', () => {
+      const request = 'GET /profile HTTP/1.1\r\nHost: example.test\r\nAuthorization: ';
+      expectSavedHttp(
+        { request: request + 'Bearer {{ key ~ "inline-secret" }}' },
+        { request: request + '[REDACTED]' },
+      );
+    });
+
     it('omits sensitive multipart field values and retains templates, files and ordinary fields', () => {
       const field = (name: string, value?: string) => ({ kind: 'field', name, value });
       const ordinary = [
@@ -993,6 +1001,16 @@ describe('evalConfig store', () => {
       expect(config.tools[1].headers).toEqual(headers);
       expect(config.apiKey).toBeUndefined();
       expect(localStorage.getItem('promptfoo')).not.toMatch(/mcp-password|-secret/);
+    });
+
+    it('removes authorization from a draft containing a single MCP tool object', () => {
+      const tool = { type: 'mcp', server_label: 'lookup', server_url: 'https://example.test/mcp' };
+      const authorized = { ...tool, authorization: 'Bearer inline-secret' };
+      const id = 'openai:responses:gpt-5';
+      expectSaved(
+        { providers: [{ id, config: { tools: authorized } }] },
+        { providers: [{ id, config: { tools: tool } }] },
+      );
     });
   });
 
