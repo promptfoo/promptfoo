@@ -47,15 +47,15 @@ export function collectBedrockChatStream(body: string): Record<string, any> {
         break;
       }
       const chunk = JSON.parse(payload);
-      if (chunk.error || chunk.type === 'error' || /^event:\s*error$/m.test(event)) {
-        throw new Error(
-          `Bedrock chat stream error: ${chunk.error?.message ?? chunk.message ?? JSON.stringify(chunk.error ?? chunk)}`,
-        );
-      }
       for (const key of ['id', 'model', 'created', 'system_fingerprint', 'service_tier', 'usage']) {
         if (chunk[key] != null) {
           result[key] = chunk[key];
         }
+      }
+      if (chunk.error || chunk.type === 'error' || /^event:\s*error$/m.test(event)) {
+        throw new Error(
+          `Bedrock chat stream error: ${chunk.error?.message ?? chunk.message ?? JSON.stringify(chunk.error ?? chunk)}`,
+        );
       }
       for (const part of chunk.choices ?? []) {
         if (!Number.isInteger(part.index) || part.index < 0) {

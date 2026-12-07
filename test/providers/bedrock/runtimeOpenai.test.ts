@@ -836,18 +836,23 @@ describe('Runtime Chat streaming', () => {
   const initial = [toolDelta(0), accounting];
 
   function chat(lookup: (args: string) => Promise<string>) {
-    return new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
+    return new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
       config: {
         apiKey: 'fixture',
         stream: true,
-        inputCost: 0.01,
-        outputCost: 0.02,
         functionToolCallbacks: { lookup },
       },
     }).callApi('hello');
   }
 
+  const billedFailure = { error: { message: 'Service failed' }, usage, service_tier: 'default' };
   it.each([
+    ['billed JSON error', billedFailure, 'Service failed'],
+    [
+      'billed SSE error',
+      sse([toolDelta(0), { ...finish(), service_tier: 'priority' }, billedFailure]),
+      'Service failed',
+    ],
     ['JSON missing finish reason', { choices: [toolChoice], usage }, incomplete],
     [
       'unfinished second choice',
@@ -902,7 +907,7 @@ describe('Runtime Chat streaming', () => {
       completion: 20,
       completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 0 },
     });
-    expect(result.cost).toBeCloseTo(1.4);
+    expectCost(result.cost, 0.0007216);
   });
 
   it.each([
@@ -941,6 +946,8 @@ describe('Runtime Chat streaming', () => {
     serve({ error: { message: 'fixture service error' } });
     const result = await chat(vi.fn());
     expect(result.error).toContain('fixture service error');
+    expect(result.tokenUsage).toBeUndefined();
+    expect(result.cost).toBeUndefined();
     expect(result.output).toBeUndefined();
   });
 

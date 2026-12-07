@@ -771,6 +771,22 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     return data;
   }
 
+  protected getReportedErrorAccounting(
+    data: OpenAiChatCompletionCostData,
+    config: OpenAiBillingConfig,
+    cached: boolean,
+  ) {
+    if (!data.usage || typeof data.usage !== 'object' || Array.isArray(data.usage)) {
+      return undefined;
+    }
+    const cost = this.calculateResponseCost(data, config, cached);
+    return {
+      tokenUsage: getTokenUsage(data, cached),
+      cached,
+      ...(cost === undefined ? {} : { cost }),
+    };
+  }
+
   // A stream adapter can preserve reported usage without accepting a failed completion.
   protected getChatResponseErrorAccounting(
     _error: unknown,
@@ -1180,6 +1196,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             ...data,
             error: { ...data.error, message: data.error.message },
           }),
+          ...this.getReportedErrorAccounting(data, config, cached),
           metadata: {
             http: { status, statusText, headers: responseHeaders ?? {} },
           },

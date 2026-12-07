@@ -1,7 +1,7 @@
 import { getEnvInt } from '../../envars';
 import { calculateOpenAIUsageCost, getBedrockGptInferenceProfile } from '../openai/billing';
 import { isGpt6Model } from '../openai/gpt6';
-import { getOpenAICacheWriteInputTokens, getTokenUsage } from '../openai/util';
+import { getOpenAICacheWriteInputTokens } from '../openai/util';
 import { getResponsesTokenUsage } from '../responses/processor';
 import { BedrockChatStreamError, collectBedrockChatStream } from './chatStream';
 import { resolveBedrockMantleRegion } from './mantle';
@@ -268,15 +268,10 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
   }
 
   protected getChatResponseErrorAccounting(error: unknown, config: OpenAiBillingConfig) {
-    if (!(error instanceof BedrockChatStreamError) || !error.response.usage) {
-      return undefined;
+    if (error instanceof BedrockChatStreamError) {
+      return this.getReportedErrorAccounting(error.response, config, false);
     }
-    const cost = this.calculateResponseCost(error.response, config, false);
-    return {
-      tokenUsage: getTokenUsage(error.response, false),
-      cached: false,
-      ...(cost === undefined ? {} : { cost }),
-    };
+    return undefined;
   }
 
   protected calculateResponseCost(
