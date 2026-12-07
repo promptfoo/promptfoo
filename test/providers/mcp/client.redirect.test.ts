@@ -1,12 +1,3 @@
-import {
-  createServer,
-  type IncomingHttpHeaders,
-  type IncomingMessage,
-  type Server,
-  type ServerResponse,
-} from 'node:http';
-import type { AddressInfo } from 'node:net';
-
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -17,48 +8,14 @@ import { z } from 'zod';
 import cliState from '../../../src/cliState';
 import { MCPClient } from '../../../src/providers/mcp/client';
 import { mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
+import { receiveHttp } from '../http/receiver';
 
 import type { MCPServerConfig } from '../../../src/providers/mcp/types';
 
-interface RecordedRequest {
-  method: string | undefined;
-  path: string | undefined;
-  headers: IncomingHttpHeaders;
-  body: string;
-}
-
 const apiKeyHeader = { 'x-api-key': 'local-redirect-test-key' };
 const credentials = { ...apiKeyHeader, authorization: 'Bearer local-token' };
-const servers: Server[] = [];
 const mcpServers: McpServer[] = [];
 const clients: MCPClient[] = [];
-
-async function startServer(
-  handle: (
-    record: RecordedRequest,
-    request: IncomingMessage,
-    response: ServerResponse,
-  ) => void | Promise<void>,
-) {
-  const requests: RecordedRequest[] = [];
-  const server = createServer(async (request, response) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of request) {
-      chunks.push(Buffer.from(chunk));
-    }
-    const record = {
-      method: request.method,
-      path: request.url,
-      headers: request.headers,
-      body: Buffer.concat(chunks).toString('utf8'),
-    };
-    requests.push(record);
-    await handle(record, request, response);
-  });
-  servers.push(server);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests };
-}
 
 function createEchoServer() {
   const server = new McpServer({ name: 'redirect-test', version: '1.0.0' });
@@ -72,18 +29,18 @@ function createEchoServer() {
 async function startLegacyServer() {
   const server = createEchoServer();
   let transport: SSEServerTransport | undefined;
-  const origin = await startServer(async (record, req, res) => {
-    const { pathname } = new URL(record.path!, 'http://localhost');
+  const source = await receiveHttp(async (record, res, req) => {
+    const { pathname } = new URL(record.url, 'http://localhost');
     if (pathname === '/legacy' && record.method === 'GET') {
       transport = new SSEServerTransport('/messages', res);
       await server.connect(transport);
     } else if (pathname === '/messages' && transport) {
-      await transport.handlePostMessage(req, res, JSON.parse(record.body));
+      await transport.handlePostMessage(req, res, JSON.parse(record.body.toString()));
     } else {
       res.writeHead(405).end();
     }
   });
-  return { server, origin };
+  return { server, source };
 }
 
 function createClient(server: MCPServerConfig, timeout?: number) {
@@ -97,29 +54,17 @@ beforeEach(() => mockProcessEnv({ NO_PROXY: '127.0.0.1' }, { clearPrefixes: PROX
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
-  try {
-    await Promise.all([
-      ...clients.splice(0).map((client) => client.cleanup()),
-      ...mcpServers.splice(0).map((server) => server.close()),
-    ]);
-  } finally {
-    await Promise.all(
-      servers.splice(0).map(
-        (server) =>
-          new Promise<void>((resolve, reject) => {
-            server.close((error) => (error ? reject(error) : resolve()));
-            server.closeAllConnections();
-          }),
-      ),
-    );
-  }
+  await Promise.all([
+    ...clients.splice(0).map((client) => client.cleanup()),
+    ...mcpServers.splice(0).map((server) => server.close()),
+  ]);
 });
 
 describe('MCP client HTTP transports', () => {
   it('sends the rendered query key on the HTTP handshake and the SSE fallback', async () => {
-    const { server, origin } = await startLegacyServer();
+    const { server, source } = await startLegacyServer();
     const client = createClient({
-      url: origin.url + '/legacy?tenant=books',
+      url: source.origin + '/legacy?tenant=books',
       auth: { type: 'api_key', placement: 'query', keyName: 'reader', value: '{{READER}}' },
     });
 
@@ -130,8 +75,8 @@ describe('MCP client HTTP transports', () => {
       description: expect.stringMatching(/promptfoo/i),
     });
     for (const method of ['POST', 'GET']) {
-      const request = origin.requests.find((r) => r.method === method)!;
-      const url = new URL(request.path!, origin.url);
+      const request = source.requests.find((r) => r.method === method)!;
+      const url = new URL(request.url, source.origin);
       expect(url.pathname).toBe('/legacy');
       expect(url.searchParams.get('tenant')).toBe('books');
       expect(url.searchParams.get('reader')).toBe('key+with/slash');
@@ -159,13 +104,13 @@ describe('MCP client HTTP transports', () => {
   ] as const)(
     'uses only the configured credential location for %j',
     async (auth, key, header, query) => {
-      const { origin } = await startLegacyServer();
-      const client = createClient({ url: origin.url + '/legacy', auth });
+      const { source } = await startLegacyServer();
+      const client = createClient({ url: source.origin + '/legacy', auth });
       await cliState.withEnvFileOverrides({ EMPTY_TOKEN: '' }, () => client.initialize());
 
-      const handshake = origin.requests[0];
+      const handshake = source.requests[0];
       expect(handshake.headers[key.toLowerCase()]).toBe(header);
-      expect(new URL(handshake.path!, origin.url).searchParams.get(key)).toBe(query);
+      expect(new URL(handshake.url, source.origin).searchParams.get(key)).toBe(query);
     },
   );
 
@@ -174,23 +119,23 @@ describe('MCP client HTTP transports', () => {
       new Error('failed startup'),
     );
     const request = vi.spyOn(Client.prototype, 'request');
-    const { origin } = await startLegacyServer();
+    const { source } = await startLegacyServer();
     let issued = 0;
-    const tokens = await startServer((_record, _req, res) => {
+    const tokens = await receiveHttp((_record, res) => {
       res
         .writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ access_token: 'token-' + ++issued, expires_in: 3600 }));
     });
     const client = createClient(
       {
-        url: origin.url + '/legacy',
+        url: source.origin + '/legacy',
         headers: apiKeyHeader,
         auth: {
           type: 'oauth',
           grantType: 'password',
           username: 'reader',
           password: 'local-only',
-          tokenUrl: tokens.url,
+          tokenUrl: tokens.origin,
         },
       },
       300000,
@@ -198,7 +143,7 @@ describe('MCP client HTTP transports', () => {
 
     await client.initialize();
     expect(request.mock.calls.find(([m]) => m.method === 'initialize')?.[2]?.timeout).toBe(300000);
-    expect(origin.requests[0].headers).toMatchObject({
+    expect(source.requests[0].headers).toMatchObject({
       ...apiKeyHeader,
       authorization: 'Bearer token-1',
     });
@@ -207,39 +152,43 @@ describe('MCP client HTTP transports', () => {
       content: '[{"type":"text","text":"renewed"}]',
     });
     expect(tokens.requests).toHaveLength(2);
-    expect(Object.fromEntries(new URLSearchParams(tokens.requests[1].body))).toEqual({
+    expect(Object.fromEntries(new URLSearchParams(tokens.requests[1].body.toString()))).toEqual({
       grant_type: 'password',
       username: 'reader',
       password: 'local-only',
     });
-    const call = origin.requests.find((r) => r.body && JSON.parse(r.body).method === 'tools/call');
+    const call = source.requests.find(
+      (r) => r.body.length && JSON.parse(r.body.toString()).method === 'tools/call',
+    );
     expect(call?.headers).toMatchObject({ ...apiKeyHeader, authorization: 'Bearer token-2' });
   });
 
   it.each(['metadata', 'token'])(
     'rejects a redirect during OAuth %s discovery or exchange',
     async (phase) => {
-      const destination = await startServer((_, _req, res) => {
+      const destination = await receiveHttp((_, res) => {
         res.writeHead(403).end();
       });
-      const origin = await startServer((record, _req, res) => {
+      const source = await receiveHttp((record, res) => {
         if (phase === 'token' && record.method === 'GET') {
           res
             .writeHead(200, { 'content-type': 'application/json' })
-            .end(JSON.stringify({ token_endpoint: origin.url + '/token' }));
+            .end(JSON.stringify({ token_endpoint: source.origin + '/token' }));
         } else {
-          res.writeHead(307, { location: destination.url }).end();
+          res.writeHead(307, { location: destination.origin }).end();
         }
       });
       const client = createClient({
-        url: origin.url,
+        url: source.origin,
         auth: { type: 'oauth', clientId: 'reader', clientSecret: 'local-secret' },
       });
       await expect(client.initialize()).rejects.toThrow('Failed to connect to MCP server');
-      expect(origin.requests[0].path).toBe('/.well-known/oauth-authorization-server');
+      expect(source.requests[0].url).toBe('/.well-known/oauth-authorization-server');
       if (phase === 'token') {
-        const exchange = origin.requests.find((req) => req.path === '/token');
-        expect(new URLSearchParams(exchange?.body).get('client_secret')).toBe('local-secret');
+        const exchange = source.requests.find((req) => req.url === '/token');
+        expect(new URLSearchParams(exchange?.body.toString()).get('client_secret')).toBe(
+          'local-secret',
+        );
       }
       expect(destination.requests).toEqual([]);
     },
@@ -248,29 +197,22 @@ describe('MCP client HTTP transports', () => {
   it.each([307, 308])(
     'does not send credentials or bodies to another origin after a %i',
     async (status) => {
-      const destination = await startServer((_record, _request, response) => {
+      const destination = await receiveHttp((_record, response) => {
         response.writeHead(405).end();
       });
-      const origin = await startServer((_record, _request, response) => {
-        response.writeHead(status, { location: `${destination.url}/mcp` }).end();
+      const source = await receiveHttp((_record, response) => {
+        response.writeHead(status, { location: `${destination.origin}/mcp` }).end();
       });
-      const client = createClient({ url: origin.url + '/mcp', headers: credentials });
+      const client = createClient({ url: source.origin + '/mcp', headers: credentials });
 
       await expect(client.initialize()).rejects.toThrow('Failed to connect to MCP server');
 
       expect(client.hasInitialized).toBe(false);
-      const initialize = origin.requests.find((request) => request.method === 'POST');
+      const initialize = source.requests.find((request) => request.method === 'POST');
       expect(initialize?.headers).toMatchObject(credentials);
-      expect(JSON.parse(initialize!.body)).toMatchObject({ method: 'initialize' });
+      expect(JSON.parse(initialize!.body.toString())).toMatchObject({ method: 'initialize' });
       // Promptfoo also tries the SSE transport after Streamable HTTP fails.
-      expect(origin.requests).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            method: 'GET',
-            headers: expect.objectContaining(credentials),
-          }),
-        ]),
-      );
+      expect(source.requests.find((r) => r.method === 'GET')?.headers).toMatchObject(credentials);
       expect(destination.requests).toEqual([]);
     },
   );
@@ -295,8 +237,8 @@ describe('MCP client HTTP transports', () => {
       enableJsonResponse: true,
     });
     await server.connect(transport);
-    const origin = await startServer(async (record, request, response) => {
-      if (status && record.path === '/redirect') {
+    const source = await receiveHttp(async (record, response, request) => {
+      if (status && record.url === '/redirect') {
         response.writeHead(status, { location: '/mcp' }).end();
       } else if (record.method === 'GET') {
         // This fixture only needs JSON responses, not a long-lived notification stream.
@@ -305,12 +247,12 @@ describe('MCP client HTTP transports', () => {
         await transport.handleRequest(
           request,
           response,
-          record.body ? JSON.parse(record.body) : undefined,
+          record.body.length ? JSON.parse(record.body.toString()) : undefined,
         );
       }
     });
     const client = createClient({
-      url: origin.url + (status ? '/redirect' : '/mcp'),
+      url: source.origin + (status ? '/redirect' : '/mcp'),
       auth,
       headers: apiKeyHeader,
     });
@@ -323,16 +265,18 @@ describe('MCP client HTTP transports', () => {
     expect(result).toMatchObject({
       content: JSON.stringify([{ type: 'text', text: 'local-private-tool-input' }]),
     });
-    const toolCall = origin.requests.find(
+    const toolCall = source.requests.find(
       (request) =>
-        request.path === '/mcp' && request.body && JSON.parse(request.body).method === 'tools/call',
+        request.url === '/mcp' &&
+        request.body.length &&
+        JSON.parse(request.body.toString()).method === 'tools/call',
     );
     expect(toolCall?.headers).toMatchObject({
       ...apiKeyHeader,
       authorization,
       'mcp-session-id': 'redirect-test-session',
     });
-    expect(JSON.parse(toolCall!.body)).toMatchObject({
+    expect(JSON.parse(toolCall!.body.toString())).toMatchObject({
       params: { name: 'echo', arguments: { message: 'local-private-tool-input' } },
     });
   });

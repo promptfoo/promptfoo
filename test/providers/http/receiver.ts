@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import {
   createServer,
   type IncomingHttpHeaders,
+  type IncomingMessage,
   type Server,
   type ServerResponse,
 } from 'node:http';
@@ -21,7 +22,8 @@ type Received = {
 };
 
 export async function receiveHttp(
-  respond: (request: Received, res: ServerResponse) => void = (_, res) => res.end('{}'),
+  respond: (request: Received, res: ServerResponse, raw: IncomingMessage) => void = (_, res) =>
+    res.end('{}'),
 ) {
   const requests: Received[] = [];
   const server = createServer(async (req, res) => {
@@ -32,7 +34,7 @@ export async function receiveHttp(
       body: await buffer(req),
     };
     requests.push(request);
-    respond(request, res);
+    await respond(request, res, req);
   });
   const origin = await listen(server);
   return { host: new URL(origin).host, origin, requests };
