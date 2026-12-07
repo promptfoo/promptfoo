@@ -611,7 +611,7 @@ describe('SageMaker embedding endpoints', () => {
 
 it('sends inference to the highest scope with an unmasked region alias', async () => {
   disableCache();
-  mockProcessEnv({ AWS_REGION: 'us-west-2' });
+  mockProcessEnv({ AWS_REGION: 'us-gov-east-1' });
   async function invoke(expected: string, env?: Record<string, string>) {
     send.mockClear();
     const provider = new SageMakerCompletionProvider('endpoint', {
@@ -621,6 +621,7 @@ it('sends inference to the highest scope with an unmasked region alias', async (
     await provider.callApi(prompt);
     expect(await send.mock.lastCall![1].config.region()).toBe(expected);
   }
+  await invoke('us-gov-east-1');
   const mask = { AWS_REGION: '' };
   await invoke('us-east-1', mask);
   await cliState.withEnvFileOverrides({ AWS_DEFAULT_REGION: 'eu-west-1' }, async () => {

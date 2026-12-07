@@ -213,6 +213,7 @@ describe.each(['is-xml', 'contains-xml'] as const)('%s required paths', (type) =
       'root.__toString',
       'root.toString.0.toString',
       'root.toString.0.valueOf',
+      'root.toString.0.first.child',
       'root.toString.length',
       'root.toString.01',
     ]) {
