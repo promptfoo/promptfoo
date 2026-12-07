@@ -333,8 +333,9 @@ describe('CloudflareGateway Provider', () => {
       ['openai', {}, undefined],
       ['groq', {}, undefined],
       ['openai', { apiKeyEnvar: 'FAKE_CUSTOM_KEY' }, 'Bearer fake-custom-key-for-test'],
+      ['groq', { useDefaultApiKey: undefined }, 'Bearer fake-groq-key-for-test'],
     ])(
-      'applies useDefaultApiKey: false to the %s route key variable (%o)',
+      'selects the %s route key with useDefaultApiKey: false overridden by %o',
       async (route, keyConfig, expectedAuthorization) => {
         const restoreEnv = mockProcessEnv({
           OPENAI_API_KEY: 'sk-fake-openai-for-test',

@@ -54,7 +54,7 @@ export GROQ_API_KEY=your_groq_key
 
 ### Using BYOK (Bring Your Own Keys)
 
-If you've configured [BYOK in Cloudflare](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), Cloudflare uses the provider key stored in your authenticated gateway when a request carries no provider key. Set `apiKeyRequired: false` and `useDefaultApiKey: false` so promptfoo sends only the `cf-aig-authorization` header, even when the route's key variable (such as `OPENAI_API_KEY`) is set. An explicit `apiKey` or `apiKeyEnvar` is still sent, and Cloudflare uses it instead of the stored key.
+If you've configured [BYOK in Cloudflare](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), Cloudflare uses the provider key stored in your authenticated gateway when a request carries no provider key. Set `apiKeyRequired: false` and `useDefaultApiKey: false` so requests carry the `cf-aig-authorization` header but no provider key, even when the route's key variable (such as `OPENAI_API_KEY`) is set. An explicit `apiKey`, or an `apiKeyEnvar` variable that is set, is still sent, and Cloudflare uses it instead of the stored key.
 
 ```yaml
 providers:
