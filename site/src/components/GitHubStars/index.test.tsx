@@ -21,7 +21,6 @@ function expectCount(count: string) {
 
 afterEach(() => {
   localStorage.clear();
-  vi.restoreAllMocks();
 });
 
 it('hydrates the build count before displaying a fresh cached count without fetching', () => {

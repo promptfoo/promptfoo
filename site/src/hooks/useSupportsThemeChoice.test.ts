@@ -2,10 +2,8 @@ import { createElement } from 'react';
 
 import * as router from '@docusaurus/router';
 import { render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import NavbarColorModeToggle from '../theme/Navbar/ColorModeToggle';
-
-afterEach(() => vi.restoreAllMocks());
 
 it.each([
   ['/docs', true],

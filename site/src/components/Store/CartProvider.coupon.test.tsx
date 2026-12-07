@@ -12,7 +12,6 @@ async function shop() {
 }
 
 afterEach(() => {
-  vi.restoreAllMocks();
   history.replaceState(null, '', '/');
 });
 

@@ -35,7 +35,6 @@ afterEach(() => {
   for (const [name, handler] of vi.mocked(window.addEventListener).mock.calls) {
     window.removeEventListener(name, handler);
   }
-  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   document.body.replaceChildren();
   document.head.querySelectorAll('script, #cc-styles').forEach((node) => node.remove());

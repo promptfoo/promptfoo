@@ -1,10 +1,8 @@
 import React from 'react';
 
 import { fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { StoreErrorBoundary } from './StoreErrorBoundary';
-
-afterEach(() => vi.restoreAllMocks());
 
 it('lets a visitor retry after a storefront render error', () => {
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});

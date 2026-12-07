@@ -19,7 +19,6 @@ function expectStep(name: string, destination: string) {
 }
 
 afterEach(() => {
-  vi.restoreAllMocks();
   window.history.replaceState(null, '', '/');
 });
 

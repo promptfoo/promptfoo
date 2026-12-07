@@ -17,6 +17,7 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     pool: 'forks',
     isolate: true,
+    restoreMocks: true,
     sequence: {
       shuffle: true,
     },

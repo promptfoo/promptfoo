@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { cartKey, mockStore, variant } from '../../test/store';
 import {
   formatPrice,
@@ -17,7 +17,6 @@ it.each(['getItem', 'setItem', 'removeItem'] as const)(
     const storage = vi.spyOn(Storage.prototype, method).mockImplementation(() => {
       throw new Error('Storage unavailable');
     });
-    onTestFinished(() => storage.mockRestore());
     const cart = { id: 'new-cart', items: [{ variant: variant('shirt', 'Small'), quantity: 2 }] };
     const post = mockStore({ replies: [cart] });
     const { result } = renderHook(useCart);

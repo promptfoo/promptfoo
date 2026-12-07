@@ -85,53 +85,53 @@ describe('image generation request', () => {
     );
   });
 
-  it('returns the first generated image', async () => {
-    const transport = mockHttps('request');
+  function requestWithResponse(body: string, status = 200) {
+    const { respond, response } = mockHttps('request');
     const result = requestImage('{}', 'test-api-key');
-    transport.respond();
-    transport.response.write(
-      JSON.stringify({ data: [{ url: 'https://example.com/first.png' }, { b64_json: 'second' }] }),
-    );
-    transport.response.end();
-    await expect(result).resolves.toEqual({ url: 'https://example.com/first.png' });
+    response.statusCode = status;
+    respond();
+    response.end(body);
+    return result;
+  }
+
+  it('returns the first generated image', async () => {
+    const first = { url: 'https://example.com/first.png' };
+    const body = JSON.stringify({ data: [first, { b64_json: 'second' }] });
+    await expect(requestWithResponse(body)).resolves.toEqual(first);
   });
 
   it('rejects an API error response', async () => {
-    const transport = mockHttps('request');
-    const result = requestImage('{}', 'test-api-key');
-    const rejected = expect(result).rejects.toThrow('Invalid API key');
-    transport.response.statusCode = 401;
-    transport.respond();
-    transport.response.write('{"error":{"message":"Invalid API key"}}');
-    transport.response.end();
-    await rejected;
+    const body = JSON.stringify({ error: { message: 'Invalid API key' } });
+    await expect(requestWithResponse(body, 401)).rejects.toThrow('Invalid API key');
   });
 
   it('rejects invalid JSON', async () => {
-    const transport = mockHttps('request');
-    const result = requestImage('{}', 'test-api-key');
-    const rejected = expect(result).rejects.toBeInstanceOf(SyntaxError);
-    transport.respond();
-    transport.response.write('<html>Unavailable</html>');
-    transport.response.end();
-    await rejected;
+    await expect(requestWithResponse('<html>Unavailable</html>')).rejects.toBeInstanceOf(
+      SyntaxError,
+    );
   });
 
   it('rejects request connection errors', async () => {
     const transport = mockHttps('request');
     const error = new Error('Connection reset');
     const result = requestImage('{}', 'test-api-key');
-    const rejected = expect(result).rejects.toBe(error);
     transport.request.emit('error', error);
-    await rejected;
+    await expect(result).rejects.toBe(error);
   });
 });
 
 describe('image download', () => {
-  it('waits for the response to complete before writing all bytes', async () => {
+  const output = '/output/image.png';
+
+  function startDownload() {
     const transport = mockHttps('get');
     const write = vi.spyOn(fs, 'writeFile').mockResolvedValue();
-    const result = downloadImage('https://example.com/image.png', '/output/image.png');
+    const result = downloadImage('https://example.com/image.png', output);
+    return { transport, write, result };
+  }
+
+  it('waits for the response to complete before writing all bytes', async () => {
+    const { transport, write, result } = startDownload();
     transport.respond();
     transport.response.write(Buffer.from([0, 1, 255]));
     transport.response.write('tail');
@@ -139,7 +139,7 @@ describe('image download', () => {
     transport.response.end();
     await result;
     expect(write).toHaveBeenCalledExactlyOnceWith(
-      '/output/image.png',
+      output,
       Buffer.concat([Buffer.from([0, 1, 255]), Buffer.from('tail')]),
     );
   });
@@ -147,14 +147,11 @@ describe('image download', () => {
   it.each([400, 500])(
     'drains a rejected HTTP %s response without writing a file',
     async (status) => {
-      const transport = mockHttps('get');
-      const write = vi.spyOn(fs, 'writeFile').mockResolvedValue();
-      const result = downloadImage('https://example.com/image.png', '/output/image.png');
-      const rejected = expect(result).rejects.toThrow(`Failed to download image: ${status}`);
+      const { transport, write, result } = startDownload();
       vi.spyOn(transport.response, 'resume');
       transport.response.statusCode = status;
       transport.respond();
-      await rejected;
+      await expect(result).rejects.toThrow(`Failed to download image: ${status}`);
       expect(transport.response.resume).toHaveBeenCalledTimes(1);
       expect(write).not.toHaveBeenCalled();
     },
@@ -163,34 +160,28 @@ describe('image download', () => {
   it.each(['request', 'response'] as const)(
     'rejects %s errors without writing a file',
     async (source) => {
-      const transport = mockHttps('get');
-      const write = vi.spyOn(fs, 'writeFile').mockResolvedValue();
+      const { transport, write, result } = startDownload();
       const error = new Error('Stream failed');
-      const result = downloadImage('https://example.com/image.png', '/output/image.png');
-      const rejected = expect(result).rejects.toBe(error);
       transport.respond();
       transport[source].emit('error', error);
-      await rejected;
+      await expect(result).rejects.toBe(error);
       expect(write).not.toHaveBeenCalled();
     },
   );
 
   it.each([false, true])('preserves write errors when cleanup fails: %s', async (cleanupFails) => {
-    const transport = mockHttps('get');
+    const { transport, write, result } = startDownload();
     const error = new Error('Disk full');
-    vi.spyOn(fs, 'writeFile').mockRejectedValue(error);
+    write.mockRejectedValue(error);
     const unlink = vi.spyOn(fs, 'unlink');
     if (cleanupFails) {
       unlink.mockRejectedValue(new Error('Cleanup failed'));
     } else {
       unlink.mockResolvedValue();
     }
-    const result = downloadImage('https://example.com/image.png', '/output/image.png');
-    const rejected = expect(result).rejects.toBe(error);
     transport.respond();
-    transport.response.write(Buffer.from('image'));
-    transport.response.end();
-    await rejected;
-    expect(unlink).toHaveBeenCalledExactlyOnceWith('/output/image.png');
+    transport.response.end(Buffer.from('image'));
+    await expect(result).rejects.toBe(error);
+    expect(unlink).toHaveBeenCalledExactlyOnceWith(output);
   });
 });
