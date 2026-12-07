@@ -7,6 +7,10 @@ export const isFoundationModelProvider = (providerId: string) => {
   return !NON_BASE_MODEL_PROVIDERS.some((provider) => providerId.startsWith(provider));
 };
 
+export function vertexResponsesId(model: string): string {
+  return `vertex:responses:${model}`;
+}
+
 /** Token-limit field for native OpenAI and Azure targets in the configuration editor. */
 export function getOpenAiTokenLimitField(
   providerId: string,

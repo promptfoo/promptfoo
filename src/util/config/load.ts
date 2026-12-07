@@ -11,12 +11,15 @@ import { z } from 'zod';
 import { readAssertions } from '../../assertions/index';
 import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
-import { vertexResponsesId } from '../../contracts/providerConfig/vertexResponsesModel';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
 import logger from '../../logger';
 import { readPrompts } from '../../prompts/index';
-import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
+import {
+  getProviderSelectionIds,
+  loadApiProviders,
+  resolveProviderConfigs,
+} from '../../providers/index';
 import telemetry from '../../telemetry';
 import {
   type CommandLineOptions,
@@ -45,7 +48,6 @@ import { filterPrompts } from '../eval/filterPrompts';
 import { filterProviderConfigs } from '../eval/filterProviders';
 import { filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
-import { normalizeProviderRef } from '../providerRef';
 import { preserveTracingCredentialReferences } from '../sanitizer';
 import {
   isRemoteTestsReference,
@@ -159,22 +161,10 @@ export function resolveCliProvidersWithConfig(
     return cliProviders;
   }
 
-  const indexed = configProviders.map((provider, index) => {
-    const ref = normalizeProviderRef(provider, { index });
-    const { id, label } = ref;
-    // A map can give the bare Vertex route an explicit ID instead of the model-specific one.
-    if (
-      'loadOptions' in ref &&
-      ref.loadProviderPath === 'vertex:responses' &&
-      id === ref.loadProviderPath
-    ) {
-      const model = ref.loadOptions.config?.model;
-      if (typeof model === 'string' && model) {
-        return { provider, id, label, runtimeId: vertexResponsesId(model) };
-      }
-    }
-    return { provider, id, label };
-  });
+  const indexed = configProviders.map((provider, index) => ({
+    provider,
+    ...getProviderSelectionIds(provider, index),
+  }));
 
   return cliProviders.map((cliProvider) => {
     // Separate passes enforce documented priority so an exact id match
@@ -192,7 +182,7 @@ export function resolveCliProvidersWithConfig(
     const matches = indexed.filter((entry) => entry.runtimeId === cliProvider);
     if (matches.length > 1) {
       throw new ConfigResolutionError(
-        'Multiple configured Vertex Responses providers match this model. Give each a unique label and select by label.',
+        'Multiple configured providers match this model ID. Give each a unique label and select by label.',
       );
     }
     if (matches.length === 1) {

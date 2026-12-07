@@ -20,6 +20,7 @@ import {
 } from '../util/providerRef';
 import { renderEnvOnlyInObject } from '../util/render';
 import { sanitizeObject } from '../util/sanitizer';
+import { vertexResponsesId } from './constants';
 import { getProviderFactories, mergeProviderEnv } from './registry';
 
 import type { EnvOverrides } from '../types/env';
@@ -534,6 +535,27 @@ function getProviderIdsFromFile(providerPath: string): string[] {
     invariant(config.id, `Provider config in ${relativePath} must have an id`);
     return config.id;
   });
+}
+
+/** Match CLI selections without constructing providers or loading credentials. */
+export function getProviderSelectionIds(
+  provider: unknown,
+  index: number,
+): { id: string; label?: string; runtimeId?: string } {
+  const ref = normalizeProviderRef(provider, { index });
+  const { id, label } = ref;
+  // A map can give the bare Vertex route an explicit ID instead of the model-specific one.
+  if (
+    'loadOptions' in ref &&
+    ref.loadProviderPath === 'vertex:responses' &&
+    id === ref.loadProviderPath
+  ) {
+    const model = ref.loadOptions.config?.model;
+    if (typeof model === 'string' && model) {
+      return { id, label, runtimeId: vertexResponsesId(model) };
+    }
+  }
+  return { id, label };
 }
 
 /**

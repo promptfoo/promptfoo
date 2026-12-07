@@ -1,7 +1,5 @@
-import {
-  vertexResponsesId,
-  vertexResponsesModelError,
-} from '../../contracts/providerConfig/vertexResponsesModel';
+import { vertexResponsesModelError } from '../../contracts/providerConfig/vertexResponsesModel';
+import { vertexResponsesId } from '../constants';
 import { resolveProviderEnv } from '../env';
 import { OpenAiResponsesProvider } from '../openai/responses';
 import { waitForPromiseWithAbort } from '../shared';
