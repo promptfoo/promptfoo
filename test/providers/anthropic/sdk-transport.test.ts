@@ -171,7 +171,6 @@ describe('Anthropic Messages SDK transport', () => {
   it('sends a request and parses a response through the installed SDK', async () => {
     const { baseUrl, requests } = await createMessagesServer(200);
     const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
-      id: 'customer:reviewer',
       config: { apiKey: 'local-qa-key', apiBaseUrl: baseUrl },
     });
 
@@ -195,8 +194,7 @@ describe('Anthropic Messages SDK transport', () => {
         name: 'chat claude-sonnet-4-6',
         instrumentationScope: { name: 'promptfoo.providers' },
         attributes: {
-          'promptfoo.provider.id': 'customer:reviewer',
-          'gen_ai.provider.name': 'anthropic',
+          'promptfoo.provider.id': provider.id(),
           'gen_ai.usage.input_tokens': 3,
           'gen_ai.usage.output_tokens': 1,
         },
@@ -244,6 +242,7 @@ describe('Anthropic Messages SDK transport', () => {
       .join('');
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(fragmentedResponse(sse));
     const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      id: 'customer:reviewer',
       config: {
         apiKey: 'local-qa-key',
         apiBaseUrl: 'http://127.0.0.1:12345',
@@ -272,7 +271,12 @@ describe('Anthropic Messages SDK transport', () => {
     expect(exporter.getFinishedSpans()).toMatchObject([
       {
         instrumentationScope: { name: 'promptfoo.providers' },
-        attributes: { 'gen_ai.usage.input_tokens': 3, 'gen_ai.usage.output_tokens': 5 },
+        attributes: {
+          'promptfoo.provider.id': 'customer:reviewer',
+          'gen_ai.provider.name': 'anthropic',
+          'gen_ai.usage.input_tokens': 3,
+          'gen_ai.usage.output_tokens': 5,
+        },
         status: { code: SpanStatusCode.OK },
       },
     ]);
