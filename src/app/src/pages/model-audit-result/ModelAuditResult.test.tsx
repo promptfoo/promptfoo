@@ -113,7 +113,15 @@ it('renders saved counts and attributes the findings to the scanned file', async
 
 it('downloads the full results of the opened scan as JSON', async () => {
   const scan = savedScan({
-    results: { ...sample.results, issues: [{ severity: 'debug', message: 'Trace' }] },
+    totalChecks: 1,
+    passedChecks: 1,
+    results: {
+      ...sample.results,
+      issues: [
+        { severity: 'info', message: 'Report' },
+        { severity: 'debug', message: 'Trace' },
+      ],
+    },
   });
   mockCallApiRoutes([{ path, response: scan }]);
   const files = captureDownloads();

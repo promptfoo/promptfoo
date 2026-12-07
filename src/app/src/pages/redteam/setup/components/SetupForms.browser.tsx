@@ -74,7 +74,7 @@ it('places resets below their sections on narrow screens and alongside them from
 
 it.each([
   ['Remote generation required', /PROMPTFOO_DISABLE_REMOTE_GENERATION/],
-  ['ENTERPRISE', /available in Promptfoo Enterprise/],
+  ['Enterprise', /available in Promptfoo Enterprise/],
 ] as const)('keeps %s guidance reachable by pointer', async (badge, name) => {
   renderWithProviders(
     <>

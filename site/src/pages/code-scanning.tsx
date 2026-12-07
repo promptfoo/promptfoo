@@ -62,7 +62,6 @@ function IntegrationOptionsSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>SHIFT-LEFT SECURITY</div>
         <h2 className={styles.sectionTitle}>Coverage across your development workflow</h2>
         <p className={styles.sectionSubtitle}>
           Catch vulnerabilities at the earliest possible moment—from the first line of code to
@@ -144,7 +143,6 @@ function SeeItInActionSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>SEE IT IN ACTION</div>
         <h2 className={styles.sectionTitle}>Security feedback where developers work</h2>
         <p className={styles.sectionSubtitle}>
           AI agents trace data flows across your codebase to find vulnerabilities that span multiple
@@ -193,7 +191,6 @@ function BenefitsSection() {
   return (
     <section className={styles.benefitsSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>WHY CODE SCANNING</div>
         <h2 className={styles.sectionTitle}>Security that scales with AI adoption</h2>
         <p className={styles.sectionSubtitle}>
           Find vulnerabilities where fixes are 10x faster and cheaper—without slowing down
@@ -272,10 +269,7 @@ export default function CodeScanning(): React.ReactElement {
         <main className={styles.mainContent}>
           <IntegrationOptionsSection />
           <SeeItInActionSection />
-          <VulnerabilityTypesSection
-            eyebrow="LLM-SPECIFIC DETECTION"
-            title="Find what other scanners miss"
-          >
+          <VulnerabilityTypesSection title="Find what other scanners miss">
             Purpose-built for AI security risks that general SAST tools overlook
           </VulnerabilityTypesSection>
           <ProofBannerSection />
