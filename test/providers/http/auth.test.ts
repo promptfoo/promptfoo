@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { HttpProvider } from '../../../src/providers/http';
 import { createOAuthToken } from '../../factories/literalFixtures';
-import { createDeferred } from '../../util/utils';
+import { createDeferred, mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { configDirectory, receiveHttp } from './receiver';
 
@@ -46,6 +46,8 @@ function load(origin: string, config: Record<string, unknown>) {
     options: { config: { url: origin + '/api', ...post, ...config } },
   });
 }
+
+beforeEach(() => mockProcessEnv({}, { clearPrefixes: PROXY_ENV_KEYS }));
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -272,8 +274,11 @@ it('keeps a raw request bound to its client ID while another token is issued', a
   ]);
 });
 
-it('uses the file hook’s token and expiry in the query, headers, template and transform', async () => {
-  const { origin, requests } = await receiveHttp();
+it('uses the file hook’s token and expiry in the session, query, headers, template and transform', async () => {
+  const { origin, requests } = await receiveHttp((request, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(request.url === '/session' ? { sessionId: 'fixture-session' } : {}));
+  });
   const warn = vi.spyOn(logger, 'warn');
   const info = vi.spyOn(logger, 'info');
   vi.spyOn(Date, 'now').mockReturnValue(123456789 - 42000);
@@ -282,6 +287,12 @@ it('uses the file hook’s token and expiry in the query, headers, template and 
   );
   const client = await load(origin, {
     auth,
+    session: {
+      url: origin + '/session',
+      headers: { ...bearer, 'X-Expiry': '{{expiration}}' },
+      body: { token: '{{token}}', expiration: '{{expiration}}' },
+      responseParser: 'data.body.sessionId',
+    },
     headers: { ...bearer, 'X-Expiry': '{{expiration}}' },
     queryParams: { access_token: '{{token}}' },
     transformRequest: (_p: string, vars: Record<string, unknown>) =>
@@ -291,10 +302,15 @@ it('uses the file hook’s token and expiry in the query, headers, template and 
   const ctx = context({ token: 'old', expiration: 1 });
   await client.callApi('input', ctx);
   expect(requests[0]).toMatchObject({
+    url: '/session',
+    headers: { authorization: 'Bearer input-key', 'x-expiry': '123456789' },
+  });
+  expect(json(requests[0].body)).toEqual({ token: 'input-key', expiration: '123456789' });
+  expect(requests[1]).toMatchObject({
     url: '/api?access_token=input-key',
     headers: { authorization: 'Bearer input-key', 'x-expiry': '123456789' },
   });
-  expect(json(requests[0].body)).toEqual({
+  expect(json(requests[1].body)).toEqual({
     token: 'input-key',
     transformed: ['input-key', 123456789],
   });
@@ -398,7 +414,7 @@ it('identifies missing JavaScript files and exports before dispatch', async () =
 });
 
 it.each(['structured', 'raw'])(
-  'sends the configured bearer, Basic and API-key headers in %s mode',
+  'sends configured bearer, Basic and API-key credentials in %s mode',
   async (mode) => {
     const { origin, host, requests } = await receiveHttp();
     const config = mode === 'raw' ? raw(host) : {};
@@ -420,6 +436,20 @@ it.each(['structured', 'raw'])(
       ['Basic w7xzZXI6cDp3b3Jk', undefined],
       [undefined, 'first-key'],
       ['second-key', undefined],
+    ]);
+    const queryConfig =
+      mode === 'raw'
+        ? { request: raw(host).request.replace(' /api ', ' /api?page=1 ') }
+        : { url: origin + '/api?page=1' };
+    const queryKey = await load(origin, {
+      ...queryConfig,
+      auth: { type: 'api_key', keyName: 'api_key', value: '{{secret}}', placement: 'query' },
+    });
+    await queryKey.callApi('input', context({ secret: 'fixture&key' }));
+    const receivedQuery = new URL(requests[4].url, origin).searchParams;
+    expect([...receivedQuery.entries()]).toEqual([
+      ['page', '1'],
+      ['api_key', 'fixture&key'],
     ]);
   },
 );

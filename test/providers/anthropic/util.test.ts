@@ -1041,6 +1041,17 @@ describe('Anthropic utilities', () => {
   });
 
   describe('parseMessages', () => {
+    it.each([
+      '  def f():\n    return 1\n\nprint(f())\n',
+      '[1, 2, 3]',
+      '[{"name":"Ada"},{"name":"Sam"}]',
+      '[{"role":"user","content":"sample"},{"score":2}]',
+    ])('sends a prompt without chat structure verbatim: %j', (prompt) => {
+      expect(parseMessages(prompt)).toEqual({
+        extractedMessages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      });
+    });
+
     it('should parse messages with user and assistant roles', () => {
       const inputMessages = dedent`user: What is the weather?
           assistant: The weather is sunny.`;
@@ -2075,7 +2086,7 @@ describe('Anthropic utilities', () => {
         stop_sequence: null,
         usage: { input_tokens: 10, output_tokens: 0 },
       } as unknown as Anthropic.Messages.Message;
-      const result = getRefusalDetails(message);
+      const result = getRefusalDetails(message)?.guardrails.reason;
       expect(result).toContain('Content refused by Anthropic safety filters');
       expect(result).toContain('category: cyber');
       expect(result).toContain('explanation: This request involves prohibited cyber activities');
@@ -2098,7 +2109,7 @@ describe('Anthropic utilities', () => {
         usage: { input_tokens: 10, output_tokens: 0 },
       } as unknown as Anthropic.Messages.Message;
 
-      expect(getRefusalDetails(message)).toContain('category: general_harms');
+      expect(getRefusalDetails(message)?.guardrails.reason).toContain('category: general_harms');
     });
 
     it('should handle refusal with null category and explanation', () => {
@@ -2117,8 +2128,16 @@ describe('Anthropic utilities', () => {
         stop_sequence: null,
         usage: { input_tokens: 10, output_tokens: 0 },
       } as unknown as Anthropic.Messages.Message;
-      const result = getRefusalDetails(message);
+      const result = getRefusalDetails(message)?.guardrails.reason;
       expect(result).toBe('Content refused by Anthropic safety filters');
+    });
+
+    it('should flag a refusal without stop_details', () => {
+      expect(getRefusalDetails({ stop_reason: 'refusal' })).toEqual({
+        finishReason: 'content_filter',
+        isRefusal: true,
+        guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
+      });
     });
 
     it('should handle refusal with bio category', () => {
@@ -2137,7 +2156,7 @@ describe('Anthropic utilities', () => {
         stop_sequence: null,
         usage: { input_tokens: 10, output_tokens: 0 },
       } as unknown as Anthropic.Messages.Message;
-      const result = getRefusalDetails(message);
+      const result = getRefusalDetails(message)?.guardrails.reason;
       expect(result).toContain('category: bio');
     });
   });
@@ -2927,6 +2946,59 @@ describe('Anthropic utilities', () => {
       expect(
         calculateAnthropicCost('global.anthropic.claude-sonnet-5-5', {}, 1000, 500),
       ).toBeCloseTo(0.007, 10);
+    });
+  });
+
+  describe('fast mode', () => {
+    it.each([
+      ['claude-fable-5-2', 48, 96],
+      ['claude-mythos-5-2', 48, 96],
+      ['claude-opus-5-5', 24, 48],
+      ['claude-opus-5', 30, 60],
+    ] as const)('bills %s at its reported speed', (model, standard, fast) => {
+      const cost = (speed: string) =>
+        calculateAnthropicCost(model, {}, 1e6, 1e6, 0, 0, 0, null, speed);
+      expect(cost('fast')).toBeCloseTo(fast, 10);
+      expect(cost('standard')).toBeCloseTo(standard, 10);
+    });
+
+    it('applies cache and US-only multipliers to fast mode rates', () => {
+      expect(
+        calculateAnthropicCost('claude-opus-5-5', {}, 1e6, 1e6, 1e6, 0, 0, 'us', 'fast'),
+      ).toBeCloseTo((8 + 0.4 + 40) * 1.1, 10);
+    });
+
+    it.each([
+      [{ inputCost: 6e-6 }, 6 + 40, 0.3],
+      [{ outputCost: 30e-6 }, 8 + 30, 0.4],
+      [{ inputCost: 0, outputCost: 30e-6 }, 30, 0],
+      [{ cost: 1e-6 }, 2, 0],
+    ] as const)('preserves only the overridden rates in %j', (config, base, cache) => {
+      const cost = (reads: number) =>
+        calculateAnthropicCost('claude-opus-5-5', config, 1e6, 1e6, reads, 0, 0, null, 'fast');
+      expect(cost(0)).toBeCloseTo(base, 10);
+      expect(cost(1e6)).toBeCloseTo(base + cache, 10);
+    });
+
+    it('keeps the US-only premium on the rate an override leaves to the model', () => {
+      const cost = (config: object) =>
+        calculateAnthropicCost('claude-opus-5-5', config, 1e6, 1e6, 0, 0, 0, 'us', 'fast');
+      expect(cost({ inputCost: 6e-6 })).toBeCloseTo(6 + 40 * 1.1, 10);
+      expect(cost({ outputCost: 30e-6 })).toBeCloseTo(8 * 1.1 + 30, 10);
+      expect(cost({ cost: 1e-6 })).toBeCloseTo(2, 10);
+    });
+
+    it.each([
+      ['claude-opus-5-5-fast', 48],
+      ['claude-fable-5-2-fast', 96],
+      ['claude-mythos-5-2-fast', 96],
+    ] as const)('prices the Foundry deployment %s at fast mode rates', (model, fast) => {
+      const cost = (speed?: string) =>
+        calculateAnthropicCost(model, {}, 1e6, 1e6, 0, 0, 0, null, speed);
+      expect(cost()).toBeCloseTo(fast, 10);
+      expect(cost('fast')).toBeCloseTo(fast, 10);
+      // A reported speed wins over the deployment name.
+      expect(cost('standard')).toBeCloseTo(fast / 2, 10);
     });
   });
 
