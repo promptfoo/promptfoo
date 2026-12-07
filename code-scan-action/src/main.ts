@@ -17,7 +17,7 @@ import * as github from '@actions/github';
 // instead of resolving a mutable dist-tag like `latest`.
 import { version as defaultPromptfooVersion } from '../../package.json';
 import { hasPrPostableFindings, prepareComments } from '../../src/codeScan/util/github';
-import { hasSarifReportableFindings, scanResponseToSarif } from '../../src/codeScan/util/sarif';
+import { scanResponseToSarif } from '../../src/codeScan/util/sarif';
 import {
   CodeScanSeverity,
   type Comment,
@@ -27,11 +27,17 @@ import {
   type ScanResponse,
 } from '../../src/types/codeScan';
 import { generateConfigFile } from './config';
-import { getGitHubContext, getPRFiles, partitionReviewCommentsByDiff } from './github';
+import {
+  assertCurrentPRHead,
+  getGitHubContext,
+  getPRFiles,
+  partitionReviewCommentsByDiff,
+} from './github';
 
 interface ActionInputs {
   apiHost: string;
   minimumSeverity: string;
+  diffsOnly: boolean;
   configPath: string;
   guidanceText: string;
   guidanceFile: string;
@@ -100,12 +106,12 @@ function createSubprocessEnv(): Record<string, string> {
   delete env.NPM_CONFIG_BEFORE;
   delete env.npm_config_before;
 
-  // A PR-controlled step running earlier in the workflow can persist
-  // NODE_OPTIONS=--require=/path/to/payload.cjs via $GITHUB_ENV; Node preloads that
-  // module into every child node process — npm during the install and promptfoo during
-  // the scan (when the OIDC token / API key are in scope). Strip it from all
-  // subprocesses; the action does not rely on caller-provided NODE_OPTIONS.
-  delete env.NODE_OPTIONS;
+  // Earlier steps can persist Git and module-loader settings through GITHUB_ENV.
+  for (const name of Object.keys(env)) {
+    if (/^(?:LD_|DYLD_|GIT_|NODE_OPTIONS$|NODE_PATH$|BASH_ENV$|ENV$)/i.test(name)) {
+      delete env[name];
+    }
+  }
 
   for (const key of SUBPROCESS_ENV_EXCLUSIONS) {
     delete env[key];
@@ -114,29 +120,13 @@ function createSubprocessEnv(): Record<string, string> {
   return env;
 }
 
-async function getBaseBranch(githubToken: string, context: PullRequestContext): Promise<string> {
-  if (process.env.GITHUB_BASE_REF) {
-    return process.env.GITHUB_BASE_REF;
-  }
-
-  // For workflow_dispatch, fetch PR details to get actual base branch
-  core.info('📥 Fetching PR details to determine base branch...');
-  const { data: pr } = await github.getOctokit(githubToken).rest.pulls.get({
-    owner: context.owner,
-    repo: context.repo,
-    pull_number: context.number,
-  });
-
-  core.info(`✅ PR targets base branch: ${pr.base.ref}`);
-  return pr.base.ref;
-}
-
 function createMockScanResponse(): ScanResponse {
   core.info('🧪 Running in ACT mode - using mock scan data for testing');
   core.info('📊 Mock scan simulates finding 2 security issues');
 
   const scanResponse: ScanResponse = {
     success: true,
+    skippedFiles: 0,
     comments: [
       {
         file: 'src/example.ts',
@@ -214,6 +204,7 @@ async function installPromptfooCli(promptfooVersion: string, installDir: string)
   const env = createSubprocessEnv();
   // The isolated install always uses the public registry; inherited private-registry
   // credentials are unnecessary here but remain available to the scanner's nested npx.
+  delete env.PROMPTFOO_API_KEY;
   delete env.NODE_AUTH_TOKEN;
   delete env.NPM_TOKEN;
   for (const key of Object.keys(env)) {
@@ -288,10 +279,7 @@ function buildCommentBody(comment: Comment): string {
 
 function toReviewComment(comment: Comment) {
   // GitHub's createReview API requires start_line < line for multi-line comments and
-  // rejects the entire review (422) otherwise. Comments routed here are clamped upstream
-  // by partitionReviewCommentsByDiff, but guard explicitly so this never depends on a
-  // caller having run that clamp. The ternary also narrows startLine to `number`,
-  // dropping the null/undefined the API type rejects.
+  // rejects the entire review (422) otherwise. A same-line range uses a single anchor.
   const startLine =
     comment.startLine && comment.line && comment.startLine < comment.line
       ? comment.startLine
@@ -420,16 +408,35 @@ function emitSarifOutput(scanResponse: ScanResponse, rawPath: string): void {
   }
 }
 
-function resolveNpmCliPath(): string {
-  for (const candidate of getNpmCliCandidates(path.dirname(process.execPath))) {
-    if (fs.existsSync(candidate)) {
-      return fs.realpathSync(candidate);
+function resolveSafeNpmCliCandidate(
+  directory: string,
+  canonicalWorkspace: string,
+): string | undefined {
+  for (const candidate of getNpmCliCandidates(directory)) {
+    if (!fs.existsSync(candidate)) {
+      continue;
+    }
+
+    try {
+      const canonicalCandidate = fs.realpathSync(candidate);
+      if (!isPathWithinDirectory(canonicalWorkspace, canonicalCandidate)) {
+        return canonicalCandidate;
+      }
+    } catch {
+      // A disappearing or inaccessible PATH entry is not a usable npm install.
     }
   }
 
+  return undefined;
+}
+
+function* resolveSafePathExecutables(executableNames: string[]): Generator<{
+  directory: string;
+  executable: string;
+  canonicalWorkspace: string;
+}> {
   const workspace = path.resolve(process.env.GITHUB_WORKSPACE || process.cwd());
   const canonicalWorkspace = fs.realpathSync(workspace);
-  const executableNames = process.platform === 'win32' ? ['npm.cmd', 'npm.exe', 'npm'] : ['npm'];
   const visited = new Set<string>();
 
   for (const directory of (process.env.PATH || '').split(path.delimiter)) {
@@ -438,16 +445,15 @@ function resolveNpmCliPath(): string {
     }
     visited.add(directory);
 
-    // PATH often contains checkout-derived bins. A PR must not gain npm-code
-    // execution merely by placing a lookalike npm-cli.js under one of them.
+    // Credentialed tools must not resolve through the checkout.
     if (isPathWithinDirectory(workspace, directory)) {
       continue;
     }
 
-    const npmExecutable = executableNames
+    const executable = executableNames
       .map((executableName) => path.join(directory, executableName))
       .find((candidate) => fs.existsSync(candidate));
-    if (!npmExecutable) {
+    if (!executable) {
       continue;
     }
 
@@ -455,7 +461,7 @@ function resolveNpmCliPath(): string {
     let canonicalExecutable: string;
     try {
       canonicalDirectory = fs.realpathSync(directory);
-      canonicalExecutable = fs.realpathSync(npmExecutable);
+      canonicalExecutable = fs.realpathSync(executable);
     } catch {
       continue;
     }
@@ -467,24 +473,32 @@ function resolveNpmCliPath(): string {
       continue;
     }
 
+    yield { directory, executable: canonicalExecutable, canonicalWorkspace };
+  }
+}
+
+function resolveNpmCliPath(): string {
+  const actionNodeDir = path.dirname(process.execPath);
+  for (const candidate of getNpmCliCandidates(actionNodeDir)) {
+    if (fs.existsSync(candidate)) {
+      return fs.realpathSync(candidate);
+    }
+  }
+
+  const executableNames = process.platform === 'win32' ? ['npm.cmd', 'npm.exe', 'npm'] : ['npm'];
+  for (const {
+    directory,
+    executable: canonicalExecutable,
+    canonicalWorkspace,
+  } of resolveSafePathExecutables(executableNames)) {
     // Unix npm shims are normally symlinks directly to npm-cli.js.
     if (path.basename(canonicalExecutable) === 'npm-cli.js') {
       return canonicalExecutable;
     }
 
-    for (const candidate of getNpmCliCandidates(directory)) {
-      if (!fs.existsSync(candidate)) {
-        continue;
-      }
-
-      try {
-        const canonicalCandidate = fs.realpathSync(candidate);
-        if (!isPathWithinDirectory(canonicalWorkspace, canonicalCandidate)) {
-          return canonicalCandidate;
-        }
-      } catch {
-        // A disappearing or inaccessible PATH entry is not a usable npm install.
-      }
+    const npmCliPath = resolveSafeNpmCliCandidate(directory, canonicalWorkspace);
+    if (npmCliPath) {
+      return npmCliPath;
     }
   }
 
@@ -513,15 +527,36 @@ async function getGitHubOIDCToken(): Promise<string> {
   }
 }
 
-async function fetchBaseBranch(baseBranch: string): Promise<void> {
-  core.info(`📥 Fetching base branch: ${baseBranch}...`);
+// Checkout supplies the full history. Never give Git a token, fetch from a
+// mutable origin or resolve Git through a previous step's GITHUB_PATH.
+const git = process.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git';
+const gitEnv = (workspace: string) => ({
+  GIT_CONFIG_COUNT: '1',
+  GIT_CONFIG_KEY_0: 'safe.directory',
+  GIT_CONFIG_VALUE_0: workspace,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_NO_REPLACE_OBJECTS: '1',
+  GIT_TERMINAL_PROMPT: '0',
+});
 
-  try {
-    await exec.exec('git', ['fetch', 'origin', `${baseBranch}:${baseBranch}`]);
-    core.info(`✅ Base branch ${baseBranch} fetched successfully`);
-  } catch (error) {
-    core.warning(`Failed to fetch base branch ${baseBranch}: ${formatError(error)}`);
-    core.warning('Git diff may fail if base branch is not available');
+async function assertWorkspaceHead(context: PullRequestContext, workspace: string): Promise<void> {
+  let output = '';
+  const exitCode = await exec.exec(`"${git}"`, ['rev-parse', 'HEAD'], {
+    cwd: workspace,
+    env: gitEnv(workspace),
+    listeners: {
+      stdout: (data: Buffer) => {
+        output += data.toString();
+      },
+    },
+    ignoreReturnCode: true,
+  });
+  const workspaceHead = output.trim();
+  if (exitCode !== 0 || !workspaceHead || workspaceHead !== context.sha) {
+    throw new Error(
+      `Workspace HEAD (${workspaceHead || 'unknown'}) does not match PR head ${context.sha}`,
+    );
   }
 }
 
@@ -536,6 +571,256 @@ function buildGeneralCommentBody(comment: Comment): string {
   return location ? `**${location}**\n\n${body}` : body;
 }
 
+function resolveDiffsOnlyInput(): boolean {
+  return core.getInput('diffs-only').trim() ? core.getBooleanInput('diffs-only') : false;
+}
+
+function warnIgnoredInputsWhenConfigPathSet(configPath: string): void {
+  if (!configPath) {
+    return;
+  }
+
+  const ignoredInputs = [
+    'min-severity',
+    'minimum-severity',
+    'diffs-only',
+    'guidance',
+    'guidance-file',
+  ].filter((name) => core.getInput(name).trim());
+
+  if (ignoredInputs.length > 0) {
+    core.warning(
+      `config-path supplies scan policy; ignoring Action input${ignoredInputs.length === 1 ? '' : 's'}: ${ignoredInputs.join(', ')}`,
+    );
+  }
+}
+
+function loadGuidance(inputs: ActionInputs): string | undefined {
+  if (inputs.configPath) {
+    return undefined;
+  }
+
+  if (inputs.guidanceText && inputs.guidanceFile) {
+    throw new Error('Cannot specify both guidance and guidance-file inputs');
+  }
+
+  if (inputs.guidanceText) {
+    return inputs.guidanceText;
+  }
+
+  if (!inputs.guidanceFile) {
+    return undefined;
+  }
+
+  try {
+    const guidance = fs.readFileSync(inputs.guidanceFile, 'utf-8');
+    core.info(`📖 Loaded guidance from: ${inputs.guidanceFile}`);
+    return guidance;
+  } catch (error) {
+    throw new Error(`Failed to read guidance file: ${formatError(error)}`);
+  }
+}
+
+async function postReview(
+  octokit: ReturnType<typeof github.getOctokit>,
+  context: PullRequestContext,
+  lineComments: Comment[],
+  reviewBody: string,
+): Promise<void> {
+  if (lineComments.length === 0 && !reviewBody) {
+    return;
+  }
+
+  core.info(
+    `📌 Posting PR review${lineComments.length > 0 ? ` with ${lineComments.length} line-specific comments` : ''}...`,
+  );
+
+  await octokit.rest.pulls.createReview({
+    owner: context.owner,
+    repo: context.repo,
+    pull_number: context.number,
+    event: 'COMMENT',
+    commit_id: context.sha,
+    body: reviewBody || undefined,
+    comments: lineComments.length > 0 ? lineComments.map(toReviewComment) : undefined,
+  });
+
+  core.info('✅ PR review posted successfully');
+}
+
+async function postGeneralComments(
+  octokit: ReturnType<typeof github.getOctokit>,
+  context: PullRequestContext,
+  generalComments: Comment[],
+): Promise<void> {
+  if (generalComments.length === 0) {
+    return;
+  }
+
+  core.info(`💬 Posting ${generalComments.length} general comments...`);
+
+  for (const comment of generalComments) {
+    await octokit.rest.issues.createComment({
+      owner: context.owner,
+      repo: context.repo,
+      issue_number: context.number,
+      body: buildGeneralCommentBody(comment),
+    });
+  }
+
+  core.info('✅ General comments posted successfully');
+}
+
+async function postFallbackComments(
+  githubToken: string,
+  context: PullRequestContext,
+  baseSha: string,
+  comments: Comment[],
+  review: string | undefined,
+  minimumSeverity: string | undefined,
+): Promise<void> {
+  core.info('📝 Server could not post comments - posting as fallback...');
+
+  const octokit = github.getOctokit(githubToken);
+  const {
+    lineComments: preparedLineComments,
+    generalComments,
+    reviewBody,
+  } = prepareComments(comments, review, minimumSeverity);
+
+  const { lineComments, invalidLineComments } = await partitionReviewCommentsByDiff(
+    githubToken,
+    context,
+    preparedLineComments,
+    baseSha,
+  );
+
+  const generalCommentsToPost = [...generalComments, ...invalidLineComments];
+
+  // A rejected review must not discard the findings that can still be posted separately.
+  let reviewFailed = false;
+  try {
+    await postReview(octokit, context, lineComments, reviewBody);
+  } catch (error) {
+    reviewFailed = true;
+    core.warning(
+      `Failed to post PR review; degrading ${lineComments.length} line finding${lineComments.length === 1 ? '' : 's'} to general comments: ${formatError(error)}`,
+    );
+    generalCommentsToPost.push(...lineComments);
+  }
+
+  if (generalCommentsToPost.length > 0 || (reviewFailed && reviewBody)) {
+    // Issue comments are not commit-bound. Recheck after the review attempt before
+    // falling back, and fail if either scanned revision cannot be verified.
+    await assertCurrentPRHead(octokit.rest, context, baseSha);
+  }
+
+  try {
+    // Preserve the summary when GitHub rejects the review.
+    if (reviewFailed && reviewBody) {
+      try {
+        await octokit.rest.issues.createComment({
+          owner: context.owner,
+          repo: context.repo,
+          issue_number: context.number,
+          body: reviewBody,
+        });
+      } catch (error) {
+        if (generalCommentsToPost.length === 0) {
+          throw error;
+        }
+        core.warning('Failed to post review summary as a comment: ' + formatError(error));
+      }
+    }
+    await postGeneralComments(octokit, context, generalCommentsToPost);
+  } catch (error) {
+    // Fail if findings could not be posted through either channel.
+    core.error(`Failed to post comments: ${formatError(error)}`);
+    core.setFailed(
+      `Code scan found findings but they could not be posted to the PR: ${formatError(error)}`,
+    );
+    return;
+  }
+
+  core.info(
+    reviewFailed
+      ? '✅ Findings posted as general comments after the PR review could not be created'
+      : '✅ All comments posted to PR by action',
+  );
+}
+
+async function handleScanResponse(
+  scanResponse: ScanResponse,
+  inputs: ActionInputs,
+  api: ReturnType<typeof github.getOctokit>['rest'],
+  context: PullRequestContext,
+  baseSha: string,
+): Promise<void> {
+  const { comments, commentsPosted, review, skipReason, skippedFiles } = scanResponse;
+  if (scanResponse.success !== true) {
+    throw new Error(scanResponse.error || 'The scanner did not report success.');
+  }
+  const hasPrFindings = hasPrPostableFindings(comments);
+
+  // Skipped scans can still have findings to post, but cannot produce a complete SARIF run.
+  if (skipReason && !hasPrFindings) {
+    core.info(`🔀 Scan skipped: ${skipReason}`);
+    if (inputs.sarifOutputPath) {
+      throw new Error('SARIF was requested but withheld because the scanner skipped the run.');
+    }
+    return;
+  }
+
+  if (skipReason) {
+    // Carry the skipReason into the warning: a contradictory response (skip + real
+    // findings) signals a server-side bug, and the reason text is the operator's only
+    // clue to which path produced it.
+    core.warning(
+      `Scan response included findings alongside a skipReason ("${skipReason}"); processing findings.`,
+    );
+  }
+
+  core.info(`📊 Found ${comments.length} comments${review ? ' and review summary' : ''}`);
+
+  // Uploading a partial SARIF run could close prior alerts absent from this incomplete scan.
+  const complete = !skipReason && skippedFiles === 0;
+  if (skippedFiles && skippedFiles > 0) {
+    core.warning(`Scan skipped ${skippedFiles} changed file${skippedFiles === 1 ? '' : 's'}.`);
+  }
+
+  const needsFallback = Boolean(hasPrFindings || review) && commentsPosted === false;
+  if (needsFallback) {
+    await postFallbackComments(
+      inputs.githubToken,
+      context,
+      baseSha,
+      comments,
+      review,
+      inputs.configPath ? undefined : inputs.minimumSeverity,
+    );
+  } else if (comments.length > 0 && commentsPosted === true) {
+    core.info('✅ Comments posted to PR by scan server');
+  } else if (comments.length > 0) {
+    // commentsPosted is undefined - old server version
+    core.info('✅ Comments returned (server version does not indicate if posted)');
+  } else if (complete) {
+    core.info('✨ No vulnerabilities found!');
+  }
+
+  if (!inputs.sarifOutputPath) {
+    return;
+  }
+  if (!complete) {
+    throw new Error(
+      'SARIF was requested but withheld because the scan was incomplete or the scanner did not confirm completeness.',
+    );
+  }
+  if (needsFallback) {
+    await assertCurrentPRHead(api, context, baseSha);
+  }
+  emitSarifOutput(scanResponse, inputs.sarifOutputPath);
+}
+
 async function run(): Promise<void> {
   try {
     await runCodeScan();
@@ -544,8 +829,31 @@ async function run(): Promise<void> {
   }
 }
 
+function isForkPullRequest(): boolean {
+  const pullRequest = github.context.payload.pull_request as PullRequestForkPayload | undefined;
+  if (!pullRequest) {
+    return false;
+  }
+
+  const headRepoFullName = pullRequest.head?.repo?.full_name;
+  const baseRepoFullName =
+    pullRequest.base?.repo?.full_name ||
+    (github.context.payload.repository as { full_name?: string } | undefined)?.full_name ||
+    `${github.context.repo.owner}/${github.context.repo.repo}`;
+
+  if (!headRepoFullName || !baseRepoFullName) {
+    core.warning(
+      'Unable to determine PR source repository from GitHub event payload; treating it as a fork PR',
+    );
+    return true;
+  }
+  return headRepoFullName !== baseRepoFullName;
+}
+
 async function runCodeScan(): Promise<void> {
-  const apiHostInput = core.getInput('api-host');
+  const apiHostInput = core.getInput('api-host').trim() || 'https://api.promptfoo.app';
+  const configPath = core.getInput('config-path').trim();
+  warnIgnoredInputsWhenConfigPathSet(configPath);
   /**
    * Resolve the effective minimum severity from the two supported inputs.
    *
@@ -562,10 +870,10 @@ async function runCodeScan(): Promise<void> {
    * emitted so the workflow author can collapse the inputs.
    */
 
-  const primary = core.getInput('min-severity').trim();
-  const alias = core.getInput('minimum-severity').trim();
+  const primary = core.getInput('min-severity').trim().toLowerCase();
+  const alias = core.getInput('minimum-severity').trim().toLowerCase();
 
-  if (primary && alias && primary !== alias) {
+  if (!configPath && primary && alias && primary !== alias) {
     core.warning(
       `Both min-severity (${primary}) and minimum-severity (${alias}) are set; using min-severity. minimum-severity is an alias and should only be set when min-severity is unset.`,
     );
@@ -574,7 +882,8 @@ async function runCodeScan(): Promise<void> {
   const inputs: ActionInputs = {
     apiHost: apiHostInput,
     minimumSeverity: primary || alias || DEFAULT_MINIMUM_SEVERITY,
-    configPath: core.getInput('config-path'),
+    configPath,
+    diffsOnly: !configPath && resolveDiffsOnlyInput(),
     guidanceText: core.getInput('guidance'),
     guidanceFile: core.getInput('guidance-file'),
     githubToken: core.getInput('github-token', { required: true }),
@@ -595,52 +904,33 @@ async function runCodeScan(): Promise<void> {
     inputs.promptfooVersion = override;
   }
 
-  if (!inputs.enableForkPrs) {
-    const pullRequest = github.context.payload.pull_request as PullRequestForkPayload | undefined;
-    if (pullRequest) {
-      const headRepoFullName = pullRequest?.head?.repo?.full_name;
-      const baseRepoFullName =
-        pullRequest?.base?.repo?.full_name ||
-        (github.context.payload.repository as { full_name?: string } | undefined)?.full_name ||
-        `${github.context.repo.owner}/${github.context.repo.repo}`;
-
-      if (!headRepoFullName || !baseRepoFullName) {
-        core.warning(
-          'Unable to determine PR source repository from GitHub event payload; treating it as a fork PR',
-        );
-      }
-      if (!headRepoFullName || !baseRepoFullName || headRepoFullName !== baseRepoFullName) {
-        core.info('🔀 Fork PR detected and enable-fork-prs is false; skipping Promptfoo Code Scan');
-        core.info(
-          'A maintainer can trigger a scan by commenting @promptfoo-scanner, or enable fork PR scans with enable-fork-prs: true',
-        );
-        return;
-      }
-    }
+  if (!inputs.enableForkPrs && isForkPullRequest()) {
+    core.info('🔀 Fork PR detected and enable-fork-prs is false; skipping Promptfoo Code Scan');
+    core.info(
+      'A maintainer can trigger a scan by commenting @promptfoo-scanner, or enable fork PR scans with enable-fork-prs: true',
+    );
+    return;
   }
 
-  let guidance: string | undefined;
-  if (inputs.guidanceText && inputs.guidanceFile) {
-    throw new Error('Cannot specify both guidance and guidance-file inputs');
-  }
-  if (inputs.guidanceText) {
-    guidance = inputs.guidanceText;
-  } else if (inputs.guidanceFile) {
-    try {
-      guidance = fs.readFileSync(inputs.guidanceFile, 'utf-8');
-      core.info(`📖 Loaded guidance from: ${inputs.guidanceFile}`);
-    } catch (error) {
-      throw new Error(`Failed to read guidance file: ${formatError(error)}`);
-    }
-  }
+  const guidance = loadGuidance(inputs);
 
   core.info('🔍 Starting Promptfoo Code Scan...');
 
   const context = await getGitHubContext(inputs.githubToken);
+  const workspace = fs.realpathSync(process.env.GITHUB_WORKSPACE || process.cwd());
+  if (!path.isAbsolute(workspace) || path.basename(workspace) === '*') {
+    throw new Error('A single absolute checkout directory is required.');
+  }
+  await assertWorkspaceHead(context, workspace);
   core.info(`📋 Scanning PR #${context.number} in ${context.owner}/${context.repo}`);
 
   core.info('🔎 Checking if this is a setup PR...');
   const files = await getPRFiles(inputs.githubToken, context);
+  const api = github.getOctokit(inputs.githubToken).rest;
+  const baseSha = await assertCurrentPRHead(api, context);
+  if (!/^[a-f0-9]{40}$/i.test(baseSha)) {
+    throw new Error('GitHub returned an invalid base commit for the pull request');
+  }
 
   const setupWorkflowPath = '.github/workflows/promptfoo-code-scan.yml';
   if (
@@ -657,26 +947,25 @@ async function runCodeScan(): Promise<void> {
   let finalConfigPath = inputs.configPath;
   const minimumSeverity = inputs.minimumSeverity;
   if (!finalConfigPath) {
-    finalConfigPath = generateConfigFile(minimumSeverity, guidance);
+    finalConfigPath = generateConfigFile(minimumSeverity, guidance, inputs.diffsOnly);
     core.info(`📝 Generated temporary config at ${finalConfigPath}`);
   }
 
   try {
-    const baseBranch = await getBaseBranch(inputs.githubToken, context);
-    await fetchBaseBranch(baseBranch);
+    core.info(`Comparing with ${baseSha}. Checkout must include the base commit (fetch-depth: 0).`);
 
     const apiHost = inputs.apiHost;
     const cliArgs = [
       'code-scans',
       'run',
-      process.env.GITHUB_WORKSPACE || process.cwd(),
+      workspace,
       ...(apiHost ? ['--api-host', apiHost] : []),
       '--config',
       finalConfigPath,
       '--base',
-      baseBranch,
+      baseSha,
       '--compare',
-      'HEAD',
+      context.sha,
       '--json',
       '--github-pr',
       `${context.owner}/${context.repo}#${context.number}`,
@@ -695,7 +984,9 @@ async function runCodeScan(): Promise<void> {
 
         let scanOutput = '';
         let scanError = '';
-        const scanEnv = createSubprocessEnv();
+        const scanEnv = Object.assign(createSubprocessEnv(), gitEnv(workspace), {
+          PATH: [path.dirname(git), path.dirname(process.execPath)].join(path.delimiter),
+        });
         if (oidcToken) {
           scanEnv.GITHUB_OIDC_TOKEN = oidcToken;
         }
@@ -749,124 +1040,9 @@ async function runCodeScan(): Promise<void> {
       ? Promise.resolve(createMockScanResponse())
       : runPromptfooScan());
 
-    async function handleScanResponse(): Promise<void> {
-      const { comments, commentsPosted, review, skipReason } = scanResponse;
-      const hasSarifFindings = hasSarifReportableFindings(scanResponse);
-      const hasPrFindings = hasPrPostableFindings(comments);
-
-      // A skipped scan is not a clean scan. Do not upload empty SARIF results that could clear
-      // existing Code Scanning findings or imply that authorization-gated work ran. Mixed
-      // responses still need processing when a finding can be surfaced through SARIF or PR
-      // comments, because those output channels intentionally support different locations.
-      if (skipReason && !hasSarifFindings && !hasPrFindings) {
-        core.info(`🔀 Scan skipped: ${skipReason}`);
-        return;
-      }
-
-      if (skipReason) {
-        // Carry the skipReason into the warning: a contradictory response (skip + real
-        // findings) signals a server-side bug, and the reason text is the operator's only
-        // clue to which path produced it.
-        core.warning(
-          `Scan response included findings alongside a skipReason ("${skipReason}"); processing findings.`,
-        );
-      }
-
-      core.info(`📊 Found ${comments.length} comments${review ? ' and review summary' : ''}`);
-
-      // A mixed skip with only PR-postable findings must not upload an empty SARIF run.
-      if ((!skipReason || hasSarifFindings) && inputs.sarifOutputPath) {
-        emitSarifOutput(scanResponse, inputs.sarifOutputPath);
-      }
-
-      if ((hasPrFindings || review) && commentsPosted === false) {
-        const githubToken = inputs.githubToken;
-        const minimumSeverity = inputs.minimumSeverity;
-        async function postFallbackComments(): Promise<void> {
-          core.info('📝 Server could not post comments - posting as fallback...');
-
-          try {
-            const octokit = github.getOctokit(githubToken);
-            const {
-              lineComments: preparedLineComments,
-              generalComments,
-              reviewBody,
-            } = prepareComments(comments, review, minimumSeverity);
-            const { lineComments, invalidLineComments } = await partitionReviewCommentsByDiff(
-              githubToken,
-              context,
-              preparedLineComments,
-            );
-
-            async function postReview(): Promise<void> {
-              if (lineComments.length === 0 && !reviewBody) {
-                return;
-              }
-
-              core.info(
-                `📌 Posting PR review${lineComments.length > 0 ? ` with ${lineComments.length} line-specific comments` : ''}...`,
-              );
-
-              await octokit.rest.pulls.createReview({
-                owner: context.owner,
-                repo: context.repo,
-                pull_number: context.number,
-                event: 'COMMENT',
-                body: reviewBody || undefined,
-                comments: lineComments.length > 0 ? lineComments.map(toReviewComment) : undefined,
-              });
-
-              core.info('✅ PR review posted successfully');
-            }
-
-            await postReview();
-            async function postGeneralComments(generalComments: Comment[]): Promise<void> {
-              if (generalComments.length === 0) {
-                return;
-              }
-
-              core.info(`💬 Posting ${generalComments.length} general comments...`);
-
-              for (const comment of generalComments) {
-                await octokit.rest.issues.createComment({
-                  owner: context.owner,
-                  repo: context.repo,
-                  issue_number: context.number,
-                  body: buildGeneralCommentBody(comment),
-                });
-              }
-
-              core.info('✅ General comments posted successfully');
-            }
-
-            await postGeneralComments([...generalComments, ...invalidLineComments]);
-
-            core.info('✅ All comments posted to PR by action');
-          } catch (error) {
-            core.error(`Failed to post comments: ${formatError(error)}`);
-            core.warning('Comments could not be posted to PR');
-          }
-        }
-
-        await postFallbackComments();
-        return;
-      }
-
-      if (comments.length > 0 && commentsPosted === true) {
-        core.info('✅ Comments posted to PR by scan server');
-        return;
-      }
-
-      if (comments.length > 0) {
-        // commentsPosted is undefined - old server version
-        core.info('✅ Comments returned (server version does not indicate if posted)');
-        return;
-      }
-
-      core.info('✨ No vulnerabilities found!');
-    }
-
-    await handleScanResponse();
+    await assertWorkspaceHead(context, workspace);
+    await assertCurrentPRHead(api, context, baseSha);
+    await handleScanResponse(scanResponse, inputs, api, context, baseSha);
     const comments = scanResponse.comments;
     if (process.env.ACT === 'true' && comments.length !== 0) {
       core.info('🧪 Running in act - showing comment preview:');
@@ -885,5 +1061,4 @@ async function runCodeScan(): Promise<void> {
   }
 }
 
-// biome-ignore lint/nursery/noFloatingPromises: FIXME
-run();
+void run();

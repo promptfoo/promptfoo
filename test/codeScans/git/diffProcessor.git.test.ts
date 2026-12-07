@@ -11,7 +11,7 @@ import { mockProcessEnv } from '../../util/utils';
 
 describe('processDiff with real git blobs', () => {
   let repoPath: string;
-  let files: Awaited<ReturnType<typeof processDiff>>;
+  let files: Awaited<ReturnType<typeof processDiff>>['files'];
   const text = 'const message = "scan this text";\n'.repeat(200);
   const unusualPaths = [
     'name\twith-tab.ts',
@@ -42,6 +42,8 @@ describe('processDiff with real git blobs', () => {
     await git(['init', '--bare', '--template=']);
     await git(['config', 'diff.renames', 'true']);
     await git(['config', 'core.quotePath', 'true']);
+    await mkdir(path.join(repoPath, 'info'), { recursive: true });
+    await writeFile(path.join(repoPath, 'info', 'attributes'), 'hidden.ts -diff\n');
     const originalText = Array.from({ length: 100 }, (_, i) => `const value${i} = ${i};\n`).join(
       '',
     );
@@ -51,6 +53,10 @@ describe('processDiff with real git blobs', () => {
     const fixtures = [
       ['known.ts', text],
       ['name with spaces;literal.ts', text],
+      [':(attr:missing).ts', text],
+      ['[ab].ts', 'literal brackets'],
+      ['a.ts', 'distinct neighboring file'],
+      ['hidden.ts', 'content suppressed by Git attributes'],
       ...unusualPaths.map((filename) => [filename, text] as const),
       [renamedPath, originalText.replace('const value0 = 0;', 'const value0 = 100;')],
       ['large-patch.ts', 'line\n'.repeat(45_000)],
@@ -69,7 +75,7 @@ describe('processDiff with real git blobs', () => {
     const tree = await git(['mktree', '-z'], entries.join(''));
     const head = await git(['commit-tree', tree, '-p', base, '-m', 'add fixtures']);
 
-    files = await processDiff(repoPath, base, head);
+    files = (await processDiff(repoPath, base, head)).files;
   });
 
   afterAll(async () => {
@@ -106,6 +112,26 @@ describe('processDiff with real git blobs', () => {
       linesAdded: 1,
       linesRemoved: 1,
     });
+  });
+
+  it('reads a filename resembling pathspec magic literally', () => {
+    expect(files.find((file) => file.path === ':(attr:missing).ts')?.patch).toContain(
+      'scan this text',
+    );
+  });
+
+  it('does not pull neighboring files into a patch through a glob', () => {
+    const patch = files.find((file) => file.path === '[ab].ts')?.patch;
+    expect(patch).toContain('literal brackets');
+    expect(patch).not.toContain('distinct neighboring file');
+  });
+
+  it('counts source files without a textual patch as skipped when Git marks them binary', () => {
+    expect(files.find((file) => file.path === 'hidden.ts')).toMatchObject({
+      isText: false,
+      skipReason: 'binary',
+    });
+    expect(files.find((file) => file.path === 'hidden.ts')?.patch).toBeUndefined();
   });
 
   it('skips a patch above its limit even when its blob fits', () => {
@@ -155,6 +181,24 @@ describe('full-scan diff data sharing', () => {
       { cwd: repo, input, encoding: 'utf8' },
     ).trim();
 
+  it('counts an entirely excluded full scan without exposing any private paths or patches', async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), 'promptfoo-skipped-diff-'));
+    try {
+      git(repo, ['init', '--quiet', '--template=']);
+      git(repo, ['commit', '--allow-empty', '-qm', 'base']);
+      await writeFile(path.join(repo, 'credentials.json'), '{}');
+      await writeFile(path.join(repo, 'binary.png'), Buffer.from([0, 1]));
+      git(repo, ['add', '.']);
+      git(repo, ['commit', '-qm', 'excluded files']);
+      await expect(processDiff(repo, 'HEAD~1', 'HEAD', true)).resolves.toEqual({
+        files: [],
+        totalFiles: 2,
+      });
+    } finally {
+      await rm(repo, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
   it('returns only literal, in-scope regular files whose complete blobs pass the sharing policy', async () => {
     const repo = await mkdtemp(path.join(tmpdir(), 'promptfoo-full-diff-'));
     const write = async (name: string, body: string) => {
@@ -195,7 +239,8 @@ describe('full-scan diff data sharing', () => {
       git(repo, ['update-index', '--add', '--cacheinfo', `160000,${base},app/nested-repo`]);
       git(repo, ['commit', '-qm', 'changes']);
 
-      const files = await processDiff(path.join(repo, 'app'), base, 'HEAD', true);
+      const { files, totalFiles } = await processDiff(path.join(repo, 'app'), base, 'HEAD', true);
+      expect(totalFiles).toBe(14);
       expect(files.map((file) => file.path).sort()).toEqual([
         'app/[ab].ts',
         'app/from.ts',
@@ -244,7 +289,8 @@ describe('full-scan diff data sharing', () => {
       const head = git(repo, ['commit-tree', tree, '-p', base, '-m', 'fixture']);
       const restore = mockProcessEnv({ GIT_ICASE_PATHSPECS: '1' });
       try {
-        const files = await processDiff(repo, base, head, true);
+        const { files, totalFiles } = await processDiff(repo, base, head, true);
+        expect(totalFiles).toBe(3);
         expect(files.map((file) => file.path)).toEqual(['other.ts']);
         expect(files[0].patch).toContain('ordinary fixture');
         expect(files[0].patch).not.toContain('PRIVATE KEY');
@@ -279,7 +325,8 @@ describe('full-scan diff data sharing', () => {
       git(repo, ['commit', '-qm', 'replacement comparison']);
       git(repo, ['replace', compare, git(repo, ['rev-parse', 'HEAD'])]);
 
-      const files = await processDiff(repo, base, compare, true);
+      const { files, totalFiles } = await processDiff(repo, base, compare, true);
+      expect(totalFiles).toBe(2);
       expect(files.map((file) => file.path)).toEqual(['visible.custom']);
       expect(files[0]).toMatchObject({
         afterSizeBytes: Buffer.byteLength(eligible),
