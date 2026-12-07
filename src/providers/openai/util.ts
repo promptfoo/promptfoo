@@ -1377,6 +1377,42 @@ export function getOpenAICompletionTokenDetails(
   };
 }
 
+function hasValidChatTokenCounts(usage: Record<string, unknown>): boolean {
+  // Billing also consumes modality and cache counts inside token detail objects.
+  const reports = new Set([usage]);
+  for (const report of reports) {
+    for (const [field, value] of Object.entries(report)) {
+      if (field.endsWith('_tokens') && value != null && !isSafeTokenCount(value)) {
+        return false;
+      }
+      if ((field === 'usage' || /_tokens?_details$/.test(field)) && value != null) {
+        if (!isRecord(value)) {
+          return false;
+        }
+        reports.add(value);
+      }
+    }
+  }
+  return true;
+}
+
+export function getReportedChatUsage(usage: unknown) {
+  if (!isRecord(usage)) {
+    return undefined;
+  }
+  const count = (value: unknown) => (isSafeTokenCount(value) ? value : undefined);
+  const prompt = count(usage.prompt_tokens) ?? count(usage.input_tokens);
+  const completion = count(usage.completion_tokens) ?? count(usage.output_tokens);
+  if (prompt === undefined && completion === undefined && !isSafeTokenCount(usage.total_tokens)) {
+    return undefined;
+  }
+  return {
+    usage: { ...usage, prompt_tokens: prompt, completion_tokens: completion },
+    valid: hasValidChatTokenCounts(usage),
+    complete: prompt !== undefined && completion !== undefined,
+  };
+}
+
 export function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
   if (!isRecord(data?.usage)) {
     return {};

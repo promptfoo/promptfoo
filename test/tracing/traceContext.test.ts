@@ -1,463 +1,238 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const mocks = vi.hoisted(() => ({
-  addSpans: vi.fn(),
-  createTraceProvider: vi.fn(),
-  getSpans: vi.fn(),
-  getTraceStore: vi.fn(),
-  isExternalTraceProvider: vi.fn(),
-  logger: { debug: vi.fn(), error: vi.fn(), warn: vi.fn() },
-}));
-
-vi.mock('../../src/logger', () => ({ default: mocks.logger }));
-vi.mock('../../src/tracing/providers', () => ({
-  createTraceProvider: mocks.createTraceProvider,
-  isExternalTraceProvider: mocks.isExternalTraceProvider,
-}));
-vi.mock('../../src/tracing/store', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/tracing/store')>()),
-  getTraceStore: mocks.getTraceStore,
-}));
-
-import { TraceProviderError } from '../../src/tracing/providers/types';
-import { sanitizeTraceAttributes } from '../../src/tracing/sanitizeAttributes';
-import { isRelevantSpan, matchesSpanFilter } from '../../src/tracing/spanFilter';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { getDb } from '../../src/database';
+import { spansTable, tracesTable } from '../../src/database/tables';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
+import * as transport from '../../src/tracing/providers/fetch';
+import { getTraceStore } from '../../src/tracing/store';
 import { extractTraceIdFromTraceparent, fetchTraceContext } from '../../src/tracing/traceContext';
+import { createDeferred } from '../util/utils';
 
-import type { SpanData, TraceSpanQueryOptions } from '../../src/tracing/store';
+import type { FetchTraceContextOptions } from '../../src/tracing/traceContext';
 
-const providerConfig = { id: 'tempo' as const, endpoint: 'http://tempo:3200' };
-const storedSpans: SpanData[] = [];
+const traceId = '0123456789abcdef0123456789abcdef';
+const providerConfig = {
+  id: 'langfuse' as const,
+  endpoint: 'https://traces.example',
+  auth: { username: 'public', password: 'secret' },
+};
+const query = (options: FetchTraceContextOptions = {}) =>
+  fetchTraceContext(traceId, { providerConfig, queryDelay: 0, maxRetries: 0, ...options });
+const store = getTraceStore();
+const persisted = () => store.getSpans(traceId, { sanitizeAttributes: false });
+const iso = (ms: number) => new Date(ms).toISOString();
+const observation = (id: string, ms: number, extra: object = {}) => ({
+  id,
+  traceId,
+  name: id,
+  startTime: iso(ms),
+  ...extra,
+});
+const network = (data: object[]) =>
+  vi.spyOn(transport, 'fetchWithProxy').mockImplementation(async () => Response.json({ data }));
+let evaluationId: string;
+beforeAll(async () => {
+  await runDbMigrations();
+  evaluationId = (await Eval.create({}, [])).id;
+});
+beforeEach(async () => {
+  const db = await getDb();
+  await db.delete(spansTable).run();
+  await db.delete(tracesTable).run();
+  await store.createTrace({ traceId, evaluationId, testCaseId: 'case' });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
-function mockExternalTrace(spans: SpanData[], traceId = 'trace-1') {
-  const fetchTrace = vi.fn().mockResolvedValue({ fetchedAt: 123, spans, traceId });
-  mocks.createTraceProvider.mockReturnValue({ fetchTrace, id: 'tempo' });
-  return fetchTrace;
-}
+const turn = [
+  observation('setup', 101, { type: 'SPAN' }),
+  observation('search', 102, { type: 'TOOL', endTime: iso(106), parentObservationId: 'setup' }),
+  observation('review', 103, { type: 'GENERATION', parentObservationId: 'search' }),
+  observation('search again', 104, { type: 'TOOL' }),
+];
 
-describe('fetchTraceContext', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    storedSpans.length = 0;
-    mocks.addSpans.mockImplementation(async (_traceId: string, spans: SpanData[]) => {
-      storedSpans.push(...spans);
-      return { stored: true };
-    });
-    mocks.getSpans.mockImplementation(async (_traceId: string, options: TraceSpanQueryOptions) => {
-      let spans = storedSpans.filter((span) => {
-        if (options.earliestStartTime && span.startTime < options.earliestStartTime) {
-          return false;
-        }
-        if (options.spanFilter?.length) {
-          return matchesSpanFilter(span.name, options.spanFilter);
-        }
-        return (
-          options.includeInternalSpans !== false ||
-          isRelevantSpan({ attributes: span.attributes, statusCode: span.statusCode })
-        );
-      });
-      if (options.maxSpans !== undefined) {
-        spans = spans.slice(0, options.maxSpans);
-      }
-      return spans.map((span) => ({
-        ...span,
-        attributes:
-          options.sanitizeAttributes === false
-            ? span.attributes
-            : sanitizeTraceAttributes(span.attributes),
-      }));
-    });
-    mocks.getTraceStore.mockReturnValue({ addSpans: mocks.addSpans, getSpans: mocks.getSpans });
-    mocks.isExternalTraceProvider.mockReturnValue(true);
-  });
+it('limits relevant spans after storing all candidates and computes depth among the selected spans', async () => {
+  network(turn);
+  const ctx = await query({ includeInternalSpans: false, maxSpans: 2 });
+  expect(ctx?.traceId).toBe(traceId);
+  expect(ctx?.spans).toMatchObject([
+    { name: 'search', depth: 0, durationMs: 4 },
+    { name: 'review', depth: 1, parentSpanId: 'search' },
+  ]);
+  expect(ctx?.insights).toContain('Tool call search via "search" (duration 4ms)');
+  expect((await persisted()).map((s) => s.name)).toEqual([
+    'setup',
+    'search',
+    'review',
+    'search again',
+  ]);
+});
 
-  it('persists the complete trace and delegates filtering to the shared trace store', async () => {
-    const internalSpan = {
-      spanId: 'internal',
-      name: 'internal.setup',
-      startTime: 1,
-      attributes: { 'otel.span.kind': 'internal' },
-    };
-    const targetSpan = {
-      spanId: 'target',
-      name: 'target.call',
-      startTime: 2,
-      attributes: { 'otel.span.kind': 'client' },
-    };
-    const fetchTrace = mockExternalTrace([internalSpan, targetSpan], 'other');
+it('applies wildcard filtering and the turn boundary to both cached and freshly fetched spans', async () => {
+  await store.addSpans(traceId, [{ spanId: 'older', name: 'search previous turn', startTime: 50 }]);
+  const http = network(turn);
+  const ctx = await query({ earliestStartTime: 100, spanFilter: ['s*ch*'], maxSpans: 1 });
+  expect(ctx?.spans).toMatchObject([{ name: 'search' }]);
+  expect((await persisted()).map((s) => s.name)).toEqual([
+    'search previous turn',
+    'setup',
+    'search',
+    'review',
+    'search again',
+  ]);
+  expect(new URL(String(http.mock.calls[0][0])).searchParams.get('fromStartTime')).toBe(iso(100));
+});
 
-    const result = await fetchTraceContext('trace-1', {
-      providerConfig,
-      queryDelay: 0,
-      maxRetries: 0,
-      includeInternalSpans: false,
-      maxSpans: 1,
-      spanFilter: ['target'],
-    });
+it('sends the limit and time window to Langfuse for queries that require no local filtering', async () => {
+  const http = network(turn);
+  const ctx = await query({ earliestStartTime: 102, maxSpans: 2 });
+  const params = new URL(String(http.mock.calls[0][0])).searchParams;
+  expect(params.get('fromStartTime')).toBe(iso(102));
+  expect(params.get('limit')).toBe('2');
+  expect(ctx?.spans).toMatchObject([{ name: 'search' }, { name: 'review' }]);
+});
 
-    expect(fetchTrace).toHaveBeenCalledWith('trace-1', undefined);
-    expect(mocks.addSpans).toHaveBeenCalledWith('trace-1', [internalSpan, targetSpan], {
-      warnIfMissingTrace: false,
-    });
-    expect(mocks.getSpans).toHaveBeenCalledWith('trace-1', {
-      includeInternalSpans: false,
-      maxSpans: 1,
-      sanitizeAttributes: true,
-      spanFilter: ['target'],
-    });
-    expect(result?.traceId).toBe('trace-1');
-    expect(result?.spans.map((span) => span.name)).toEqual(['target.call']);
-  });
+it('discards cycles and their descendants before storing valid sibling observations', async () => {
+  network([
+    observation('a', 1, { parentObservationId: 'b' }),
+    observation('b', 2, { parentObservationId: 'a' }),
+    observation('c', 3, { parentObservationId: 'b' }),
+    observation('valid', 4),
+  ]);
+  expect((await query({ maxDepth: 1 }))?.spans).toMatchObject([{ name: 'valid' }]);
+  expect(await persisted()).toMatchObject([{ name: 'valid' }]);
+});
 
-  it('keeps meaningful internal external spans before applying the span limit', async () => {
-    const spans = [
-      {
-        spanId: 'http',
-        name: 'POST /chat',
-        startTime: 1,
-        attributes: { 'otel.span.kind': 'server', 'http.request.method': 'POST' },
+it('redacts configured nested and numeric attributes and their echoes before writing to SQLite', async () => {
+  network([
+    observation('lookup', 1, {
+      name: 'request secret-token',
+      level: 'ERROR',
+      statusMessage: 'pin 123456 failed',
+      metadata: {
+        nested: { authorization: 'secret-token' },
+        'account.pin': 123456,
+        public: 'hello',
       },
-      {
-        spanId: 'handler',
-        name: 'request handler',
-        startTime: 2,
-        attributes: { 'otel.span.kind': 'internal' },
+    }),
+  ]);
+  const ctx = await query({
+    redactAttributes: ['authorization', 'account.pin'],
+    sanitizeAttributes: false,
+  });
+  expect(await persisted()).toMatchObject([
+    {
+      name: 'request [REDACTED]',
+      statusMessage: 'pin [REDACTED] failed',
+      attributes: {
+        nested: { authorization: '[REDACTED]' },
+        'account.pin': '[REDACTED]',
+        public: 'hello',
       },
-      {
-        spanId: 'model',
-        parentSpanId: 'tool',
-        name: 'chat gpt-4.1-mini',
-        startTime: 3,
-        attributes: { 'otel.span.kind': 'internal', 'gen_ai.operation.name': 'chat' },
-      },
-      {
-        spanId: 'tool',
-        parentSpanId: 'handler',
-        name: 'execute_tool search',
-        startTime: 4,
-        attributes: { 'otel.span.kind': 'internal', 'gen_ai.tool.name': 'search' },
-      },
-    ];
-    mockExternalTrace(spans);
+    },
+  ]);
+  expect(ctx?.spans[0].status).toEqual({ code: 'error', message: 'pin [REDACTED] failed' });
+  expect(JSON.stringify(ctx)).not.toMatch(/secret-token|pin 123456/);
+});
 
-    const result = await fetchTraceContext('trace-1', {
-      providerConfig,
-      queryDelay: 0,
-      maxRetries: 0,
-      includeInternalSpans: false,
-      maxSpans: 2,
-    });
+it('stores a trace spanning multiple database writes without losing its tail', async () => {
+  const rows = Array.from({ length: 1001 }, (_, i) => observation('span-' + i, i + 1));
+  network(rows);
+  expect((await query())?.spans.map((s) => s.name)).toEqual(rows.map((s) => s.name));
+  expect(await persisted()).toHaveLength(rows.length);
+});
 
-    expect(storedSpans).toEqual(spans);
-    expect(result?.spans.map((span) => span.depth)).toEqual([1, 0]);
-    expect(result?.spans.map((span) => span.name)).toEqual([
-      'chat gpt-4.1-mini',
-      'execute_tool search',
-    ]);
+it('returns no external context if its evaluation trace is missing from the store', async () => {
+  const db = await getDb();
+  await db.delete(tracesTable).run();
+  network(turn);
+  expect(await query()).toBeNull();
+  expect(await persisted()).toEqual([]);
+});
+
+it('waits the configured initial delay and retries a missing trace after the retry delay', async () => {
+  vi.useFakeTimers();
+  const http = network(turn).mockResolvedValueOnce(Response.json({ data: [] }));
+  const pending = query({ maxRetries: 1, queryDelay: 200, retryDelayMs: 50 });
+  await vi.advanceTimersByTimeAsync(199);
+  expect(http).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(http).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(49);
+  expect(http).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect((await pending)?.spans).toHaveLength(4);
+});
+
+it('stops retrying invalid credentials', async () => {
+  const http = network(turn).mockResolvedValueOnce(new Response(null, { status: 401 }));
+  expect(await query({ maxRetries: 1, retryDelayMs: 0 })).toBeNull();
+  expect(http).toHaveBeenCalledOnce();
+});
+
+it('shares concurrent equivalent requests and refreshes after completion', async () => {
+  const http = network(turn);
+  const contexts = await Promise.all([query(), query()]);
+  for (const ctx of contexts) {
+    expect(ctx?.spans).toHaveLength(4);
+  }
+  expect(http).toHaveBeenCalledOnce();
+  await query();
+  expect(http).toHaveBeenCalledTimes(2);
+  expect(await persisted()).toHaveLength(4);
+});
+
+it('cancels one caller without aborting a concurrent request with the same filters', async () => {
+  const one = new AbortController();
+  const two = new AbortController();
+  const release = createDeferred<void>();
+  const http = network(turn).mockImplementation(async (_, init) => {
+    await release.promise;
+    init?.signal?.throwIfAborted();
+    return Response.json({ data: turn });
   });
+  const opts = { spanFilter: ['search*'], maxSpans: 1 };
+  const a = query({ ...opts, abortSignal: one.signal });
+  const b = query({ ...opts, abortSignal: two.signal });
+  const reason = new Error('cancel first');
+  one.abort(reason);
+  release.resolve();
+  await expect(a).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+  expect((await b)?.spans).toMatchObject([{ name: 'search' }]);
+  expect(http).toHaveBeenCalledTimes(2);
+});
 
-  it('applies wildcard filters to externally fetched spans', async () => {
-    mockExternalTrace([
-      {
-        spanId: 'model',
-        name: 'chat gpt-4.1-mini',
-        startTime: 1,
-        attributes: { 'otel.span.kind': 'internal', 'gen_ai.operation.name': 'chat' },
-      },
-      {
-        spanId: 'tool',
-        name: 'execute_tool search',
-        startTime: 2,
-        attributes: { 'otel.span.kind': 'internal', 'gen_ai.tool.name': 'search' },
-      },
-    ]);
+it('reads an existing local trace with per-query redaction', async () => {
+  const http = network([]);
+  await store.addSpans(traceId, [
+    {
+      spanId: 'local',
+      name: 'request',
+      startTime: 100,
+      attributes: { customer: 'alice', 'otel.span.kind_code': 2 },
+    },
+  ]);
+  const ctx = await fetchTraceContext(traceId, { redactAttributes: ['customer'] });
+  expect(ctx?.spans).toMatchObject([
+    { name: 'request', kind: 'server', attributes: { customer: '[REDACTED]' } },
+  ]);
+  expect(await persisted()).toMatchObject([{ attributes: { customer: 'alice' } }]);
+  expect(http).not.toHaveBeenCalled();
+});
 
-    const result = await fetchTraceContext('trace-1', {
-      providerConfig,
-      queryDelay: 0,
-      maxRetries: 0,
-      includeInternalSpans: false,
-      spanFilter: ['*tool*'],
-    });
-
-    expect(result?.spans.map((span) => span.name)).toEqual(['execute_tool search']);
-  });
-
-  it('uses the trace store time window to isolate a red-team turn', async () => {
-    const previousTurn = { spanId: 'previous', name: 'previous.call', startTime: 100 };
-    const currentTurn = { spanId: 'current', name: 'current.call', startTime: 200 };
-    const fetchTrace = mockExternalTrace([previousTurn, currentTurn]);
-
-    const result = await fetchTraceContext('trace-1', {
-      providerConfig,
-      earliestStartTime: 150,
-      maxRetries: 0,
-      queryDelay: 0,
-    });
-
-    expect(fetchTrace).toHaveBeenCalledWith('trace-1', { earliestStartTime: 150 });
-    expect(storedSpans).toEqual([previousTurn, currentTurn]);
-    expect(mocks.getSpans).toHaveBeenCalledWith(
-      'trace-1',
-      expect.objectContaining({ earliestStartTime: 150 }),
-    );
-    expect(result?.spans.map((span) => span.name)).toEqual(['current.call']);
-  });
-
-  it('forwards query bounds and cancellation without exposing store-only options', async () => {
-    const controller = new AbortController();
-    const fetchTrace = mockExternalTrace([
-      { spanId: 'current', name: 'target.call', startTime: 200 },
-    ]);
-
-    await fetchTraceContext('trace-1', {
-      providerConfig,
-      abortSignal: controller.signal,
-      earliestStartTime: 150,
-      includeInternalSpans: true,
-      maxRetries: 0,
-      maxSpans: 50,
-      queryDelay: 0,
-      sanitizeAttributes: false,
-    });
-
-    expect(fetchTrace).toHaveBeenCalledWith('trace-1', {
-      abortSignal: controller.signal,
-      earliestStartTime: 150,
-      maxSpans: 50,
-    });
-  });
-
-  it.each([
-    { label: 'internal spans are excluded', filters: { includeInternalSpans: false } },
-    { label: 'span names are filtered', filters: { spanFilter: ['*tool*'] } },
-  ])('applies the span limit after filtering when $label', async ({ filters }) => {
-    const spans = [
-      {
-        spanId: 'internal',
-        name: 'internal.setup',
-        startTime: 1,
-        attributes: { 'otel.span.kind': 'internal' },
-      },
-      {
-        spanId: 'tool',
-        name: 'execute_tool search',
-        startTime: 2,
-        attributes: { 'gen_ai.tool.name': 'search' },
-      },
-    ];
-    const fetchTrace = vi.fn().mockImplementation(async (_traceId, options) => ({
-      fetchedAt: 123,
-      spans: options?.maxSpans === undefined ? spans : spans.slice(0, options.maxSpans),
-      traceId: 'trace-1',
-    }));
-    mocks.createTraceProvider.mockReturnValue({ fetchTrace, id: 'tempo' });
-
-    const result = await fetchTraceContext('trace-1', {
-      providerConfig,
-      maxRetries: 0,
-      maxSpans: 1,
-      queryDelay: 0,
-      ...filters,
-    });
-
-    expect(fetchTrace).toHaveBeenCalledWith('trace-1', undefined);
-    expect(result?.spans.map((span) => span.name)).toEqual(['execute_tool search']);
-  });
-
-  it('preserves time bounds and cancellation when the result limit must be applied locally', async () => {
-    const controller = new AbortController();
-    const fetchTrace = mockExternalTrace([
-      { spanId: 'tool', name: 'execute_tool search', startTime: 200 },
-    ]);
-
-    await fetchTraceContext('trace-1', {
-      providerConfig,
-      abortSignal: controller.signal,
-      earliestStartTime: 150,
-      maxRetries: 0,
-      maxSpans: 50,
-      queryDelay: 0,
-      spanFilter: ['tool'],
-    });
-
-    expect(fetchTrace).toHaveBeenCalledWith('trace-1', {
-      abortSignal: controller.signal,
-      earliestStartTime: 150,
-    });
-  });
-
-  it('discards cyclic parent relationships while preserving valid spans', async () => {
-    mockExternalTrace([
-      { spanId: 'cycle-a', parentSpanId: 'cycle-b', name: 'cycle.a', startTime: 1 },
-      { spanId: 'cycle-b', parentSpanId: 'cycle-a', name: 'cycle.b', startTime: 2 },
-      { spanId: 'valid', name: 'target.call', startTime: 3 },
-    ]);
-
-    const result = await fetchTraceContext('trace-1', {
-      providerConfig,
-      queryDelay: 0,
-      maxRetries: 0,
-    });
-
-    expect(storedSpans.map((span) => span.spanId)).toEqual(['valid']);
-    expect(result?.spans.map((span) => span.name)).toEqual(['target.call']);
-  });
-
-  it('redacts configured nested and numeric attribute values before persistence', async () => {
-    mockExternalTrace([
-      {
-        spanId: 'target',
-        name: 'request used secret-token',
-        statusMessage: 'account pin 123456 failed',
-        startTime: 1,
-        attributes: {
-          nested: { authorization: 'secret-token' },
-          'account.pin': 123456,
-        },
-      },
-    ]);
-
-    await fetchTraceContext('trace-1', {
-      providerConfig,
-      queryDelay: 0,
-      maxRetries: 0,
-      redactAttributes: ['authorization', 'pin'],
-    });
-
-    expect(storedSpans).toEqual([
-      expect.objectContaining({
-        name: 'request used [REDACTED]',
-        statusMessage: 'account pin [REDACTED] failed',
-        attributes: {
-          nested: { authorization: '[REDACTED]' },
-          'account.pin': '[REDACTED]',
-        },
-      }),
-    ]);
-  });
-
-  it('stores large traces in database-safe batches', async () => {
-    const spans = Array.from({ length: 501 }, (_, index) => ({
-      spanId: String(index),
-      name: 'target.call',
-      startTime: index,
-    }));
-    mockExternalTrace(spans);
-
-    await fetchTraceContext('trace-1', { providerConfig, queryDelay: 0, maxRetries: 0 });
-
-    expect(mocks.addSpans).toHaveBeenCalledTimes(2);
-    expect(mocks.addSpans.mock.calls[0][1]).toHaveLength(500);
-    expect(mocks.addSpans.mock.calls[1][1]).toHaveLength(1);
-  });
-
-  it('waits before the initial request and retries missing traces', async () => {
-    vi.useFakeTimers();
-    try {
-      const fetchTrace = vi
-        .fn()
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({
-          fetchedAt: 1,
-          traceId: 'trace-1',
-          spans: [{ spanId: 'target', name: 'target.call', startTime: 1 }],
-        });
-      mocks.createTraceProvider.mockReturnValue({ fetchTrace, id: 'tempo' });
-
-      const resultPromise = fetchTraceContext('trace-1', {
-        providerConfig,
-        queryDelay: 3000,
-        maxRetries: 1,
-        retryDelayMs: 500,
-      });
-
-      await vi.advanceTimersByTimeAsync(2999);
-      expect(fetchTrace).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(fetchTrace).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(499);
-      expect(fetchTrace).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(1);
-
-      expect(await resultPromise).not.toBeNull();
-      expect(fetchTrace).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('cancels the initial fetch delay without invoking the provider', async () => {
-    const controller = new AbortController();
-    const fetchTrace = mockExternalTrace([]);
-    const resultPromise = fetchTraceContext('trace-1', {
-      providerConfig,
-      queryDelay: 60_000,
-      abortSignal: controller.signal,
-    });
-    controller.abort();
-
-    await expect(resultPromise).rejects.toMatchObject({ name: 'AbortError' });
-    expect(fetchTrace).not.toHaveBeenCalled();
-  });
-
-  it('returns null without retrying permanent provider errors', async () => {
-    const fetchTrace = vi
-      .fn()
-      .mockRejectedValue(new TraceProviderError('unauthorized', { statusCode: 401 }));
-    mocks.createTraceProvider.mockReturnValue({ fetchTrace, id: 'tempo' });
-
-    expect(
-      await fetchTraceContext('trace-1', { providerConfig, queryDelay: 0, maxRetries: 3 }),
-    ).toBeNull();
-    expect(fetchTrace).toHaveBeenCalledOnce();
-  });
-
-  it('returns null when spans cannot be persisted', async () => {
-    mockExternalTrace([{ spanId: 'target', name: 'target.call', startTime: 1 }]);
-    mocks.addSpans.mockResolvedValueOnce({ stored: false });
-
-    expect(
-      await fetchTraceContext('trace-1', { providerConfig, queryDelay: 0, maxRetries: 0 }),
-    ).toBeNull();
-    expect(mocks.getSpans).not.toHaveBeenCalled();
-  });
-
-  it('shares simultaneous requests for the same external provider and trace', async () => {
-    const fetchTrace = mockExternalTrace([{ spanId: 'target', name: 'target.call', startTime: 1 }]);
-    const options = { providerConfig, queryDelay: 0, maxRetries: 0 };
-
-    await Promise.all([
-      fetchTraceContext('trace-1', options),
-      fetchTraceContext('trace-1', options),
-    ]);
-
-    expect(fetchTrace).toHaveBeenCalledOnce();
-    expect(mocks.addSpans).toHaveBeenCalledOnce();
-  });
-
-  it('continues to read local traces through the existing store path', async () => {
-    mocks.isExternalTraceProvider.mockReturnValue(false);
-    mocks.getSpans.mockResolvedValueOnce([{ spanId: 'local', name: 'local.call', startTime: 1 }]);
-
-    const result = await fetchTraceContext('trace-1', { maxRetries: 0 });
-
-    expect(result?.spans.map((span) => span.name)).toEqual(['local.call']);
-    expect(mocks.createTraceProvider).not.toHaveBeenCalled();
-  });
-
-  it.each([
+it('normalizes traceparent IDs and rejects unsafe or zero IDs', () => {
+  const parent = '0123456789abcdef';
+  expect(extractTraceIdFromTraceparent('00-' + traceId.toUpperCase() + '-' + parent + '-01')).toBe(
+    traceId,
+  );
+  for (const invalid of [
     '',
-    'oops-../../admin-nothex-01',
-    '00-00000000000000000000000000000000-0123456789abcdef-01',
-    '00-0123456789abcdef0123456789abcdef-0000000000000000-01',
-  ])('rejects invalid traceparent values: %s', (traceparent) => {
-    expect(extractTraceIdFromTraceparent(traceparent)).toBeNull();
-  });
-
-  it('normalizes valid traceparent identifiers', () => {
-    expect(
-      extractTraceIdFromTraceparent('00-0123456789ABCDEF0123456789ABCDEF-0123456789abcdef-01'),
-    ).toBe('0123456789abcdef0123456789abcdef');
-  });
+    '00-../../admin-' + parent + '-01',
+    '00-' + '0'.repeat(32) + '-' + parent + '-01',
+    '00-' + traceId + '-' + '0'.repeat(16) + '-01',
+  ]) {
+    expect(extractTraceIdFromTraceparent(invalid)).toBeNull();
+  }
 });

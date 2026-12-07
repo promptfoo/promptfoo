@@ -1,194 +1,104 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
-import {
-  calculateHyperbolicCost,
-  createHyperbolicProvider,
-  HYPERBOLIC_CHAT_MODELS,
-  HYPERBOLIC_REASONING_MODELS,
-  HyperbolicProvider,
-} from '../../../src/providers/hyperbolic/chat';
-import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
+import { aroundEach, expect, it } from 'vitest';
+import { loadApiProvider } from '../../../src/providers';
+import { mockHttp } from '../mockHttp';
+import { withCompletedCache } from '../openai/shared';
 
-vi.mock('../../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../src/cache')>()),
-  fetchWithCache: vi.fn(),
-}));
+const send = mockHttp('HYPERBOLIC_');
+aroundEach(withCompletedCache);
+const deepseek = 'deepseek-ai/DeepSeek-R1';
+const usage = { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 };
+const choices = [{ message: { content: 'answer' }, finish_reason: 'stop' }];
 
-const mockFetchWithCache = vi.mocked(fetchWithCache);
+function load(model: string, config: Record<string, unknown> = {}) {
+  return loadApiProvider(`hyperbolic:${model}`, {
+    env: { HYPERBOLIC_API_KEY: 'suite-key' },
+    options: { env: { HYPERBOLIC_API_KEY: 'provider-key' }, config },
+  });
+}
 
-describe('HyperbolicProvider', () => {
-  let provider: HyperbolicProvider;
-  const modelName = 'deepseek-ai/DeepSeek-R1';
-  const options = {
-    config: {
-      config: {
-        apiKey: 'test-key',
+it('rejects a missing chat model', async () => {
+  await expect(load('')).rejects.toThrow('Model name is required');
+});
+
+it('serializes the selected model and redacts its inline credential', async () => {
+  const provider = await load(deepseek, { apiKey: 'private-key', temperature: 0 });
+  expect(provider.id()).toBe(`hyperbolic:${deepseek}`);
+  const json = JSON.stringify(provider);
+  expect(json).not.toContain('private-key');
+  expect(JSON.parse(json)).toMatchObject({
+    provider: 'hyperbolic',
+    model: deepseek,
+    config: { temperature: 0, apiKeyEnvar: 'HYPERBOLIC_API_KEY' },
+  });
+});
+
+const details = { reasoning: 100, acceptedPrediction: 50, rejectedPrediction: 25 };
+const zero = { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 };
+
+it.each([
+  [deepseek, undefined, 84, 0.00159, details],
+  ['deepseek-ai/DeepSeek-R1-Zero', undefined, 84, 0.00159, zero],
+  ['qwen/QwQ-32B', undefined, 84, 0.00045, undefined],
+  ['qwen/QwQ-32B-Preview', undefined, 84, 0.00045, undefined],
+  ['meta-llama/Llama-3.1-70B', 42, undefined, 0.00055, undefined],
+] as const)(
+  'sends the supported token limit and charges the model rate for %s',
+  async (model, limit, completionLimit, cost, counts) => {
+    const completion_tokens_details = counts && {
+      reasoning_tokens: counts.reasoning,
+      accepted_prediction_tokens: counts.acceptedPrediction,
+      rejected_prediction_tokens: counts.rejectedPrediction,
+    };
+    send.mockResolvedValueOnce(
+      Response.json({ choices, usage: { ...usage, completion_tokens_details } }),
+    );
+    const provider = await load(model, { max_tokens: 20, max_completion_tokens: 10 });
+    const result = await provider.callApi('explain', {
+      prompt: {
+        raw: 'explain',
+        label: 'explain',
+        config: { max_tokens: 42, max_completion_tokens: 84 },
       },
-    },
-    env: { HYPERBOLIC_API_KEY: 'test-key' },
-  };
-
-  beforeEach(() => {
-    mockFetchWithCache.mockReset();
-    provider = new HyperbolicProvider(modelName, options);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('should create provider with correct config', () => {
-    expect(provider.id()).toBe(`hyperbolic:${modelName}`);
-    expect(provider.toString()).toBe(`[Hyperbolic Provider ${modelName}]`);
-  });
-
-  it('should convert to JSON correctly', () => {
-    const json = provider.toJSON();
-    expect(json).toEqual({
-      provider: 'hyperbolic',
-      model: modelName,
-      config: {
-        apiKeyEnvar: 'HYPERBOLIC_API_KEY',
-        apiBaseUrl: 'https://api.hyperbolic.xyz/v1',
-        config: expect.any(Object),
-      },
+      vars: {},
     });
-  });
-
-  it.each([
-    {
-      label: 'populated',
-      details: {
-        reasoning_tokens: 100,
-        accepted_prediction_tokens: 50,
-        rejected_prediction_tokens: 25,
-      },
-      expected: { reasoning: 100, acceptedPrediction: 50, rejectedPrediction: 25 },
-    },
-    {
-      label: 'zero-valued',
-      details: {
-        reasoning_tokens: 0,
-        accepted_prediction_tokens: 0,
-        rejected_prediction_tokens: 0,
-      },
-      expected: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
-    },
-    { label: 'absent', details: undefined, expected: undefined },
-  ])('should normalize $label reasoning details from API usage', async ({ details, expected }) => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        choices: [{ message: { content: 'answer' }, finish_reason: 'stop' }],
-        usage: {
-          total_tokens: 350,
-          prompt_tokens: 200,
-          completion_tokens: 150,
-          ...(details ? { completion_tokens_details: details } : {}),
-        },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    });
-
-    const result = await provider.callApi('test prompt');
-
     expect(result.output).toBe('answer');
-    expect(result.tokenUsage?.completionDetails).toEqual(expected);
+    expect(result.cost).toBeCloseTo(cost, 12);
+    expect(result.tokenUsage).toMatchObject({ total: 1500, prompt: 1000, completion: 500 });
+    expect(result.tokenUsage?.completionDetails).toEqual(counts);
     expect(result).not.toHaveProperty('raw');
-    expect(result.cost).toBe((0.5 / 1e6) * 200 + (2.18 / 1e6) * 150);
-  });
+    const [request] = send.mock.calls[0];
+    expect(request.url).toBe('https://api.hyperbolic.xyz/v1/chat/completions');
+    expect(request.headers.get('authorization')).toBe('Bearer provider-key');
+    const body = await request.json();
+    expect(body.model).toBe(model);
+    expect(body.max_tokens).toBe(limit);
+    expect(body.max_completion_tokens).toBe(completionLimit);
+  },
+);
 
-  it('should handle error response', async () => {
-    const mockResponse = { error: 'API error' };
-    vi.spyOn(OpenAiChatCompletionProvider.prototype, 'callApi').mockResolvedValue(mockResponse);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toBe('API error');
-  });
-
-  it('should calculate cost for non-cached response', async () => {
-    const mockResponse = {
-      tokenUsage: {
-        prompt: 1000,
-        completion: 500,
-      },
-      cached: false,
-    };
-
-    vi.spyOn(OpenAiChatCompletionProvider.prototype, 'callApi').mockResolvedValue(mockResponse);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.cost).toBe((0.5 / 1e6) * 1000 + (2.18 / 1e6) * 500);
-  });
+it.each([
+  [{}, 0.00159],
+  [{ cost: 0.001 }, 1.5],
+  [{ inputCost: 0.001, outputCost: 0.003 }, 2.5],
+  [{ cost: 0.02, inputCost: 0, outputCost: 0.003 }, 1.5],
+] as const)('prices the alias DeepSeek-R1 with overrides %j', async (config, cost) => {
+  send.mockResolvedValueOnce(Response.json({ choices, usage }));
+  const result = await (await load('DeepSeek-R1', config)).callApi('explain');
+  expect(result.cost).toBeCloseTo(cost, 12);
 });
 
-describe('calculateHyperbolicCost', () => {
-  it('should calculate cost correctly for known model', () => {
-    const cost = calculateHyperbolicCost('deepseek-ai/DeepSeek-R1', {}, 1000, 500);
-    expect(cost).toBe((0.5 / 1e6) * 1000 + (2.18 / 1e6) * 500);
-  });
-
-  it('should calculate cost correctly for model alias', () => {
-    const cost = calculateHyperbolicCost('DeepSeek-R1', {}, 1000, 500);
-    expect(cost).toBe((0.5 / 1e6) * 1000 + (2.18 / 1e6) * 500);
-  });
-
-  it('should return undefined for unknown model', () => {
-    const cost = calculateHyperbolicCost('unknown-model', {}, 1000, 500);
-    expect(cost).toBeUndefined();
-  });
-
-  it('should return undefined if tokens are missing', () => {
-    const cost = calculateHyperbolicCost('deepseek-ai/DeepSeek-R1', {}, undefined, 500);
-    expect(cost).toBeUndefined();
-  });
-
-  it('should use custom cost from config if provided', () => {
-    const config = {
-      cost: 0.001,
-    };
-    const cost = calculateHyperbolicCost('deepseek-ai/DeepSeek-R1', config, 1000, 500);
-    expect(cost).toBe(0.001 * 1000 + 0.001 * 500);
-  });
+it.each([
+  ['unknown-model', usage],
+  [deepseek, { completion_tokens: 500 }],
+] as const)('returns the answer without a price for %s with usage %j', async (model, reported) => {
+  send.mockResolvedValueOnce(Response.json({ choices, usage: reported }));
+  const result = await (await load(model)).callApi('explain');
+  expect(result.output).toBe('answer');
+  expect(result.cost).toBeUndefined();
 });
 
-describe('createHyperbolicProvider', () => {
-  it('should create provider with correct model name', () => {
-    const provider = createHyperbolicProvider('hyperbolic:deepseek-ai/DeepSeek-R1');
-    expect(provider.id()).toBe('hyperbolic:deepseek-ai/DeepSeek-R1');
-  });
-
-  it('should throw error if model name is missing', () => {
-    expect(() => createHyperbolicProvider('hyperbolic:')).toThrow('Model name is required');
-  });
-});
-
-describe('HYPERBOLIC_CHAT_MODELS', () => {
-  it('should contain valid model definitions', () => {
-    for (const model of HYPERBOLIC_CHAT_MODELS) {
-      expect(model).toHaveProperty('id');
-      expect(model).toHaveProperty('cost.input');
-      expect(model).toHaveProperty('cost.output');
-      expect(model).toHaveProperty('aliases');
-      expect(Array.isArray(model.aliases)).toBe(true);
-    }
-  });
-});
-
-describe('HYPERBOLIC_REASONING_MODELS', () => {
-  it('should be a subset of HYPERBOLIC_CHAT_MODELS', () => {
-    for (const modelId of HYPERBOLIC_REASONING_MODELS) {
-      const found = HYPERBOLIC_CHAT_MODELS.some(
-        (m) => m.id === modelId || m.aliases.includes(modelId),
-      );
-      expect(found).toBe(true);
-    }
-  });
-});
-
-it('keeps mutable prices independent across model aliases', () => {
-  const costs = HYPERBOLIC_CHAT_MODELS.map(({ cost }) => cost);
-  expect(new Set(costs).size).toBe(costs.length);
+it('returns the transport error to the caller', async () => {
+  send.mockRejectedValueOnce(new Error('backend unavailable'));
+  const result = await (await load(deepseek, { maxRetries: 0 })).callApi('explain');
+  expect(result.error).toContain('backend unavailable');
 });
