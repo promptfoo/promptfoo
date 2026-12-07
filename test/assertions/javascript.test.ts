@@ -1700,7 +1700,7 @@ describe('JavaScript file references', () => {
         type,
         value: () => 0.6,
         get threshold() {
-          const value = [0.7, 0.7, 0.7, 0.5][reads.length] ?? 0.5;
+          const value = [0.7, 0.7, 0.5][reads.length] ?? 0.5;
           reads.push(value);
           return value;
         },
@@ -1717,8 +1717,8 @@ describe('JavaScript file references', () => {
         score: 0.6,
         assertion: { type, threshold: 0.7, value: expect.any(String) },
       });
-      // The dispatcher serializes once, followed by metadata serialization and two comparisons.
-      expect(reads).toEqual([0.7, 0.7, 0.7, 0.5]);
+      // Metadata serialization reads the threshold, followed by two comparisons.
+      expect(reads).toEqual([0.7, 0.7, 0.5]);
     },
   );
 
