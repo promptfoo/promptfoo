@@ -17,6 +17,12 @@ See [`promptfoo view`](/docs/usage/command-line#promptfoo-view) for CLI options.
 
 ![promptfoo web viewer](/img/docs/web-ui-viewer.png)
 
+## Create Eval
+
+On a direct local connection, **Create Eval** can preload simple `promptfooconfig.yaml` or `promptfooconfig.yml` files from the viewer's working directory. A saved browser draft takes precedence, including an empty draft after **Reset**.
+
+Automatic loading supports common model IDs, prompts, test variables and basic assertions. Use a direct reference such as `{{ env.OPENAI_API_KEY }}` for the API key. Put custom endpoint variables such as `GATEWAY_URL` in the provider's `env` so web jobs retain them. The viewer asks you to **Upload YAML** for other settings, including inline credentials and custom headers. Review the file before uploading it.
+
 ## Keyboard Shortcuts
 
 | Shortcut           | Action                  |
