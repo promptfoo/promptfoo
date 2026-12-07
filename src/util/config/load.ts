@@ -8,7 +8,6 @@ import dedent from 'dedent';
 import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
-import { readAssertions } from '../../assertions/index';
 import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
@@ -18,6 +17,7 @@ import { readPrompts } from '../../prompts/index';
 import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
 import telemetry from '../../telemetry';
 import {
+  type Assertion,
   type CommandLineOptions,
   CommandLineOptionsSchema,
   EvaluateOptionsSchema,
@@ -35,7 +35,7 @@ import {
   UnifiedConfigSchema,
 } from '../../types/index';
 import { isApiProvider } from '../../types/providers';
-import { maybeLoadFromExternalFile, pathExists } from '../../util/file';
+import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
@@ -677,7 +677,7 @@ async function prepareCombinedConfig(
       return reference;
     }
     const prefix = reference.startsWith('file://') ? 'file://' : '';
-    return prefix + path.resolve(basePath, reference.slice(prefix.length));
+    return prefix + path.resolve(basePath, localFilePath(reference));
   };
 
   const resolveNestedFileReferences = (basePath: string, value: unknown): unknown => {
@@ -904,6 +904,18 @@ async function prepareCombinedConfig(
       basePath,
     })),
   };
+}
+
+async function readAssertions(filePath: string): Promise<Assertion[]> {
+  try {
+    const assertions = loadYaml(await fsPromises.readFile(filePath, 'utf-8')) as Assertion[];
+    if (!Array.isArray(assertions) || assertions[0]?.type === undefined) {
+      throw new Error('Assertions file must be an array of assertion objects');
+    }
+    return assertions;
+  } catch (err) {
+    throw new Error(`Failed to read assertions from ${filePath}:\n${err}`);
+  }
 }
 
 /**
