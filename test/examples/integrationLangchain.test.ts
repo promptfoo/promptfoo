@@ -11,7 +11,7 @@ const example = path.resolve(
   '../../examples/integration-langchain/langchain_example.py',
 );
 // Python is optional locally and installed in CI.
-const itPy = PYTHON_PATH ? it : it.skip;
+const itPy = it.runIf(Boolean(PYTHON_PATH));
 
 // Give the real CLI an offline chain that answers with the question it actually receives.
 const chain = `
@@ -57,20 +57,21 @@ function run(args: string[], withChain = false) {
   return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
 }
 
-itPy('prints usage before loading optional dependencies', () => {
-  expect(run([])).toEqual({
-    status: 1,
-    stdout: '',
-    stderr: expect.stringMatching(/Usage:.*<question>/),
-  });
-});
-
-itPy('reports missing credentials before loading optional dependencies', () => {
-  expect(run(['What is 2 + 2?'])).toEqual({
-    status: 1,
-    stdout: '',
+itPy.each([
+  { reason: 'missing question', args: [], stderr: expect.stringMatching(/Usage:.*<question>/) },
+  {
+    reason: 'missing key',
+    args: ['What is 2 + 2?'],
     stderr: 'OPENAI_API_KEY environment variable is required.',
-  });
+  },
+  {
+    reason: 'chain failure',
+    args: ['fail'],
+    withChain: true,
+    stderr: 'Error invoking math chain: stubbed invocation failure',
+  },
+])('exits with a diagnostic on $reason', ({ args, withChain, stderr }) => {
+  expect(run(args, withChain)).toEqual({ status: 1, stdout: '', stderr });
 });
 
 itPy('invokes the chain with the supplied question and prints its answer', () => {
@@ -78,13 +79,5 @@ itPy('invokes the chain with the supplied question and prints its answer', () =>
     status: 0,
     stdout: 'answer for What is 2 + 2?',
     stderr: '',
-  });
-});
-
-itPy('reports chain failures on stderr', () => {
-  expect(run(['fail'], true)).toEqual({
-    status: 1,
-    stdout: '',
-    stderr: 'Error invoking math chain: stubbed invocation failure',
   });
 });

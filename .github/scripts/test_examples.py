@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from itertools import product
 from pathlib import Path
 from subprocess import run as execute
 from types import SimpleNamespace
@@ -482,34 +483,20 @@ class LaunchTests(unittest.TestCase):
 
 class GateTests(unittest.TestCase):
     def test_only_success_and_explicit_empty_selection_pass(self):
-        accepted = [("success", "true", "success"), ("success", "false", "skipped")]
-        rejected = [
-            ("failure", "false", "skipped"),
-            ("failure", "true", "success"),
-            ("cancelled", "false", "skipped"),
-            ("skipped", "false", "skipped"),
-            ("", "false", "skipped"),
-            ("success", "", "skipped"),
-            ("success", "", "success"),
-            ("success", "false", "success"),
-            ("success", "false", "failure"),
-            ("success", "true", "failure"),
-            ("success", "true", "cancelled"),
-            ("success", "true", "skipped"),
-            ("success", "true", ""),
-        ]
-        for status in accepted + rejected:
-            with self.subTest(status=status):
-                selection, selected, tests = status
-                result = cli(
-                    "gate",
-                    SELECTION_RESULT=selection,
-                    ANY_SELECTED=selected,
-                    TEST_RESULT=tests,
-                )
-                self.assertEqual(
-                    result.returncode == 0, status in accepted, result.stderr
-                )
+        accepted = {("success", "true", "success"), ("success", "false", "skipped")}
+        results = ("success", "failure", "cancelled", "skipped", "")
+        keys = ("SELECTION_RESULT", "ANY_SELECTED", "TEST_RESULT")
+        with patch.object(sys, "argv", [str(SCRIPT), "gate"]):
+            for status in product(results, ("true", "false", ""), results):
+                with (
+                    self.subTest(status=status),
+                    patch.dict(os.environ, zip(keys, status)),
+                ):
+                    if status in accepted:
+                        main()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Examples failed"):
+                            main()
 
 
 if __name__ == "__main__":

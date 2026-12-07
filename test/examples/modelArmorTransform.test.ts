@@ -1,25 +1,21 @@
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-
-import { beforeAll, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 
 type Transform = (
   json: unknown,
   text: string,
   context: { response: { status: number } },
 ) => unknown;
-let promptTransform: Transform;
-let modelTransform: Transform;
-
-beforeAll(async () => {
-  const file = path.resolve(
-    __dirname,
-    '../../examples/provider-model-armor/transforms/sanitize-response.mjs',
-  );
-  const module = await import(pathToFileURL(file).href);
-  promptTransform = module.default;
-  modelTransform = module.transformModelArmorModelResponse;
-});
+const example = new URL(
+  '../../examples/provider-model-armor/transforms/sanitize-response.mjs',
+  import.meta.url,
+);
+const {
+  default: promptTransform,
+  transformModelArmorModelResponse: modelTransform,
+}: {
+  default: Transform;
+  transformModelArmorModelResponse: Transform;
+} = await import(example.href);
 
 const ok = { response: { status: 200 } };
 const clean = { executionState: 'EXECUTION_SUCCESS', matchState: 'NO_MATCH_FOUND' };

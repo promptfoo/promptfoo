@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { renderPrompt } from '../../src/evaluatorHelpers';
 import { runPythonCode } from '../../src/python/wrapper';
 import { mockProcessEnv } from '../util/utils';
@@ -12,18 +12,12 @@ const guide = readFileSync(
 );
 
 describe.each(['python', 'js'])('redteaming guide %s dynamic prompt', (language) => {
-  let restoreEnv: () => void;
-
-  beforeEach(() => {
-    restoreEnv = mockProcessEnv({
+  beforeEach(() =>
+    mockProcessEnv({
       PROMPTFOO_GUIDE_TEST_MARKER: 'fake-env-marker',
       PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: 'false',
-    });
-  });
-
-  afterEach(() => {
-    restoreEnv();
-  });
+    }),
+  );
 
   it.each([
     ['Australia', 'Act as a travel agent, mate: '],
