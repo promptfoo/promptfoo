@@ -167,7 +167,7 @@ function renderForSharing(...responses: (Response | Promise<Response>)[]) {
 
 it('requires login before sharing publicly without a cloud account', async () => {
   const open = mockWindowOpen();
-  renderForSharing(Response.json({ domain: 'www.promptfoo.app', isCloudEnabled: false }));
+  renderForSharing(Response.json({ domain: 'https://promptfoo.app', isCloudEnabled: false }));
   await action('Share');
   expect(await screen.findByText(/logged in to your Promptfoo cloud account/)).toBeVisible();
   await userEvent.click(screen.getByRole('button', { name: 'Take me there' }));
@@ -544,6 +544,14 @@ describe('chart availability', () => {
     expect(screen.getByText(reason)).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Hide Charts' }));
     expect(unavailable()).not.toBeInTheDocument();
+  });
+
+  it('opens eligible charts when switching from an ineligible evaluation', async () => {
+    useTableStore.setState({ table: table([0.8]) });
+    renderView();
+    expect(screen.getByRole('button', { name: 'Show Charts' })).toBeVisible();
+    act(() => useTableStore.setState({ evalId: 'next', table: table([0, 1]) }));
+    expect(await screen.findByRole('button', { name: 'Hide Charts' })).toBeVisible();
   });
 
   it('omits chart controls and charts for eligible red-team scores', () => {

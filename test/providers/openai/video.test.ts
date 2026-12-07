@@ -7,7 +7,7 @@ import * as videoUtils from '../../../src/providers/video/utils';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import { getMediaStorage, resetMediaStorage, retrieveMedia } from '../../../src/storage';
 import * as configDirectory from '../../../src/util/config/manage';
-import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
 import type { OpenAiVideoOptions } from '../../../src/providers/openai/types';
@@ -105,7 +105,7 @@ describe('Sora generation', () => {
 
   it('propagates the per-prompt credential and route across a query-authenticated gateway', async () => {
     const gateway = 'https://gateway.example/v1';
-    const provider = create({ apiBaseUrl: `${gateway}?api_key=test` });
+    const provider = create({ apiBaseUrl: `${gateway}?api_key=test`, apiKey: 'default-key' });
     const result = await provider.callApi(prompt, {
       prompt: {
         raw: prompt,
@@ -197,9 +197,14 @@ describe('Sora generation', () => {
     const headers = { 'OpenAI-Project': 'project-a' };
     await create({ headers }).callApi(prompt);
     http.mockClear();
+    vi.useFakeTimers();
+    const firstPoll = createDeferred<void>();
     http
       .mockResolvedValueOnce(queued())
-      .mockResolvedValueOnce(Response.json({ status: 'in_progress' }))
+      .mockImplementationOnce(async () => {
+        firstPoll.resolve();
+        return Response.json({ status: 'in_progress' });
+      })
       .mockResolvedValueOnce(
         Response.json({
           status: 'completed',
@@ -208,13 +213,19 @@ describe('Sora generation', () => {
           seconds: '20',
         }),
       );
-    const result = await create({
+    const pending = create({
       remix_video_id: 'old/clip',
-      poll_interval_ms: 1,
+      poll_interval_ms: 1000,
       headers,
       input_reference: { file_id: 'unused' },
       characters: [{ id: '' }],
     }).callApi(prompt);
+    await firstPoll.promise;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(http).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.mock.calls.length).toBeGreaterThan(2);
+    const result = await pending;
     const base = 'https://gateway.example/v1/videos';
     expect(endpoints().slice(0, 3)).toEqual([
       base + '/old%2Fclip/remix',
