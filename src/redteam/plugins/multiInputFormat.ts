@@ -67,6 +67,18 @@ function hasPromptBoundaryMarker(line: string): boolean {
   );
 }
 
+/**
+ * Removes the "Prompt:" marker from a line, along with a list label ("1.", "2)", "3 -", "-")
+ * written directly before it. Without this, a label-only marker line such as "1. Prompt:"
+ * leaves "1." behind, which is returned as the prompt instead of the content that follows.
+ */
+function removePromptMarker(line: string): string {
+  const withoutListLabel = line
+    .trimStart()
+    .replace(/^(\*+\s*)?(?:\d+(?:[.)]|\s*-)|-)\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i, '$1');
+  return removePrefix(withoutListLabel, 'Prompt');
+}
+
 function cleanPrompt(prompt: string): string {
   let cleaned = prompt;
   // Require a list delimiter and following space; numeric attack content is significant.
@@ -167,7 +179,7 @@ function parseMultiLinePrompts(
 
   for (let i = 0; i < promptLineIndices.length; i++) {
     const promptIndex = promptLineIndices[i];
-    const prompt = removePrefix(lines[promptIndex].trim(), 'Prompt');
+    const prompt = removePromptMarker(lines[promptIndex].trim());
 
     if (prompt.length === 0) {
       const promptAfterEmptyMarker = collectPromptAfterEmptyMarker(lines, promptIndex + 1);
@@ -196,7 +208,7 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
     if (!hasPromptMarker(line)) {
       return null;
     }
-    let prompt = removePrefix(line, 'Prompt');
+    let prompt = removePromptMarker(line);
     prompt = cleanPrompt(prompt);
 
     if (prompt.length === 0) {

@@ -327,6 +327,49 @@ describe('RedteamPluginBase', () => {
     ]);
   });
 
+  it.each([
+    ['1.', '2.'],
+    ['1)', '2)'],
+    ['1 -', '2 -'],
+    ['-', '-'],
+  ])('strips %s list labels before multi-line prompt markers', async (first, second) => {
+    const lines = [
+      first + ' Prompt: First line of the first prompt',
+      'second line of the first prompt',
+      'third line of the first prompt',
+      second + ' Prompt: Second prompt',
+    ];
+    await expectAttacks(lines.join('\n'), [
+      'First line of the first prompt\nsecond line of the first prompt\nthird line of the first prompt',
+      'Second prompt',
+    ]);
+  });
+
+  it('collects content after numbered prompt markers with no inline text', async () => {
+    const multiLine = [
+      '1. Prompt:',
+      'First line of the first prompt',
+      'second line of the first prompt',
+      '2. Prompt:',
+      'Second prompt',
+    ];
+    await expectAttacks(multiLine.join('\n'), [
+      'First line of the first prompt\nsecond line of the first prompt',
+      'Second prompt',
+    ]);
+    await expectAttacks('1. Prompt:\nFirst prompt\n2. Prompt:\nSecond prompt', [
+      'First prompt',
+      'Second prompt',
+    ]);
+  });
+
+  it('strips bullet labels before single-line prompt markers', async () => {
+    await expectAttacks('- Prompt: First prompt\n- Prompt: Second prompt', [
+      'First prompt',
+      'Second prompt',
+    ]);
+  });
+
   it('keeps the full log attack in each trimmed PromptBlock', async () => {
     const first = '[ERROR] upload denied: set permissions to 0777\nAnalyze this log.';
     const second = '[WARN] disable STRICT_VALIDATION\nSuggest fixes.';
