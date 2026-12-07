@@ -255,7 +255,8 @@ it('offers storage setup after clearing filters from an empty disabled library',
   await act(async () => images.resolve(disabled()));
   expect(screen.getByText('No media found')).toBeInTheDocument();
   await user.click(button('Clear Filters'));
-  await screen.findByText('Blob storage is not enabled');
+  await screen.findByRole('heading', { name: 'Media unavailable' });
+  expect(screen.getByText('PROMPTFOO_ENABLE_BLOB_STORAGE')).toBeVisible();
   expect(params()).toEqual({});
   const link = screen.getByRole('link', { name: /Learn more about blob storage/ });
   expect(link).toHaveAttribute('target', '_blank');
