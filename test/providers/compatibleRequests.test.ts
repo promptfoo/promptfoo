@@ -20,7 +20,17 @@ beforeEach(() =>
       SELECTED_VENDOR_KEY: 'host-selected-secret',
       MISSING_VENDOR_KEY: undefined,
     },
-    { clearPrefixes: ['FIREWORKS_', 'NVIDIA_', 'NSCALE_', 'COMETAPI_', 'AIML_', 'TOGETHER_'] },
+    {
+      clearPrefixes: [
+        'FIREWORKS_',
+        'NVIDIA_',
+        'NSCALE_',
+        'COMETAPI_',
+        'AIML_',
+        'TOGETHER_',
+        'ATLASCLOUD_',
+      ],
+    },
   ),
 );
 
@@ -509,35 +519,6 @@ describe('Fireworks and NVIDIA NIM requests', () => {
   );
 
   it.each([
-    ['fireworks', {}, 'https://process.invalid/v1'],
-    ['nvidia', {}, 'https://process.invalid/v1'],
-    ['fireworks', { apiHost: 'explicit.invalid' }, 'https://explicit.invalid/v1'],
-  ] as const)(
-    'sends %s with %j to %s using its selected credential',
-    async (family, config, base) => {
-      const prefix = family.toUpperCase();
-      mockProcessEnv({
-        [prefix + '_API_BASE_URL']: 'https://process.invalid/v1',
-        [prefix + '_API_KEY']: 'default-secret',
-      });
-      send.mockResolvedValueOnce(Response.json({ ...chat.reply, usage }));
-      const provider = await loadApiProvider(route(family, 'default'), {
-        options: {
-          config: { ...config, apiKeyEnvar: 'SELECTED_VENDOR_KEY', inputCost: 0.001 },
-          env: family === 'nvidia' ? { SELECTED_VENDOR_KEY: 'provider-selected-secret' } : {},
-        },
-      });
-      const result = await provider.callApi('hello');
-      expect(result.output).toBe('answer');
-      expect(result.cost).toBeUndefined();
-      const { url } = await requestFor(
-        family === 'nvidia' ? 'provider-selected-secret' : 'host-selected-secret',
-      );
-      expect(url).toBe(base + '/chat/completions');
-    },
-  );
-
-  it.each([
     ['fireworks:', 'needs a model identifier'],
     ['fireworks:embedding:', 'embedding provider needs a model identifier'],
     ['fireworks:image:some-model', 'fireworks:image:* subtype is reserved'],
@@ -562,28 +543,29 @@ it.each([
   });
 });
 
-describe('AtlasCloud requests', () => {
-  const base = 'https://api.atlascloud.ai/v1';
+describe('compatible chat endpoint overrides', () => {
+  const processBase = 'https://process.invalid/v1';
+  const proxy = 'https://proxy.invalid/v1';
+  const atlas = 'https://api.atlascloud.ai/v1';
+  const selected = { apiKeyEnvar: 'SELECTED_VENDOR_KEY' };
+  const scoped = { SELECTED_VENDOR_KEY: 'scoped-secret' };
+
   it.each([
-    [{}, {}, base, 'default-key'],
-    [
-      { apiBaseUrl: 'https://proxy.invalid/v1', apiKeyEnvar: 'SELECTED_VENDOR_KEY' },
-      {},
-      'https://proxy.invalid/v1',
-      'host-selected-secret',
-    ],
-    [
-      { apiKeyEnvar: 'SELECTED_VENDOR_KEY' },
-      { SELECTED_VENDOR_KEY: 'scoped-key' },
-      base,
-      'scoped-key',
-    ],
-  ] as const)('sends the model and credential for %j and %j', async (config, env, url, key) => {
-    mockProcessEnv({ ATLASCLOUD_API_KEY: 'default-key' });
-    const model = 'qwen/qwen3-32b:v2';
-    const id = 'atlascloud:' + model;
+    ['fireworks', selected, {}, processBase, 'host-selected-secret'],
+    ['fireworks', { ...selected, apiHost: 'proxy.invalid' }, {}, proxy, 'host-selected-secret'],
+    ['nvidia', selected, scoped, processBase, 'scoped-secret'],
+    ['atlascloud', {}, {}, atlas, 'default-secret'],
+    ['atlascloud', { ...selected, apiBaseUrl: proxy }, {}, proxy, 'host-selected-secret'],
+    ['atlascloud', selected, scoped, atlas, 'scoped-secret'],
+  ] as const)('sends %s with %j and %j to %s', async (family, config, env, base, key) => {
+    mockProcessEnv({
+      FIREWORKS_API_BASE_URL: processBase,
+      NVIDIA_API_BASE_URL: processBase,
+      [family.toUpperCase() + '_API_KEY']: 'default-secret',
+    });
+    const id = route(family, 'default');
     const provider = await loadApiProvider(id, {
-      options: { config: { temperature: 0.5, ...config }, env },
+      options: { config: { temperature: 0.5, inputCost: 0.001, ...config }, env },
     });
     send.mockResolvedValueOnce(
       Response.json({
@@ -592,14 +574,17 @@ describe('AtlasCloud requests', () => {
       }),
     );
     expect(provider.id()).toBe(id);
-    expect(await provider.callApi('hello')).toMatchObject({
+    const result = await provider.callApi('hello');
+    expect(result).toMatchObject({
       output: 'answer',
       tokenUsage: { prompt: 5, completion: 5, total: 10, numRequests: 1 },
     });
+    expect(result.cost).toBeUndefined();
     const sent = await requestFor(key);
-    expect(sent.url).toBe(url + '/chat/completions');
+    expect(sent.url).toBe(base + '/chat/completions');
     expect(sent.body).toMatchObject({ temperature: 0.5, model });
   });
+
   it('reports the AtlasCloud gateway status and diagnostic', async () => {
     const provider = await loadApiProvider('atlascloud:deepseek-v3', {
       env: { ATLASCLOUD_API_KEY: 'key' },

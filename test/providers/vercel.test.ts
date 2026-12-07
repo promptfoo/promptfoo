@@ -7,6 +7,7 @@ import {
 import {
   afterAll,
   afterEach,
+  aroundEach,
   beforeAll,
   beforeEach,
   describe,
@@ -15,7 +16,7 @@ import {
   onTestFinished,
   vi,
 } from 'vitest';
-import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from '../../src/cache';
+import { getCache, withCacheEnabled } from '../../src/cache';
 import { getEnvOverridesProvider, setEnvOverridesProvider } from '../../src/envOverrides';
 import { loadApiProvider } from '../../src/providers/index';
 import { VercelAiEmbeddingProvider, VercelAiProvider } from '../../src/providers/vercel';
@@ -23,6 +24,7 @@ import { registerTracerProvider } from '../../src/tracing/tracerProvider';
 import { scheduledCalls } from '../scheduler/scheduledCalls';
 import { createDeferred } from '../util/utils';
 import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 
 import type { VercelAiConfig } from '../../src/providers/vercel';
 
@@ -103,6 +105,7 @@ async function expectPrivateSpans(id: string) {
   );
 }
 
+aroundEach(withCompletedCache);
 beforeAll(() => registerTracerProvider(tracing));
 afterAll(() => tracing.shutdown());
 
@@ -111,16 +114,13 @@ beforeEach(() => {
   vi.stubEnv('AI_GATEWAY_API_KEY', 'default-key');
   vi.stubEnv('VERCEL_AI_GATEWAY_BASE_URL', baseUrl);
   vi.stubEnv('VERCEL_OIDC_TOKEN', oidc);
-  onTestFinished(isCacheEnabled() ? enableCache : disableCache);
-  enableCache();
   exporter.reset();
 });
 
-afterEach(async () => {
+afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  await clearCache();
 });
 
 describe('Vercel requests', () => {
@@ -740,7 +740,6 @@ it('separates cache entries when OpenAI reasoning effort or service tier changes
 });
 
 it.each([false, true])('reads the billed gateway cost with streaming=%s', async (streaming) => {
-  disableCache();
   const provider = new VercelAiProvider('openai/gpt-6.2-sol', {
     config: { streaming },
   });
@@ -761,7 +760,7 @@ it.each([false, true])('reads the billed gateway cost with streaming=%s', async 
         ? stream(deltas('Hello'), 'stop', meta)
         : reply('Hello', 'stop', undefined, undefined, meta),
     );
-    const result = await provider.callApi('Hello');
+    const result = await withCacheEnabled(false, () => provider.callApi('Hello'));
     expect(result.output).toBe('Hello');
     expect(result.cost).toBe(expected);
   }

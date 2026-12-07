@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache } from '../../src/cache';
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import { VERSION } from '../../src/constants';
 import { loadApiProvider } from '../../src/providers/index';
 import { PortkeyChatCompletionProvider } from '../../src/providers/portkey';
+import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
 
+aroundEach(withoutCache);
 const http = mockHttp('OPENAI_');
 const sent = () => http.mock.lastCall![0];
 const model = 'gpt-4o';
@@ -13,14 +15,11 @@ function provider(config: Record<string, unknown> = {}, env?: Record<string, str
   return new PortkeyChatCompletionProvider(model, { config, env });
 }
 beforeEach(() => {
-  vi.stubEnv('PORTKEY_API_KEY', 'portkey-env');
-  vi.stubEnv('PORTKEY_API_BASE_URL', undefined);
-  vi.stubEnv('OPENAI_API_KEY', 'openai-env');
+  mockProcessEnv(
+    { PORTKEY_API_KEY: 'portkey-env', OPENAI_API_KEY: 'openai-env' },
+    { clearPrefixes: ['PORTKEY_'] },
+  );
   http.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'ok' } }] }));
-});
-afterEach(async () => {
-  vi.unstubAllEnvs();
-  await clearCache();
 });
 
 describe('Portkey headers', () => {
@@ -104,15 +103,14 @@ describe('Portkey credentials', () => {
   });
 
   it('accepts a header as the sole gateway credential', async () => {
-    vi.stubEnv('PORTKEY_API_KEY', undefined);
-    vi.stubEnv('OPENAI_API_KEY', undefined);
+    mockProcessEnv({ PORTKEY_API_KEY: undefined, OPENAI_API_KEY: undefined });
     await provider({ headers: { 'X-Portkey-Api-Key': 'header-key' } }).callApi('Hi');
     expect(sent().headers.get('x-portkey-api-key')).toBe('header-key');
     expect(sent().headers.has('authorization')).toBe(false);
   });
 
   it('authenticates with a gateway key alone unless a bearer is explicitly required', async () => {
-    vi.stubEnv('OPENAI_API_KEY', undefined);
+    mockProcessEnv({ OPENAI_API_KEY: undefined });
     await expect(provider({ apiKeyRequired: true }).callApi('Hi')).rejects.toThrow(
       'PORTKEY_API_KEY',
     );
