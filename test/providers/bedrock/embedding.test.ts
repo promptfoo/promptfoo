@@ -1,7 +1,10 @@
+import { devNull } from 'node:os';
+
 import { NodeHttpHandler } from '@smithy/node-http-handler';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
 import { AwsBedrockEmbeddingProvider } from '../../../src/providers/bedrock';
+import { mockProcessEnv } from '../../util/utils';
 
 const v3 = 'cohere.embed-english-v3';
 const v4 = 'cohere.embed-v4:0';
@@ -37,6 +40,14 @@ function reply(data: unknown) {
     },
   });
 }
+
+beforeEach(() =>
+  mockProcessEnv({
+    AWS_CONFIG_FILE: devNull,
+    AWS_SHARED_CREDENTIALS_FILE: devNull,
+    AWS_ENDPOINT_URL_BEDROCK_RUNTIME: undefined,
+  }),
+);
 
 afterEach(() => {
   vi.restoreAllMocks();

@@ -280,6 +280,29 @@ describe('Bedrock InvokeModel', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
+    useCache();
+    send.mockResolvedValueOnce(
+      reply({
+        content: [{ type: 'text', text: 'Partial response' }],
+        stop_reason: 'refusal',
+        stop_details: null,
+        usage: { input_tokens: 10, output_tokens: 5 },
+        'amazon-bedrock-guardrailAction': 'NONE',
+      }),
+    );
+    const client = provider({}, 'anthropic.claude-sonnet-4-6');
+    const expected = {
+      output: 'Partial response',
+      isRefusal: true,
+      finishReason: 'content_filter',
+      guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
+    };
+    expect(await client.callApi('Hello')).toMatchObject(expected);
+    expect(await client.callApi('Hello')).toMatchObject({ ...expected, cached: true });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('reads a stored raw model response before sending an API request', async () => {
     const memory = useCache();
     vi.spyOn(memory, 'get').mockResolvedValueOnce('{"content":[{"type":"text","text":"saved"}]}');
@@ -961,9 +984,45 @@ describe('Claude InvokeModel parameters', () => {
     };
     const prompt = JSON.stringify([{ role: 'system', content: 'Be concise' }, message]);
     expect(await request(claude, {}, prompt)).toMatchObject({
-      system: 'Be concise',
+      system: [{ type: 'text', text: 'Be concise' }],
       messages: [message],
     });
+  });
+
+  it('translates developer messages and tool history like the Messages API', async () => {
+    const prompt = JSON.stringify([
+      { role: 'system', content: 'Be brief.' },
+      { role: 'developer', content: 'Use the tool result.' },
+      { role: 'user', content: 'Where is the Louvre?' },
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          { id: 'call_1', type: 'function', function: { name: 'city', arguments: '{}' } },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: 'Paris' },
+    ]);
+    const result = await request(claude, {}, prompt);
+    expect(result.system).toEqual([
+      { type: 'text', text: 'Be brief.' },
+      { type: 'text', text: 'Use the tool result.' },
+    ]);
+    expect(result.messages).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'Where is the Louvre?' }] },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'call_1', name: 'city', input: {} }],
+      },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'Paris' }] },
+    ]);
+  });
+
+  it('sends a JSON array that is not a conversation as one user message', async () => {
+    const result = await request(claude, {}, '[1, 2, 3]');
+    expect(result.messages).toEqual([
+      { role: 'user', content: [{ type: 'text', text: '[1, 2, 3]' }] },
+    ]);
   });
 
   const lines = [
