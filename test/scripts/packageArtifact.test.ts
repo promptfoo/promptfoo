@@ -1,5 +1,4 @@
-import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,120 +6,113 @@ import { pathToFileURL } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { packPackageArtifact } from '../../scripts/packPackageArtifact';
-import { mockProcessEnv, removeTempDir } from '../util/utils';
+import { processIsRunning } from '../util/processIsRunning';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
-// Command mode avoids package resolution and finds node.exe on Windows.
-const npmExecPath = execSync('npm exec --offline --call "node -p process.env.npm_execpath"', {
-  encoding: 'utf8',
-}).trim();
-const directories: string[] = [];
-let restoreEnv: () => void;
+const scripts = path.resolve(__dirname, '../../scripts');
+let root: string;
+
 beforeEach(() => {
-  restoreEnv = mockProcessEnv({ npm_execpath: npmExecPath });
-});
-afterEach(() => {
-  restoreEnv();
-  for (const directory of directories.splice(0)) {
-    removeTempDir(directory);
-  }
+  root = createTempDir('package artifact ');
+  return () => removeTempDir(root);
 });
 
-function writeBuildAssets(source: string): void {
-  for (const relativePath of [
-    'drizzle/0000.sql',
-    'dist/drizzle/0000.sql',
-    'dist/src/app/index.html',
-    'dist/src/app/assets/lazy.js',
-  ]) {
-    fs.mkdirSync(path.dirname(path.join(source, relativePath)), { recursive: true });
-    fs.writeFileSync(path.join(source, relativePath), 'fixture');
-  }
+function write(relative: string, contents: string) {
+  const file = path.join(root, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, contents);
+  return file;
 }
 
-describe('package artifact profiles', () => {
-  it('rejects browser installation in the omit-optional profile', () => {
-    const script = path.resolve(__dirname, '../../scripts/testPackageArtifact.ts');
-    const result = spawnSync(
-      process.execPath,
-      ['--import', 'tsx', script, '--browser', '--profile', 'omit-optional'],
-      { encoding: 'utf8' },
-    );
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('--browser requires the default profile');
-    expect(result.stdout).not.toContain('Installing packed consumer');
-  });
+function writeJson(relative: string, value: unknown) {
+  write(relative, JSON.stringify(value));
+}
+
+function rejectionFromArtifactCheck(...args: string[]) {
+  const result = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', path.join(scripts, 'testPackageArtifact.ts'), ...args],
+    {
+      encoding: 'utf8',
+      timeout: 20_000,
+      env: { ...process.env, npm_config_pack_destination: root, npm_config_offline: 'true' },
+    },
+  );
+  if (result.error) {
+    throw result.error;
+  }
+  expect(result.status).toBe(1);
+  expect(result.stdout).not.toContain('Installing packed consumer');
+  return result.stderr;
+}
+
+it('rejects browser installation in the omit-optional profile', () => {
+  expect(rejectionFromArtifactCheck('--browser', '--profile', 'omit-optional')).toContain(
+    '--browser requires the default profile',
+  );
 });
 
 describe('package artifact packing', () => {
-  it('packs prebuilt bytes without hooks and inspects an unchanged archive with spaces in its path', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-packer-'));
-    directories.push(root);
-    const source = path.join(root, 'source');
-    fs.mkdirSync(source);
-    writeBuildAssets(source);
-    fs.writeFileSync(path.join(source, 'dist/src/app/tsconfig.app.tsbuildinfo'), 'compiler cache');
-    fs.writeFileSync(
-      path.join(source, 'package.json'),
-      JSON.stringify({
-        name: 'promptfoo',
-        version: '1.2.3',
-        files: ['index.js', 'dist', '!dist/**/*.tsbuildinfo'],
-        scripts: { prepack: 'node -e "process.exit(99)"', prepare: 'node -e "process.exit(99)"' },
-      }),
-    );
-    fs.writeFileSync(path.join(source, 'index.js'), 'module.exports = "prebuilt";\n');
-    const packed = packPackageArtifact(source, path.join(root, 'artifacts with spaces'));
-    const renamed = path.join(path.dirname(packed), 'renamed archive.tgz');
-    fs.renameSync(packed, renamed);
-    const hash = () => createHash('sha512').update(fs.readFileSync(renamed)).digest('hex');
-    const before = hash();
-    const metadata = JSON.parse(
-      execFileSync(
-        process.execPath,
-        [npmExecPath, 'pack', renamed, '--dry-run', '--ignore-scripts', '--json'],
-        { cwd: source, encoding: 'utf8' },
-      ),
-    );
-    expect(metadata).toHaveLength(1);
-    expect(metadata[0]).toMatchObject({ name: 'promptfoo', version: '1.2.3' });
-    expect(metadata[0].files).toEqual(
-      expect.arrayContaining([expect.objectContaining({ path: 'index.js' })]),
-    );
-    expect(hash()).toBe(before);
-    expect(fs.readdirSync(path.dirname(renamed))).toEqual(['renamed archive.tgz']);
+  // Command mode avoids package resolution and finds node.exe on Windows.
+  const npmExecPath = execSync('npm exec --offline --call "node -p process.env.npm_execpath"', {
+    cwd: os.tmpdir(),
+    encoding: 'utf8',
+  }).trim();
+  beforeEach(() => mockProcessEnv({ npm_execpath: npmExecPath }));
+
+  function build(files: string[]) {
+    write('drizzle/0000.sql', 'migration');
+    write('dist/drizzle/0000.sql', 'migration');
+    write('dist/src/app/index.html', 'app');
+    write('dist/src/app/assets/lazy.js', 'chunk');
+    write('dist/src/app/tsconfig.app.tsbuildinfo', 'compiler cache');
+    writeJson('package.json', {
+      name: 'promptfoo',
+      version: '1.2.3',
+      files,
+      scripts: { prepack: 'node -e "process.exit(99)"', prepare: 'node -e "process.exit(99)"' },
+    });
+  }
+
+  it('packs without running hooks and inspects a renamed archive without repacking it', () => {
+    build(['dist', '!dist/**/*.tsbuildinfo']);
+    write('dist/src/index.js', 'export default "prebuilt"');
+    const destination = path.join(root, 'packed');
+    const packed = packPackageArtifact(root, destination);
+    expect(fs.realpathSync(path.dirname(packed))).toBe(fs.realpathSync(destination));
+    const archive = path.join(destination, 'renamed archive.tgz');
+    fs.renameSync(packed, archive);
+    const before = fs.readFileSync(archive);
+    // Stop at our runtime inventory check, before npm install. A pack without --dry-run
+    // would also write promptfoo-1.2.3.tgz into npm_config_pack_destination.
+    const diagnostic = rejectionFromArtifactCheck('--tarball', archive);
+    expect(diagnostic).toContain('Missing packaged runtime assets:');
+    expect(diagnostic).toContain('dist/drizzle/meta/_journal.json');
+    expect(diagnostic).not.toContain('dist/src/index.js');
+    expect(fs.existsSync(path.join(root, 'promptfoo-1.2.3.tgz'))).toBe(false);
+    expect(fs.readFileSync(archive)).toEqual(before);
   });
 
-  it.each(['dist/drizzle/0000.sql', 'dist/src/app/assets/lazy.js'])(
-    'rejects packing when the archive omits built asset %s',
-    (omittedAsset) => {
-      const source = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-missing-asset-'));
-      directories.push(source);
-      writeBuildAssets(source);
-      fs.writeFileSync(
-        path.join(source, 'package.json'),
-        JSON.stringify({
-          name: 'promptfoo',
-          version: '1.2.3',
-          files: [
-            'dist/drizzle/0000.sql',
-            'dist/src/app/index.html',
-            'dist/src/app/assets/lazy.js',
-          ].filter((file) => file !== omittedAsset),
-        }),
-      );
-      expect(() => packPackageArtifact(source, path.join(source, 'artifacts'))).toThrow(
-        `Missing packaged build assets: ${omittedAsset}`,
-      );
-    },
-  );
+  it('rejects a source migration missing from the build', () => {
+    build(['dist', '!dist/**/*.tsbuildinfo']);
+    write('drizzle/0001.sql', 'new migration');
+    expect(() => packPackageArtifact(root, path.join(root, 'packed'))).toThrow(
+      'Missing packaged build assets: dist/drizzle/0001.sql',
+    );
+  });
+
+  it.each([
+    { missing: 'dist/drizzle/0000.sql', files: ['dist/src/app'] },
+    { missing: 'dist/src/app/assets/lazy.js', files: ['dist/drizzle', 'dist/src/app/index.html'] },
+  ])('rejects an archive that excludes built $missing', ({ missing, files }) => {
+    build(files);
+    expect(() => packPackageArtifact(root, path.join(root, 'packed'))).toThrow(
+      `Missing packaged build assets: ${missing}`,
+    );
+  });
 
   it('rejects a different package before emitting an artifact', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-packer-'));
-    directories.push(root);
-    fs.writeFileSync(
-      path.join(root, 'package.json'),
-      JSON.stringify({ name: 'other', version: '1.2.3' }),
-    );
+    writeJson('package.json', { name: 'other', version: '1.2.3' });
     const destination = path.join(root, 'output');
     expect(() => packPackageArtifact(root, destination)).toThrow('Expected the promptfoo package');
     expect(fs.existsSync(destination)).toBe(false);
@@ -128,285 +120,214 @@ describe('package artifact packing', () => {
 });
 
 describe('standalone artifact tooling', () => {
-  const script = path.resolve(__dirname, '../../scripts/preparePackageArtifactTest.mjs');
+  const script = 'preparePackageArtifactTest.mjs';
+  const model = 'test/fixtures/transformers/tiny-bert/onnx/model.onnx';
+  const dependencies = { tsx: '1.2.3', typescript: '4.5.6' };
+  const registry = (name: string, version = '1.0.0') => ({
+    version,
+    resolved: `https://registry.example/${name}-${version}.tgz`,
+    integrity: `sha512-${name}`,
+  });
+  const installed = {
+    'node_modules/tsx': {
+      ...registry('tsx', dependencies.tsx),
+      dependencies: { shared: '^1.0.0' },
+      optionalDependencies: { native: '^1.0.0' },
+    },
+    'node_modules/typescript': {
+      ...registry('typescript', dependencies.typescript),
+      dependencies: { shared: '^1.0.0' },
+    },
+    'node_modules/shared': registry('shared'),
+    'node_modules/tsx/node_modules/native': {
+      ...registry('native'),
+      optional: true,
+      os: ['darwin'],
+      cpu: ['arm64'],
+    },
+  };
 
-  it.each([0, 2])('rejects %i archives before creating a tooling directory', (count) => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-tool-prepare-'));
-    directories.push(root);
-    for (let index = 0; index < count; index++) {
-      fs.writeFileSync(path.join(root, `${index}.tgz`), 'fixture');
-    }
+  function prepare(directory: string) {
     const result = spawnSync(
       process.execPath,
-      [script, '--artifact-directory', root, '--temp-root', root],
-      { encoding: 'utf8' },
+      [path.join(directory, script), '--artifact-directory', root, '--temp-root', root],
+      {
+        encoding: 'utf8',
+        timeout: 5_000,
+        env: { ...process.env, GITHUB_OUTPUT: path.join(root, 'github-output') },
+      },
     );
-    expect(result.status).not.toBe(0);
+    expect(result.error).toBeUndefined();
+    return result;
+  }
+
+  function prepareWithLock(packages: Record<string, unknown>) {
+    const scriptDir = path.join(root, 'scripts');
+    fs.mkdirSync(scriptDir);
+    for (const filename of [script, 'testPackageArtifact.ts', 'packedConsumerSbom.ts']) {
+      fs.copyFileSync(path.join(scripts, filename), path.join(scriptDir, filename));
+    }
+    writeJson('package-lock.json', { lockfileVersion: 3, packages });
+    return prepare(scriptDir);
+  }
+
+  it.each([0, 2])('rejects %i archives before creating a tooling directory', (count) => {
+    for (let index = 0; index < count; index++) {
+      write(`${index}.tgz`, 'fixture');
+    }
+    const result = prepare(scripts);
+    expect(result.status).toBeGreaterThan(0);
     expect(result.stderr).toContain('Expected exactly one downloaded package archive');
     expect(fs.readdirSync(root)).toHaveLength(count);
   });
 
-  function prepareTooling(root: string) {
-    const scripts = path.join(root, 'scripts');
-    const temporary = path.join(root, 'temporary');
-    const artifacts = path.join(root, 'artifacts');
-    for (const directory of [
-      scripts,
-      temporary,
-      artifacts,
-      path.join(root, 'test/fixtures/package-artifact'),
-      path.join(root, 'test/fixtures/transformers/tiny-bert/onnx'),
-    ]) {
-      fs.mkdirSync(directory, { recursive: true });
+  it('preserves the locked tooling graph including nested optional platform packages', () => {
+    const tarball = write('selected archive.tgz', 'selected bytes');
+    write('test/fixtures/package-artifact/migrations.mjs', 'fixture');
+    write(model, 'offline model fixture');
+    const excluded = ['src', 'dist', 'drizzle', 'node_modules'];
+    for (const name of excluded) {
+      write(`${name}/sentinel`, 'repository dependency');
     }
-    for (const filename of [
-      'preparePackageArtifactTest.mjs',
-      'testPackageArtifact.ts',
-      'packedConsumerSbom.ts',
-    ]) {
-      fs.copyFileSync(
-        path.resolve(__dirname, '../../scripts', filename),
-        path.join(scripts, filename),
-      );
-    }
-    fs.writeFileSync(
-      path.join(root, 'test/fixtures/transformers/tiny-bert/onnx/model.onnx'),
-      'offline model fixture',
-    );
-    const entry = {
-      version: '1.2.3',
-      resolved: 'https://registry.example/tool-1.2.3.tgz',
-      integrity: 'sha512-fixture',
-      dev: true,
-    };
-    const packages: Record<string, Record<string, unknown>> = {
-      'node_modules/tsx': {
-        ...entry,
-        dependencies: { shared: '^1.0.0' },
-        optionalDependencies: { native: '^1.0.0' },
-      },
-      'node_modules/typescript': { ...entry, dependencies: { shared: '^1.0.0' } },
-      'node_modules/shared': { ...entry, devOptional: true },
-      'node_modules/tsx/node_modules/native': {
-        ...entry,
-        optional: true,
-        os: ['darwin'],
-        cpu: ['arm64'],
-      },
-      'node_modules/unrelated': entry,
-    };
-    const lockPath = path.join(root, 'package-lock.json');
-    fs.writeFileSync(lockPath, JSON.stringify({ lockfileVersion: 3, packages }));
-    const tarball = path.join(artifacts, 'selected archive.tgz');
-    fs.writeFileSync(tarball, 'selected bytes');
-    return {
-      script: path.join(scripts, 'preparePackageArtifactTest.mjs'),
-      temporary,
-      artifacts,
-      tarball,
-      lockPath,
-      packages,
-    };
-  }
-
-  it('preserves transitive integrity and nested optional platform metadata in isolated tooling', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact tools with spaces '));
-    directories.push(root);
-    const fixture = prepareTooling(root);
-    const output = JSON.parse(
-      execFileSync(
-        process.execPath,
-        [
-          fixture.script,
-          '--artifact-directory',
-          fixture.artifacts,
-          '--temp-root',
-          fixture.temporary,
-        ],
-        {
-          encoding: 'utf8',
-          env: { ...process.env, GITHUB_OUTPUT: '' },
-        },
+    writeJson('package.json', { workspaces: ['src/app'], devDependencies: dependencies });
+    const result = prepareWithLock({
+      ...Object.fromEntries(
+        Object.entries(installed).map(([key, value]) => [key, { ...value, dev: true }]),
       ),
-    );
-    expect(output.tarball).toBe(fixture.tarball);
-    expect(
-      fs.readFileSync(
-        path.join(output.tooling, 'test/fixtures/transformers/tiny-bert/onnx/model.onnx'),
-        'utf8',
-      ),
-    ).toBe('offline model fixture');
-    expect(fs.readFileSync(fixture.tarball, 'utf8')).toBe('selected bytes');
-    const manifest = JSON.parse(fs.readFileSync(path.join(output.tooling, 'package.json'), 'utf8'));
-    expect(manifest).toMatchObject({
-      private: true,
-      dependencies: { tsx: '1.2.3', typescript: '1.2.3' },
+      'node_modules/shared': { ...installed['node_modules/shared'], dev: true, devOptional: true },
+      'node_modules/native': registry('native', '2.0.0'),
+      'node_modules/unrelated': registry('unrelated'),
     });
+    expect(result.status, result.stderr).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output.tarball).toBe(tarball);
+    const github = fs.readFileSync(path.join(root, 'github-output'), 'utf8').split(/\r?\n/);
+    expect(github).toContain(`tarball=${tarball}`);
+    expect(github).toContain(`tooling=${output.tooling}`);
+    expect(fs.readFileSync(tarball, 'utf8')).toBe('selected bytes');
+    const read = (file: string) => fs.readFileSync(path.join(output.tooling, file), 'utf8');
+    expect(read(model)).toBe('offline model fixture');
+    expect(read('test/fixtures/package-artifact/migrations.mjs')).toBe('fixture');
+    const manifest = JSON.parse(read('package.json'));
+    expect(manifest.private).toBe(true);
+    expect(manifest.dependencies).toEqual(dependencies);
     expect(manifest).not.toHaveProperty('devDependencies');
     expect(manifest).not.toHaveProperty('workspaces');
-    const toolingLock = JSON.parse(
-      fs.readFileSync(path.join(output.tooling, 'package-lock.json'), 'utf8'),
-    );
-    expect(Object.keys(toolingLock.packages).sort()).toEqual([
-      '',
-      'node_modules/shared',
-      'node_modules/tsx',
-      'node_modules/tsx/node_modules/native',
-      'node_modules/typescript',
-    ]);
-    expect(toolingLock.packages['node_modules/shared']).toMatchObject({
-      version: '1.2.3',
-      resolved: 'https://registry.example/tool-1.2.3.tgz',
-      integrity: 'sha512-fixture',
-    });
-    expect(toolingLock.packages['node_modules/tsx/node_modules/native']).toMatchObject({
-      optional: true,
-      os: ['darwin'],
-      cpu: ['arm64'],
-      integrity: 'sha512-fixture',
-    });
-    for (const entry of Object.values(toolingLock.packages)) {
-      expect(entry).not.toHaveProperty('dev');
-      expect(entry).not.toHaveProperty('devOptional');
-    }
-    for (const excluded of ['src', 'dist', 'drizzle', 'node_modules']) {
-      expect(fs.existsSync(path.join(output.tooling, excluded))).toBe(false);
+    const { '': lockRoot, ...packages } = JSON.parse(read('package-lock.json')).packages;
+    expect(lockRoot.dependencies).toEqual(dependencies);
+    expect(packages).toEqual(installed);
+    for (const name of excluded) {
+      expect(fs.existsSync(path.join(output.tooling, name))).toBe(false);
     }
   });
 
-  it('rejects a missing transitive tool dependency before creating an installable bootstrap', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-missing-lock-edge-'));
-    directories.push(root);
-    const fixture = prepareTooling(root);
-    delete fixture.packages['node_modules/shared'];
-    fs.writeFileSync(fixture.lockPath, JSON.stringify({ packages: fixture.packages }));
-    const result = spawnSync(
-      process.execPath,
-      [fixture.script, '--artifact-directory', fixture.artifacts, '--temp-root', fixture.temporary],
-      { encoding: 'utf8', timeout: 5_000, env: { ...process.env, GITHUB_OUTPUT: '' } },
-    );
-    expect(result.error).toBeUndefined();
-    expect(result.status).not.toBe(0);
+  it('rejects a missing transitive dependency before creating tooling', () => {
+    const { 'node_modules/shared': _missing, ...packages } = installed;
+    const tarball = write('selected archive.tgz', 'selected bytes');
+    const result = prepareWithLock(packages);
+    expect(result.status).toBeGreaterThan(0);
     expect(result.stderr).toContain('Missing locked artifact tool dependency: shared');
-    expect(fs.readdirSync(fixture.temporary)).toEqual([]);
-    expect(fs.readFileSync(fixture.tarball, 'utf8')).toBe('selected bytes');
+    expect(fs.readdirSync(root).sort()).toEqual([
+      'package-lock.json',
+      'scripts',
+      'selected archive.tgz',
+    ]);
+    expect(fs.readFileSync(tarball, 'utf8')).toBe('selected bytes');
   });
 });
 
-describe('installed migration fixture lifetime', () => {
-  function prepareConsumer(nativeSource: string) {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'migration-lifetime-'));
-    directories.push(root);
-    const temporary = path.join(root, 'temporary');
-    const packageDir = path.join(root, 'node_modules', 'promptfoo');
-    const nativeDir = path.join(root, 'node_modules', '@libsql', 'client');
-    fs.mkdirSync(temporary);
-    fs.mkdirSync(path.join(packageDir, 'dist', 'src'), { recursive: true });
-    fs.mkdirSync(nativeDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(packageDir, 'package.json'),
-      JSON.stringify({ name: 'promptfoo', exports: './dist/src/index.cjs' }),
+describe('installed fixture lifetime', () => {
+  const fixtureDir = path.resolve(__dirname, '../fixtures/package-artifact');
+  const stall = 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);';
+  let state: string;
+  let leader: string;
+  let descendant: string;
+
+  beforeEach(() => {
+    state = path.join(root, 'state');
+    fs.mkdirSync(state);
+    fs.copyFileSync(path.join(fixtureDir, 'isolated.mjs'), path.join(root, 'isolated.mjs'));
+    leader = path.join(root, 'leader-pid');
+    descendant = path.join(root, 'descendant-pid');
+  });
+
+  function spawnDescendant(mode: 'inherited' | 'detached') {
+    const child = write(
+      'descendant.cjs',
+      `
+const fs = require('node:fs');
+const pid = ${JSON.stringify(descendant)};
+fs.writeFileSync(pid + '.tmp', String(process.pid));
+fs.renameSync(pid + '.tmp', pid);
+setInterval(() => {}, 1000);
+`,
     );
-    fs.writeFileSync(path.join(packageDir, 'dist', 'src', 'index.cjs'), 'module.exports = {};');
-    fs.cpSync(path.resolve(__dirname, '../../drizzle'), path.join(packageDir, 'dist', 'drizzle'), {
-      recursive: true,
-    });
-    fs.writeFileSync(
-      path.join(nativeDir, 'index.js'),
-      `require('node:fs').writeFileSync(__dirname + '/native-pid', String(process.pid));
-${nativeSource}`,
-    );
-    const fixture = path.join(root, 'migrations.mjs');
-    fs.copyFileSync(
-      path.resolve(__dirname, '../fixtures/package-artifact/migrations.mjs'),
-      fixture,
-    );
-    fs.copyFileSync(
-      path.resolve(__dirname, '../fixtures/package-artifact/isolated.mjs'),
-      path.join(root, 'isolated.mjs'),
-    );
-    return { root, temporary, nativeDir, fixture };
+    if (mode === 'inherited') {
+      return `spawnSync(process.execPath, [${JSON.stringify(child)}], { stdio: 'inherit' });`;
+    }
+    return `spawn(process.execPath, [${JSON.stringify(child)}], { stdio: 'ignore', detached: true }).unref();`;
   }
 
-  function processIsRunning(pid: number): boolean {
+  // Keep a PID outside the owned directory for teardown, and inside it to verify retained state.
+  function recordLeader() {
+    return `fs.writeFileSync(${JSON.stringify(leader)}, String(process.pid));
+fs.writeFileSync(process.argv[3] + '/owner', String(process.pid));`;
+  }
+
+  function migration(nativeSource: string) {
+    const pkg = 'node_modules/promptfoo';
+    writeJson(`${pkg}/package.json`, { name: 'promptfoo', exports: './dist/src/index.cjs' });
+    write(`${pkg}/dist/src/index.cjs`, 'module.exports = {};');
+    fs.cpSync(path.resolve(__dirname, '../../drizzle'), path.join(root, pkg, 'dist/drizzle'), {
+      recursive: true,
+    });
+    write(
+      'node_modules/@libsql/client/index.js',
+      `
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+${recordLeader()}
+${nativeSource}
+`,
+    );
+    const file = path.join(root, 'migrations.mjs');
+    fs.copyFileSync(path.join(fixtureDir, 'migrations.mjs'), file);
+    return file;
+  }
+
+  // File descriptors keep orphaned descendants holding inherited pipes from hanging the watchdog.
+  function supervise(args: string[], env: NodeJS.ProcessEnv = {}) {
+    const out = path.join(root, 'stdout');
+    const err = path.join(root, 'stderr');
+    const stdout = fs.openSync(out, 'w');
+    const stderr = fs.openSync(err, 'w');
     try {
-      process.kill(pid, 0);
-      if (process.platform === 'linux') {
-        // A killed grandchild may await reaping by init; a zombie cannot hold the database open.
-        const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-        return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
-      }
-      if (process.platform === 'darwin') {
-        // Match the fixture supervisor: exited descendants can await reaping on macOS too.
-        const status = spawnSync('ps', ['-p', String(pid), '-o', 'stat='], {
-          encoding: 'utf8',
-          timeout: 1_000,
-        });
-        if (status.error) {
-          throw status.error;
-        }
-        if (status.status === 1 && !status.stdout.trim() && !status.stderr.trim()) {
-          return false; // The process exited between kill(0) and ps.
-        }
-        if (status.status !== 0) {
-          throw new Error(`Could not inspect fixture process ${pid}: ${status.stderr}`);
-        }
-        return !status.stdout.trim().startsWith('Z');
-      }
-      return true;
-    } catch (error) {
-      if (['ESRCH', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) {
-        return false;
-      }
-      throw error;
+      const { status, signal, pid, error } = spawnSync(process.execPath, args, {
+        stdio: ['ignore', stdout, stderr],
+        timeout: 8_000,
+        killSignal: 'SIGKILL',
+        env: { ...process.env, TMPDIR: state, TMP: state, TEMP: state, ...env },
+      });
+      expect(error).toBeUndefined();
+      return {
+        status,
+        signal,
+        pid,
+        stdout: fs.readFileSync(out, 'utf8'),
+        stderr: fs.readFileSync(err, 'utf8'),
+      };
+    } finally {
+      fs.closeSync(stdout);
+      fs.closeSync(stderr);
     }
   }
 
-  it.each(['--max-old-space-size=128 --max_old_space_size 64', '--max-old-space-size 64'])(
-    'preserves only the last caller heap limit in isolated children (%s)',
-    (heapOptions) => {
-      const expectedHeapLimit = Number(
-        execFileSync(
-          process.execPath,
-          [
-            '--max-old-space-size=64',
-            '-p',
-            'require("node:v8").getHeapStatistics().heap_size_limit',
-          ],
-          { encoding: 'utf8' },
-        ),
-      );
-      const { root, temporary } = prepareConsumer('');
-      const fixture = path.join(root, 'heap-limit.mjs');
-      fs.writeFileSync(
-        fixture,
-        `import assert from 'node:assert/strict';
-import { getHeapStatistics } from 'node:v8';
-if (process.argv[2] === '--child') {
-  assert.equal(process.env.NODE_OPTIONS, '--max-old-space-size=64');
-  assert.equal(getHeapStatistics().heap_size_limit, ${expectedHeapLimit});
-  console.log('isolated-heap-limit-sentinel');
-} else {
-  process.env.NODE_OPTIONS = ${JSON.stringify(`${heapOptions} --require ./must-not-load.cjs`)};
-  const { runIsolated } = await import('./isolated.mjs');
-  await runIsolated(import.meta.url, { label: 'heap-limit', timeoutMs: 1500 });
-}
-`,
-      );
-      const result = spawnSync(process.execPath, [fixture], {
-        encoding: 'utf8',
-        timeout: 5_000,
-        env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
-      });
-      expect(result.error).toBeUndefined();
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain('isolated-heap-limit-sentinel');
-      expect(fs.readdirSync(temporary)).toEqual([]);
-    },
-  );
+  function runScript(source: string) {
+    return supervise([write('fixture.mjs', source)]);
+  }
 
-  async function killRecordedProcesses(files: string[]) {
-    for (const file of files) {
+  afterEach(async () => {
+    for (const file of [leader, descendant]) {
       if (!fs.existsSync(file)) {
         continue;
       }
@@ -433,270 +354,198 @@ if (process.argv[2] === '--child') {
         });
       }
     }
+  });
+
+  function recordedPids(supervisor: number, files: string[]) {
+    const pids = files.map((file) => Number(fs.readFileSync(file, 'utf8')));
+    for (const pid of pids) {
+      expect(Number.isInteger(pid) && pid > 0).toBe(true);
+    }
+    expect(new Set([process.pid, supervisor, ...pids]).size).toBe(2 + pids.length);
+    return pids;
   }
 
-  it('preserves loader paths, isolates credentials, and cleans state when a native child fails', () => {
-    const loaderPath = process.env.LD_LIBRARY_PATH || 'artifact-loader-path';
-    const { temporary, nativeDir, fixture } = prepareConsumer(
-      `require('node:assert/strict').equal(process.env.LD_LIBRARY_PATH, ${JSON.stringify(loaderPath)});
-require('node:assert/strict').equal(process.env.OPENAI_API_KEY, undefined);
-throw new Error('artifact-native-binding-sentinel');`,
-    );
-    const result = spawnSync(process.execPath, [fixture], {
-      encoding: 'utf8',
-      timeout: 8_000,
-      env: {
-        ...process.env,
-        TMPDIR: temporary,
-        TMP: temporary,
-        TEMP: temporary,
-        LD_LIBRARY_PATH: loaderPath,
-        OPENAI_API_KEY: 'fixture-key',
-      },
+  async function expectStopped(supervisor: number, files: string[]) {
+    const pids = recordedPids(supervisor, files);
+    await vi.waitFor(() => expect(pids.filter(processIsRunning)).toEqual([]), {
+      timeout: 1_000,
+      interval: 20,
     });
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain('artifact-native-binding-sentinel');
-    expect(Number(fs.readFileSync(path.join(nativeDir, 'native-pid'), 'utf8'))).not.toBe(
-      result.pid,
-    );
-    expect(fs.readdirSync(temporary)).toEqual([]);
-  });
+  }
 
-  it('removes owned state and signal listeners after a successful child exits', () => {
-    const { root, temporary } = prepareConsumer('');
-    const fixture = path.join(root, 'success.mjs');
-    fs.writeFileSync(
-      fixture,
-      `import assert from 'node:assert/strict';
-import { runIsolated } from './isolated.mjs';
-if (process.argv[2] !== '--child') {
-  const signals = ['SIGINT', 'SIGTERM'];
-  const before = signals.map((signal) => process.listenerCount(signal));
-  await runIsolated(import.meta.url, { label: 'success' });
-  assert.deepEqual(signals.map((signal) => process.listenerCount(signal)), before);
-}
-`,
+  function expectRetained(diagnostic: string) {
+    const retained = fs.readdirSync(state);
+    expect(retained).toHaveLength(1);
+    expect(diagnostic).toContain(retained[0]);
+    expect(fs.readFileSync(path.join(state, retained[0], 'owner'))).toEqual(
+      fs.readFileSync(leader),
     );
-    const result = spawnSync(process.execPath, [fixture], {
-      encoding: 'utf8',
-      timeout: 8_000,
-      env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-    expect(fs.readdirSync(temporary)).toEqual([]);
-  });
+  }
 
-  it.each(['spawn', 'env'] as const)(
-    'removes owned state and signal listeners when %s throws during startup',
-    (failure) => {
-      const { root, temporary } = prepareConsumer('');
-      const fixture = path.join(root, 'startup-failure.mjs');
-      fs.writeFileSync(
-        fixture,
-        `import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
-const failure = new Error('injected-startup-failure');
-if (${JSON.stringify(failure)} === 'spawn') {
-  childProcess.spawn = () => { throw failure; };
-  syncBuiltinESMExports();
+  it.each([
+    ['--max-old-space-size=128 --max_old_space_size 64', 64],
+    ['--max-old-space-size 96', 96],
+    ['--max-old-space-size=128', 128],
+  ] as const)(
+    'forwards only the last caller heap limit to isolated children (%s)',
+    (options, limit) => {
+      const size = 'require("node:v8").getHeapStatistics().heap_size_limit';
+      const expected = execFileSync(
+        process.execPath,
+        [`--max-old-space-size=${limit}`, '-p', size],
+        { encoding: 'utf8' },
+      ).trim();
+      const result = runScript(`
+import { execFileSync } from 'node:child_process';
+import { getHeapStatistics } from 'node:v8';
+if (process.argv[2] === '--child') {
+  const nested = execFileSync(process.execPath, ['-p', '${size}'], { encoding: 'utf8' });
+  console.log('heap', getHeapStatistics().heap_size_limit, nested.trim());
+} else {
+  process.env.NODE_OPTIONS = '${options} --require ./must-not-load.cjs';
+  const { runIsolated } = await import('./isolated.mjs');
+  await runIsolated(import.meta.url, { label: 'heap-limit' });
 }
-const { runIsolated } = await import('./isolated.mjs');
-const signals = ['SIGINT', 'SIGTERM'];
-const before = signals.map((signal) => process.listenerCount(signal));
-await assert.rejects(runIsolated(import.meta.url, {
-  label: 'startup-failure',
-  env: () => {
-    if (${JSON.stringify(failure)} === 'env') throw failure;
-    return {};
-  },
-}), (error) => error === failure);
-assert.deepEqual(signals.map((signal) => process.listenerCount(signal)), before);
-`,
-      );
-      const result = spawnSync(process.execPath, [fixture], {
-        encoding: 'utf8',
-        timeout: 8_000,
-        env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
-      });
-      expect(result.error).toBeUndefined();
+`);
       expect(result.status, result.stderr).toBe(0);
-      expect(fs.readdirSync(temporary)).toEqual([]);
+      expect(result.stdout.split(/\r?\n/)).toContain(`heap ${expected} ${expected}`);
+      expect(fs.readdirSync(state)).toEqual([]);
     },
   );
 
-  it.each(['success', 'throw', 'exit-code', 'abrupt', 'lingering'] as const)(
+  it('preserves loader paths, isolates credentials, and cleans state when a native child fails', async () => {
+    const loader = process.env.LD_LIBRARY_PATH || 'artifact-loader-path';
+    const fixture = migration(`
+require('node:assert/strict').equal(process.env.LD_LIBRARY_PATH, ${JSON.stringify(loader)});
+require('node:assert/strict').equal(process.env.OPENAI_API_KEY, undefined);
+throw new Error('artifact-native-binding-sentinel');
+`);
+    const result = supervise([fixture], { LD_LIBRARY_PATH: loader, OPENAI_API_KEY: 'fixture-key' });
+    expect(result.status).toBeGreaterThan(0);
+    expect(result.stderr).toContain('artifact-native-binding-sentinel');
+    await expectStopped(result.pid, [leader]);
+    expect(fs.readdirSync(state)).toEqual([]);
+  });
+
+  it('restores existing signal handlers and removes state after completion and startup failures', () => {
+    const result = runScript(`
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import { runIsolated } from './isolated.mjs';
+if (process.argv[2] !== '--child') {
+  const signals = ['SIGINT', 'SIGTERM'];
+  for (const signal of signals) process.on(signal, () => {});
+  const listeners = () => signals.map(signal => process.listeners(signal));
+  const before = listeners();
+  const assertClean = () => {
+    assert.deepEqual(listeners(), before);
+    assert.deepEqual(fs.readdirSync(os.tmpdir()), []);
+  };
+  const run = options => runIsolated(import.meta.url, { label: 'listeners', ...options });
+  await run();
+  assertClean();
+  const failure = new Error('environment failed');
+  await assert.rejects(run({ env() { throw failure; } }), error => error === failure);
+  assertClean();
+  // A NUL in argv makes the real Node spawn throw synchronously.
+  await assert.rejects(run({ args: [String.fromCharCode(0)] }), { code: 'ERR_INVALID_ARG_VALUE' });
+  assertClean();
+}
+`);
+    expect(result.status, result.stderr).toBe(0);
+  });
+
+  it.each([
+    ['success', '', ''],
+    ['throw', "throw new Error('completion-error-sentinel')", 'completion-error-sentinel'],
+    ['exit-code', 'process.exitCode = 7', 'Installed completion check failed (7)'],
+    ['abrupt', 'process.exit(9)', 'Retained completion state after termination failure'],
+    [
+      'lingering',
+      'setInterval(() => {}, 1000)',
+      'Installed completion check timed out after 1500ms',
+    ],
+  ])(
     'supervises detached descendants through fixture completion (%s)',
-    async (mode) => {
-      const { root, temporary, nativeDir } = prepareConsumer('');
-      const fixture = path.join(root, 'completion.mjs');
-      const pidFiles = ['native-pid', 'descendant-pid'].map((name) => path.join(nativeDir, name));
-      fs.writeFileSync(
-        fixture,
-        `import assert from 'node:assert/strict';
+    async (mode, action, diagnostic) => {
+      const result = runScript(`
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runIsolated } from './isolated.mjs';
 if (process.argv[2] === '--child') {
   assert.deepEqual(process.argv.slice(4), ['argument with spaces']);
-  fs.writeFileSync(${JSON.stringify(pidFiles[0])}, String(process.pid));
-  spawn(process.execPath, ['-e', ${JSON.stringify(`require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000);`)}, ${JSON.stringify(pidFiles[1])}], {
-    stdio: 'ignore', detached: true,
-  }).unref();
-  while (!fs.existsSync(${JSON.stringify(pidFiles[1])})) await delay(10);
-  if (${JSON.stringify(mode)} === 'throw') throw new Error('completion-error-sentinel');
-  if (${JSON.stringify(mode)} === 'exit-code') process.exitCode = 7;
-  if (${JSON.stringify(mode)} === 'abrupt') process.exit(9);
-  if (${JSON.stringify(mode)} === 'lingering') setInterval(() => {}, 1000);
+  ${recordLeader()}
+  ${spawnDescendant('detached')}
+  while (!fs.existsSync(${JSON.stringify(descendant)})) await delay(10);
+  ${action}
 } else {
   await runIsolated(import.meta.url, {
     label: 'completion', args: ['argument with spaces'], timeoutMs: 1500,
   });
 }
-`,
-      );
-      try {
-        const result = spawnSync(process.execPath, [fixture], {
-          encoding: 'utf8',
-          timeout: 8_000,
-          killSignal: 'SIGKILL',
-          env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
-        });
-        expect(result.error).toBeUndefined();
-        expect(result.status).not.toBeNull();
-        if (mode === 'success') {
-          expect(result.status, result.stderr).toBe(0);
-        } else {
-          expect(result.status).not.toBe(0);
-        }
-        if (mode === 'throw') {
-          expect(result.stderr).toContain('completion-error-sentinel');
-        } else if (mode === 'exit-code') {
-          expect(result.stderr).toContain('Installed completion check failed (7)');
-        } else if (mode === 'lingering') {
-          expect(result.stderr).toContain('Installed completion check timed out after 1500ms');
-        }
-        const pids = pidFiles.map((file) => Number(fs.readFileSync(file, 'utf8')));
-        expect(new Set([result.pid, ...pids]).size).toBe(3);
-        if (mode === 'abrupt') {
-          expect(result.stderr).toContain('Retained completion state after termination failure');
-          expect(fs.readdirSync(temporary)).toHaveLength(1);
-        } else {
-          await vi.waitFor(() => expect(pids.filter(processIsRunning)).toEqual([]), {
-            timeout: 1_000,
-            interval: 20,
-          });
-          expect(fs.readdirSync(temporary)).toEqual([]);
-        }
-      } finally {
-        await killRecordedProcesses(pidFiles);
+`);
+      if (mode === 'success') {
+        expect(result.status, result.stderr).toBe(0);
+      } else {
+        expect(result.status).toBeGreaterThan(0);
+        expect(result.stderr).toContain(diagnostic);
+      }
+      if (mode === 'abrupt') {
+        recordedPids(result.pid, [leader, descendant]);
+        expectRetained(result.stderr);
+      } else {
+        await expectStopped(result.pid, [leader, descendant]);
+        expect(fs.readdirSync(state)).toEqual([]);
       }
     },
   );
 
-  it.each(['none', 'inherited', 'detached'] as const)(
-    'terminates a stalled native check and cleans owned state (descendant: %s)',
+  it.each(['inherited', 'detached'] as const)(
+    'terminates a stalled migration and its %s descendant',
     async (mode) => {
-      const timeoutMs = 1_500;
-      const descendant = `require('node:fs').writeFileSync(process.argv[1], String(process.pid));
-setInterval(() => {}, 1000);`;
-      const { root, temporary, nativeDir, fixture } = prepareConsumer(
-        mode === 'detached'
-          ? `require('node:child_process').spawn(process.execPath,
-['-e', ${JSON.stringify(descendant)}, __dirname + '/descendant-pid'], {
-  stdio: 'ignore', detached: true,
-}).unref();
-Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);`
-          : mode === 'inherited'
-            ? `require('node:child_process').spawnSync(process.execPath,
-['-e', ${JSON.stringify(descendant)}, __dirname + '/descendant-pid'], { stdio: 'inherit' });`
-            : 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);',
-      );
-      const pidFiles = ['native-pid', ...(mode === 'none' ? [] : ['descendant-pid'])].map((name) =>
-        path.join(nativeDir, name),
-      );
-      const output = path.join(root, 'supervisor.log');
-      const descriptor = fs.openSync(output, 'w');
-      try {
-        // File descriptors prevent orphaned inherited pipes from hanging the outer watchdog.
-        const result = spawnSync(process.execPath, [fixture, '--timeout-ms', String(timeoutMs)], {
-          stdio: ['ignore', descriptor, descriptor],
-          timeout: 8_000,
-          killSignal: 'SIGKILL',
-          env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
-        });
-        expect(result.error).toBeUndefined();
-        expect(result.status).not.toBeNull();
-        expect(result.status).not.toBe(0);
-        expect(fs.readFileSync(output, 'utf8')).toContain(
-          `Installed migration check timed out after ${timeoutMs}ms`,
-        );
-        const pids = pidFiles.map((file) => Number(fs.readFileSync(file, 'utf8')));
-        expect(new Set([result.pid, ...pids]).size).toBe(pids.length + 1);
-        for (const pid of pids) {
-          expect(Number.isInteger(pid) && pid > 0 && pid !== process.pid).toBe(true);
-        }
-        await vi.waitFor(() => expect(pids.filter(processIsRunning)).toEqual([]), {
-          timeout: 1_000,
-          interval: 20,
-        });
-        expect(fs.readdirSync(temporary)).toEqual([]);
-      } finally {
-        fs.closeSync(descriptor);
-        await killRecordedProcesses(pidFiles);
-      }
+      const native = `${spawnDescendant(mode)}\n${stall}`;
+      const result = supervise([migration(native), '--timeout-ms', '1500']);
+      expect(result.status).toBeGreaterThan(0);
+      expect(result.stderr).toContain('Installed migration check timed out after 1500ms');
+      await expectStopped(result.pid, [leader, descendant]);
+      expect(fs.readdirSync(state)).toEqual([]);
     },
   );
 
   it.runIf(process.platform !== 'win32').each([
-    { signal: 'SIGINT', detached: false, duringSpawn: false },
-    { signal: 'SIGTERM', detached: false, duringSpawn: false },
-    { signal: 'SIGINT', detached: true, duringSpawn: false },
-    { signal: 'SIGTERM', detached: true, duringSpawn: false },
-    { signal: 'SIGINT', detached: true, duringSpawn: true },
-    { signal: 'SIGTERM', detached: true, duringSpawn: true },
-  ] as const)(
-    'terminates owned processes and cleans state on $signal (detached: $detached, during spawn: $duringSpawn)',
-    async ({ signal, detached, duringSpawn }) => {
-      const descendant = `require('node:fs').writeFileSync(process.argv[1], String(process.pid));
-setInterval(() => {}, 1000);`;
-      const { root, temporary, nativeDir, fixture } = prepareConsumer(
-        `require('node:child_process').spawn(process.execPath,
-['-e', ${JSON.stringify(descendant)}, __dirname + '/descendant-pid'], {
-  stdio: 'ignore', detached: ${detached},
-}).unref();
-Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);`,
-      );
-      const pidFiles = ['native-pid', 'descendant-pid'].map((name) => path.join(nativeDir, name));
-      const preload = path.join(root, 'delayed-signal.mjs');
-      fs.writeFileSync(
-        preload,
-        `import childProcess from 'node:child_process';
+    ['SIGINT', 'during spawn'],
+    ['SIGTERM', 'during spawn'],
+    ['SIGINT', 'after spawn'],
+    ['SIGTERM', 'after spawn'],
+  ])('cleans up detached children and exits on %s %s', async (signal, timing) => {
+    const fixture = migration(`${spawnDescendant('detached')}\n${stall}`);
+    const preload = write(
+      'cancel.mjs',
+      `
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-const originalKill = process.kill;
-process.kill = function (pid, signal) {
+const ready = () => fs.existsSync(${JSON.stringify(descendant)});
+const kill = process.kill.bind(process);
+const cancel = () => kill(process.pid, '${signal}');
+// Delay redelivery to catch a supervisor exiting on its pending promise before the signal.
+process.kill = (pid, signal) => {
   if (pid === process.pid && ['SIGINT', 'SIGTERM'].includes(signal)) {
-    setTimeout(() => originalKill.call(process, pid, signal), 50).unref();
+    setTimeout(() => kill(pid, signal), 50).unref();
     return true;
   }
-  return originalKill.call(process, pid, signal);
+  return kill(pid, signal);
 };
-if (${duringSpawn}) {
-  const originalSpawn = childProcess.spawn;
-  childProcess.spawn = function (...args) {
-    const child = originalSpawn.apply(this, args);
-    if (args[1]?.includes('--fixture-child')) {
-      const deadline = Date.now() + 3_000;
-      while (!${JSON.stringify(pidFiles)}.every((file) => fs.existsSync(file))) {
-        if (Date.now() >= deadline) throw new Error('Fixture children did not start');
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-      }
-      // Deliver cancellation after real children start, before spawn returns to the supervisor.
-      originalKill.call(process, process.pid, ${JSON.stringify(signal)});
-    }
+if ('${timing}' === 'during spawn') {
+  const spawn = childProcess.spawn;
+  childProcess.spawn = (...args) => {
+    const child = spawn(...args);
+    // Deliver cancellation after the children start, before spawn returns to the supervisor.
+    while (!ready()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    cancel();
     return child;
   };
   // Discovery succeeds, then the first post-kill process scan times out.
@@ -709,68 +558,39 @@ if (${duringSpawn}) {
     return execFileSync(file, ...args);
   };
   syncBuiltinESMExports();
-}`,
-      );
-      const output = path.join(root, 'supervisor.log');
-      const descriptor = fs.openSync(output, 'w');
-      // The preload delays only the supervisor's self-signal, never its child's cleanup.
-      const supervisor = spawn(
-        process.execPath,
-        ['--import', pathToFileURL(preload).href, fixture],
-        {
-          stdio: ['ignore', descriptor, descriptor],
-          timeout: 8_000,
-          killSignal: 'SIGKILL',
-          env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
-        },
-      );
-      const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-        (resolve, reject) => {
-          supervisor.once('error', reject);
-          supervisor.once('close', (code, signal) => resolve({ code, signal }));
-        },
-      );
-      try {
-        await vi.waitFor(() => expect(pidFiles.every((file) => fs.existsSync(file))).toBe(true), {
-          timeout: 3_000,
-          interval: 20,
-        });
-        if (!duringSpawn) {
-          expect(supervisor.kill(signal)).toBe(true);
-        }
-        const result = await closed;
-        expect(result, fs.readFileSync(output, 'utf8')).toEqual({ code: null, signal });
-        const pids = pidFiles.map((file) => Number(fs.readFileSync(file, 'utf8')));
-        await vi.waitFor(() => expect(pids.filter(processIsRunning)).toEqual([]), {
-          timeout: 1_000,
-          interval: 20,
-        });
-        expect(fs.readdirSync(temporary)).toEqual([]);
-      } finally {
-        supervisor.kill('SIGKILL');
-        await closed;
-        fs.closeSync(descriptor);
-        await killRecordedProcesses(pidFiles);
-      }
-    },
-  );
+} else {
+  const timer = setInterval(() => {
+    if (ready()) {
+      clearInterval(timer);
+      cancel();
+    }
+  }, 20);
+  timer.unref();
+}
+`,
+    );
+    const result = supervise(['--import', pathToFileURL(preload).href, fixture]);
+    expect(result.signal, result.stderr).toBe(signal);
+    await expectStopped(result.pid, [leader, descendant]);
+    expect(fs.readdirSync(state)).toEqual([]);
+  });
 
   it('retains owned state when best-effort kill emits a synchronous error after tree termination fails', async () => {
-    const { root, temporary, nativeDir, fixture } = prepareConsumer(
-      'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);',
-    );
-    const preload = path.join(root, 'kill-failure.mjs');
-    fs.writeFileSync(
-      preload,
+    const preload = write(
+      'kill-failure.mjs',
       `import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-const failure = () => Object.assign(new Error('injected-tree-kill-failure'), { code: 'EPERM' });
-const originalProcessKill = process.kill;
-process.kill = function (pid, signal) {
-  if (pid < 0) throw failure();
-  return originalProcessKill.call(process, pid, signal);
+const denied = Object.assign(new Error('injected-tree-kill-failure'), { code: 'EPERM' });
+const kill = process.kill.bind(process);
+process.kill = (pid, signal) => {
+  if (pid < 0) throw denied;
+  return kill(pid, signal);
 };
-childProcess.execFileSync = () => { throw failure(); };
+const exec = childProcess.execFileSync;
+childProcess.execFileSync = (command, ...args) => {
+  if (command === 'ps') return exec(command, ...args);
+  throw denied;
+};
 syncBuiltinESMExports();
 const originalChildKill = childProcess.ChildProcess.prototype.kill;
 childProcess.ChildProcess.prototype.kill = function (signal) {
@@ -780,43 +600,18 @@ childProcess.ChildProcess.prototype.kill = function (signal) {
   return result;
 };`,
     );
-    const output = path.join(root, 'supervisor.log');
-    const descriptor = fs.openSync(output, 'w');
-    const pidFile = path.join(nativeDir, 'native-pid');
-    try {
-      // --import applies only to this supervisor; its child receives no preload arguments.
-      const result = spawnSync(
-        process.execPath,
-        ['--import', pathToFileURL(preload).href, fixture, '--timeout-ms', '1500'],
-        {
-          stdio: ['ignore', descriptor, descriptor],
-          timeout: 8_000,
-          killSignal: 'SIGKILL',
-          env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
-        },
-      );
-      expect(result.error).toBeUndefined();
-      expect(result.status).not.toBeNull();
-      expect(result.status).not.toBe(0);
-      const diagnostic = fs.readFileSync(output, 'utf8');
-      expect(diagnostic).toContain('injected-synchronous-child-kill-error');
-      expect(diagnostic).toContain('Could not confirm termination of fixture process tree');
-      expect(diagnostic).toContain('Retained migration state after termination failure');
-      const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-      expect(Number.isInteger(pid) && pid > 0 && pid !== process.pid && pid !== result.pid).toBe(
-        true,
-      );
-      await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), {
-        timeout: 1_000,
-        interval: 20,
-      });
-      const retained = fs.readdirSync(temporary);
-      expect(retained).toHaveLength(1);
-      expect(retained[0]).toMatch(/^promptfoo-artifact-migration-/);
-      expect(fs.statSync(path.join(temporary, retained[0])).isDirectory()).toBe(true);
-    } finally {
-      fs.closeSync(descriptor);
-      await killRecordedProcesses([pidFile]);
-    }
+    const result = supervise([
+      '--import',
+      pathToFileURL(preload).href,
+      migration(stall),
+      '--timeout-ms',
+      '1500',
+    ]);
+    expect(result.status).toBeGreaterThan(0);
+    expect(result.stderr).toContain('injected-synchronous-child-kill-error');
+    expect(result.stderr).toContain('Could not confirm termination of fixture process tree');
+    expect(result.stderr).toContain('Retained migration state after termination failure');
+    await expectStopped(result.pid, [leader]);
+    expectRetained(result.stderr);
   });
 });
