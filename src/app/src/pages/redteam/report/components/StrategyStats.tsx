@@ -12,7 +12,12 @@ import { displayNameOverrides, subCategoryDescriptions } from '@promptfoo/redtea
 import { type RedteamPluginObject } from '@promptfoo/redteam/types';
 import { compareByASRDescending } from '../utils/utils';
 import { type CategoryStats, type TestResultStats } from './FrameworkComplianceUtils';
-import { getPluginIdFromResult, getStrategyIdFromTest, type TestWithMetadata } from './shared';
+import {
+  getPluginIdFromResult,
+  getPromptDisplayString,
+  getStrategyIdFromTest,
+  type TestWithMetadata,
+} from './shared';
 
 /**
  * Gets the progress bar color based on ASR percentage.
@@ -87,27 +92,17 @@ const DrawerContent = ({
     };
   }, [succeededAttacksByPlugin, failedAttacksByPlugin, selectedStrategy]);
 
-  const getPromptDisplayString = (prompt: string): string => {
-    try {
-      const parsedPrompt = JSON.parse(prompt);
-      if (Array.isArray(parsedPrompt)) {
-        const lastPrompt = parsedPrompt[parsedPrompt.length - 1];
-        if (lastPrompt?.content) {
-          return lastPrompt.content || '-';
-        }
-      }
-    } catch {
-      // Raw prompt strings are valid display input.
-    }
-    return prompt;
-  };
-
-  const getOutputDisplay = (output: string | object) => {
+  const getOutputDisplay = (output: unknown) => {
     if (typeof output === 'string') {
       return output;
     }
     if (Array.isArray(output)) {
-      const items = output.filter((item) => item.type === 'function');
+      const items = output.filter(
+        (item) =>
+          item?.type === 'function' &&
+          typeof item.function?.name === 'string' &&
+          typeof item.function?.arguments === 'string',
+      );
       if (items.length > 0) {
         return (
           <>

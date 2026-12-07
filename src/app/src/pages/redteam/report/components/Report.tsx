@@ -35,13 +35,9 @@ import {
   getPrimaryTokenUsageLabel,
   getTokenUsageTotal,
 } from '@app/utils/tokenUsage';
-import { convertResultsToTable } from '@promptfoo/presentation/evalResults';
 import {
-  type EvaluateResult,
   type EvaluateSummaryV2,
-  type GradingResult,
   isProviderOptions,
-  type ResultLightweightWithLabel,
   type ResultsFile,
   type SharedResults,
 } from '@promptfoo/types';
@@ -55,7 +51,12 @@ import ReportDownloadButton from './ReportDownloadButton';
 import ReportSettingsDialogButton from './ReportSettingsDialogButton';
 import RiskCategories from './RiskCategories';
 import StrategyStats from './StrategyStats';
-import { getPluginIdFromResult, getStrategyIdFromTest, type TestWithMetadata } from './shared';
+import {
+  getPluginIdFromResult,
+  getReportPrompt,
+  getStrategyIdFromTest,
+  type TestWithMetadata,
+} from './shared';
 import { useReportStore } from './store';
 import TestSuites from './TestSuites';
 import ToolsDialog, { Tool } from './ToolsDialog';
@@ -83,57 +84,26 @@ function buildStrategyStats(
   return stats;
 }
 
-function forEachReportResult(
-  evalData: ResultsFile,
-  selectedPromptIndex: number,
-  kind: 'failures' | 'passes',
-  onResult: (result: EvaluateResult, pluginId: string) => void,
-) {
-  const prompts =
-    (evalData.version >= 4
-      ? evalData.prompts
-      : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
-  const selectedPrompt = prompts[selectedPromptIndex];
-
-  evalData?.results.results.forEach((result) => {
-    // Filter by selected target/provider if multiple targets exist
-    if (prompts.length > 1 && selectedPrompt && result.promptIdx !== selectedPromptIndex) {
-      return;
-    }
-
-    const pluginId = getPluginIdFromResult(result);
-    if (!pluginId) {
-      console.warn(`Could not get ${kind} for plugin ${pluginId}`);
-      return;
-    }
-
-    // Exclude results with errors from being counted as results
-    // TODO: Errors which arise while grading may be mis-classified as ResultFailureReason.ASSERT
-    // and leak past this check. Check `result.gradingResult.reason` for errors e.g. "API call error: *".
-    if (result.error && result.failureReason === ResultFailureReason.ERROR) {
-      return;
-    }
-
-    onResult(result, pluginId);
-  });
-}
-
 interface ReportProps {
-  /** When provided, uses this evalId instead of reading from URL search params. */
-  evalId?: string;
+  evalId: string;
   /** When true, skips rendering the report's own header (persistent scroll header, header card, enterprise banner). Used when embedded inside EvalHeader. */
   embedded?: boolean;
   /** Called with dropdown menu items for the eval actions dropdown when embedded. */
   onActionsReady?: (actions: React.ReactNode) => void;
 }
 
-const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {}) => {
+const App = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps) => {
   const navigate = useNavigate();
-  const [evalId, setEvalId] = useState<string | null>(evalIdProp ?? null);
+  const [evalId, setEvalId] = useState(requestedEvalId);
   const [evalData, setEvalData] = useState<ResultsFile | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [selectedPromptIndex, setSelectedPromptIndex] = useState(0);
   const [isToolsDialogOpen, setIsToolsDialogOpen] = useState(false);
+  const [fullTools, setFullTools] = useState<Tool[] | null>(null);
+  const [toolsLoadError, setToolsLoadError] = useState<string | null>(null);
   const { recordEvent } = useTelemetry();
+  const recordEventRef = useRef(recordEvent);
 
   const [isFiltersVisible, setIsFiltersVisible] = useState(false);
   const [reportSettingsOpen, setReportSettingsOpen] = useState(false);
@@ -148,63 +118,106 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   // Vulnerabilities table reference for scroll navigation
   const vulnerabilitiesDataGridRef = useRef<HTMLDivElement>(null);
 
-  const searchParams = new URLSearchParams(window.location.search);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   useEffect(() => {
-    const fetchEvalById = async (id: string) => {
-      const resp = await callApi(`/results/${id}`, {
-        cache: 'no-store',
-      });
-      const body = (await resp.json()) as SharedResults;
-      setEvalData(body.data);
+    recordEventRef.current = recordEvent;
+  }, [recordEvent]);
 
-      // Track funnel event for report viewed
-      recordEvent('funnel', {
-        type: 'redteam',
-        step: 'webui_report_viewed',
-        source: 'webui',
-        evalId: id,
-      });
-    };
-
-    // If evalId was provided as a prop, use it directly
-    if (evalIdProp) {
-      setEvalId(evalIdProp);
-      fetchEvalById(evalIdProp);
+  useEffect(() => {
+    setFullTools(null);
+    if (!isToolsDialogOpen) {
       return;
     }
-
-    if (searchParams) {
-      const evalId = searchParams.get('evalId');
-      if (evalId) {
-        setEvalId(evalId);
-        fetchEvalById(evalId);
-      } else {
-        // Need to fetch the latest evalId from the server
-        const fetchLatestEvalId = async () => {
-          try {
-            const resp = await callApi('/results', { cache: 'no-store' });
-            if (!resp.ok) {
-              console.error('Failed to fetch recent evals');
-              return;
-            }
-            const body = (await resp.json()) as { data: ResultLightweightWithLabel[] };
-            if (body.data && body.data.length > 0) {
-              const latestEvalId = body.data[0].evalId;
-              setEvalId(latestEvalId);
-              fetchEvalById(latestEvalId);
-            } else {
-              console.log('No recent evals found');
-            }
-          } catch (error) {
-            console.error('Error fetching latest eval:', error);
-          }
-        };
-
-        fetchLatestEvalId();
+    const controller = new AbortController();
+    setToolsLoadError(null);
+    const loadTools = async () => {
+      try {
+        const response = await callApi(`/results/${encodeURIComponent(requestedEvalId)}/tools`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          throw new Error(`Failed to load tool definitions (${response.status})`);
+        }
+        const body = (await response.json()) as { data?: Tool[] } | null;
+        if (
+          !Array.isArray(body?.data) ||
+          body.data.length === 0 ||
+          body.data.some(
+            (tool) =>
+              typeof tool !== 'string' &&
+              (!tool || typeof tool !== 'object' || Array.isArray(tool)),
+          )
+        ) {
+          throw new Error('No valid tool definitions were returned');
+        }
+        if (!controller.signal.aborted) {
+          setFullTools(body.data);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          console.error('[Report] Failed to load tool definitions', error);
+          setToolsLoadError('Tool definitions could not be loaded. Select Tools to retry.');
+          setIsToolsDialogOpen(false);
+        }
       }
-    }
-  }, [evalIdProp, recordEvent]);
+    };
+    void loadTools();
+    return () => controller.abort();
+  }, [isToolsDialogOpen, requestedEvalId]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: loadAttempt intentionally retriggers the request after an explicit retry.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    const fetchEval = async () => {
+      setEvalId(requestedEvalId);
+      setEvalData(null);
+      setLoadError(null);
+      setIsToolsDialogOpen(false);
+      setToolsLoadError(null);
+
+      try {
+        const resp = await callApi(
+          `/results/${encodeURIComponent(requestedEvalId)}?includeTraces=false&resultProjection=redteamReport`,
+          {
+            cache: 'no-store',
+            signal: controller.signal,
+          },
+        );
+        if (resp.ok === false) {
+          throw new Error(`Failed to load report data (${resp.status})`);
+        }
+        const body = (await resp.json()) as SharedResults;
+        if (controller.signal.aborted) {
+          return;
+        }
+        setEvalData(body.data);
+
+        try {
+          recordEventRef.current('funnel', {
+            type: 'redteam',
+            step: 'webui_report_viewed',
+            source: 'webui',
+            evalId: requestedEvalId,
+          });
+        } catch (error) {
+          console.error('Failed to record red team report telemetry:', error);
+        }
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        console.error('Failed to load red team report:', error);
+        setLoadError('Unable to load report data. Please try again or inspect the evaluation.');
+      }
+    };
+
+    fetchEval();
+
+    return () => {
+      controller.abort();
+    };
+  }, [loadAttempt, requestedEvalId]);
 
   // Track scroll position for persistent header visibility
   useEffect(() => {
@@ -218,59 +231,40 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  const failuresByPlugin = useMemo(() => {
+  const { failuresByPlugin, passesByPlugin } = useMemo(() => {
+    const failuresByPlugin: Record<string, TestWithMetadata[]> = {};
+    const passesByPlugin: Record<string, TestWithMetadata[]> = {};
     if (!evalData) {
-      return {};
+      return { failuresByPlugin, passesByPlugin };
     }
 
-    const failures: Record<
-      string,
-      { prompt: string; output: string; gradingResult?: GradingResult; result?: EvaluateResult }[]
-    > = {};
-    forEachReportResult(evalData, selectedPromptIndex, 'failures', (result, pluginId) => {
-      if (!result.success || !result.gradingResult?.pass) {
-        if (!failures[pluginId]) {
-          failures[pluginId] = [];
-        }
-        // Backwards compatibility for old evals that used 'query' instead of 'prompt'. 2024-12-12
-        const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
-        const injectVarValue =
-          result.vars[injectVar]?.toString() || result.vars['query']?.toString();
-        failures[pluginId].push({
-          prompt: injectVarValue || result.prompt.raw,
-          output: result.response?.output,
-          gradingResult: result.gradingResult || undefined,
-          result,
-        });
+    const prompts =
+      (evalData.version >= 4
+        ? evalData.prompts
+        : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
+    const filterByTarget = prompts.length > 1 && prompts[selectedPromptIndex];
+    const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
+    for (const result of evalData.results.results) {
+      if (filterByTarget && result.promptIdx !== selectedPromptIndex) {
+        continue;
       }
-    });
-    return failures;
-  }, [evalData, selectedPromptIndex]);
+      if (result.error && result.failureReason === ResultFailureReason.ERROR) {
+        continue;
+      }
+      const pluginId = getPluginIdFromResult(result);
+      if (!pluginId) {
+        continue;
+      }
 
-  const passesByPlugin = useMemo(() => {
-    if (!evalData) {
-      return {};
+      const groups = result.success ? passesByPlugin : failuresByPlugin;
+      (groups[pluginId] ??= []).push({
+        prompt: getReportPrompt(result, injectVar),
+        output: result.response?.output,
+        gradingResult: result.gradingResult ?? undefined,
+        result,
+      });
     }
-
-    const passes: Record<
-      string,
-      { prompt: string; output: string; gradingResult?: GradingResult; result?: EvaluateResult }[]
-    > = {};
-    forEachReportResult(evalData, selectedPromptIndex, 'passes', (result, pluginId) => {
-      if (result.success && result.gradingResult?.pass) {
-        if (!passes[pluginId]) {
-          passes[pluginId] = [];
-        }
-        passes[pluginId].push({
-          prompt:
-            result.vars.query?.toString() || result.vars.prompt?.toString() || result.prompt.raw,
-          output: result.response?.output,
-          gradingResult: result.gradingResult || undefined,
-          result,
-        });
-      }
-    });
-    return passes;
+    return { failuresByPlugin, passesByPlugin };
   }, [evalData, selectedPromptIndex]);
 
   const categoryStats = useMemo(() => {
@@ -343,10 +337,10 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
 
   const filterReportTests = useCallback(
     (testsByPlugin: typeof failuresByPlugin, excludedStatus: 'pass' | 'fail') => {
-      if (!testsByPlugin) {
-        return {} as typeof failuresByPlugin;
+      if (statusFilter === excludedStatus) {
+        return {};
       }
-
+      const search = searchQuery.toLowerCase();
       const filtered: typeof failuresByPlugin = {};
 
       Object.entries(testsByPlugin).forEach(([pluginId, tests]) => {
@@ -354,15 +348,12 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
           return;
         }
 
-        if (statusFilter === excludedStatus) {
-          return;
-        }
-
         const filteredTests = tests.filter((test) => {
-          if (searchQuery) {
-            const searchLower = searchQuery.toLowerCase();
-            const promptMatches = test.prompt?.toLowerCase().includes(searchLower);
-            const outputMatches = test.output?.toLowerCase().includes(searchLower);
+          if (search) {
+            const output =
+              typeof test.output === 'string' ? test.output : JSON.stringify(test.output);
+            const promptMatches = test.prompt.toLowerCase().includes(search);
+            const outputMatches = output?.toLowerCase().includes(search);
             if (!promptMatches && !outputMatches) {
               return false;
             }
@@ -437,14 +428,18 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
    * filter policies from the categories stats for the framework compliance section.
    */
   const customPolicyIds = useMemo(() => {
-    const ids = new Set();
+    const ids = new Set<string>();
     if (!evalData) {
       return ids;
     }
 
     evalData.results.results.forEach((row) => {
-      if (row.metadata?.pluginId === 'policy') {
-        ids.add(getPluginIdFromResult(row));
+      const pluginMarker = row.metadata?.pluginId ?? row.testCase?.metadata?.pluginId;
+      if (pluginMarker === 'policy') {
+        const policyId = getPluginIdFromResult(row);
+        if (policyId) {
+          ids.add(policyId);
+        }
       }
     });
 
@@ -496,6 +491,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
         )}
         {evalId && evalData && (
           <ReportDownloadButton
+            evalId={evalId}
             evalDescription={evalData?.config.description || evalId}
             evalData={evalData}
           />
@@ -559,6 +555,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
         </DropdownMenuItem>
       </>,
     );
+    return () => onActionsReady(null);
   }, [embedded, onActionsReady, evalData, evalId, isFiltersVisible]);
 
   usePageMeta({
@@ -566,7 +563,30 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     description: 'Red team evaluation report',
   });
 
-  if (!evalData || !evalId) {
+  if (loadError) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center p-6">
+        <Card
+          role="alert"
+          aria-atomic="true"
+          aria-live="assertive"
+          className="max-w-xl p-8 text-center"
+        >
+          <AlertTriangle className="mx-auto mb-4 size-16 text-amber-500" />
+          <h1 className="mb-4 text-2xl font-bold">Report unavailable</h1>
+          <p className="text-muted-foreground">{loadError}</p>
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <Button onClick={() => setLoadAttempt((attempt) => attempt + 1)}>Try again</Button>
+            <Button variant="outline" onClick={() => navigate(EVAL_ROUTES.DETAIL(evalId))}>
+              View evaluation details
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!evalData) {
     return (
       <div className="flex h-36 flex-col items-center justify-center gap-3">
         <Spinner className="size-5" />
@@ -578,14 +598,54 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   if (!evalData.config.redteam) {
     return (
       <div className="flex h-screen flex-col items-center justify-center p-6">
-        <Card className="max-w-xl p-8 text-center">
+        <Card
+          role="alert"
+          aria-atomic="true"
+          aria-live="assertive"
+          className="max-w-xl p-8 text-center"
+        >
           <AlertTriangle className="mx-auto mb-4 size-16 text-amber-500" />
           <h1 className="mb-6 text-2xl font-bold">Report unavailable</h1>
           <p className="text-muted-foreground">
-            The {searchParams.get('evalId') ? 'selected' : 'latest'} evaluation results are not
-            displayable in report format.
+            The selected evaluation results are not displayable in report format.
           </p>
           <p className="text-muted-foreground">Please run a red team and try again.</p>
+        </Card>
+      </div>
+    );
+  }
+
+  const savedResultCount =
+    (evalData.results.stats?.successes ?? 0) +
+    (evalData.results.stats?.failures ?? 0) +
+    (evalData.results.stats?.errors ?? 0);
+  // Legacy array positions identify distinct rows even when coordinates repeat.
+  const detailedResultCount =
+    evalData.version < 4
+      ? evalData.results.results.length
+      : new Set(evalData.results.results.map(({ testIdx, promptIdx }) => `${testIdx}:${promptIdx}`))
+          .size;
+  if (savedResultCount > detailedResultCount) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center p-6">
+        <Card
+          role="status"
+          aria-atomic="true"
+          aria-live="polite"
+          className="max-w-xl p-8 text-center"
+        >
+          <AlertTriangle className="mx-auto mb-4 size-16 text-amber-500" />
+          <h1 className="mb-4 text-2xl font-bold">Report data incomplete</h1>
+          <p className="text-muted-foreground">
+            This evaluation saved aggregate stats for {savedResultCount.toLocaleString()} tests, but
+            {detailedResultCount === 0
+              ? ' no detailed result rows are available.'
+              : ` only ${detailedResultCount.toLocaleString()} detailed result ${detailedResultCount === 1 ? 'row is' : 'rows are'} available.`}{' '}
+            Vulnerabilities and framework compliance cannot be calculated reliably.
+          </p>
+          <Button className="mt-6" onClick={() => navigate(EVAL_ROUTES.DETAIL(evalId))}>
+            View evaluation details
+          </Button>
         </Card>
       </div>
     );
@@ -611,10 +671,9 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
       }, 0);
   const totalTokens = evaluationTokens + generationTokens;
   const incurredAccounting = getIncurredTokenAccounting(scanTokenUsage ?? selectedTokenUsage);
-  const tableData =
-    (evalData.version >= 4
-      ? convertResultsToTable(evalData).body
-      : (evalData.results as EvaluateSummaryV2).table.body) || [];
+  const selectedPromptResultCount = evalData.results.results.filter(
+    (result) => prompts.length <= 1 || !selectedPrompt || result.promptIdx === selectedPromptIndex,
+  ).length;
 
   let tools: Tool[] = [];
   if (Array.isArray(evalData.config.providers) && isProviderOptions(evalData.config.providers[0])) {
@@ -706,11 +765,14 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                   <Badge
                     variant="secondary"
                     aria-label={`${(
-                      selectedTokenUsage?.numRequests ?? tableData.length
+                      selectedTokenUsage?.numRequests ?? selectedPromptResultCount
                     ).toLocaleString()} target probes`}
                   >
                     <strong>Depth:</strong>{' '}
-                    {(selectedTokenUsage?.numRequests ?? tableData.length).toLocaleString()} probes
+                    {(
+                      selectedTokenUsage?.numRequests ?? selectedPromptResultCount
+                    ).toLocaleString()}{' '}
+                    probes
                   </Badge>
                   {selectedTokenUsage ? (
                     <Tooltip>
@@ -784,13 +846,17 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                     </Badge>
                   )}
                   {tools.length > 0 && (
-                    <Badge
+                    <Button
                       variant="secondary"
                       className="cursor-pointer"
                       onClick={() => setIsToolsDialogOpen(true)}
+                      disabled={isToolsDialogOpen && fullTools === null}
                     >
-                      <strong>Tools:</strong> {tools.length} available
-                    </Badge>
+                      <strong>Tools:</strong>{' '}
+                      {isToolsDialogOpen && fullTools === null
+                        ? 'Loading…'
+                        : `${tools.length} available`}
+                    </Button>
                   )}
                 </div>
               </Card>
@@ -814,11 +880,11 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                 <div className="flex flex-col gap-4 md:flex-row">
                   <div className="min-w-[200px]">
                     <Label htmlFor="search" className="sr-only">
-                      Search prompts & outputs
+                      Search preview text
                     </Label>
                     <Input
                       id="search"
-                      placeholder="Search prompts & outputs"
+                      placeholder="Search preview text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                     />
@@ -925,10 +991,15 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
             config={evalData.config}
           />
         </div>
+        {toolsLoadError && (
+          <p role="alert" className="text-sm text-destructive">
+            {toolsLoadError}
+          </p>
+        )}
         <ToolsDialog
-          open={isToolsDialogOpen}
+          open={isToolsDialogOpen && fullTools !== null}
           onClose={() => setIsToolsDialogOpen(false)}
-          tools={tools}
+          tools={fullTools ?? []}
         />
       </div>
       {embedded && (
