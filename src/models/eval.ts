@@ -109,25 +109,19 @@ export async function insertEval(
   db: EvalInsertDb,
   values: Omit<typeof evalsTable.$inferInsert, 'id'> & { id?: string; createdAt: number },
 ): Promise<string> {
+  const insert = (id: string) => db.insert(evalsTable).values({ ...values, id });
   if (values.id) {
-    await db
-      .insert(evalsTable)
-      .values({ ...values, id: values.id })
-      .run();
+    await insert(values.id).run();
     return values.id;
   }
 
   const createdAt = new Date(values.createdAt);
   for (let attempt = 0; attempt < MAX_EVAL_ID_ATTEMPTS; attempt++) {
     const id = createEvalId(createdAt);
-    const { rowsAffected } = await db
-      .insert(evalsTable)
-      .values({ ...values, id })
-      .onConflictDoNothing({ target: evalsTable.id });
-    if (rowsAffected === 0) {
-      continue;
+    const { rowsAffected } = await insert(id).onConflictDoNothing({ target: evalsTable.id });
+    if (rowsAffected > 0) {
+      return id;
     }
-    return id;
   }
   throw new Error(
     `Could not generate a unique evaluation ID after ${MAX_EVAL_ID_ATTEMPTS} attempts`,

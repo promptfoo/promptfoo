@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { runDbMigrations } from '../../src/migrate';
-import Eval, { createEvalId } from '../../src/models/eval';
+import Eval from '../../src/models/eval';
 import * as ids from '../../src/util/createHash';
 import { deleteAllEvals, writeResultsToDatabase } from '../../src/util/database';
 import { createEvaluateSummaryV2 } from '../factories/eval';
@@ -10,9 +10,7 @@ const next = new Date('2026-01-01T00:00:00.002Z');
 const originalConfig = { description: 'original', tests: [{ vars: { input: 'original' } }] };
 const newConfig = { description: 'new', tests: [{ vars: { input: 'new' } }] };
 
-beforeAll(async () => {
-  await runDbMigrations();
-});
+beforeAll(() => runDbMigrations());
 
 beforeEach(() => {
   vi.spyOn(ids, 'randomSequence')
@@ -62,7 +60,7 @@ it('keeps a copy distinct when its generated ID matches its source', async () =>
 });
 
 it('rejects a duplicate caller-supplied ID without renaming either record', async () => {
-  const opts = { id: createEvalId(first) };
+  const opts = { id: 'requested' };
   await Eval.create(originalConfig, [], opts);
   await expect(Eval.create(newConfig, [], opts)).rejects.toThrow();
   expect(await Eval.getMany()).toMatchObject([{ id: opts.id, config: originalConfig }]);
