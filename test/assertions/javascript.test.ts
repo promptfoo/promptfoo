@@ -478,28 +478,30 @@ describe('JavaScript errors', () => {
   });
 
   it.each(['javascript', 'not-javascript'] as const)(
-    'reads the threshold after %s returns its score',
+    'grades %s against the live threshold after capturing metadata',
     async (type) => {
-      let scored = false;
+      let threshold: number | undefined;
       const result = await runAssertion({
         assertion: {
           type,
           value: () => {
-            scored = true;
+            threshold = 0.7;
             return 0.6;
           },
           get threshold() {
-            if (!scored) {
+            if (threshold === undefined) {
               throw new Error('Threshold is available after scoring');
             }
-            return 0.7;
+            const current = threshold;
+            threshold = 0.5;
+            return current;
           },
         },
         test: {} as AtomicTestCase,
         providerResponse: { output: '' },
       });
       expect(result).toMatchObject({
-        pass: type === 'not-javascript',
+        pass: type === 'javascript',
         score: 0.6,
         assertion: { threshold: 0.7 },
       });
