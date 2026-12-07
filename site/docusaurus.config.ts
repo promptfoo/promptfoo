@@ -9,6 +9,7 @@ import type { Config, Plugin } from '@docusaurus/types';
 
 const lightCodeTheme = themes.github;
 const darkCodeTheme = themes.duotoneDark;
+const agentInstructionFiles = ['AGENTS.md', 'CLAUDE.md'];
 
 /**
  * One instant for the whole build, frozen when this config module is evaluated.
@@ -88,10 +89,7 @@ const config: Config = {
           sidebarCollapsed: false,
           showLastUpdateAuthor: true,
           showLastUpdateTime: true,
-          exclude: [
-            '**/CLAUDE.md', // Exclude Claude Code context files
-            '**/AGENTS.md', // Exclude AI agent instruction files
-          ],
+          exclude: agentInstructionFiles.map((file) => `**/${file}`),
         },
         blog: {
           blogDescription:
@@ -628,7 +626,10 @@ const config: Config = {
               const fullPath = join(dir, entry.name);
               if (entry.isDirectory()) {
                 await getMdFiles(fullPath);
-              } else if (entry.name.endsWith('.md') || entry.name.endsWith('.mdx')) {
+              } else if (
+                !agentInstructionFiles.includes(entry.name) &&
+                (entry.name.endsWith('.md') || entry.name.endsWith('.mdx'))
+              ) {
                 const content = await fsPromises.readFile(fullPath, 'utf8');
                 allMdx.push(content);
               }
