@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event';
 import { load } from 'js-yaml';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import Review from './Review';
+import { localModelTarget } from './Targets/testFixtures';
 import { settings as configStore, editor, resetWizard, wizard } from './Targets/wizardTestutils';
 
 import type { Config } from '../types';
@@ -228,18 +229,7 @@ describe('Run Now', () => {
   it.each(['llamafile', 'text-generation-webui'] as const)(
     'runs the %s target with an explicit credential policy and preserves its editable template',
     async (type) => {
-      const target = {
-        id: 'openai:chat',
-        label: 'Local target',
-        config: {
-          type,
-          model: 'tenant/model:Q4',
-          apiBaseUrl: 'https://local.example.test/v1',
-          apiKeyEnvar: 'LOCAL_MODEL_KEY',
-          useDefaultApiKey: '{{ env.LOCAL_SOURCE }}',
-          stop: ['<end>'],
-        },
-      };
+      const target = localModelTarget(type);
       loadConfig({ target, prompts: ['Hello'] });
       const original = structuredClone(configStore().config);
       render(review());
@@ -284,18 +274,7 @@ describe('Run Now', () => {
   });
 
   it('downloads the edited YAML, runs the local target with those settings and cancels its saved job', async () => {
-    const target = {
-      id: 'openai:chat',
-      label: 'Local target',
-      config: {
-        type: 'vllm' as const,
-        model: 'tenant/model:Q4',
-        apiBaseUrl: 'https://local.example.test/v1',
-        apiKeyEnvar: 'LOCAL_MODEL_KEY',
-        useDefaultApiKey: '{{ env.LOCAL_SOURCE }}',
-        stop: ['<end>'],
-      },
-    };
+    const target = localModelTarget('vllm');
     const user = userEvent.setup();
     const plugin = { id: 'bola', numTests: 17, severity: 'critical' } as const;
     const other = { ...plugin, id: 'bfla' };
