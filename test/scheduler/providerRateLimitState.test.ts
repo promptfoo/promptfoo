@@ -43,6 +43,7 @@ describe('ProviderRateLimitState', () => {
       await first;
       expect(released).toHaveBeenNthCalledWith(1, { rateLimitKey: 'serial', queueDepth: 2 });
       await expect(Promise.all([second, third])).resolves.toEqual(['second', 'third']);
+      expect(released).toHaveBeenCalledTimes(3);
     } finally {
       pool.dispose();
     }
