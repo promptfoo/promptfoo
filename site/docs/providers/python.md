@@ -492,7 +492,7 @@ Python providers use persistent worker processes that stay alive between calls, 
 
 #### Parallelism
 
-Control the number of workers per provider:
+Control the number of workers per provider. Set `workers` to a positive integer; non-numeric, fractional, and non-finite values are rejected before any worker process starts:
 
 ```yaml
 providers:
