@@ -92,30 +92,18 @@ export async function loadFunction<T extends Function>({
 // legitimately start with `/X:` (a directory literally named `X:`) are preserved.
 const WIN32_DRIVE_PREFIX = /^\/[A-Za-z]:[\\/]/;
 
-function filePathFromUrl(fileUrl: string): string {
-  if (!fileUrl.startsWith('file://')) {
-    throw new Error('URL must start with file://');
-  }
-
-  const filePath = fileUrl.slice('file://'.length);
+function normalizeFilePath(filePath: string): string {
   if (process.platform === 'win32' && WIN32_DRIVE_PREFIX.test(filePath)) {
     return filePath.slice(1);
   }
   return filePath;
 }
 
-/** Resolve the file and optional method before dispatching an assertion to its interpreter. */
-export function resolveAssertionFileUrl(fileUrl: string, basePath: string) {
-  const reference = filePathFromUrl(fileUrl);
-  // On Windows the root can include a drive colon, as in C:\graders\check.cjs:grade.
-  const colonIndex = reference.indexOf(':', path.parse(reference).root.length);
-  if (colonIndex === -1) {
-    return { filePath: path.resolve(basePath, reference) };
-  }
-  return {
-    filePath: path.resolve(basePath, reference.slice(0, colonIndex)),
-    functionName: reference.slice(colonIndex + 1),
-  };
+/** Gets the local path, preserving any export selector for the caller. */
+export function localFilePath(reference: string): string {
+  return reference.startsWith('file://')
+    ? normalizeFilePath(reference.slice('file://'.length))
+    : reference;
 }
 
 /**
@@ -140,7 +128,11 @@ export function resolveAssertionFileUrl(fileUrl: string, basePath: string) {
  * @throws If `fileUrl` does not start with `file://`.
  */
 export function parseFileUrl(fileUrl: string): { filePath: string; functionName?: string } {
-  const urlWithoutProtocol = filePathFromUrl(fileUrl);
+  if (!fileUrl.startsWith('file://')) {
+    throw new Error('URL must start with file://');
+  }
+
+  const urlWithoutProtocol = fileUrl.slice('file://'.length);
   const lastColonIndex = urlWithoutProtocol.lastIndexOf(':');
 
   if (lastColonIndex > 1) {
@@ -150,18 +142,18 @@ export function parseFileUrl(fileUrl: string): { filePath: string; functionName?
     // colons that are part of a valid file or directory name on POSIX systems.
     if (!isJavascriptFile(candidateFilePath) && !candidateFilePath.endsWith('.py')) {
       return {
-        filePath: urlWithoutProtocol,
+        filePath: normalizeFilePath(urlWithoutProtocol),
       };
     }
 
     return {
-      filePath: candidateFilePath,
+      filePath: normalizeFilePath(candidateFilePath),
       functionName: urlWithoutProtocol.slice(lastColonIndex + 1),
     };
   }
 
   return {
-    filePath: urlWithoutProtocol,
+    filePath: normalizeFilePath(urlWithoutProtocol),
   };
 }
 
