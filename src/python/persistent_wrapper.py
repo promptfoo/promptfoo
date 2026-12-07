@@ -180,7 +180,8 @@ def call_method(method_callable, args):
         async def resolve_result():
             return await result
 
-        return asyncio.run(resolve_result())
+        # Reuse the native async dispatch so adapters share its event-loop policy.
+        return call_method(resolve_result, [])
     return result
 
 
