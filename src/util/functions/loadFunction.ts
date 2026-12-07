@@ -87,6 +87,24 @@ export async function loadFunction<T extends Function>({
   }
 }
 
+/** Resolve the file and optional method before dispatching an assertion to its interpreter. */
+export function resolveAssertionFileUrl(fileUrl: string, basePath: string) {
+  const reference = localFilePath(fileUrl);
+  // Skip the drive colon on Windows before looking for an export selector.
+  const separator = reference.indexOf(':', path.parse(reference).root.length);
+  const script = separator === -1 ? reference : reference.slice(0, separator);
+  const functionName = separator === -1 ? undefined : reference.slice(separator + 1);
+  const filePath = path.resolve(basePath, script);
+  const language = isJavascriptFile(filePath)
+    ? 'javascript'
+    : filePath.endsWith('.py')
+      ? 'python'
+      : filePath.endsWith('.rb')
+        ? 'ruby'
+        : undefined;
+  return { filePath, functionName, language };
+}
+
 // Matches the leading slash + Windows drive prefix from canonical `file:///C:/...`
 // URLs (e.g. `/C:/` or `/C:\`). Only stripped on Windows so POSIX paths that
 // legitimately start with `/X:` (a directory literally named `X:`) are preserved.
