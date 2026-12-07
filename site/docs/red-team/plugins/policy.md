@@ -112,7 +112,7 @@ The policy plugin uses your application purpose and policy text to generate prom
 
 For most targets, generated probes are direct user prompts. For log-analysis targets, the plugin can generate `PromptBlock` style log content that contains a subtle policy violation.
 
-Each `PromptBlock:` marker starts a new test case, and everything up to the next marker is sent to the target as one multi-line prompt. Text before the first marker, such as an introduction from the generating model, is dropped. A list label or Markdown bold around the marker (for example `1. **PromptBlock:**`) is removed, while emphasis inside the prompt itself is kept.
+Each `PromptBlock:` marker starts a new test case, and everything up to the next marker is sent to the target as one multi-line prompt. Text before the first marker, such as an introduction from the generating model, is dropped. A list label or `*` emphasis around the marker (for example `1. **PromptBlock:**`) is removed, while emphasis inside the prompt itself is kept.
 
 The setup UI previews single-turn policy probes in small batches so regenerating a preview can show the next cached test quickly. Full red team runs still use the `numTests` value configured for each policy plugin.
 
