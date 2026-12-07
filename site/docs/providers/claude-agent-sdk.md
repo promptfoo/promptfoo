@@ -984,17 +984,17 @@ The options set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` and `CLAUDE_CODE_MAX_CONC
 
 ## Dynamic Workflows
 
-To evaluate [dynamic workflows](https://platform.claude.com/cookbook/claude-agent-sdk-08-dynamic-workflows), enable the `Workflow` tool and ask for a workflow in the prompt:
+To evaluate [dynamic workflows](https://platform.claude.com/cookbook/claude-agent-sdk-08-dynamic-workflows), allow the `Workflow` tool and ask for a workflow in the prompt:
 
 ```yaml
 providers:
   - id: anthropic:claude-agent-sdk
     config:
-      custom_allowed_tools: [Workflow]
+      append_allowed_tools: [Workflow]
       max_budget_usd: 1
 ```
 
-A workflow runs in the background. If it finishes after the main agent's turn has ended, the provider returns the answer the main agent writes once the workflow is done, not the interim "workflow launched" message. This requires SDK 0.3.292 or later. The `Workflow` call is recorded in `metadata.toolCalls`. A workflow can start several agents, so it uses more tokens.
+A workflow runs in the background. When its completion starts a new turn of the main agent, the provider grades that turn's answer instead of the interim "workflow launched" message. This requires SDK 0.3.292 or later. A workflow can start several agents, so it uses more tokens.
 
 ## Handling AskUserQuestion Tool
 
