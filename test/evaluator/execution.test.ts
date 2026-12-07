@@ -2079,6 +2079,130 @@ describeEvaluator('evaluator execution control', () => {
       await pending;
     }
   });
+  it.each([
+    { mode: 'simulated-user target', simulated: true },
+    { mode: 'direct target', simulated: false },
+  ])('retains paid Anthropic continuations for a $mode', async ({ simulated }) => {
+    const controller = new AbortController();
+    const reason = new Error('pause a paid Anthropic continuation');
+    const continuationStarted = createDeferred<void>();
+    const target = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'test-api-key', stream: false },
+    });
+    const completed = {
+      id: 'msg_first_target',
+      model: 'claude-sonnet-4-6',
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'completed first target', citations: null }],
+      stop_reason: 'end_turn',
+      stop_sequence: null,
+      usage: { input_tokens: 2, output_tokens: 3 },
+    } as Anthropic.Messages.Message;
+    const partial = {
+      ...completed,
+      id: 'msg_paid_partial',
+      content: [{ type: 'text', text: 'paid partial target output', citations: null }],
+      stop_reason: 'pause_turn',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    } as Anthropic.Messages.Message;
+    const create = vi.spyOn(target.anthropic.messages, 'create');
+    if (simulated) {
+      create.mockResolvedValueOnce(completed);
+    }
+    create.mockResolvedValueOnce(partial).mockImplementationOnce((_params, options) => {
+      const signal = options?.signal;
+      if (!signal) {
+        throw new Error('Expected continuation cancellation signal');
+      }
+      continuationStarted.resolve();
+      return new Promise<Anthropic.Messages.Message>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new APIUserAbortError()), { once: true });
+      }) as ReturnType<typeof target.anthropic.messages.create>;
+    });
+    const targetCall = vi.spyOn(target, 'callApi');
+    const simulation = new SimulatedUser({
+      config: {
+        maxTurns: 1,
+        initialMessages: [{ role: 'user', content: 'seeded question' }],
+      },
+    });
+    const strategy: ApiProvider = {
+      id: () => 'simulated-user-paid-continuation-fixture',
+      callApi: vi
+        .fn<ApiProvider['callApi']>()
+        .mockImplementation(async (prompt, context, options) => {
+          if (!context) {
+            throw new Error('Expected evaluation context');
+          }
+          return simulation.callApi(prompt, { ...context, originalProvider: target }, options);
+        }),
+    };
+    const userCall = vi
+      .spyOn(PromptfooSimulatedUserProvider.prototype, 'callApi')
+      .mockResolvedValue({ output: 'follow-up question' });
+    const suite: TestSuite = {
+      providers: [simulated ? strategy : target],
+      prompts: [toPrompt('Anthropic paid continuation fixture')],
+      tests: [{}],
+    };
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    const pending = evaluate(suite, record, {
+      maxConcurrency: 1,
+      pauseSignal: controller.signal,
+    });
+
+    try {
+      await continuationStarted.promise;
+      controller.abort(reason);
+      await pending;
+
+      const rows = await record.getResults();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        success: false,
+        failureReason: ResultFailureReason.ERROR,
+        response: {
+          output: 'paid partial target output',
+          tokenUsage: {
+            prompt: simulated ? 12 : 10,
+            completion: simulated ? 8 : 5,
+            total: simulated ? 20 : 15,
+          },
+          metadata: { interruptedStrategy: true },
+        },
+      });
+      const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
+        prompt: string;
+        response: ProviderResponse;
+      }[];
+      expect(snapshots).toHaveLength(simulated ? 2 : 1);
+      if (simulated) {
+        expect(snapshots[0].response.output).toBe('completed first target');
+      }
+      expect(snapshots.at(-1)?.response.output).toBe('paid partial target output');
+      expect(snapshots.every(({ response }) => Number(response.cost) > 0)).toBe(true);
+      const totalCost = snapshots.reduce((total, { response }) => total + Number(response.cost), 0);
+      expect(rows[0].cost).toBeCloseTo(totalCost, 8);
+      expect(rows[0].response?.cost).toBeCloseTo(totalCost, 8);
+      expect(rows[0].response?.incurredCost).toBeCloseTo(totalCost, 8);
+
+      cliState.resume = true;
+      await evaluate(suite, record, { maxConcurrency: 1 });
+      expect(await record.getResults()).toHaveLength(1);
+      expect(targetCall).toHaveBeenCalledTimes(simulated ? 2 : 1);
+      expect(create).toHaveBeenCalledTimes(simulated ? 3 : 2);
+      expect(strategy.callApi).toHaveBeenCalledTimes(simulated ? 1 : 0);
+      expect(userCall).toHaveBeenCalledTimes(simulated ? 1 : 0);
+    } finally {
+      controller.abort(reason);
+      userCall.mockRestore();
+      targetCall.mockRestore();
+      create.mockRestore();
+      await pending;
+    }
+  });
+
   it('leaves a retried call resumable when CLI pause interrupts its next attempt', async () => {
     vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
     const controller = new AbortController();

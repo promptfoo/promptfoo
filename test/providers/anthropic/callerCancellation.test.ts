@@ -3,12 +3,37 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { disableCache, enableCache } from '../../../src/cache';
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
+import { withProviderCallExecutionContext } from '../../../src/scheduler/providerCallExecutionContext';
 import type Anthropic from '@anthropic-ai/sdk';
+
+import type { ProviderResponse } from '../../../src/types/index';
 
 function createProvider() {
   return new AnthropicMessagesProvider('claude-sonnet-4-6', {
     config: { apiKey: 'test-api-key', stream: false },
   });
+}
+
+function paidMessage(
+  text: string,
+  prompt: number,
+  completion: number,
+  webSearchRequests = 0,
+): Anthropic.Messages.Message {
+  return {
+    id: `msg_${text}`,
+    model: 'claude-sonnet-4-6',
+    type: 'message',
+    role: 'assistant',
+    content: [{ type: 'text', text, citations: null }],
+    stop_reason: 'pause_turn',
+    stop_sequence: null,
+    usage: {
+      input_tokens: prompt,
+      output_tokens: completion,
+      server_tool_use: { web_search_requests: webSearchRequests, web_fetch_requests: 0 },
+    },
+  } as Anthropic.Messages.Message;
 }
 
 describe('Anthropic caller cancellation', () => {
@@ -100,5 +125,86 @@ describe('Anthropic caller cancellation', () => {
     expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 5, total: 15 });
     expect(result.cost).toBeGreaterThan(0);
     expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('records all paid continuation fragments once before propagating caller cancellation', async () => {
+    const provider = createProvider();
+    const controller = new AbortController();
+    const reason = new Error('pause after two paid fragments');
+    const onTargetResponse = vi.fn<(prompt: string, response: ProviderResponse) => void>();
+    const create = vi
+      .spyOn(provider.anthropic.messages, 'create')
+      .mockResolvedValueOnce(paidMessage('First paid fragment', 10, 5, 2))
+      .mockResolvedValueOnce(paidMessage('Second paid fragment', 4, 2, 1))
+      .mockImplementationOnce(() => {
+        controller.abort(reason);
+        return Promise.reject(new APIUserAbortError()) as ReturnType<
+          typeof provider.anthropic.messages.create
+        >;
+      });
+
+    await expect(
+      withProviderCallExecutionContext({ onTargetResponse }, () =>
+        provider.callApi('Continue the paid turn', undefined, { abortSignal: controller.signal }),
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+
+    expect(onTargetResponse).toHaveBeenCalledOnce();
+    const [prompt, partial] = onTargetResponse.mock.calls[0];
+    expect(prompt).toBe('Continue the paid turn');
+    expect(partial.output).toContain('First paid fragment');
+    expect(partial.output).toContain('Second paid fragment');
+    expect(partial.tokenUsage).toMatchObject({ prompt: 14, completion: 7, total: 21 });
+    // Charge all three completed searches as well as both requests' tokens.
+    expect(partial.cost).toBeCloseTo(0.03 + (14 * 3 + 7 * 15) / 1e6, 8);
+    expect(partial.error).toBe(`API call error: ${reason.message}`);
+    expect(create).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    new Error('independent continuation failure'),
+    new DOMException('independent continuation timeout', 'TimeoutError'),
+  ])('keeps a concurrent continuation failure independent: $name', async (failure) => {
+    const provider = createProvider();
+    const controller = new AbortController();
+    const onTargetResponse = vi.fn();
+    vi.spyOn(provider.anthropic.messages, 'create')
+      .mockResolvedValueOnce(paidMessage('Paid before failure', 10, 5))
+      .mockImplementationOnce(() => {
+        controller.abort(new Error('concurrent pause'));
+        return Promise.reject(failure) as ReturnType<typeof provider.anthropic.messages.create>;
+      });
+
+    const response = await withProviderCallExecutionContext({ onTargetResponse }, () =>
+      provider.callApi('Continue independently failing work', undefined, {
+        abortSignal: controller.signal,
+      }),
+    );
+
+    expect(response.error).toBe(`API call error: ${failure.message}`);
+    expect(response.tokenUsage).toMatchObject({ prompt: 10, completion: 5, total: 15 });
+    expect(response.cost).toBeGreaterThan(0);
+    expect(onTargetResponse).not.toHaveBeenCalled();
+  });
+
+  it('keeps the partial-answer fallback when a continuation fails without caller cancellation', async () => {
+    const provider = createProvider();
+    const controller = new AbortController();
+    const onTargetResponse = vi.fn();
+    vi.spyOn(provider.anthropic.messages, 'create')
+      .mockResolvedValueOnce(paidMessage('Retained partial answer', 10, 5))
+      .mockRejectedValueOnce(new Error('continuation unavailable'));
+
+    const response = await withProviderCallExecutionContext({ onTargetResponse }, () =>
+      provider.callApi('Keep an available partial answer', undefined, {
+        abortSignal: controller.signal,
+      }),
+    );
+
+    expect(response.error).toBeUndefined();
+    expect(response.output).toBe('Retained partial answer');
+    expect(response.tokenUsage).toMatchObject({ prompt: 10, completion: 5, total: 15 });
+    expect(response.cost).toBeGreaterThan(0);
+    expect(onTargetResponse).not.toHaveBeenCalled();
   });
 });
