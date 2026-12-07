@@ -1640,22 +1640,59 @@ describe('evaluatorHelpers', () => {
         roundTrip((value) => value.suite.tests.reverse());
         const first = createMockProvider({ id: 'reply' });
         const second = createMockProvider({ id: 'reply' });
+        const scenarioTarget = createMockProvider({ id: 'reply' });
+        const shout = (text: string) => text.toUpperCase();
         const suite = {
           providers: [],
           prompts: [],
           defaultTest: { assertScoringFunction: scorer, options: { provider: 'reply' } },
           tests: [{ provider: first }, { provider: second }],
+          scenarios: [{ config: [{ vars: {} }], tests: [{ provider: scenarioTarget }] }],
+          nunjucksFilters: { shout },
         } as unknown as TestSuite;
 
         const out = await runExtensionHook(['file://hooks.py:Hooks.before_all'], 'beforeAll', {
           suite,
         });
 
-        expect(out.suite.tests?.map((test) => test.provider)).toEqual([second, first]);
         expect(out.suite.tests?.[0].provider).toBe(second);
+        expect(out.suite.tests?.[1].provider).toBe(first);
         const defaultTest = out.suite.defaultTest as TestCase;
         expect(defaultTest.assertScoringFunction).toBe(scorer);
         expect(defaultTest.options?.provider).toBe('reply');
+        expect(out.suite.scenarios?.[0].tests[0].provider).toBe(scenarioTarget);
+        expect(out.suite.nunjucksFilters?.shout).toBe(shout);
+      });
+
+      it('never restores a stand-in a hook re-pointed, even in a later hook', async () => {
+        vi.mocked(transform)
+          .mockImplementationOnce(async (_extension, input: any) => {
+            const value = JSON.parse(JSON.stringify(input));
+            value.suite.tests[1].provider.id = value.suite.tests[0].provider.id;
+            return value;
+          })
+          .mockImplementationOnce(async (_extension, input: any) =>
+            JSON.parse(JSON.stringify(input)),
+          );
+        const suite = {
+          providers: [],
+          prompts: [],
+          tests: [
+            { provider: createMockProvider({ id: 'shared' }) },
+            { provider: createMockProvider({ id: 'other' }) },
+            { provider: createMockProvider({ id: 'shared' }) },
+          ],
+        } as unknown as TestSuite;
+
+        const out = await runExtensionHook(
+          ['file://first.py:beforeAll', 'file://second.py:beforeAll'],
+          'beforeAll',
+          { suite },
+        );
+
+        expect(out.suite.tests?.[1].provider).toEqual({ id: 'shared' });
+        expect(out.suite.tests?.[0].provider).toBe(suite.tests?.[0].provider);
+        expect(out.suite.tests?.[2].provider).toBe(suite.tests?.[2].provider);
       });
 
       it('keeps providers the hook edited or replaced', async () => {
@@ -1672,7 +1709,7 @@ describe('evaluatorHelpers', () => {
           } as TestCase,
         });
 
-        expect(out.test.provider).toEqual({ id: 'other', __promptfoo_ref: expect.any(Number) });
+        expect(out.test.provider).toEqual({ id: 'other' });
         expect(out.test.options?.provider).toBe('replacement');
         expect(out.test.assertScoringFunction).toBeUndefined();
       });

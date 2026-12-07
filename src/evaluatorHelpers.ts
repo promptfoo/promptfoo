@@ -802,23 +802,42 @@ function mapTestLiveValues<T>(test: T, map: LiveValueMapper): T {
 
 type BeforeHookContext = Partial<BeforeEachExtensionHookContext & BeforeAllExtensionHookContext>;
 
-/** Applies `map` to each test case a before-hook context carries. */
-function mapHookTests<C>(hookName: string, context: C, map: <T>(test: T) => T): C {
+/**
+ * Passes the live values a before-hook context carries through `map`: each test case's
+ * providers, graders and scorer (in tests, defaultTest and scenarios) and nunjucks filters.
+ */
+function mapHookLiveValues<C>(hookName: string, context: C, map: LiveValueMapper): C {
   const { test, suite } = (context ?? {}) as BeforeHookContext;
+  const mapTest = <T>(value: T) => mapTestLiveValues(value, map);
+  const mapTests = <T>(values: T) => (Array.isArray(values) ? values.map(mapTest) : values);
   if (hookName === 'beforeEach' && test) {
-    return { ...context, test: map(test) };
+    return { ...context, test: mapTest(test) };
   }
-  if (hookName === 'beforeAll' && suite) {
-    return {
-      ...context,
-      suite: {
-        ...suite,
-        defaultTest: map(suite.defaultTest),
-        tests: Array.isArray(suite.tests) ? suite.tests.map(map) : suite.tests,
-      },
-    };
+  if (hookName !== 'beforeAll' || !suite) {
+    return context;
   }
-  return context;
+  const { defaultTest, tests, scenarios, nunjucksFilters } = suite;
+  return {
+    ...context,
+    suite: {
+      ...suite,
+      defaultTest: mapTest(defaultTest),
+      tests: mapTests(tests),
+      ...(Array.isArray(scenarios) && {
+        scenarios: scenarios.map((scenario) =>
+          scenario && typeof scenario === 'object'
+            ? { ...scenario, config: mapTests(scenario.config), tests: mapTests(scenario.tests) }
+            : scenario,
+        ),
+      }),
+      ...(nunjucksFilters &&
+        typeof nunjucksFilters === 'object' && {
+          nunjucksFilters: Object.fromEntries(
+            Object.entries(nunjucksFilters).map(([name, filter]) => [name, map(filter)]),
+          ),
+        }),
+    },
+  };
 }
 
 const LIVE_VALUE_REF = '__promptfoo_ref';
@@ -826,10 +845,10 @@ const LIVE_VALUE_REF = '__promptfoo_ref';
 /**
  * Python hooks receive their context as JSON, which flattens live provider instances into
  * plain objects that can neither run nor be resolved, and drops functions such as a loaded
- * scorer. Send each one as a stand-in tagged with a reference (providers keep their id and
- * label) and put the live value back wherever its stand-in returns unchanged, so hooks can
- * still add, remove or reorder tests and assertions. A hook that edits a stand-in's id keeps
- * its edit.
+ * scorer or nunjucks filter. Send each one as a stand-in tagged with a reference (providers
+ * keep their id and label) and put the live value back wherever its stand-in returns with the
+ * same id, so hooks can still add, remove or reorder tests and assertions. A stand-in the hook
+ * re-pointed loses its tag, so a later hook cannot match it to an unrelated value.
  */
 function prepareSerializedHookContext<C>(hookName: string, context: C) {
   const live: { value: unknown; id?: string }[] = [];
@@ -846,15 +865,19 @@ function prepareSerializedHookContext<C>(hookName: string, context: C) {
     return value;
   };
   const fromStandIn = (value: unknown) => {
-    const standIn = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-    const ref = standIn[LIVE_VALUE_REF];
+    if (!value || typeof value !== 'object' || !(LIVE_VALUE_REF in value)) {
+      return value;
+    }
+    const { [LIVE_VALUE_REF]: ref, ...rest } = value as Record<string, unknown>;
     const entry = Number.isInteger(ref) ? live[ref as number] : undefined;
-    return entry && standIn.id === entry.id ? entry.value : value;
+    if (entry && rest.id === entry.id) {
+      return entry.value;
+    }
+    return Object.keys(rest).length > 0 ? rest : undefined;
   };
   return {
-    input: mapHookTests(hookName, context, (test) => mapTestLiveValues(test, toStandIn)),
-    restore: <R>(returned: R): R =>
-      mapHookTests(hookName, returned, (test) => mapTestLiveValues(test, fromStandIn)),
+    input: mapHookLiveValues(hookName, context, toStandIn),
+    restore: <R>(returned: R): R => mapHookLiveValues(hookName, returned, fromStandIn),
   };
 }
 
