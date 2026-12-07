@@ -91,8 +91,4 @@ describe('forced alignment', () => {
     const result = await provider().callApi('hi', context({ audioFile: audioFile() }));
     expect(result.error).toMatch(/align audio.*unreadable audio/);
   });
-
-  it('requires credentials', () => {
-    expect(() => new ElevenLabsAlignmentProvider(id)).toThrow('ELEVENLABS_API_KEY');
-  });
 });

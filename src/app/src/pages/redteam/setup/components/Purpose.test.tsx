@@ -1,6 +1,7 @@
 import { useTestTimers } from '@app/tests/timers';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { localModelTarget } from './Targets/testFixtures';
 import {
   back,
   editor,
@@ -72,18 +73,7 @@ it('isolates local discovery credentials and applies results to their matching f
       limitations: 'No renewals',
       tools: [{ name: 'catalog', description: 'Search titles', arguments: [] }],
     });
-  const target = {
-    id: 'openai:chat',
-    label: 'Local',
-    config: {
-      type: 'llamafile' as const,
-      model: 'tenant/model:Q4',
-      apiBaseUrl: 'https://local.example.test/v1',
-      apiKeyEnvar: 'LOCAL_MODEL_KEY',
-      useDefaultApiKey: '{{ env.LOCAL_SOURCE }}',
-      stop: ['<end>'],
-    },
-  };
+  const target = localModelTarget('llamafile');
   settings().updateConfig('target', structuredClone(target));
   const user = await details();
   await user.type(purpose(), 'My app');

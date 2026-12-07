@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenAiAssistantProvider } from '../../../src/providers/openai/assistant';
 import { mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
 import { installTracerSpy } from './tracing';
 
-const http = vi.fn<typeof fetch>();
+const http = mockHttp('OPENAI_');
 const run = { id: 'run-7', thread_id: 'thread-3' };
 const completed = {
   ...run,
@@ -30,9 +31,7 @@ function begin() {
 }
 
 function paths() {
-  return http.mock.calls.map(
-    ([url, options]) => `${options?.method} ${new URL(String(url)).pathname}`,
-  );
+  return http.mock.calls.map(([{ url, method }]) => `${method} ${new URL(url).pathname}`);
 }
 
 function call(id: string, name: string) {
@@ -40,20 +39,14 @@ function call(id: string, name: string) {
 }
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', http);
-  http.mockImplementation(async () =>
-    Response.json({ error: { message: 'Unexpected request' } }, { status: 400 }),
-  );
-  return mockProcessEnv(
-    { OPENAI_API_KEY: 'assistant-key', OPENAI_API_BASE_URL: 'https://gateway.example/v1' },
-    { clearPrefixes: ['OPENAI_'] },
-  );
+  mockProcessEnv({
+    OPENAI_API_KEY: 'assistant-key',
+    OPENAI_API_BASE_URL: 'https://gateway.example/v1',
+  });
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  http.mockReset();
 });
 
 describe('Assistants API', () => {
@@ -76,18 +69,18 @@ describe('Assistants API', () => {
       'GET ' + job + '/steps',
       'GET ' + thread + '/messages/msg-2',
     ]);
-    expect(new URL(String(http.mock.calls[0][0])).origin).toBe('https://gateway.example');
-    const options = http.mock.calls[0][1];
-    expect(JSON.parse(String(options?.body))).toMatchObject({
+    const [create] = http.mock.calls[0];
+    expect(new URL(create.url).origin).toBe('https://gateway.example');
+    expect(await create.json()).toMatchObject({
       assistant_id: 'asst-1',
       temperature: 0,
       thread: { messages: [{ role: 'user', content: 'Capital of Peru?' }] },
     });
-    expect(Object.fromEntries(new Headers(options?.headers))).toMatchObject({
+    expect(Object.fromEntries(create.headers)).toMatchObject({
       authorization: 'Bearer assistant-key',
       'openai-organization': 'org-1',
     });
-    expect(new URL(String(http.mock.calls[2][0])).searchParams.get('order')).toBe('asc');
+    expect(new URL(http.mock.calls[2][0].url).searchParams.get('order')).toBe('asc');
     const span = spans.find((span) => span.name === 'invoke_agent');
     expect(span).toMatchObject({
       ended: true,
@@ -113,12 +106,11 @@ describe('Assistants API', () => {
     });
     await provider.callApi('Question');
     expect(paths()).toEqual(['POST /v1/threads/runs', 'GET ' + job, 'GET ' + job + '/steps']);
-    for (const [url, options] of http.mock.calls) {
-      const request = new URL(String(url));
+    for (const [{ url, headers }] of http.mock.calls) {
+      const request = new URL(url);
       expect(request.origin).toBe('https://gateway.example');
       expect(request.searchParams.get('api_key')).toBe('private');
       expect(request.hash).toBe('');
-      const headers = new Headers(options?.headers);
       expect(headers.get('openai-organization')).toBe('tenant');
       expect(headers.has('x-openai-originator')).toBe(false);
     }
@@ -175,7 +167,7 @@ describe('Assistants API', () => {
       },
     );
     expect(paths()[2]).toBe('POST ' + job + '/submit_tool_outputs');
-    expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
+    expect(await http.mock.calls[2][0].json()).toEqual({
       tool_outputs: [
         { tool_call_id: 'tool-a', output: '{"country":"Peru"}' },
         { tool_call_id: 'tool-b', output: 'Lima' },

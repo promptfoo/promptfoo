@@ -1,5 +1,6 @@
 import { resolveObjectURL } from 'node:buffer';
 
+import { deferred } from '@app/tests/apiMocks';
 import { mockClipboard } from '@app/tests/browserMocks';
 import { captureDownloads } from '@app/tests/downloads';
 import { renderWithProviders } from '@app/utils/testutils';
@@ -132,13 +133,9 @@ it.each([
 });
 
 it('saves the retried JSON while the CSV download is pending, then saves the CSV', async () => {
-  let finishCsv!: (value: Response) => void;
+  const { promise, resolve: finishCsv } = deferred<Response>();
   fetchFile
-    .mockReturnValueOnce(
-      new Promise<Response>((resolve) => {
-        finishCsv = resolve;
-      }),
-    )
+    .mockReturnValueOnce(promise)
     .mockRejectedValueOnce(new Error('offline'))
     .mockResolvedValueOnce(Response.json({ answer: 'été' }));
   renderDialog();

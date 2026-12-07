@@ -78,6 +78,17 @@ function install(
   return dir;
 }
 
+// WatsonX can resolve a nested CommonJS core SDK with a legacy main entry.
+function installNestedCore(sdk: string, version: string | undefined) {
+  const dir = join(sdk, 'node_modules', core);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'package.json'),
+    JSON.stringify({ name: core, version, main: 'index.cjs' }),
+  );
+  writeFileSync(join(dir, 'index.cjs'), 'module.exports = {};');
+}
+
 async function authenticate() {
   const provider = (await loadApiProvider('watsonx:model', {
     options: { config: { apiBearerToken: 'token' } },
@@ -175,7 +186,7 @@ describe.each([
       const root = join(directory, 'project');
       install(name, rejected[0], { root });
       if (name === watson) {
-        install(core, '5.6.2', { root: sdk });
+        installNestedCore(sdk, '5.6.2');
         install(core, '5.6.3', { root });
       }
       vi.spyOn(process, 'cwd').mockReturnValue(root);
@@ -223,7 +234,7 @@ it.each(['5.6.3', undefined])(
   async (version) => {
     install(core, '5.6.2');
     const sdk = install(watson, '1.7.16');
-    install(core, version, { root: sdk });
+    installNestedCore(sdk, version);
     await expect(authenticate()).rejects.toThrow(
       `requires ibm-cloud-sdk-core@5.6.2 (found ${version ?? 'unknown'})`,
     );
