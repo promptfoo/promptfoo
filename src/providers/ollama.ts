@@ -350,12 +350,7 @@ interface OllamaChatJsonL {
     content: string;
     thinking?: string;
     images: null;
-    tool_calls?: Array<{
-      function: {
-        name: string;
-        arguments: any; // Ollama returns object, but we'll normalize to string for OpenAI compatibility
-      };
-    }>;
+    tool_calls?: unknown;
   };
   done: boolean;
   done_reason?: string;
@@ -416,27 +411,30 @@ function normalizeOllamaRequestMessages(messages: unknown): unknown {
 
 /**
  * Collects tool calls from every chunk (they arrive one per chunk before `done: true`)
- * and normalizes them to the OpenAI shape, where `arguments` is a JSON string rather
- * than an object.
+ * and normalizes them to the OpenAI function-call shape, with an explicit type and
+ * `arguments` as a JSON string rather than an object.
  */
 function collectOllamaToolCalls(lines: OllamaChatJsonL[]) {
   return lines
-    .flatMap((chunk: OllamaChatJsonL) => {
+    .flatMap((chunk) => {
       const calls = chunk.message?.tool_calls;
-      // A malformed or proxied response can put anything here. Skip what we cannot
-      // read rather than throwing a TypeError that surfaces as an opaque parse error.
-      return Array.isArray(calls) ? calls : [];
+      return Array.isArray(calls) ? calls : calls == null ? [] : [null];
     })
-    .filter((call: any) => typeof call?.function?.name === 'string')
-    .map((call: { function: { name: string; arguments: any } }) => ({
-      function: {
-        name: call.function.name,
-        arguments:
-          typeof call.function.arguments === 'string'
-            ? call.function.arguments
-            : JSON.stringify(call.function.arguments ?? {}),
-      },
-    }));
+    .map((call) => {
+      const fn = call?.function;
+      if (typeof fn?.name !== 'string') {
+        return null;
+      }
+      return {
+        // Native Ollama calls omit type. Preserve explicit values from proxies.
+        type: call.type === undefined ? 'function' : call.type,
+        function: {
+          name: fn.name,
+          arguments:
+            typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments ?? {}),
+        },
+      };
+    });
 }
 
 /** Extract reported usage from the final stream chunk before applying cache metadata. */
@@ -778,7 +776,8 @@ export class OllamaChatProvider implements ApiProvider {
         .join('');
 
       // Tool calls can arrive in multiple chunks before done: true.
-      const tool_calls = collectOllamaToolCalls(lines);
+      const emittedCalls = collectOllamaToolCalls(lines);
+      const tool_calls = emittedCalls.filter((call) => call !== null);
 
       // Determine output based on message content and tool_calls
       let output: any;
@@ -801,7 +800,16 @@ export class OllamaChatProvider implements ApiProvider {
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
 
       return withResponseCacheMetadata(
-        { output, ...(finishReason && { finishReason }), ...(tokenUsage && { tokenUsage }) },
+        {
+          output,
+          ...(finishReason && { finishReason }),
+          ...(tokenUsage && { tokenUsage }),
+          // Keep readable display output while recording that validation saw
+          // a malformed call or container. The sentinel holds no model payload.
+          ...(emittedCalls.length !== tool_calls.length && {
+            metadata: { functionToolCalls: [null] },
+          }),
+        },
         response.cached,
       );
     } catch (err) {
