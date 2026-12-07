@@ -26,7 +26,7 @@ Run a trusted fixture with `promptfoo eval -c promptfooconfig.yaml --no-share --
 
 For multiple references, `similar` passes when any comparison passes. `not-similar` requires every comparison to pass its inverse check. The positive and inverse comparisons both accept equality at the threshold, within a small floating-point tolerance, so they are not exact logical complements:
 
-```yaml title="Assertion fragment"
+```yaml
 assert:
   - type: not-similar
     value:
@@ -46,7 +46,7 @@ The assertion type selects the metric. `similar` and `similar:cosine` both use c
 
 Cosine similarity compares vector direction and ranges from `-1` to `1` for valid nonzero vectors. Higher values are more similar. The assertion passes at or above the threshold; `not-similar:cosine` passes at or below it, subject to tolerance.
 
-```yaml title="Assertion fragment"
+```yaml
 assert:
   - type: similar:cosine
     value: 'The expected output'
@@ -59,7 +59,7 @@ The score is the raw cosine value, or `1 - cosine` for the inverse. Negative sco
 
 The dot product depends on both vector direction and magnitude and is unbounded. It equals cosine similarity only for unit-normalized vectors. Use it when the embedding model or retrieval system is calibrated for dot product.
 
-```yaml title="Assertion fragment"
+```yaml
 assert:
   - type: similar:dot
     value: 'The expected output'
@@ -72,7 +72,7 @@ The score is the raw dot product, or `1 - dot product` for the inverse. The thre
 
 Euclidean distance is nonnegative; lower values indicate closer vectors. Its threshold is a maximum distance for the positive check and a minimum distance for the inverse.
 
-```yaml title="Assertion fragment"
+```yaml
 assert:
   - type: similar:euclidean
     value: 'The expected output'
@@ -84,7 +84,7 @@ The positive score is `1 / (1 + distance)` and the inverse score is `1 - 1 / (1 
 :::note
 [Weighted averaging](/docs/configuration/expected-outputs#weighted-assertions) does not put metrics on a common scale. A named metric with `weight: 0` records the score without affecting the quality verdict, but it can also hide a failed similarity request. Inspect errors separately.
 
-```yaml title="Assertion fragment"
+```yaml
 assert:
   - type: similar
     value: 'The expected output'
@@ -98,7 +98,7 @@ assert:
 
 The default embedding provider depends on the configured credentials and provider defaults. Set an explicit provider when the recipient or model matters:
 
-```yaml title="Test fragment"
+```yaml
 defaultTest:
   options:
     provider:

@@ -434,7 +434,7 @@ cp ui-providers.yaml ./promptfoo_data/
 
 **Kubernetes ConfigMap:**
 
-```yaml title="Kubernetes manifest fragment"
+```yaml
 apiVersion: v1
 kind: ConfigMap
 metadata:

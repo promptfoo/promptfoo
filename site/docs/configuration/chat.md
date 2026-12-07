@@ -198,7 +198,7 @@ tests:
 
 Here is the corresponding prompt:
 
-```text title="prompt.json (Nunjucks template)"
+```text title="prompt.json"
 [
   // highlight-start
   {% for completion in _conversation %}
@@ -261,7 +261,7 @@ In some cases, you may want to send JSON _within_ the OpenAI `content` field. In
 
 Here's an example that prompts OpenAI with a JSON object of the structure `{query: string, history: {reply: string}[]}`. It first constructs this JSON object as the `input` variable. Then, it includes `input` in the prompt with proper JSON escaping:
 
-```text title="prompt.json (Nunjucks template)"
+```text title="prompt.json"
 {% set input %}
 {
     "query": "{{ query }}",
