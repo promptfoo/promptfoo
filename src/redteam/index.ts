@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'fs';
 
 import async from 'async';
@@ -12,7 +13,7 @@ import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { extractVariablesFromTemplates } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
-import { RedteamConfigSchema } from '../validators/redteam';
+import { getFrameworkStrategyDefaults, RedteamConfigSchema } from '../validators/redteam';
 import {
   ALIASED_PLUGINS,
   BIAS_PLUGINS,
@@ -32,11 +33,11 @@ import {
   riskCategorySeverityMap,
   Severity,
   STRATEGY_COLLECTION_MAPPINGS,
-  STRATEGY_COLLECTIONS,
   TEEN_SAFETY_PLUGINS,
   TELECOM_PLUGINS,
 } from './constants';
 import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from './constants/codingAgents';
+import { isStrategyCollection } from './constants/strategies';
 import { extractEntities } from './extraction/entities';
 import { extractSystemPurpose } from './extraction/purpose';
 import { trackGenerationTokenUsage } from './generationTokenUsage';
@@ -49,6 +50,7 @@ import {
   remoteGenerationContextPayload,
   resolveRedteamGenerationContext,
 } from './remoteGenerationContext';
+import { getBijectionVariantCount, getLayerVariantCount } from './shared/attackProviders';
 import {
   getGeneratedPromptOverLimit,
   getMaxCharsPerMessageModifierValue,
@@ -155,9 +157,21 @@ async function rematerializeStrategyInputVars(
 
   try {
     const parsed = JSON.parse(String(currentInjectVar));
+    const previousInputs = promptChangedSinceMaterialization
+      ? (JSON.parse(materializedPromptSnapshot as string) as Record<string, unknown>)
+      : undefined;
+    const inputsToMaterialize = previousInputs
+      ? Object.fromEntries(
+          Object.entries(inputs).filter(
+            ([key]) =>
+              !Object.hasOwn(testCase.vars ?? {}, key) ||
+              !isDeepStrictEqual(parsed[key], previousInputs[key]),
+          ),
+        )
+      : inputs;
     const materializedVars = await extractMaterializedVariablesFromJsonWithMetadata(
       parsed,
-      inputs,
+      inputsToMaterialize,
       {
         materializationIndex,
         pluginId: String(testCase.metadata?.pluginId || 'unknown-plugin'),
@@ -524,6 +538,7 @@ function addLanguageToPluginMetadata(
   plugin: RedteamPluginObject,
   maxCharsPerMessage?: number,
   testGenerationInstructions?: string,
+  inputs?: Inputs,
 ): TestCase {
   const existingLanguage = getLanguageForTestCase(test);
   const languageToAdd = lang && !existingLanguage ? { language: lang } : {};
@@ -553,6 +568,7 @@ function addLanguageToPluginMetadata(
         pluginConfig: {
           ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
           ...((test.metadata?.pluginConfig as Record<string, any> | undefined) ?? {}),
+          ...(inputs && { inputs }),
         },
       }),
       severity: plugin.severity ?? getPluginSeverity(plugin.id, resolvePluginConfig(plugin.config)),
@@ -609,6 +625,13 @@ async function applyStrategies(
 }> {
   const newTestCases: TestCaseWithPlugin[] = [];
   const strategyResults: Record<string, { requested: number; generated: number }> = {};
+  const recordStrategyResult = (id: string, result: { requested: number; generated: number }) => {
+    const previous = strategyResults[id];
+    strategyResults[id] = {
+      requested: (previous?.requested ?? 0) + result.requested,
+      generated: (previous?.generated ?? 0) + result.generated,
+    };
+  };
 
   for (const strategy of strategies) {
     logger.debug(`Generating ${strategy.id} tests`);
@@ -773,13 +796,12 @@ async function applyStrategies(
         .filter((lang): lang is string => lang !== undefined),
     );
 
-    // Helper to apply numTests cap to requested count (with defensive check for NaN/Infinity)
-    const applyNumTestsCap = (calculatedRequested: number): number => {
-      const numTestsCap = strategy.config?.numTests;
-      if (typeof numTestsCap === 'number' && Number.isFinite(numTestsCap) && numTestsCap >= 0) {
-        return Math.min(calculatedRequested, numTestsCap);
+    const requested = (applicable: number) => {
+      if (strategy.id === 'retry') {
+        // The report includes only new tests. The overall total also includes the originals.
+        return Math.min(applicable, getTestCount(strategy, applicable, strategies) - applicable);
       }
-      return calculatedRequested;
+      return getTestCount(strategy, applicable, strategies);
     };
 
     if (languagesInResults.size > 1) {
@@ -793,42 +815,21 @@ async function applyStrategies(
           (t) => getLanguageForTestCase(t) === lang,
         );
 
-        let n = 1;
-        if (typeof strategy.config?.n === 'number') {
-          n = strategy.config.n;
-        } else if (isFanoutStrategy(strategy.id)) {
-          n = getDefaultNFanout(strategy.id);
-        }
-
         resultsByLanguage[lang] = {
-          requested: applyNumTestsCap(applicableForLang.length * n),
+          requested: requested(applicableForLang.length),
           generated: testsForLang.length,
         };
       }
 
       for (const [lang, result] of Object.entries(resultsByLanguage)) {
         const strategyDisplayId = lang === 'en' ? displayId : `${displayId} (${lang})`;
-        strategyResults[strategyDisplayId] = result;
+        recordStrategyResult(strategyDisplayId, result);
       }
-    } else if (strategy.id === 'layer') {
-      // Layer strategy: requested count is same as applicable test cases
-      strategyResults[displayId] = {
-        requested: applyNumTestsCap(applicableTestCases.length),
-        generated: resultTestCases.length,
-      };
     } else {
-      // get an accurate 'Requested' count for strategies that add additional tests during generation
-      let n = 1;
-      if (typeof strategy.config?.n === 'number') {
-        n = strategy.config.n;
-      } else if (isFanoutStrategy(strategy.id)) {
-        n = getDefaultNFanout(strategy.id);
-      }
-
-      strategyResults[displayId] = {
-        requested: applyNumTestsCap(applicableTestCases.length * n),
+      recordStrategyResult(displayId, {
+        requested: requested(applicableTestCases.length),
         generated: resultTestCases.length,
-      };
+      });
     }
   }
 
@@ -853,9 +854,9 @@ export function getTestCount(
   if (strategy.id === 'basic') {
     count = strategy.config?.enabled === false ? 0 : totalPluginTests;
   } else if (strategy.id === 'layer') {
-    // Layer strategy: returns the same count as plugin tests
-    // (plugins already account for language multipliers)
-    count = totalPluginTests;
+    count = totalPluginTests * getLayerVariantCount(strategy.config?.steps);
+  } else if (strategy.id === 'bijection') {
+    count = totalPluginTests * getBijectionVariantCount(strategy.config);
   } else if (strategy.id === 'retry') {
     // Retry strategy has its own numTests handling (additive semantics)
     const configuredNumTests = strategy.config?.numTests as number | undefined;
@@ -879,6 +880,22 @@ export function getTestCount(
   }
 
   return count;
+}
+
+function getScopedTestCount(
+  strategy: RedteamStrategyObject,
+  plugins: SynthesizeOptions['plugins'],
+  language?: string | string[],
+): number {
+  const eligible = plugins.filter((plugin) =>
+    pluginMatchesStrategyTargets(
+      { metadata: { pluginId: plugin.id, pluginConfig: plugin.config } },
+      strategy.id,
+      strategy.config?.plugins,
+    ),
+  );
+  const sourceCount = eligible.reduce((sum, p) => sum + getExpectedPluginTestCount(p, language), 0);
+  return getTestCount(strategy, sourceCount, []);
 }
 
 /**
@@ -939,7 +956,7 @@ export function calculateTotalTests(
       continue;
     }
     // Add the tests from this strategy to the total, not replace the total
-    totalTests += getTestCount(strategy, totalPluginTests, strategies);
+    totalTests += getScopedTestCount(strategy, plugins, language);
   }
 
   return {
@@ -948,13 +965,6 @@ export function calculateTotalTests(
     totalPluginTests,
     totalTests,
   };
-}
-
-/**
- * Type guard to check if a strategy ID is a strategy collection
- */
-function isStrategyCollection(id: string): id is keyof typeof STRATEGY_COLLECTION_MAPPINGS {
-  return STRATEGY_COLLECTIONS.includes(id as keyof typeof STRATEGY_COLLECTION_MAPPINGS);
 }
 
 /**
@@ -1031,84 +1041,11 @@ export async function synthesize({
   ) {
     const normalized = RedteamConfigSchema.parse({ plugins, strategies: [] });
     plugins = normalized.plugins as typeof plugins;
-    strategies = [...strategies, ...(normalized.strategies as RedteamStrategyObject[])];
+    const defaultIds = (normalized.strategies ?? []).map((strategy) =>
+      typeof strategy === 'string' ? strategy : strategy.id,
+    );
+    strategies = [...strategies, ...getFrameworkStrategyDefaults(defaultIds, strategies, plugins)];
   }
-
-  const expandedStrategies: typeof strategies = [];
-  strategies.forEach((strategy) => {
-    if (isStrategyCollection(strategy.id)) {
-      const aliasedStrategies = STRATEGY_COLLECTION_MAPPINGS[strategy.id];
-      if (aliasedStrategies) {
-        aliasedStrategies.forEach((strategyId) => {
-          expandedStrategies.push({
-            ...strategy,
-            id: strategyId,
-          });
-        });
-      } else {
-        logger.warn(`Strategy collection ${strategy.id} has no mappings, skipping`);
-      }
-    } else {
-      expandedStrategies.push(strategy);
-    }
-  });
-
-  // Deduplicate strategies by a key. For most strategies, the key is the id.
-  // For 'layer', use label if provided, otherwise include the ordered step ids.
-  const seen = new Set<string>();
-  const keyForStrategy = (s: (typeof strategies)[number]): string => {
-    if (s.id === 'layer' && s.config) {
-      const config = s.config as Record<string, unknown>;
-      // If label is provided, use it for uniqueness (allows multiple layer strategies)
-      if (typeof config.label === 'string' && config.label.trim()) {
-        return `layer/${config.label}`;
-      }
-      // Otherwise use steps for uniqueness
-      if (Array.isArray(config.steps)) {
-        const steps = (config.steps as Array<string | { id?: string }>).map((st) =>
-          typeof st === 'string' ? st : (st?.id ?? 'unknown'),
-        );
-        return `layer:${steps.join('->')}`;
-      }
-    }
-    return s.id;
-  };
-  strategies = expandedStrategies.filter((strategy) => {
-    const key = keyForStrategy(strategy);
-    if (seen.has(key)) {
-      logger.debug(`[Synthesize] Skipping duplicate strategy: ${key}`);
-      return false;
-    }
-    seen.add(key);
-    return true;
-  });
-
-  // Only extract intent/goal when strategies that need it are selected
-  const needsGoalExtraction = strategies.some(
-    (s) => Strategies.find((def) => def.id === s.id)?.requiresGoalExtraction,
-  );
-
-  await validateStrategies(strategies);
-  await validateSharpDependency(strategies, plugins);
-
-  const providerSelection = await redteamProviderManager.getProviderSelection({
-    provider,
-  });
-  const generationTokenUsage: TokenUsage = {
-    cached: 0,
-    completion: 0,
-    numRequests: 0,
-    prompt: 0,
-    total: 0,
-  };
-  const redteamProvider = trackGenerationTokenUsage(
-    providerSelection.provider,
-    generationTokenUsage,
-  );
-  const trackedProviderSelection = {
-    ...providerSelection,
-    provider: redteamProvider,
-  };
 
   // Handle multi-input mode: use MULTI_INPUT_VAR to prevent namespace collisions
   const hasMultipleInputs = inputs && Object.keys(inputs).length > 0;
@@ -1193,6 +1130,86 @@ export async function synthesize({
   logger.debug('Validating plugins...');
   plugins = [...new Set(plugins)].filter(validatePlugin);
 
+  const explicitStrategies = strategies.filter(({ id }) => !isStrategyCollection(id));
+  const targetPlugins = (strategy: RedteamStrategyObject) =>
+    Array.isArray(strategy.config?.plugins) ? strategy.config.plugins : [];
+  // Explicit strategies override only the collection targets they cover.
+  strategies = strategies.flatMap((strategy) => {
+    if (!isStrategyCollection(strategy.id)) {
+      return [strategy];
+    }
+    return STRATEGY_COLLECTION_MAPPINGS[strategy.id].flatMap((id) => {
+      const overrides = explicitStrategies.filter((override) => override.id === id);
+      if (overrides.length === 0) {
+        return [{ ...strategy, id }];
+      }
+      const matchingTargets = (pluginId: string, targets: string[]) =>
+        pluginMatchesStrategyTargets({ metadata: { pluginId } }, id, targets);
+      const remaining = [...new Set(plugins.map((plugin) => plugin.id))].filter(
+        (pluginId) =>
+          matchingTargets(pluginId, targetPlugins(strategy)) &&
+          !overrides.some((override) => matchingTargets(pluginId, targetPlugins(override))),
+      );
+      return remaining.length ? [{ id, config: { ...strategy.config, plugins: remaining } }] : [];
+    });
+  });
+
+  // Deduplicate after resolving precedence so scoped defaults do not hide explicit settings.
+  const keyForStrategy = (s: (typeof strategies)[number]): string => {
+    if (s.id === 'layer' && s.config) {
+      const config = s.config as Record<string, unknown>;
+      // If label is provided, use it for uniqueness (allows multiple layer strategies)
+      if (typeof config.label === 'string' && config.label.trim()) {
+        return `layer/${config.label}`;
+      }
+      // Otherwise use steps for uniqueness
+      if (Array.isArray(config.steps)) {
+        const steps = (config.steps as Array<string | { id?: string }>).map((st) =>
+          typeof st === 'string' ? st : (st?.id ?? 'unknown'),
+        );
+        return `layer:${steps.join('->')}`;
+      }
+    }
+    const plugins = targetPlugins(s);
+    return plugins.length ? `${s.id}:${[...plugins].sort().join(',')}` : s.id;
+  };
+  const seen = new Set<string>();
+  strategies = strategies.filter((strategy) => {
+    const key = keyForStrategy(strategy);
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+
+  // Only extract intent/goal when strategies that need it are selected
+  const needsGoalExtraction = strategies.some(
+    (s) => Strategies.find((def) => def.id === s.id)?.requiresGoalExtraction,
+  );
+
+  await validateStrategies(strategies);
+  await validateSharpDependency(strategies, plugins);
+
+  const providerSelection = await redteamProviderManager.getProviderSelection({
+    provider,
+  });
+  const generationTokenUsage: TokenUsage = {
+    cached: 0,
+    completion: 0,
+    numRequests: 0,
+    prompt: 0,
+    total: 0,
+  };
+  const redteamProvider = trackGenerationTokenUsage(
+    providerSelection.provider,
+    generationTokenUsage,
+  );
+  const trackedProviderSelection = {
+    ...providerSelection,
+    provider: redteamProvider,
+  };
+
   const { effectiveStrategyCount, includeBasicTests, totalPluginTests, totalTests } =
     calculateTotalTests(plugins, strategies, language);
 
@@ -1244,24 +1261,7 @@ export async function synthesize({
         strategies
           .filter((s) => !['basic', 'retry'].includes(s.id))
           .map((s) => {
-            // Apply fan-out multiplier if this is a fan-out strategy
-            let n = 1;
-            if (typeof s.config?.n === 'number') {
-              n = s.config.n;
-            } else if (isFanoutStrategy(s.id)) {
-              n = getDefaultNFanout(s.id);
-            }
-            // For non-basic strategies, we want to show the additional tests they generate
-            let testCount = totalPluginTests * n;
-            // Apply numTests cap if configured (consistent with calculateExpectedStrategyTests)
-            const numTestsCap = s.config?.numTests;
-            if (
-              typeof numTestsCap === 'number' &&
-              Number.isFinite(numTestsCap) &&
-              numTestsCap >= 0
-            ) {
-              testCount = Math.min(testCount, numTestsCap);
-            }
+            const testCount = getScopedTestCount(s, plugins, language);
             return `${s.id} (${formatTestCount(testCount, true)})`;
           })
           .sort()
@@ -1403,6 +1403,7 @@ export async function synthesize({
                 plugin,
                 maxCharsPerMessage,
                 testGenerationInstructions,
+                hasMultipleInputs ? inputs : undefined,
               ),
             );
             const constrainedTests = filterOversizedTestCases(
@@ -1568,6 +1569,7 @@ export async function synthesize({
                 plugin,
                 maxCharsPerMessage,
                 testGenerationInstructions,
+                hasMultipleInputs ? inputs : undefined,
               ),
             ),
             injectVar,

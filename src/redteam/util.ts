@@ -111,6 +111,27 @@ export function extractInputVarsFromPrompt(
   }
 }
 
+/** Keep remote materialization for inputs whose value did not change in a runtime layer. */
+export function extractRuntimeInputVars(
+  originalPrompt: string,
+  transformedPrompt: string,
+  inputs: Inputs | undefined,
+) {
+  const original = extractInputVarsFromPrompt(originalPrompt, inputs);
+  const transformed =
+    transformedPrompt === originalPrompt
+      ? undefined
+      : extractInputVarsFromPrompt(transformedPrompt, inputs);
+  return {
+    currentInputVars: transformed ?? original,
+    changedInputVars: transformed
+      ? Object.fromEntries(
+          Object.entries(transformed).filter(([key, value]) => value !== original?.[key]),
+        )
+      : undefined,
+  };
+}
+
 /**
  * Normalizes different types of apostrophes to a standard single quote
  */
