@@ -122,7 +122,10 @@ For a complete list, see the [Helicone AI Gateway documentation](https://github.
 - `baseUrl` (string): Helicone AI Gateway URL (defaults to `http://localhost:8080`)
 - `router` (string): Custom router name (optional, uses `/ai` endpoint if not specified)
 - `model` (string): Override the model name from the provider specification
-- `apiKey` (string): Custom API key (defaults to `placeholder-api-key`)
+- `apiKey` (string): Explicit API key, taking precedence over environment variables
+- `apiKeyEnvar` (string): Name of the environment variable containing the API key. When set, the variable must contain a key; the provider does not fall back to `HELICONE_API_KEY`.
+
+Without `apiKey` or `apiKeyEnvar`, the provider uses `HELICONE_API_KEY`, then `placeholder-api-key` for unauthenticated local gateways.
 
 #### OpenAI-Compatible Options
 

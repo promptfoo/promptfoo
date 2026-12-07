@@ -1,4 +1,4 @@
-import { getEnvString, getProviderEnvString } from '../envars';
+import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 
 import type { ProviderOptions } from '../types/index';
@@ -58,12 +58,10 @@ export class HeliconeGatewayProvider extends OpenAiChatCompletionProvider {
   }
 
   getApiKey(): string | undefined {
-    return (
-      this.config.apiKey ||
-      getProviderEnvString(this.env, 'HELICONE_API_KEY') ||
-      getEnvString('HELICONE_API_KEY') ||
-      'placeholder-api-key'
-    );
+    const key = resolveProviderApiKey(this.config, this.env, ['HELICONE_API_KEY']);
+    // A configured credential name must not silently select another credential
+    // or the unauthenticated gateway placeholder.
+    return key ?? (this.config.apiKeyEnvar ? undefined : 'placeholder-api-key');
   }
 
   id(): string {
