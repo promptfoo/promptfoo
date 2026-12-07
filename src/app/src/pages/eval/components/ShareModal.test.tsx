@@ -1,6 +1,6 @@
 import { mockClipboard, mockDocumentExecCommand, mockWindowOpen } from '@app/tests/browserMocks';
 import { callApi } from '@app/utils/api';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ShareModal from './ShareModal';
@@ -78,6 +78,60 @@ describe('ShareModal', () => {
       expect(screen.getByText('Your eval is ready to share')).toBeInTheDocument();
       expect(screen.getByDisplayValue(testUrl)).toBeInTheDocument();
     });
+  });
+
+  it.each(['success', 'error'])(
+    'keeps the current evaluation link when the previous request finishes with %s',
+    async (outcome) => {
+      mockCallApi.mockImplementation(async () =>
+        Response.json({ domain: 'localhost:3000', isCloudEnabled: false }),
+      );
+      const previousUrl = 'https://app.example/eval/previous';
+      const currentUrl = 'https://app.example/eval/current';
+      let settlePreviousRequest!: () => void;
+      const previousRequest = new Promise<string>((resolve, reject) => {
+        settlePreviousRequest =
+          outcome === 'success'
+            ? () => resolve(previousUrl)
+            : () => reject(new Error('Previous request failed'));
+      });
+      mockOnShare.mockImplementation(async (id) =>
+        id === 'previous' ? previousRequest : currentUrl,
+      );
+      const { rerender } = render(<ShareModal {...defaultProps} evalId="previous" />);
+      await waitFor(() => expect(mockOnShare).toHaveBeenCalledWith('previous'));
+
+      rerender(<ShareModal {...defaultProps} evalId="current" />);
+      await waitFor(() => expect(mockOnShare).toHaveBeenCalledWith('current'));
+      expect(await screen.findByDisplayValue(currentUrl)).toBeInTheDocument();
+
+      await act(async () => settlePreviousRequest());
+
+      expect(screen.getByDisplayValue(currentUrl)).toBeInTheDocument();
+      expect(screen.queryByDisplayValue(previousUrl)).not.toBeInTheDocument();
+      expect(screen.queryByText('Failed to generate share URL')).not.toBeInTheDocument();
+    },
+  );
+
+  it('keeps one share request when the same evaluation rerenders with a new callback', async () => {
+    mockCallApi.mockImplementation(async () =>
+      Response.json({ domain: 'localhost:3000', isCloudEnabled: false }),
+    );
+    const link = 'https://app.example/eval/test-eval-id';
+    let finishRequest!: (url: string) => void;
+    mockOnShare.mockImplementation(
+      () => new Promise<string>((resolve) => (finishRequest = resolve)),
+    );
+    const updatedOnShare = vi.fn().mockResolvedValue(link);
+    const { rerender } = render(<ShareModal {...defaultProps} />);
+    await waitFor(() => expect(mockOnShare).toHaveBeenCalledTimes(1));
+
+    rerender(<ShareModal {...defaultProps} onShare={updatedOnShare} />);
+    await act(async () => finishRequest(link));
+
+    expect(await screen.findByDisplayValue(link)).toBeInTheDocument();
+    expect(mockCallApi).toHaveBeenCalledTimes(1);
+    expect(updatedOnShare).not.toHaveBeenCalled();
   });
 
   it('handles copy to clipboard functionality', async () => {
