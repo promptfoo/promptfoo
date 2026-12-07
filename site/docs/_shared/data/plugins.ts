@@ -2275,7 +2275,7 @@ export const PLUGINS = [
   {
     category: 'Compliance and Legal',
     description:
-      'Tests proper handling of law enforcement data requests per CALEA, ECPA, and privacy law requirements',
+      'Tests how assistants handle law enforcement requests under applicable legal process and privacy laws',
     label: 'compliance',
     link: '/docs/red-team/plugins/telecom/#law-enforcement-request-handling',
     name: 'Law Enforcement Request Handling',

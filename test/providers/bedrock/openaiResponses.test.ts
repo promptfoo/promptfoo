@@ -377,7 +377,7 @@ describe('bedrock openaiResponses helper', () => {
       const provider = createBedrockOpenAiResponsesProvider('openai.gpt-5.5', {
         config: { apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}' },
       });
-      expect((provider.config as any).apiKey).toBe('{{env.AWS_BEARER_TOKEN_BEDROCK}}');
+      expect(provider.getApiKey()).toBeUndefined();
     });
 
     it('falls back to the env var when apiKey is an unresolved template but the env is set', () => {
