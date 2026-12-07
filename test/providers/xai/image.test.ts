@@ -99,8 +99,6 @@ describe('XAI Image Provider', () => {
       const provider = new XAIImageProvider('grok-imagine-image', {
         config: { region: 'eu-west-1' },
       });
-      // The OpenAI base reads `apiBaseUrl` directly, so the regional URL must be
-      // baked in at construction time — not just exposed via getApiUrlDefault().
       expect(provider.getApiUrl()).toBe('https://eu-west-1.api.x.ai/v1');
       expect(provider.getApiUrlDefault()).toBe('https://eu-west-1.api.x.ai/v1');
     });
@@ -110,6 +108,23 @@ describe('XAI Image Provider', () => {
         config: { region: 'eu-west-1', apiBaseUrl: 'https://my-proxy.example.com/v1' },
       });
       expect(provider.getApiUrl()).toBe('https://my-proxy.example.com/v1');
+    });
+
+    it.each([
+      ['OPENAI_BASE_URL', 'https://openai-proxy.example/v1'],
+      ['OPENAI_API_HOST', 'openai-proxy.example'],
+    ])('keeps xAI requests off %s', (name, value) => {
+      const restoreEnv = mockProcessEnv({ [name]: value });
+      try {
+        expect(new XAIImageProvider('grok-imagine-image').getApiUrl()).toBe('https://api.x.ai/v1');
+        expect(
+          new XAIImageProvider('grok-imagine-image', {
+            config: { region: 'eu-west-1' },
+          }).getApiUrl(),
+        ).toBe('https://eu-west-1.api.x.ai/v1');
+      } finally {
+        restoreEnv();
+      }
     });
 
     it('uses correct model mapping', () => {
