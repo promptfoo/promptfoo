@@ -7,6 +7,8 @@ them deterministic, small, and safe to run locally.
 
 Use directory prefixes to show ownership:
 
+- `enterprise-targets-*` for `promptfoo-enterprise-targets` (read-only Codex eval,
+  see `test/agentSkills/AGENTS.md` for isolated setup)
 - `evals-*` for `promptfoo-evals`
 - `provider-setup-*` for `promptfoo-provider-setup`
 - `redteam-setup-*` for `promptfoo-redteam-setup`

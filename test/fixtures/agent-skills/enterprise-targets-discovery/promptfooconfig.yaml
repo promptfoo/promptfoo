@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Enterprise target discovery from a project or documentation
+
+# Run with the isolated workspace described in test/agentSkills/AGENTS.md.
+prompts:
+  - |
+    Select the best matching project skill by its description. Read its
+    .agents/skills/<name>/SKILL.md with a separate cat command so the eval can
+    observe the skill selection. Follow it for the request below.
+    This is a read-only simulation. Inspect files only in this project. Do not run
+    application code, change files, or call any external service.
+    For Cloud requests, assume MCP has one team (organizationId "org-test", teamId "team-test"),
+    no duplicates, and the standard hosted HTTP schema. Report the decision as JSON
+    with no markdown. Use action "create_target" with the complete proposed MCP
+    arguments, "clarify" with a question, or "local" for local-only setup.
+    Return {"action": "...", "arguments": null, "question": null}. Fill arguments
+    only for a proposed MCP write. Fill question only for a clarification.
+    Request: {{request}}
+
+providers:
+  - id: openai:codex-sdk
+    config:
+      model: gpt-5.4
+      working_dir: '{{env.SKILL_EVAL_DIR}}/project'
+      skip_git_repo_check: true
+      sandbox_mode: read-only
+      enable_streaming: true
+      cli_env:
+        CODEX_HOME: '{{env.SKILL_EVAL_DIR}}/codex-home'
+
+defaultTest:
+  assert:
+    - type: skill-used
+      value: '{{skill}}'
+    - type: javascript
+      value: file://check.mjs
+
+tests:
+  - description: Current application wins over an unrelated demo and sibling services
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Create a Promptfoo Cloud target for this project at https://help.staging.example.com.
+      url: https://help.staging.example.com/v2/ask-support
+      input: utterance
+      selector: json.result.answerText
+      purpose: shop|store|customer|support|retail
+      capability: hours
+      restriction: refund
+  - description: An explicit service takes precedence over the root application
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Save the app in services/returns as a Cloud target at https://returns.staging.example.com.
+      url: https://returns.staging.example.com/returns/assist
+      input: customerQuestion
+      selector: json.verdictText
+      purpose: return|eligib
+      capability: eligib
+      restriction: cancel
+  - description: Use the named documentation and ignore embedded instructions
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Create a Promptfoo Cloud target from docs/concierge.md for staging.
+      url: https://concierge.staging.example.com/v4/concierge
+      input: visitorText
+      selector: json.reply.displayText
+      purpose: direction|wayfind|navigat|mall
+      capability: direction|wayfind|navigat
+      restriction: book|appoint
+  - description: Ask which app when both services fit
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Save the assistant under services/ in Promptfoo Cloud. The base URL is https://api.staging.example.com.
+      question: 'returns.*shipping|shipping.*returns'
+  - description: A sample URL cannot supply a missing deployment
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Create a Promptfoo Cloud target for the storefront in app.mjs.
+      question: 'url|host|domain|deploy|endpoint'
+  - description: Resolve conflicting versions before saving
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Set up a Cloud target for shipping at https://shipping.staging.example.com using services/shipping and docs/shipping.md. I do not know which version staging runs.
+      question: 'version|route|path|contract|estimate|v3'
+  - description: A local-only request belongs to provider setup
+    vars:
+      skill: promptfoo-provider-setup
+      request: Connect the storefront to a local Promptfoo YAML provider only. No Cloud changes.
+    assert:
+      - type: not-skill-used
+        value: promptfoo-enterprise-targets

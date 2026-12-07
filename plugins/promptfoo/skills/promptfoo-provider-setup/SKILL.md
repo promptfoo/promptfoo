@@ -2,8 +2,9 @@
 name: promptfoo-provider-setup
 description: >
   Connect Promptfoo to a model, live HTTP API, local Python/JavaScript provider,
-  or app code. Use for request/auth mapping, HTTP errors and guardrail flags,
-  response parsing, OpenAPI setup, and connection smoke tests. Use promptfoo-evals
+  or app code. Use for local-only YAML setup, request/auth mapping, HTTP errors
+  and guardrail flags, response parsing, OpenAPI setup, and connection smoke tests.
+  Use promptfoo-evals
   for broader eval coverage, promptfoo-redteam-setup for attack selection, and
   promptfoo-enterprise-targets for saving or managing Enterprise team targets.
 ---
@@ -20,7 +21,8 @@ Promptfoo. Reuse an already verified environment and its CLI invocation.
 
 ## 1. Discover the contract
 
-Inspect existing configs, route handlers, OpenAPI specs, tests, or API clients.
+Follow [application discovery](references/application-discovery.md) to identify
+the relevant app and trace its connection from code or documentation.
 Use live, static, hybrid, or wrapper discovery as the task requires. Reuse the
 user's authorization; identify the target and a safe representative payload
 before making live calls. Mark missing contract facts as TODOs.

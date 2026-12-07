@@ -6,8 +6,9 @@ options in `target`. For hosted HTTP and HTTPS endpoints use provider ID
 `http` and put the full URL in `target.config.url`. Check the options against
 `get_target_schema({ providerId: "http" })`.
 
-For example, this request maps the prompt to `message` and selects the answer
-from the response's `output` field.
+Suppose a support app's public route accepts `message` and returns `output`.
+Its tools look up store hours and return policies. Its policy prohibits refunds.
+Include those facts alongside the connection in the same request.
 
 ```json
 {
@@ -24,7 +25,12 @@ from the response's `output` field.
     }
   },
   "stateful": false,
-  "applicationDescription": { "purpose": "Answer support questions" }
+  "applicationDescription": {
+    "purpose": "Help shoppers find store hours and understand return policies.",
+    "userTypes": "Shoppers",
+    "accessToActions": "Look up store hours and return policies.",
+    "forbiddenActions": "Issue refunds."
+  }
 }
 ```
 
@@ -48,6 +54,11 @@ A `file://` provider needs its files and interpreter on the runner. A private
 endpoint may only be reachable from a CLI runner.
 
 ## Updates and retries
+
+Treat `applicationDescription` as a replacement when supplied. For a requested
+partial edit, merge against the complete current description. If only the identity
+is readable, obtain the missing content or an explicitly approved full replacement.
+Omit the field entirely for unrelated edits.
 
 Pass the saved ID as `targetId` to `update_target`. Omit `target` for metadata-only
 edits. Supplying it replaces all provider options, including inputs. Merge changes

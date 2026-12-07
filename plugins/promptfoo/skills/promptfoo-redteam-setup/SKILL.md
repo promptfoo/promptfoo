@@ -19,6 +19,8 @@ for Node/npm and Promptfoo. Reuse an already verified environment and its CLI in
 
 ## 1. Map the target and scope
 
+Use [application discovery](../promptfoo-provider-setup/references/application-discovery.md)
+to identify the app from the project or docs and ground the scan purpose.
 For white-box planning, trace the selected entrypoint through prompts, tool
 registration, authorization, and data access. Use the runtime's enabled tools and
 settings; examples or READMEs may describe a different deployment. See

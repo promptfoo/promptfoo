@@ -27,8 +27,9 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.3.1';
+const expectedPluginVersion = '0.4.0';
 const expectedFixtureDirs = [
+  'enterprise-targets-discovery',
   'evals-json-rubric',
   'evals-local-js',
   'evals-local-python',
@@ -1865,6 +1866,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       'skills/promptfoo-evals/references/eval-patterns.md',
       'skills/promptfoo-provider-setup/SKILL.md',
       'skills/promptfoo-provider-setup/agents/openai.yaml',
+      'skills/promptfoo-provider-setup/references/application-discovery.md',
       'skills/promptfoo-provider-setup/references/http-provider.md',
       'skills/promptfoo-provider-setup/references/local-prerequisites.md',
       'skills/promptfoo-provider-setup/references/provider-patterns.md',
@@ -1883,7 +1885,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     ]);
   });
 
-  it('preserves the shared prerequisite reference when the skills tree is copied on its own', () => {
+  it('preserves shared references when the skills tree is copied on its own', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-skill-prerequisites-'));
     try {
       const copiedSkills = path.join(tempDir, 'skills');
@@ -1902,6 +1904,18 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         const resolvedReference = path.resolve(skillRoot, links[0][1]);
         expect(resolvedReference, skill).toBe(sharedReference);
         expect(fs.statSync(resolvedReference).isFile(), skill).toBe(true);
+        if (
+          [
+            'promptfoo-enterprise-targets',
+            'promptfoo-provider-setup',
+            'promptfoo-redteam-setup',
+          ].includes(skill)
+        ) {
+          const discovery = body.match(/\[[^\]]+\]\(([^)]+application-discovery\.md)\)/);
+          expect(path.resolve(skillRoot, discovery?.[1] ?? ''), skill).toBe(
+            path.join(path.dirname(sharedReference), 'application-discovery.md'),
+          );
+        }
       }
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -1965,7 +1979,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     },
   );
 
-  it('keeps fixtures mapped to the local workflow skills', () => {
+  it('keeps fixtures mapped to the workflow skills', () => {
     const fixtureDirs = fs
       .readdirSync(fixtureRoot, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
@@ -2089,7 +2103,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     },
   );
 
-  it('shows a scoped MCP create request with nested HTTP provider options', () => {
+  it('shows a scoped MCP create with application context alongside HTTP options', () => {
     const reference = readText(
       path.join(pluginRoot, 'skills/promptfoo-enterprise-targets/references/saved-targets.md'),
     );
@@ -2100,6 +2114,11 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       organizationId: expect.any(String),
       teamId: expect.any(String),
       name: expect.any(String),
+      applicationDescription: {
+        purpose: expect.stringMatching(/\S/),
+        accessToActions: expect.stringMatching(/\S/),
+        forbiddenActions: expect.stringMatching(/\S/),
+      },
       target: {
         id: 'http',
         config: {
