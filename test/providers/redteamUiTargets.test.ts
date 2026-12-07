@@ -343,6 +343,7 @@ it('uses the native llama.cpp completion API and LLAMA_BASE_URL', async () => {
 });
 
 it('uses the exported Ollama tag on the completion API', async () => {
+  vi.stubEnv('OLLAMA_BASE_URL', undefined);
   http.mockResolvedValueOnce(Response.json({ response: 'local reply', done: true }));
   expect((await runExport(createDefaultProvider('ollama'))).output).toBe('local reply');
   const [request] = http.mock.calls[0];
