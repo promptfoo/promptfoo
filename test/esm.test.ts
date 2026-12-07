@@ -2,26 +2,15 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { clearWrapperDirCache, getWrapperDir, importModule, isCjsInEsmError } from '../src/esm';
 import logger from '../src/logger';
 import { parsePackageProvider } from '../src/providers/packageParser';
-import { createTempDir, removeTempDir } from './util/utils';
+import { setupTempFiles } from './util/utils';
 
-let dir: string;
-function write(name: string, source: string) {
-  const file = path.join(dir, name);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, source);
-  return file;
-}
-beforeEach(() => {
-  dir = createTempDir("promptfoo-O'Brien-");
-});
-afterEach(() => {
-  vi.restoreAllMocks();
-  removeTempDir(dir);
-});
+const files = setupTempFiles("promptfoo-O'Brien-");
+const { write } = files;
+afterEach(() => vi.restoreAllMocks());
 
 it('locates each installed language wrapper', () => {
   clearWrapperDirCache();
@@ -47,13 +36,15 @@ it.each([
   write(root + 'entry.mjs', "export class Provider { id() { return 'esm'; } }");
   write(root + 'legacy.cjs', "exports.Provider = class { id() { return 'cjs'; } }");
 
-  const provider = await parsePackageProvider('package:' + pkg + ':Provider', dir, {});
+  const provider = await parsePackageProvider('package:' + pkg + ':Provider', files.directory, {});
   expect(provider.id()).toBe(name === 'main' ? 'cjs' : 'esm');
 });
 
 it('reports the missing package and the directory searched for the provider', async () => {
-  await expect(parsePackageProvider('package:@fixture/missing:Provider', dir, {})).rejects.toThrow(
-    "Package not found: @fixture/missing. Make sure it's installed in " + dir,
+  await expect(
+    parsePackageProvider('package:@fixture/missing:Provider', files.directory, {}),
+  ).rejects.toThrow(
+    "Package not found: @fixture/missing. Make sure it's installed in " + files.directory,
   );
 });
 
@@ -65,7 +56,7 @@ it.each(extensions)(
       ? 'module.exports={default:{value:()=>42},value:()=>0}'
       : 'export default {value:()=>42}; export const value=()=>0';
     write('provider.' + ext, source);
-    const upper = path.join(dir, 'provider.' + ext.toUpperCase());
+    const upper = path.join(files.directory, 'provider.' + ext.toUpperCase());
     expect((await importModule(upper, 'value'))()).toBe(42);
   },
 );
@@ -152,7 +143,7 @@ it('treats absent entries as quiet discovery misses including quoted paths', asy
   const log = vi.spyOn(logger, 'error');
   const debug = vi.spyOn(logger, 'debug');
   for (const ext of extensions) {
-    const file = path.join(dir, 'missing.' + ext);
+    const file = path.join(files.directory, 'missing.' + ext);
     await expect(importModule(file)).rejects.toMatchObject({ code: 'ENOENT', path: file });
   }
   expect(log).not.toHaveBeenCalled();

@@ -23,7 +23,7 @@ import {
   isJavascriptFile,
   isVideoFile,
 } from '../../src/util/fileExtensions';
-import { createTempDir, mockProcessEnv, removeTempDir } from './utils';
+import { mockProcessEnv, setupTempFiles } from './utils';
 
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
@@ -81,21 +81,17 @@ describe('file type detection', () => {
 let base: string;
 let restoreEnv: (() => void) | undefined;
 const originalBasePath = cliState.basePath;
-function write(name: string, contents: string) {
-  const target = path.join(base, name);
-  fs.writeFileSync(target, contents);
-  return target;
-}
+const files = setupTempFiles();
+const { write } = files;
 
 beforeEach(() => {
-  base = createTempDir();
+  base = files.directory;
   cliState.basePath = base;
 });
 afterEach(() => {
   cliState.basePath = originalBasePath;
   restoreEnv?.();
   restoreEnv = undefined;
-  removeTempDir(base);
   vi.resetAllMocks();
 });
 
@@ -133,7 +129,6 @@ describe('maybeLoadFromExternalFile', () => {
 
   it('combines objects and array elements from glob matches without including empty YAML', () => {
     const suite = path.join(base, 'suite[blue]');
-    fs.mkdirSync(suite);
     write('suite[blue]/1.yaml', '- first\n- second');
     write('suite[blue]/2.yml', 'color: blue');
     write('suite[blue]/3.yaml', '');
@@ -161,7 +156,6 @@ describe('maybeLoadFromExternalFile', () => {
   });
 
   it('recognizes glob patterns with Windows separators', () => {
-    fs.mkdirSync(path.join(base, 'suite'));
     write('suite/case.yaml', 'description: example');
     expect(maybeLoadFromExternalFile(String.raw`file://suite\*.yaml`)).toEqual([
       { description: 'example' },
@@ -427,7 +421,6 @@ it('propagates errors importing a matched filter', async () => {
 describe('parsePathOrGlob', () => {
   it('checks the script path without its function suffix in strict mode', () => {
     restoreEnv = mockProcessEnv({ PROMPTFOO_STRICT_FILES: 'true' });
-    fs.mkdirSync(path.join(base, 'nested'));
     const python = write('nested/file.py', '');
     expect(parsePathOrGlob(base, 'file://./nested/file.py:func')).toEqual({
       extension: '.py',

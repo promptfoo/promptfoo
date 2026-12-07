@@ -1,7 +1,6 @@
-import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import * as esm from '../../../src/esm';
 import { runPython } from '../../../src/python/pythonUtils';
@@ -10,17 +9,13 @@ import {
   loadFunction,
   parseFileUrl,
 } from '../../../src/util/functions/loadFunction';
-import { createTempDir, removeTempDir } from '../utils';
+import { setupTempFiles } from '../utils';
 
 vi.mock('../../../src/python/pythonUtils', () => ({ runPython: vi.fn() }));
 
 describe('loadFunction', () => {
-  let base: string;
-  beforeEach(() => {
-    base = createTempDir();
-  });
+  const files = setupTempFiles();
   afterEach(() => {
-    removeTempDir(base);
     for (const key of Object.keys(functionCache)) {
       delete functionCache[key];
     }
@@ -28,12 +23,11 @@ describe('loadFunction', () => {
   });
 
   it('isolates cached files with the same relative path in different configs', async () => {
-    const nested = path.join(base, 'other');
-    fs.mkdirSync(nested);
-    fs.writeFileSync(path.join(base, 'score.mjs'), 'export default () => 1');
-    fs.writeFileSync(path.join(nested, 'score.mjs'), 'export default () => 2');
+    const nested = path.join(files.directory, 'other');
+    files.write('score.mjs', 'export default () => 1');
+    files.write('other/score.mjs', 'export default () => 2');
 
-    await cliState.withBasePath(base, async () => {
+    await cliState.withBasePath(files.directory, async () => {
       const first = await loadFunction({ filePath: 'score.mjs' });
       const second = await loadFunction({ filePath: 'score.mjs', basePath: nested });
       expect([first(), second()]).toEqual([1, 2]);
@@ -41,11 +35,8 @@ describe('loadFunction', () => {
   });
 
   it('selects the requested export and isolates cached fallback names', async () => {
-    const options = { filePath: 'score.mjs', basePath: base };
-    fs.writeFileSync(
-      path.join(base, options.filePath),
-      'export const first = () => 1, second = () => 2',
-    );
+    const options = { filePath: 'score.mjs', basePath: files.directory };
+    files.write(options.filePath, 'export const first = () => 1, second = () => 2');
     const first = await loadFunction({ ...options, defaultFunctionName: 'first' });
     const second = await loadFunction({ ...options, defaultFunctionName: 'second' });
     const explicit = await loadFunction({
@@ -65,7 +56,7 @@ describe('loadFunction', () => {
     vi.spyOn(esm, 'importModule')
       .mockResolvedValueOnce({ default: { default: original } })
       .mockResolvedValue(updated);
-    const options = { filePath: 'score.js', basePath: base };
+    const options = { filePath: 'score.js', basePath: files.directory };
 
     expect(await loadFunction(options)).toBe(original);
     expect(await loadFunction(options)).toBe(original);
@@ -74,7 +65,7 @@ describe('loadFunction', () => {
   });
 
   it('keeps the Python function name and forwards positional arguments and output', async () => {
-    const options = { filePath: 'score.py', basePath: base };
+    const options = { filePath: 'score.py', basePath: files.directory };
     vi.mocked(runPython).mockImplementation(async (file, name, args) => ({ file, name, args }));
     const fallback = await loadFunction(options);
     const configured = await loadFunction({ ...options, defaultFunctionName: 'score' });
@@ -84,7 +75,7 @@ describe('loadFunction', () => {
       functionName: 'check',
     });
 
-    const file = path.join(base, 'score.py');
+    const file = path.join(files.directory, 'score.py');
     await expect(fallback(1, 2)).resolves.toEqual({ file, name: 'func', args: [1, 2] });
     await expect(configured(3)).resolves.toEqual({ file, name: 'score', args: [3] });
     await expect(explicit(4)).resolves.toEqual({ file, name: 'check', args: [4] });

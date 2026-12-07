@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { vi } from 'vitest';
+import { beforeEach, onTestFinished, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 
 import type { ApiProvider, ProviderResponse } from '../../src/types/index';
@@ -190,6 +190,26 @@ export async function sampleEachShufflePath(sample: () => Promise<string>): Prom
  */
 export function createTempDir(prefix = 'promptfoo-test-'): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+export function setupTempFiles(prefix?: string) {
+  let directory: string;
+  beforeEach(() => {
+    const created = createTempDir(prefix);
+    directory = created;
+    onTestFinished(() => removeTempDir(created));
+  });
+  return {
+    get directory() {
+      return directory;
+    },
+    write(name: string, source: string) {
+      const file = path.join(directory, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, source);
+      return file;
+    },
+  };
 }
 
 /**
