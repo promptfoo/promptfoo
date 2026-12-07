@@ -1,11 +1,11 @@
 import fs from 'fs/promises';
-import os from 'os';
 import path from 'path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { PythonProvider } from '../../src/providers/pythonCompletion';
 import { RubyProvider } from '../../src/providers/rubyCompletion';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 const mocks = vi.hoisted(() => ({
   python: vi.fn(),
@@ -30,29 +30,23 @@ vi.mock('../../src/python/workerPool', () => ({
 vi.mock('../../src/ruby/rubyUtils', () => ({ runRuby: mocks.ruby }));
 
 describe.each([
-  { language: 'Python', Provider: PythonProvider, extension: 'py', execute: mocks.python },
-  { language: 'Ruby', Provider: RubyProvider, extension: 'rb', execute: mocks.ruby },
-])('$language script result contract', ({ language, Provider, extension, execute }) => {
-  let directory: string;
-  let script: string;
+  ['Python', PythonProvider, 'echo_provider.py', mocks.python],
+  ['Ruby', RubyProvider, 'echo-ruby.rb', mocks.ruby],
+] as const)('%s script result contract', (language, Provider, fixture, execute) => {
+  const script = path.join(import.meta.dirname, '../smoke/fixtures/providers', fixture);
   const options = { config: { workers: 1 } };
   const container = language === 'Python' ? 'dict' : 'hash';
   let provider: PythonProvider | RubyProvider;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.resetAllMocks();
     mocks.cache.clear();
-    directory = await fs.mkdtemp(path.join(os.tmpdir(), 'script-result-contract-'));
-    script = path.join(directory, `provider.${extension}`);
-    await fs.writeFile(script, '# script execution is replaced at the transport boundary');
     provider = new Provider(script, options);
   });
 
   afterEach(async () => {
     vi.restoreAllMocks();
     await providerRegistry.shutdownAll();
-    await fs.rm(directory, { recursive: true, force: true });
-    vi.resetAllMocks();
   });
 
   it.each([
@@ -174,7 +168,9 @@ describe.each([
   });
 
   it('misses the cache for a different script path or a changed script', async () => {
-    const copy = path.join(directory, `copy.${extension}`);
+    const directory = createTempDir();
+    onTestFinished(() => removeTempDir(directory));
+    const copy = path.join(directory, fixture);
     await fs.copyFile(script, copy);
     execute.mockResolvedValueOnce({ output: 'original' });
     await provider.callApi('hello');
@@ -199,19 +195,14 @@ describe.each([
     expect(mocks.cache.size).toBe(0);
   });
 
-  it.each(['', false, 0, null])('preserves a falsy output %s through the cache', async (output) => {
-    execute.mockResolvedValue({ output });
-
-    expect(await provider.callApi('hello')).toEqual({ output, cached: false });
-    expect(await provider.callApi('hello')).toEqual({ output, cached: true });
-    expect(execute).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['', null])('caches a successful result with error %s', async (error) => {
-    execute.mockResolvedValue({ output: 'ok', error });
-
-    expect(await provider.callApi('hello')).toEqual({ output: 'ok', error, cached: false });
-    expect(await provider.callApi('hello')).toEqual({ output: 'ok', error, cached: true });
+  it.each([
+    ...['', false, 0, null].map((output) => ({ output })),
+    { output: 'ok', error: '' },
+    { output: 'ok', error: null },
+  ])('caches successful results with falsy fields %j', async (result) => {
+    execute.mockResolvedValue({ ...result });
+    expect(await provider.callApi('hello')).toEqual({ ...result, cached: false });
+    expect(await provider.callApi('hello')).toEqual({ ...result, cached: true });
     expect(execute).toHaveBeenCalledTimes(1);
   });
 

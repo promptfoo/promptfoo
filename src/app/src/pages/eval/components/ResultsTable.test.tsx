@@ -3,6 +3,7 @@ import { type ComponentProps, StrictMode } from 'react';
 import { ShiftKeyProvider } from '@app/contexts/ShiftKeyContext';
 import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
+import { deferred } from '@app/tests/apiMocks';
 import { mockBrowserProperty } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { FILE_METADATA_KEY } from '@promptfoo/providers/constants';
@@ -339,10 +340,7 @@ describe('row navigation', () => {
   const hash = '#details-row-51-prompt-1';
 
   function delayPage() {
-    let resolve!: (response: Response) => void;
-    const response = new Promise<Response>((done) => {
-      resolve = done;
-    });
+    const { promise: response, resolve } = deferred<Response>();
     request.mockImplementation(async (url) =>
       String(url).includes(tablePath) ? response : Response.json({ isEnabled: false }),
     );
@@ -662,12 +660,8 @@ describe('local and persisted grades', () => {
     expect(button(good).querySelector('.lucide-thumbs-up')).toBeInTheDocument();
     expect(button(bad).querySelector('.lucide-thumbs-down')).toBeInTheDocument();
     await user.keyboard('{Shift>}');
-    let finish!: (response: Response) => void;
-    request.mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-    );
+    const { promise, resolve: finish } = deferred<Response>();
+    request.mockReturnValueOnce(promise);
     await user.click(button(highlight));
     expect(writes().pop()?.body.comment).toBe(marked);
     expect(button(highlight).querySelector('svg')).toHaveAttribute('fill', 'currentColor');
