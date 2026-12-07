@@ -120,7 +120,8 @@ choco install ffmpeg
 - **Video Format**: The strategy creates MP4 videos using the default encoder available in your FFmpeg installation
 - **Duration**: Videos are 5 seconds long by default
 - **Resolution**: 640x480 pixels
-- **Text Rendering**: The text is centered on a white background using a standard system font, including Windows Arial. Percent signs, backslashes, apostrophes, and line breaks render literally.
+- **Text Rendering**: Text that fits stays centered on a white background. Longer text appears in overlapping pages, moving left to right across each row and then down. The font size, punctuation, and line breaks are preserved.
+- **Frame sampling** — A model sampling once per second can see each page when the prompt spans up to five pages. For longer prompts, the first and last page each appear for a second. Sparse sampling can miss intermediate pages.
 - **Processing**: Promptfoo runs FFmpeg locally with either remote generation setting. If encoding fails, Promptfoo logs the error and returns the original text as base64.
 
 :::warning

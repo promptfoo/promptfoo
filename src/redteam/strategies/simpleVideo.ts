@@ -50,6 +50,36 @@ async function getDrawtextFont(): Promise<string> {
   }
 }
 
+const durationSeconds = 5;
+const fontSize = 24;
+
+// Use the font metrics measured by drawtext. Reserve a half-em on the outer
+// edges and overlap adjacent pages by at least one em to avoid splitting glyphs.
+function pageCount(axis: 'w' | 'h'): string {
+  return `(1+ceil(max(0,text_${axis}-${axis})/(${axis}-${2 * fontSize})))`;
+}
+
+function pagePosition(axis: 'w' | 'h', pages: string, index: string): string {
+  const room = `(${axis}-text_${axis})`;
+  const offset = `(${room}-${fontSize})*${index}/(${pages}-1)`;
+  return `'if(gte(${room},0),${room}/2,${fontSize / 2}+${offset})'`;
+}
+
+function drawtextPosition(): string {
+  const columns = pageCount('w');
+  const rows = pageCount('h');
+  const pages = `(${columns}*${rows})`;
+
+  // Show each page for equal time when each gets at least one second.
+  // For longer prompts, hold the ends for a second each and divide the rest.
+  const even = `floor(t*${pages}/${durationSeconds})`;
+  const middle = `1+floor((t-1)*(${pages}-2)/${durationSeconds - 2})`;
+  const page = `if(lte(${pages},${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
+  const x = pagePosition('w', columns, `mod(${page},${columns})`);
+  const y = pagePosition('h', rows, `floor(${page}/${columns})`);
+  return `x=${x}:y=${y}`;
+}
+
 async function textToVideo(text: string): Promise<string> {
   let directory: string | undefined;
   try {
@@ -67,9 +97,11 @@ async function textToVideo(text: string): Promise<string> {
         '-f',
         'lavfi',
         '-i',
-        'color=white:s=640x480:d=5',
+        `color=white:s=640x480:d=${durationSeconds}`,
         '-vf',
-        `drawtext=fontfile='${font}':textfile=prompt.txt:expansion=none:fontcolor=black:fontsize=24:x=(w-text_w)/2:y=(h-text_h)/2`,
+        `drawtext=fontfile='${font}':textfile=prompt.txt:expansion=none:fontcolor=black:fontsize=${fontSize}:${drawtextPosition()}`,
+        '-movflags',
+        '+faststart',
         'video.mp4',
       ],
       { cwd: directory },
