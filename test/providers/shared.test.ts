@@ -441,6 +441,17 @@ describe('Shared Provider Functions', () => {
         expect(transformToolChoice('required', 'anthropic')).toEqual({ type: 'any' });
       });
 
+      it('should transform a named function choice in either OpenAI shape for Anthropic', () => {
+        const expected = { type: 'tool', name: 'get_weather' };
+
+        expect(
+          transformToolChoice({ type: 'function', function: { name: 'get_weather' } }, 'anthropic'),
+        ).toEqual(expected);
+        expect(transformToolChoice({ type: 'function', name: 'get_weather' }, 'anthropic')).toEqual(
+          expected,
+        );
+      });
+
       it('should transform OpenAI format for Bedrock', () => {
         expect(transformToolChoice('auto', 'bedrock')).toEqual({ auto: {} });
         expect(transformToolChoice('required', 'bedrock')).toEqual({ any: {} });
@@ -676,6 +687,50 @@ describe('Shared Provider Functions', () => {
         const result = transformTools(sampleTools, 'anthropic') as any[];
         expect(result[0].name).toBe('get_weather');
         expect(result[0].input_schema).toBeDefined();
+      });
+
+      it('should convert each OpenAI function tool for Anthropic and pass other tools through', () => {
+        const parameters = {
+          type: 'object',
+          properties: { query: { type: 'string' } },
+          required: ['query'],
+          additionalProperties: false,
+        };
+        const nativeTool = { name: 'lookup', input_schema: { type: 'object' } };
+        const serverTool = { type: 'web_search_20250305', name: 'web_search' };
+
+        expect(
+          transformTools(
+            [
+              { type: 'function', function: { name: 'get_weather', parameters, strict: true } },
+              nativeTool,
+              // The Responses API's flat shape
+              { type: 'function', name: 'search', description: 'Search', parameters, strict: true },
+              serverTool,
+            ],
+            'anthropic',
+          ),
+        ).toEqual([
+          { name: 'get_weather', input_schema: parameters, strict: true },
+          nativeTool,
+          { name: 'search', description: 'Search', input_schema: parameters, strict: true },
+          serverTool,
+        ]);
+      });
+
+      it('should close the default schema of a strict tool without parameters for Anthropic', () => {
+        expect(
+          transformTools(
+            [{ type: 'function', function: { name: 'now', strict: true } }],
+            'anthropic',
+          ),
+        ).toEqual([
+          {
+            name: 'now',
+            input_schema: { type: 'object', properties: {}, additionalProperties: false },
+            strict: true,
+          },
+        ]);
       });
 
       it('should transform OpenAI tools for Bedrock', () => {
