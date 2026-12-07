@@ -1,4 +1,5 @@
 import { inArray, sql } from 'drizzle-orm';
+import { selectEvalIds } from './selectEvalIds';
 import {
   evalResultsTable,
   evalsTable,
@@ -19,11 +20,7 @@ export async function deleteEvalRecords(
   tx: EvalDeletionDb,
   target: { ids: readonly string[] } | 'all',
 ) {
-  // Bind the entire selection once per statement, even beyond SQLite's variable limit.
-  const ids =
-    target === 'all'
-      ? undefined
-      : sql`(SELECT value FROM json_each(${JSON.stringify(target.ids)}))`;
+  const ids = target === 'all' ? undefined : selectEvalIds(target.ids);
   const selected = (column: SQLiteColumn) => ids && inArray(column, ids);
   const traces = selected(tracesTable.evaluationId);
   const spans =

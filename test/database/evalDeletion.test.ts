@@ -14,7 +14,7 @@ afterEach(async () => {
 
 it('removes only selected evaluations and their traces beyond SQLite’s variable limit', async () => {
   const store = getTraceStore();
-  const last = 'last\'s "run"';
+  const last = 'last\'s "run"\ud800';
   for (const id of ['first', 'keep', last]) {
     await Eval.create({}, [], { id });
     await store.createTrace({ traceId: id, evaluationId: id, testCaseId: 'case' });
