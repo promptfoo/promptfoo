@@ -136,13 +136,18 @@ async function namedWizard() {
 
 const unsaved = () => screen.queryAllByText(/Unsaved changes/).length > 0;
 
-function holdSave() {
+function holdResponse() {
   let finish!: (response: Response) => void;
   const response = new Promise<Response>((resolve) => {
     finish = resolve;
   });
-  save = () => response;
-  return (createdAt: string) => act(async () => finish(Response.json({ createdAt })));
+  return { response, finish: (body: object) => act(async () => finish(Response.json(body))) };
+}
+
+function holdSave() {
+  const pending = holdResponse();
+  save = () => pending.response;
+  return (createdAt: string) => pending.finish({ createdAt });
 }
 
 it('tracks edits against the submitted draft while browsing configs and waiting for a save', async () => {
@@ -175,6 +180,46 @@ it('tracks edits against the submitted draft while browsing configs and waiting 
       .map((post) => post.config.prompts),
   ).toEqual([['First edit'], ['Second edit']]);
   expect(unsaved()).toBe(false);
+});
+
+it('discards a cancelled selection and opens the next as a clean, named draft on the active step', async () => {
+  const { user } = wizard();
+  await user.click(screen.getByRole('tab', { name: 'Application Details' }));
+  await user.click(button(/testing a model/));
+  const row = { id: 'archive', name: 'Archived', updatedAt: '2026-09-13' };
+  const stored = {
+    ...config(),
+    target: { id: 'http', label: 'Legacy service' },
+    applicationDefinition: { purpose: 'Handle returns' },
+  };
+  const pending = holdResponse();
+  let response = pending.response;
+  const fetchApi = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith('/configs?type=redteam')) {
+      return Response.json({ configs: [row] });
+    }
+    if (String(url).endsWith('/configs/redteam/archive')) {
+      return response;
+    }
+    return fetchApi(url, options);
+  });
+  await user.click(button('Load Config'));
+  await user.click(button(/Archived/));
+  await user.click(button('Cancel'));
+  act(() => settings().updateConfig('description', 'Edited after cancel'));
+  await pending.finish({ ...row, config: stored });
+  expect(config().description).toBe('Edited after cancel');
+
+  response = Promise.resolve(Response.json({ ...row, config: stored }));
+  await user.click(button('Load Config'));
+  await user.click(button(/Archived/));
+  const purpose = screen.getByDisplayValue('Handle returns');
+  expect(screen.getAllByText('Config: Archived').length).toBeGreaterThan(0);
+  expect(screen.getAllByText(formatDataGridDate(row.updatedAt)).length).toBeGreaterThan(0);
+  expect(unsaved()).toBe(false);
+  await user.type(purpose, ' in Oslo');
+  expect(unsaved()).toBe(true);
 });
 
 it.each(['success', 'failure'])(

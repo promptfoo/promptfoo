@@ -156,7 +156,9 @@ export default function RedTeamSetupPage() {
   const [configName, setConfigName] = useState('');
   const toast = useToast();
 
-  const latestRequest = useRef(0);
+  const latestSave = useRef(0);
+  const pendingLoad = useRef<AbortController | null>(null);
+  const [loadedRevision, setLoadedRevision] = useState(0);
   const [savedSnapshot, setSavedSnapshot] = useState(emptySnapshot);
   const payload = useMemo(
     () => (configName ? configPayload(configName, config) : ''),
@@ -164,6 +166,19 @@ export default function RedTeamSetupPage() {
   );
   const hasUnsavedChanges = payload !== savedSnapshot.payload;
   const configDate = savedSnapshot.date;
+
+  useEffect(() => () => pendingLoad.current?.abort(), []);
+
+  function beginLoad() {
+    pendingLoad.current?.abort();
+    pendingLoad.current = new AbortController();
+    return pendingLoad.current.signal;
+  }
+
+  function closeLoadDialog() {
+    pendingLoad.current?.abort();
+    setLoadDialogOpen(false);
+  }
 
   // Track funnel on initial load
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
@@ -270,7 +285,7 @@ export default function RedTeamSetupPage() {
       targetType: config.target.id,
     });
 
-    const requestId = ++latestRequest.current;
+    const requestId = ++latestSave.current;
     try {
       const response = await callApi('/configs', {
         method: 'POST',
@@ -289,12 +304,12 @@ export default function RedTeamSetupPage() {
       setSavedSnapshot((saved) =>
         requestId > saved.requestId ? { requestId, payload, date: data.createdAt } : saved,
       );
-      if (requestId === latestRequest.current) {
+      if (requestId === latestSave.current) {
         toast.showToast('Configuration saved successfully', 'success');
         setSaveDialogOpen(false);
       }
     } catch (error) {
-      if (requestId !== latestRequest.current) {
+      if (requestId !== latestSave.current) {
         return;
       }
       console.error('Failed to save configuration', error);
@@ -307,9 +322,11 @@ export default function RedTeamSetupPage() {
 
   const loadConfigs = async () => {
     recordEvent('feature_used', { feature: 'redteam_config_load' });
+    const signal = beginLoad();
     try {
-      const response = await callApi('/configs?type=redteam');
+      const response = await callApi('/configs?type=redteam', { signal });
       const data = await response.json();
+      signal.throwIfAborted();
 
       if (data.error) {
         throw new Error(data.error);
@@ -322,6 +339,9 @@ export default function RedTeamSetupPage() {
         ),
       );
     } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
       console.error('Failed to load configurations', error);
       toast.showToast(
         error instanceof Error ? error.message : 'Failed to load configurations',
@@ -332,32 +352,30 @@ export default function RedTeamSetupPage() {
   };
 
   const handleLoadConfig = async (id: string) => {
-    const requestId = ++latestRequest.current;
+    const signal = beginLoad();
     try {
-      const response = await callApi(`/configs/redteam/${id}`);
+      const response = await callApi(`/configs/redteam/${id}`, { signal });
       const data = await response.json();
+      signal.throwIfAborted();
 
-      if (requestId !== latestRequest.current) {
-        return;
-      }
       if (!response.ok || data.error) {
         throw new Error(data.error || 'Failed to load configuration');
       }
 
       setFullConfig(data.config);
+      const requestId = ++latestSave.current;
       setConfigName(data.name);
       setSavedSnapshot({
         requestId,
-        payload: configPayload(data.name, data.config),
+        payload: configPayload(data.name, useRedTeamConfig.getState().config),
         date: data.updatedAt,
       });
 
       toast.showToast('Configuration loaded successfully', 'success');
       setLoadDialogOpen(false);
-      // Faizan: This is a hack to reload the page and apply the new config, this needs to be fixed so a reload isn't required.
-      window.location.reload();
+      setLoadedRevision(requestId);
     } catch (error) {
-      if (requestId !== latestRequest.current) {
+      if (signal.aborted) {
         return;
       }
       console.error('Failed to load configuration', error);
@@ -373,9 +391,12 @@ export default function RedTeamSetupPage() {
     if (!file) {
       return;
     }
+    event.target.value = '';
+    const signal = beginLoad();
 
     try {
       const content = await readFileAsText(file);
+      signal.throwIfAborted();
       // biome-ignore lint/suspicious/noExplicitAny: FIXME
       const yamlConfig = loadYaml(content) as any;
 
@@ -425,21 +446,21 @@ export default function RedTeamSetupPage() {
       toast.showToast('Configuration loaded successfully', 'success');
       setLoadDialogOpen(false);
     } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
       console.error('Failed to load configuration file', error);
       toast.showToast(
         error instanceof Error ? error.message : 'Failed to load configuration file',
         'error',
       );
     }
-
-    // Reset the input
-    event.target.value = '';
   };
 
   const handleResetConfig = () => {
     resetConfig();
     setConfigName('');
-    setSavedSnapshot({ ...emptySnapshot, requestId: ++latestRequest.current });
+    setSavedSnapshot({ ...emptySnapshot, requestId: ++latestSave.current });
     setResetDialogOpen(false);
     toast.showToast('Configuration reset to defaults', 'success');
   };
@@ -607,7 +628,10 @@ export default function RedTeamSetupPage() {
         </div>
 
         {/* Tab content */}
-        <div className="relative flex min-w-0 grow flex-col transition-[margin] duration-200">
+        <div
+          key={loadedRevision}
+          className="relative flex min-w-0 grow flex-col transition-[margin] duration-200"
+        >
           <div
             data-testid="redteam-setup-mobile-actions"
             className="border-b border-border bg-card p-4 md:hidden"
@@ -758,7 +782,7 @@ export default function RedTeamSetupPage() {
       </Dialog>
 
       {/* Load Dialog */}
-      <Dialog open={loadDialogOpen} onOpenChange={(open) => !open && setLoadDialogOpen(false)}>
+      <Dialog open={loadDialogOpen} onOpenChange={(open) => !open && closeLoadDialog()}>
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Load or Import Configuration</DialogTitle>
@@ -809,7 +833,7 @@ export default function RedTeamSetupPage() {
             )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setLoadDialogOpen(false)}>
+            <Button variant="outline" onClick={closeLoadDialog}>
               Cancel
             </Button>
           </DialogFooter>
