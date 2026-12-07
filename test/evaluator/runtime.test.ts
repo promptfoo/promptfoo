@@ -53,15 +53,16 @@ function createResultWriter() {
   };
 }
 
-function createRuntime(writers: ReturnType<typeof createResultWriter>[]) {
-  return {
-    createEvaluationStore: (evaluation: Eval) => new EvalEvaluationStore(evaluation),
-    createResultWriters: vi.fn(() => writers),
-  };
-}
-
-function createEvalRecord() {
-  return new Eval({ outputPath: 'results.jsonl' });
+function streaming(...additionalWriters: ReturnType<typeof createResultWriter>[]) {
+  const writer = createResultWriter();
+  const record = new Eval({ outputPath: 'results.jsonl' });
+  const createResultWriters = vi.fn(() => [writer, ...additionalWriters]);
+  const run = (options: Options = {}) =>
+    evaluate(singleStep(), record, options, {
+      createEvaluationStore: (evaluation: Eval) => new EvalEvaluationStore(evaluation),
+      createResultWriters,
+    });
+  return { writer, record, createResultWriters, run };
 }
 
 function memory(
@@ -451,45 +452,40 @@ it.each([
   {
     name: 'duplicate prompts by position',
     columns: [column, saved(other)],
-    prompts: same,
     test: { prompts: ['second'] },
     expected: [1],
   },
   {
     name: 'unique saved text next to an excluded callable',
-    columns: [column],
     prompts: [authored, { ...original, id: 'second', function: callable }],
     test: selector,
     expected: [0],
   },
   {
     name: 'ambiguous prompts by label',
-    columns: [column],
-    prompts: same,
     test: { prompts: ['shared'] },
     expected: [0],
   },
   {
     name: 'empty selector',
-    columns: [column],
-    prompts: same,
     test: { prompts: [''] },
     expected: [],
   },
   {
     name: 'excluded provider',
-    columns: [column],
-    prompts: same,
     test: { ...selector, providers: ['other'] },
     expected: [],
   },
-])('routes $name to its saved indices', async ({ columns, prompts, test, expected }) => {
-  const headers = structuredClone(columns);
-  const record = await resume(headers, { prompts, tests: [test] });
-  expect(record.prompts).toMatchObject(columns);
-  expect(successfulIndices(record)).toEqual(expected);
-  expect(target.callApi).toHaveBeenCalledTimes(expected.length);
-});
+])(
+  'routes $name to its saved indices',
+  async ({ columns = [column], prompts = same, test, expected }) => {
+    const headers = structuredClone(columns);
+    const record = await resume(headers, { prompts, tests: [test] });
+    expect(record.prompts).toMatchObject(columns);
+    expect(successfulIndices(record)).toEqual(expected);
+    expect(target.callApi).toHaveBeenCalledTimes(expected.length);
+  },
+);
 
 it.each([
   { name: 'test selector', suite: { tests: [selector] } },
@@ -540,43 +536,38 @@ it('commits the winning comparison through the supplied store', async () => {
 });
 
 it('streams the saved row through the runtime before closing its writer', async () => {
-  const writer = createResultWriter();
-  const runtime = createRuntime([writer]);
-  const record = createEvalRecord();
+  const { writer, record, run, createResultWriters } = streaming();
   writer.write.mockImplementation(async () => {
     expect(record.results).toMatchObject([{ response: { output: 'original' } }]);
     expect(writer.close).not.toHaveBeenCalled();
   });
 
-  await evaluate(singleStep(), record, {}, runtime);
-  expect(runtime.createResultWriters).toHaveBeenCalledWith('results.jsonl', { append: false });
+  await run();
+  expect(createResultWriters).toHaveBeenCalledWith('results.jsonl', { append: false });
   expect(writer.write).toHaveBeenCalledOnce();
   expect(writer.write.mock.calls[0][0].response.output).toBe('original');
   expect(writer.close).toHaveBeenCalledOnce();
 });
 
 it('rejects output failures after closing writers', async () => {
-  const writer = createResultWriter();
+  const { writer, run } = streaming();
   writer.write.mockRejectedValue(new Error('output unavailable'));
-  await expect(
-    evaluate(singleStep(), createEvalRecord(), {}, createRuntime([writer])),
-  ).rejects.toThrow('output unavailable');
+  await expect(run()).rejects.toThrow('output unavailable');
   expect(writer.close).toHaveBeenCalledOnce();
 });
 
 it('warns after a close failure with saved rows and finishes closing writers and registered resources', async () => {
-  const failing = createResultWriter();
   const healthy = createResultWriter();
+  const { writer: failing, record, run } = streaming(healthy);
   failing.close.mockRejectedValue(new Error('close unavailable'));
   const resource = { shutdown: vi.fn(async () => {}) };
   target.callApi.mockImplementationOnce(async () => {
     providerRegistry.register(resource);
     return { output: 'saved' };
   });
-  const record = createEvalRecord();
   const warn = vi.spyOn(logger, 'warn');
   try {
-    await evaluate(singleStep(), record, {}, createRuntime([failing, healthy]));
+    await run();
     expect(record.results).toMatchObject([{ response: { output: 'saved' } }]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('close unavailable'));
     expect(failing.close).toHaveBeenCalledOnce();
@@ -591,13 +582,12 @@ it('warns after a close failure with saved rows and finishes closing writers and
 it.each([true, false])(
   'still streams the row after persistence failure and surfaces a close failure (close fails: %s)',
   async (closeFails) => {
-    const writer = createResultWriter();
+    const { writer, record, run } = streaming();
     if (closeFails) {
       writer.close.mockRejectedValue(new Error('close unavailable'));
     }
-    const record = createEvalRecord();
     vi.spyOn(record, 'addResult').mockRejectedValue(new Error('database unavailable'));
-    const pending = evaluate(singleStep(), record, {}, createRuntime([writer]));
+    const pending = run();
     if (closeFails) {
       await expect(pending).rejects.toThrow('close unavailable');
     } else {
@@ -612,8 +602,7 @@ it.each([true, false])(
 
 it('persists per-call timeout rows without streaming them', async () => {
   vi.useFakeTimers();
-  const writer = createResultWriter();
-  const record = createEvalRecord();
+  const { writer, record, run } = streaming();
   target.callApi.mockImplementationOnce(
     (_prompt, _ctx, options) =>
       new Promise((_resolve, reject) => {
@@ -622,7 +611,7 @@ it('persists per-call timeout rows without streaming them', async () => {
         });
       }),
   );
-  const pending = evaluate(singleStep(), record, { timeoutMs: 10 }, createRuntime([writer]));
+  const pending = run({ timeoutMs: 10 });
   await vi.advanceTimersByTimeAsync(10);
   await pending;
   expect(record.results).toMatchObject([
