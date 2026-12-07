@@ -70,6 +70,9 @@ it('serializes compiled chat messages with the JSON values supplied by the calle
     { item: { ok: true }, count: 0, names: ['A', 'B'] },
   );
   expect(JSON.parse(result)).toEqual([{ role: 'user', content: '{"ok":true} 0 ["A","B"]' }]);
+  const url = new URL(String(fetch.mock.calls[0][0]));
+  expect(url.pathname).toBe('/api/public/v2/prompts/product');
+  expect(url.searchParams.get('version')).toBe('3');
 });
 it('uses one prompt fetch for concurrent renders, compiling each caller’s own variables', async () => {
   const call = (name: string) =>
