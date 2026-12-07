@@ -574,7 +574,11 @@ function observeWatch() {
     watcher,
     ready: ready.promise,
     paths: () => watch.mock.lastCall![0],
-    change: async (filename: string) => watcher.listeners('change')[0](filename),
+    change: async (filename: string) => {
+      for (const listener of watcher.listeners('change')) {
+        await listener(filename);
+      }
+    },
   };
 }
 
@@ -882,15 +886,21 @@ describe('watch mode', () => {
   it.each([
     new configLoader.ConfigResolutionError('Add a prompt'),
     new EvalRunError('Missing required API keys'),
+    new evaluator.PromptSuggestionsRejectedError(),
   ])('recovers from $name on a later edit', async (failure) => {
     const { change } = observeWatch();
     const config = file('config.yaml', base);
     const output = path.join(directory, 'results.json');
     await run({ watch: true, config: [config], output: [output] });
     const error = vi.spyOn(logger, 'error');
-    vi.spyOn(configLoader, 'resolveConfigs').mockRejectedValueOnce(failure);
+    if (failure instanceof evaluator.PromptSuggestionsRejectedError) {
+      vi.spyOn(evaluator, 'evaluate').mockRejectedValueOnce(failure);
+    } else {
+      vi.spyOn(configLoader, 'resolveConfigs').mockRejectedValueOnce(failure);
+    }
     await change(config);
     expect(error).toHaveBeenCalledWith(failure.message);
+    expect(process.exitCode).toBeUndefined();
     file('config.yaml', { ...base, prompts: ['after edit'] });
     await change(config);
     expect(readJson(output).results.results).toMatchObject([
@@ -899,23 +909,7 @@ describe('watch mode', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('recovers on the next edit after evaluation rejects prompt suggestions', async () => {
-    const { change } = observeWatch();
-    const config = file('config.yaml', base);
-    const output = path.join(directory, 'results.json');
-    await run({ watch: true, config: [config], output: [output] });
-    const failure = new evaluator.PromptSuggestionsRejectedError();
-    const evaluate = vi.spyOn(evaluator, 'evaluate').mockRejectedValueOnce(failure);
-    await change(config);
-    expect(evaluate).toHaveBeenCalledOnce();
-    file('config.yaml', { ...base, prompts: ['after edit'] });
-    await change(config);
-    expect(readJson(output).results.results).toMatchObject([
-      { response: { output: 'after edit' } },
-    ]);
-  });
-
-  it('does not run the target after watch-mode email validation rejects', async () => {
+  it('blocks a watch edit on email validation and evaluates the next valid edit', async () => {
     const { change } = observeWatch();
     const config = file('config.yaml', base);
     await run({ watch: true, config: [config] });
@@ -936,6 +930,10 @@ describe('watch mode', () => {
     await change(config);
     expect(email).toHaveBeenCalledOnce();
     expect(target).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
+    file('config.yaml', { ...base, prompts: ['after edit'] });
+    await change(config);
+    expect(target.mock.calls.map(([prompt]) => prompt)).toEqual(['after edit']);
   });
 
   it('keeps overlapping watch runs tied to their own config, options and outputs', async () => {
