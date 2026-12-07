@@ -287,12 +287,14 @@ it('surfaces a request timeout', async () => {
 });
 
 it('sends inference to the highest scope with an unmasked region alias', async () => {
-  mockProcessEnv({ AWS_BEDROCK_REGION: 'us-west-2' });
   async function invoke(expected: string, env?: Record<string, string>) {
     send.mockClear();
     await create(deepseek, { env }).callApi('hello');
     expectEndpoint(`https://bedrock-mantle.${expected}.api.aws/v1`);
   }
+  mockProcessEnv({ AWS_REGION: 'us-gov-east-1' });
+  await invoke('us-gov-east-1');
+  mockProcessEnv({ AWS_REGION: undefined, AWS_BEDROCK_REGION: 'us-west-2' });
   const mask = { AWS_BEDROCK_REGION: '' };
   await invoke('us-east-1', mask);
   await cliState.withEnvFileOverrides({ AWS_REGION: 'us-east-2' }, () => invoke('us-east-2'));

@@ -78,6 +78,13 @@ describe.each([
   { model: 'amazon.nova-reel-v1:1', VideoProvider: NovaReelVideoProvider },
 ])('$model async video', ({ model, VideoProvider }) => {
   const config = { s3OutputUri: destination, pollIntervalMs: 10 };
+  const thirdPollMs = 2 * config.pollIntervalMs;
+
+  function startPolling() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.setTimerTickMode('nextTimerAsync');
+    start({ status: 'InProgress' }, { status: 'InProgress' }, completed);
+  }
 
   it('identifies the default video target or honors the configured ID', () => {
     expect(new VideoProvider().id()).toBe(`bedrock:video:${model}`);
@@ -95,13 +102,15 @@ describe.each([
   });
 
   it('polls the submitted job and stores its video under the correct eval row', async () => {
-    start({ status: 'InProgress' }, { status: 'InProgress' }, completed);
+    startPolling();
     send.mockResolvedValueOnce({
       response: { statusCode: 200, headers: {}, body: Readable.from([bytes]) },
     });
     vi.mocked(storeBlob).mockResolvedValueOnce({ ref, deduplicated: false });
 
-    const provider = new VideoProvider('custom-model', { config });
+    const provider = new VideoProvider('custom-model', {
+      config: { ...config, maxPollTimeMs: thirdPollMs + 1 },
+    });
     const result = await provider.callApi('Sunset', {
       prompt: { raw: 'Sunset', label: 'sunset' },
       vars: {},
@@ -231,10 +240,10 @@ describe.each([
   );
 
   it('stops polling a pending job at the configured deadline', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    vi.setTimerTickMode('nextTimerAsync');
-    start({ status: 'InProgress' }, { status: 'InProgress' }, completed);
-    const provider = new VideoProvider(model, { config: { ...config, maxPollTimeMs: 20 } });
+    startPolling();
+    const provider = new VideoProvider(model, {
+      config: { ...config, maxPollTimeMs: thirdPollMs },
+    });
     const result = await provider.callApi('Sunset');
     expect(result.error).toContain('timed out');
     expect(send).toHaveBeenCalledTimes(3);
@@ -331,7 +340,7 @@ describe('Luma Ray model input', () => {
       },
     } as const;
     start(completed);
-    await generate({ keyframes, startImage: '/9j/' });
+    await generate({ keyframes: structuredClone(keyframes), startImage: '/9j/' });
     expect(requestBody().modelInput.keyframes).toEqual(keyframes);
   });
 
@@ -389,7 +398,11 @@ describe('Nova Reel model input', () => {
       { text: 'Dusk', image: { format: 'jpeg' as const, source: { bytes: '/9j/' } } },
     ];
     start(completed);
-    await generate({ taskType: 'MULTI_SHOT_MANUAL', durationSeconds: 12, shots });
+    await generate({
+      taskType: 'MULTI_SHOT_MANUAL',
+      durationSeconds: 12,
+      shots: structuredClone(shots),
+    });
     expect(requestBody().modelInput).toMatchObject({
       taskType: 'MULTI_SHOT_MANUAL',
       multiShotManualParams: { shots },
