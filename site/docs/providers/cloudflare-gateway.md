@@ -58,7 +58,7 @@ If you've configured [BYOK in Cloudflare](https://developers.cloudflare.com/ai-g
 
 ```yaml
 providers:
-  # No OPENAI_API_KEY needed - Cloudflare uses stored key
+  # Leave OPENAI_API_KEY unset (including in .env) so Cloudflare uses the stored key
   - id: cloudflare-gateway:openai:gpt-5.2
     config:
       accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
@@ -133,7 +133,7 @@ AWS Bedrock request signing is not implemented by the `cloudflare-gateway` adapt
 
 ### Azure OpenAI Configuration
 
-Azure OpenAI requires additional configuration:
+Set `AZURE_OPENAI_API_KEY`, or name another variable with `apiKeyEnvar`. Promptfoo sends the key only in Azure's `api-key` header. Azure OpenAI also requires these settings:
 
 | Option           | Type   | Description                                       |
 | ---------------- | ------ | ------------------------------------------------- |
