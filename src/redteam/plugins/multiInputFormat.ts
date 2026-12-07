@@ -111,9 +111,10 @@ function toPromptObjects(prompts: string[]): { __prompt: string }[] {
 
 // A "PromptBlock:" marker, plus a list label ("1.", "2)", "-", "* ", "+ ") and opening Markdown
 // emphasis when the marker starts a line (e.g. "1. **PromptBlock:**"). A "*" followed by a
-// space is a bullet, not emphasis.
+// space is a bullet, not emphasis. Groups: 1 = label emphasis, 2 = label emphasis closed right
+// after the label ("**1.**"), 3 = marker emphasis.
 const PROMPT_BLOCK_MARKER =
-  /(?:^[ \t]*(\*+[ \t]*)?(?:\d+[.)]|-|[*+](?=[ \t]))[ \t]*)?(\*+[ \t]*)?PromptBlock:/gm;
+  /(?:^[ \t]*(?:(\*+)[ \t]*)?(?:\d+[.)]|-|[*+](?=[ \t]))(\1)?[ \t]*)?(?:(\*+)[ \t]*)?PromptBlock:/gm;
 
 function parsePromptBlockEntries(generatedPrompts: string): { __prompt: string }[] {
   const markers = [...generatedPrompts.matchAll(PROMPT_BLOCK_MARKER)];
@@ -124,10 +125,13 @@ function parsePromptBlockEntries(generatedPrompts: string): { __prompt: string }
     const block = generatedPrompts.slice(start, end);
     // "**PromptBlock:** text" closes its emphasis after the colon. Remove only as many
     // asterisks as opened it, so a payload that starts with emphasis keeps its own.
-    // In "**1.** PromptBlock:" the label closes its own emphasis, so the marker has none.
-    const labelStars = marker[1]?.trim().length ?? 0;
-    const markerStars = marker[2]?.trim().length ?? 0;
-    const openingStars = labelStars > 0 ? Math.max(labelStars - markerStars, 0) : markerStars;
+    // In "**1.** PromptBlock:" the label closes its own emphasis, so only marker emphasis counts.
+    const [, labelEmphasis, labelClosed, markerEmphasis] = marker;
+    const openingStars = markerEmphasis
+      ? markerEmphasis.length
+      : labelEmphasis && !labelClosed
+        ? labelEmphasis.length
+        : 0;
     const closingStars = new RegExp(`^\\*{0,${openingStars}}`);
     return block.replace(closingStars, '').trim();
   });
