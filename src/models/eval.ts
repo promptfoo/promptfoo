@@ -1619,7 +1619,7 @@ export default class Eval {
 
   async delete({ notify = true }: { notify?: boolean } = {}) {
     const db = await getDb();
-    await db.transaction((tx) => deleteEvalRecords(tx, { ids: [this.id] }));
+    await db.transaction((tx) => deleteEvalRecords(tx, [this.id]));
     if (notify) {
       notifyEvaluationsDeleted([this.id]);
     }

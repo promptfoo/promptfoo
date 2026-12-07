@@ -16,11 +16,8 @@ import type { getDb } from './index';
 type EvalDeletionDb = Pick<Awaited<ReturnType<typeof getDb>>, 'delete'>;
 
 /** Delete dependent records in foreign-key order within the caller's transaction. */
-export async function deleteEvalRecords(
-  tx: EvalDeletionDb,
-  target: { ids: readonly string[] } | 'all',
-) {
-  const ids = target === 'all' ? undefined : selectEvalIds(target.ids);
+export async function deleteEvalRecords(tx: EvalDeletionDb, target: readonly string[] | 'all') {
+  const ids = target === 'all' ? undefined : selectEvalIds(target);
   const selected = (column: SQLiteColumn) => ids && inArray(column, ids);
   const traces = selected(tracesTable.evaluationId);
   const spans =
@@ -31,9 +28,9 @@ export async function deleteEvalRecords(
 
   await tx.delete(spansTable).where(spans).run();
   await tx.delete(tracesTable).where(traces).run();
-  await tx.delete(evalsToPromptsTable).where(selected(evalsToPromptsTable.evalId)).run();
-  await tx.delete(evalsToDatasetsTable).where(selected(evalsToDatasetsTable.evalId)).run();
-  await tx.delete(evalsToTagsTable).where(selected(evalsToTagsTable.evalId)).run();
-  await tx.delete(evalResultsTable).where(selected(evalResultsTable.evalId)).run();
+  const children = [evalsToPromptsTable, evalsToDatasetsTable, evalsToTagsTable, evalResultsTable];
+  for (const table of children) {
+    await tx.delete(table).where(selected(table.evalId)).run();
+  }
   return tx.delete(evalsTable).where(selected(evalsTable.id)).run();
 }

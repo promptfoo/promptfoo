@@ -270,7 +270,7 @@ export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean
 export async function deleteEval(evalId: string) {
   const db = await getDb();
   await db.transaction(async (tx) => {
-    const { rowsAffected } = await deleteEvalRecords(tx, { ids: [evalId] });
+    const { rowsAffected } = await deleteEvalRecords(tx, [evalId]);
     if (rowsAffected === 0) {
       throw new Error(`Eval with ID ${evalId} not found`);
     }
@@ -289,7 +289,7 @@ export async function deleteEvals(ids: string[]): Promise<void> {
     return;
   }
   const db = await getDb();
-  await db.transaction((tx) => deleteEvalRecords(tx, { ids }));
+  await db.transaction((tx) => deleteEvalRecords(tx, ids));
   notifyEvaluationsDeleted(ids);
 }
 

@@ -4,13 +4,8 @@ import Eval from '../../src/models/eval';
 import { getTraceStore } from '../../src/tracing/store';
 import { deleteAllEvals, deleteEvals } from '../../src/util/database';
 
-beforeAll(async () => {
-  await runDbMigrations();
-});
-
-afterEach(async () => {
-  await deleteAllEvals();
-});
+beforeAll(() => runDbMigrations());
+afterEach(() => deleteAllEvals());
 
 it('removes only selected evaluations and their traces beyond SQLite’s variable limit', async () => {
   const store = getTraceStore();
