@@ -3978,6 +3978,219 @@ describe('VertexChatProvider.callClaudeApi', () => {
     expect(body).not.toHaveProperty('top_k');
   });
 
+  describe('prompt config and Claude request options', () => {
+    const weatherFunction = {
+      type: 'function' as const,
+      function: {
+        name: 'get_weather',
+        description: 'Get the weather',
+        parameters: { type: 'object', properties: { city: { type: 'string' } } },
+      },
+    };
+    const weatherTool = {
+      name: 'get_weather',
+      description: 'Get the weather',
+      input_schema: { type: 'object', properties: { city: { type: 'string' } } },
+    };
+    const cityFormat = {
+      type: 'json_schema',
+      schema: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+    };
+
+    function callClaude(
+      model: string,
+      providerConfig: Record<string, unknown>,
+      promptConfig?: Record<string, unknown>,
+      content: unknown[] = [{ type: 'text', text: 'ok' }],
+    ) {
+      const request = mockVertexRequest({
+        content,
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1000, output_tokens: 100 },
+      });
+      provider = new VertexChatProvider(model, { config: { region: 'global', ...providerConfig } });
+      const response = provider.callApi('test prompt', {
+        prompt: {
+          raw: 'test prompt',
+          label: 'test',
+          ...(promptConfig && { config: promptConfig }),
+        },
+        vars: {},
+      });
+      return { request, response };
+    }
+
+    it('lets prompt config override provider limits, sampling, stops, effort, and pricing', async () => {
+      using span = vi.spyOn(genaiTracer, 'withGenAISpan');
+      const { request, response } = callClaude(
+        'claude-sonnet-4-6',
+        {
+          max_tokens: 1111,
+          temperature: 0.1,
+          top_k: 5,
+          stopSequences: ['PROVIDER'],
+          effort: 'low',
+          inputCost: 1,
+          outputCost: 1,
+        },
+        {
+          maxOutputTokens: 2222,
+          temperature: 0.7,
+          top_k: 40,
+          stop_sequences: ['END'],
+          output_config: { effort: 'high' },
+          inputCost: 0.000001,
+          outputCost: 0.000002,
+        },
+      );
+
+      const result = await response;
+
+      expect(request.mock.calls[0][0].data).toMatchObject({
+        max_tokens: 2222,
+        temperature: 0.7,
+        top_k: 40,
+        stop_sequences: ['END'],
+        output_config: { effort: 'high' },
+      });
+      expect(span.mock.calls[0][0]).toMatchObject({ maxTokens: 2222, temperature: 0.7, topK: 40 });
+      // 1000 * $0.000001 + 100 * $0.000002
+      expect(result.cost).toBeCloseTo(0.0012, 10);
+    });
+
+    it('does not replay a cached cost across prompt pricing overrides', async () => {
+      const cachedResponses = new Map<string, string>();
+      mockCacheGet.mockImplementation(async (key: string) => cachedResponses.get(key) ?? null);
+      mockCacheSet.mockImplementation(async (key: string, value: string) => {
+        cachedResponses.set(key, value);
+      });
+      const cheap = { inputCost: 0.000001, outputCost: 0.000001 };
+      const pricey = { inputCost: 0.000002, outputCost: 0.000002 };
+
+      const first = callClaude('claude-sonnet-4-6', {}, cheap);
+      const firstResult = await first.response;
+      const second = callClaude('claude-sonnet-4-6', {}, pricey);
+      const secondResult = await second.response;
+      const replay = callClaude('claude-sonnet-4-6', {}, cheap);
+      const replayResult = await replay.response;
+
+      // 1000 input and 100 output tokens at each rate.
+      expect(firstResult.cost).toBeCloseTo(0.0011, 10);
+      expect(second.request).toHaveBeenCalledTimes(1);
+      expect(secondResult.cost).toBeCloseTo(0.0022, 10);
+      expect(replay.request).not.toHaveBeenCalled();
+      expect(replayResult).toMatchObject({ cached: true });
+      expect(replayResult.cost).toBeCloseTo(0.0011, 10);
+    });
+
+    it.each([
+      { name: 'top-level', config: { stopSequences: ['A'] }, expected: ['A'] },
+      { name: 'snake_case', config: { stop_sequences: ['B'] }, expected: ['B'] },
+      {
+        name: 'nested',
+        config: { stopSequences: ['A'], generationConfig: { stopSequences: ['C'] } },
+        expected: ['C'],
+      },
+    ])('forwards $name provider stop sequences', async ({ config, expected }) => {
+      const { request, response } = callClaude('claude-sonnet-4-6', config);
+      await response;
+      expect(request.mock.calls[0][0].data.stop_sequences).toEqual(expected);
+    });
+
+    it('applies prompt thinking and showThinking settings', async () => {
+      const { request, response } = callClaude(
+        'claude-sonnet-4-5',
+        { max_tokens: 4096, showThinking: true },
+        { thinking: { type: 'enabled', budget_tokens: 1024 }, showThinking: false },
+        [
+          { type: 'thinking', thinking: 'Considering...', signature: 'sig' },
+          { type: 'text', text: 'ok' },
+        ],
+      );
+
+      const result = await response;
+
+      expect(request.mock.calls[0][0].data.thinking).toEqual({
+        type: 'enabled',
+        budget_tokens: 1024,
+      });
+      expect(result.output).toBe('ok');
+    });
+
+    it.each([
+      {
+        name: 'native provider fields and a prompt alias',
+        // Within one scope the native field wins over the alias.
+        providerConfig: { effort: 'high', output_config: { effort: 'medium', format: cityFormat } },
+        promptConfig: { effort: 'low' },
+      },
+      {
+        name: 'a provider alias and native prompt fields',
+        providerConfig: { output_format: cityFormat, effort: 'high' },
+        promptConfig: { output_config: { effort: 'low' } },
+      },
+    ])('forwards output_config from $name', async ({ providerConfig, promptConfig }) => {
+      const { request, response } = callClaude('claude-sonnet-4-6', providerConfig, promptConfig);
+      await response;
+      expect(request.mock.calls[0][0].data.output_config).toEqual({
+        format: cityFormat,
+        effort: 'low',
+      });
+    });
+
+    it.each([
+      {
+        name: 'OpenAI provider tools',
+        providerConfig: { tools: [weatherFunction], tool_choice: 'required' },
+        promptConfig: undefined,
+        expected: { tools: [weatherTool], tool_choice: { type: 'any' } },
+      },
+      {
+        name: 'Claude prompt tools',
+        providerConfig: { tools: [weatherFunction], tool_choice: 'required' },
+        promptConfig: {
+          tools: [{ name: 'lookup', input_schema: { type: 'object' } }],
+          tool_choice: { type: 'tool', name: 'lookup' },
+        },
+        expected: {
+          tools: [{ name: 'lookup', input_schema: { type: 'object' } }],
+          tool_choice: { type: 'tool', name: 'lookup' },
+        },
+      },
+    ])('forwards $name and tool choice', async ({ providerConfig, promptConfig, expected }) => {
+      const { request, response } = callClaude('claude-sonnet-4-6', providerConfig, promptConfig);
+      await response;
+      expect(request.mock.calls[0][0].data).toMatchObject(expected);
+    });
+
+    it.each([
+      {
+        name: 'manual thinking',
+        model: 'claude-sonnet-4-5',
+        config: { max_tokens: 4096, thinking: { type: 'enabled', budget_tokens: 1024 } },
+        warning: 'incompatible with extended thinking',
+      },
+      {
+        name: 'a model that rejects it',
+        model: 'claude-opus-5-5',
+        config: {},
+        warning: 'not supported',
+      },
+    ])('omits a forced tool choice with $name', async ({ model, config, warning }) => {
+      using warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const { request, response } = callClaude(model, {
+        ...config,
+        tools: [weatherFunction],
+        tool_choice: 'required',
+      });
+      await response;
+      const body = request.mock.calls[0][0].data;
+      expect(body.tools).toEqual([weatherTool]);
+      expect(body).not.toHaveProperty('tool_choice');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(warning));
+    });
+  });
+
   it('should accept anthropicVersion parameter', async () => {
     provider = new VertexChatProvider('claude-3-5-sonnet-v2@20241022', {
       config: {
