@@ -1004,7 +1004,7 @@ async function resolveLoadedConfig(
     fileConfig.tests = modelOutputs.map((entry) => {
       const { output, tags } = typeof entry === 'string' ? { output: entry } : entry;
       return {
-        vars: tags === undefined ? { output } : { output, tags: tags.join(', ') },
+        vars: { output, ...(tags === undefined ? {} : { tags: tags.join(', ') }) },
         assert: assertions,
       };
     });
