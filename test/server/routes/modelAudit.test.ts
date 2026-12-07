@@ -286,42 +286,36 @@ describe('history', () => {
     scannerVersion: '0.2.30',
   };
   async function seed() {
-    const db = await getDb();
     const record = (
       id: string,
       name: string,
       createdAt: number,
       totalChecks: number,
-      hasErrors = false,
+      failedChecks = 0,
     ) => ({
       id,
       name,
       modelPath: id + '.pkl',
       createdAt,
-      updatedAt: createdAt,
       totalChecks,
-      hasErrors,
-      passedChecks: totalChecks - Number(hasErrors),
-      failedChecks: Number(hasErrors),
+      passedChecks: totalChecks - failedChecks,
+      failedChecks,
       results: {
         ...clean,
         total_checks: totalChecks,
-        passed_checks: totalChecks - Number(hasErrors),
-        failed_checks: Number(hasErrors),
-        has_errors: hasErrors,
+        passed_checks: totalChecks - failedChecks,
+        failed_checks: failedChecks,
       },
     });
-    await db.insert(modelAuditsTable).values([
-      record('b', 'Same', 100, 6, true),
-      // Before #9050 a failed check alone left hasErrors false.
-      {
-        ...record('a', 'Same', 300, 8, true),
-        ...provenance,
-        hasErrors: false,
-        results: { total_checks: 8, passed_checks: 7, failed_checks: 1 },
-      },
-      record('c', 'Different', 200, 7),
-    ]);
+    await new ModelAudit(record('b', 'Same', 100, 6, 1)).save();
+    // Before #9050 a failed check alone left hasErrors false.
+    await new ModelAudit({
+      ...record('a', 'Same', 300, 8, 1),
+      ...provenance,
+      hasErrors: false,
+      results: { total_checks: 8, passed_checks: 7, failed_checks: 1 },
+    }).save();
+    await new ModelAudit(record('c', 'Different', 200, 7)).save();
   }
   async function list(query: object = {}) {
     const response = await api.get(scans).query(query).expect(200);
