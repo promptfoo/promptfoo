@@ -184,6 +184,16 @@ providers:
       top_p: 0.9
 ```
 
+The `anthropic` route sends the same Messages request as the [Anthropic provider](/docs/providers/anthropic), so Claude options such as `tools`, `thinking`, `effort`, `stop_sequences`, and `output_format` work unchanged:
+
+```yaml
+providers:
+  - id: cloudflare-gateway:anthropic:claude-sonnet-5
+    config:
+      thinking: { type: adaptive }
+      effort: low
+```
+
 ## Examples
 
 ### Multiple Providers
