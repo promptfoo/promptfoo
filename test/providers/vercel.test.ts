@@ -13,6 +13,7 @@ import {
   VercelAiEmbeddingProvider,
   VercelAiProvider,
 } from '../../src/providers/vercel';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
 import { mockProcessEnv } from '../util/utils';
 
@@ -748,7 +749,9 @@ describe('VercelAiProvider', () => {
           config: { streaming: true, timeout: 1000 },
         });
 
-        const result = provider.callApi('Hello', undefined, { abortSignal: caller.signal });
+        const result = withProviderCallExecutionContext({ onTargetResponse: vi.fn() }, () =>
+          provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
+        );
         await draining;
         if (stop === 'caller abort') {
           caller.abort();
@@ -756,9 +759,7 @@ describe('VercelAiProvider', () => {
           await vi.advanceTimersByTimeAsync(1000);
         }
 
-        expect(await result).toEqual({
-          error: stop === 'caller abort' ? 'Request aborted' : 'API call error: Stream failed',
-        });
+        expect(await result).toEqual({ error: 'API call error: Stream failed' });
         expect(closed).toHaveBeenCalledOnce();
         expect(vi.mocked(streamText).mock.calls[0][0].abortSignal?.aborted).toBe(true);
         expect(mockCache.set).not.toHaveBeenCalled();
@@ -1309,9 +1310,192 @@ describe('VercelAiProvider', () => {
     });
   });
 
+  describe('evaluation caller cancellation', () => {
+    it.each(['text', 'streaming', 'structured output'])(
+      'propagates the caller reason for unfinished %s without recording a target',
+      async (mode) => {
+        const { generateText, streamText } = await import('ai');
+        const caller = new AbortController();
+        const reason = new Error('pause the evaluation');
+        const onTargetResponse = vi.fn();
+        vi.mocked(generateText).mockImplementationOnce(async () => {
+          caller.abort(reason);
+          throw new DOMException('SDK request aborted', 'AbortError');
+        });
+        vi.mocked(streamText).mockReturnValueOnce({
+          fullStream: (async function* () {
+            caller.abort(reason);
+            yield { type: 'abort' };
+          })(),
+          usage: Promise.resolve(undefined),
+          finishReason: Promise.resolve(undefined),
+          providerMetadata: Promise.resolve(undefined),
+        } as any);
+        const provider = new VercelAiProvider('fixture/model', {
+          config: {
+            streaming: mode === 'streaming',
+            ...(mode === 'structured output' ? { responseSchema: { type: 'object' } } : {}),
+          },
+        });
+
+        // A grader has the evaluation collector but no target identity. Its
+        // cancellation must still unwind without contributing a target snapshot.
+        await expect(
+          withProviderCallExecutionContext({ onTargetResponse }, () =>
+            provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
+          ),
+        ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+        expect(onTargetResponse).not.toHaveBeenCalled();
+        expect(mockCache.set).not.toHaveBeenCalled();
+      },
+    );
+
+    it('propagates an already-aborted evaluation before reading the cache or SDK', async () => {
+      const { generateText, streamText } = await import('ai');
+      const caller = new AbortController();
+      const reason = new Error('evaluation already paused');
+      caller.abort(reason);
+      const provider = new VercelAiProvider('fixture/model');
+
+      await expect(
+        withProviderCallExecutionContext({ onTargetResponse: vi.fn() }, () =>
+          provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
+        ),
+      ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+      expect(mockCache.get).not.toHaveBeenCalled();
+      expect(generateText).not.toHaveBeenCalled();
+      expect(streamText).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { streaming: false, errorName: 'Error' },
+      { streaming: true, errorName: 'Error' },
+      { streaming: false, errorName: 'TimeoutError' },
+      { streaming: true, errorName: 'TimeoutError' },
+    ])(
+      'retains an independent $errorName during caller cancellation (streaming: $streaming)',
+      async ({ streaming, errorName }) => {
+        const { generateText, streamText } = await import('ai');
+        const caller = new AbortController();
+        const failure = Object.assign(new Error('Independent provider failure'), {
+          name: errorName,
+        });
+        const fail = () => {
+          caller.abort(new Error('concurrent evaluation pause'));
+          throw failure;
+        };
+        vi.mocked(generateText).mockImplementationOnce(async () => fail());
+        vi.mocked(streamText).mockImplementationOnce(() => fail());
+        const provider = new VercelAiProvider('fixture/model', { config: { streaming } });
+        const onTargetResponse = vi.fn();
+
+        await expect(
+          withProviderCallExecutionContext({ onTargetResponse }, () =>
+            provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
+          ),
+        ).resolves.toEqual({ error: 'API call error: Independent provider failure' });
+        expect(onTargetResponse).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { streaming: false, callerFirst: false },
+      { streaming: true, callerFirst: false },
+      { streaming: false, callerFirst: true },
+      { streaming: true, callerFirst: true },
+    ])(
+      'keeps the first cancellation source (streaming: $streaming, caller first: $callerFirst)',
+      async ({ streaming, callerFirst }) => {
+        const { generateText, streamText } = await import('ai');
+        const caller = new AbortController();
+        const reason = new Error('pause while the SDK is unwinding');
+        vi.useFakeTimers();
+        try {
+          const cancel = () => {
+            if (callerFirst) {
+              caller.abort(reason);
+              vi.advanceTimersByTime(100);
+            } else {
+              vi.advanceTimersByTime(100);
+              caller.abort(reason);
+            }
+            throw new DOMException('SDK request aborted', 'AbortError');
+          };
+          vi.mocked(generateText).mockImplementationOnce(async () => cancel());
+          vi.mocked(streamText).mockImplementationOnce(() => cancel());
+          const provider = new VercelAiProvider('fixture/model', {
+            config: { streaming, timeout: 100 },
+          });
+          const result = withProviderCallExecutionContext({ onTargetResponse: vi.fn() }, () =>
+            provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
+          );
+
+          if (callerFirst) {
+            await expect(result).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+          } else {
+            await expect(result).resolves.toEqual({ error: 'Request timed out after 100ms' });
+          }
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each(['text', 'streaming', 'structured output'])(
+      'retains completed %s when caller cancellation races with SDK settlement',
+      async (mode) => {
+        const { generateText, streamText } = await import('ai');
+        const caller = new AbortController();
+        const reason = new Error('pause after the SDK completed');
+        const usage = { inputTokens: 2, outputTokens: 3, totalTokens: 5 };
+        const providerMetadata = { gateway: { cost: 0.25 } };
+        vi.mocked(generateText).mockImplementationOnce(async () => {
+          caller.abort(reason);
+          return {
+            text: 'completed target',
+            output: { answer: 'completed target' },
+            usage,
+            finishReason: 'stop',
+            providerMetadata,
+          } as any;
+        });
+        vi.mocked(streamText).mockReturnValueOnce({
+          fullStream: (async function* () {
+            yield { type: 'text-delta', text: 'completed target' };
+            yield { type: 'finish', totalUsage: usage, finishReason: 'stop' };
+            caller.abort(reason);
+          })(),
+          usage: Promise.resolve(usage),
+          finishReason: Promise.resolve('stop'),
+          providerMetadata: Promise.resolve(providerMetadata),
+        } as any);
+        const provider = new VercelAiProvider('fixture/model', {
+          config: {
+            streaming: mode === 'streaming',
+            ...(mode === 'structured output' ? { responseSchema: { type: 'object' } } : {}),
+          },
+        });
+        const onTargetResponse = vi.fn();
+
+        await expect(
+          withProviderCallExecutionContext({ onTargetResponse, targetProvider: provider }, () =>
+            provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
+          ),
+        ).resolves.toEqual({
+          output:
+            mode === 'structured output' ? { answer: 'completed target' } : 'completed target',
+          cost: 0.25,
+          tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 1 },
+          finishReason: 'stop',
+        });
+        expect(onTargetResponse).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   describe('callApi() - structured output', () => {
     it.each(['caller cancellation', 'timeout'])(
-      'prioritizes %s over a filtered structured-output error',
+      'retains an independently filtered structured response during %s',
       async (interruption) => {
         const { generateText, NoObjectGeneratedError } = await import('ai');
         const controller = new AbortController();
@@ -1340,12 +1524,13 @@ describe('VercelAiProvider', () => {
           });
 
           expect(result).toEqual({
-            error:
-              interruption === 'caller cancellation'
-                ? 'Request aborted'
-                : 'Request timed out after 100ms',
+            output: 'Refused',
+            finishReason: 'content_filter',
+            isRefusal: true,
+            guardrails: { flagged: true },
+            tokenUsage: { prompt: 1, completion: 1, total: 2, numRequests: 1 },
           });
-          expect(mockCache.set).not.toHaveBeenCalled();
+          expect(mockCache.set).toHaveBeenCalledOnce();
         } finally {
           vi.useRealTimers();
         }

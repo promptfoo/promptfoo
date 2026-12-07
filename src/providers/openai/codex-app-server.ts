@@ -10,6 +10,7 @@ import { z } from 'zod';
 import cliState from '../../cliState';
 import { getProcessEnv } from '../../envars';
 import logger from '../../logger';
+import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import {
   addActiveSpanRoleAttribute,
   closeTurnSpan,
@@ -20,6 +21,7 @@ import {
   openTurnSpan,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
+import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import { renderVarsInObject } from '../../util/render';
 import { normalizeFieldName, REDACTED, sanitizeObject } from '../../util/sanitizer';
 import { VERSION } from '../../version';
@@ -1456,6 +1458,9 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     }
 
     if (callOptions?.abortSignal?.aborted) {
+      if (getProviderCallExecutionContext()?.onTargetResponse) {
+        throw getCallerAbortError(callOptions.abortSignal);
+      }
       return { error: 'OpenAI Codex app-server call aborted before it started' };
     }
 
@@ -1596,9 +1601,14 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         cleanupGeneration,
       );
     } catch (error: unknown) {
+      const executionContext = getProviderCallExecutionContext();
+      const signal = callOptions?.abortSignal;
+      if (executionContext?.onTargetResponse && signal && isCallerAbortError(error, signal)) {
+        throw getCallerAbortError(signal);
+      }
       const isAbort =
         (error instanceof Error && error.name === 'AbortError') ||
-        callOptions?.abortSignal?.aborted;
+        (!executionContext?.onTargetResponse && signal?.aborted);
 
       if (isAbort) {
         logger.warn('OpenAI Codex app-server call aborted');

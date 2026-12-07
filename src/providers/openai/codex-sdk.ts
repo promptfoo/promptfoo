@@ -7,6 +7,7 @@ import dedent from 'dedent';
 import semverSatisfies from 'semver/functions/satisfies.js';
 import { z } from 'zod';
 import { getProcessEnv } from '../../envars';
+import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import {
   addActiveSpanRoleAttribute,
   closeTurnSpan,
@@ -26,6 +27,7 @@ import {
   isDefinitiveBillingCode,
   isHardQuotaCode,
 } from '../../util/fetch/errors';
+import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import { getPackageVersion } from '../../util/packageVersion';
 import { normalizeFieldName, REDACTED, sanitizeObject } from '../../util/sanitizer';
 import { resolveAgenticWorkingDir } from '../agentic-utils';
@@ -673,6 +675,7 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
 
 export class OpenAICodexSDKProvider implements ApiProvider {
   private cleanupGeneration = 0;
+  private readonly compatibilityCleanupErrors = new WeakSet<Error>();
 
   static OPENAI_MODELS = [
     'gpt-6.2-astra',
@@ -2193,6 +2196,9 @@ export class OpenAICodexSDKProvider implements ApiProvider {
 
     // Check abort signal
     if (callOptions?.abortSignal?.aborted) {
+      if (getProviderCallExecutionContext()?.onTargetResponse) {
+        throw getCallerAbortError(callOptions.abortSignal);
+      }
       return { error: 'OpenAI Codex SDK call aborted before it started' };
     }
 
@@ -2235,9 +2241,20 @@ export class OpenAICodexSDKProvider implements ApiProvider {
 
       return this.buildCodexProviderResponse(turn, sessionId, skillRootPrefixes, resolvedConfig);
     } catch (error: unknown) {
+      const executionContext = getProviderCallExecutionContext();
+      const signal = callOptions?.abortSignal;
+      const cleanupAbort = error instanceof Error && this.compatibilityCleanupErrors.delete(error);
+      if (
+        !cleanupAbort &&
+        executionContext?.onTargetResponse &&
+        signal &&
+        isCallerAbortError(error, signal)
+      ) {
+        throw getCallerAbortError(signal);
+      }
       const isAbort =
         (error instanceof Error && error.name === 'AbortError') ||
-        callOptions?.abortSignal?.aborted;
+        (!executionContext?.onTargetResponse && signal?.aborted);
 
       if (isAbort) {
         logger.warn('OpenAI Codex SDK call aborted');
@@ -2380,6 +2397,18 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     this.compatibilityChecks.set(controller, compatibilityCheck);
     try {
       await compatibilityCheck;
+    } catch (error) {
+      // A probe can reject with a new AbortError after both signals have fired.
+      // Preserve the first source without changing the SDK's standalone error.
+      if (
+        error instanceof Error &&
+        controller.signal.aborted &&
+        signal.reason === controller.signal.reason &&
+        isCallerAbortError(error, signal)
+      ) {
+        this.compatibilityCleanupErrors.add(error);
+      }
+      throw error;
     } finally {
       this.compatibilityChecks.delete(controller);
     }
