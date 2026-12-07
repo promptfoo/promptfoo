@@ -415,6 +415,33 @@ describe('CloudflareGateway Provider', () => {
       },
     );
 
+    it.each([
+      ['openai', 'org-fake-for-test'],
+      ['groq', undefined],
+      ['azure-openai', undefined],
+    ])(
+      'sends OPENAI_ORGANIZATION on the %s route only if it is OpenAI',
+      async (route, expected) => {
+        const restoreEnv = mockProcessEnv({ OPENAI_ORGANIZATION: 'org-fake-for-test' });
+        try {
+          const provider = new CloudflareGatewayOpenAiProvider(route, 'test-model', {
+            config: {
+              ...minimumConfig,
+              resourceName: 'my-resource',
+              deploymentName: 'my-deployment',
+            },
+          });
+          mockChatCompletion();
+
+          await provider.callApi('Test prompt');
+
+          expect(getSentRequest().headers['openai-organization']).toBe(expected);
+        } finally {
+          restoreEnv();
+        }
+      },
+    );
+
     it('should return correct toString()', () => {
       const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
         config: minimumConfig,
