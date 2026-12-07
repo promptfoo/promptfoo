@@ -357,6 +357,18 @@ def _create_request_task(loop, create_task, coroutine, kwargs):
         # Eager factories may execute before the returned Task can be recorded.
         # Keep the original coroutine, keyword arguments and Context identity.
         with _track_request_asyncgens(loop):
+            provider_tasks_before_creation = _provider_tasks.copy()
+            get_context = getattr(asyncio.Task, "get_context", None)
+            if get_context is not None:
+                # A direct eager Task may suspend before the step observer sees
+                # it. Preserve an already-existing provider Context in that case.
+                provider_tasks_before_creation.update(
+                    existing
+                    for existing in asyncio.all_tasks(loop)
+                    if isinstance(existing, asyncio.Task)
+                    and existing not in _request_tasks
+                    and not get_context(existing).get(_request_scope, False)
+                )
             task = create_task(coroutine, **kwargs)
     finally:
         try:
@@ -366,7 +378,13 @@ def _create_request_task(loop, create_task, coroutine, kwargs):
             _request_scope.reset(token)
             _request_finalizer_submit.reset(finalizer_token)
 
-    _remember_request_task(task, finalizing=finalizing)
+    # A factory may coalesce work onto an existing provider Task. Only ownership
+    # known before creation takes precedence; a new Task may first step in a
+    # factory-selected empty Context before this request boundary records it.
+    if task in _request_tasks or task not in provider_tasks_before_creation:
+        _remember_request_task(task, finalizing=finalizing)
+    else:
+        _provider_tasks.add(task)
     return task
 
 
@@ -411,7 +429,7 @@ def _replace_loop_method(loop, name, replacement):
 
 
 @contextlib.contextmanager
-def _track_request_asyncgens(loop):
+def _track_request_asyncgens(loop, *, passthrough_unowned=False):
     """Observe first iteration during request work and delegate the loop's hooks."""
     previous = sys.get_asyncgen_hooks()
     owned = {}
@@ -431,6 +449,12 @@ def _track_request_asyncgens(loop):
         # CPython clears weak references before calling the cached finalizer.
         # Keep only this observer's IDs, never a strong reference to a generator.
         requested = owned.pop(id(generator), None) is not None
+        if not requested and passthrough_unowned:
+            # Observing a whole loop iteration also sees provider callbacks.
+            # Their cached native finalizer retains the collecting Context.
+            if previous.finalizer is not None:
+                previous.finalizer(generator)
+            return
         token = _request_scope.set(requested)
         finalizer_token = _request_finalizer_submit.set(requested)
         try:
@@ -485,6 +509,43 @@ def _task_execution_owner(callback):
         # Preserve asyncio's Python Task implementation as well.
         return task
     return None
+
+
+@contextlib.contextmanager
+def _track_request_loop_iterations(loop):
+    """Observe first iteration in callbacks that bypass the public schedulers."""
+    previous_run_once = getattr(loop, "_run_once", None)
+    if not callable(previous_run_once):
+        yield
+        return
+
+    def same_hook(current, expected):
+        return current is expected or (
+            inspect.ismethod(current)
+            and inspect.ismethod(expected)
+            and current.__func__ is expected.__func__
+            and current.__self__ is expected.__self__
+        )
+
+    def run_once(*args, **kwargs):
+        # run_forever installs the loop's hooks before invoking this boundary.
+        # Selector handles execute here with their original callbacks and args.
+        current = sys.get_asyncgen_hooks()
+        native = (
+            getattr(loop, "_asyncgen_firstiter_hook", None),
+            getattr(loop, "_asyncgen_finalizer_hook", None),
+        )
+        if not all(
+            callable(expected) and same_hook(active, expected)
+            for active, expected in zip(current, native)
+        ):
+            # Keep provider-installed sys hooks visible to its own callbacks.
+            return previous_run_once(*args, **kwargs)
+        with _track_request_asyncgens(loop, passthrough_unowned=True):
+            return previous_run_once(*args, **kwargs)
+
+    with _replace_loop_method(loop, "_run_once", run_once):
+        yield
 
 
 @contextlib.contextmanager
@@ -664,6 +725,7 @@ def _track_request_tasks(loop):
         _replace_loop_method(loop, "create_task", create_task) as installed,
         _track_request_executors(loop),
         _track_request_io_watchers(loop),
+        _track_request_loop_iterations(loop),
     ):
         with _track_request_callbacks(loop):
             try:

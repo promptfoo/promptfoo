@@ -2113,6 +2113,284 @@ def finish():
         )
 
     @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_closes_request_generators_started_by_io_callbacks(self) -> None:
+        for direction in ("reader", "writer"):
+            for release_executor in (False, True):
+                with self.subTest(
+                    direction=direction, release_executor=release_executor
+                ):
+                    self.assert_io_generator_cleanup(direction, release_executor)
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_preserves_io_generator_ownership_after_callback_hooks_restore(
+        self,
+    ) -> None:
+        for direction in ("reader", "writer"):
+            with self.subTest(direction=direction):
+                self.assert_io_generator_cleanup(direction, False, drop_later=True)
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
+    def test_preserves_provider_io_generator_gc_finalization(self) -> None:
+        for direction in ("reader", "writer"):
+            with self.subTest(direction=direction):
+                self.assert_io_generator_cleanup(direction, False, drop_provider=True)
+
+    def assert_io_generator_cleanup(
+        self,
+        direction: str,
+        release_executor: bool,
+        *,
+        drop_later: bool = False,
+        drop_provider: bool = False,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "io-generators.json"
+            source = (
+                """
+import asyncio
+import atexit
+import contextvars
+import gc
+import json
+import socket
+import sys
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_context = contextvars.copy_context()
+initial_hooks = sys.get_asyncgen_hooks()
+left, right = socket.socketpair()
+left.setblocking(False)
+right.setblocking(False)
+ready = asyncio.Event()
+provider_release = asyncio.Event()
+provider_flushed = asyncio.Event()
+started = threading.Event()
+released = threading.Event()
+events = []
+advanced = []
+first_iterations = []
+errors = []
+payload = object()
+failure = RuntimeError("expected I/O callback error")
+watched_handle = None
+arguments_preserved = False
+
+async def stream(label):
+    try:
+        yield label
+    finally:
+        if label == "provider io" and __DROP_PROVIDER__:
+            loop.call_soon(resolve_provider, 10, context=provider_context)
+            await provider_release.wait()
+        await asyncio.sleep(0)
+        events.append(label + " flushed")
+        if label == "request":
+            released.set()
+        elif label == "provider io":
+            provider_flushed.set()
+
+def resolve_provider(remaining):
+    if remaining:
+        loop.call_soon(resolve_provider, remaining - 1, context=provider_context)
+    else:
+        provider_release.set()
+
+request_generator = stream("request")
+provider_import_generator = stream("provider import")
+provider_io_generator = stream("provider io")
+labels = {
+    id(request_generator): "request",
+    id(provider_import_generator): "provider import",
+    id(provider_io_generator): "provider io",
+}
+native_firstiter = loop._asyncgen_firstiter_hook
+native_finalizer = loop._asyncgen_finalizer_hook
+native_iteration = loop._run_once
+
+def provider_iteration(*args, **kwargs):
+    return native_iteration(*args, **kwargs)
+
+def observe_firstiter(generator):
+    first_iterations.append(labels.get(id(generator), "other"))
+    native_firstiter(generator)
+
+def observe_finalizer(generator):
+    native_finalizer(generator)
+
+loop._asyncgen_firstiter_hook = observe_firstiter
+loop._asyncgen_finalizer_hook = observe_finalizer
+
+async def prime_provider():
+    await provider_import_generator.__anext__()
+loop.run_until_complete(prime_provider())
+
+def executor_job():
+    started.set()
+    released.wait()
+    return "executor released"
+
+def completed(task):
+    advanced.append(task.result())
+    if len(advanced) == 2:
+        ready.set()
+
+def advance_provider():
+    return loop.create_task(provider_io_generator.__anext__())
+
+def io_ready(argument):
+    global arguments_preserved
+    arguments_preserved = argument is payload
+    if __DIRECTION__ == "reader":
+        left.recv(1024)
+    getattr(loop, "remove_" + __DIRECTION__)(left)
+    # __anext__ calls the first-iteration hook before create_task can observe it.
+    loop.create_task(request_generator.__anext__()).add_done_callback(completed)
+    provider_context.run(advance_provider).add_done_callback(completed)
+    if __DROP_LATER__:
+        # A replacement made by provider code must survive observer restoration.
+        loop._run_once = provider_iteration
+    raise failure
+
+def handle_error(owner, context):
+    errors.append({
+        "loop": owner is loop,
+        "exception": context.get("exception") is failure,
+        "handle": context.get("handle") is watched_handle,
+    })
+loop.set_exception_handler(handle_error)
+executor_future = None
+
+async def call_api(prompt, options, context):
+    global watched_handle, executor_future
+    if __RELEASE_EXECUTOR__:
+        executor_future = loop.run_in_executor(None, executor_job)
+        while not started.is_set():
+            await asyncio.sleep(0)
+    getattr(loop, "add_" + __DIRECTION__)(left, io_ready, payload)
+    slot = 0 if __DIRECTION__ == "reader" else 1
+    watched_handle = loop._selector.get_key(left).data[slot]
+    if __DIRECTION__ == "reader":
+        right.send(b"ready")
+    await ready.wait()
+    return {"output": sorted(advanced)}
+
+def call_embedding_api(prompt, options):
+    global request_generator
+    # The callback's observer and sys hooks have already been restored. The
+    # generator's cached finalizer must retain its original request ownership.
+    request_generator = None
+    gc.collect()
+    return {"embedding": [1.0]}
+
+async def call_classification_api(prompt, options):
+    global provider_io_generator
+    # Preserve native finalizer behavior when a request drops an unowned
+    # generator first iterated by a provider-context I/O callback.
+    await request_generator.aclose()
+    provider_io_generator = None
+    gc.collect()
+    return {"classification": "provider released"}
+
+@atexit.register
+def finish():
+    state = {
+        "events_before_exit": list(events),
+        "request_closed": request_generator is None or request_generator.ag_frame is None,
+        "providers_open": [
+            provider_import_generator.ag_frame is not None,
+            provider_io_generator is not None and provider_io_generator.ag_frame is not None,
+        ],
+        "arguments_preserved": arguments_preserved,
+        "errors": errors,
+        "first_iterations": sorted(first_iterations),
+        "methods_restored": (
+            loop._run_once is provider_iteration if __DROP_LATER__
+            else "_run_once" not in vars(loop)
+        ),
+        "provider_hooks_preserved": (
+            loop._asyncgen_firstiter_hook is observe_firstiter
+            and loop._asyncgen_finalizer_hook is observe_finalizer
+        ),
+        "hooks_restored": sys.get_asyncgen_hooks() == initial_hooks,
+        "loop_open": not loop.is_closed(),
+        "executor_result": executor_future.result() if executor_future else None,
+    }
+    try:
+        # A provider still owns and may drive its loop during its exit hook.
+        loop.run_until_complete(asyncio.sleep(0))
+        if __DROP_PROVIDER__:
+            loop.run_until_complete(provider_flushed.wait())
+        remaining = [provider_import_generator]
+        if provider_io_generator is not None:
+            remaining.append(provider_io_generator)
+        if request_generator is not None:
+            remaining.append(request_generator)
+        loop.run_until_complete(asyncio.gather(
+            *(generator.aclose() for generator in remaining)
+        ))
+        state["events_after_exit"] = sorted(events)
+        if executor_future is not None:
+            loop.run_until_complete(loop.shutdown_default_executor())
+    finally:
+        left.close()
+        right.close()
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__DIRECTION__", repr(direction))
+                .replace("__RELEASE_EXECUTOR__", repr(release_executor))
+                .replace("__MARKER__", repr(str(marker)))
+                .replace("__DROP_LATER__", repr(drop_later))
+                .replace("__DROP_PROVIDER__", repr(drop_provider))
+            )
+            calls = [("call_api", ["first", {}, {}])]
+            if drop_later:
+                calls.append(("call_embedding_api", ["second", {}]))
+            elif drop_provider:
+                calls.append(("call_classification_api", ["second", {}]))
+            results = self.run_worker(directory, source, calls=calls)
+            state = json.loads(marker.read_text(encoding="utf-8"))
+        expected_results = [
+            {"type": "result", "data": {"output": ["provider io", "request"]}}
+        ]
+        if drop_later:
+            expected_results.append({"type": "result", "data": {"embedding": [1.0]}})
+        elif drop_provider:
+            expected_results.append(
+                {"type": "result", "data": {"classification": "provider released"}}
+            )
+        self.assertEqual(
+            results,
+            expected_results,
+        )
+        self.assertEqual(
+            state,
+            {
+                "events_before_exit": ["request flushed", "provider io flushed"]
+                if drop_provider
+                else ["request flushed"],
+                "request_closed": True,
+                "providers_open": [True, not drop_provider],
+                "arguments_preserved": True,
+                "errors": [{"loop": True, "exception": True, "handle": True}],
+                "first_iterations": ["provider import", "provider io", "request"],
+                "methods_restored": True,
+                "provider_hooks_preserved": True,
+                "hooks_restored": True,
+                "loop_open": True,
+                "executor_result": "executor released" if release_executor else None,
+                "events_after_exit": [
+                    "provider import flushed",
+                    "provider io flushed",
+                    "request flushed",
+                ],
+            },
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix selector loop")
     def test_removes_request_io_watchers_before_provider_exit(self) -> None:
         for direction in ("reader", "writer"):
             for mode in (
@@ -4964,6 +5242,246 @@ def finish():
                 "bridge_restored": True,
             },
         )
+
+    def test_preserves_provider_tasks_reused_by_creation_hooks(self) -> None:
+        eager_modes = (
+            (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
+        )
+        cases = [
+            (creation_hook, eager, "import")
+            for creation_hook in ("factory", "override", "read_only_factory")
+            for eager in eager_modes
+        ]
+        if hasattr(asyncio, "eager_task_factory"):
+            cases.extend(
+                [
+                    ("factory", False, "provider eager"),
+                    ("factory", False, "request eager"),
+                ]
+            )
+        for creation_hook, eager, origin in cases:
+            provider_owned = origin != "request eager"
+            with self.subTest(creation_hook=creation_hook, eager=eager, origin=origin):
+                with tempfile.TemporaryDirectory() as temp:
+                    directory = Path(temp)
+                    marker = directory / "reused-provider-task.json"
+                    source = (
+                        """
+import asyncio
+import atexit
+import contextvars
+import json
+import sys
+from pathlib import Path
+
+class ReadOnlyLoop(asyncio.SelectorEventLoop):
+    @property
+    def create_task(self):
+        return super().create_task
+
+hook = __HOOK__
+eager = __EAGER__
+origin = __ORIGIN__
+loop = ReadOnlyLoop() if hook == "read_only_factory" else asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_wakeup = asyncio.Event()
+provider_release = asyncio.Event()
+provider_child_started = asyncio.Event()
+request_started = asyncio.Event()
+request_child_started = asyncio.Event()
+provider_child = None
+request_child = None
+request_task = None
+submitted = None
+reused = None
+finalized = []
+inputs = []
+
+async def provider_child_work():
+    try:
+        provider_child_started.set()
+        await provider_release.wait()
+        return "provider child completed"
+    finally:
+        finalized.append("provider child")
+
+async def provider_work():
+    global provider_child
+    try:
+        await provider_wakeup.wait()
+        provider_child = asyncio.create_task(provider_child_work())
+        await provider_release.wait()
+        return "provider completed"
+    finally:
+        finalized.append("provider")
+
+provider_task = None
+if origin == "import":
+    provider_task = loop.create_task(provider_work())
+    loop.run_until_complete(asyncio.sleep(0))
+native_create_task = loop.create_task
+
+def create_normal(coroutine, **kwargs):
+    if hook == "override":
+        return native_create_task(coroutine, **kwargs)
+    if eager:
+        return asyncio.eager_task_factory(loop, coroutine, **kwargs)
+    return asyncio.Task(coroutine, loop=loop, **kwargs)
+
+def create_for_provider(coroutine, **kwargs):
+    name = getattr(coroutine, "__name__", "")
+    if name == "coalesced_work":
+        inputs.append(coroutine is submitted)
+        coroutine.close()
+        return provider_task
+    if name == "request_work":
+        # A newly created request Task can first schedule a step in a Context
+        # selected by the factory. Its creation boundary still owns the Task.
+        empty_context = contextvars.Context()
+        if sys.version_info >= (3, 11):
+            return create_normal(coroutine, **dict(kwargs, context=empty_context))
+        return empty_context.run(create_normal, coroutine, **kwargs)
+    return create_normal(coroutine, **kwargs)
+
+def provider_factory(task_loop, coroutine, **kwargs):
+    assert task_loop is loop
+    return create_for_provider(coroutine, **kwargs)
+
+def provider_override(coroutine, **kwargs):
+    return create_for_provider(coroutine, **kwargs)
+
+if hook == "override":
+    if eager:
+        loop.set_task_factory(asyncio.eager_task_factory)
+    loop.create_task = provider_override
+else:
+    loop.set_task_factory(provider_factory)
+provider_factory_before_request = loop.get_task_factory()
+
+async def coalesced_work():
+    raise AssertionError("the provider coalesces this coroutine")
+
+async def request_child_work():
+    try:
+        request_child_started.set()
+        await asyncio.Event().wait()
+    finally:
+        finalized.append("request child")
+
+async def request_work():
+    global request_child
+    try:
+        # Suspend even under an eager factory, so the creation boundary can
+        # record request identity before the Task creates further work.
+        await asyncio.sleep(0)
+        request_child = asyncio.create_task(request_child_work())
+        await request_child_started.wait()
+        request_started.set()
+        await asyncio.Event().wait()
+    finally:
+        finalized.append("request")
+
+async def call_api(prompt, options, context):
+    global submitted, reused, request_task, provider_task
+    if origin != "import":
+        # This direct eager Task suspends before any step/wakeup is scheduled.
+        # Inheriting the request Context is the control for provider ownership.
+        task_context = (
+            contextvars.Context()
+            if origin == "provider eager" else contextvars.copy_context()
+        )
+        provider_task = asyncio.Task(
+            provider_work(), loop=loop, context=task_context, eager_start=True
+        )
+    submitted = coalesced_work()
+    reused = loop.create_task(submitted)
+    provider_wakeup.set()
+    request_task = loop.create_task(request_work())
+    await provider_child_started.wait()
+    await request_started.wait()
+    return {"output": "provider task reused"}
+
+@atexit.register
+def finish():
+    state = {
+        "returned_task_preserved": reused is provider_task,
+        "coroutine_preserved": inputs == [True],
+        "provider_pending": not provider_task.done(),
+        "provider_child_pending": not provider_child.done(),
+        "request_done": request_task.done(),
+        "request_child_done": request_child.done(),
+        "finalized_before_exit": sorted(finalized),
+        "factory_preserved": loop.get_task_factory() is provider_factory_before_request,
+        "method_preserved": (
+            loop.create_task is provider_override
+            if hook == "override" else "create_task" not in vars(loop)
+        ),
+        "loop_open": not loop.is_closed(),
+    }
+    try:
+        provider_release.set()
+        results = loop.run_until_complete(asyncio.gather(
+            provider_task, provider_child, return_exceptions=True
+        ))
+        state["provider_results"] = [
+            type(result).__name__ if isinstance(result, BaseException) else result
+            for result in results
+        ]
+    finally:
+        # Observe ownership before this provider-owned fallback cleanup.
+        pending = list(asyncio.all_tasks(loop))
+        for task in pending:
+            task.cancel()
+        if pending:
+            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__HOOK__", repr(creation_hook))
+                        .replace("__EAGER__", repr(eager))
+                        .replace("__ORIGIN__", repr(origin))
+                        .replace("__MARKER__", repr(str(marker)))
+                    )
+                    results = self.run_worker(directory, source, ["first"])
+                    state = json.loads(marker.read_text(encoding="utf-8"))
+
+                self.assertEqual(
+                    results,
+                    [
+                        {
+                            "type": "result",
+                            "data": {"output": "provider task reused"},
+                        }
+                    ],
+                )
+                self.assertEqual(
+                    state,
+                    {
+                        "returned_task_preserved": True,
+                        "coroutine_preserved": True,
+                        "provider_pending": provider_owned,
+                        "provider_child_pending": provider_owned,
+                        "request_done": True,
+                        "request_child_done": True,
+                        "finalized_before_exit": (
+                            ["request", "request child"]
+                            if provider_owned
+                            else [
+                                "provider",
+                                "provider child",
+                                "request",
+                                "request child",
+                            ]
+                        ),
+                        "factory_preserved": True,
+                        "method_preserved": True,
+                        "loop_open": True,
+                        "provider_results": (
+                            ["provider completed", "provider child completed"]
+                            if provider_owned
+                            else ["CancelledError", "CancelledError"]
+                        ),
+                    },
+                )
 
 
 if __name__ == "__main__":
