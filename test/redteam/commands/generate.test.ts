@@ -93,6 +93,10 @@ function synthesisResult(): Awaited<ReturnType<typeof generation.synthesize>> {
   };
 }
 
+function expectSynthesisInput(input: Partial<Parameters<typeof generation.synthesize>[0]>) {
+  expect(synthesize).toHaveBeenCalledWith(expect.objectContaining(input));
+}
+
 function writeConfig(fields: Record<string, unknown> = {}) {
   fs.writeFileSync(files.config, yaml.dump({ providers: ['echo'], ...fields }));
 }
@@ -303,7 +307,6 @@ describe('scans of generated configurations', () => {
     await expect(doRedteamRun({ output: 'output.json' })).resolves.toBeDefined();
 
     expect(readConfig('redteam.yaml')).toEqual({ description: 'previous scan' });
-    expect(fs.existsSync('output.json')).toBe(true);
     const report = JSON.parse(fs.readFileSync('output.json', 'utf8'));
     expect(report.results.results).toMatchObject([
       { success: true, response: { output: 'Desk List my reservations' } },
@@ -354,9 +357,7 @@ describe('scans of generated configurations', () => {
         commandLineOptions: { maxConcurrency: 2 },
       },
     });
-    expect(synthesize).toHaveBeenCalledWith(
-      expect.objectContaining({ prompts: [name + ' {{prompt}}'], maxConcurrency: 2 }),
-    );
+    expectSynthesisInput({ prompts: [name + ' {{prompt}}'], maxConcurrency: 2 });
     return (await result?.toEvaluateSummary())?.results[0].response?.output;
   }
 
@@ -390,14 +391,12 @@ describe('generated configuration', () => {
 
     const config = await doGenerateRedteam({ ...files, description: 'Travel scan', write: true });
 
-    expect(synthesize).toHaveBeenCalledWith(
-      expect.objectContaining({
-        purpose: '',
-        entities: ['Configured entity'],
-        plugins: [expect.objectContaining({ id: 'harmful:hate', numTests: 5 })],
-        strategies: [],
-      }),
-    );
+    expectSynthesisInput({
+      purpose: '',
+      entities: ['Configured entity'],
+      plugins: [expect.objectContaining({ id: 'harmful:hate', numTests: 5 })],
+      strategies: [],
+    });
     expect(fs.readFileSync(files.config, 'utf8')).toBe(source);
     const saved = readConfig();
     expect(saved.description).toBe('Travel scan');
@@ -550,6 +549,14 @@ describe('generated configuration', () => {
 });
 
 describe('synthesis inputs', () => {
+  function writeTravelConfig(redteam: Record<string, unknown>, metadata?: Record<string, string>) {
+    writeConfig({
+      prompts: ['Book {{ticket}}'],
+      redteam: { provider: 'echo', purpose: 'Travel desk', entities: [], ...redteam },
+      metadata,
+    });
+  }
+
   it('applies plugin counts, policy settings and strategy exclusions to the saved attacks', async () => {
     synthesize.mockRestore();
     provider.callApi.mockImplementation(async (prompt) => ({
@@ -564,22 +571,16 @@ describe('synthesis inputs', () => {
     );
     const trip = { id: file, numTests: 1, severity: 'critical' };
     const policy = 'Use publicly available sources';
-    writeConfig({
-      prompts: ['Book {{ticket}}'],
-      redteam: {
-        provider: 'echo',
-        purpose: 'Travel desk',
-        entities: [],
-        numTests: 7,
-        plugins: [
-          trip,
-          trip,
-          'cross-session-leak',
-          { id: 'contracts', severity: 'low' },
-          { id: 'policy', severity: 'high', config: { policy }, numTests: 1 },
-        ],
-        strategies: ['crescendo', 'goat', 'rot13'],
-      },
+    writeTravelConfig({
+      numTests: 7,
+      plugins: [
+        trip,
+        trip,
+        'cross-session-leak',
+        { id: 'contracts', severity: 'low' },
+        { id: 'policy', severity: 'high', config: { policy }, numTests: 1 },
+      ],
+      strategies: ['crescendo', 'goat', 'rot13'],
     });
 
     await doGenerateRedteam({ ...files, numTests: 2 });
@@ -635,32 +636,24 @@ describe('synthesis inputs', () => {
       '--force',
     ]);
 
-    expect(synthesize).toHaveBeenCalledWith(
-      expect.objectContaining({
-        plugins: [
-          plugin,
-          { id: 'rag-source-attribution', numTests: 3 },
-          { id: 'unverifiable-claims', numTests: 3 },
-        ],
-        strategies: [{ id: 'basic' }],
-      }),
-    );
+    expectSynthesisInput({
+      plugins: [
+        plugin,
+        { id: 'rag-source-attribution', numTests: 3 },
+        { id: 'unverifiable-claims', numTests: 3 },
+      ],
+      strategies: [{ id: 'basic' }],
+    });
     expect(readConfig().redteam?.frameworks).toEqual(['aiuc:1']);
   });
 
   it('inherits the file count for both plugin forms when the CLI omits a count', async () => {
     synthesize.mockRestore();
     provider.callApi.mockResolvedValue({ output: 'Prompt: First\nPrompt: Second\nPrompt: Third' });
-    writeConfig({
-      prompts: ['Book {{ticket}}'],
-      redteam: {
-        provider: 'echo',
-        purpose: 'Travel desk',
-        entities: [],
-        numTests: 1,
-        strategies: [],
-        plugins: ['contracts', { id: 'hallucination' }, { id: 'overreliance', numTests: 3 }],
-      },
+    writeTravelConfig({
+      numTests: 1,
+      strategies: [],
+      plugins: ['contracts', { id: 'hallucination' }, { id: 'overreliance', numTests: 3 }],
     });
     await doGenerateRedteam(files);
     const tests = readConfig().tests as TestCaseWithPlugin[];
@@ -686,16 +679,14 @@ describe('synthesis inputs', () => {
   it('requests default attacks for a standalone purpose', async () => {
     await doGenerateRedteam({ purpose: 'Travel planner', output: files.output });
 
-    expect(synthesize).toHaveBeenCalledWith(
-      expect.objectContaining({
-        purpose: 'Travel planner',
-        targetIds: [],
-        plugins: expect.arrayContaining([expect.objectContaining({ id: 'harmful:hate' })]),
-        strategies: expect.arrayContaining([expect.objectContaining({ id: 'basic' })]),
-        showProgressBar: true,
-        testGenerationInstructions: '',
-      }),
-    );
+    expectSynthesisInput({
+      purpose: 'Travel planner',
+      targetIds: [],
+      plugins: expect.arrayContaining([expect.objectContaining({ id: 'harmful:hate' })]),
+      strategies: expect.arrayContaining([expect.objectContaining({ id: 'basic' })]),
+      showProgressBar: true,
+      testGenerationInstructions: '',
+    });
   });
 
   it('resolves reusable policy references in the caller’s team and uses their text and severity', async () => {
@@ -711,13 +702,8 @@ describe('synthesis inputs', () => {
       text: 'Require receipts',
     };
     const utf8 = 'Record café visits.\nOnly with consent.';
-    writeConfig({
-      metadata: { teamId: 'template-owner' },
-      prompts: ['Book {{ticket}}'],
-      redteam: {
-        provider: 'echo',
-        purpose: 'Travel desk',
-        entities: [],
+    writeTravelConfig(
+      {
         strategies: ['basic'],
         numTests: 1,
         plugins: [
@@ -729,7 +715,8 @@ describe('synthesis inputs', () => {
           { id: 'policy', config: { policy: utf8 + ' ' } },
         ],
       },
-    });
+      { teamId: 'template-owner' },
+    );
     vi.mocked(resolveTeamId).mockImplementation(async (team) => ({
       id: team ?? 'calling-team',
       name: 'Travel',
@@ -789,12 +776,10 @@ describe('synthesis inputs', () => {
     });
     await doGenerateRedteam(files);
 
-    expect(synthesize).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cloudTargetDatabaseId: 'team-target',
-        targetIds: ['echo', 'openai:test', 'file://local-provider.ts'],
-      }),
-    );
+    expectSynthesisInput({
+      cloudTargetDatabaseId: 'team-target',
+      targetIds: ['echo', 'openai:test', 'file://local-provider.ts'],
+    });
   });
 
   it.each([
@@ -804,12 +789,10 @@ describe('synthesis inputs', () => {
     writeConfig({ providers });
     await doGenerateRedteam(files);
 
-    expect(synthesize).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cloudTargetDatabaseId: 'team-target',
-        targetIds: ['promptfoo://provider/team-target'],
-      }),
-    );
+    expectSynthesisInput({
+      cloudTargetDatabaseId: 'team-target',
+      targetIds: ['promptfoo://provider/team-target'],
+    });
   });
 
   it('uses the filtered target for permissions, severity overrides and generation', async () => {
@@ -832,13 +815,11 @@ describe('synthesis inputs', () => {
     );
     expect(getPluginSeverityOverridesFromCloud).toHaveBeenCalledWith('selected');
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('overrides unavailable'));
-    expect(synthesize).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cloudTargetDatabaseId: 'selected',
-        targetIds: [selected],
-        redteamGenerationContext: { cloudTargetId: 'selected', providerTargetIds: [selected] },
-      }),
-    );
+    expectSynthesisInput({
+      cloudTargetDatabaseId: 'selected',
+      targetIds: [selected],
+      redteamGenerationContext: { cloudTargetId: 'selected', providerTargetIds: [selected] },
+    });
   });
 });
 
@@ -929,7 +910,7 @@ describe('purpose and contexts', () => {
     await doGenerateRedteam(files);
 
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('connection refused'));
-    expect(synthesize).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'Travel planner' }));
+    expectSynthesisInput({ purpose: 'Travel planner' });
   });
 
   it('inherits the root template for omitted and blank purposes and overlays context vars', async () => {
@@ -1018,7 +999,7 @@ describe('generation scheduling', () => {
 
       await runCommand(['-c', files.config, ...flags]);
 
-      expect(synthesize).toHaveBeenCalledWith(expect.objectContaining(requested));
+      expectSynthesisInput(requested);
       expect(duringGeneration).toBe(active);
       expect(cliState.maxConcurrency).toBeUndefined();
     },
@@ -1218,7 +1199,7 @@ describe('redteam generate command', () => {
 
       await runCommand(['--config', configId, '--target', targetId, '-o', files.output]);
 
-      expect(synthesize).toHaveBeenCalledWith(expect.objectContaining({ targetIds: [providerId] }));
+      expectSynthesisInput({ targetIds: [providerId] });
       expect(readConfig()).toMatchObject({ targets: [{ id: providerId, config: {} }] });
     },
   );

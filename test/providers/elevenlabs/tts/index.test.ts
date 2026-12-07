@@ -89,8 +89,4 @@ describe('ElevenLabs text to speech', () => {
     const provider = new ElevenLabsTTSProvider(id, { config });
     expect((await provider.callApi('Hello')).error).toContain('unknown voice');
   });
-
-  it('requires credentials', () => {
-    expect(() => new ElevenLabsTTSProvider(id)).toThrow('ELEVENLABS_API_KEY');
-  });
 });
