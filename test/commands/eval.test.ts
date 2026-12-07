@@ -5,6 +5,7 @@ import path from 'node:path';
 import chokidar from 'chokidar';
 import { Command } from 'commander';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import yaml from 'yaml';
 import { enableCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { doEval, EvalRunError, evalCommand } from '../../src/commands/eval';
@@ -71,7 +72,8 @@ afterEach(async () => {
 function file(name: string, content: string | object) {
   const filename = path.join(directory, name);
   mkdirSync(path.dirname(filename), { recursive: true });
-  writeFileSync(filename, typeof content === 'string' ? content : JSON.stringify(content));
+  const serialize = name.endsWith('.yaml') ? yaml.stringify : JSON.stringify;
+  writeFileSync(filename, typeof content === 'string' ? content : serialize(content));
   return filename;
 }
 
