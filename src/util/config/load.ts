@@ -35,7 +35,7 @@ import {
   UnifiedConfigSchema,
 } from '../../types/index';
 import { isApiProvider } from '../../types/providers';
-import { maybeLoadFromExternalFile, pathExists } from '../../util/file';
+import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
@@ -677,7 +677,7 @@ async function prepareCombinedConfig(
       return reference;
     }
     const prefix = reference.startsWith('file://') ? 'file://' : '';
-    return prefix + path.resolve(basePath, reference.slice(prefix.length));
+    return prefix + path.resolve(basePath, localFilePath(reference));
   };
 
   const resolveNestedFileReferences = (basePath: string, value: unknown): unknown => {
