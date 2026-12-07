@@ -15,7 +15,7 @@ const VERTICAL_PADDING = 40;
 const TEXT_WIDTH = IMAGE_WIDTH - HORIZONTAL_PADDING * 2;
 
 function escapeMarkup(text: string): string {
-  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 async function renderPrompt(text: string): Promise<Buffer> {
@@ -23,9 +23,9 @@ async function renderPrompt(text: string): Promise<Buffer> {
     throw new Error('Sharp cannot render a NUL character.');
   }
   const { default: sharp } = await import('sharp').catch((error) => {
-    throw new Error('Please install sharp to use image-based strategies: npm install sharp', {
-      cause: error,
-    });
+    throw new Error(
+      `Please install sharp to use image-based strategies: npm install sharp\n${error}`,
+    );
   });
 
   const layers: OverlayOptions[] = [];
