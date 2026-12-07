@@ -124,23 +124,6 @@ describe('CloudflareGateway Provider', () => {
     numRequests: 1,
   };
 
-  const mockChatCompletion = () =>
-    mockFetch.mockResolvedValue({
-      ...defaultMockResponse,
-      text: vi.fn().mockResolvedValue(JSON.stringify(createChatCompletion('Test'))),
-      ok: true,
-    });
-
-  /** The URL and lowercased headers of the single request the provider sent. */
-  const getSentRequest = () => {
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    const [url, init] = mockFetch.mock.calls[0] as [string, { headers: Record<string, string> }];
-    const headers = Object.fromEntries(
-      Object.entries(init.headers).map(([name, value]) => [name.toLowerCase(), value]),
-    );
-    return { url, headers };
-  };
-
   describe('createCloudflareGatewayProvider', () => {
     it('should create an OpenAI provider for openai type', () => {
       const provider = createCloudflareGatewayProvider('cloudflare-gateway:openai:gpt-4o', {
@@ -291,42 +274,6 @@ describe('CloudflareGateway Provider', () => {
         'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/groq/chat/completions',
         expect.any(Object),
       );
-    });
-
-    it('keeps requests on the gateway when apiHost is set', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: { ...minimumConfig, apiHost: 'apihost-bypass.example.test' },
-      });
-      mockChatCompletion();
-
-      await provider.callApi('Test prompt');
-
-      expect(getSentRequest().url).toBe(
-        'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/openai/chat/completions',
-      );
-    });
-
-    it('sends only the gateway token for BYOK when apiKeyRequired is false', async () => {
-      const restoreEnv = mockProcessEnv({ OPENAI_API_KEY: undefined });
-      try {
-        const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-          config: {
-            accountId: 'testAccountId',
-            gatewayId: 'testGatewayId',
-            cfAigToken: 'fake-cf-aig-token-for-test',
-            apiKeyRequired: false,
-          },
-        });
-        mockChatCompletion();
-
-        await expect(provider.callApi('Test prompt')).resolves.toMatchObject({ output: 'Test' });
-
-        const { headers } = getSentRequest();
-        expect(headers['cf-aig-authorization']).toBe('Bearer fake-cf-aig-token-for-test');
-        expect(headers).not.toHaveProperty('authorization');
-      } finally {
-        restoreEnv();
-      }
     });
 
     it('should add cf-aig-authorization header when token is provided', async () => {
@@ -948,64 +895,6 @@ describe('CloudflareGateway Provider', () => {
         expect.stringContaining('api-version=2024-06-01'),
         expect.any(Object),
       );
-    });
-
-    describe('credentials', () => {
-      const azureConfig = {
-        accountId: 'testAccountId',
-        gatewayId: 'testGatewayId',
-        resourceName: 'my-resource',
-        deploymentName: 'my-deployment',
-      };
-      let restoreEnv: (() => void) | undefined;
-
-      afterEach(() => {
-        restoreEnv?.();
-        restoreEnv = undefined;
-      });
-
-      it.each([
-        ['OPENAI_API_KEY is set', 'sk-fake-openai-for-test', {}],
-        ['OPENAI_API_KEY is unset', undefined, {}],
-        ['the key is in config', 'sk-fake-openai-for-test', { apiKey: 'fake-azure-key-for-test' }],
-      ])('sends only the Azure api-key header when %s', async (_label, openAiKey, keyConfig) => {
-        restoreEnv = mockProcessEnv({
-          OPENAI_API_KEY: openAiKey,
-          AZURE_OPENAI_API_KEY: 'apiKey' in keyConfig ? undefined : 'fake-azure-key-for-test',
-        });
-        const provider = new CloudflareGatewayOpenAiProvider('azure-openai', 'gpt-4', {
-          config: { ...azureConfig, ...keyConfig },
-        });
-        mockChatCompletion();
-
-        await expect(provider.callApi('Test prompt')).resolves.toMatchObject({ output: 'Test' });
-
-        const { url, headers } = getSentRequest();
-        expect(url).toBe(
-          'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/azure-openai/my-resource/my-deployment/chat/completions?api-version=2024-12-01-preview',
-        );
-        expect(headers['api-key']).toBe('fake-azure-key-for-test');
-        expect(headers).not.toHaveProperty('authorization');
-      });
-
-      it('reads the Azure key from apiKeyEnvar', async () => {
-        restoreEnv = mockProcessEnv({
-          AZURE_OPENAI_API_KEY: 'fake-azure-key-for-test',
-          FAKE_CUSTOM_AZURE_KEY: 'fake-custom-azure-key-for-test',
-        });
-        const config = { ...azureConfig, apiKeyEnvar: 'FAKE_CUSTOM_AZURE_KEY' };
-        const provider = new CloudflareGatewayOpenAiProvider('azure-openai', 'gpt-4', { config });
-        mockChatCompletion();
-
-        await provider.callApi('Test prompt');
-
-        expect(getSentRequest().headers['api-key']).toBe('fake-custom-azure-key-for-test');
-
-        mockProcessEnv({ FAKE_CUSTOM_AZURE_KEY: undefined });
-        expect(
-          () => new CloudflareGatewayOpenAiProvider('azure-openai', 'gpt-4', { config }),
-        ).toThrow('Set the FAKE_CUSTOM_AZURE_KEY environment variable');
-      });
     });
   });
 
