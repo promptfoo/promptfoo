@@ -1,10 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { selectMaxScore } from '../../src/matchers/comparison';
 import { createEvaluateResult } from '../factories/eval';
 import { createGradingResult } from '../factories/gradingResult';
 import { createPrompt } from '../factories/testSuite';
 
 import type { Assertion, EvaluateResult } from '../../src/types/index';
+
+// max-score is deterministic; the sibling LLM comparison's adapters are unused here.
+vi.mock('../../src/prompts/index', () => ({ SELECT_BEST_PROMPT: '' }));
+vi.mock('../../src/providers/defaults', () => ({ getDefaultProviders: vi.fn() }));
+vi.mock('../../src/matchers/providers', () => ({
+  callProviderWithContext: vi.fn(),
+  getAndCheckProvider: vi.fn(),
+}));
+vi.mock('../../src/matchers/rubric', () => ({
+  loadRubricPrompt: vi.fn(),
+  renderLlmRubricPrompt: vi.fn(),
+}));
 
 const createZeroThresholdAssertion = () => ({
   type: 'max-score' as const,
@@ -64,6 +76,62 @@ describe('selectMaxScore', () => {
   const mockAssertion: Assertion = {
     type: 'max-score',
   };
+
+  describe('configured weights', () => {
+    it.each(['2', true, null, Number.NaN, Number.POSITIVE_INFINITY, {}])(
+      'rejects a non-finite or non-numeric weight: %j',
+      async (weight) => {
+        await expect(
+          selectMaxScore(['A', 'B'], [createMockResult(1, 0), createMockResult(0, 1)], {
+            type: 'max-score',
+            value: { weights: { contains: weight } },
+          } as Assertion),
+        ).rejects.toThrow('max-score weight for "contains" must be a finite number');
+      },
+    );
+
+    it.each([
+      ['null', null],
+      ['string', '2'],
+      ['array', [2]],
+      ['boolean', false],
+    ])('rejects a non-map weights value: %s', async (_label, weights) => {
+      await expect(
+        selectMaxScore(['A', 'B'], [createMockResult(1, 0), createMockResult(0, 1)], {
+          type: 'max-score',
+          value: { weights },
+        } as Assertion),
+      ).rejects.toThrow('max-score weights must be an object');
+    });
+
+    it.each(['average', 'sum'])('retains fractional and zero weights with %s', async (method) => {
+      const results = [createMockResult(1, 0), createMockResult(0, 1)];
+      for (const result of results) {
+        result.gradingResult!.componentResults!.push({
+          pass: true,
+          score: 100,
+          reason: 'Diagnostic metric excluded from ranking',
+          assertion: { type: 'javascript', value: '100' },
+        });
+      }
+      const grades = await selectMaxScore(['A', 'B'], results, {
+        type: 'max-score',
+        value: { method, weights: { contains: 0.5, javascript: 0 } },
+      });
+      expect(grades.map((grade) => grade.pass)).toEqual([true, false]);
+      expect(grades[0].namedScores).toMatchObject({ maxScore: 1, totalWeight: 1 });
+      expect(grades[1].namedScores).toMatchObject({ maxScore: 0.5, totalWeight: 1 });
+    });
+
+    it('rejects invalid weights even when every target is unavailable', async () => {
+      await expect(
+        selectMaxScore(['', ''], [{ unavailable: true }, { unavailable: true }], {
+          type: 'max-score',
+          value: { weights: { contains: '2' } },
+        } as Assertion),
+      ).rejects.toThrow('max-score weight for "contains" must be a finite number');
+    });
+  });
 
   it('excludes target errors even when the only available score is negative', async () => {
     const available = createMockResult(0, 1);
