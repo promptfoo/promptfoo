@@ -2,6 +2,8 @@
 
 Compare the configured `kimi-k3` and `kimi-k2.6` routes on two short summarization cases. An uncached run normally makes four Moonshot target requests. The assertions check keywords locally; there is no embedding service or hosted judge, and the checks do not establish summary quality.
 
+## Run the summarization comparison
+
 `npx promptfoo@latest init --example provider-moonshot` tries the installed version’s tag, then `main`; it does not copy this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root. Set `MOONSHOT_API_KEY` in your environment first.
 
 ```bash

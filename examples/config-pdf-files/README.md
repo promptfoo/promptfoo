@@ -2,6 +2,8 @@
 
 `prompt.py` reads the selected local PDF, base64-encodes its bytes, and formats the input for Google, Anthropic, and OpenAI. The single bundled row therefore uploads the document to three separate hosted targets. The local `contains: '2'` assertion checks only for that character in the answer; it does not verify that the document was read correctly or that the diagram count is accurate.
 
+## Review the PDF inputs
+
 ```bash
 npx promptfoo@latest init --example config-pdf-files
 cd config-pdf-files

@@ -2,6 +2,8 @@
 
 Load shared test defaults from `shared/defaultTest.yaml` with `defaultTest: file://shared/defaultTest.yaml`. The file supplies default variables, assertions, options, and metadata; individual test rows add their own checks or override options. Paths are resolved relative to the configuration's base directory, not automatically to the repository root.
 
+## Review the shared test defaults
+
 ```bash
 npx promptfoo@latest init --example config-external-defaulttest
 cd config-external-defaulttest

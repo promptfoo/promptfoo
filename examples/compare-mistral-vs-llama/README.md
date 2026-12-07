@@ -2,6 +2,8 @@
 
 Compare Mistral Small 3.2, Mistral Medium 3.1, and Llama 4 Maverick through OpenRouter. The config includes eight test cases; some cases use a separate Mistral Small rubric judge, also through OpenRouter.
 
+## Compare Mistral and Llama
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

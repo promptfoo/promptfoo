@@ -2,6 +2,8 @@
 
 Ask Gemini to propose a weather function, execute code on Google, or inspect a specified URL. These are three distinct paths: the weather function has no callback, while code execution and URL retrieval are Google-hosted tools.
 
+## Choose a Gemini tool configuration
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

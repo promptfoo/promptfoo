@@ -13,10 +13,10 @@ defaultTest:
       value: |
         const predicted = output?.sentiment;
         const expected = context.vars.sentiment;
-        if (!['positive', 'negative'].includes(predicted) || !['positive', 'negative'].includes(expected)) return false;
-        const correct = predicted === expected;
+        const supported = ['positive', 'negative'].includes(predicted) && ['positive', 'negative'].includes(expected);
+        const correct = supported && predicted === expected;
         return {
-          pass: correct, score: Number(correct), reason: correct ? 'Correct synthetic label' : 'Incorrect synthetic label',
+          pass: correct, score: Number(correct), reason: !supported ? 'Unsupported synthetic label' : correct ? 'Correct synthetic label' : 'Incorrect synthetic label',
           namedScores: {
             accuracy: Number(correct),
             true_positives: Number(predicted === 'positive' && expected === 'positive'),

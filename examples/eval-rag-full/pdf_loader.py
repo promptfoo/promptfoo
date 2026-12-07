@@ -13,7 +13,9 @@ def load_pdf_pages(
 ) -> list[Document]:
     """Load pages with finite connection and read-inactivity timeouts, in seconds."""
     max_bytes = 20 * 1024 * 1024
-    with requests.get(url, timeout=timeout, stream=True, allow_redirects=False) as response:
+    with requests.get(
+        url, timeout=timeout, stream=True, allow_redirects=False
+    ) as response:
         if response.status_code != 200:
             raise ValueError(f"PDF download returned HTTP {response.status_code}")
         length = response.headers.get("Content-Length")

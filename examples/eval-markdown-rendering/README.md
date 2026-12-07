@@ -2,6 +2,8 @@
 
 Echo three Markdown fixtures into the results viewer. Each embeds two tiny synthetic PNGs as data URLs, so viewing them does not request images from an external host. The final case deliberately fails its assertion to exercise the failed-result display.
 
+## Run the Markdown rendering fixture
+
 The released or fallback copy is not this checkout. Inspect it separately before evaluation; the checked-in fixture is the version described here. The following command retrieves the released copy only:
 
 ```bash

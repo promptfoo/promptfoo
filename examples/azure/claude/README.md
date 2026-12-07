@@ -2,6 +2,8 @@
 
 Compare three deployed Claude routes on three explanation prompts. The bundled hosts use the reserved `azure-deployment.example.invalid` placeholder; replace each `apiHost` and deployment ID with the endpoint and deployment you control before running.
 
+## Review the Azure Claude routes
+
 Hold `npx promptfoo@latest init --example azure/claude` for release 0.126.0: the released configuration uses unverified Azure hosts rather than the reserved placeholders in this checkout. With the [source-checkout prerequisites](../../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash

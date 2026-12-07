@@ -2,6 +2,8 @@
 
 Exercise the moderation assertion with a local scripted moderator. One synthetic response has no flags; a second has the fixture's `DEMO` flag and is checked with `not-moderation`.
 
+## Check the moderation fixture
+
 The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

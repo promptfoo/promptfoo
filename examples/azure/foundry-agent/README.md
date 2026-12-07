@@ -2,6 +2,8 @@
 
 The example addresses an existing Foundry agent by project endpoint and name. Its three authored questions can start three agent runs; an agent may make further model or tool calls under its own permissions.
 
+## Connect an approved Foundry agent
+
 ```bash
 npx promptfoo@latest init --example azure/foundry-agent
 cd azure/foundry-agent

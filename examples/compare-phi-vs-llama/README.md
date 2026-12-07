@@ -2,6 +2,8 @@
 
 Ask Phi 4 and Llama 4 about 16 topics using a local Ollama server. This config records their answers; it has no assertions or separate judge.
 
+## Compare Phi and Llama
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

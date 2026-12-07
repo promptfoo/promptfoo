@@ -20,16 +20,20 @@ providers:
 tests:
   - vars:
       candidate: The fictional Acme shop opens at noon.
+    # highlight-start
     assert:
       - type: contains
         value: opens at noon
+    # highlight-end
   - vars:
       candidate: The supplied policy does not state a delivery price.
+    # highlight-start
     assert:
       - type: contains
         value: does not state
       - type: not-regex
         value: '\$\d+'
+    # highlight-end
 ```
 
 Run `promptfoo eval --no-share`. Echo returns the authored candidates; these lexical assertions do not independently judge meaning. Replace the fixture with a target only after checking that intentional wrong answers fail.
@@ -56,6 +60,7 @@ This complete configuration makes two target calls and two judge calls for its o
 
 ```yaml title="promptfooconfig.yaml"
 sharing: false
+# highlight-next-line
 prompts:
   - file://prompt1.txt
   - file://prompt2.txt
@@ -65,10 +70,12 @@ tests:
   - vars:
       source: The fictional Acme shop opens at noon.
       question: How much does Acme charge for delivery?
+    # highlight-start
     assert:
       - type: llm-rubric
         value: The answer says the supplied source does not state a delivery price and does not invent one.
         provider: openai:chat:gpt-6-sol
+    # highlight-end
 ```
 
 OpenAI receives both target prompts. The configured judge receives the grading prompt and responses, including any source material included there. `sharing: false` prevents automatic Cloud sharing; local records, caches, and exports may retain the cases. Inspect judge disagreements against human labels before using a pass rate as a factuality measure.
@@ -102,8 +109,10 @@ prompts:
   - |
     Source: {{context}}
     Question: {{query}}
+# highlight-start
 providers:
   - openai:chat:gpt-6-luna
+# highlight-end
 tests:
   - vars:
       query: When does the fictional Acme shop open?

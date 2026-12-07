@@ -21,7 +21,7 @@ CSV `__expected` cells can select assertions. Values such as `llm-rubric` can se
 
 ## Running the Example
 
-The remote configuration remains on hold. For a local wiring check, create your own trusted `authored.yaml`:
+The remote configuration remains on hold. For a local wiring check, create your own trusted `./authored.yaml`:
 
 ```yaml
 prompts:

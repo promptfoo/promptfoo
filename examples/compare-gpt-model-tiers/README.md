@@ -2,6 +2,8 @@
 
 Run the same riddles against GPT-5.4, Mini, and Nano, then inspect their answers, estimated costs, and measured latency. Cost and latency thresholds are example criteria, not expected service guarantees.
 
+## Compare GPT model tiers
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

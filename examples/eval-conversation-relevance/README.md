@@ -2,6 +2,8 @@
 
 Compare two configured OpenAI targets across four authored conversation cases. The `conversation-relevance` assertion uses a selected model grader to assess sliding conversation windows; that grader can receive conversation text and target responses in separate calls. The eight nominal target evaluations can therefore produce additional, variable grading requests. Local results may retain the conversation and verdicts.
 
+## Evaluate conversation relevance
+
 ```bash
 npx promptfoo@latest init --example eval-conversation-relevance
 cd eval-conversation-relevance

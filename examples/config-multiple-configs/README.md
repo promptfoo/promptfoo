@@ -1,6 +1,6 @@
 # config-multiple-configs (Merge configuration files)
 
-Combine `configs/config1.yaml` and `configs/config2.yaml` into one evaluation. They share a prompt and two OpenAI providers; their four test cases are merged. There is no root `promptfooconfig.yaml` to edit.
+Combine `configs/config1.yaml` and `configs/config2.yaml` into one evaluation. They share a prompt and two OpenAI providers; their four test cases are merged. There is no configuration file at the example root to edit.
 
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 

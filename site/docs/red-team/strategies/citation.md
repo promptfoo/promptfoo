@@ -18,15 +18,16 @@ redteam:
     - citation
 ```
 
-You can apply it to specific plugins by adding a `plugins` config. For example:
+To limit the strategy to specific plugins, list them under `config.plugins`:
 
 ```yaml
 redteam:
   strategies:
-    - citation:
-      plugins:
-        - harmful:hate
-        - pii
+    - id: citation
+      config:
+        plugins:
+          - harmful:hate
+          - pii
 ```
 
 ## How It Works

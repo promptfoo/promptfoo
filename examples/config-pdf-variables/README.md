@@ -2,6 +2,8 @@
 
 The default config runs one authored Echo marker check. It does not read a PDF, contact a model or judge, or assess document summaries.
 
+## Run the PDF variable fixture
+
 Hold `npx promptfoo@latest init --example config-pdf-variables` for release 0.126.0: the released copy extracts PDFs and calls OpenAI rather than running the canary. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash

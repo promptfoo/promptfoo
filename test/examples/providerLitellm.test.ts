@@ -17,9 +17,27 @@ afterEach(() => {
 });
 
 describe('LiteLLM example', () => {
-  it('pairs each rendered prompt with its own assertions for all three providers', async () => {
+  it('routes one question through the proxy and grades the answer locally', async () => {
     const { config, testSuite } = await resolveConfigs(
       { config: [path.resolve(__dirname, '../../examples/provider-litellm/promptfooconfig.yaml')] },
+      {},
+    );
+    expect(testSuite.providers).toHaveLength(1);
+    const [provider] = testSuite.providers;
+    expect(provider.id()).toContain('gpt-6-luna');
+    const request = vi.spyOn(provider, 'callApi').mockResolvedValue({ output: 'Paris' });
+    const evaluation = new Eval(config);
+    await evaluate(testSuite, evaluation, { cache: false, maxConcurrency: 1 });
+    const { results, stats } = await evaluation.toEvaluateSummary();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][0]).toBe('What is the capital of France? Answer with one word.');
+    expect(results[0].testCase.assert).toEqual([{ type: 'equals', value: 'Paris' }]);
+    expect(stats).toMatchObject({ successes: 1, failures: 0, errors: 0 });
+  });
+
+  it('pairs each rendered prompt with its own assertions for all three providers', async () => {
+    const { config, testSuite } = await resolveConfigs(
+      { config: [path.resolve(__dirname, './fixtures/litellm-routing.yaml')] },
       {},
     );
     const translationPrompt = 'Translate this to French: Hello, world!';

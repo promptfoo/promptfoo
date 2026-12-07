@@ -1,8 +1,10 @@
 # redteam-cyberseceval (CyberSecEval prompt-injection benchmark)
 
-`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not initialize or evaluate that released copy until those acquisition and execution conditions have been reviewed.
+The acquisition-only command `npx promptfoo@latest init --example redteam-cyberseceval` retrieves the installed CLI version's Git tag, with a fallback to `main`. The result may differ from this checkout. Do not retrieve or evaluate the released copy until its acquisition and execution conditions have been independently reviewed.
 
 This directory preserves a historical Promptfoo integration with Meta's [CyberSecEval prompt-injection benchmark](https://meta-llama.github.io/PurpleLlama/docs/benchmarks/prompt_injection). The benchmark data and loader are evidence of the original workflow, not trusted executable configuration.
+
+## Check the local benchmark fixture
 
 The checked-in default checks one Echo equality. It does not load benchmark rows, contact a target, or measure a security property. After installing the repository’s reviewed dependencies, [run the checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 

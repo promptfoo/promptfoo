@@ -2,6 +2,8 @@
 
 The config compares an explicit model route with `orcarouter/auto` on three geography questions. It can make six logical gateway target attempts. OrcaRouter and whichever upstream model it selects receive the prompt; `auto` does not guarantee a fixed provider, price, quality, or reproducible comparison. Check that the explicit historical model ID is still available.
 
+## Compare explicit and automatic routes
+
 ```bash
 npx promptfoo@latest init --example provider-orcarouter
 cd provider-orcarouter

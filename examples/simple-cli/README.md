@@ -2,6 +2,8 @@
 
 Run two translation prompt formats against four test cases with OpenAI's configured chat model. The config has eight target rows and no assertions.
 
+## Run the hosted evaluation
+
 ```bash
 npx promptfoo@latest init --example simple-cli
 cd simple-cli

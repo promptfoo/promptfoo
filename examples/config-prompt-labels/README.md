@@ -2,6 +2,8 @@
 
 Assign the `content_generation` prompt group to one Echo instance and `knowledge_base_query` to another. Each text file contains two prompt variants; two topics yield eight routed local cases. The query wording does not connect a knowledge base.
 
+## Check the labeled prompts
+
 The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

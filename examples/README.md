@@ -12,7 +12,7 @@ npm ci
 npm run local -- eval -c examples/<name>/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-Replace `<name>` with the example path and read its README and configuration first. Some examples call paid targets or graders, execute trusted local providers, load external datasets, or intentionally fail an assertion. The flags disable Promptfoo sharing, caching, and result writing for that run; they do not disable provider requests, tool execution, telemetry, package downloads, or service-side retention.
+Replace `<name>` with the example path and read its README and configuration first. Some examples call paid targets or graders, execute trusted local providers, load external datasets, or intentionally fail an assertion. The flags disable sharing and caching and keep the run out of Promptfoo's eval database. `--no-write` still allows file exports configured with `outputPath` or requested with `--output`. Check those paths before running the example. Provider requests, tool execution, telemetry, package downloads, and service-side retention can still occur.
 
 ## Retrieve a released example
 

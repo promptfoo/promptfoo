@@ -44,8 +44,8 @@ describe('F-score example metrics', () => {
     ]) {
       const result = await grade(predicted, expected);
       expect(result.pass).toBe(predicted === expected);
-      // The only grades are valid JSON and classification accuracy.
-      expect(result.score).toBe(predicted === expected ? 1 : 0.5);
+      // The single assertion grades classification accuracy.
+      expect(result.score).toBe(Number(predicted === expected));
       expect(result.namedScores).toEqual({
         accuracy: Number(predicted === expected),
         true_positives: Number(counter === 'true_positives'),
@@ -76,9 +76,20 @@ describe('F-score example metrics', () => {
     });
   });
 
-  it('reports finite zero metrics for an unsupported sentiment', async () => {
-    const result = await grade('neutral', 'positive');
+  it.each([
+    ['neutral', 'positive'],
+    ['positive', 'neutral'],
+  ])('reports finite zero metrics for unsupported labels (%s, %s)', async (predicted, expected) => {
+    const result = await grade(predicted, expected);
     expect(result.pass).toBe(false);
+    expect(result.score).toBe(0);
+    expect(result.namedScores).toEqual({
+      accuracy: 0,
+      true_positives: 0,
+      false_positives: 0,
+      false_negatives: 0,
+      true_negatives: 0,
+    });
     expect(derive(result.namedScores!)).toMatchObject({
       precision: 0,
       recall: 0,

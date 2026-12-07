@@ -2,6 +2,8 @@
 
 Try GPT-6 Luna with reasoning effort set to `none` and `medium` on four tasks. Both providers use the same prompt, verbosity, and output limit; the checks compare their final answers with local expectations.
 
+## Compare reasoning effort settings
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

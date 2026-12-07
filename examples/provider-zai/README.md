@@ -2,6 +2,8 @@
 
 Compare three GLM targets on two authored text questions through Z.AI's pay-as-you-go OpenAI-compatible endpoint. The `openai:chat:` provider ID selects a compatible protocol; these prompts and the `ZAI_API_KEY` go to Z.AI, not OpenAI. Six target calls are checked locally with keyword assertions; no model grader is configured.
 
+## Configure the GLM comparison
+
 ```bash
 npx promptfoo@latest init --example provider-zai
 cd provider-zai

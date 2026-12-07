@@ -2,8 +2,14 @@
   {
     "role": "user",
     "content": [
-      {"type": "text", "text": "List the colors in top-left, top-right, bottom-left, bottom-right order. Answer only as four comma-separated color names."},
-      {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "{{image}}"}}
+      {
+        "type": "text",
+        "text": "List the colors in top-left, top-right, bottom-left, bottom-right order. Answer only as four comma-separated color names."
+      },
+      {
+        "type": "image",
+        "source": { "type": "base64", "media_type": "image/png", "data": "{{image}}" }
+      }
     ]
   }
 ]

@@ -2,6 +2,8 @@
 
 Evaluate Llama 4 Maverick through Replicate alongside GPT-5.4 and GPT-5.4 Mini through OpenAI. The prompts live in `prompts/`; the test cases and assertions are in `promptfooconfig.yaml`.
 
+## Compare Llama and GPT
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

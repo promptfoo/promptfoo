@@ -2,6 +2,8 @@
 
 Compare three Fireworks chat models on two short summaries. The config checks keywords locally and uses a Fireworks embedding model for one similarity assertion.
 
+## Run the summary comparison
+
 ```bash
 npx promptfoo@latest init --example provider-fireworks
 cd provider-fireworks

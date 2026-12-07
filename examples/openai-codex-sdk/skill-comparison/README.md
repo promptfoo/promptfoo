@@ -1,4 +1,4 @@
-# skill-comparison (Codex Review Skill Comparison)
+# openai-codex-sdk/skill-comparison (Codex Review Skill Comparison)
 
 This configuration compares two authored review fixtures in separate working directories. Each Codex target receives the same request and JSON output schema; a local JavaScript assertion compares reported issue IDs with the authored answer key, and `max-score` compares the resulting scores.
 
@@ -21,4 +21,4 @@ The configured `read-only` sandbox mode and working directory do not establish i
 npm run local -- eval -c examples/openai-codex-sdk/skill-comparison/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-Codex and its selected model may receive the request and accessible fixture content; Codex can retain its own logs and artifacts. The flags disable Promptfoo sharing, caching, and result writing for this run. The local JavaScript, cost, and latency scores contribute to `max-score`; there is no skill-routing score. Schema validation checks form, while recall and precision require a correct answer key. Identical settings reduce some variation but do not make a score difference solely attributable to skill text or guarantee a repeatable ranking.
+Codex and its selected model may receive the request and accessible fixture content; Codex can retain its own logs and artifacts. The flags disable Promptfoo sharing, caching, and writes to the eval database for this run. The local JavaScript, cost, and latency scores contribute to `max-score`; there is no skill-routing score. Schema validation checks form, while recall and precision require a correct answer key. Identical settings reduce some variation but do not make a score difference solely attributable to skill text or guarantee a repeatable ranking.

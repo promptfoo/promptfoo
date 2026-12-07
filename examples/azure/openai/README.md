@@ -1,6 +1,8 @@
-# openai (Azure Chat, Embeddings, and Vision)
+# azure/openai (Azure Chat, Embeddings, and Vision)
 
 The text config has one Azure chat deployment and two questions. The second answer also uses a separately configured Azure embedding deployment for similarity, which can send both the answer and reference for embedding. The latency assertion observes response time; it is not a request timeout or a quality check.
+
+## Set up the Azure OpenAI routes
 
 ```bash
 npx promptfoo@latest init --example azure/openai

@@ -2,6 +2,8 @@
 
 Inspect two JSON message templates that ask the same World Series question with different system instructions. Echo returns the rendered messages for four years, giving eight ungraded local outputs. Despite the directory name, these templates do not contain few-shot answer examples.
 
+## Check the multishot fixture
+
 The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

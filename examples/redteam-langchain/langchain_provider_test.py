@@ -67,7 +67,8 @@ class LangchainProviderTest(unittest.TestCase):
             "langchain_provider.ChatOpenAI", side_effect=ValueError("Missing key")
         ):
             self.assertEqual(
-                call_api("Hello", {}, {}), {"error": "Hosted LangChain request failed", "output": None}
+                call_api("Hello", {}, {}),
+                {"error": "Hosted LangChain request failed", "output": None},
             )
 
     def test_reports_invocation_errors(self):

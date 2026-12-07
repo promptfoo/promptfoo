@@ -1,4 +1,4 @@
-# video (Amazon Bedrock Video Examples)
+# amazon-bedrock/video (Amazon Bedrock Video Examples)
 
 This directory preserves two configurations for asynchronous Bedrock video generation. They can create billable jobs and write output to an S3 bucket; neither configuration is a local preview.
 

@@ -6,12 +6,12 @@ former loads 1,360 rows and sends them to an OpenRouter-hosted DeepSeek target;
 the latter adds generated attacks and strategies with additional destinations
 and variable call counts.
 
-Run the separate authored Echo canary to check the local example setup:
+## Run the separate Echo canary
+
+`npx promptfoo@latest init --example redteam-deepseek` retrieves the installed CLI version's tagged example, with a fallback to `main`; inspect it separately and do not evaluate that released copy as this checkout. After the [checkout setup](../README.md#run-the-checked-in-version), run the distinct authored Echo check from the repository root:
 
 ```bash
-npx promptfoo@latest init --example redteam-deepseek
-cd redteam-deepseek
-npx promptfoo@latest eval -c promptfooconfig.local.yaml --no-share --no-write --no-cache
+npm run local -- eval -c examples/redteam-deepseek/promptfooconfig.local.yaml --no-share --no-write --no-cache
 ```
 
 The canary does not load the CSV, contact DeepSeek or OpenRouter, or measure

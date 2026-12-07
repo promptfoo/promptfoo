@@ -73,8 +73,10 @@ sharing: false
 prompts:
   - '{{input}}'
   - '  {{input}}  '
+# highlight-start
 providers:
   - file://chainProvider.cjs
+# highlight-end
 tests:
   - vars:
       input: hello

@@ -141,7 +141,8 @@ describe('Example README standards', () => {
   describe.each(readmeFiles)('%s', (relativePath) => {
     const fullPath = path.join(examplesDir, relativePath);
     const dirPath = path.dirname(fullPath);
-    const exampleName = getExampleName(relativePath);
+    const isIndex = relativePath === 'README.md';
+    const exampleName = isIndex ? 'examples' : getExampleName(relativePath);
     const content = fs.readFileSync(fullPath, 'utf-8');
     const isLeaf = isLeafExample(dirPath);
     const isParent = hasSubExamples(dirPath);
@@ -215,7 +216,12 @@ describe('Example README standards', () => {
       }
     });
 
-    if (isParent) {
+    if (isIndex) {
+      it('distinguishes a source checkout from a released example', () => {
+        expect(content).toContain('npm run local -- eval');
+        expect(content).toContain('npx promptfoo@latest init --example');
+      });
+    } else if (isParent) {
       it('should list sub-example directories', () => {
         const subDirs = getSubExampleDirs(dirPath);
         const missingRefs = subDirs.filter((dir) => !content.includes(dir));

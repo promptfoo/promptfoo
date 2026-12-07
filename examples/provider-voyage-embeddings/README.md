@@ -2,6 +2,8 @@
 
 Use Voyage embeddings to compare an Anthropic response about a banana's color with the reference `yellowish`.
 
+## Configure the two hosted destinations
+
 ```bash
 npx promptfoo@latest init --example provider-voyage-embeddings
 cd provider-voyage-embeddings

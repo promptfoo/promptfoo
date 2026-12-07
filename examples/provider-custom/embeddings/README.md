@@ -2,6 +2,8 @@
 
 Return a 26-element letter-count vector from `callEmbeddingApi` and use it in a similarity assertion. Echo supplies the target output; the custom provider embeds that output and the reference locally. This deliberately simple vector checks the integration, not semantic similarity.
 
+## Run the local embedding check
+
 `init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

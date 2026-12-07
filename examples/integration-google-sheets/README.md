@@ -2,6 +2,8 @@
 
 Run one authored Echo check without contacting Google Sheets, opening an external spreadsheet, or calling a model. This is a setup canary; it does not exercise the Sheets integration.
 
+## Check the Sheets import fixture
+
 The `0.126.0` copy retrieved by `npx promptfoo@latest init --example integration-google-sheets` selects a hosted route and external-sheet workflow rather than the Echo canary. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

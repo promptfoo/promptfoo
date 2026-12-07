@@ -2,6 +2,8 @@
 
 Compare two versions of the `review-standards` skill on the same authored authentication-review tasks. Each fixture contains the same `src/auth.ts`; the skill text differs. That setup helps isolate the comparison, but model variability means a score difference is not proof of causation.
 
+## Compare the configured skills
+
 `npx promptfoo@latest init --example claude-agent-sdk/skill-comparison` tries the installed version’s tag, then `main`; it does not copy this checkout. With the repository's reviewed dependencies and Claude Agent SDK installed, run from the repository root:
 
 ```bash

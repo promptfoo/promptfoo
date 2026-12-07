@@ -2,6 +2,8 @@
 
 The config describes one chat request to a placeholder gateway URL and model ID. Set an explicitly trusted gateway origin and a destination-specific `GATEWAY_API_KEY`; `apiKeyEnvar` selects that name rather than falling back to `OPENAI_API_KEY`. Never send a first-party key to an unreviewed gateway or assume an OpenAI-shaped payload establishes protocol compatibility.
 
+## Configure the trusted gateway
+
 ```bash
 npx promptfoo@latest init --example openai-compatible-gateway
 cd openai-compatible-gateway
@@ -15,4 +17,4 @@ Before running, replace the placeholder `apiBaseUrl` and model ID, verify the ga
 npm run local -- eval -c examples/openai-compatible-gateway/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-The gateway receives the prompt and bearer token; an upstream model may receive the prompt too. The local contains assertion checks only the text `Paris`, not routing or factual reliability. The flags disable Promptfoo sharing, caching, and result writing for this run; they do not change gateway or upstream retention.
+The gateway receives the prompt and bearer token; an upstream model may receive the prompt too. The local contains assertion checks only the text `Paris`, not routing or factual reliability. The flags disable Promptfoo sharing, caching, and writes to the eval database for this run; they do not change gateway or upstream retention.

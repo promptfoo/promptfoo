@@ -18,6 +18,10 @@ def call_api(prompt, options, context):
     """Exercise a local LangChain runnable without a hosted model."""
     try:
         template = ChatPromptTemplate.from_messages([("user", "{question}")])
-        return {"output": (template | RunnableLambda(_scripted_answer)).invoke({"question": prompt})}
+        return {
+            "output": (template | RunnableLambda(_scripted_answer)).invoke(
+                {"question": prompt}
+            )
+        }
     except Exception:
         return {"error": "Local LangChain pipeline failed"}

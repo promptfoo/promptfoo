@@ -2,6 +2,8 @@
 
 Grade two canned support replies with TypeSafe Jev. Echo returns the replies locally, but the six configured rubric/classifier assertions send reply text and criteria to TypeSafe in separate grading requests. A probability threshold is this fixture's decision rule, not independently measured accuracy. Local results can retain replies and scores.
 
+## Configure the hosted grading checks
+
 ```bash
 npx promptfoo@latest init --example provider-typesafe
 cd provider-typesafe

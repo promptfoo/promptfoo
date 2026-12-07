@@ -2,6 +2,8 @@
 
 The checked-in default has one transcription target and one local nonblank-text assertion. It does not compare the transcript with a reference or measure transcription accuracy.
 
+## Inspect and test transcription
+
 To retrieve a released copy for separate inspection:
 
 ```bash

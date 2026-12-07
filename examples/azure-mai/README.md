@@ -2,6 +2,8 @@
 
 Generate two authored images through a configured Azure Foundry MAI image deployment. The default uses local checks for a media reference or data URL; it does not judge the picture's contents. A separate vision-judge config generates two images and can send each image and rubric to an OpenAI vision judge, adding two paid grading requests.
 
+## Check the MAI deployment
+
 ```bash
 npx promptfoo@latest init --example azure-mai
 cd azure-mai

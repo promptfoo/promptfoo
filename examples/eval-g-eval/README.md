@@ -2,6 +2,8 @@
 
 Use [G-Eval](https://arxiv.org/abs/2303.16634) to judge whether a scripted library-hours response is clear and relevant. Echo supplies the response locally; GPT-6 Luna first proposes grading steps and then scores the response.
 
+## Check the G-Eval fixture
+
 The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

@@ -2,6 +2,8 @@
 
 Run four authored Echo predictions to demonstrate a binary confusion matrix. The fixture covers one true positive, false positive, false negative, and true negative. It makes no model or grader request and does not load the historical IMDb data.
 
+## Run the confusion-matrix fixture
+
 The `0.126.0` copy retrieved by `npx promptfoo@latest init --example eval-f-score` selects the earlier hosted classification workflow rather than the four scripted predictions. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

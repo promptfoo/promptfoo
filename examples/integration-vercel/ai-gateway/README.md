@@ -2,6 +2,8 @@
 
 Route three configured model targets through Vercel AI Gateway on three authored questions. Vercel and the selected upstream hosting provider may receive prompts and settings. The nine nominal target calls are checked with local keyword and finish-reason assertions; those checks do not establish factual accuracy or model quality.
 
+## Configure the Vercel AI Gateway
+
 ```bash
 npx promptfoo@latest init --example integration-vercel/ai-gateway
 cd integration-vercel/ai-gateway

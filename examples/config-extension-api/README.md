@@ -2,6 +2,8 @@
 
 Run trusted Python or JavaScript hooks before and after an evaluation or an individual case. Hooks execute locally with the invoking process permissions; they can read files, alter test/result context, or send data to services if their code does so. Review them before loading them.
 
+## Use the extension API
+
 ```bash
 npx promptfoo@latest init --example config-extension-api
 cd config-extension-api

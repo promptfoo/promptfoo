@@ -2,6 +2,8 @@
 
 Compare GPT-6 Sol and GPT-6 Luna on French and Spanish translation prompts.
 
+## Run the translation eval
+
 ```bash
 npx promptfoo@latest init --example getting-started
 cd getting-started

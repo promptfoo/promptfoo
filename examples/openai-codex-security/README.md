@@ -2,6 +2,8 @@
 
 Compare three managed Codex Security scan configurations on an intentionally vulnerable repository fixture. Two use `security-scan`; one uses `deep-security-scan` with two workers. The scan service receives repository content and may launch multiple internal discovery/validation operations, so three configured cases do not bound model calls or total cost.
 
+## Scan fixture setup
+
 ```bash
 npx promptfoo@latest init --example openai-codex-security
 ```

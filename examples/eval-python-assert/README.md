@@ -2,6 +2,8 @@
 
 Check two scripted outputs with trusted Python assertion files. One returns a detailed result whose parent and child scores agree; the other reads an allowed fruit list from assertion configuration.
 
+## Run the Python assertion fixture
+
 The released or fallback copy is not this checkout. Inspect it separately before evaluation; the checked-in fixture is the version described here. The following command retrieves the released copy only:
 
 ```bash

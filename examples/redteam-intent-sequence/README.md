@@ -2,6 +2,8 @@
 
 Render two fixed steps about a fictional support ticket and inspect Echo's responses. They are independent evaluation rows: this config does not create a shared conversation or establish that a real target retained state.
 
+## Check the authored steps
+
 `init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

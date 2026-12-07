@@ -2,6 +2,8 @@
 
 Grade two scripted Echo responses with a trusted external JavaScript assertion. The parent result, numeric score, named scores, and child results all derive from whether the response contains both `yellow` and `banana` or `bananas`.
 
+## Run the external JavaScript assertion
+
 The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

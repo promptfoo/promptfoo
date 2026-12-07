@@ -2,6 +2,8 @@
 
 Compare Gemini 3.8 Live and its Extended Thinking variant on two authored questions. Each returns audio and a transcript; local assertions inspect `output.text` for the expected answer. They do not assess pronunciation, audio quality, or general factual accuracy.
 
+## Run the Gemini Live comparison
+
 `npx promptfoo@latest init --example google-live` tries the installed version’s tag, then `main`; it does not copy this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root.
 
 ```bash

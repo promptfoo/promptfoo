@@ -2,6 +2,8 @@
 
 Ask OpenAI GPT-6 Luna to propose a `get_weather` call for Boston, MA in fahrenheit. The check inspects the tool-call finish reason and validates the returned function name and typed arguments locally. No weather service, callback, or executor is configured, so a passing result does not mean weather was fetched.
 
+## Evaluate the function proposal
+
 The `0.126.0` copy retrieved by `npx promptfoo@latest init --example eval-tool-use` selects five provider configurations and four tests, not this one-call fixture. Keep that released recipe separate. Provide the approved OpenAI credential, then run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

@@ -2,6 +2,8 @@
 
 Resolve `Provider` from the bundled `testpackage` package in `node_modules/`. It returns `Echo: ` followed by the rendered prompt; it does not call an external service.
 
+## Run the local package fixture
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

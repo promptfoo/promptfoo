@@ -2,6 +2,8 @@
 
 Evaluate a D&D-themed agent that can call four trusted local fixture tools for dice, inventory, character statistics, and scenes. The agent uses OpenAI GPT-6 Luna through the Responses API. Model-selected tool arguments execute locally, and tool results can be sent back to OpenAI; dice results vary. Each test starts a new agent run.
 
+## Fixture tools and agent evaluation
+
 Inspect the released copy separately; `init` follows the installed CLI version's tag, then falls back to `main`:
 
 ```bash

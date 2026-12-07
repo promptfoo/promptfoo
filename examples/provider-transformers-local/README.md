@@ -2,6 +2,8 @@
 
 Generate three explanations with a local Transformers.js pipeline and compare each with a reference using local embeddings. No hosted model or grader API key is required.
 
+## Prepare the local pipelines
+
 ```bash
 npx promptfoo@latest init --example provider-transformers-local
 cd provider-transformers-local

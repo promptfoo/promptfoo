@@ -44,14 +44,20 @@ The providers use different output-budget fields:
 ```yaml
 providers:
   - id: ollama:chat:mixtral:8x22b
+    # highlight-start
     config:
       num_predict: 128
+    # highlight-end
   - id: openai:chat:gpt-6-luna
+    # highlight-start
     config:
       max_completion_tokens: 128
+    # highlight-end
   - id: openai:chat:gpt-6-sol
+    # highlight-start
     config:
       max_completion_tokens: 128
+    # highlight-end
 ```
 
 For reasoning models, the OpenAI completion budget can include reasoning tokens, leaving less room for visible output. Ollama ignores the OpenAI `max_tokens` option; use `num_predict`.

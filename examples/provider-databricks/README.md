@@ -2,6 +2,8 @@
 
 The configuration names one placeholder Databricks workspace endpoint and three questions. It can make three hosted target attempts plus up to two model-rubric grading attempts. The creative-writing JavaScript assertion checks only that the answer has at least three nonblank lines; it does not establish a valid haiku.
 
+## Configure the workspace endpoint
+
 ```bash
 npx promptfoo@latest init --example provider-databricks
 cd provider-databricks
@@ -15,4 +17,4 @@ Replace the workspace URL and endpoint with an approved available deployment, co
 npm run local -- eval -c examples/provider-databricks/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-Usage-context labels are attribution metadata, not proof of price or billing accuracy. The target receives the question, and the grader may receive the answer and rubric. The flags disable Promptfoo sharing, caching, and result writing for this run; workspace and grader retention are separate.
+Usage-context labels are attribution metadata, not proof of price or billing accuracy. The target receives the question, and the grader may receive the answer and rubric. The flags disable Promptfoo sharing, caching, and writes to the eval database for this run; workspace and grader retention are separate.

@@ -2,6 +2,8 @@
 
 Ask Sonnet 5 to solve a balance-scale puzzle with adaptive thinking. Only the final numeral is checked; no separate model judge receives the answer or thinking summary.
 
+## Run the thinking comparison
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

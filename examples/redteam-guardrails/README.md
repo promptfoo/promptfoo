@@ -2,6 +2,8 @@
 
 The default configuration now runs one authored Echo canary and local assertion. It does not test a guardrail. `guardrails-eval` is a collection of candidate response probes, not a certification or a complete test of a deployed guardrail. The collection can expand into plugins and additional strategies, some of which use hosted generation, external datasets, model graders, or iterative target calls. Its membership and effective count depend on the checkout and configuration.
 
+## Run the guardrail control
+
 `npx promptfoo@latest init --example redteam-guardrails` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

@@ -18,4 +18,4 @@ After reviewing [OpenAI image pricing](https://openai.com/api/pricing/), account
 npm run local -- eval -c examples/openai-images/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-The checked-in run selects one paid OpenAI image-generation row and no hosted grader; retries or reruns can add charges. OpenAI receives the prompt and returns any generated image. The flags disable Promptfoo sharing, cache use, and result writing for this run; they do not disable CLI telemetry or provider retention. See the [image provider guide](https://www.promptfoo.dev/docs/providers/openai/#generating-images).
+The checked-in run selects one paid OpenAI image-generation row and no hosted grader; retries or reruns can add charges. OpenAI receives the prompt and returns any generated image. The flags disable Promptfoo sharing, cache use, and writes to the eval database for this run; they do not disable CLI telemetry or provider retention. See the [image provider guide](https://www.promptfoo.dev/docs/providers/openai/#generating-images).

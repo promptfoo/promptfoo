@@ -2,6 +2,8 @@
 
 The default configuration runs one authored Echo canary and checks exact equality locally. It does not fetch dataset rows, generate attacks, or call a model.
 
+## Check the local canary
+
 `npx promptfoo@latest init --example redteam-donotanswer` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

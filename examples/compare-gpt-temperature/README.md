@@ -2,6 +2,8 @@
 
 Send the same prompts to GPT-6 Luna at temperatures 0 and 1, with reasoning effort disabled. Compare the answers and the checks they pass; a single run cannot establish how variable either setting is.
 
+## Compare temperature settings
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

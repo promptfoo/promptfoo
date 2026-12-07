@@ -2,6 +2,8 @@
 
 Ask Vertex Gemini to propose a weather lookup, then optionally run a separate addition example that executes trusted local code. The weather config checks the function name and location; it does not retrieve weather or invoke a callback.
 
+## Configure the Vertex tool eval
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

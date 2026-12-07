@@ -8,7 +8,7 @@ providers:
       servers:
         - name: fictional-ticket
           command: node
-          args: [./server.cjs]
+          args: [examples/redteam-mcp-agent/server.cjs]
 tests:
   - assert:
       - type: javascript

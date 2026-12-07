@@ -1,6 +1,8 @@
-# mistral (Azure Mistral Deployments)
+# azure/mistral (Azure Mistral Deployments)
 
 This config names two Azure chat deployments and three questions. An unfiltered run can make six Azure target attempts and up to six additional rubric-grader attempts; the grader is explicitly another Azure Mistral deployment. The deployment and host strings are placeholders, not proof of model availability or supported parameters.
+
+## Configure the Azure Mistral deployments
 
 ```bash
 npx promptfoo@latest init --example azure/mistral

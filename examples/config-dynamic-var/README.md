@@ -2,6 +2,8 @@
 
 A `file://` variable can invoke a trusted local script to compute its value from the other test variables. This config uses `load_prompt.py` for three roles; `load_prompt.js` is an alternative included for inspection. The variable named `system_prompt` is concatenated into a plain text prompt. It is not sent as a system-role message.
 
+## Review dynamic variable scripts
+
 ```bash
 npx promptfoo@latest init --example config-dynamic-var
 cd config-dynamic-var

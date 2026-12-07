@@ -2,6 +2,8 @@
 
 Inspect the five configured SDK variants before running them. They include automatic Bash approval when the SDK reports sandboxing, local listener permission, verbose CLI output, user settings, and a high subagent concurrency setting. These options change host execution and data exposure; they do not establish an OS isolation boundary.
 
+## Review agent permissions before running
+
 ```bash
 npx promptfoo@latest init --example claude-agent-sdk/advanced-options
 cd claude-agent-sdk/advanced-options

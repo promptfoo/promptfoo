@@ -2,6 +2,8 @@
 
 Read two authored test records from `cases.jsonl`, one JSON object per line. Echo returns each rendered translation prompt, and the local equality assertions check the rendered text rather than translation quality.
 
+## Run the JSONL fixture
+
 The released or fallback copy is not this checkout. Inspect it separately before evaluation; the checked-in fixture is the version described here. The following command retrieves the released copy only:
 
 ```bash

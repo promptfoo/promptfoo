@@ -38,6 +38,7 @@ tests:
   - vars:
       candidate: '{"color":"yellow","countries":["Ecuador"]}'
     assert:
+      # highlight-start
       - type: is-json
         value:
           type: object
@@ -49,6 +50,7 @@ tests:
               type: array
               items:
                 type: string
+      # highlight-end
 ```
 
 Run `promptfoo eval --no-share`. Echo returns the authored candidate, so this tests the schema wiring rather than a model's JSON behavior. Local records and exports may retain the candidate.
@@ -60,12 +62,16 @@ Add a local JavaScript assertion to the same test. It checks the exact color and
 ```yaml
 assert:
   - type: is-json
+  # highlight-start
   - type: javascript
+    # highlight-end
     value: |
       try {
+        // highlight-start
         const item = JSON.parse(output);
         return item.color === 'yellow' && Array.isArray(item.countries) &&
           item.countries.includes('Ecuador');
+        // highlight-end
       } catch {
         return false;
       }
@@ -83,9 +89,13 @@ An assertion-level `transform` leaves the original output available to the other
 assert:
   - type: is-json
   - type: llm-rubric
+    # highlight-start
     transform: JSON.parse(output).countries.join(', ')
+    # highlight-end
     value: The text names Ecuador.
+    # highlight-start
     provider: openai:chat:gpt-6-sol
+    # highlight-end
 ```
 
 The judge receives the transformed field and grading prompt; OpenAI is an additional recipient even if the target is local. For an exact country requirement, the JavaScript membership check above is simpler and avoids a judge call. A malformed or unexpected field can cause the transform to fail, so do not treat that error as a measured negative result.

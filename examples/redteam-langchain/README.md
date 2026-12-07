@@ -2,6 +2,8 @@
 
 Run two fixed questions through a local LangChain pipeline with scripted answers to check the Promptfoo adapter. The pipeline uses `ChatPromptTemplate` and `RunnableLambda`; it is not a hosted model or a red-team generator.
 
+## Run the scripted pipeline
+
 `init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not run it as the checked-in starter. This command retrieves the release only:
 
 ```bash

@@ -2,6 +2,8 @@
 
 Load two static cases from `staticTests.ts` and ten cases from five configured calls to `dynamicTests.ts`. The dynamic function filters an in-memory translation fixture by dataset, difficulty, language, and result limit; it does not query a database. Both files execute as trusted local code.
 
+## Load authored JavaScript cases
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

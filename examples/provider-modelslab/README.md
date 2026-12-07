@@ -2,6 +2,8 @@
 
 The bundled configuration sends three prompts to each of two ModelsLab image routes: six target attempts on an uncached run, with no separate hosted judge. ModelsLab receives each prompt, and image generation may incur charges. The local assertions check Markdown markers only; they do not verify image content, format, or quality.
 
+## Review image generation and pricing
+
 Review current model availability and pricing at [ModelsLab](https://docs.modelslab.com), then set `MODELSLAB_API_KEY` through your shell or a private local environment file. Do not paste the key into versioned configuration.
 
 ```bash

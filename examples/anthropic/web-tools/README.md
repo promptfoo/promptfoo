@@ -2,6 +2,8 @@
 
 Run four research prompts through Claude Sonnet 5 with Anthropic's server-side web search and web fetch tools available. The model decides whether to use a tool; a request to research a topic does not prove that a search or fetch occurred.
 
+## Choose a hosted web tool
+
 `npx promptfoo@latest init --example anthropic/web-tools` tries the installed version’s tag, then `main`; it does not copy this checkout. With the [source-checkout prerequisites](../../README.md) installed, run the checked-in configuration from the repository root.
 
 ```bash

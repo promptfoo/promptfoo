@@ -2,6 +2,8 @@
 
 Compare two configured fal.ai image routes on seven authored prompts. The matrix can generate 14 paid images before retries or caching. It has no assertions or image judge, so it does not automatically score image quality. A fixed seed may help compare a particular model configuration but does not guarantee identical output across versions or service changes.
 
+## Set up the image comparison
+
 ```bash
 npx promptfoo@latest init --example provider-fal
 cd provider-fal

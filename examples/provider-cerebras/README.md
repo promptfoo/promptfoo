@@ -2,6 +2,8 @@
 
 The bundled config compares two Cerebras model IDs on three educational topics, for six logical hosted target attempts. Each local `contains-any` assertion checks for one expected keyword; it does not establish explanatory accuracy, teaching quality, speed, or schema correctness.
 
+## Run the Cerebras comparison
+
 ```bash
 npx promptfoo@latest init --example provider-cerebras
 cd provider-cerebras

@@ -2,6 +2,8 @@
 
 Compare externally defined and inline legacy Chat Completions `functions` schemas. The models propose weather-function names and arguments; no weather service or local callback is executed. A valid proposal is not evidence that an external action occurred.
 
+## Compare function schemas
+
 ```bash
 npx promptfoo@latest init --example openai-function-call
 cd openai-function-call

@@ -2,6 +2,8 @@
 
 Summarize one fictional service-hours notice with GPT-6 Luna. Local checks look for two times and a length limit; they do not prove that the summary is complete, faithful, or useful.
 
+## Run the summarization eval
+
 The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash

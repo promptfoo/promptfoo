@@ -2,6 +2,8 @@
 
 The default now runs one authored local Echo control using an original synthetic red PNG and a trusted local prompt function. Its assertion checks the message shape and PNG prefix; it does not test a vision model. The other current configuration variants are inert Echo controls. Keep generated-suite execution on hold pending an independent review of the configuration and input boundary.
 
+## Run the image control
+
 `npx promptfoo@latest init --example redteam-multi-modal` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

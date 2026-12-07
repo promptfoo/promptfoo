@@ -2,6 +2,8 @@
 
 Send the same authored system message and earlier conversation, followed by three different questions, to OpenAI GPT-6 Luna. Each of the three paid target requests includes the configured history; this is not one persistent server-side conversation. The example has no assertions or judge calls.
 
+## Evaluate conversation history
+
 ```bash
 npx promptfoo@latest init --example openai-chat-history
 cd openai-chat-history

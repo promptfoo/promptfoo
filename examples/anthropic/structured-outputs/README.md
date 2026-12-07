@@ -2,6 +2,8 @@
 
 Extract a fictional customer's name and email with Claude Sonnet 5 using an inline JSON output schema. A separate local JSON-schema assertion checks the returned values; schema conformance alone would not establish that the extraction was correct.
 
+## Evaluate structured outputs
+
 The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash

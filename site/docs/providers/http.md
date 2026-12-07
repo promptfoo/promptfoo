@@ -399,7 +399,9 @@ Extracts the message content from this response:
     {
       "message": {
         "role": "assistant",
+        // highlight-start
         "content": "\n\nThis is a test!"
+        // highlight-end
       },
       "logprobs": null,
       "finish_reason": "stop",

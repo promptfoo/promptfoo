@@ -2,6 +2,8 @@
 
 This example renders text, JSON, JSONL, Markdown, YAML, globbed files, Nunjucks-compatible `.j2` templates, and JavaScript, TypeScript, or Python prompt functions. Some functions return both a prompt and provider configuration. The bundled active target is Echo, so it shows rendered content without a hosted model request; the commented OpenAI and Anthropic targets are separate opt-ins.
 
+## Run the custom prompt fixture
+
 ```bash
 npx promptfoo@latest init --example config-custom-prompt-function
 cd config-custom-prompt-function
@@ -15,4 +17,4 @@ Review every referenced script and glob before running. Prompt functions and dyn
 npm run local -- eval -c examples/config-custom-prompt-function/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-These flags disable Promptfoo sharing, caching, and result writing for the run; they do not restrict what trusted scripts can do.
+These flags disable Promptfoo sharing, caching, and writes to the eval database for the run; they do not restrict what trusted scripts can do.
