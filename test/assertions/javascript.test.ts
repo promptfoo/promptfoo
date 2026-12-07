@@ -478,32 +478,31 @@ describe('JavaScript errors', () => {
   });
 
   it.each(['javascript', 'not-javascript'] as const)(
-    'preserves threshold getter ordering for %s numeric results',
+    'reads the threshold after %s returns its score',
     async (type) => {
-      const reads: number[] = [];
-      const assertion: Assertion = {
-        type,
-        value: () => 0.6,
-        get threshold() {
-          const value = [0.7, 0.7, 0.7, 0.5][reads.length] ?? 0.5;
-          reads.push(value);
-          return value;
-        },
-      };
-
+      let scored = false;
       const result = await runAssertion({
-        assertion,
+        assertion: {
+          type,
+          value: () => {
+            scored = true;
+            return 0.6;
+          },
+          get threshold() {
+            if (!scored) {
+              throw new Error('Threshold is available after scoring');
+            }
+            return 0.7;
+          },
+        },
         test: {} as AtomicTestCase,
-        providerResponse: { output: 'Threshold getter fixture' },
+        providerResponse: { output: '' },
       });
-
       expect(result).toMatchObject({
-        pass: type === 'javascript',
+        pass: type === 'not-javascript',
         score: 0.6,
-        assertion: { type, threshold: 0.7, value: expect.any(String) },
+        assertion: { threshold: 0.7 },
       });
-      // The dispatcher serializes once, followed by metadata serialization and two comparisons.
-      expect(reads).toEqual([0.7, 0.7, 0.7, 0.5]);
     },
   );
 

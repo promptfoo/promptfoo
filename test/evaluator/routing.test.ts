@@ -15,7 +15,7 @@ import {
   createProviderResponse,
   createTokenUsage,
 } from '../factories/provider';
-import { toPrompt } from './helpers';
+import { evaluateSuite, toPrompt } from './helpers';
 
 function target(id: string, name: string, label?: string) {
   return createMockProvider({
@@ -23,11 +23,6 @@ function target(id: string, name: string, label?: string) {
     label,
     callApi: async (prompt) => createProviderResponse({ output: name + ' ' + prompt }),
   });
-}
-
-async function run(suite: TestSuite) {
-  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-  return evaluate(suite, record, {});
 }
 
 beforeAll(() => runDbMigrations());
@@ -62,7 +57,7 @@ describe('evaluator prompt and provider routing', () => {
         { providers: [socketId], vars: { input: 'socket only' } },
       ],
     };
-    await run(testSuite);
+    await evaluateSuite(testSuite);
 
     expect(send.mock.calls.map(([prompt]) => prompt)).toEqual(['socket only']);
     expect(file.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['file only']);
@@ -94,7 +89,7 @@ describe('evaluator prompt and provider routing', () => {
       providerPromptMap: map,
       tests: [{ vars: {} }],
     };
-    const summary = await (await run(testSuite)).toEvaluateSummary();
+    const summary = await (await evaluateSuite(testSuite)).toEvaluateSummary();
     expect(summary.results.map((result) => result.prompt.label)).toEqual(expected);
     expect(provider.callApi).toHaveBeenCalledTimes(expected.length);
     expect(provider.prompts).toEqual(['first']);
@@ -103,7 +98,7 @@ describe('evaluator prompt and provider routing', () => {
   it('filters by provider label or ID and selects exact and grouped prompt labels', async () => {
     const labeled = target('provider-1', 'first', 'named');
     const unlabeled = target('provider-2', 'second');
-    const record = await run({
+    const record = await evaluateSuite({
       providers: [labeled, unlabeled],
       prompts: [
         { raw: 'A', label: 'one' },
@@ -150,7 +145,7 @@ describe('evaluator prompt and provider routing', () => {
     async ({ first, second, label }) => {
       const a = target(first, 'A', label);
       const b = target(second, 'B', label);
-      const record = await run({
+      const record = await evaluateSuite({
         providers: [a, b],
         prompts: [{ raw: 'X', label: 'shared' }, { raw: 'Y', label: 'shared' }, toPrompt('Z')],
         tests: [{}],
@@ -197,7 +192,7 @@ describe('evaluator prompt and provider routing', () => {
       const turn =
         '{% if _conversation.length %}prior={{ _conversation[0].output }} {% endif %}now={{ input }}';
       const metadata = conversationId ? { conversationId } : undefined;
-      await run({
+      await evaluateSuite({
         providers: [a, b],
         prompts: [
           { raw: 'X ' + turn, label: 'shared' },
@@ -226,7 +221,7 @@ describe('evaluator prompt and provider routing', () => {
   it('retains the skipped column when a test selects a provider ID behind a shared label', async () => {
     const a = target('one', 'A', 'shared');
     const b = target('two', 'B', 'shared');
-    const record = await run({
+    const record = await evaluateSuite({
       providers: [a, b],
       prompts: [toPrompt('hello')],
       tests: [{ providers: ['two'] }],
@@ -239,7 +234,7 @@ describe('evaluator prompt and provider routing', () => {
   });
 
   it('restricts both duplicate provider IDs to the mapped prompt', async () => {
-    const record = await run({
+    const record = await evaluateSuite({
       providers: [target('same', 'A'), target('same', 'B')],
       prompts: [toPrompt('X'), toPrompt('Y')],
       providerPromptMap: { same: ['Y'] },
@@ -293,7 +288,7 @@ describe('evaluator prompt and provider routing', () => {
   it('applies provider defaults, wildcards and overrides within the prompt map', async () => {
     const a = target('openai:gpt-4', 'A');
     const b = target('anthropic:claude-3', 'B', 'named');
-    const record = await run({
+    const record = await evaluateSuite({
       providers: [a, b],
       prompts: [
         { raw: 'X {{input}}', label: 'X' },
@@ -315,7 +310,7 @@ describe('evaluator prompt and provider routing', () => {
   it('retains original column indices under test-level provider and prompt filters', async () => {
     const a = target('one', 'A', 'first');
     const b = target('two', 'B', 'second');
-    const record = await run({
+    const record = await evaluateSuite({
       providers: [a, b],
       prompts: [toPrompt('X'), toPrompt('Y')],
       tests: [{ providers: ['second'] }, { prompts: ['Y'] }, {}],
