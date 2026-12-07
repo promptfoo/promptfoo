@@ -122,7 +122,7 @@ export async function getWorkingDirFingerprint(workingDir: string): Promise<stri
   };
 
   const allEntries = await getAllEntries(workingDir);
-  const encodeMetadata = (entry: string, stat: Awaited<ReturnType<typeof fs.stat>>) =>
+  const encodeMetadata = (entry: string, stat: NonNullable<Awaited<ReturnType<typeof fs.stat>>>) =>
     JSON.stringify([
       path.relative(workingDir, entry),
       stat.mode,

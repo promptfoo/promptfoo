@@ -59,12 +59,13 @@ describe('agent workspace cache fingerprints', () => {
     expect(await getWorkingDirFingerprint(workingDir)).not.toBe(afterRename);
   });
 
-  it.skipIf(process.platform === 'win32')('detects executable permission changes', async () => {
+  it('detects writable permission changes', async () => {
     const script = path.join(workingDir, 'nested', 'tool.sh');
     await fs.writeFile(script, '#!/bin/sh\necho ready\n', { mode: 0o644 });
     const before = await getWorkingDirFingerprint(workingDir);
-    await fs.chmod(script, 0o755);
+    await fs.chmod(script, 0o444);
     expect(await getWorkingDirFingerprint(workingDir)).not.toBe(before);
+    await fs.chmod(script, 0o644);
   });
 
   it('detects a file rewrite even if the modification time is restored', async () => {
@@ -78,20 +79,16 @@ describe('agent workspace cache fingerprints', () => {
     expect(await getWorkingDirFingerprint(workingDir)).not.toBe(before);
   });
 
-  it.skipIf(process.platform === 'win32')(
-    'disables caching for untracked symbolic-link targets',
-    async () => {
-      const target = path.join(workingDir, 'nested', 'input.txt');
-      await fs.writeFile(target, 'target');
-      await fs.symlink(target, path.join(workingDir, 'linked-input'));
-      expect(await initializeAgenticCache(cacheOptions(), { prompt: 'Read linked-input' })).toEqual(
-        {
-          shouldReadCache: false,
-          shouldWriteCache: false,
-        },
-      );
-    },
-  );
+  it('disables caching for untracked symbolic-link targets', async () => {
+    const target = path.join(workingDir, 'nested');
+    await fs.writeFile(path.join(target, 'input.txt'), 'target');
+    // Directory junctions also work on Windows without symlink privileges.
+    await fs.symlink(target, path.join(workingDir, 'linked-input'), 'junction');
+    expect(await initializeAgenticCache(cacheOptions(), { prompt: 'Read linked-input' })).toEqual({
+      shouldReadCache: false,
+      shouldWriteCache: false,
+    });
+  });
 
   it('retains cache reuse for an unchanged ordinary workspace', async () => {
     const file = path.join(workingDir, 'nested', 'input.txt');
