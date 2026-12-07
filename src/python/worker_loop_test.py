@@ -44,6 +44,52 @@ class TestPersistentWorkerLoop(unittest.TestCase):
         self.assertNotIn("Task was destroyed", completed.stderr)
         return [json.loads(path.read_text(encoding="utf-8")) for path in responses]
 
+    def test_preserves_import_time_loop_for_synchronous_providers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            results = self.run_worker(
+                Path(temp),
+                """
+import asyncio
+try:
+    initialization_loop = asyncio.get_event_loop()
+except RuntimeError:
+    initialization_loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(initialization_loop)
+result = initialization_loop.create_future()
+result.set_result("initialized result")
+def call_api(prompt, options, context):
+    return {"output": asyncio.get_event_loop().run_until_complete(result)}
+""",
+                ["first", "second"],
+            )
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "initialized result"}}] * 2,
+        )
+
+    def test_replaces_an_import_time_loop_that_was_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            results = self.run_worker(
+                Path(temp),
+                """
+import asyncio
+initialization_loop = asyncio.new_event_loop()
+asyncio.set_event_loop(initialization_loop)
+initialization_loop.close()
+async def call_api(prompt, options, context):
+    await asyncio.sleep(0)
+    return {"output": prompt}
+""",
+                ["first", "second"],
+            )
+        self.assertEqual(
+            results,
+            [
+                {"type": "result", "data": {"output": prompt}}
+                for prompt in ("first", "second")
+            ],
+        )
+
     def test_registers_the_loop_for_subprocess_providers(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             results = self.run_worker(

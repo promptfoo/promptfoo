@@ -367,8 +367,14 @@ def main():
     # mid-line during import (same rationale as the \nDONE| signals below).
     print("\nREADY", flush=True)
 
-    # Async clients and tasks belong to one loop for the lifetime of this worker.
-    _worker_loop = asyncio.new_event_loop()
+    # Preserve loop-bound state initialized while importing the provider.
+    # Python versions/policies without a current loop need one created here.
+    try:
+        _worker_loop = asyncio.get_event_loop()
+    except RuntimeError:
+        _worker_loop = asyncio.new_event_loop()
+    if _worker_loop.is_closed():
+        _worker_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(_worker_loop)
     try:
         _read_commands(user_module, function_name)
