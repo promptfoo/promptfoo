@@ -39,11 +39,11 @@ func TestCreateCompletion(t *testing.T) {
 	for _, effort := range []string{"low", "medium", "high"} {
 		t.Run(effort, func(t *testing.T) {
 			output, err := client.CreateCompletion("Say hello", effort)
-			if actualEffort := <-efforts; actualEffort != effort {
-				t.Errorf("effort=%q, want %q", actualEffort, effort)
-			}
 			if err != nil || output != "Hello" {
 				t.Fatalf("output=%q error=%v", output, err)
+			}
+			if actualEffort := <-efforts; actualEffort != effort {
+				t.Errorf("effort=%q, want %q", actualEffort, effort)
 			}
 		})
 	}
