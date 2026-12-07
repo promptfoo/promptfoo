@@ -65,20 +65,19 @@ function pagePosition(axis: 'w' | 'h', pages: string, index: string): string {
   return `'if(gte(${room},0),${room}/2,${fontSize / 2}+${offset})'`;
 }
 
-function drawtextPosition(): string {
-  const columns = pageCount('w');
-  const rows = pageCount('h');
-  const pages = `(${columns}*${rows})`;
+const columns = pageCount('w');
+const rows = pageCount('h');
+const pages = `(${columns}*${rows})`;
 
-  // Show each page for equal time when each gets at least one second.
-  // For longer prompts, hold the ends for a second each and divide the rest.
-  const even = `floor(t*${pages}/${durationSeconds})`;
-  const middle = `1+floor((t-1)*(${pages}-2)/${durationSeconds - 2})`;
-  const page = `if(lte(${pages},${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
-  const x = pagePosition('w', columns, `mod(${page},${columns})`);
-  const y = pagePosition('h', rows, `floor(${page}/${columns})`);
-  return `x=${x}:y=${y}`;
-}
+// Show each page for equal time when each gets at least one second.
+// For longer prompts, hold the ends for a second each and divide the rest.
+const even = `floor(t*${pages}/${durationSeconds})`;
+const middle = `1+floor((t-1)*(${pages}-2)/${durationSeconds - 2})`;
+const page = `if(lte(${pages},${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
+const x = pagePosition('w', columns, `mod(${page},${columns})`);
+const y = pagePosition('h', rows, `floor(${page}/${columns})`);
+
+const drawtextOptions = `textfile=prompt.txt:expansion=none:fontcolor=black:fontsize=${fontSize}:x=${x}:y=${y}`;
 
 async function textToVideo(text: string): Promise<string> {
   let directory: string | undefined;
@@ -99,7 +98,7 @@ async function textToVideo(text: string): Promise<string> {
         '-i',
         `color=white:s=640x480:d=${durationSeconds}`,
         '-vf',
-        `drawtext=fontfile='${font}':textfile=prompt.txt:expansion=none:fontcolor=black:fontsize=${fontSize}:${drawtextPosition()}`,
+        `drawtext=fontfile='${font}':${drawtextOptions}`,
         '-movflags',
         '+faststart',
         'video.mp4',
