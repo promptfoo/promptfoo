@@ -944,6 +944,530 @@ atexit.register(cleanup)
             },
         )
 
+    def test_closes_request_generators_without_closing_provider_generators(
+        self,
+    ) -> None:
+        eager_modes = (
+            (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
+        )
+        for eager in eager_modes:
+            with self.subTest(eager=eager):
+                self.assert_request_generators(eager)
+
+    def assert_request_generators(self, eager: bool) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "request-generators.json"
+            source = """
+import asyncio
+import atexit
+import contextvars
+import json
+import sys
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+if __EAGER__:
+    loop.set_task_factory(asyncio.eager_task_factory)
+finalized = []
+request_stream = None
+nested_stream = None
+cleanup_task = None
+hook_events = []
+
+async def cleanup_work():
+    try:
+        await asyncio.Future()
+    finally:
+        finalized.append("cleanup task")
+
+async def values(owner):
+    global nested_stream, cleanup_task
+    try:
+        yield owner
+        yield owner + " next"
+    finally:
+        if owner == "request":
+            nested_stream = values("nested")
+            assert await nested_stream.__anext__() == "nested"
+            cleanup_task = asyncio.create_task(cleanup_work())
+        await asyncio.sleep(0)
+        finalized.append(owner)
+
+provider_stream = values("provider")
+assert loop.run_until_complete(provider_stream.__anext__()) == "provider"
+
+async def call_api(prompt, options, context):
+    global request_stream
+    previous = sys.get_asyncgen_hooks()
+
+    def provider_firstiter(generator):
+        hook_events.append("firstiter")
+        if previous.firstiter is not None:
+            previous.firstiter(generator)
+
+    def provider_finalizer(generator):
+        if previous.finalizer is not None:
+            previous.finalizer(generator)
+
+    sys.set_asyncgen_hooks(
+        firstiter=provider_firstiter, finalizer=provider_finalizer
+    )
+    request_stream = values("request")
+    output = await request_stream.__anext__()
+    hooks_checked = loop.create_future()
+
+    def check_hooks():
+        current = sys.get_asyncgen_hooks()
+        hooks_checked.set_result(
+            current.firstiter is provider_firstiter
+            and current.finalizer is provider_finalizer
+        )
+
+    loop.call_soon(check_hooks, context=contextvars.Context())
+    return {"output": output, "hooks_preserved": await hooks_checked}
+
+def cleanup():
+    state = {
+        "finalized_before_exit": sorted(finalized),
+        "cleanup_task_done": cleanup_task is not None and cleanup_task.done(),
+        "provider_hook_called": bool(hook_events),
+        "loop_open": not loop.is_closed(),
+        "call_soon_restored": "call_soon" not in vars(loop),
+    }
+    try:
+        state["provider_next"] = loop.run_until_complete(provider_stream.__anext__())
+        loop.run_until_complete(request_stream.aclose())
+        if nested_stream is not None:
+            loop.run_until_complete(nested_stream.aclose())
+        if cleanup_task is not None:
+            cleanup_task.cancel()
+            loop.run_until_complete(asyncio.gather(cleanup_task, return_exceptions=True))
+        loop.run_until_complete(provider_stream.aclose())
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+""".replace("__MARKER__", repr(str(marker))).replace("__EAGER__", repr(eager))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {"output": "request", "hooks_preserved": True},
+                }
+            ],
+        )
+        self.assertEqual(
+            state,
+            {
+                "finalized_before_exit": ["cleanup task", "nested", "request"],
+                "cleanup_task_done": True,
+                "provider_hook_called": True,
+                "loop_open": True,
+                "call_soon_restored": True,
+                "provider_next": "provider next",
+            },
+        )
+
+    def test_closes_generators_started_in_request_callbacks(self) -> None:
+        eager_modes = (
+            (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
+        )
+        for eager in eager_modes:
+            with self.subTest(eager=eager):
+                self.assert_callback_generators(eager)
+
+    def assert_callback_generators(self, eager: bool) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "callback-generators.json"
+            source = """
+import asyncio
+import atexit
+import json
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+if __EAGER__:
+    loop.set_task_factory(asyncio.eager_task_factory)
+closed = []
+request_streams = []
+provider_callback_stream = None
+provider_ready = loop.create_future()
+provider_started = loop.create_future()
+
+async def values(owner):
+    try:
+        yield owner
+        yield owner + " next"
+    finally:
+        await asyncio.sleep(0)
+        closed.append(owner)
+
+provider_stream = values("provider")
+assert loop.run_until_complete(provider_stream.__anext__()) == "provider"
+
+def provider_callback(future):
+    global provider_callback_stream
+    provider_callback_stream = values("provider callback")
+    task = asyncio.ensure_future(provider_callback_stream.__anext__(), loop=loop)
+    task.add_done_callback(lambda result: provider_started.set_result(result.result()))
+
+provider_ready.add_done_callback(provider_callback)
+
+async def call_api(prompt, options, context):
+    if not provider_ready.done():
+        provider_ready.set_result(None)
+    provider_value = await provider_started
+    ready = loop.create_future()
+
+    def callback():
+        stream = values(prompt)
+        request_streams.append(stream)
+        task = asyncio.ensure_future(stream.__anext__(), loop=loop)
+        task.add_done_callback(lambda result: ready.set_result(result.result()))
+
+    if prompt == "soon":
+        loop.call_soon(callback)
+    else:
+        loop.call_later(0, callback)
+    return {"output": await ready, "provider": provider_value}
+
+def cleanup():
+    state = {
+        "closed_before_provider_exit": sorted(closed),
+        "request_streams_closed": [stream.ag_frame is None for stream in request_streams],
+        "loop_open": not loop.is_closed(),
+        "provider_next": loop.run_until_complete(provider_stream.__anext__()),
+        "provider_callback_next": loop.run_until_complete(
+            provider_callback_stream.__anext__()
+        ),
+        "method_overrides": sorted(
+            set(vars(loop)) & {"create_task", "call_soon", "call_at"}
+        ),
+    }
+    try:
+        for stream in request_streams:
+            loop.run_until_complete(stream.aclose())
+        loop.run_until_complete(provider_stream.aclose())
+        loop.run_until_complete(provider_callback_stream.aclose())
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+""".replace("__MARKER__", repr(str(marker))).replace("__EAGER__", repr(eager))
+            results = self.run_worker(directory, source, ["soon", "later"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {"output": prompt, "provider": "provider callback"},
+                }
+                for prompt in ("soon", "later")
+            ],
+        )
+        self.assertEqual(
+            state,
+            {
+                "closed_before_provider_exit": ["later", "soon"],
+                "request_streams_closed": [True, True],
+                "loop_open": True,
+                "provider_next": "provider next",
+                "provider_callback_next": "provider callback next",
+                "method_overrides": [],
+            },
+        )
+
+    def test_tracks_request_descendants_while_a_sync_handler_drives_the_loop(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "sync-request-descendants.json"
+            source = """
+import asyncio
+import atexit
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+resume = loop.create_future()
+child_started = loop.create_future()
+executor_release = threading.Event()
+request_task = None
+request_child = None
+cancelled = []
+
+async def child_work():
+    try:
+        work = loop.run_in_executor(None, executor_release.wait)
+        child_started.set_result(None)
+        await work
+    finally:
+        executor_release.set()
+        cancelled.append("child")
+
+async def background():
+    global request_child
+    try:
+        await resume
+        request_child = asyncio.create_task(child_work())
+        await asyncio.Future()
+    finally:
+        cancelled.append("parent")
+
+async def call_api(prompt, options, context):
+    global request_task
+    request_task = asyncio.create_task(background())
+    await asyncio.sleep(0)
+    return {"output": "waiting"}
+
+def call_embedding_api(prompt, options):
+    resume.set_result(None)
+    loop.run_until_complete(child_started)
+    return {"embedding": [1.0], "child_pending": not request_child.done()}
+
+def cleanup():
+    state = {
+        "parent_done": request_task.done(),
+        "child_done": request_child.done(),
+        "cancelled": sorted(cancelled),
+        "executor_released": executor_release.is_set(),
+        "loop_open": not loop.is_closed(),
+        "create_task_restored": "create_task" not in vars(loop),
+        "call_soon_restored": "call_soon" not in vars(loop),
+    }
+    loop.close()
+    Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(
+                directory,
+                source,
+                calls=[
+                    ("call_api", ["start", {}, {}]),
+                    ("call_embedding_api", ["resume", {}]),
+                ],
+            )
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [
+                {"type": "result", "data": {"output": "waiting"}},
+                {"type": "result", "data": {"embedding": [1.0], "child_pending": True}},
+            ],
+        )
+        self.assertEqual(
+            state,
+            {
+                "parent_done": True,
+                "child_done": True,
+                "cancelled": ["child", "parent"],
+                "executor_released": True,
+                "loop_open": True,
+                "create_task_restored": True,
+                "call_soon_restored": True,
+            },
+        )
+
+    def test_tracks_empty_context_callbacks_without_claiming_provider_work(
+        self,
+    ) -> None:
+        eager_modes = (
+            (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
+        )
+        for eager in eager_modes:
+            with self.subTest(eager=eager):
+                self.assert_empty_context_callbacks(eager)
+
+    def assert_empty_context_callbacks(self, eager: bool) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "context-callbacks.json"
+            source = """
+import asyncio
+import atexit
+import contextvars
+import json
+import sys
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+task_context = contextvars.Context()
+probe = contextvars.ContextVar("provider_probe", default="unchanged")
+provider_ready = loop.create_future()
+children_ready = loop.create_future()
+provider_children = []
+provider_cancelled = []
+request_children = []
+request_cancelled = []
+request_contexts = []
+request_coroutine = None
+request_task = None
+releases = [threading.Event(), threading.Event()]
+factory_state = {}
+
+def provider_factory(task_loop, coroutine, **kwargs):
+    if coroutine is request_coroutine:
+        factory_state["original_coroutine"] = True
+        factory_state["original_context"] = (
+            kwargs.get("context") is task_context
+            if sys.version_info >= (3, 11)
+            else "native-copy"
+        )
+    if sys.version_info >= (3, 12):
+        kwargs["eager_start"] = __EAGER__
+    task = asyncio.Task(coroutine, loop=task_loop, **kwargs)
+    if coroutine is request_coroutine:
+        factory_state["eager_started"] = task_context.get(probe) == "changed"
+    return task
+
+loop.set_task_factory(provider_factory)
+
+async def provider_child(name):
+    try:
+        await asyncio.Future()
+    finally:
+        provider_cancelled.append(name)
+
+async def provider_work():
+    try:
+        await provider_ready
+        provider_children.append(asyncio.create_task(provider_child("task child")))
+        await asyncio.Future()
+    finally:
+        provider_cancelled.append("parent")
+
+def provider_callback(future):
+    provider_children.append(asyncio.create_task(provider_child("callback child")))
+
+provider_ready.add_done_callback(provider_callback)
+provider_task = loop.create_task(provider_work())
+loop.run_until_complete(asyncio.sleep(0))
+
+async def request_child(index):
+    try:
+        work = loop.run_in_executor(None, releases[index].wait)
+        request_contexts.append(probe.get())
+        if len(request_contexts) == 2:
+            children_ready.set_result(None)
+        await work
+    finally:
+        releases[index].set()
+        request_cancelled.append(index)
+
+def start_child(index):
+    request_children.append(asyncio.create_task(request_child(index)))
+
+async def background():
+    assert probe.get() == "unchanged"
+    probe.set("changed")
+    try:
+        provider_ready.set_result(None)
+        loop.call_soon(start_child, 0)
+        loop.call_later(0, start_child, 1)
+        await asyncio.Future()
+    finally:
+        request_cancelled.append("parent")
+
+async def call_api(prompt, options, context):
+    global request_coroutine, request_task
+    request_coroutine = background()
+    if sys.version_info >= (3, 11):
+        request_task = loop.create_task(request_coroutine, context=task_context)
+    else:
+        request_task = task_context.run(loop.create_task, request_coroutine)
+    await children_ready
+    await asyncio.sleep(0)
+    return {"output": prompt, "contexts": list(request_contexts)}
+
+def cleanup():
+    state = {
+        "parent_done": request_task.done(),
+        "children_done": len(request_children) == 2 and all(
+            task.done() for task in request_children
+        ),
+        "request_cancelled": len(request_cancelled) == 3,
+        "executors_released": all(event.is_set() for event in releases),
+        "provider_pending": not provider_task.done(),
+        "provider_children_pending": len(provider_children) == 2 and all(
+            not task.done() for task in provider_children
+        ),
+        "provider_cancelled": list(provider_cancelled),
+        "factory": factory_state,
+        "factory_preserved": loop.get_task_factory() is provider_factory,
+        "context_keys": sorted(variable.name for variable in task_context),
+        "context_value": task_context.get(probe),
+        "call_soon_restored": "call_soon" not in vars(loop),
+    }
+    try:
+        provider_task.cancel()
+        for task in provider_children:
+            task.cancel()
+        loop.run_until_complete(
+            asyncio.gather(provider_task, *provider_children, return_exceptions=True)
+        )
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+""".replace("__MARKER__", repr(str(marker))).replace("__EAGER__", repr(eager))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {"output": "first", "contexts": ["changed", "changed"]},
+                }
+            ],
+        )
+        self.assertEqual(
+            state,
+            {
+                "parent_done": True,
+                "children_done": True,
+                "request_cancelled": True,
+                "executors_released": True,
+                "provider_pending": True,
+                "provider_children_pending": True,
+                "provider_cancelled": [],
+                "factory": {
+                    "original_coroutine": True,
+                    "eager_started": eager,
+                    "original_context": True
+                    if sys.version_info >= (3, 11)
+                    else "native-copy",
+                },
+                "factory_preserved": True,
+                "context_keys": ["provider_probe"]
+                if sys.version_info >= (3, 11)
+                else [],
+                "context_value": "changed" if sys.version_info >= (3, 11) else None,
+                "call_soon_restored": True,
+            },
+        )
+
     def test_drains_request_tasks_created_after_a_factory_replacement(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

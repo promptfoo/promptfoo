@@ -49,6 +49,7 @@ _owns_worker_loop = False
 _provider_loop = None
 _request_scope = contextvars.ContextVar("promptfoo_request_scope", default=False)
 _request_tasks = set()
+_request_asyncgens = {}
 
 
 def _init_tracing():
@@ -189,8 +190,17 @@ def call_method(method_callable, args):
 
     if not is_async:
         # Synchronous providers manage their own loops and exit-hook work.
+        loop = _worker_loop
+        tracking = (
+            _track_request_tasks(loop)
+            if loop is not None and not loop.is_closed()
+            else contextlib.nullcontext()
+        )
         try:
-            return method_callable(*args)
+            # A synchronous method may drive existing request tasks on the loop.
+            # Track their descendants without making synchronous work request-owned.
+            with tracking:
+                return method_callable(*args)
         finally:
             _remember_provider_loop()
 
@@ -294,54 +304,160 @@ def _create_request_task(loop, create_task, coroutine, kwargs):
             and task_context.get(_request_scope, False)
         )
     )
-    task = create_task(coroutine, **kwargs)
-    if requested:
-        _request_tasks.add(task)
-        task.add_done_callback(_request_tasks.discard)
+    if not requested:
+        return create_task(coroutine, **kwargs)
+
+    token = _request_scope.set(True)
+    context_token = None
+    try:
+        if isinstance(task_context, contextvars.Context) and not task_context.get(
+            _request_scope, False
+        ):
+            try:
+                context_token = task_context.run(_request_scope.set, True)
+            except RuntimeError:
+                # An already-entered Context may still be valid for deferred Task
+                # creation. Keep the creator's own behavior in that case.
+                pass
+        # Eager factories may execute before the returned Task can be recorded.
+        # Keep the original coroutine, keyword arguments and Context identity.
+        with _track_request_asyncgens(loop):
+            task = create_task(coroutine, **kwargs)
+    finally:
+        try:
+            if context_token is not None:
+                task_context.run(_request_scope.reset, context_token)
+        finally:
+            _request_scope.reset(token)
+
+    _request_tasks.add(task)
+    task.add_done_callback(_request_tasks.discard)
     return task
 
 
 @contextlib.contextmanager
-def _track_request_tasks(loop):
-    """Track public task creation while preserving provider factory changes."""
-    previous_create_task = loop.create_task
+def _replace_loop_method(loop, name, replacement):
+    """Temporarily replace a writable method without changing its attribute layout."""
     instance_attributes = getattr(loop, "__dict__", None)
     missing = object()
     previous_override = (
-        instance_attributes.get("create_task", missing)
+        instance_attributes.get(name, missing)
         if instance_attributes is not None
         else missing
     )
-    descriptor = inspect.getattr_static(type(loop), "create_task", None)
-
-    def create_task(coroutine, **kwargs):
-        return _create_request_task(loop, previous_create_task, coroutine, kwargs)
-
+    descriptor = inspect.getattr_static(type(loop), name, None)
     installed = False
     if instance_attributes is not None and not inspect.isdatadescriptor(descriptor):
         try:
-            loop.create_task = create_task
+            setattr(loop, name, replacement)
         except (AttributeError, TypeError):
             pass
         else:
             installed = True
 
-    if not installed:
-        # Keep the previous factory-based behavior for loops whose methods are
-        # read-only. Only a writable creation boundary follows factory changes.
-        with _track_request_tasks_by_factory(loop):
-            yield
-        return
+    try:
+        yield installed
+    finally:
+        # A provider may replace the public method itself. Keep that replacement.
+        if installed and getattr(loop, name) is replacement:
+            if previous_override is missing:
+                delattr(loop, name)
+            else:
+                setattr(loop, name, previous_override)
 
+
+@contextlib.contextmanager
+def _track_request_asyncgens(loop):
+    """Observe first iteration during request work and delegate the loop's hooks."""
+    previous = sys.get_asyncgen_hooks()
+
+    def firstiter(generator):
+        if _request_scope.get() or asyncio.current_task(loop=loop) in _request_tasks:
+            _request_asyncgens[generator] = loop
+        if previous.firstiter is not None:
+            previous.firstiter(generator)
+
+    sys.set_asyncgen_hooks(firstiter=firstiter, finalizer=previous.finalizer)
     try:
         yield
     finally:
-        # A provider may replace the public method itself. Keep that replacement.
-        if loop.create_task is create_task:
-            if previous_override is missing:
-                del loop.create_task
-            else:
-                loop.create_task = previous_override
+        current = sys.get_asyncgen_hooks()
+        if current.firstiter is firstiter:
+            # Preserve a finalizer installed by the provider while this hook ran.
+            sys.set_asyncgen_hooks(
+                firstiter=previous.firstiter, finalizer=current.finalizer
+            )
+
+
+@contextlib.contextmanager
+def _track_request_callbacks(loop):
+    """Observe work in callback contexts without changing provider ownership."""
+    previous_call_soon = loop.call_soon
+    previous_call_at = loop.call_at
+
+    def wrap_callback(callback):
+        # Leave invalid callbacks for the loop's own validation and error behavior.
+        if (
+            not callable(callback)
+            or inspect.iscoroutinefunction(callback)
+            or getattr(callback, "_is_coroutine", None) is not None
+        ):
+            return callback
+        task = getattr(callback, "__self__", None)
+
+        def run_callback(*args):
+            requested = (
+                task in _request_tasks
+                if isinstance(task, asyncio.Task)
+                else _request_scope.get()
+            )
+            if not requested:
+                return callback(*args)
+            token = _request_scope.set(True)
+            try:
+                with _track_request_asyncgens(loop):
+                    return callback(*args)
+            finally:
+                _request_scope.reset(token)
+
+        return run_callback
+
+    def call_soon(callback, *args, **kwargs):
+        return previous_call_soon(wrap_callback(callback), *args, **kwargs)
+
+    def call_at(when, callback, *args, **kwargs):
+        return previous_call_at(when, wrap_callback(callback), *args, **kwargs)
+
+    with _replace_loop_method(loop, "call_soon", call_soon):
+        # The stdlib's call_later delegates to call_at; intercept timers only once.
+        with _replace_loop_method(loop, "call_at", call_at):
+            yield
+
+
+@contextlib.contextmanager
+def _track_request_tasks(loop):
+    """Track task creation and execution while preserving provider replacements."""
+    previous_create_task = loop.create_task
+
+    def create_task(coroutine, **kwargs):
+        return _create_request_task(loop, previous_create_task, coroutine, kwargs)
+
+    with _replace_loop_method(loop, "create_task", create_task) as installed:
+        with _track_request_callbacks(loop):
+            try:
+                if installed:
+                    yield
+                else:
+                    # Keep the previous factory-based behavior for read-only methods.
+                    # Only a writable creation boundary follows factory changes.
+                    with _track_request_tasks_by_factory(loop):
+                        yield
+            finally:
+                # Keep unfinished generators alive for shutdown, but release those
+                # the provider already exhausted or explicitly closed during a call.
+                for generator in list(_request_asyncgens):
+                    if generator.ag_frame is None:
+                        del _request_asyncgens[generator]
 
 
 @contextlib.contextmanager
@@ -394,6 +510,40 @@ async def _shutdown_async_work():
     shutdown_executor = getattr(loop, "shutdown_default_executor", None)
     if shutdown_executor is not None:
         await shutdown_executor()
+
+
+async def _shutdown_request_work():
+    """Drain only request tasks and generators on a provider-owned loop."""
+    loop = asyncio.get_running_loop()
+    token = _request_scope.set(True)
+    try:
+        while True:
+            await _cancel_pending_tasks(worker_owned=False)
+            generators = [
+                generator
+                for generator, owner in list(_request_asyncgens.items())
+                if owner is loop
+            ]
+            if not generators:
+                return
+            for generator in generators:
+                del _request_asyncgens[generator]
+            results = await asyncio.gather(
+                *(generator.aclose() for generator in generators),
+                return_exceptions=True,
+            )
+            for generator, result in zip(generators, results):
+                if isinstance(result, Exception):
+                    loop.call_exception_handler(
+                        {
+                            "message": "Error closing a request asynchronous generator",
+                            "exception": result,
+                            "asyncgen": generator,
+                        }
+                    )
+            # Generator finalizers may create further request tasks or generators.
+    finally:
+        _request_scope.reset(token)
 
 
 def _truncate_body(text, max_length=4096):
@@ -586,7 +736,7 @@ def main():
                         cleanup = (
                             _shutdown_async_work()
                             if owns_loop
-                            else _cancel_pending_tasks(worker_owned=False)
+                            else _shutdown_request_work()
                         )
                         loop.run_until_complete(cleanup)
                 finally:
@@ -604,6 +754,7 @@ def main():
                 _owns_worker_loop = False
                 _provider_loop = None
                 _request_tasks.clear()
+                _request_asyncgens.clear()
                 if provider_loop is not None and not provider_loop.is_closed():
                     if _current_loop() is not provider_loop:
                         asyncio.set_event_loop(provider_loop)
