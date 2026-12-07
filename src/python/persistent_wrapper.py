@@ -210,7 +210,24 @@ def call_method(method_callable, args):
                 asyncio.set_event_loop(provider_loop)
         elif _current_loop() is loop:
             # Keep the worker-owned loop private from later synchronous methods.
-            asyncio.set_event_loop(None)
+            _clear_worker_loop_registration()
+
+
+def _clear_worker_loop_registration():
+    """Clear registration without turning a pending child detach into an error."""
+    with warnings.catch_warnings():
+        # SafeChildWatcher retains its handlers and checks them on reattachment.
+        # Ignore only the stdlib warning from this deliberate worker detachment.
+        warnings.filterwarnings(
+            "ignore",
+            message=(
+                r"^A loop is being detached "
+                r"from a child watcher with pending handlers$"
+            ),
+            category=RuntimeWarning,
+            module=r"^asyncio\.unix_events$",
+        )
+        asyncio.set_event_loop(None)
 
 
 def _current_loop():
@@ -266,29 +283,79 @@ def _ensure_worker_loop():
     return _worker_loop
 
 
+def _create_request_task(loop, create_task, coroutine, kwargs):
+    """Keep only tasks created by a request or one of its existing tasks."""
+    task_context = kwargs.get("context")
+    requested = (
+        _request_scope.get()
+        or asyncio.current_task(loop=loop) in _request_tasks
+        or (
+            isinstance(task_context, contextvars.Context)
+            and task_context.get(_request_scope, False)
+        )
+    )
+    task = create_task(coroutine, **kwargs)
+    if requested:
+        _request_tasks.add(task)
+        task.add_done_callback(_request_tasks.discard)
+    return task
+
+
 @contextlib.contextmanager
 def _track_request_tasks(loop):
-    """Track request work without adopting pre-existing provider tasks."""
+    """Track public task creation while preserving provider factory changes."""
+    previous_create_task = loop.create_task
+    instance_attributes = getattr(loop, "__dict__", None)
+    missing = object()
+    previous_override = (
+        instance_attributes.get("create_task", missing)
+        if instance_attributes is not None
+        else missing
+    )
+    descriptor = inspect.getattr_static(type(loop), "create_task", None)
+
+    def create_task(coroutine, **kwargs):
+        return _create_request_task(loop, previous_create_task, coroutine, kwargs)
+
+    installed = False
+    if instance_attributes is not None and not inspect.isdatadescriptor(descriptor):
+        try:
+            loop.create_task = create_task
+        except (AttributeError, TypeError):
+            pass
+        else:
+            installed = True
+
+    if not installed:
+        # Keep the previous factory-based behavior for loops whose methods are
+        # read-only. Only a writable creation boundary follows factory changes.
+        with _track_request_tasks_by_factory(loop):
+            yield
+        return
+
+    try:
+        yield
+    finally:
+        # A provider may replace the public method itself. Keep that replacement.
+        if loop.create_task is create_task:
+            if previous_override is missing:
+                del loop.create_task
+            else:
+                loop.create_task = previous_override
+
+
+@contextlib.contextmanager
+def _track_request_tasks_by_factory(loop):
+    """Retain task tracking for loops with a read-only create_task method."""
     previous_factory = loop.get_task_factory()
 
     def create_task(task_loop, coroutine, **kwargs):
-        task_context = kwargs.get("context")
-        requested = (
-            _request_scope.get()
-            or asyncio.current_task(loop=task_loop) in _request_tasks
-            or (
-                isinstance(task_context, contextvars.Context)
-                and task_context.get(_request_scope, False)
-            )
-        )
-        if previous_factory is None:
-            task = asyncio.Task(coroutine, loop=task_loop, **kwargs)
-        else:
-            task = previous_factory(task_loop, coroutine, **kwargs)
-        if requested:
-            _request_tasks.add(task)
-            task.add_done_callback(_request_tasks.discard)
-        return task
+        def create(coroutine, **kwargs):
+            if previous_factory is None:
+                return asyncio.Task(coroutine, loop=task_loop, **kwargs)
+            return previous_factory(task_loop, coroutine, **kwargs)
+
+        return _create_request_task(task_loop, create, coroutine, kwargs)
 
     loop.set_task_factory(create_task)
     try:
@@ -315,7 +382,7 @@ async def _cancel_pending_tasks(worker_owned):
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
-        # Cancellation finalizers can create another request task. The factory
+        # Cancellation finalizers can create another request task. The tracker
         # remains installed during shutdown, so the next pass drains it as well.
 
 
@@ -543,7 +610,7 @@ def main():
                 elif loop is not None:
                     # No async worker means the provider's policy was never ours
                     # to reset, including the legacy getter's lazy-create state.
-                    asyncio.set_event_loop(None)
+                    _clear_worker_loop_registration()
 
 
 def _read_commands(user_module, function_name):

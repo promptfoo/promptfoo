@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import socketserver
@@ -180,25 +181,159 @@ async def call_api(prompt, options, context):
             [{"type": "result", "data": {"output": "subprocess result"}}] * 2,
         )
 
-    def test_shuts_down_a_loop_without_executor_shutdown_support(self) -> None:
+    @unittest.skipUnless(
+        sys.platform != "win32" and hasattr(asyncio, "SafeChildWatcher"),
+        "SafeChildWatcher is unavailable on this platform or Python version",
+    )
+    def test_preserves_pending_child_watcher_handlers_with_warnings_as_errors(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as temp:
             results = self.run_worker(
                 Path(temp),
                 """
 import asyncio
+import atexit
+import os
+import signal
+import sys
+import warnings
+
+# This compatibility case deliberately selects the deprecated watcher.
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    asyncio.get_event_loop_policy().set_child_watcher(asyncio.SafeChildWatcher())
+
+process = None
+
+def cleanup():
+    if process is not None and process.returncode is None:
+        try:
+            os.kill(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            os.waitpid(process.pid, 0)
+        except ChildProcessError:
+            pass
+
+atexit.register(cleanup)
+
+async def call_api(prompt, options, context):
+    global process
+    if prompt == "start":
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                "import sys; sys.stdin.buffer.read(1); print('child completed', flush=True)",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+            )
+        return {
+            "output": "child started",
+            "pid": process.pid,
+            "pending": process.returncode is None,
+        }
+    if prompt == "provider warning":
+        # The same warning text from provider code must still propagate.
+        warnings.warn(
+            "A loop is being detached from a child watcher with pending handlers",
+            RuntimeWarning,
+        )
+        return {"output": "provider warning was incorrectly ignored"}
+    stdout, _ = await process.communicate(b"x")
+    return {
+        "output": stdout.decode().strip(),
+        "pid": process.pid,
+        "returncode": process.returncode,
+    }
+""",
+                ["start", "provider warning", "finish"],
+                extra_env={"PYTHONWARNINGS": "error"},
+            )
+
+        self.assertEqual(
+            [result["type"] for result in results],
+            ["result", "error", "result"],
+            results,
+        )
+        self.assertEqual(results[0]["data"]["output"], "child started")
+        self.assertIs(results[0]["data"]["pending"], True)
+        self.assertEqual(
+            results[1]["error"],
+            "A loop is being detached from a child watcher with pending handlers",
+        )
+        self.assertIn("provider.py", results[1]["traceback"])
+        self.assertIn("warnings.warn(", results[1]["traceback"])
+        self.assertNotIn("attach_loop", results[1]["traceback"])
+        self.assertEqual(
+            results[2],
+            {
+                "type": "result",
+                "data": {
+                    "output": "child completed",
+                    "pid": results[0]["data"]["pid"],
+                    "returncode": 0,
+                },
+            },
+        )
+
+    def test_shuts_down_a_loop_without_executor_shutdown_support(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "legacy-loop.json"
+            source = """
+import asyncio
+import json
+from pathlib import Path
+
+events = []
+
 class LegacyLoop(asyncio.SelectorEventLoop):
     shutdown_default_executor = None
+
+    async def shutdown_asyncgens(self):
+        events.append("shutdown_asyncgens")
+        await super().shutdown_asyncgens()
+
+    def close(self):
+        super().close()
+        Path(__MARKER__).write_text(
+            json.dumps({"events": events, "closed": self.is_closed()}),
+            encoding="utf-8",
+        )
+
 class LegacyPolicy(asyncio.DefaultEventLoopPolicy):
     def new_event_loop(self):
+        events.append("created")
         return LegacyLoop()
+
 asyncio.set_event_loop_policy(LegacyPolicy())
-def call_api(prompt, options, context):
-    return {"output": "sync result"}
-""",
-                ["hello"],
-            )
+
+async def call_api(prompt, options, context):
+    await asyncio.sleep(0)
+    return {
+        "output": "async result",
+        "uses_legacy_loop": isinstance(asyncio.get_running_loop(), LegacyLoop),
+    }
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["hello"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
         self.assertEqual(
-            results, [{"type": "result", "data": {"output": "sync result"}}]
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {"output": "async result", "uses_legacy_loop": True},
+                }
+            ],
+        )
+        self.assertEqual(
+            state,
+            {"events": ["created", "shutdown_asyncgens"], "closed": True},
         )
 
     def test_reuses_an_async_connection_across_calls(self) -> None:
@@ -809,6 +944,88 @@ atexit.register(cleanup)
             },
         )
 
+    def test_drains_request_tasks_created_after_a_factory_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "replacement-factory-cleanup.json"
+            source = """
+import asyncio
+import atexit
+import json
+import threading
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+executor_release = threading.Event()
+request_task = None
+factory_calls = []
+
+async def provider_work():
+    await asyncio.Future()
+
+provider_task = loop.create_task(provider_work())
+loop.run_until_complete(asyncio.sleep(0))
+
+def replacement_factory(task_loop, coroutine, **kwargs):
+    factory_calls.append(getattr(coroutine, "__qualname__", type(coroutine).__qualname__))
+    return asyncio.Task(coroutine, loop=task_loop, **kwargs)
+
+async def background():
+    try:
+        await loop.run_in_executor(None, executor_release.wait)
+    finally:
+        executor_release.set()
+
+async def call_api(prompt, options, context):
+    global request_task
+    loop.set_task_factory(replacement_factory)
+    request_task = asyncio.create_task(background())
+    await asyncio.sleep(0)
+    return {"output": prompt, "request_pending": not request_task.done()}
+
+def cleanup():
+    state = {
+        "registered": asyncio.get_event_loop() is loop,
+        "open": not loop.is_closed(),
+        "request_cancelled": request_task.cancelled(),
+        "executor_released": executor_release.is_set(),
+        "provider_pending": not provider_task.done(),
+        "factory_preserved": loop.get_task_factory() is replacement_factory,
+        "factory_saw_background": "background" in factory_calls,
+        "create_task_restored": "create_task" not in vars(loop),
+    }
+    try:
+        provider_task.cancel()
+        loop.run_until_complete(asyncio.gather(provider_task, return_exceptions=True))
+        loop.run_until_complete(loop.shutdown_default_executor())
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+
+atexit.register(cleanup)
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["start"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "start", "request_pending": True}}],
+        )
+        self.assertEqual(
+            state,
+            {
+                "registered": True,
+                "open": True,
+                "request_cancelled": True,
+                "executor_released": True,
+                "provider_pending": True,
+                "factory_preserved": True,
+                "factory_saw_background": True,
+                "create_task_restored": True,
+            },
+        )
+
     def test_preserves_loop_registered_during_a_sync_handler(self) -> None:
         for async_before, async_after, expected_worker_closed in (
             (False, False, None),
@@ -917,13 +1134,20 @@ from pathlib import Path
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
 factory_calls = []
+create_task_calls = []
+original_create_task = loop.create_task
 
 def replacement_factory(task_loop, coroutine, **kwargs):
     factory_calls.append(getattr(coroutine, "__qualname__", type(coroutine).__qualname__))
     return asyncio.Task(coroutine, loop=task_loop, **kwargs)
 
+def replacement_create_task(coroutine, **kwargs):
+    create_task_calls.append(getattr(coroutine, "__qualname__", type(coroutine).__qualname__))
+    return original_create_task(coroutine, **kwargs)
+
 async def call_api(prompt, options, context):
     loop.set_task_factory(replacement_factory)
+    loop.create_task = replacement_create_task
     await asyncio.sleep(0)
     return {"output": prompt}
 
@@ -932,6 +1156,8 @@ def cleanup():
         "registered": asyncio.get_event_loop() is loop,
         "factory_preserved": loop.get_task_factory() is replacement_factory,
         "factory_delegated": "call_api" in factory_calls,
+        "create_task_preserved": loop.create_task is replacement_create_task,
+        "create_task_delegated": "call_api" in create_task_calls,
         "open": not loop.is_closed(),
     }
     loop.close()
@@ -955,6 +1181,8 @@ atexit.register(cleanup)
                 "registered": True,
                 "factory_preserved": True,
                 "factory_delegated": True,
+                "create_task_preserved": True,
+                "create_task_delegated": True,
                 "open": True,
             },
         )
