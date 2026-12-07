@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
+import { loadApiProvider } from '../../../src/providers';
 import { AnthropicManagedAgentsProvider } from '../../../src/providers/anthropic/managedAgents';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 
@@ -70,6 +71,23 @@ const sse =
 
 function setup(
   config: object = { agent_id: 'agent_existing', environment_id: 'env_existing' },
+  events?: object[],
+  overrides?: Record<string, Handler | Handler[]>,
+) {
+  const provider = new AnthropicManagedAgentsProvider({ config: { apiKey: API_KEY, ...config } });
+  return serveSession(provider, events, overrides);
+}
+
+async function loadManagedAgent(providerPath: string, config: object) {
+  const provider = await loadApiProvider(providerPath, {
+    options: { config: { apiKey: API_KEY, ...config } },
+  });
+  assert.instanceOf(provider, AnthropicManagedAgentsProvider);
+  return serveSession(provider);
+}
+
+function serveSession(
+  provider: AnthropicManagedAgentsProvider,
   events: object[] = [message('answer'), idle()],
   overrides: Record<string, Handler | Handler[]> = {},
 ) {
@@ -113,7 +131,6 @@ function setup(
         ])
       : response;
   };
-  const provider = new AnthropicManagedAgentsProvider({ config: { apiKey: API_KEY, ...config } });
   provider.anthropic = new Anthropic({ apiKey: API_KEY, baseURL: 'https://api.test', fetch });
   const sent = (type: string) =>
     calls.filter((call) => call.body?.events?.[0]?.type === type).map((call) => call.body);
@@ -138,15 +155,27 @@ describe('AnthropicManagedAgentsProvider', () => {
     expect((setup().provider as { cleanup?: unknown }).cleanup).toBeUndefined();
   });
 
-  it('uses the agent id in its provider id', () => {
-    expect(setup().provider.id()).toBe('anthropic:managed-agents:agent_existing');
-    expect(setup({ agent: { name: 'n', model: 'm' }, environment_id: 'e' }).provider.id()).toBe(
-      'anthropic:managed-agents',
+  it('starts a session with the agent in the provider path when config names another agent', async () => {
+    const { provider, calls } = await loadManagedAgent('anthropic:managed-agents:agent-path', {
+      agent_id: 'agent-config',
+      environment_id: 'env-test',
+    });
+    expect(provider.id()).toBe('anthropic:managed-agents:agent-path');
+    expect((await provider.callApi('question')).output).toBe('answer');
+    expect(calls[0]).toMatchObject({
+      route: 'POST /v1/sessions',
+      body: { agent: 'agent-path', environment_id: 'env-test' },
+    });
+  });
+
+  it('rejects an unknown managed agent subtype', async () => {
+    await expect(loadApiProvider('anthropic:managed-agents-unknown')).rejects.toThrow(
+      'Unknown Anthropic model type or model name: managed-agents-unknown',
     );
   });
 
-  it('runs a session on an existing agent and archives only the session', async () => {
-    const { provider, routes, calls, sent } = setup({
+  it('runs a session on the configured agent and archives only the session', async () => {
+    const { provider, routes, calls, sent } = await loadManagedAgent('anthropic:managed-agents', {
       agent_id: 'agent_existing',
       agent_version: 3,
       environment_id: 'env_existing',
@@ -156,6 +185,7 @@ describe('AnthropicManagedAgentsProvider', () => {
       },
     });
 
+    expect(provider.id()).toBe('anthropic:managed-agents:agent_existing');
     const response = await provider.callApi('What is 17 + 25?');
 
     expect(response.error).toBeUndefined();
@@ -200,7 +230,11 @@ describe('AnthropicManagedAgentsProvider', () => {
   it('creates and archives an inline agent and environment', async () => {
     const agent = { name: 'Verifier', model: 'claude-sonnet-5' };
     const environment = { name: 'Env', config: { type: 'cloud' as const } };
-    const { provider, routes, calls } = setup({ agent, environment });
+    const { provider, routes, calls } = await loadManagedAgent('anthropic:managed-agents', {
+      agent,
+      environment,
+    });
+    expect(provider.id()).toBe('anthropic:managed-agents');
 
     const response = await provider.callApi('prompt');
 
