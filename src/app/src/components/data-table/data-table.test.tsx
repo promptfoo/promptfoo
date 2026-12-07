@@ -416,6 +416,23 @@ it('selects duplicate rows independently without opening them and exposes partia
   expect(onRowClick).toHaveBeenCalledExactlyOnceWith(data[0]);
 });
 
+it('uses the supplied row ID in controlled selection updates', async () => {
+  const evalId = 'eval-2026-12-06T18:00:00';
+  const onRowSelectionChange = vi.fn();
+  render(
+    <DataTable
+      columns={columns}
+      data={[data[0]]}
+      enableRowSelection
+      rowSelection={{}}
+      getRowId={() => evalId}
+      onRowSelectionChange={onRowSelectionChange}
+    />,
+  );
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select row' }));
+  expect(onRowSelectionChange).toHaveBeenCalledExactlyOnceWith({ [evalId]: true });
+});
+
 const details = (record: Row<RecordRow>) => 'Details for ' + record.original.name;
 
 it('discloses multiple eligible rows from the row and its keyboard-accessible control', async () => {

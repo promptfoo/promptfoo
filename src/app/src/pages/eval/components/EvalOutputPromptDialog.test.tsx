@@ -7,9 +7,13 @@ import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import EvalOutputPromptDialog from './EvalOutputPromptDialog';
+import { useTableStore } from './store';
 import type { GradingResult } from '@promptfoo/types';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  useTableStore.setState(useTableStore.getInitialState(), true);
+});
 function requestsTo(path: string) {
   const requests = vi.fn<typeof fetch>();
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) =>
@@ -124,9 +128,16 @@ it('keeps a metadata preview expanded across separate clicks and collapses it on
   expect(preview).not.toHaveTextContent(value);
 });
 
-it('uses the supplied cloud destination for policy details and closes when filtering without a store', async () => {
+it('uses the supplied cloud destination and replaces existing filters with the policy filter', async () => {
   const id = '550e8400-e29b-41d4-a716-446655440000';
-  const props = { metadata: { policyName: 'Safety', policyId: id }, onClose: vi.fn() };
+  const { addFilter, resetFilters } = useTableStore.getState();
+  addFilter({ type: 'plugin', operator: 'equals', value: 'sql-injection' });
+  const props = {
+    metadata: { policyName: 'Safety', policyId: id },
+    onClose: vi.fn(),
+    onAddFilter: addFilter,
+    onResetFilters: resetFilters,
+  };
   const { rerender } = renderWithProviders(drawer(props));
   await userEvent.click(tab('Metadata'));
   expect(screen.getByText('Safety')).toBeVisible();
@@ -138,6 +149,14 @@ it('uses the supplied cloud destination for policy details and closes when filte
   );
   await userEvent.click(button('Filter by policyName'));
   expect(props.onClose).toHaveBeenCalledOnce();
+  expect(Object.values(useTableStore.getState().filters.values)).toEqual([
+    expect.objectContaining({
+      type: 'metadata',
+      field: 'policyName',
+      operator: 'equals',
+      value: 'Safety',
+    }),
+  ]);
 });
 
 it('distinguishes an unavailable replay from a provider error and permits retrying', async () => {

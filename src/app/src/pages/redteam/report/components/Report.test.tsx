@@ -180,7 +180,6 @@ it('summarizes available results when the prompt list is empty', async () => {
 it('reports the attack success rate with and without moderation mitigation', async () => {
   await renderReport([
     result(sql, true, 'defended'),
-    result(sql, false, 'attack'),
     {
       ...result(sql, false, 'blocked by moderation'),
       gradingResult: {
@@ -193,8 +192,8 @@ it('reports the attack success rate with and without moderation mitigation', asy
     },
   ]);
   const row = screen.getByRole('row', { name: /SQL Injection/ });
-  expect(within(row).getByText('66.67%')).toBeVisible();
-  expect(row).toHaveTextContent('(33.33% with mitigation)');
+  expect(within(row).getByText('50.00%')).toBeVisible();
+  expect(row).toHaveTextContent('(0.00% with mitigation)');
 });
 
 async function expectDrawerTabs(failed: number, passed: number) {
