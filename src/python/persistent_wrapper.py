@@ -380,7 +380,8 @@ def main():
         _read_commands(user_module, function_name)
     finally:
         try:
-            _worker_loop.run_until_complete(_shutdown_async_work())
+            if not _worker_loop.is_closed():
+                _worker_loop.run_until_complete(_shutdown_async_work())
         finally:
             _worker_loop.close()
             _worker_loop = None

@@ -90,6 +90,42 @@ async def call_api(prompt, options, context):
             ],
         )
 
+    def test_preserves_pending_import_time_state_for_async_providers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            results = self.run_worker(
+                Path(temp),
+                """
+import asyncio
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+future = loop.create_future()
+loop.call_soon(future.set_result, "import-time result")
+async def call_api(prompt, options, context):
+    return {"output": await future}
+""",
+                ["first", "second"],
+            )
+        self.assertEqual(
+            results,
+            [{"type": "result", "data": {"output": "import-time result"}}] * 2,
+        )
+
+    def test_sync_provider_can_close_its_own_loop_before_shutdown(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            results = self.run_worker(
+                Path(temp),
+                """
+import asyncio
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+def call_api(prompt, options, context):
+    asyncio.get_event_loop().close()
+    return {"output": "closed"}
+""",
+                ["close"],
+            )
+        self.assertEqual(results, [{"type": "result", "data": {"output": "closed"}}])
+
     def test_registers_the_loop_for_subprocess_providers(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             results = self.run_worker(
