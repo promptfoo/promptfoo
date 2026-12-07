@@ -17,4 +17,4 @@ Review every referenced script and glob before running. Prompt functions and dyn
 npm run local -- eval -c examples/config-custom-prompt-function/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-These flags disable Promptfoo sharing, caching, and result writing for the run; they do not restrict what trusted scripts can do.
+These flags disable Promptfoo sharing, caching, and writes to the eval database for the run; they do not restrict what trusted scripts can do.

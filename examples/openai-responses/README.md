@@ -35,6 +35,6 @@ After verifying model access, setting an approved OpenAI credential, and authori
 npm run local -- eval -c examples/openai-responses/bounded.yaml --no-share --no-cache --no-write
 ```
 
-This makes one logical paid target attempt and uses no model grader; retries may change HTTP request counts. The flags disable Promptfoo sharing, caching, and result writing for this run, but do not change OpenAI's retention practices.
+This makes one logical paid target attempt and uses no model grader; retries may change HTTP request counts. The flags disable Promptfoo sharing, caching, and writes to the eval database for this run, but do not change OpenAI's retention practices.
 
 Web search tools, remote MCP servers, and callback code have distinct effects and destinations. Review each file before enabling it: a function-call proposal is not proof of execution, a callback is trusted local code, a remote MCP call sends arguments to the selected server, and hosted search may send query content to search infrastructure. Response text alone cannot establish that a tool ran successfully.

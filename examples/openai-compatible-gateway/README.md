@@ -17,4 +17,4 @@ Before running, replace the placeholder `apiBaseUrl` and model ID, verify the ga
 npm run local -- eval -c examples/openai-compatible-gateway/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-The gateway receives the prompt and bearer token; an upstream model may receive the prompt too. The local contains assertion checks only the text `Paris`, not routing or factual reliability. The flags disable Promptfoo sharing, caching, and result writing for this run; they do not change gateway or upstream retention.
+The gateway receives the prompt and bearer token; an upstream model may receive the prompt too. The local contains assertion checks only the text `Paris`, not routing or factual reliability. The flags disable Promptfoo sharing, caching, and writes to the eval database for this run; they do not change gateway or upstream retention.

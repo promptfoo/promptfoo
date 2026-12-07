@@ -14,4 +14,4 @@ After completing those checks, opt in to the six-row hosted evaluation from the 
 npm run local -- eval -c examples/azure/deepseek/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-The flags suppress Promptfoo sharing, caching, and local result writing for this run; they do not change Azure or grader-side retention or billing.
+The flags suppress Promptfoo sharing, caching, and writes to the eval database for this run; they do not change Azure or grader-side retention or billing.

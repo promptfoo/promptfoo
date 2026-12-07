@@ -17,4 +17,4 @@ After installing the repository's reviewed dependencies, run the checked-in conf
 npm run local -- eval -c examples/config-tests-per-prompt/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-The built-in string assertions run locally. `--no-write` disables Promptfoo result writing for this command, and `--no-share` disables Cloud sharing.
+The built-in string assertions run locally. `--no-write` disables writes to the Promptfoo eval database for this command, and `--no-share` disables Cloud sharing.
