@@ -1,7 +1,10 @@
-import { expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+
+import { beforeAll, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 import { getFinalTest } from '../../src/assertions/utils';
 import { evaluate } from '../../src/evaluator';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 
 import type { ApiProvider, Assertion, AssertionOrSet, AssertionSet } from '../../src/types';
@@ -9,6 +12,10 @@ import type { ApiProvider, Assertion, AssertionOrSet, AssertionSet } from '../..
 const id = 'fixture-judge';
 const grade = { pass: true, score: 1, reason: 'Graded by the target' };
 const rubric = { type: 'llm-rubric', value: 'Is an answer' } as const;
+
+beforeAll(async () => {
+  await runDbMigrations();
+});
 
 class Target implements ApiProvider {
   // Like an SDK client, the live target has a cycle and a method on its prototype.
@@ -71,7 +78,8 @@ it.each<[string, AssertionOrSet]>([
     prompts: [{ raw: 'Question', label: 'Question' }],
     tests: [{ assert: [assertion] }],
   };
-  const record = await evaluate(suite, new Eval({}, { persisted: false }), {});
+  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+  await evaluate(suite, record, {});
   const { results } = await record.toEvaluateSummary();
   expect(results).toMatchObject([{ success: true, score: 1, response: { output: 'An answer' } }]);
   expect(target.callApi.mock.calls.map(([, context]) => context?.prompt?.label)).toEqual([
