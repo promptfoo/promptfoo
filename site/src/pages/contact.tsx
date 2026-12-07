@@ -28,7 +28,7 @@ const testimonials = [
     logo: '/img/brands/openai-logo.svg',
     logoAlt: 'OpenAI',
     logoClassName: styles.openaiTestimonialLogo,
-    quote: 'Promptfoo is really powerful. It is faster and more straightforward.',
+    description: 'Build Hours video featuring Promptfoo.',
     source: 'Build Hours',
     cta: 'Watch video',
   },
@@ -37,7 +37,7 @@ const testimonials = [
     logo: '/img/brands/anthropic-logo.svg',
     logoAlt: 'Anthropic',
     logoClassName: styles.anthropicTestimonialLogo,
-    quote: 'A streamlined solution that significantly reduces testing effort.',
+    description: 'Course materials that mention Promptfoo.',
     source: 'Courses',
     cta: 'See course',
   },
@@ -46,7 +46,7 @@ const testimonials = [
     logo: '/img/brands/aws-logo.svg',
     logoAlt: 'AWS',
     logoClassName: styles.awsTestimonialLogo,
-    quote: 'Promptfoo works particularly well with Amazon Bedrock.',
+    description: 'Amazon Bedrock workshop material using Promptfoo.',
     source: 'Workshops',
     cta: 'View workshop',
   },
@@ -87,8 +87,8 @@ function Contact(): React.ReactElement {
               Talk to our AI security team
             </Typography>
             <Typography variant="h6" className={styles.heroSubtitle}>
-              We help security, platform, and ML teams evaluate risk, enforce policy, and ship
-              reliable AI applications.
+              Talk with us about evaluating model behavior and testing the AI applications your team
+              operates.
             </Typography>
           </Box>
 
@@ -99,7 +99,10 @@ function Contact(): React.ReactElement {
                   Request a demo
                 </Typography>
                 <Typography variant="body1" color="text.secondary">
-                  Tell us about your environment and what you want to accomplish.
+                  Tell us what you want to evaluate. Formspark receives the details and message you
+                  submit; Cloudflare Turnstile handles verification. Do not include API keys,
+                  private prompts or outputs, or other sensitive data. See our{' '}
+                  <Link to="/privacy/">privacy policy</Link>.
                 </Typography>
               </Box>
 
@@ -177,7 +180,7 @@ function Contact(): React.ReactElement {
                     <MenuItem value="Enterprise Security">
                       Enterprise Security & Red Teaming
                     </MenuItem>
-                    <MenuItem value="AI Guardrails">AI Guardrails & Compliance</MenuItem>
+                    <MenuItem value="AI Guardrails">AI Guardrails</MenuItem>
                     <MenuItem value="Model Evaluation">Model Evaluation & Testing</MenuItem>
                     <MenuItem value="Custom Solution">Custom Enterprise Solution</MenuItem>
                     <MenuItem value="Other">Other</MenuItem>
@@ -258,57 +261,7 @@ function Contact(): React.ReactElement {
             <Box className={styles.sidebarColumn}>
               <Paper className={styles.sidebarCard} elevation={0}>
                 <Typography variant="h6" sx={{ fontWeight: 600, marginBottom: '1rem' }}>
-                  Trusted by leading teams
-                </Typography>
-                <Box className={styles.logoGrid}>
-                  <Box className={styles.logoItem}>
-                    <img
-                      src="/img/brands/shopify-logo.svg"
-                      alt="Shopify"
-                      className={`${styles.brandLogo} ${styles.shopifyLogo}`}
-                    />
-                  </Box>
-                  <Box className={styles.logoItem}>
-                    <img
-                      src="/img/brands/anthropic-logo.svg"
-                      alt="Anthropic"
-                      className={`${styles.brandLogo} ${styles.anthropicLogo}`}
-                    />
-                  </Box>
-                  <Box className={styles.logoItem}>
-                    <img
-                      src="/img/brands/microsoft-logo.svg"
-                      alt="Microsoft"
-                      className={`${styles.brandLogo} ${styles.microsoftLogo}`}
-                    />
-                  </Box>
-                  <Box className={styles.logoItem}>
-                    <img
-                      src="/img/brands/discord-logo-blue.svg"
-                      alt="Discord"
-                      className={`${styles.brandLogo} ${styles.discordLogo}`}
-                    />
-                  </Box>
-                  <Box className={styles.logoItem}>
-                    <img
-                      src="/img/brands/doordash-logo.svg"
-                      alt="DoorDash"
-                      className={`${styles.brandLogo} ${styles.doordashLogo}`}
-                    />
-                  </Box>
-                  <Box className={styles.logoItem}>
-                    <img
-                      src="/img/brands/carvana-logo.svg"
-                      alt="Carvana"
-                      className={`${styles.brandLogo} ${styles.carvanaLogo}`}
-                    />
-                  </Box>
-                </Box>
-              </Paper>
-
-              <Paper className={styles.sidebarCard} elevation={0}>
-                <Typography variant="h6" sx={{ fontWeight: 600, marginBottom: '1rem' }}>
-                  What users say
+                  Related resources
                 </Typography>
                 <Box className={styles.testimonialList}>
                   {testimonials.map((testimonial) => (
@@ -324,7 +277,7 @@ function Contact(): React.ReactElement {
                         </Typography>
                       </Box>
                       <Typography variant="body2" className={styles.testimonialQuote}>
-                        "{testimonial.quote}"
+                        {testimonial.description}
                       </Typography>
                       <MuiLink
                         href={testimonial.href}
@@ -387,13 +340,13 @@ export default function Page(): React.ReactElement {
   return (
     <Layout
       title="Contact Enterprise Sales"
-      description="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
+      description="Contact Promptfoo about evaluations, red teaming, and guardrails."
     >
       <Head>
         <meta property="og:title" content="Contact Promptfoo" />
         <meta
           property="og:description"
-          content="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
+          content="Contact Promptfoo about evaluations, red teaming, and guardrails."
         />
         <meta property="og:image" content={`${siteUrl}/img/og/contact-og.png`} />
         <meta property="og:image:width" content="1200" />
@@ -404,7 +357,7 @@ export default function Page(): React.ReactElement {
         <meta name="twitter:title" content="Contact Promptfoo" />
         <meta
           name="twitter:description"
-          content="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
+          content="Contact Promptfoo about evaluations, red teaming, and guardrails."
         />
         <meta name="twitter:image" content={`${siteUrl}/img/og/contact-og.png`} />
         <link rel="canonical" href={`${siteUrl}/contact`} />
