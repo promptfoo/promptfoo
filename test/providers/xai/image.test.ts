@@ -106,6 +106,19 @@ describe('xAI image', () => {
     },
   );
 
+  it.each([
+    ['OPENAI_BASE_URL', 'https://openai-proxy.example/v1'],
+    ['OPENAI_API_HOST', 'openai-proxy.example'],
+  ])('keeps the default and regional image requests on xAI when %s is set', async (name, value) => {
+    mockProcessEnv({ [name]: value });
+    await provider(imagine).callApi('Cat');
+    await provider(imagine, { region: 'eu-west-1' }).callApi('Cat');
+    expect(send.mock.calls.map(([req]) => req.url)).toEqual([
+      'https://api.x.ai/v1/images/generations',
+      'https://eu-west-1.api.x.ai/v1/images/generations',
+    ]);
+  });
+
   it('honors the prompt count at the configured proxy and returns all images', async () => {
     send.mockResolvedValueOnce(Response.json({ data: [{ url }, source] }));
     const image = provider(legacy, {
