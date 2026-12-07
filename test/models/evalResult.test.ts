@@ -10,6 +10,11 @@ import EvalResult, {
 } from '../../src/models/evalResult';
 import { WebSocketProvider } from '../../src/providers/websocket';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types';
+import {
+  getCachedStandaloneEvals,
+  getStandaloneEvalCacheKey,
+  setCachedStandaloneEvals,
+} from '../../src/util/standaloneEvalCache';
 import { createCompletedPrompt, createEvaluateResult } from '../factories/eval';
 import { gradingProvidersByRole } from '../factories/provider';
 
@@ -311,13 +316,18 @@ it('writes current linkage on save, updates the same row and removes cleared lin
     createEvaluateResult({ ...linkage, metadata: { source: 'caller' } }),
     { persist: false },
   );
+  const cacheKey = getStandaloneEvalCacheKey();
+  setCachedStandaloneEvals(cacheKey, []);
   await row.save();
+  expect(getCachedStandaloneEvals(cacheKey)).toBeUndefined();
   const id = row.id;
   expect((await reload(row)).toEvaluateResult()).toMatchObject(linkage);
   row.traceId = 'edited';
   row.repeatIndex = 2;
   row.score = 0.4;
+  setCachedStandaloneEvals(cacheKey, []);
   await row.save();
+  expect(getCachedStandaloneEvals(cacheKey)).toBeUndefined();
   await row.save();
   const edits = await EvalResult.findManyByEvalId('edits');
   expect(edits).toHaveLength(1);
