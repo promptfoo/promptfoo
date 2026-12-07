@@ -1046,6 +1046,8 @@ describe('Anthropic utilities', () => {
       '[1, 2, 3]',
       '[{"name":"Ada"},{"name":"Sam"}]',
       '[{"role":"user","content":"sample"},{"score":2}]',
+      '- role: user\n  content: Note: invalid YAML',
+      '- role: user\n  content: sample\n- score: 2',
     ])('sends a prompt without chat structure verbatim: %j', (prompt) => {
       expect(parseMessages(prompt)).toEqual({
         extractedMessages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
