@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import * as evaluatorHelpers from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
@@ -17,6 +18,7 @@ describe('evaluator metrics and scoring', () => {
     await runDbMigrations();
   });
   afterEach(() => {
+    cliState.resume = false;
     vi.restoreAllMocks();
   });
   it('rejects an unsupported formula before calling the provider, even in an unused branch', async () => {
@@ -105,6 +107,64 @@ describe('evaluator metrics and scoring', () => {
       Checks: 2,
       Accuracy_v2: 8,
     });
+  });
+
+  it('resumes columns sharing a label with their own counts and backfills legacy named score weights', async () => {
+    const provider = createMockProvider({ callApi: async (prompt) => ({ output: prompt }) });
+    const suite = {
+      providers: [provider],
+      prompts: [
+        { raw: 'A', label: 'same' },
+        { raw: 'B', label: 'same' },
+      ],
+    };
+    const first = { type: 'equals' as const, value: 'A', metric: 'accuracy' };
+    const firstRow = { assert: [first, { ...first, metric: 'other', weight: 3 }] };
+    const previous = await evaluateSuite({ ...suite, tests: [firstRow] });
+    delete previous.prompts[0].metrics!.namedScoreWeights;
+    delete previous.prompts[1].metrics!.namedScoreWeights!.accuracy;
+    await previous.save();
+    const record = (await Eval.findById(previous.id))!;
+    expect(record.prompts[0].metrics).not.toHaveProperty('namedScoreWeights');
+
+    cliState.resume = true;
+    await evaluate(
+      {
+        ...suite,
+        tests: [
+          firstRow,
+          {
+            threshold: 0.5,
+            assert: [
+              { ...first, weight: 3 },
+              { ...first, value: 'missing', weight: 1 },
+            ],
+          },
+        ],
+      },
+      record,
+      {},
+    );
+
+    const reloaded = (await Eval.findById(record.id))!;
+    expect(provider.callApi).toHaveBeenCalledTimes(4);
+    expect(reloaded.prompts.map(({ raw }) => raw)).toEqual(['A', 'B']);
+    expect(reloaded.prompts.map(({ metrics }) => metrics)).toMatchObject([
+      {
+        testPassCount: 2,
+        testFailCount: 0,
+        namedScores: { accuracy: 4 },
+        namedScoresCount: { accuracy: 3 },
+        namedScoreWeights: { accuracy: 5, other: 1 },
+      },
+      {
+        testPassCount: 0,
+        testFailCount: 2,
+        namedScores: { accuracy: 0 },
+        namedScoresCount: { accuracy: 3 },
+        namedScoreWeights: { accuracy: 5, other: 3 },
+      },
+    ]);
   });
 
   it('provides derived expressions and functions with the count of evaluated rows in their column', async () => {
