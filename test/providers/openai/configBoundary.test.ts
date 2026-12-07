@@ -61,6 +61,35 @@ function reply(endpoint: 'chat' | 'responses', text = 'ok') {
   http.mockResolvedValueOnce(Response.json(data));
 }
 
+it.each([
+  'openai:chat:gpt-4.1',
+  'groq:llama-3.3-70b-versatile',
+  'groq:responses:openai/gpt-oss-120b',
+  'xai:grok-4',
+  'perplexity:sonar',
+  'deepseek:deepseek-chat',
+  'openrouter:openai/gpt-4o',
+  'huggingface:chat:meta-llama/Llama-3.3-70B',
+])('sends the organization only for the OpenAI backend (%s)', async (id) => {
+  vi.stubEnv('OPENAI_ORGANIZATION', 'ambient');
+  const proxy = id.startsWith('openai:') ? 'https://proxy.example/v1' : undefined;
+  for (const organization of [undefined, 'configured']) {
+    const provider = await loadApiProvider(id, {
+      options: { config: { apiKey: 'fixture-key', apiBaseUrl: proxy, organization } },
+    });
+    reply(id.includes(':responses:') ? 'responses' : 'chat');
+    const result = await provider.callApi('prompt');
+    expect(result.output, result.error).toBe('ok');
+    const request = http.mock.lastCall![0];
+    if (proxy) {
+      expect(request.url).toBe(proxy + '/chat/completions');
+    }
+    expect(request.headers.get('openai-organization')).toBe(
+      proxy ? (organization ?? 'ambient') : null,
+    );
+  }
+});
+
 function sent() {
   return http.mock.lastCall![0].json();
 }
