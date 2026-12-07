@@ -54,6 +54,7 @@ _request_finalizer_submit = contextvars.ContextVar(
     "promptfoo_request_finalizer_submit", default=False
 )
 _request_tasks = set()
+_provider_tasks = weakref.WeakSet()
 _request_finalizer_tasks = set()
 _request_executor_futures = set()
 _request_asyncgens = weakref.WeakKeyDictionary()
@@ -314,7 +315,10 @@ def _create_request_task(loop, create_task, coroutine, kwargs):
         )
     )
     if not requested:
-        return create_task(coroutine, **kwargs)
+        task = create_task(coroutine, **kwargs)
+        if isinstance(task, asyncio.Task):
+            _provider_tasks.add(task)
+        return task
 
     finalizing = _request_finalizer_submit.get()
     finalizer_token = _request_finalizer_submit.set(False)
@@ -463,23 +467,33 @@ def _track_request_callbacks(loop):
                     _request_callbacks.pop(handle_ref(), None)
             requested = _request_scope.get()
             if isinstance(task, asyncio.Task):
-                requested = requested or task in _request_tasks
+                requested = task in _request_tasks or (
+                    requested and task not in _provider_tasks
+                )
                 if requested and task not in _request_tasks:
                     # Direct asyncio.Task construction bypasses create_task, but
                     # its own execution Context still records request provenance.
                     _remember_request_task(
                         task, finalizing=_request_finalizer_submit.get()
                     )
-            if not requested:
+            if not requested and not isinstance(task, asyncio.Task):
                 return callback(*args)
-            token = _request_scope.set(True)
+            # A shared explicit Context can be marked by another task while this
+            # wakeup is queued. The task's own provenance takes precedence, also
+            # while it creates descendants or first-iterates generators.
+            token = _request_scope.set(requested)
             finalizer_token = (
                 _request_finalizer_submit.set(False)
                 if isinstance(task, asyncio.Task)
                 else None
             )
             try:
-                with _track_request_asyncgens(loop):
+                tracking = (
+                    _track_request_asyncgens(loop)
+                    if requested
+                    else contextlib.nullcontext()
+                )
+                with tracking:
                     return callback(*args)
             finally:
                 if finalizer_token is not None:
@@ -494,6 +508,8 @@ def _track_request_callbacks(loop):
             else isinstance(context, contextvars.Context)
             and context.get(_request_scope, False)
         )
+        if isinstance(task, asyncio.Task) and task in _provider_tasks:
+            requested = False
         if requested and isinstance(task, asyncio.Task):
             # Cleanup may return before a new Task takes its first step. Its
             # explicitly inherited Context already establishes request ownership.
@@ -546,6 +562,9 @@ def _track_request_callbacks(loop):
 @contextlib.contextmanager
 def _track_request_tasks(loop):
     """Track task creation and execution while preserving provider replacements."""
+    # Snapshot task identities before the request can temporarily mark a Context
+    # shared with provider work. Weak references do not prolong provider lifetimes.
+    _provider_tasks.update(asyncio.all_tasks(loop) - _request_tasks)
     previous_create_task = loop.create_task
 
     def create_task(coroutine, **kwargs):
@@ -648,15 +667,22 @@ async def _shutdown_async_work():
 async def _shutdown_request_work():
     """Drain only request work on a provider-owned loop."""
     loop = asyncio.get_running_loop()
+    # This worker-created root is request cleanup even though it was scheduled
+    # outside a provider call. Its generator closures must retain that provenance.
+    current = asyncio.current_task()
+    _provider_tasks.discard(current)
+    _remember_request_task(current)
     token = _request_scope.set(True)
     try:
         while True:
+            # A generator's finally block may await a request task's cancellation
+            # cleanup. Cancel those tasks before waiting for submitted aclose work.
+            await _cancel_pending_tasks(worker_owned=False)
             if await _drain_request_futures(
                 _request_finalizer_tasks,
                 "Error finalizing a request asynchronous generator",
             ):
                 continue
-            await _cancel_pending_tasks(worker_owned=False)
             if any(
                 task.get_loop() is loop and not task.done()
                 for task in _request_finalizer_tasks.copy()
@@ -946,6 +972,7 @@ def main():
                 _owns_worker_loop = False
                 _provider_loop = None
                 _request_tasks.clear()
+                _provider_tasks.clear()
                 _request_finalizer_tasks.clear()
                 _request_executor_futures.clear()
                 _request_asyncgens.clear()
