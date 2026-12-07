@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import ssl
+import subprocess
 import sys
 import threading
 import types
@@ -14,6 +15,11 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from anyio.abc import ByteStream
 from anyio.streams.tls import TLSAttribute, TLSStream
+
+
+def write_worker_stderr() -> int:
+    """Write enough output to exceed an undrained worker stderr pipe."""
+    return sys.stderr.write("x" * 1024 * 1024)
 
 
 class TlsHostnameTest(unittest.IsolatedAsyncioTestCase):
@@ -81,6 +87,28 @@ class ChatEndpoint(BaseHTTPRequestHandler):
 
     def log_message(self, *_args):
         pass
+
+
+class ProcessPoolTest(unittest.TestCase):
+    def test_worker_stderr_does_not_block_results(self) -> None:
+        # Bound regressions: an undrained stderr pipe otherwise blocks indefinitely.
+        worker_script = "\n".join(
+            [
+                "import sys",
+                "sys.path.insert(0, sys.argv[1])",
+                "import anyio",
+                "from anyio import to_process",
+                "from dependencies_test import write_worker_stderr",
+                "assert anyio.run(to_process.run_sync, write_worker_stderr) == 1024 * 1024",
+            ]
+        )
+        subprocess.run(
+            [sys.executable, "-c", worker_script, str(Path(__file__).parent.resolve())],
+            cwd=Path(__file__).parent,
+            check=True,
+            capture_output=True,
+            timeout=15,
+        )
 
 
 class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
