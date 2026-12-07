@@ -223,18 +223,22 @@ it('maps the legacy limit for Qwen distilled from R1 and restores it for the ret
   expect(llamaBody).not.toHaveProperty('reasoning_effort');
 });
 
-it('prefers the explicit completion limit when passthrough selects Qwen', async () => {
+it.each([
+  [4096, {}, 4096],
+  [0, {}, 0],
+  [4096, { max_completion_tokens: 512 }, 512],
+] as const)('applies Qwen limit %i with override %j', async (limit, override, expected) => {
   const provider = await load('groq:llama-3.3-70b-versatile', {
     max_tokens: 2048,
-    max_completion_tokens: 4096,
+    max_completion_tokens: limit,
     reasoning_effort: 'none',
-    passthrough: { model: qwen },
+    passthrough: { model: qwen, ...override },
   });
   await provider.callApi('hello');
   const body = await sent().json();
   expect(body).toMatchObject({
     model: qwen,
-    max_completion_tokens: 4096,
+    max_completion_tokens: expected,
     reasoning_effort: 'none',
   });
   expect(body).not.toHaveProperty('max_tokens');

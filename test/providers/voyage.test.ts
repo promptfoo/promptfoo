@@ -18,6 +18,7 @@ const providerEnv = {
   VOYAGE_API_BASE_URL: 'https://provider.example/v1',
   CUSTOM_VOYAGE_KEY: 'provider-custom',
 };
+const nativeEnv = { VOYAGE_API_KEY: 'provider-default' };
 const named = { apiKeyEnvar: 'CUSTOM_VOYAGE_KEY' };
 const explicit = {
   ...named,
@@ -38,9 +39,10 @@ describe('Voyage embeddings', () => {
     { env: providerEnv, host: 'provider.example', key: 'provider-key' },
     { host: 'suite.example', key: 'suite-key' },
     { config: named, env: providerEnv, host: 'provider.example', key: 'provider-custom' },
+    { config: named, env: nativeEnv, host: 'suite.example', key: 'suite-custom' },
     {
       config: named,
-      env: { VOYAGE_API_KEY: 'provider-default' },
+      env: nativeEnv,
       suite: { VOYAGE_API_KEY: 'suite-default' },
       host: 'api.voyageai.com',
       key: 'ambient-custom',
