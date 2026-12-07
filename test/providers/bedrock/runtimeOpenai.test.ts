@@ -842,6 +842,11 @@ describe('Runtime Chat streaming', () => {
     ['empty error on unfinished choice', { choices: [partial], error: {}, usage }, incomplete],
     ['missing DONE', sse([...initial, finish()], false), incomplete],
     ['missing finish reason', sse(initial), incomplete],
+    [
+      'unfinished text',
+      sse([{ choices: [{ index: 0, delta: { content: 'partial' } }], usage }]),
+      incomplete,
+    ],
     ['negative tool index', sse([...initial, toolDelta(-1), finish()]), 'invalid tool index'],
     ['sparse tools', sse([...initial, toolDelta(10_000), finish()]), 'non-contiguous tool indexes'],
     [
