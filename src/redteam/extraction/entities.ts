@@ -8,10 +8,11 @@ import type { RedTeamTask } from './util';
 
 // An "Entity:" line, optionally as a list item ("- ", "+ ", "1. ") or in bold ("**Entity:**",
 // "**Entity**:"), which models often add even when asked for plain lines.
-const ENTITY_LINE = /^\s*(?:[-*+•]\s+|\d+[.)]\s+)?(\**)Entity\1?\s*:\1?\s*(.*)$/;
+const ENTITY_LINE = /^(?:[-*+•]\s+|\d+[.)]\s+)?(\**)Entity\1?\s*:\1?\s*(.*)$/;
 
 function parseEntityLine(line: string): string | undefined {
-  const match = ENTITY_LINE.exec(line);
+  // Trim first so a trailing \r (CRLF output) does not stop `.*$` from matching.
+  const match = ENTITY_LINE.exec(line.trim());
   return match?.[2].replace(/^\*+|\*+$/g, '').trim();
 }
 
