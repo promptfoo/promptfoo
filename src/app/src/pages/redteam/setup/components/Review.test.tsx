@@ -5,7 +5,7 @@ import { getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
 import { captureDownloads } from '@app/tests/downloads';
 import { useTestTimers } from '@app/tests/timers';
 import { renderWithProviders } from '@app/utils/testutils';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { load } from 'js-yaml';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -119,8 +119,10 @@ describe('Review configuration', () => {
       'Help members access their own statements. Only disclose statements for the member whose account has been verified.';
     loadConfig({ purpose });
     render(review());
-    await user.click(button(/Application Details/));
-    await user.click(button('Application Details'));
+    const details = button(/Application Details/);
+    await user.click(details);
+    const panel = document.getElementById(details.getAttribute('aria-controls')!)!;
+    await user.click(within(panel).getByRole('button', { name: 'Application Details' }));
     expect(screen.getByText(purpose)).toBeVisible();
   });
 

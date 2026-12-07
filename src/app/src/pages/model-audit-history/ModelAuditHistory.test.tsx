@@ -16,7 +16,7 @@ vi.mock('@app/utils/api');
 afterEach(resetViewer);
 const history = '/model-audits';
 const list = (url: string) => listQuery(url)?.sort === 'createdAt';
-const clean = savedScan();
+const clean = savedScan({ totalChecks: 7, passedChecks: 7 });
 const failed = savedScan({
   id: 'scan-abc-2025-12-06T10:30:45',
   name: 'Parser scan',
@@ -27,9 +27,15 @@ const failed = savedScan({
   results: { ...clean.results, failed_checks: 1 },
 });
 
-it('opens the selected scan from its history row, including failures without individual issues', async () => {
+it('distinguishes complete, incomplete and failed scans and opens a failure without issue rows', async () => {
+  const scans = [
+    clean,
+    savedScan({ id: 'empty', name: 'Empty', totalChecks: 0, passedChecks: 0 }),
+    savedScan({ id: 'partial', name: 'Partial', totalChecks: 7, passedChecks: 4 }),
+    failed,
+  ];
   mockCallApiRoutes([
-    { path: list, response: { scans: [clean, failed], total: 2 }, repeat: true },
+    { path: list, response: { scans, total: scans.length }, repeat: true },
     {
       path: (url) => decodeURIComponent(url) === `/model-audit/scans/${failed.id}`,
       response: failed,
@@ -37,6 +43,8 @@ it('opens the selected scan from its history row, including failures without ind
   ]);
   const { user, router } = openViewer(history);
   expect(await screen.findByRole('row', { name: /Weights/ })).toHaveTextContent('Clean');
+  expect(screen.getByRole('row', { name: /Empty/ })).toHaveTextContent('Incomplete');
+  expect(screen.getByRole('row', { name: /Partial/ })).toHaveTextContent('Incomplete');
   const row = screen.getByRole('row', { name: /Parser scan/ });
   expect(row).toHaveTextContent('Issues Found');
   expect(row).toHaveTextContent(/6\s*\/\s*7/);
