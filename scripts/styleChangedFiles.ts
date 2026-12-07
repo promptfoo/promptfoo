@@ -1,5 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { lstatSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const diff = execFileSync(
@@ -34,7 +35,11 @@ function runOnChangedFiles(cli: string, args: string[], extensions: RegExp) {
   // Leave room for the executable in the Windows command line.
   let batch: string[] = [];
   let length = 0;
-  for (const file of changedFiles.filter((name) => extensions.test(name))) {
+  for (const file of changedFiles) {
+    // Prettier interprets missing literal paths from sparse checkouts as globs.
+    if (!extensions.test(file) || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+      continue;
+    }
     const size = file.length + 3; // Quotes and a space
     if (batch.length && length + size > 24_000) {
       write(batch);

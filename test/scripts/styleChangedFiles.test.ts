@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -83,9 +83,12 @@ it('rejects malformed Git filenames before editing any files', () => {
   expect(read('changed.ts')).toBe(source);
 });
 
-it('leaves a YAML-only diff alone during lint and formats it with Prettier', () => {
+it('formats only the changed YAML file present in a sparse checkout', () => {
   const file = 'notes [draft].yaml';
-  stage({ [file]: yaml });
+  const omitted = '[u]ntouched.yml';
+  stage({ [file]: yaml, [omitted]: yaml });
+  git('sparse-checkout', 'set', '--no-cone', '/notes*', '/untouched.yml');
+  expect(existsSync(path.join(cwd, omitted))).toBe(false);
   run('lint');
   expect(read(file)).toBe(yaml);
   run('format');
