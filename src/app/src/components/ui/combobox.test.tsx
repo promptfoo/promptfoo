@@ -111,6 +111,16 @@ it('distinguishes keyboard highlight from selection in custom options and stops 
   expect(field).toHaveValue('Spanish');
 });
 
+it('commits the option highlighted by the pointer when Enter is pressed', async () => {
+  const { user, field, onChange } = setup();
+  await user.click(field);
+  await user.keyboard('{ArrowDown}');
+  await user.hover(screen.getByRole('option', { name: 'Spanish' }));
+  await user.keyboard('{Enter}');
+  expect(onChange).toHaveBeenCalledWith('es');
+  expect(field).toHaveValue('Spanish');
+});
+
 it('updates the display for external replacements and has no dropdown without options', async () => {
   const onChange = vi.fn();
   const { rerender } = render(<Combobox options={options} value="de" onChange={onChange} />);

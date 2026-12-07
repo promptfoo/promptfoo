@@ -280,7 +280,7 @@ it.each([
 
 it('resumes remotely with deny-by-default tools and keeps local credentials private', async () => {
   const result = await provider(
-    { baseUrl, session_id: 'external', permission: {}, tools: {} },
+    { baseUrl, session_id: 'external' },
     { OPENCODE_SERVER_PASSWORD: 'private' },
   ).callApi('hello');
   expect(result).toMatchObject({ output: 'ok', sessionId: 'external' });
