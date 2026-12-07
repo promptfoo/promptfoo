@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../src/cache';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearCache } from '../../src/cache';
 import { createCloudflareGatewayProvider } from '../../src/providers/cloudflare-gateway';
 import { loadApiProvider, loadApiProviders } from '../../src/providers/index';
 import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 import { installTracerSpy } from './openai/tracing';
 
 const http = mockHttp('CLOUDFLARE_');
@@ -210,40 +211,59 @@ it('reports a transport failure on the Mistral route', async () => {
   expect((await provider.callApi('Question')).error).toContain('Fixture upstream failure');
 });
 
-it('isolates Anthropic headers while retaining the response cache', async () => {
-  mockProcessEnv({
-    ANTHROPIC_CUSTOM_HEADERS:
-      'Authorization: Bearer host-secret\nX-Host-Secret: host-secret\nX-API-Key: host-key',
-  });
-  const provider = createCloudflareGatewayProvider(anthropic, {
-    config: { ...gateway, apiKey: 'upstream-key' },
-    env: {
-      ANTHROPIC_CUSTOM_HEADERS:
-        'authorization: Bearer scoped-secret\nX-Scoped-Secret: scoped-secret\nx-api-key: scoped-key',
-    },
-  });
-  http.mockResolvedValueOnce(Response.json(anthropicReply));
-  const wasEnabled = isCacheEnabled();
-  enableCache();
-  try {
-    expect((await provider.callApi('Same prompt')).output).toBe('Anthropic response');
-    const headers = http.mock.calls[0][0].headers;
-    expect(headers.has('authorization')).toBe(false);
-    expect(headers.has('x-host-secret')).toBe(false);
-    expect(headers.has('x-scoped-secret')).toBe(false);
-    expect(headers.get('x-api-key')).toBe('upstream-key');
+const credentials = [
+  { source: 'config', apiKey: 'configured-key', expectedKey: 'configured-key' },
+  { source: 'provider environment', apiKey: undefined, expectedKey: 'scoped-key' },
+];
 
-    expect(await provider.callApi('Same prompt')).toMatchObject({
-      cached: true,
-      output: 'Anthropic response',
+describe.each(credentials)(
+  'Cloudflare Gateway credentials for Claude from $source',
+  ({ apiKey, expectedKey }) => {
+    const id = 'cloudflare-gateway:anthropic:claude-sonnet-4-20250514';
+    const options = {
+      config: { ...gateway, apiKey },
+      env: {
+        ANTHROPIC_API_KEY: 'scoped-key',
+        ANTHROPIC_CUSTOM_HEADERS:
+          'authorization: Bearer scoped-secret\nX-Scoped-Secret: scoped-secret\nx-api-key: scoped-header-key',
+      },
+    };
+
+    it('serializes the Claude identity without credentials', () => {
+      const provider = createCloudflareGatewayProvider(id, options);
+      expect(provider.id()).toBe(id);
+      const serialized = JSON.stringify(provider);
+      expect(serialized).not.toContain(expectedKey);
+      const json = JSON.parse(serialized);
+      expect(json.provider).toBe('cloudflare-gateway');
+      expect(json.underlyingProvider).toBe('anthropic');
+      expect(json.model).toBe('claude-sonnet-4-20250514');
     });
-    expect(http).toHaveBeenCalledOnce();
-  } finally {
-    if (!wasEnabled) {
-      disableCache();
-    }
-  }
-});
+
+    it('does not forward scoped Anthropic gateway credentials to Cloudflare', async () => {
+      mockProcessEnv({
+        ANTHROPIC_API_KEY: 'ambient-key',
+        ANTHROPIC_CUSTOM_HEADERS:
+          'Authorization: Bearer host-secret\nX-Host-Secret: host-secret\nX-API-Key: host-header-key',
+      });
+      const provider = createCloudflareGatewayProvider(id, options);
+      http.mockResolvedValueOnce(Response.json(anthropicReply));
+      await withCompletedCache(async () => {
+        expect((await provider.callApi('Same prompt')).output).toBe('Anthropic response');
+        expect(await provider.callApi('Same prompt')).toMatchObject({
+          cached: true,
+          output: 'Anthropic response',
+        });
+      });
+      expect(http).toHaveBeenCalledOnce();
+      const headers = http.mock.calls[0][0].headers;
+      expect(headers.has('authorization')).toBe(false);
+      expect(headers.has('x-host-secret')).toBe(false);
+      expect(headers.has('x-scoped-secret')).toBe(false);
+      expect(headers.get('x-api-key')).toBe(expectedKey);
+    });
+  },
+);
 
 it('keeps future Claude thinking and sampling rules through the Anthropic gateway', async () => {
   const spans = installTracerSpy();
@@ -298,17 +318,17 @@ it.each([
   expect(request.headers.get('api-key')).toBe('azure-key');
 });
 
-it.each(['openai', 'anthropic'])('serializes the %s identity without its API key', (vendor) => {
-  const provider = createCloudflareGatewayProvider(`cloudflare-gateway:${vendor}:test-model`, {
+it('serializes the OpenAI identity without its API key', () => {
+  const provider = createCloudflareGatewayProvider(chat, {
     config: { ...gateway, apiKey: 'upstream-secret' },
   });
-  expect(provider.id()).toBe(`cloudflare-gateway:${vendor}:test-model`);
+  expect(provider.id()).toBe(chat);
   const json = JSON.stringify(provider);
   expect(json).not.toContain('upstream-secret');
   expect(JSON.parse(json)).toMatchObject({
     provider: 'cloudflare-gateway',
-    underlyingProvider: vendor,
-    model: 'test-model',
+    underlyingProvider: 'openai',
+    model: 'gpt-4o',
   });
 });
 
