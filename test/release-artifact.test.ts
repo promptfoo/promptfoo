@@ -314,7 +314,10 @@ describe('exact artifact release', () => {
       ['build-npm-backfill', true],
       ['build-npm-backfill', false],
     ] as const) {
-      writeManifest(root, { ...manifest, scripts: modern ? scripts : {} });
+      const fixtureScripts = modern
+        ? scripts
+        : Object.fromEntries(Object.entries(scripts).filter(([name]) => name !== 'package:pack'));
+      writeManifest(root, { ...manifest, scripts: fixtureScripts });
       fs.writeFileSync(path.join(root, 'args'), '');
       fs.writeFileSync(env.GITHUB_OUTPUT, '');
       const pack = shellStep(workflow.jobs[job], 'Pack npm package');
