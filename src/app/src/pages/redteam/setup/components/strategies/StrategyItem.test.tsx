@@ -203,7 +203,7 @@ describe('StrategyItem', () => {
         onConfigClick: mockOnConfigClick,
       });
 
-      await user.hover(screen.getByText('ENTERPRISE'));
+      await user.hover(screen.getByText('Enterprise'));
 
       const enterpriseTooltips = await screen.findAllByText(
         'This strategy is available in Promptfoo Enterprise',
