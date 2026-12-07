@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { Command } from 'commander';
+import ora from 'ora';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import { codeScansCommand } from '../../../src/codeScan';
@@ -13,6 +14,7 @@ import * as gitDiff from '../../../src/codeScan/git/diff';
 import * as diffs from '../../../src/codeScan/git/diffProcessor';
 import * as filesystem from '../../../src/codeScan/mcp/filesystem';
 import { executeScan, type ScanOptions } from '../../../src/codeScan/scanner';
+import * as output from '../../../src/codeScan/scanner/output';
 import logger, { getLogLevel, setLogLevel } from '../../../src/logger';
 import * as time from '../../../src/util/time';
 import { mockProcessEnv } from '../../util/utils';
@@ -49,6 +51,12 @@ let priorHandlers: Set<unknown>;
 
 function scanHandlers(signal: NodeJS.Signals) {
   return process.listeners(signal).filter((handler) => !priorHandlers.has(handler));
+}
+
+function pendingOutcomes() {
+  return ['agent:complete', 'agent:error', 'agent:cancelled'].filter(
+    (event) => socket.listenerCount(event) > 0,
+  );
 }
 
 beforeAll(async () => {
@@ -139,11 +147,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   child?.kill();
-  for (const signal of signals) {
-    for (const handler of scanHandlers(signal)) {
-      process.off(signal, handler);
-    }
-  }
+  vi.useRealTimers();
   restoreEnv();
   vi.restoreAllMocks();
   process.exitCode = initialExit;
@@ -160,6 +164,8 @@ afterAll(async () => {
 
 async function scan(options: ScanOptions = {}) {
   await executeScan(repo, { diffsOnly: true, format: 'json', ...options });
+  expect(signals.flatMap(scanHandlers)).toEqual([]);
+  expect(pendingOutcomes()).toEqual([]);
   expect(getLogLevel()).toBe('debug');
 }
 
@@ -512,11 +518,37 @@ describe('request lifecycle', () => {
 
   it('allows six capacity retries and one MCP timeout in the same scan', async () => {
     errors.push(capacity, capacity, timeout, capacity, capacity, capacity, capacity);
-    const backoff = vi.spyOn(time, 'sleepWithAbort').mockResolvedValue(undefined);
+    const listenersDuringBackoff: string[][] = [];
+    vi.spyOn(time, 'sleepWithAbort').mockImplementation(async () => {
+      listenersDuringBackoff.push(pendingOutcomes());
+    });
     await scan();
     expect(result()).toEqual(clear);
     expect(submit).toHaveBeenCalledTimes(8);
-    expect(backoff).toHaveBeenCalledTimes(7);
+    expect(listenersDuringBackoff).toEqual(Array(7).fill([]));
+  });
+
+  it('clears the heartbeat when a request finishes during a pulse', async () => {
+    const spinner = ora({ isEnabled: false });
+    vi.spyOn(output, 'createSpinner').mockReturnValue(spinner);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    submit.mockImplementation(() => {
+      vi.advanceTimersByTime(8000);
+      socket.emit('agent:complete', clear);
+    });
+    await scan();
+    expect(result()).toEqual(clear);
+    expect(spinner.text).toBe('Still scanning...');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('releases request listeners when submission throws', async () => {
+    submit.mockImplementation(() => {
+      throw new Error('submission failed');
+    });
+    await scan();
+    expect(console.error).toHaveBeenCalledWith('Scan failed: submission failed');
+    await exit(1);
   });
 
   it.each([
