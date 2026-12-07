@@ -909,12 +909,17 @@ describe('suite environment loading', () => {
     const assertions = path.join(tempDir, 'assertions.yaml');
     const modelOutputs = path.join(tempDir, 'outputs.json');
     fs.writeFileSync(assertions, '- type: contains\n  value: blue');
-    fs.writeFileSync(modelOutputs, JSON.stringify(['blue sky']));
+    fs.writeFileSync(
+      modelOutputs,
+      JSON.stringify(['blue sky', { output: 'blue sea', tags: ['a', 'b'] }]),
+    );
 
     const { testSuite } = await resolveConfigs({ assertions, modelOutputs }, {});
 
+    const assert = [{ type: 'contains', value: 'blue' }];
     expect(testSuite.tests).toMatchObject([
-      { vars: { output: 'blue sky' }, assert: [{ type: 'contains', value: 'blue' }] },
+      { vars: { output: 'blue sky' }, assert },
+      { vars: { output: 'blue sea', tags: 'a, b' }, assert },
     ]);
   });
 

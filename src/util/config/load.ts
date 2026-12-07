@@ -1001,20 +1001,10 @@ async function resolveLoadedConfig(
     const assertions = await readAssertions(cmdObj.assertions);
     fileConfig.prompts = ['{{output}}'];
     fileConfig.providers = ['echo'];
-    fileConfig.tests = modelOutputs.map((output) => {
-      if (typeof output === 'string') {
-        return {
-          vars: {
-            output,
-          },
-          assert: assertions,
-        };
-      }
+    fileConfig.tests = modelOutputs.map((entry) => {
+      const { output, tags } = typeof entry === 'string' ? { output: entry } : entry;
       return {
-        vars: {
-          output: output.output,
-          ...(output.tags === undefined ? {} : { tags: output.tags.join(', ') }),
-        },
+        vars: tags === undefined ? { output } : { output, tags: tags.join(', ') },
         assert: assertions,
       };
     });
