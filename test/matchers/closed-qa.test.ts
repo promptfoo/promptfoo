@@ -57,6 +57,17 @@ it.each([
   },
 );
 
+it('treats a missing closed-QA verdict as a grader failure even for a negated assertion', async () => {
+  const provider = createMockProvider({ response: { output: undefined } });
+  const grade = await runAssertion({
+    assertion: { type: 'not-model-graded-closedqa', value: 'criterion' },
+    prompt: 'question',
+    providerResponse: { output: 'answer' },
+    test: { options: { provider } },
+  });
+  expect(grade).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+});
+
 it('rejects an absent question or a non-string criterion before calling the grader', async () => {
   const provider = createMockProvider();
   const base = { providerResponse: { output: 'answer' }, test: { options: { provider } } };

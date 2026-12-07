@@ -1,3 +1,6 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import * as esm from '../../src/esm';
@@ -21,7 +24,7 @@ import {
 import { sleepWithAbort } from '../../src/util/time';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { createMockProvider } from '../factories/provider';
-import { createDeferred } from '../util/utils';
+import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
 import { evaluateSuite, toPrompt } from './helpers';
 
 beforeEach(() => {
@@ -361,6 +364,26 @@ describe('evaluator execution control', () => {
       ]);
     },
   );
+
+  it('appends resumed results to an existing JSONL output file', async () => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const output = path.join(dir, 'results.jsonl');
+    writeFileSync(output, `${JSON.stringify({ response: { output: 'previous' } })}\n`);
+    const provider = createMockProvider({ response: { output: 'new' } });
+    const suite = singleStep(provider);
+    const record = await Eval.create({ outputPath: output }, suite.prompts);
+    cliState.resume = true;
+    await evaluate(suite, record, {});
+    const rows = readFileSync(output, 'utf8')
+      .trim()
+      .split('\n')
+      .map((row) => JSON.parse(row));
+    expect(rows).toMatchObject([
+      { response: { output: 'previous' } },
+      { response: { output: 'new' } },
+    ]);
+  });
 
   it('keeps a grade that completes after the eval is paused', async () => {
     const controller = new AbortController();

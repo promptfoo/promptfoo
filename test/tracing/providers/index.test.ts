@@ -1,3 +1,5 @@
+import { STATUS_CODES } from 'node:http';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTraceProvider, isExternalTraceProvider } from '../../../src/tracing/providers';
 
@@ -69,6 +71,7 @@ describe.each(configs)('$id trace reader', (settings) => {
       network.mockResolvedValueOnce(
         new Response(new ReadableStream({ cancel }), {
           status,
+          statusText: STATUS_CODES[status],
           headers: { 'content-length': '10485761' },
         }),
       );
