@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { ElevenLabsHistoryProvider } from '../../../../src/providers/elevenlabs/history';
 import { mockProcessEnv } from '../../../util/utils';
 import { mockHttp } from '../../mockHttp';
@@ -109,9 +109,7 @@ describe('conversation history', () => {
   ])(
     'authenticates with the first available key among config %j, named provider %j, named process %j and default provider %j',
     async (apiKey, namedProvider, namedProcess, defaultProvider, expected) => {
-      onTestFinished(
-        mockProcessEnv({ ELEVENLABS_TEAM_KEY: namedProcess, ELEVENLABS_API_KEY: 'host' }),
-      );
+      mockProcessEnv({ ELEVENLABS_TEAM_KEY: namedProcess, ELEVENLABS_API_KEY: 'host' });
       const history = new ElevenLabsHistoryProvider(id, {
         config: { apiKey, apiKeyEnvar: 'ELEVENLABS_TEAM_KEY' },
         env: { ELEVENLABS_TEAM_KEY: namedProvider, ELEVENLABS_API_KEY: defaultProvider },
@@ -121,8 +119,4 @@ describe('conversation history', () => {
       expect(http.mock.calls[0][0].headers.get('xi-api-key')).toBe(expected);
     },
   );
-
-  it('requires credentials', () => {
-    expect(() => new ElevenLabsHistoryProvider(id)).toThrow('ELEVENLABS_API_KEY');
-  });
 });

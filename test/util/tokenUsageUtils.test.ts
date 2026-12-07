@@ -3,6 +3,7 @@ import {
   accumulateAssertionTokenUsage,
   accumulateAttackerTokenUsage,
   accumulateGradingRequest,
+  accumulateGradingResponseTokenUsage,
   accumulateResponseTokenUsage,
   accumulateTokenUsage,
   createEmptyAssertions,
@@ -236,25 +237,18 @@ describe('tokenUsageUtils', () => {
       const target = createEmptyTokenUsage();
       const attacker = { total: 10, numRequests: 2 };
       const assertions = { total: 5, numRequests: 2 };
+      const incurred = {
+        attacker: { total: 6, numRequests: 1 },
+        assertions: { total: 2, numRequests: 1 },
+      };
       accumulateAttackerTokenUsage(target, {
-        tokenUsage: {
+        tokenUsage: structuredClone({
           ...attacker,
-          assertions: { ...assertions },
-          incurredTokenUsage: {
-            total: 6,
-            numRequests: 1,
-            assertions: { total: 2, numRequests: 1 },
-          },
-        },
+          assertions,
+          incurredTokenUsage: { ...incurred.attacker, assertions: incurred.assertions },
+        }),
       });
-      expect(target).toMatchObject({
-        attacker,
-        assertions,
-        incurredTokenUsage: {
-          attacker: { total: 6, numRequests: 1 },
-          assertions: { total: 2, numRequests: 1 },
-        },
-      });
+      expect(target).toMatchObject({ attacker, assertions, incurredTokenUsage: incurred });
     });
 
     it.each([
@@ -278,17 +272,28 @@ describe('tokenUsageUtils', () => {
       expect(target).not.toHaveProperty('incurredTokenUsage');
 
       const split = createEmptyTokenUsage();
-      accumulateAttackerTokenUsage(split, {
-        cached: true,
-        tokenUsage: { total: 32, prompt: 20, completion: 12, numRequests: 1 },
-      });
+      const replay = { total: 32, prompt: 20, completion: 12, numRequests: 1 };
+      accumulateAttackerTokenUsage(split, { cached: true, tokenUsage: { ...replay } });
       expect(split).toMatchObject({
         numRequests: 0,
-        attacker: { total: 32, prompt: 20, completion: 12, numRequests: 1 },
+        attacker: replay,
         incurredTokenUsage: { attacker: { total: 0, numRequests: 0 } },
       });
       accumulateAttackerTokenUsage(split, structuredClone(response));
       expect(split.incurredTokenUsage?.attacker).toMatchObject(fresh);
+    });
+  });
+
+  it('counts one grading task with zero incurred usage when the response reports all tokens cached', () => {
+    const target = createEmptyTokenUsage();
+
+    accumulateGradingResponseTokenUsage(target, {
+      tokenUsage: { total: 40, cached: 40, numRequests: 0 },
+    });
+
+    expect(target).toMatchObject({
+      assertions: { total: 40, cached: 40, numRequests: 1 },
+      incurredTokenUsage: { assertions: { total: 0, numRequests: 0 } },
     });
   });
 
@@ -327,26 +332,17 @@ describe('tokenUsageUtils', () => {
     });
   });
 
-  describe('accumulateAssertionTokenUsage', () => {
-    it('preserves cumulative grader requests and reasoning details', () => {
-      const assertions = createEmptyAssertions();
-
-      accumulateAssertionTokenUsage(assertions, {
-        total: 30,
-        prompt: 20,
-        completion: 10,
-        numRequests: 3,
-        completionDetails: { reasoning: 7, cacheCreationInputTokens: 11 },
-      });
-
-      expect(assertions).toMatchObject({
-        total: 30,
-        prompt: 20,
-        completion: 10,
-        numRequests: 3,
-        completionDetails: { reasoning: 7, cacheCreationInputTokens: 11 },
-      });
-    });
+  it('preserves cumulative assertion requests and reasoning details', () => {
+    const assertions = createEmptyAssertions();
+    const usage = {
+      total: 30,
+      prompt: 20,
+      completion: 10,
+      numRequests: 3,
+      completionDetails: { reasoning: 7, cacheCreationInputTokens: 11 },
+    };
+    accumulateAssertionTokenUsage(assertions, structuredClone(usage));
+    expect(assertions).toMatchObject(usage);
   });
 
   it('normalizes partial usage without flattening attacker, grader or incurred usage into the target', () => {
