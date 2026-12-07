@@ -944,6 +944,195 @@ atexit.register(cleanup)
             },
         )
 
+    def test_cancels_request_timers_before_provider_exit_hooks(self) -> None:
+        for eager in (
+            (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
+        ):
+            with self.subTest(eager=eager), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                results = self.run_worker(
+                    directory,
+                    """
+import asyncio
+import atexit
+import contextvars
+import gc
+import json
+import os
+import weakref
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+if os.environ["USE_EAGER_FACTORY"] == "true":
+    loop.set_task_factory(asyncio.eager_task_factory)
+clock = loop.time
+clock_offset = 0
+loop.time = lambda: clock() + clock_offset
+events = []
+children = []
+generators = []
+request_handles = []
+provider_exiting = False
+request_chain_handle = None
+chain_remaining = {"request": 256, "provider": 256}
+provider_context = contextvars.Context()
+provider_ready = loop.create_future()
+payload_context = contextvars.ContextVar("payload")
+
+async def child(label):
+    events.append("child:" + label)
+    await loop.create_future()
+
+def request_callback(label):
+    events.append("request:" + label)
+    children.append(loop.create_task(child(label)))
+
+def schedule_request(label, *, absolute=False, context=None):
+    if absolute:
+        handle = loop.call_at(
+            loop.time() + 100, request_callback, label, context=context
+        )
+    else:
+        handle = loop.call_later(100, request_callback, label, context=context)
+    request_handles.append(handle)
+
+def provider_callback(label):
+    events.append("provider:" + label)
+
+def queued_request_callback():
+    global request_chain_handle
+    if provider_exiting:
+        request_callback("threadsafe")
+    elif chain_remaining["request"]:
+        chain_remaining["request"] -= 1
+        request_chain_handle = loop.call_soon_threadsafe(queued_request_callback)
+
+def queued_provider_callback():
+    if provider_exiting:
+        provider_callback("threadsafe")
+    elif chain_remaining["provider"]:
+        chain_remaining["provider"] -= 1
+        loop.call_soon_threadsafe(queued_provider_callback, context=provider_context)
+
+loop.call_soon_threadsafe(queued_provider_callback, context=provider_context)
+loop.call_later(100, provider_callback, "import")
+def provider_wakeup(future):
+    loop.call_later(100, provider_callback, "future")
+provider_ready.add_done_callback(provider_wakeup, context=provider_context)
+
+class Payload:
+    pass
+
+async def release_transient_handles():
+    references = []
+    for cancel in (False, True):
+        payload = Payload()
+        token = payload_context.set(payload)
+        context = contextvars.copy_context()
+        done = loop.create_future()
+        handle = loop.call_soon(done.set_result, None, context=context)
+        references.extend((weakref.ref(handle), weakref.ref(context), weakref.ref(payload)))
+        if cancel:
+            handle.cancel()
+        payload_context.reset(token)
+        del handle, context, payload
+        if not cancel:
+            await done
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    gc.collect()
+    return all(reference() is None for reference in references)
+
+async def background():
+    try:
+        await loop.create_future()
+    finally:
+        events.append("task cleanup")
+        schedule_request("task finalizer", absolute=True)
+
+async def values():
+    try:
+        yield "value"
+    finally:
+        events.append("generator cleanup")
+        schedule_request("generator finalizer")
+
+async def call_api(prompt, options, context):
+    global request_chain_handle
+    schedule_request("initial")
+    schedule_request("explicit owned", absolute=True, context=contextvars.copy_context())
+    loop.create_task(background())
+    generator = values()
+    generators.append(generator)
+    await generator.__anext__()
+    provider_ready.set_result(None)
+    released = await release_transient_handles()
+    request_chain_handle = loop.call_soon_threadsafe(queued_request_callback)
+    return {"output": prompt, "transients_released": released}
+
+@atexit.register
+def finish():
+    global clock_offset, provider_exiting
+    before = list(events)
+    # Make genuine TimerHandles due without a timing race or a long test sleep.
+    clock_offset = 1000
+    provider_exiting = True
+    loop.run_until_complete(asyncio.sleep(0))
+    observed = {
+        "before": before,
+        "after": list(events),
+        "handles_cancelled": [handle.cancelled() for handle in request_handles],
+        "request_chain_cancelled": request_chain_handle.cancelled(),
+        "chains_were_pending": all(remaining > 0 for remaining in chain_remaining.values()),
+        "pending_children": sum(not task.done() for task in children),
+        "loop_open": not loop.is_closed(),
+        "method_overrides": [
+            name for name in ("create_task", "call_soon", "call_at", "call_soon_threadsafe")
+            if name in loop.__dict__
+        ],
+    }
+    Path(__file__).with_name("exit.json").write_text(json.dumps(observed))
+    for task in children:
+        task.cancel()
+    if children:
+        loop.run_until_complete(asyncio.gather(*children, return_exceptions=True))
+    loop.run_until_complete(loop.shutdown_asyncgens())
+    loop.close()
+""",
+                    ["first"],
+                    extra_env={"USE_EAGER_FACTORY": str(eager).lower()},
+                )
+                exit_state = json.loads((directory / "exit.json").read_text())
+                self.assertEqual(
+                    results,
+                    [
+                        {
+                            "type": "result",
+                            "data": {"output": "first", "transients_released": True},
+                        }
+                    ],
+                )
+                self.assertEqual(
+                    exit_state["before"], ["task cleanup", "generator cleanup"]
+                )
+                self.assertCountEqual(
+                    exit_state["after"],
+                    [
+                        "task cleanup",
+                        "generator cleanup",
+                        "provider:import",
+                        "provider:future",
+                        "provider:threadsafe",
+                    ],
+                )
+                self.assertEqual(exit_state["handles_cancelled"], [True] * 4)
+                self.assertTrue(exit_state["request_chain_cancelled"])
+                self.assertTrue(exit_state["chains_were_pending"])
+                self.assertEqual(exit_state["pending_children"], 0)
+                self.assertTrue(exit_state["loop_open"])
+                self.assertEqual(exit_state["method_overrides"], [])
+
     def test_dropped_request_generators_finalize_during_the_request(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

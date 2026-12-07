@@ -51,6 +51,7 @@ _provider_loop = None
 _request_scope = contextvars.ContextVar("promptfoo_request_scope", default=False)
 _request_tasks = set()
 _request_asyncgens = weakref.WeakKeyDictionary()
+_request_callbacks = weakref.WeakKeyDictionary()
 
 
 def _init_tracing():
@@ -392,21 +393,28 @@ def _track_request_asyncgens(loop):
 
 @contextlib.contextmanager
 def _track_request_callbacks(loop):
-    """Observe work in callback contexts without changing provider ownership."""
+    """Observe callback work and remember request-owned handles for shutdown."""
     previous_call_soon = loop.call_soon
     previous_call_at = loop.call_at
+    previous_call_soon_threadsafe = loop.call_soon_threadsafe
 
-    def wrap_callback(callback):
+    def schedule_callback(schedule, callback, *args, **kwargs):
         # Leave invalid callbacks for the loop's own validation and error behavior.
         if (
             not callable(callback)
             or inspect.iscoroutinefunction(callback)
             or getattr(callback, "_is_coroutine", None) is not None
         ):
-            return callback
+            return schedule(callback, *args, **kwargs)
         task = getattr(callback, "__self__", None)
+        handle_ref = None
+        executed = False
 
         def run_callback(*args):
+            nonlocal executed
+            executed = True
+            if handle_ref is not None:
+                _request_callbacks.pop(handle_ref(), None)
             requested = (
                 task in _request_tasks
                 if isinstance(task, asyncio.Task)
@@ -421,18 +429,49 @@ def _track_request_callbacks(loop):
             finally:
                 _request_scope.reset(token)
 
-        return run_callback
+        handle = schedule(run_callback, *args, **kwargs)
+        context = kwargs.get("context")
+        requested = (
+            _request_scope.get()
+            if context is None
+            else isinstance(context, contextvars.Context)
+            and context.get(_request_scope, False)
+        )
+        # Task steps and wakeups must remain runnable while cancellation drains
+        # their finally blocks. Only ordinary callbacks have queued work to cancel.
+        if requested and not isinstance(task, asyncio.Task):
+            handle_ref = weakref.ref(handle)
+            _request_callbacks[handle] = loop
+            if executed or handle.cancelled():
+                _request_callbacks.pop(handle, None)
+        return handle
 
     def call_soon(callback, *args, **kwargs):
-        return previous_call_soon(wrap_callback(callback), *args, **kwargs)
+        return schedule_callback(previous_call_soon, callback, *args, **kwargs)
+
+    def call_soon_threadsafe(callback, *args, **kwargs):
+        return schedule_callback(
+            previous_call_soon_threadsafe, callback, *args, **kwargs
+        )
 
     def call_at(when, callback, *args, **kwargs):
-        return previous_call_at(when, wrap_callback(callback), *args, **kwargs)
+        def schedule(callback, *args, **kwargs):
+            return previous_call_at(when, callback, *args, **kwargs)
 
-    with _replace_loop_method(loop, "call_soon", call_soon):
-        # The stdlib's call_later delegates to call_at; intercept timers only once.
-        with _replace_loop_method(loop, "call_at", call_at):
-            yield
+        return schedule_callback(schedule, callback, *args, **kwargs)
+
+    try:
+        with _replace_loop_method(loop, "call_soon", call_soon):
+            # The stdlib's call_later delegates to call_at; intercept timers only once.
+            with _replace_loop_method(loop, "call_at", call_at):
+                with _replace_loop_method(
+                    loop, "call_soon_threadsafe", call_soon_threadsafe
+                ):
+                    yield
+    finally:
+        for handle in list(_request_callbacks):
+            if handle.cancelled():
+                del _request_callbacks[handle]
 
 
 @contextlib.contextmanager
@@ -514,12 +553,14 @@ async def _shutdown_async_work():
 
 
 async def _shutdown_request_work():
-    """Drain only request tasks and generators on a provider-owned loop."""
+    """Drain only request work on a provider-owned loop."""
     loop = asyncio.get_running_loop()
     token = _request_scope.set(True)
     try:
         while True:
+            _cancel_request_callbacks(loop)
             await _cancel_pending_tasks(worker_owned=False)
+            _cancel_request_callbacks(loop)
             generators = [
                 generator
                 for generator, owner in list(_request_asyncgens.items())
@@ -545,6 +586,14 @@ async def _shutdown_request_work():
             # Generator finalizers may create further request tasks or generators.
     finally:
         _request_scope.reset(token)
+
+
+def _cancel_request_callbacks(loop):
+    """Discard queued request callbacks without touching provider handles."""
+    for handle, owner in list(_request_callbacks.items()):
+        if owner is loop:
+            del _request_callbacks[handle]
+            handle.cancel()
 
 
 def _truncate_body(text, max_length=4096):
@@ -756,6 +805,7 @@ def main():
                 _provider_loop = None
                 _request_tasks.clear()
                 _request_asyncgens.clear()
+                _request_callbacks.clear()
                 if provider_loop is not None and not provider_loop.is_closed():
                     if _current_loop() is not provider_loop:
                         asyncio.set_event_loop(provider_loop)
