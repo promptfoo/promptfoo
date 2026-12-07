@@ -9,7 +9,7 @@ description: Configure Groq's ultra-fast LLM inference API for high-performance 
 [OpenAI provider](/docs/providers/openai/) for shared configuration options and
 [Groq's compatibility guide](https://console.groq.com/docs/openai) for unsupported fields.
 
-Groq provides access to a wide range of models including reasoning models with chain-of-thought capabilities, compound models with built-in tools, and standard chat models. See the [Groq Models documentation](https://console.groq.com/docs/models) for the current list of available models.
+Groq provides access to a range of models including reasoning models with chain-of-thought capabilities, compound models with built-in tools, and standard chat models. See the [Groq Models documentation](https://console.groq.com/docs/models) for the current list of available models.
 
 :::warning Model availability changes frequently
 
