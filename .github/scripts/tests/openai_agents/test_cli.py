@@ -22,6 +22,7 @@ from fixture import ResponsesFixture
 
 ROOT = Path(__file__).resolve().parents[4]
 EXAMPLE = ROOT / "examples/openai-agents"
+SDK_CONFIG = Path(__file__).with_name("fixtures") / "promptfooconfig.sdk.yaml"
 
 # Node's existing yaml dependency avoids introducing a Python runtime dependency.
 RELOCATE_CONFIG = """
@@ -29,12 +30,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'yaml';
 const [source, example, port, endpoint] = process.argv.slice(1);
+const address = new URL(endpoint);
+if (address.protocol !== 'http:' || address.hostname !== '127.0.0.1' || !address.port) {
+  throw new Error('The SDK fixture requires a loopback fake API');
+}
 const config = yaml.parse(fs.readFileSync(source, 'utf8'));
+const entrypoints = new Set(['call_api', 'call_sandbox_api', 'call_skill_api']);
 for (const provider of config.providers) {
-  const entrypoint = provider.id.split(':').at(-1);
+  const [scheme, entrypoint] = provider.id.split(':');
+  if (scheme !== 'fixture' || !entrypoints.has(entrypoint)) {
+    throw new Error(`Unexpected SDK fixture provider: ${provider.id}`);
+  }
   provider.id = `file://${path.join(example, 'agent_provider.py')}:${entrypoint}`;
   provider.config.otlp_endpoint = endpoint;
 }
+let graders = 0;
+for (const test of config.tests) {
+  for (const assertion of test.assert) {
+    if (assertion.provider === 'fixture:grader') {
+      assertion.provider = 'openai:gpt-6-luna';
+      graders += 1;
+    }
+  }
+}
+if (graders !== 1) throw new Error(`Expected one SDK fixture grader, got ${graders}`);
 config.tracing.otlp.http.port = Number(port);
 process.stdout.write(JSON.stringify(config));
 """
@@ -272,7 +291,7 @@ class OpenAIAgentsCliTest(unittest.TestCase):
                             "--input-type=module",
                             "-e",
                             RELOCATE_CONFIG,
-                            str(EXAMPLE / "promptfooconfig.yaml"),
+                            str(SDK_CONFIG),
                             str(example),
                             str(trace_port),
                             endpoint,
