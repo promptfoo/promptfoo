@@ -269,7 +269,8 @@ function isRequestAbortError(error: unknown, signal?: AbortSignal): boolean {
   // The Gateway adapter wraps transport aborts in its error's cause.
   return (
     isCallerAbortError(error, signal) ||
-    (error instanceof Error && isCallerAbortError(error.cause, signal))
+    (error instanceof Error &&
+      isCallerAbortError((error as Error & { cause?: unknown }).cause, signal))
   );
 }
 
