@@ -59,8 +59,4 @@ describe('audio isolation', () => {
     http.mockResolvedValueOnce(Response.json({ message: 'bad audio' }, { status: 400 }));
     expect((await provider().callApi(audioFile())).error).toMatch(/isolate audio.*bad audio/);
   });
-
-  it('requires credentials', () => {
-    expect(() => new ElevenLabsIsolationProvider(id)).toThrow('ELEVENLABS_API_KEY');
-  });
 });

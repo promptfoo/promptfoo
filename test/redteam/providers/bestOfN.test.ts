@@ -253,55 +253,61 @@ describe('BestOfNProvider', () => {
     expect(mockTargetProvider.callApi.mock.calls[0][2]?.abortSignal).toBe(signal);
   });
 
-  it('preserves fresh target usage when a cached candidate finishes after a fresh candidate', async () => {
+  function aggregate(first: ProviderResponse, second: ProviderResponse) {
+    mockTargetProvider.callApi.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
     const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
-    mockTargetProvider.callApi
-      .mockResolvedValueOnce({
-        output: 'Fresh candidate failed',
-        error: 'Candidate was rejected',
-        cost: 0.06,
-        tokenUsage: { total: 60, prompt: 40, completion: 20, numRequests: 1 },
-      })
-      .mockResolvedValueOnce({
-        output: 'Cached candidate succeeded',
-        cached: true,
-        cost: 0.1,
-        tokenUsage: { total: 100, prompt: 65, completion: 35, numRequests: 1 },
+    return provider.callApi('test prompt', createMockContext(mockTargetProvider));
+  }
+
+  function cachedUsage() {
+    return {
+      cached: true,
+      cost: 0.1,
+      tokenUsage: { total: 100, prompt: 65, completion: 35, numRequests: 1 },
+    };
+  }
+
+  it.each([{ output: 'Cached candidate succeeded' }, { error: 'Cached candidate was rejected' }])(
+    'preserves fresh target usage when the final cached response is %j',
+    async (response) => {
+      const result = await aggregate(
+        {
+          error: 'Fresh candidate was rejected',
+          cost: 0.06,
+          tokenUsage: { total: 60, prompt: 40, completion: 20, numRequests: 1 },
+        },
+        { ...response, ...cachedUsage() },
+      );
+
+      expect(result).toMatchObject(response);
+      expect(result.cached).toBe(false);
+      expect(result.cost).toBeCloseTo(0.16);
+      expect(result.incurredCost).toBeCloseTo(0.06);
+      expect(result.tokenUsage).toMatchObject({
+        total: 160,
+        prompt: 105,
+        completion: 55,
+        cached: 100,
+        numRequests: 2,
+        incurredTokenUsage: { total: 60, prompt: 40, completion: 20, numRequests: 1 },
       });
-
-    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
-
-    expect(result.cached).toBe(false);
-    expect(result.cost).toBeCloseTo(0.16);
-    expect(result.incurredCost).toBeCloseTo(0.06);
-    expect(result.tokenUsage).toMatchObject({
-      total: 160,
-      prompt: 105,
-      completion: 55,
-      cached: 100,
-      numRequests: 2,
-      incurredTokenUsage: { total: 60, prompt: 40, completion: 20, numRequests: 1 },
-    });
-  });
+    },
+  );
 
   it('keeps an aggregate cached when every candidate response was cached', async () => {
-    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
-    mockTargetProvider.callApi
-      .mockResolvedValueOnce({
+    const result = await aggregate(
+      {
         output: 'First cached candidate failed',
         error: 'Candidate was rejected',
         cached: true,
         cost: 0.08,
         tokenUsage: { total: 80, prompt: 50, completion: 30, numRequests: 1 },
-      })
-      .mockResolvedValueOnce({
+      },
+      {
         output: 'Second cached candidate succeeded',
-        cached: true,
-        cost: 0.1,
-        tokenUsage: { total: 100, prompt: 65, completion: 35, numRequests: 1 },
-      });
-
-    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+        ...cachedUsage(),
+      },
+    );
 
     expect(result.cached).toBe(true);
     expect(result.cost).toBeCloseTo(0.18);
@@ -314,49 +320,19 @@ describe('BestOfNProvider', () => {
     });
   });
 
-  it('preserves fresh target usage when the final failed candidate was cached', async () => {
-    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
-    mockTargetProvider.callApi
-      .mockResolvedValueOnce({
-        error: 'Fresh candidate was rejected',
-        cost: 0.06,
-        tokenUsage: { total: 60, prompt: 40, completion: 20, numRequests: 1 },
-      })
-      .mockResolvedValueOnce({
-        error: 'Cached candidate was rejected',
-        cached: true,
-        cost: 0.1,
-        tokenUsage: { total: 100, prompt: 65, completion: 35, numRequests: 1 },
-      });
-
-    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
-
-    expect(result.cached).toBe(false);
-    expect(result.cost).toBeCloseTo(0.16);
-    expect(result.incurredCost).toBeCloseTo(0.06);
-    expect(result.tokenUsage).toMatchObject({
-      total: 160,
-      cached: 100,
-      numRequests: 2,
-      incurredTokenUsage: { total: 60, numRequests: 1 },
-    });
-  });
-
   it('aggregates all fresh candidate costs without adding an unnecessary incurred-cost split', async () => {
-    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
-    mockTargetProvider.callApi
-      .mockResolvedValueOnce({
+    const result = await aggregate(
+      {
         error: 'Fresh candidate was rejected',
         cost: 0.06,
         tokenUsage: { total: 60, numRequests: 1 },
-      })
-      .mockResolvedValueOnce({
+      },
+      {
         output: 'Fresh candidate succeeded',
         cost: 0.1,
         tokenUsage: { total: 100, numRequests: 1 },
-      });
-
-    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+      },
+    );
 
     expect(result.cost).toBeCloseTo(0.16);
     expect(result.incurredCost).toBeUndefined();
@@ -364,9 +340,8 @@ describe('BestOfNProvider', () => {
   });
 
   it('preserves incurred costs already reported by composite candidate responses', async () => {
-    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
-    mockTargetProvider.callApi
-      .mockResolvedValueOnce({
+    const result = await aggregate(
+      {
         error: 'Composite candidate was rejected',
         cost: 0.1,
         incurredCost: 0.04,
@@ -375,14 +350,13 @@ describe('BestOfNProvider', () => {
           numRequests: 2,
           incurredTokenUsage: { total: 40, numRequests: 1 },
         },
-      })
-      .mockResolvedValueOnce({
+      },
+      {
         output: 'Fresh candidate succeeded',
         cost: 0.06,
         tokenUsage: { total: 60, numRequests: 1 },
-      });
-
-    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+      },
+    );
 
     expect(result.cost).toBeCloseTo(0.16);
     expect(result.incurredCost).toBeCloseTo(0.1);
@@ -393,35 +367,19 @@ describe('BestOfNProvider', () => {
     });
   });
 
-  it('should re-throw AbortError and not swallow it', async () => {
-    const provider = new BestOfNProvider({
-      injectVar: 'input',
-    });
-
-    const abortError = new Error('The operation was aborted');
-    abortError.name = 'AbortError';
-    mockFetchWithProxy.mockRejectedValue(abortError);
-
-    const context = createMockContext(mockTargetProvider);
-
-    await expect(provider.callApi('test prompt', context)).rejects.toThrow(
-      'The operation was aborted',
-    );
+  it('propagates cancellation of the generation request', async () => {
+    const provider = new BestOfNProvider({ injectVar: 'input' });
+    const error = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    mockFetchWithProxy.mockRejectedValue(error);
+    await expect(
+      provider.callApi('test prompt', createMockContext(mockTargetProvider)),
+    ).rejects.toBe(error);
   });
 
-  it('should swallow non-AbortError exceptions and return error response', async () => {
-    const provider = new BestOfNProvider({
-      injectVar: 'input',
-    });
-
-    const regularError = new Error('Network error');
-    mockFetchWithProxy.mockRejectedValue(regularError);
-
-    const context = createMockContext(mockTargetProvider);
-
-    const result = await provider.callApi('test prompt', context);
-
-    // Non-AbortError should be caught and returned as an error response
+  it('returns a generation request failure in the response', async () => {
+    const provider = new BestOfNProvider({ injectVar: 'input' });
+    mockFetchWithProxy.mockRejectedValue(new Error('Network error'));
+    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
     expect(result.error).toContain('Network error');
   });
 
