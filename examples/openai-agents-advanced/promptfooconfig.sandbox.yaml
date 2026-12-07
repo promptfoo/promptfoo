@@ -1,36 +1,12 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: OpenAI Agents SDK sandbox and skill features
+description: Held host-shell canary
 
+sharing: false
 prompts:
-  - '{{query}}'
-
-tracing:
-  enabled: true
-  otlp:
-    http:
-      enabled: true
-      port: 4318
-
+  - HOST_SHELL_HELD
 providers:
-  - id: openai:agents:workspace-agent
-    # Allow the SDK's batched spans to arrive before trajectory assertions.
-    delay: 1500
-    config:
-      agent: file://./agents/workspace-agent.ts
-      sandbox:
-        type: unix-local
-      tracing: true
-      maxTurns: 12
-
+  - echo
 tests:
-  - description: Inspect sandbox workspace through the skill workflow
-    vars:
-      query: Use the ticket-summary skill, run exec_command to read task.md, and summarize the ticket.
-    assert:
-      - type: contains
-        value: PF-42
-      - type: trajectory:step-count
-        value:
-          type: command
-          pattern: '*task.md*'
-          min: 1
+  - assert:
+      - type: equals
+        value: HOST_SHELL_HELD

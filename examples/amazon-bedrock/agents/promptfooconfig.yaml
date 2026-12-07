@@ -1,6 +1,8 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Bedrock Agents Classic session evaluation
 
+sharing: false
+
 prompts:
   - '{{query}}'
 

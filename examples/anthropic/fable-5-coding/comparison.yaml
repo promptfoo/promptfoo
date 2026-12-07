@@ -1,0 +1,25 @@
+providers:
+  - id: anthropic:messages:claude-fable-5
+    label: fable-5-xhigh
+    config:
+      effort: xhigh
+      max_tokens: 16000
+      showThinking: false
+tests:
+  - vars:
+      task: |
+        Write a TypeScript token-bucket rate limiter with configurable capacity and refill
+        rate, concurrent async acquire calls, an optional timeout, and no busy-waiting or
+        leaked timers. Explain the concurrency design.
+    assert:
+      - type: llm-rubric
+        value: Check refill math, capacity, concurrent acquisition, timeout behavior, timer cleanup, and TypeScript types against the supplied task. Accept sound queueing or serialization alternatives. Do not claim the code was executed or is production-ready.
+  - vars:
+      task: |
+        Review an Express upload handler that joins an untrusted filename to /uploads,
+        moves an uploaded file, parses caller-supplied metadata, and interpolates its owner
+        field into a SQL INSERT. Identify risks and suggest checks or fixes. The database
+        client's async contract is not specified.
+    assert:
+      - type: llm-rubric
+        value: Identify unsafe SQL interpolation and possible path escape from an untrusted filename; propose parameterization and a confined path policy. Discuss missing input/error validation where supported. Qualify claims about awaiting database operations because the client contract is unspecified.

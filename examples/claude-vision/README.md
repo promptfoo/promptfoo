@@ -1,29 +1,24 @@
-# claude-vision (Claude Vision)
+# claude-vision (Identify four colors with Claude vision)
 
-You can run this example with:
+Send Claude Haiku 4.5 a synthetic four-color PNG and check the quadrant order in its answer. The fixture is authored locally; the assertion checks one image input and does not measure general vision quality.
+
+The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash
 npx promptfoo@latest init --example claude-vision
-cd claude-vision
 ```
 
-## Usage
-
-Getting started with Claude vision via Anthropic and/or AWS Bedrock. The config runs Claude Haiku 4.5 and Claude Sonnet 5 side by side.
-
-To get started, set your environment variables:
-
-- `ANTHROPIC_API_KEY` to call anthropic
-- `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` to call aws bedrock. Alternatively, you can use the AWS CLI to configure your credentials.
-
-Then run:
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-promptfoo eval
+# Set ANTHROPIC_API_KEY before evaluating.
+npm run local -- eval -c examples/claude-vision/promptfooconfig.yaml --no-share
 ```
 
-Afterwards, you can view the results by running:
+The default sends one image and prompt to Anthropic. To compare with Sonnet 5 and Bedrock Sonnet 4.6, configure AWS credentials and model access, then merge the additional providers:
 
-```sh
-promptfoo view
+```bash
+npm run local -- eval -c examples/claude-vision/promptfooconfig.yaml examples/claude-vision/comparison.yaml --no-share
 ```
+
+The comparison has three logical target evaluations: two image requests to Anthropic and one to AWS Bedrock, before retries or cache hits. There is no separate vision judge. The base64 image and answers can be retained in local evaluation results or exports. See `PROVENANCE.md` for the previous image's replacement record.

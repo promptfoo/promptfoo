@@ -1,50 +1,15 @@
-# azure/claude (Azure Claude Models)
+# azure/claude (Claude on Azure)
 
-This example demonstrates how to use Anthropic Claude models on Azure AI Foundry with promptfoo.
+Compare three deployed Claude routes on three explanation prompts. The bundled hosts use the reserved `azure-deployment.example.invalid` placeholder; replace each `apiHost` and deployment ID with the endpoint and deployment you control before running.
 
-You can run this example with:
-
-```bash
-npx promptfoo@latest init --example azure/claude
-cd azure/claude
-```
-
-## Setup
-
-1. Deploy Claude models in Azure AI Foundry
-2. Set your environment variables:
+Hold `npx promptfoo@latest init --example azure/claude` for release 0.126.0: the released configuration uses unverified Azure hosts rather than the reserved placeholders in this checkout. With the [source-checkout prerequisites](../../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash
-export AZURE_API_KEY=your-api-key
-export AZURE_API_HOST=your-deployment.services.ai.azure.com
+export AZURE_API_KEY=your_azure_key
+export OPENAI_API_KEY=your_openai_key
+npm run local -- eval -c examples/azure/claude/promptfooconfig.yaml --grader openai:responses:gpt-6-luna --no-cache --no-share
 ```
 
-## Available Claude Models
+The configuration requests Opus 5, Sonnet 5, and Haiku 4.5. Availability and API-version support depend on your Azure deployment. An uncached run normally makes nine Azure target requests and nine separate OpenAI GPT-6 Luna rubric-grading requests. Azure receives the explanation prompts; OpenAI receives each answer and grading criterion. Results can persist locally. Configure a different explicit grader if those recipients do not fit your data policy.
 
-| Model                       | Description      |
-| --------------------------- | ---------------- |
-| `claude-opus-5`             | Claude Opus 5    |
-| `claude-sonnet-5`           | Claude Sonnet 5  |
-| `claude-haiku-4-5-20251001` | Claude Haiku 4.5 |
-
-## Running the Example
-
-```bash
-npx promptfoo@latest eval
-npx promptfoo@latest view
-```
-
-## Configuration
-
-The example compares Claude Opus 5, Claude Sonnet 5, and Claude Haiku 4.5 on explanation tasks. Modify `promptfooconfig.yaml` to:
-
-- Change models by updating the provider IDs
-- Adjust `max_tokens`
-- Add more test cases
-
-Opus 5 and Sonnet 5 reject `temperature`, `top_p`, and `top_k`. To configure Claude thinking or effort, use the [Anthropic Messages endpoint on Foundry](https://www.promptfoo.dev/docs/providers/azure/#using-claude-models) instead of these `azure:chat` configurations.
-
-## Documentation
-
-- [Azure Provider Documentation](https://promptfoo.dev/docs/providers/azure/)
-- [Claude on Azure](https://azure.microsoft.com/en-us/products/ai-services/ai-foundry/)
+Opus 5 and Sonnet 5 reject `temperature`, `top_p`, and `top_k`. The example uses `azure:chat`; see the [Azure Claude provider documentation](https://www.promptfoo.dev/docs/providers/azure/#using-claude-models) for the separate Anthropic Messages route and its thinking controls.

@@ -1,47 +1,18 @@
-# azure/mistral (Azure Mistral Models)
+# mistral (Azure Mistral Deployments)
 
-This example demonstrates how to use Mistral models on Azure AI Foundry with promptfoo.
-
-You can run this example with:
+This config names two Azure chat deployments and three questions. An unfiltered run can make six Azure target attempts and up to six additional rubric-grader attempts; the grader is explicitly another Azure Mistral deployment. The deployment and host strings are placeholders, not proof of model availability or supported parameters.
 
 ```bash
 npx promptfoo@latest init --example azure/mistral
 cd azure/mistral
 ```
 
-## Setup
+**Released-copy hold:** the `0.126.0` target and grader hosts use `your-deployment.services.ai.azure.com`, rather than the checkout's reserved `azure-deployment.example.invalid` placeholder. The command above downloads the installed CLI version's copy (with a `main` fallback), not this checkout. Do not evaluate the released copy or provide credentials until every destination has been replaced and reviewed. See [Run the checked-in version](../../README.md#run-the-checked-in-version).
 
-1. Deploy Mistral models in Azure AI Foundry
-2. Update `promptfooconfig.yaml` with your deployment name and API host
-3. Set your environment variables:
+Before a paid run, replace every target and grader `apiHost` with an approved Azure host. Verify the deployment names, API version, region, model parameters, and grader destination. Set `AZURE_API_KEY` or `AZURE_OPENAI_API_KEY` securely in your environment. Reduce the config to one synthetic case and one target for an initial run, and authorize its target and grader requests before invoking the checked-in config from the repository root:
 
 ```bash
-export AZURE_API_KEY=your-api-key
+npm run local -- eval -c examples/azure/mistral/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-## Available Mistral Models
-
-| Model                | Description                      |
-| -------------------- | -------------------------------- |
-| `Mistral-Large-3`    | Mistral Large 3 - Most capable   |
-| `Mistral-Large-2411` | Mistral Large - Previous gen     |
-| `mistral-small-2503` | Mistral Small - Fast, efficient  |
-| `Pixtral-Large-2411` | Pixtral Large - Vision + text    |
-| `Ministral-3B-2410`  | Ministral 3B - Fast, lightweight |
-| `Mistral-Nemo`       | Mistral Nemo - Balanced          |
-
-## Running the Example
-
-```bash
-npx promptfoo@latest eval
-npx promptfoo@latest view
-```
-
-## Configuration
-
-The example compares Mistral Large 3 and Mistral Small 2503 on text generation tasks. This helps evaluate the trade-off between model capacity, speed, and quality.
-
-## Documentation
-
-- [Azure Provider Documentation](https://promptfoo.dev/docs/providers/azure/)
-- [Mistral on Azure](https://azure.microsoft.com/en-us/products/ai-services/ai-foundry/)
+The configured host takes precedence over an ambient host value. The unmodified matrix has the six-target and six-grader budget above. `--no-share` disables Promptfoo Cloud sharing; review local results and Azure retention separately.

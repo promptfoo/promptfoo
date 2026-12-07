@@ -1,18 +1,12 @@
-# google-live (Gemini 3.8 Live)
+# google-live (Gemini Live)
 
-Compare Gemini 3.8 Live and Extended Thinking by grading their spoken-response transcripts.
+Compare Gemini 3.8 Live and its Extended Thinking variant on two authored questions. Each returns audio and a transcript; local assertions inspect `output.text` for the expected answer. They do not assess pronunciation, audio quality, or general factual accuracy.
 
-## Run
-
-Set `GOOGLE_API_KEY` or `GEMINI_API_KEY` to your [Google AI Studio API key](https://aistudio.google.com/apikey), then run:
+`npx promptfoo@latest init --example google-live` tries the installed version’s tag, then `main`; it does not copy this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root.
 
 ```bash
-npx promptfoo@latest init --example google-live
-cd google-live
-npx promptfoo@latest eval --no-cache -j 1
-npx promptfoo@latest view
+export GOOGLE_API_KEY=your_google_key
+npm run local -- eval -c examples/google-live/promptfooconfig.yaml --no-cache --no-share -j 1
 ```
 
-Both models return audio and a transcript in `output.text`. Extended Thinking defaults to `LOW` and waits for background reasoning to finish before grading.
-
-See the [Google Live provider docs](https://www.promptfoo.dev/docs/providers/google/#google-live-api) for audio input, multi-turn conversations, and tools.
+An uncached run makes four paid Google target requests and no separate judge request. The prompts go to Google, and audio, transcripts, and evaluation results can be retained locally. `GEMINI_API_KEY` is an alternative to `GOOGLE_API_KEY`. Extended Thinking uses its configured reasoning behavior before grading; retries or reruns can add calls.

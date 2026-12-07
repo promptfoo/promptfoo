@@ -1,54 +1,25 @@
-# anthropic/fable-5-coding (Claude Fable 5 Advanced Coding)
+# anthropic/fable-5-coding (Compare Fable 5.2 and Fable 5.1)
 
-Compare Claude Fable 5.2 and Fable 5.1 on coding tasks at `xhigh` effort. Both always use adaptive thinking.
+Ask Fable 5.2 and Fable 5.1 to explain how replica lag and concurrent requests can undermine a fictional idempotency check. The rubric accepts justified locking, serialization, atomic-insert, or equivalent designs; it does not assume a unique constraint is the only fix or invent a retry interval.
 
-You can run this example with:
+The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash
 npx promptfoo@latest init --example anthropic/fable-5-coding
-cd anthropic/fable-5-coding
 ```
 
-## What This Tests
-
-This example evaluates:
-
-- **Distributed-systems debugging** with incomplete information
-- **Production-quality code generation** with concurrency concerns
-- **Security-focused code review** with prioritized feedback
-
-## Working with Fable 5.x
-
-- **Adaptive thinking is always on.** Unlike Opus 4.7/4.8 (where adaptive thinking is opt-in), Fable models always think adaptively. There is nothing to configure: promptfoo converts a legacy `thinking: { type: enabled, budget_tokens: N }` config to adaptive and omits `thinking: { type: disabled }`, because the model rejects both.
-- **Thinking summaries are opt-in.** By default the API omits thinking content (an empty thinking block, which promptfoo excludes from output). Set `thinking: { type: adaptive, display: summarized }` to include a readable summary.
-- **Sampling controls are managed for you.** Fable rejects `temperature`, `top_p`, and `top_k` at the model level; promptfoo omits them automatically (don't set them in config). Fable 5.1 and 5.2 also reject forced `tool_choice`, which promptfoo omits.
-- **`effort` defaults to `high`; `xhigh` is available.** Start with `xhigh` for coding and agentic work, and pair high effort with a large `max_tokens` — thinking consumes output tokens before any visible text, so a tight budget can be spent entirely on thinking and yield an empty response.
-- **1M-token context, up to 128K output tokens.** Fable 5.2 costs $8/$40 per million input/output tokens; Fable 5.1 costs $10/$50.
-
-## Running the Example
+After the [checkout setup](../../README.md#run-the-checked-in-version), set `ANTHROPIC_API_KEY` privately and run from the repository root:
 
 ```bash
-# Set your API key
-export ANTHROPIC_API_KEY=your_api_key_here
-
-# Run the evaluation
-npx promptfoo@latest eval
-
-# View results
-npx promptfoo@latest view
+npm run local -- eval -c examples/anthropic/fable-5-coding/promptfooconfig.yaml --no-cache --no-share
 ```
 
-## Other providers
+The uncached starter normally makes two Fable target requests at `xhigh` effort and up to two Haiku 4.5 grading requests to Anthropic, before retries. Thinking and the answer share each configured output budget; streamed output and thinking remain billable. Saved results can still contain the answer.
 
-Fable 5.2 is also reachable through:
+To add Fable 5 and two more coding/review tasks, merge the comparison file:
 
-- AWS Bedrock — `bedrock:global.anthropic.claude-fable-5-2` or `bedrock:us.anthropic.claude-fable-5-2` (InvokeModel), `bedrock:converse:global.anthropic.claude-fable-5-2`, or `bedrock:messages:global.anthropic.claude-fable-5-2` for Bedrock Runtime's Anthropic-compatible Messages endpoint
-- Google Vertex — `vertex:claude-fable-5-2`
-- Azure AI Foundry — point `anthropic:messages:claude-fable-5-2` at `https://<resource>.services.ai.azure.com/anthropic` via `apiBaseUrl`
+```bash
+npm run local -- eval -c examples/anthropic/fable-5-coding/promptfooconfig.yaml examples/anthropic/fable-5-coding/comparison.yaml --no-cache --no-share
+```
 
-Across all providers, promptfoo automatically omits the unsupported sampling parameters and normalizes unsupported thinking configs for Fable. Note that Bedrock's regional and geo endpoints and Vertex's regional/multi-region endpoints (everything except `global`) carry a 10% price premium, which promptfoo includes in cost calculations.
-
-## Learn More
-
-- [Anthropic documentation](https://docs.anthropic.com)
-- [Promptfoo Anthropic provider docs](https://promptfoo.dev/docs/providers/anthropic)
+That matrix has nine target evaluations and up to nine separate Haiku grades. The rubrics inspect proposed designs and code text; they do not run code or establish production readiness.

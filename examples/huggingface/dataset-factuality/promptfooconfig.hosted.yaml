@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Grade one authored source-grounded answer with an explicit factuality judge
+prompts:
+  - 'Fictional source: A Harbor calendar cycle lasts nine days. Question: How long is a cycle?'
+providers:
+  - anthropic:messages:claude-haiku-4-5
+defaultTest:
+  options:
+    provider: anthropic:messages:claude-haiku-4-5
+tests:
+  - assert:
+      - type: factuality
+        value: A Harbor calendar cycle lasts nine days.

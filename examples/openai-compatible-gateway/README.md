@@ -1,40 +1,18 @@
-# openai-compatible-gateway (OpenAI-Compatible Multi-Model Gateway)
+# openai-compatible-gateway (OpenAI-compatible Chat Gateway)
 
-Point Promptfoo's built-in OpenAI provider at any OpenAI-compatible Chat Completions endpoint — a self-hosted server (vLLM, llamafile) or a hosted multi-model gateway (LiteLLM, OpenRouter, etc.). Change `apiBaseUrl` and the model ID; everything else works the same way.
+The config describes one chat request to a placeholder gateway URL and model ID. Set an explicitly trusted gateway origin and a destination-specific `GATEWAY_API_KEY`; `apiKeyEnvar` selects that name rather than falling back to `OPENAI_API_KEY`. Never send a first-party key to an unreviewed gateway or assume an OpenAI-shaped payload establishes protocol compatibility.
 
-## Setup
+```bash
+npx promptfoo@latest init --example openai-compatible-gateway
+cd openai-compatible-gateway
+```
 
-1. Initialize the example and enter its directory:
+`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. The command above retrieves release files (with a `main` fallback), not this checkout. Both copies remain on hold for evaluation until the placeholder origin and model are replaced and the destination is approved. See [Run the checked-in version](../README.md#run-the-checked-in-version).
 
-   ```bash
-   npx promptfoo@latest init --example openai-compatible-gateway
-   cd openai-compatible-gateway
-   ```
+Before running, replace the placeholder `apiBaseUrl` and model ID, verify the gateway's redirect policy, TLS, upstream recipient, supported parameters, logging, retention, and billing, and set the destination-specific `GATEWAY_API_KEY` securely in your environment. Authorize the one gateway request, then run the checked-in config from the repository root:
 
-2. Create an API key with your gateway or endpoint provider, then export it under a gateway-specific env var, so a real `OPENAI_API_KEY` is never sent to the gateway:
+```bash
+npm run local -- eval -c examples/openai-compatible-gateway/promptfooconfig.yaml --no-share --no-cache --no-write
+```
 
-   ```bash
-   export GATEWAY_API_KEY=your_gateway_api_key
-   ```
-
-   `apiKeyEnvar` reads only the named variable; it does not fall back to `OPENAI_API_KEY`. For an endpoint that needs no credential, drop `apiKeyEnvar` and set `apiKeyRequired: false` and `useDefaultApiKey: false` instead.
-
-3. In `promptfooconfig.yaml`, set `apiBaseUrl` to your endpoint's base URL, set `apiKeyEnvar: GATEWAY_API_KEY`, and replace `your-model-id` with an exact model ID your endpoint serves (`GET <apiBaseUrl>/models`).
-
-4. Run the configured example:
-
-   ```bash
-   npx promptfoo@latest eval
-   ```
-
-## What this example covers
-
-- Using `openai:chat:<model>` against a custom OpenAI-compatible `apiBaseUrl`
-- Account-scoped model IDs (many gateways have no static public catalog)
-- Separating the gateway key via `apiKeyEnvar` (instead of reusing `OPENAI_API_KEY`)
-
-## Notes
-
-- Uses the OpenAI Chat Completions API shape only.
-
-See the [connection settings](https://www.promptfoo.dev/docs/providers/openai/#connection-settings) section of the OpenAI provider documentation for the full list of base URL and credential options.
+The gateway receives the prompt and bearer token; an upstream model may receive the prompt too. The local contains assertion checks only the text `Paris`, not routing or factual reliability. The flags disable Promptfoo sharing, caching, and result writing for this run; they do not change gateway or upstream retention.

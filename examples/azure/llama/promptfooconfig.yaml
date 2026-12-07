@@ -13,7 +13,7 @@ providers:
   - id: azure:chat:Llama-4-Maverick-17B-128E-Instruct-FP8
     label: llama-4-maverick
     config:
-      apiHost: 'your-deployment.services.ai.azure.com'
+      apiHost: 'azure-deployment.example.invalid'
       apiVersion: '2025-04-01-preview'
       max_tokens: 2048
       temperature: 0.3
@@ -22,7 +22,7 @@ providers:
   - id: azure:chat:Llama-4-Scout-17B-16E-Instruct
     label: llama-4-scout
     config:
-      apiHost: 'your-deployment.services.ai.azure.com'
+      apiHost: 'azure-deployment.example.invalid'
       apiVersion: '2025-04-01-preview'
       max_tokens: 2048
       temperature: 0.3

@@ -9,7 +9,7 @@ providers:
   # Update with your Azure OpenAI deployment details
   - id: azure:chat:gpt-5
     config:
-      apiHost: promptfoo.openai.azure.com
+      apiHost: azure-deployment.example.invalid
       apiVersion: 2024-02-15-preview
       temperature: 0.1
       max_tokens: 500

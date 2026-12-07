@@ -1,63 +1,30 @@
-# anthropic/claude-code-session (Authenticate via Claude Code session)
+# anthropic/claude-code-session (Claude API writing evaluation)
 
-This example shows how to run Promptfoo evals against the Anthropic Messages
-API — including `llm-rubric` model-graded assertions — by reusing an existing
-local Claude Code session instead of creating a separate Anthropic Console API
-key.
+Ask Claude to simplify two sentences, then grade each rewrite with a second
+Claude request. Both the target and grader use an Anthropic Console API key;
+the requests are billed to that API account.
 
-It's meant for Claude Pro / Max subscribers who already use the
-[`claude` CLI](https://docs.claude.com/en/docs/claude-code/overview) on the
-same machine.
-
-You can run this example with:
+The published `0.126.0` copy may contain the former direct Claude Code session-token route. Do not supply credentials or evaluate it. This command retrieves that released archive only:
 
 ```bash
 npx promptfoo@latest init --example anthropic/claude-code-session
-cd anthropic/claude-code-session
 ```
 
-## Prerequisites
-
-1. Install and log in to Claude Code:
-
-   ```bash
-   claude /login
-   ```
-
-   Promptfoo reads the OAuth credential that Claude Code stores in either the
-   macOS keychain (`Claude Code-credentials`) or
-   `$HOME/.claude/.credentials.json`.
-
-2. Make sure `ANTHROPIC_API_KEY` is **unset** if you specifically want
-   Promptfoo to use your Claude Code session. If the env var is set, Promptfoo
-   will prefer it over the OAuth credential.
-
-## How it works
-
-The provider config sets `apiKeyRequired: false`, which tells Promptfoo to:
-
-- Skip its upfront API key check.
-- Load the Claude Code OAuth credential from the local session.
-- Authenticate Messages API requests with a Bearer token plus the
-  `claude-code-20250219,oauth-2025-04-20` beta headers.
-- Prepend the required Claude Code identity system block
-  (`"You are Claude Code, Anthropic's official CLI for Claude."`) before your
-  own system prompt.
-
-Requests made this way are expected to count against your Claude
-subscription the same way calls from the `claude` CLI do. Check
-[Anthropic's documentation](https://docs.claude.com/en/docs/claude-code/overview)
-for current billing behavior.
-
-## Run it
+After the [checkout setup](../../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-promptfoo eval
-promptfoo view
+# Set ANTHROPIC_API_KEY in the shell or the local .env file.
+npm run local -- eval -c examples/anthropic/claude-code-session/promptfooconfig.yaml --no-share
 ```
 
-## Configuration
+An uncached run normally makes two target requests and two rubric-grading requests
+to Anthropic before retries or reruns. The grader receives the rewrite and
+rubric. Evaluation results can also be stored or exported by Promptfoo.
+`--no-share` prevents automatic Cloud sharing, not local storage.
 
-See `promptfooconfig.yaml` — both the main provider and the `llm-rubric`
-grader point at `anthropic:messages:claude-sonnet-5` with
-`apiKeyRequired: false` so the entire eval runs on your Claude subscription.
+The directory keeps its old name for initializer compatibility. Do not extract
+or reuse a Claude Code sign-in token in a third-party API client. Anthropic
+directs third-party developers to use a Console API key or a supported cloud
+provider; see [Claude Code legal and compliance guidance](https://code.claude.com/docs/en/legal-and-compliance).
+For subscription use in Claude Code, follow Anthropic's instructions for its
+unmodified official CLI.

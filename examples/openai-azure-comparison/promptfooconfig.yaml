@@ -8,7 +8,7 @@ providers:
   - id: openai:chat:gpt-5.4
   - id: azure:chat:gpt-5.4
     config:
-      apiHost: your-resource-name.openai.azure.com
+      apiHost: azure-deployment.example.invalid
 
 tests:
   - vars:

@@ -1,0 +1,12 @@
+providers:
+  - id: anthropic:messages:claude-opus-5
+    config:
+      thinking: { type: adaptive, display: summarized }
+      effort: high
+      max_tokens: 8000
+      showThinking: false
+  - id: bedrock:us.anthropic.claude-haiku-4-5-20251001-v1:0
+    config:
+      thinking: { type: enabled, budget_tokens: 2048 }
+      max_tokens: 4096
+      showThinking: false

@@ -1,153 +1,38 @@
-# openai-mcp (OpenAI MCP Integration)
+# openai-mcp (OpenAI Responses with hosted MCP tools)
 
-This example demonstrates how to use OpenAI's Model Context Protocol (MCP) integration with the Responses API in promptfoo.
+Ask OpenAI to read the structure of the public Promptfoo wiki through DeepWiki's hosted MCP server. The config allows only `read_wiki_structure`; a local assertion requires a fresh, completed typed `mcp_call` for that tool. Ordinary model text cannot satisfy the assertion.
 
-You can run this example with:
+The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash
 npx promptfoo@latest init --example openai-mcp
-cd openai-mcp
 ```
 
-## What is MCP?
+After the [checkout setup](../README.md#run-the-checked-in-version), set `OPENAI_API_KEY` privately and run one authored case from the repository root:
 
-Model Context Protocol (MCP) is an open protocol that standardizes how applications provide tools and context to LLMs. OpenAI's MCP integration allows models to use remote MCP servers to perform tasks like searching repositories, accessing APIs, and more.
-
-## Environment Variables
-
-This example requires the following environment variables:
-
-- `OPENAI_API_KEY` - Your OpenAI API key from the OpenAI platform
-- `STRIPE_API_KEY` - Your Stripe API key (for authenticated examples only)
-
-You can set these in a `.env` file or directly in your environment.
-
-## Running the Examples
-
-1. **Set up environment variables**:
-
-   ```bash
-   export OPENAI_API_KEY="your_openai_api_key"
-   export STRIPE_API_KEY="your_stripe_api_key"  # For authenticated example only
-   ```
-
-2. **Run individual examples**:
-
-   ```bash
-   # Basic MCP integration
-   npx promptfoo eval -c promptfooconfig.yaml
-
-   # Authenticated MCP servers
-   npx promptfoo eval -c promptfooconfig.authenticated.yaml
-
-   # Approval workflow examples
-   npx promptfoo eval -c promptfooconfig.approval.yaml
-   ```
-
-3. **View results**:
-   ```bash
-   npx promptfoo view
-   ```
-
-## Examples
-
-### Basic MCP Usage (`promptfooconfig.yaml`)
-
-Demonstrates basic MCP integration using the public DeepWiki MCP server to search GitHub repositories.
-
-### Authenticated MCP (`promptfooconfig.authenticated.yaml`)
-
-Shows how to use MCP servers that require authentication, using Stripe as an example.
-
-### Approval Workflows (`promptfooconfig.approval.yaml`)
-
-Demonstrates different approval settings for MCP tool usage.
-
-## MCP Configuration
-
-### Basic Configuration
-
-```yaml
-tools:
-  - type: mcp
-    server_label: deepwiki
-    server_url: https://mcp.deepwiki.com/mcp
-    require_approval: never
+```bash
+npm run local -- eval -c examples/openai-mcp/promptfooconfig.yaml --no-cache --no-share --no-write
 ```
 
-### With Authentication
+An uncached run normally makes one paid OpenAI Responses request before retries. OpenAI receives the prompt and MCP configuration, contacts DeepWiki, and can receive the tool's arguments and output. Promptfoo receives the response, including successful tool content in `raw.output`; that content can appear in saved evaluations, exports, and shared results. The flags above disable Promptfoo's response cache, Cloud sharing, and evaluation database write for this run. They do not control vendor logging or retention. `store: false` disables Responses object storage; other OpenAI data policies still apply.
 
-```yaml
-tools:
-  - type: mcp
-    server_label: stripe
-    server_url: https://mcp.stripe.com
-    headers:
-      Authorization: 'Bearer ${STRIPE_API_KEY}'
-    require_approval: never
+## Observe approval without granting it
+
+```bash
+npm run local -- eval -c examples/openai-mcp/promptfooconfig.approval.yaml --no-cache --no-share --no-write
 ```
 
-### Tool Filtering
+This authored case requests approval for the same allowed DeepWiki tool and checks for a typed `mcp_approval_request` with no completed call. It never sends an approval response. The request can still cause OpenAI to connect to the server and discover its tools.
 
-```yaml
-tools:
-  - type: mcp
-    server_label: deepwiki
-    server_url: https://mcp.deepwiki.com/mcp
-    allowed_tools: ['ask_question', 'read_wiki_structure']
-    require_approval: never
+## Authenticated server: explicit opt-in
+
+`promptfooconfig.authenticated.yaml` uses Stripe's hosted MCP endpoint and allows only documentation search. Use a restricted **test-mode** credential, review Stripe's current MCP and key permissions, and export it in the shell before opting in:
+
+```bash
+: "${STRIPE_RESTRICTED_TEST_KEY:?Export a restricted Stripe test credential first}"
+npm run local -- eval -c examples/openai-mcp/promptfooconfig.authenticated.yaml --no-cache --no-share --no-write
 ```
 
-### Selective Approval
+The bearer credential is embedded in the Responses tool definition: **OpenAI receives it**, and Stripe may receive it when OpenAI connects to the server. Tool arguments and server output can travel through both services and return to Promptfoo. Resolved configuration, debug output, exports, or separately saved files can expose credentials; the flags are not a general secret-management boundary. Approval is required and this case does not approve the search. No payment creation or other mutating tool is allowed.
 
-```yaml
-tools:
-  - type: mcp
-    server_label: deepwiki
-    server_url: https://mcp.deepwiki.com/mcp
-    require_approval:
-      never:
-        tool_names: ['ask_question']
-```
-
-## Assertion Patterns
-
-The examples demonstrate assertion patterns for validating MCP tool interactions:
-
-### Enhanced OpenAI Tools Validation
-
-```yaml
-assert:
-  - type: is-valid-openai-tools-call # Validates both function and MCP tools
-```
-
-### MCP-Specific Content Validation
-
-```yaml
-assert:
-  - type: contains
-    value: 'MCP Tool Result' # Verify MCP tools were used
-  - type: not-contains
-    value: 'MCP Tool Error' # Ensure no MCP errors occurred
-```
-
-### Multi-layered Validation
-
-```yaml
-assert:
-  - type: is-valid-openai-tools-call
-    weight: 0.4
-  - type: contains-any
-    value: ['expected', 'content']
-    weight: 0.3
-  - type: llm-rubric
-    value: 'Response quality criteria'
-    weight: 0.3
-```
-
-## Learn More
-
-- [OpenAI MCP Documentation](https://platform.openai.com/docs/guides/mcp)
-- [Model Context Protocol Specification](https://modelcontextprotocol.io/)
-- [Promptfoo OpenAI Provider Documentation](/docs/providers/openai)
-- [MCP Server Registry](https://github.com/modelcontextprotocol/servers)
+See [OpenAI's remote MCP guide](https://developers.openai.com/api/docs/guides/tools-connectors-mcp) and [DeepWiki MCP documentation](https://docs.devin.ai/work-with-devin/deepwiki-mcp).

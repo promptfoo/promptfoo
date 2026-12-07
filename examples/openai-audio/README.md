@@ -1,45 +1,12 @@
-# openai-audio (OpenAI Audio Example)
+# openai-audio (OpenAI Audio Input and Output)
 
-You can run this example with:
+The config submits two bundled recordings to two OpenAI Chat audio targets. That expands to four logical target attempts and up to four additional model-rubric grading attempts. One target requests text and audio output; the other requests text only. The rubric can receive the target answer and, depending on the output path, audio material. Generated or uploaded media and evaluation artifacts may be retained separately from Cloud sharing.
 
 ```bash
 npx promptfoo@latest init --example openai-audio
 cd openai-audio
 ```
 
-This example demonstrates how to use promptfoo to test OpenAI's audio capabilities using audio-capable models. The example focuses on audio input processing (speech-to-text) and audio output generation (speech-to-speech).
+The command above retrieves the installed CLI version's example (falling back to `main`), not this checkout. Inspect the downloaded files before evaluation. For the checkout, see [Run the checked-in version](../README.md#run-the-checked-in-version).
 
-## Quick Start
-
-You can initialize this example in a new directory using:
-
-```bash
-npx promptfoo@latest init --example openai-audio
-```
-
-This will create all necessary files and folder structure to get started quickly.
-
-## Setup
-
-1. Set your OpenAI API key as an environment variable:
-
-```bash
-export OPENAI_API_KEY=your-api-key-here
-```
-
-2. The example includes sample audio files in the `assets` directory:
-   - `Armstrong_Small_Step.mp3` - Neil Armstrong's moon landing speech
-   - `Kennedy_berliner.mp3` - JFK's "Ich bin ein Berliner" speech
-
-## Files
-
-- `promptfooconfig.yaml`: Configuration file defining the providers and tests
-- `audio-input.json`: JSON template for the audio input prompt
-
-## Running the Example
-
-From the root directory of promptfoo, run:
-
-```bash
-npx promptfoo eval -c examples/openai-audio/promptfooconfig.yaml
-```
+The recordings are historical speech clips. Verify their provenance and permitted use before uploading or redistributing them; a filename does not establish rights. For a bounded trial, replace them with one user-owned synthetic WAV or MP3 and one currently available audio-capable target, use a local check suited to the expected transcript or format, and disable sharing if appropriate. Audio output should be checked for declared format and container separately from transcript quality. Do not infer transcription accuracy, speaker identity, or historical correctness from a rubric pass alone.

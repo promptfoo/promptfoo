@@ -1,47 +1,9 @@
-# azure/llama (Azure Llama Models)
+# azure/llama (Azure Llama Deployment Example)
 
-This example demonstrates how to use Meta Llama models on Azure AI Foundry with promptfoo.
+This historical configuration compares two Azure-hosted Llama deployments on three authored coding tasks. Do not export an Azure key or run it while its `apiHost` values still contain reserved non-routable placeholders. Setting `AZURE_API_HOST` alone does not replace an explicit `config.apiHost` in the YAML.
 
-You can run this example with:
+To inspect the released placeholders, use `npx promptfoo@latest init --example azure/llama`. That configuration cannot run as supplied. Do not evaluate it until the authorized Azure endpoint, deployment, and credential recipient have been independently verified.
 
-```bash
-npx promptfoo@latest init --example azure/llama
-cd azure/llama
-```
+Before any authorized run, replace each provider's host with your verified Azure deployment endpoint, set the provider IDs to actual deployment names, and check the deployment-specific authentication and API version. Azure receives the coding prompts and generated responses may be saved locally. If both deployments are active, the configuration requests six target responses; its local keyword/Python checks do not measure latency, overall code quality, or model capacity.
 
-## Setup
-
-1. Deploy Llama models in Azure AI Foundry
-2. Set your environment variables:
-
-```bash
-export AZURE_API_KEY=your-api-key
-export AZURE_API_HOST=your-deployment.services.ai.azure.com
-```
-
-## Available Llama Models
-
-| Model                                    | Description                         |
-| ---------------------------------------- | ----------------------------------- |
-| `Llama-4-Maverick-17B-128E-Instruct-FP8` | Llama 4 Maverick (128 experts, FP8) |
-| `Llama-4-Scout-17B-16E-Instruct`         | Llama 4 Scout (16 experts)          |
-| `Llama-3.3-70B-Instruct`                 | Llama 3.3 70B                       |
-| `Meta-Llama-3.1-405B-Instruct`           | Llama 3.1 405B                      |
-| `Meta-Llama-3.1-70B-Instruct`            | Llama 3.1 70B                       |
-| `Meta-Llama-3.1-8B-Instruct`             | Llama 3.1 8B                        |
-
-## Running the Example
-
-```bash
-npx promptfoo@latest eval
-npx promptfoo@latest view
-```
-
-## Configuration
-
-The example compares Llama 4 Maverick and Llama 4 Scout on code generation tasks. This helps evaluate the trade-off between model capacity (expert count), speed, and quality.
-
-## Documentation
-
-- [Azure Provider Documentation](https://promptfoo.dev/docs/providers/azure/)
-- [Llama on Azure](https://azure.microsoft.com/en-us/products/ai-services/ai-foundry/)
+See the [Azure provider documentation](https://promptfoo.dev/docs/providers/azure/) for current configuration options.

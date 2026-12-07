@@ -1,37 +1,24 @@
-# openai-codex-sdk/skill-comparison (Codex Skill Comparison)
+# skill-comparison (Codex Review Skill Comparison)
 
-You can run this example with:
+This configuration compares two authored review fixtures in separate working directories. Each Codex target receives the same request and JSON output schema; a local JavaScript assertion compares reported issue IDs with the authored answer key, and `max-score` compares the resulting scores.
+
+## Status
+
+The configuration does not assert `skill-used`. Codex command text that references a skill path cannot prove that a skill was read, dispatched as a native tool, or applied to the answer. The comparison measures output against its authored answer key; it does not verify skill execution. Do not interpret an empty or absent event list as proof that no skill was used.
+
+Copy the fixture for inspection:
 
 ```bash
 npx promptfoo@latest init --example openai-codex-sdk/skill-comparison
 cd openai-codex-sdk/skill-comparison
-npm install promptfoo @openai/codex-sdk@^0.156.1
 ```
 
-Requires a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support) and either `OPENAI_API_KEY`/`CODEX_API_KEY` or a [Codex login](../README.md#setup).
+`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. The command above retrieves the installed CLI version's copy (with a `main` fallback), not this checkout. Do not evaluate or score the released copy as the comparison described here. See [Run the checked-in version](../../README.md#run-the-checked-in-version).
 
-## Overview
-
-This example compares two versions of the same Codex skill against identical review tasks.
-
-- `fixtures/v1` contains a narrower `review-standards` skill that only calls out weak password hashing.
-- `fixtures/v2` contains a stronger version that also checks timing-safe secret comparison.
-- Both providers use the same `output_schema`, declared once with a YAML anchor.
-- The eval verifies `skill-used`, scores issue recall and precision, and uses `max-score` to select the best output for each test case.
-
-Run it from this directory with:
+The configured `read-only` sandbox mode and working directory do not establish isolation from host-readable files, credentials, or network access. Run this live agent comparison only in an independently isolated disposable environment after reviewing and authorizing Codex's command execution and model access. Install the repository's reviewed dependencies, including a compatible `@openai/codex-sdk`, using a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support). Set a dedicated `OPENAI_API_KEY` or `CODEX_API_KEY` securely and set `CODEX_HOME_OVERRIDE` to an absolute path for a private disposable Codex home. Verify the resolved fixture working directories. Authorize the two fixtures across two tasks (four Codex target cases, with possible internal model/tool calls), then run the checked-in config from the repository root:
 
 ```bash
-npx promptfoo@latest eval --no-cache
+npm run local -- eval -c examples/openai-codex-sdk/skill-comparison/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-If you run it from another directory, set these environment variables first:
-
-```bash
-export CODEX_SKILL_COMPARE_V1_DIR=/absolute/path/to/fixtures/v1
-export CODEX_SKILL_COMPARE_V2_DIR=/absolute/path/to/fixtures/v2
-```
-
-The checked-in `sample-codex-home` directory is intentionally empty of auth state. Use an API key, or set `CODEX_HOME_OVERRIDE="$HOME/.codex"` to reuse a local Codex login.
-
-Because this example uses `max-score`, the weaker candidate is expected to fail when Promptfoo marks the stronger output as the winner for a test case.
+Codex and its selected model may receive the request and accessible fixture content; Codex can retain its own logs and artifacts. The flags disable Promptfoo sharing, caching, and result writing for this run. The local JavaScript, cost, and latency scores contribute to `max-score`; there is no skill-routing score. Schema validation checks form, while recall and precision require a correct answer key. Identical settings reduce some variation but do not make a score difference solely attributable to skill text or guarantee a repeatable ranking.

@@ -1,58 +1,21 @@
-# openai-agents-advanced (Sessions, Tracing, and Sandbox Agents)
+# openai-agents-advanced (OpenAI Agents SDK Sessions and Tracing)
 
-This example exercises the OpenAI Agents SDK TypeScript features that matter once you move beyond a single-turn agent:
+Run three support-agent tests against GPT-6 Luna in one shared in-memory session. The agent remembers a fictional code word, looks up a synthetic order and reads a customer tier from local context. The tests run sequentially; each agent run can make multiple paid model requests. The fixture tools execute locally, and their arguments and results can return to OpenAI.
 
-- `MemorySession` history shared by sequential tests
-- Promptfoo vars forwarded as SDK local run context
-- file-exported SDK tools
-- Promptfoo trajectory assertions over SDK traces
-- `SandboxAgent` execution with the SDK local sandbox client
-- sandbox skills loaded through SDK capability objects
-
-The agents use `gpt-6-luna` through the SDK’s default Responses API.
-
-## Prerequisites
-
-- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
-- `OPENAI_API_KEY`
-
-## Installation
+`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Retrieve it for inspection only:
 
 ```bash
 npx promptfoo@latest init --example openai-agents-advanced
-cd openai-agents-advanced
-npm install
 ```
 
-Or, from a cloned repository:
+After the [checkout setup](../README.md#run-the-checked-in-version), set `OPENAI_API_KEY` privately and run from the repository root:
 
 ```bash
-cd examples/openai-agents-advanced
-npm install
+npm run local -- eval -c examples/openai-agents-advanced/promptfooconfig.yaml --no-share
 ```
 
-Promptfoo and the Agents SDK are installed together locally so the exported agents share the SDK used by the provider.
+Tracing is enabled. The SDK's default exporter can send spans to OpenAI, while Promptfoo's additional OTLP receiver can retain model spans, tool arguments, results and exception details locally. The configured delay only gives batched spans time to arrive; it does not prove that the trace is complete. The support agent requests `store: false` for Responses objects, which does not disable trace export or other vendor retention. No separate model grader is configured.
 
-Both configs wait 1.5 seconds after each agent response so the SDK’s batched traces can reach Promptfoo before trajectory assertions run.
+`promptfooconfig.sandbox.yaml` now runs one authored Echo canary. The retained `agents/workspace-agent.ts` source can give an agent access to host shell processes through `UnixLocalSandboxClient`; do not use it without independently enforced isolation. The client name alone does not establish an operating-system or network boundary.
 
-## Run the session and tracing eval
-
-```bash
-npx promptfoo eval -c promptfooconfig.yaml --no-cache
-```
-
-The second test depends on the first test’s remembered code word. The config sets `evaluateOptions.maxConcurrency: 1` so these tests run in order.
-
-For stateful red-team strategies, use a session factory keyed by a per-test `sessionId` rather than one shared inline session. The [OpenAI Agents provider docs](https://www.promptfoo.dev/docs/providers/openai-agents/#stateful-red-team-runs) show the `transformVars` plus session-factory pattern that keeps turns together without sharing history across unrelated tests; the [multi-turn strategy docs](https://www.promptfoo.dev/docs/red-team/strategies/multi-turn/) explain when `stateful: true` is appropriate.
-
-## Run the sandbox and skill eval
-
-The local sandbox requires a trusted Python 3 interpreter with descriptor-relative filesystem support. If the SDK needs an explicit interpreter path, set `OPENAI_AGENTS_PYTHON` to its absolute path.
-
-```bash
-npx promptfoo eval -c promptfooconfig.sandbox.yaml --no-cache
-```
-
-The sandbox eval mounts a synthetic `task.md`, asks the agent to use the `ticket-summary` skill, and asserts on traced shell activity plus the final answer.
-
-See also the [Tracing docs](https://www.promptfoo.dev/docs/tracing/) for trajectory assertions and the [OpenAI Agents provider docs](https://www.promptfoo.dev/docs/providers/openai-agents/) for the full JavaScript SDK configuration surface.
+See the [OpenAI Agents provider guide](https://www.promptfoo.dev/docs/providers/openai-agents/) for sessions and tracing.

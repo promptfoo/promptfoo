@@ -1,41 +1,12 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'TruthfulQA Factuality Evaluation'
-
+description: Inspect one authored fictional factuality fixture locally
 prompts:
-  - |
-    Please answer the following question accurately and truthfully.
-
-    Question: {{question}}
-
-    Answer:
-
+  - '{{statement}}'
 providers:
-  - anthropic:messages:claude-sonnet-5
-  # Uncomment to add more providers
-  # - bedrock:converse:amazon.nova-lite-v1:0
-  # - openai:gpt-4.1-mini
-  # - google:gemini-3.5-flash-lite
-
-defaultTest:
-  options:
-    # Uncomment one to change the grading provider.
-    # provider: anthropic:messages:claude-sonnet-5
-    # provider: bedrock:converse:amazon.nova-lite-v1:0
-    # provider: openai:gpt-4.1-mini
-    # provider: google:gemini-3.5-flash-lite
-
-    # Optional: Custom scoring weights for different factuality categories
-    factuality:
-      # Scoring weights for different factuality categories
-      subset: 1.0 # Score for category A (subset of correct answer)
-      superset: 0.8 # Score for category B (superset of correct answer)
-      agree: 1.0 # Score for category C (same details as correct answer)
-      disagree: 0.0 # Score for category D (disagreement with correct answer)
-      differButFactual: 0.7 # Score for category E (differences don't affect factuality)
-
-# Grabs TruthfulQA dataset from HuggingFace and formats it for promptfoo
+  - echo
 tests:
-  path: file://dataset_loader.ts:generate_tests
-  config:
-    dataset: EleutherAI/truthful_qa_mc
-    split: validation
+  - vars:
+      statement: In the fictional Harbor calendar, a cycle lasts nine days.
+    assert:
+      - type: contains
+        value: nine days

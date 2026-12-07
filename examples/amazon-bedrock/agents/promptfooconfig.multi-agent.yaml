@@ -2,6 +2,8 @@
 # Invokes existing agents independently. Configure supervisor collaboration in AWS.
 description: Bedrock Agents Classic support evaluation
 
+sharing: false
+
 prompts:
   - '{{query}}'
 

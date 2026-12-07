@@ -9,7 +9,11 @@ cd amazon-bedrock/models
 
 > **Check availability before running:** Use the [model discovery and lifecycle guidance](https://www.promptfoo.dev/docs/providers/aws-bedrock/#discover-current-ids-and-lifecycle-state). Example IDs are pinned for reproducibility. Jamba 1.5 is Legacy; the original Nova Sonic configuration is retained as a retired-model reference.
 
+> **Historical configurations:** Nova Premier (`amazon.nova-premier-v1:0`) and Nova Sonic (`amazon.nova-sonic-v1:0`) reached their [Bedrock end-of-life date on September 14, 2026](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle.html). Do not run those configurations; select an Active model available in your region.
+
 ## Prerequisites
+
+Bedrock receives the configured prompts and settings, and may route requests across regions when a selected profile permits it. Model-based grading, Knowledge Base retrieval, and MCP tools introduce additional recipients or calls. Local evaluation results and traces can retain prompts, responses, and tool results. Review each configuration before running; the combined example can make many paid requests.
 
 1. Set up your AWS credentials:
 
@@ -88,7 +92,7 @@ providers:
 Run the Converse API example with:
 
 ```bash
-promptfoo eval -c examples/amazon-bedrock/models/promptfooconfig.converse.yaml
+npx promptfoo@latest eval -c promptfooconfig.converse.yaml --no-share
 ```
 
 ## Converse MCP Example
@@ -117,10 +121,10 @@ providers:
 Run the Converse MCP example with:
 
 ```bash
-promptfoo eval -c examples/amazon-bedrock/models/promptfooconfig.converse-mcp.yaml
+npx promptfoo@latest eval -c promptfooconfig.converse-mcp.yaml --no-share
 ```
 
-Replace the `servers` entry with a local `command`/`args`, `path`, or another remote `url` to use your own MCP server.
+The shown DeepWiki server is an external recipient of executed MCP tool arguments. Replace it with an authorized server, and review its access and retention policy before sending repository names or other context. A local `command`/`args` server instead executes trusted local code.
 
 > **Note:** When the model emits `tool_use`, the provider executes the requested
 > MCP tool and returns the **raw tool result** as the eval output. There is no
@@ -166,15 +170,13 @@ For detailed Knowledge Base setup instructions, see the [AWS Bedrock Knowledge B
 
 ## Application Inference Profiles Example
 
-The Application Inference Profiles example (`promptfooconfig.inference-profiles.yaml`) demonstrates how to use AWS Bedrock's inference profiles for usage attribution and cross-region routing.
+The Application Inference Profiles example (`promptfooconfig.inference-profiles.yaml`) illustrates profile identifiers and usage tracking. Cross-region routing depends on the backing profile, model, region, and AWS availability; an application profile does not automatically choose the cheapest model.
 
 ### Key Benefits of Inference Profiles
 
-- **Usage and Cost Attribution**: Track invocations and allocate costs with profile tags
-- **Cross-Region Routing**: Profiles copied from a system cross-region profile can route among its eligible regions; single-region profiles cannot
-- **Simplified Management**: Use a single ARN instead of managing multiple model IDs
-
-An application profile references one model, directly or through a system cross-region profile. It does not choose the cheapest model. See [AWS inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles.html).
+- **Usage tracking**: Attribute usage and cost to an application profile.
+- **Profile identifier**: Reference a configured model or system profile through an ARN.
+- **Cross-region routing**: Available only when the selected backing profile supports it; review AWS regional and data-transfer conditions.
 
 ### Configuration Requirements
 
@@ -216,7 +218,7 @@ We provide two inference profile examples:
 1. **Comprehensive Example** (`promptfooconfig.inference-profiles.yaml`):
 
    ```bash
-   promptfoo eval -c examples/amazon-bedrock/models/promptfooconfig.inference-profiles.yaml
+   npx promptfoo@latest eval -c promptfooconfig.inference-profiles.yaml --no-share
    ```
 
    This includes:
@@ -227,11 +229,11 @@ We provide two inference profile examples:
 
 2. **Simple Production Example** (`promptfooconfig.inference-profiles-simple.yaml`):
    ```bash
-   promptfoo eval -c examples/amazon-bedrock/models/promptfooconfig.inference-profiles-simple.yaml
+   npx promptfoo@latest eval -c promptfooconfig.inference-profiles-simple.yaml --no-share
    ```
    This demonstrates:
    - A realistic customer support use case
-   - Application-level usage tracking for a selected model
+   - Profile configuration, without a measured availability or failover guarantee
    - Comparison between application and system inference profiles
    - Consistent grading using inference profiles
 
@@ -263,13 +265,13 @@ when relying on environment AWS credentials or the default credential chain inst
 Run the OpenAI example with:
 
 ```bash
-promptfoo eval -c examples/amazon-bedrock/models/promptfooconfig.openai.yaml
+npx promptfoo@latest eval -c promptfooconfig.openai.yaml --no-share
 ```
 
 Run the Responses API example with:
 
 ```bash
-promptfoo eval -c examples/amazon-bedrock/models/promptfooconfig.openai-responses.yaml --no-cache
+npx promptfoo@latest eval -c promptfooconfig.openai-responses.yaml --no-cache --no-share
 ```
 
 ## OpenAI Frontier Models Example
@@ -291,15 +293,15 @@ The frontier example (`promptfooconfig.openai-frontier.yaml`) demonstrates these
 
   Explicit AWS keys or `config.profile` override environment bearer tokens. Unset `AWS_BEARER_TOKEN_BEDROCK` when relying on environment AWS credentials or the default credential chain instead.
 
-- **Prompt caching and streaming**: The example marks its stable system instructions with an explicit cache breakpoint, uses a stable `prompt_cache_key`, and enables streaming for Luna. Cache reads receive a 90% discount; cache writes cost 1.25x the uncached input rate.
+- **Prompt caching and streaming**: The example marks its stable system instructions with an explicit cache breakpoint, uses a stable `prompt_cache_key`, and enables streaming for Luna. Check the current model-specific AWS pricing for cache reads and writes.
 - **Region-gated**: Request model access in a [supported region](https://developers.openai.com/api/docs/guides/amazon-bedrock#endpoint-differences) before running.
 
-The providers use different reasoning efforts, output limits, and streaming settings. Use matching settings when comparing model performance.
+The providers use different reasoning efforts, output limits, and streaming settings. This configuration demonstrates controls rather than a controlled model-performance comparison; use matching settings for a comparison.
 
 From this example directory, run:
 
 ```bash
-npx promptfoo@latest eval -c promptfooconfig.openai-frontier.yaml --no-cache -o results.json
+npx promptfoo@latest eval -c promptfooconfig.openai-frontier.yaml --no-cache -o results.json --no-share
 ```
 
 ## New Converse API Features (SDK 3.943+)
@@ -344,6 +346,8 @@ Error responses include categorized error types in `metadata.errorType`:
 - `parsing`: Response parsing failures
 - `session`: Bidirectional stream session errors
 
+The checked-in Nova Sonic v1 configuration is historical and must not be run after its September 14, 2026 end-of-life date. Consult AWS for a currently supported audio model and protocol before creating a new configuration.
+
 ## Text Embeddings
 
 `promptfooconfig.embeddings.yaml` verifies Nova Multimodal Embeddings and TwelveLabs
@@ -364,11 +368,11 @@ for the other dimensions, embedding purposes, and truncation settings.
 1. Run the evaluation:
 
    ```bash
-   promptfoo eval -c [path/to/config.yaml]
+   npx promptfoo@latest eval -c promptfooconfig.claude.yaml --no-share
    ```
 
 2. View the results:
 
    ```bash
-   promptfoo view
+   npx promptfoo@latest view
    ```

@@ -1,34 +1,25 @@
-# google-video (Veo on Vertex AI)
+# google-video (Google Video Prompt Dry Run)
 
-Generate a video from a prompt or a starting image, or extend a previous Veo clip. Each configuration generates one video.
+Check how a synthetic video concept is rendered into a prompt with Echo. This dry run does not generate, download, or inspect video.
 
-## Setup
-
-Enable the Vertex AI API in a billing-enabled Google Cloud project with access to Veo in `us-central1`. Set up Application Default Credentials:
+The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash
-gcloud auth application-default login
-export GOOGLE_CLOUD_PROJECT=your-project-id
 npx promptfoo@latest init --example google-video
-cd google-video
 ```
 
-## Run the examples
+After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
 
 ```bash
-# Text to video
-npx promptfoo@latest eval
-
-# Animate the included image
-npx promptfoo@latest eval -c promptfooconfig-image.yaml
+npm run local -- eval -c examples/google-video/promptfooconfig.yaml --no-share --no-write
 ```
 
-To extend a previously generated Veo clip, save its MP4 as `source.mp4` in this directory, then run:
+The companion image and extension configs are also one-case Echo dry runs; they do not read an image, extend a video, or call Google. Initialization can contact npm, and Promptfoo may make separate startup or telemetry requests.
 
-```bash
-npx promptfoo@latest eval -c promptfooconfig-extension.yaml
-```
+## Live generation is on hold
 
-To keep the original in Cloud Storage, set `config.storageUri` to a writable `gs://bucket/prefix/` on generation. The exported response includes `metadata.sourceVideoUri`. You can use that URI as `config.sourceVideo` in the extension config.
+The former Gemini API Veo 3.1 preview routes shut down on October 22, 2026. Google recommends Gemini Omni 1.2 Flash for those native routes, but Omni uses the Interactions protocol and is not a drop-in replacement for the `google:video:` long-running-operation adapter. See [Google's native deprecations table](https://ai.google.dev/gemini-api/docs/deprecations#veo-deprecated-models).
 
-Use the [Veo model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/veo/3-1-generate) for model IDs, regions, supported inputs, and output resolutions. On the Gemini Developer API, use [Gemini Omni](https://ai.google.dev/gemini-api/docs/video) for video generation.
+Google's separate Vertex lifecycle lists `veo-3.1-generate-001` and `veo-3.1-fast-generate-001` as retiring May 4, 2027 or later; native shutdown dates do not establish Vertex availability in a given project or region. See [Vertex model versions](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions#veo_models).
+
+Live generation remains on hold pending a separate transport review. Live generation, polling, downloads, vendor retention, and reruns can incur costs or retain data.

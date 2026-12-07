@@ -8,7 +8,7 @@ providers:
   # GPT-5.1 - Latest flagship model
   - id: azure:chat:gpt-5.1
     config:
-      apiHost: 'your-org.openai.azure.com'
+      apiHost: 'azure-deployment.example.invalid'
 
 defaultTest:
   assert:
@@ -26,4 +26,4 @@ tests:
         provider:
           id: azure:embeddings:text-embedding-3-large
           config:
-            apiHost: 'your-org.openai.azure.com'
+            apiHost: 'azure-deployment.example.invalid'

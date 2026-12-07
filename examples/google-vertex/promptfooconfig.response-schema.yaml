@@ -1,32 +1,20 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'Test Vertex AI responseSchema with file:// protocol'
-
+description: Request a Vertex Gemini JSON response using a schema file
 prompts:
-  - 'Write a tweet about {{topic}}'
-
+  - 'Write a short tweet about bananas in the tweet field.'
 providers:
   - id: vertex:gemini-3.5-flash-lite
     config:
+      expressMode: false
       region: global
       responseSchema: file://response-schema.json
-
 tests:
-  - vars:
-      topic: bananas
-    assert:
-      - type: icontains
-        value: 'banana'
-        transform: JSON.parse(output).tweet
-
-  - vars:
-      topic: artificial intelligence
-    assert:
-      - type: regex
-        value: '\b(?:AI|[Aa]rtificial [Ii]ntelligence)\b'
-        transform: JSON.parse(output).tweet
-
-  - vars:
-      topic: climate change
-    assert:
+  - assert:
       - type: is-json
-        # This verifies the output is valid JSON that matches our schema
+        value:
+          type: object
+          required: [tweet]
+          properties: { tweet: { type: string } }
+      - type: icontains
+        value: banana
+        transform: JSON.parse(output).tweet

@@ -2,10 +2,13 @@
 
 Evaluate existing Bedrock Agents Classic deployments with promptfoo. AWS has [closed Agents Classic to new customers](https://docs.aws.amazon.com/bedrock/latest/userguide/agents-classic-maintenance-mode.html); existing customers can continue using it. The `bedrock-agent:` provider calls `InvokeAgent`, not AgentCore Runtime.
 
+The initializer retrieves the installed CLI version’s copy, which can differ from this checkout. Inspect that copy before evaluation:
+
 ```bash
 npx promptfoo@latest init --example amazon-bedrock/agents
-cd amazon-bedrock/agents
 ```
+
+For the checked-in configurations, follow the [checkout setup](../../README.md#run-the-checked-in-version) and run the commands below from the repository root.
 
 ## Prerequisites
 
@@ -27,8 +30,10 @@ Replace `YOUR_AGENT_ID` and `YOUR_ALIAS_ID` in `promptfooconfig.yaml`. The comma
 
 ```bash
 BEDROCK_SESSION_ID="$(node -p 'crypto.randomUUID()')" \
-  npx promptfoo@latest eval -c promptfooconfig.yaml -o results.json
+  npm run local -- eval -c examples/amazon-bedrock/agents/promptfooconfig.yaml --no-share -o results.json
 ```
+
+The single-agent configuration makes four agent invocations before retries. The multi-agent configuration makes six independent invocations. AWS receives the prompts, and deployed agents can invoke configured models, tools, or other services; AWS and downstream services can bill those calls. Results, traces, and deployment logs may retain submitted content.
 
 Inspect the exported `success`, `score`, `error`, and provider output fields. These assertions evaluate the deployed agent's behavior; a model can fail them even when the integration works.
 
@@ -37,7 +42,7 @@ Inspect the exported `success`, `score`, `error`, and provider output fields. Th
 Replace the four agent IDs and alias IDs in `promptfooconfig.multi-agent.yaml` with your deployments:
 
 ```bash
-npx promptfoo@latest eval -c promptfooconfig.multi-agent.yaml --no-cache -o results.json
+npm run local -- eval -c examples/amazon-bedrock/agents/promptfooconfig.multi-agent.yaml --no-cache --no-share -o results.json
 ```
 
 Each test selects provider **labels**, and each response is graded separately. The complex support question is sent independently to the technical and billing agents. Listing multiple providers does not connect them or create a supervisor. Configure any supervisor/collaborator relationships in AWS before evaluating the supervisor agent.

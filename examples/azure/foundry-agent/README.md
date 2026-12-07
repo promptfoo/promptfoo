@@ -1,30 +1,13 @@
 # azure/foundry-agent (Azure AI Foundry Agent)
 
-Run evals against an existing Foundry agent:
-
-## Setup
+The example addresses an existing Foundry agent by project endpoint and name. Its three authored questions can start three agent runs; an agent may make further model or tool calls under its own permissions.
 
 ```bash
 npx promptfoo@latest init --example azure/foundry-agent
 cd azure/foundry-agent
 npm install promptfoo
-az login
 ```
 
-A standard Promptfoo installation includes the Azure dependencies. If you omitted optional dependencies, Promptfoo 0.125.1 and other builds that load `@azure/ai-projects` need `npm install @azure/ai-projects @azure/identity`. For builds that load the REST client instead, use `npm install @azure-rest/core-client @azure/identity` in the same directory.
+A standard Promptfoo installation includes the Azure dependencies. If optional packages were omitted, install the Azure client and identity dependencies required by your Promptfoo version.
 
-In `promptfooconfig.yaml`, replace `my-foundry-agent` with your agent's name and `config.projectUrl` with the endpoint from your Foundry project overview.
-
-To use an environment variable instead, remove `config.projectUrl` from the file and set:
-
-```bash
-export AZURE_AI_PROJECT_URL="https://your-resource.services.ai.azure.com/api/projects/your-project"
-```
-
-Then run the eval:
-
-```bash
-npx promptfoo eval --no-cache
-```
-
-The provider also supports service principals, workload identity, and managed identity through `DefaultAzureCredential`. See the [Foundry provider reference](https://www.promptfoo.dev/docs/providers/azure/#azure-ai-foundry-agents) for authentication, request options, function callbacks, and execution limits.
+Use an approved non-production agent with side-effect-free tools. Verify `config.projectUrl` and the agent name before authenticating with the intended `DefaultAzureCredential` identity. The project service receives the questions and can access whatever the agent is authorized to use. With a reviewed local Promptfoo installation, run `npx --no-install promptfoo eval --no-share --no-cache` only after that review. Check three graded rows and all agent errors; result sharing, local storage, Azure traces, and agent-side retention are separate controls.

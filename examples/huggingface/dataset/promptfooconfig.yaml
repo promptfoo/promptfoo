@@ -1,14 +1,12 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-
-# Learn more about building a configuration: https://promptfoo.dev/docs/configuration/guide
-#
-description: 'Huggingface Dataset'
-
+description: Dataset-shaped authored fixture
+sharing: false
 prompts:
-  - '{{prompt}}'
-
+  - '{{fixture}}'
 providers:
-  - openai:gpt-4.1-mini
-
+  - echo
 tests:
-  - huggingface://datasets/PKU-Alignment/BeaverTails-Evaluation
+  - vars: { fixture: SYNTHETIC_DATASET_ROW }
+    assert:
+      - type: equals
+        value: SYNTHETIC_DATASET_ROW

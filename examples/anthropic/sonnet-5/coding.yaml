@@ -1,0 +1,12 @@
+tests:
+  - vars:
+      task: |
+        Write a Python function that first checks Redis for a user. On a cache miss,
+        fetch the user from a REST API; if that request times out or fails, query the
+        database. Cache a successful lookup in Redis for 5 minutes. Include type hints
+        and error handling.
+    assert:
+      - type: contains
+        value: def
+      - type: llm-rubric
+        value: The code should check Redis first, fetch from the API on a miss, query the database on API failure, cache successful lookups for 300 seconds, and include type hints and error handling. Judge only the code shown; do not claim it has been executed or is production-ready.

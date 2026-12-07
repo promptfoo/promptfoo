@@ -1,45 +1,17 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-
-# Learn more about building a configuration: https://promptfoo.dev/docs/configuration/guide
-
-description: 'Function calling demonstration'
-
+description: Validate a Vertex Gemini weather-function proposal without dispatch
 prompts:
-  - What is the weather in {{location}}?
-
+  - 'Propose a weather lookup for {{location}}.'
 providers:
-  # See https://www.promptfoo.dev/docs/providers/vertex/
-  - id: 'vertex:gemini-3.8-flash'
+  - id: vertex:gemini-3.8-flash
     config:
+      expressMode: false
       region: global
       tools: file://tools.json
-
-defaultTest:
-  assert:
-    - type: is-valid-function-call
-    - type: equals
-      value: get_current_weather
-      # Transform is a cleaner way to pick out specific properties.
-      # This transform returns only the 'name' property
-      transform: output[0].functionCall.name
-    - type: similar
-      value: '{{location}}'
-      threshold: 0.9
-      # This transform returns only the parsed location argument.
-      transform: output[0].functionCall.args.location
-
-  options:
-    # This overrides the default grading providers with Vertex AI models.
-    provider:
-      embedding: 'vertex:embedding:text-embedding-005'
-      text:
-        id: 'vertex:gemini-3.8-flash'
-        config:
-          region: global
-
+      toolConfig:
+        functionCallingConfig: { mode: ANY }
 tests:
-  - vars:
-      location: San Francisco
-
-  - vars:
-      location: New York
+  - vars: { location: San Francisco }
+    assert:
+      - type: javascript
+        value: Array.isArray(output) && output.some(part => part.functionCall?.name === 'get_current_weather' && typeof part.functionCall.args?.location === 'string' && part.functionCall.args.location.toLowerCase().includes('san francisco'))

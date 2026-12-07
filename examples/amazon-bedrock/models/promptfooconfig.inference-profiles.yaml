@@ -116,7 +116,7 @@ tests:
       - type: contains
         value: 'technology'
       - type: javascript
-        value: output.length >= 200
+        value: typeof output === 'string' && output.length >= 200
 
 # Default grading configuration using an inference profile
 defaultTest:

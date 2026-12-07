@@ -1,10 +1,10 @@
 # openai-codex-app-server (OpenAI Codex App Server Examples)
 
-These examples evaluate Codex through the experimental `codex app-server` protocol.
+The default config starts one Codex app-server agent session to summarize a workspace and checks the returned JSON locally. The agent can make multiple model or tool calls; a single Promptfoo row is not a single model request. Review which files the agent can read before pointing it at a repository.
 
 ## Setup
 
-Install Codex CLI 0.156.1 or newer for these GPT-6 examples, then sign in:
+Install the [source-checkout prerequisites](../README.md), then install Codex CLI 0.156.1 or newer and sign in:
 
 ```bash
 npm install -g @openai/codex@^0.156.1
@@ -22,22 +22,16 @@ export OPENAI_API_KEY=your_api_key_here
 From this repository:
 
 ```bash
-npm run local -- eval -c examples/openai-codex-app-server/promptfooconfig.yaml --no-cache
+npm run local -- eval -c examples/openai-codex-app-server/promptfooconfig.yaml --no-cache --no-share
 ```
 
-With an `.env` file:
+Promptfoo loads `.env` from the current working directory automatically. For a different env-file path:
 
 ```bash
-npm run local -- eval -c examples/openai-codex-app-server/promptfooconfig.yaml --env-file .env --no-cache
+npm run local -- eval -c examples/openai-codex-app-server/promptfooconfig.yaml --env-file /path/to/other.env --no-cache --no-share
 ```
 
-If you initialized this example separately:
-
-```bash
-npx promptfoo@latest init --example openai-codex-app-server
-cd openai-codex-app-server
-npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache
-```
+`npx promptfoo@latest init --example openai-codex-app-server` tries the installed version’s tag, then `main`; it does not copy this checkout. Review that release separately before running it.
 
 ## Included Configs
 
@@ -62,5 +56,7 @@ The default examples use:
 - `approval_policy: never`
 - `skip_git_repo_check: true`
 - `thread_cleanup: unsubscribe`
+
+`read-only` limits writes; it does not confine which files the agent may read. Use an OS or container boundary for untrusted workspaces. `unsubscribe` ends the subscription; it does not establish deletion or retention policy. The configured model service can receive workspace content selected by the agent, and local results or traces can retain prompts and outputs.
 
 See [OpenAI Codex App Server Provider Documentation](https://www.promptfoo.dev/docs/providers/openai-codex-app-server/) for full configuration details.

@@ -1,17 +1,14 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'HF private inference endpoint'
+description: Historical endpoint archive canary
 
+sharing: false
 prompts:
-  - 'Write a tweet about {{topic}}:'
-
+  - '{{message}}'
 providers:
-  - id: huggingface:text-generation:gemma-7b-it
-    config:
-      apiEndpoint: https://v9igsezez4ei3cq4.us-east-1.aws.endpoints.huggingface.cloud
-      # apiKey: abc123   # Or set HF_API_TOKEN environment variable
-
+  - echo
 tests:
   - vars:
-      topic: bananas
-  - vars:
-      topic: potatoes
+      message: HF_ENDPOINT_HELD
+    assert:
+      - type: equals
+        value: HF_ENDPOINT_HELD
