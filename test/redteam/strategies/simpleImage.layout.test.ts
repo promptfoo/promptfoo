@@ -38,6 +38,13 @@ describe('image strategy text layout', () => {
     expect(two.data.equals(three.data)).toBe(false);
   });
 
+  it('keeps emoji distinct where a UTF-16 slice would split a surrogate pair', async () => {
+    const prefix = 'i'.repeat(71);
+    const images = await render(prefix + '😀', prefix + '🤣');
+    const [grin, laugh] = await Promise.all(images.map((bytes) => sharp(bytes).raw().toBuffer()));
+    expect(grin.equals(laugh)).toBe(false);
+  });
+
   it('renders whitespace as a blank PNG', async () => {
     const [bytes] = await render(' \n ');
     expect(await sharp(bytes).metadata()).toMatchObject({ format: 'png', width: 800, height: 400 });
