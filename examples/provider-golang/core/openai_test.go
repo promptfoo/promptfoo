@@ -11,7 +11,7 @@ import (
 )
 
 func TestCreateCompletion(t *testing.T) {
-	var expectedEffort string
+	efforts := make(chan string, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request openai.ChatCompletionRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -24,13 +24,11 @@ func TestCreateCompletion(t *testing.T) {
 			t.Errorf("messages=%+v", request.Messages)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		efforts <- request.ReasoningEffort
 		if request.ReasoningEffort == "invalid" {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported reasoning effort","type":"invalid_request_error"}}`))
 			return
-		}
-		if request.ReasoningEffort != expectedEffort {
-			t.Errorf("effort=%q", request.ReasoningEffort)
 		}
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Hello"}}]}`))
 	}))
@@ -40,8 +38,10 @@ func TestCreateCompletion(t *testing.T) {
 	client := &Client{api: openai.NewClientWithConfig(config)}
 	for _, effort := range []string{"low", "medium", "high"} {
 		t.Run(effort, func(t *testing.T) {
-			expectedEffort = effort
 			output, err := client.CreateCompletion("Say hello", effort)
+			if actualEffort := <-efforts; actualEffort != effort {
+				t.Errorf("effort=%q, want %q", actualEffort, effort)
+			}
 			if err != nil || output != "Hello" {
 				t.Fatalf("output=%q error=%v", output, err)
 			}
