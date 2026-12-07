@@ -16,28 +16,11 @@ if (!isUtf8(diff)) {
 const changedFiles = diff.toString('utf8').split('\0');
 
 function runOnChangedFiles(cli: string, args: string[], extensions: RegExp) {
-  const files = changedFiles.filter((name) => extensions.test(name));
-  if (!files.length) {
-    return;
-  }
-
-  const entry = fileURLToPath(import.meta.resolve(cli));
-  let start = 0;
-  while (start < files.length) {
-    // Keep large diffs within the Windows command-line limit, allowing room for the executable.
-    let end = start;
-    let argumentLength = 0;
-    while (end < files.length) {
-      argumentLength += files[end].length + 3; // Quotes and a space
-      if (end > start && argumentLength > 24_000) {
-        break;
-      }
-      end++;
-    }
-
+  function write(batch: string[]) {
+    const entry = fileURLToPath(import.meta.resolve(cli));
     const { status, error } = spawnSync(
       process.execPath,
-      [entry, ...args, '--write', '--', ...files.slice(start, end)],
+      [entry, ...args, '--write', '--', ...batch],
       { stdio: 'inherit' },
     );
     if (error) {
@@ -46,7 +29,23 @@ function runOnChangedFiles(cli: string, args: string[], extensions: RegExp) {
     if (status !== 0) {
       process.exit(status ?? 1);
     }
-    start = end;
+  }
+
+  // Leave room for the executable in the Windows command line.
+  let batch: string[] = [];
+  let length = 0;
+  for (const file of changedFiles.filter((name) => extensions.test(name))) {
+    const size = file.length + 3; // Quotes and a space
+    if (batch.length && length + size > 24_000) {
+      write(batch);
+      batch = [];
+      length = 0;
+    }
+    batch.push(file);
+    length += size;
+  }
+  if (batch.length) {
+    write(batch);
   }
 }
 

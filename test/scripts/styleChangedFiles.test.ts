@@ -17,6 +17,13 @@ const read = (name: string) => readFileSync(path.join(cwd, name), 'utf8');
 const write = (name: string, contents: string) => writeFileSync(path.join(cwd, name), contents);
 const git = (...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' });
 
+function stage(files: Record<string, string>) {
+  for (const [name, contents] of Object.entries(files)) {
+    write(name, contents);
+  }
+  git('add', '.');
+}
+
 beforeEach(() => {
   cwd = createTempDir();
   onTestFinished(() => removeTempDir(cwd));
@@ -27,9 +34,7 @@ beforeEach(() => {
     ),
   );
   git('init', '--quiet');
-  write(untouchedTs, source);
-  write('untouched.yml', yaml);
-  git('add', '.');
+  stage({ [untouchedTs]: source, 'untouched.yml': yaml });
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-m', 'base');
   git('update-ref', base, 'HEAD');
 });
@@ -52,19 +57,15 @@ it.each(['format', 'lint'] as const)('leaves files alone when the %s diff is emp
   run(mode);
 });
 
-it.each(['changed.ts', "-Ada's notes λ.ts", `\uFEFF${untouchedTs}`])(
-  'formats a TypeScript-only diff containing %s',
-  (file) => {
-    write(file, source);
-    git('add', '.');
-    run('format');
-    expect(read(file)).toContain('const value = 1');
-  },
-);
+it('preserves a leading BOM in the first changed filename', () => {
+  const file = '\uFEFF' + untouchedTs;
+  stage({ [file]: source });
+  run('format');
+  expect(read(file)).toContain('const value = 1');
+});
 
 it('rejects malformed Git filenames before editing any files', () => {
-  write('changed.ts', source);
-  git('add', 'changed.ts');
+  stage({ 'changed.ts': source });
   // Stage a raw filename in the index so the fixture works on filesystems requiring Unicode.
   // Lossy UTF-8 decoding would turn the 0xff byte into the U+FFFD in untouchedTs.
   const filename = Buffer.from('notes-\xff.ts\0', 'latin1');
@@ -84,8 +85,7 @@ it('rejects malformed Git filenames before editing any files', () => {
 
 it('leaves a YAML-only diff alone during lint and formats it with Prettier', () => {
   const file = 'notes [draft].yaml';
-  write(file, yaml);
-  git('add', '.');
+  stage({ [file]: yaml });
   run('lint');
   expect(read(file)).toBe(yaml);
   run('format');
@@ -93,12 +93,10 @@ it('leaves a YAML-only diff alone during lint and formats it with Prettier', () 
 });
 
 it('lints only the TypeScript file in a mixed diff', () => {
-  write('changed.ts', source);
-  write('changed.jsx', source);
-  write('changed.yml', yaml);
-  git('add', '.');
+  const file = "-Ada's notes λ.ts";
+  stage({ [file]: source, 'changed.jsx': source, 'changed.yml': yaml });
   run('lint');
-  expect(read('changed.ts')).toContain('const value');
+  expect(read(file)).toContain('const value');
   expect(read('changed.jsx')).toBe(source);
   expect(read('changed.yml')).toBe(yaml);
 });
@@ -122,14 +120,12 @@ it('stops on a failed batch and formats the entire diff on retry', () => {
 });
 
 it('returns Prettier’s syntax error status', () => {
-  write('broken.yml', 'values: [');
-  git('add', '.');
+  stage({ 'broken.yml': 'values: [' });
   run('format', 2);
 });
 
 it('fails without editing files when Git cannot resolve the base', () => {
-  write('changed.ts', source);
-  git('add', '.');
+  stage({ 'changed.ts': source });
   git('update-ref', '-d', base);
   run('lint', 1);
   expect(read('changed.ts')).toBe(source);
