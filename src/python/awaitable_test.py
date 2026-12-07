@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from python import persistent_wrapper, wrapper
@@ -20,7 +22,7 @@ async def answer(prompt, options=None, context=None):
     global calls
     calls += 1
     await asyncio.sleep(0)
-    if prompt == "error":
+    if prompt == "error" or (prompt == "recover" and calls == 1):
         raise ValueError("provider failed")
     return {"output": prompt, "calls": calls}
 
@@ -93,6 +95,105 @@ class TestAwaitableProviders(unittest.TestCase):
             ):
                 self.call(mode, "decorated", "error")
         self.assertEqual(self.module.calls, 1)
+
+    @contextlib.contextmanager
+    def tracing_context(self):
+        span = MagicMock()
+        tracer = MagicMock()
+        tracer.start_as_current_span.return_value.__enter__.return_value = span
+        propagate = ModuleType("opentelemetry.propagate")
+        propagate.extract = MagicMock(return_value=object())
+        trace = ModuleType("opentelemetry.trace")
+        trace.SpanKind = SimpleNamespace(CLIENT="client")
+        trace.Status = MagicMock()
+        trace.StatusCode = SimpleNamespace(OK="ok", ERROR="error")
+        with (
+            patch.dict(
+                sys.modules,
+                {"opentelemetry.propagate": propagate, "opentelemetry.trace": trace},
+            ),
+            patch.object(persistent_wrapper, "_tracer", tracer),
+            patch.object(persistent_wrapper, "_tracing_enabled", True),
+        ):
+            yield span, tracer, propagate
+
+    def test_traced_worker_preserves_the_first_provider_error(self) -> None:
+        request = Path(self.temp.name) / "traced-request.json"
+        response = Path(self.temp.name) / "traced-response.json"
+        request.write_text(
+            json.dumps(["recover", {}, {"traceparent": "parent"}]), encoding="utf-8"
+        )
+        for name in ("decorated", "call_api"):
+            for tracing_failure in (None, "record_exception", "span_exit"):
+                with (
+                    self.subTest(name=name, tracing_failure=tracing_failure),
+                    self.tracing_context() as (span, tracer, _propagate),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    self.module.calls = 0
+                    if tracing_failure == "record_exception":
+                        span.record_exception.side_effect = RuntimeError("span failed")
+                    elif tracing_failure == "span_exit":
+                        tracer.start_as_current_span.return_value.__exit__.side_effect = RuntimeError(
+                            "span exit failed"
+                        )
+                    persistent_wrapper.handle_call(
+                        f"CALL|{name}|{request}|{response}", self.module, name
+                    )
+                    result = json.loads(response.read_text(encoding="utf-8"))
+                    self.assertEqual(result["type"], "error")
+                    self.assertEqual(result["error"], "provider failed")
+                    self.assertEqual(self.module.calls, 1)
+
+    def test_tracing_setup_failure_calls_the_provider_once(self) -> None:
+        for failure in ("extract", "span_enter"):
+            with (
+                self.subTest(failure=failure),
+                self.tracing_context() as (_span, tracer, propagate),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.module.calls = 0
+                target = (
+                    propagate.extract
+                    if failure == "extract"
+                    else tracer.start_as_current_span.return_value.__enter__
+                )
+                target.side_effect = RuntimeError("tracing unavailable")
+                result = persistent_wrapper._traced_call(
+                    self.module.decorated,
+                    ["hello", {}, {"traceparent": "parent"}],
+                    "decorated",
+                )
+                self.assertEqual(result, {"output": "hello", "calls": 1})
+                self.assertEqual(self.module.calls, 1)
+
+    def test_late_tracing_failure_retains_the_completed_provider_result(self) -> None:
+        for failure in ("response_attribute", "span_exit"):
+            with (
+                self.subTest(failure=failure),
+                self.tracing_context() as (span, tracer, _propagate),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.module.calls = 0
+                if failure == "span_exit":
+                    tracer.start_as_current_span.return_value.__exit__.side_effect = (
+                        RuntimeError("span exit failed")
+                    )
+                else:
+
+                    def record_attribute(name, value):
+                        if name == "promptfoo.response.body":
+                            raise RuntimeError("response attribute failed")
+
+                    span.set_attribute.side_effect = record_attribute
+                result = persistent_wrapper._traced_call(
+                    self.module.call_api,
+                    ["hello", {}, {"traceparent": "parent"}],
+                    "call_api",
+                )
+                self.assertEqual(result, {"output": "hello", "calls": 1})
+                self.assertEqual(self.module.calls, 1)
 
     def test_legacy_worker_writes_resolved_result(self) -> None:
         request = Path(self.temp.name) / "request.json"
