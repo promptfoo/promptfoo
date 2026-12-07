@@ -1,0 +1,36 @@
+description: Multiple LiteLLM routes with mocked model and embedding calls
+
+prompts:
+  - '{{prompt}}'
+
+providers:
+  # All providers use the litellm: prefix and connect through the proxy
+  - litellm:gpt-6-luna
+  - litellm:claude-sonnet-5
+  - litellm:gemini-3.8-flash
+
+# Configure embedding provider for similarity assertions
+# This also goes through the LiteLLM proxy
+defaultTest:
+  options:
+    provider:
+      embedding: litellm:embedding:text-embedding-3-large
+
+tests:
+  - vars:
+      prompt: 'Translate this to French: Hello, world!'
+    assert:
+      - type: contains
+        value: 'Bonjour'
+      - type: similar
+        value: 'Bonjour, le monde!'
+        threshold: 0.8
+
+  - vars:
+      prompt: 'Write a haiku about artificial intelligence. Return only the three lines of the poem.'
+    assert:
+      - type: javascript
+        value: |
+          // Check if output is a haiku (3 lines)
+          const lines = output.trim().split('\n').filter(line => line.trim());
+          return lines.length === 3;

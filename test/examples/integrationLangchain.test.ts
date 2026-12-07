@@ -138,6 +138,7 @@ class PromptTemplate:
 
     expect(result.status).toBe(1);
     expect(result.stdout).toBe('');
-    expect(result.stderr.trim()).toBe('Error invoking math chain: stubbed invocation failure');
+    expect(result.stderr.trim()).toBe('Error invoking math chain');
+    expect(result.stderr).not.toContain('stubbed invocation failure');
   });
 });

@@ -8,7 +8,7 @@ providers:
       servers:
         - name: demo-profile
           command: node
-          args: [./fixture-server.cjs]
+          args: [examples/simple-mcp/fixture-server.cjs]
       transformResponse: file://response-parser.js
 tests:
   - vars:
