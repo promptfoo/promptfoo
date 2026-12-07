@@ -4,12 +4,12 @@ import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
-import { withCompletedCache, withoutCache } from './shared';
-import type { MockInstance } from 'vitest';
+import { mockHttp } from '../mockHttp';
+import { holdRequest, withCompletedCache, withoutCache } from './shared';
 
 const native = 'openai:chat:gpt-4o';
 const xai = 'xai:grok-4';
-const response = () => Response.json({ choices: [{ message: { content: 'Ready' } }] });
+const ready = { choices: [{ message: { content: 'Ready' } }] };
 
 function provider(maxRetries = 0) {
   return new OpenAiChatCompletionProvider('fixture', { config: { apiKey: 'key', maxRetries } });
@@ -23,25 +23,11 @@ function withEffort(reasoning_effort: () => string) {
   return { vars: {}, prompt: { raw: 'fixture', label: 'fixture', config: { reasoning_effort } } };
 }
 
-let fetch: MockInstance<typeof globalThis.fetch>;
-
-function holdFetch() {
-  const started = createDeferred<AbortSignal>();
-  const result = createDeferred<Response>();
-  fetch.mockImplementationOnce((_url, request) => {
-    const signal = request!.signal!;
-    signal.addEventListener('abort', () => result.reject(signal.reason), { once: true });
-    started.resolve(signal);
-    return result.promise;
-  });
-  return { started: started.promise, resolve: result.resolve };
-}
+const http = mockHttp('OPENAI_');
 
 aroundEach(withoutCache);
 beforeEach(() => {
-  fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'));
   vi.spyOn(logger, 'error').mockImplementation(() => logger);
-  return mockProcessEnv();
 });
 
 afterEach(() => {
@@ -58,7 +44,7 @@ describe('OpenAI-compatible Chat transport cancellation', () => {
       target.callApi('fixture', withEffort(prepare), { abortSignal: signal }),
     ).rejects.toBe(signal.reason);
     expect(prepare).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(http).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -67,7 +53,7 @@ describe('OpenAI-compatible Chat transport cancellation', () => {
     [xai, new DOMException('Stop fetch', 'AbortError')],
     [xai, 'Stop fetch'],
   ] as const)('%s cancels the live fetch and preserves reason %s', async (id, reason) => {
-    const held = holdFetch();
+    const held = holdRequest(http);
     const target = await load(id);
     const controller = new AbortController();
     const pending = target.callApi('fixture', undefined, { abortSignal: controller.signal });
@@ -83,7 +69,7 @@ describe('OpenAI-compatible Chat transport cancellation', () => {
         cause: reason,
       });
     }
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(http).toHaveBeenCalledOnce();
     expect(logger.error).not.toHaveBeenCalled();
   });
 
@@ -93,7 +79,7 @@ describe('OpenAI-compatible Chat transport cancellation', () => {
       CHAT_FIXTURE_KEY: 'named-key',
       OPENAI_API_KEY: 'unrelated-key',
     });
-    const held = holdFetch();
+    const held = holdRequest(http);
     const target = await loadApiProvider('envoy:team/served-model:revision-1', {
       options: { config: { apiKeyEnvar: 'CHAT_FIXTURE_KEY', maxRetries: 0 } },
     });
@@ -102,18 +88,17 @@ describe('OpenAI-compatible Chat transport cancellation', () => {
     const signal = await held.started;
     controller.abort();
     await expect(pending).rejects.toBe(controller.signal.reason);
-    const [url, options] = fetch.mock.calls[0];
-    expect(String(url)).toBe('https://gateway.fixture.test/v1/chat/completions');
-    expect(new Headers(options!.headers).get('authorization')).toBe('Bearer named-key');
-    expect(JSON.parse(options!.body as string).model).toBe('team/served-model:revision-1');
+    const [request] = http.mock.calls[0];
+    expect(request.url).toBe('https://gateway.fixture.test/v1/chat/completions');
+    expect(request.headers.get('authorization')).toBe('Bearer named-key');
+    expect((await request.json()).model).toBe('team/served-model:revision-1');
     expect(signal.aborted).toBe(true);
   });
 
   it('cancels a body read and does not retry the POST', async () => {
     const reading = createDeferred<void>();
     const cause = 'Stop body read';
-    fetch.mockImplementationOnce(async (_url, options) => {
-      const signal = options!.signal!;
+    http.mockImplementationOnce(async ({ signal }) => {
       return new Response(
         new ReadableStream(
           {
@@ -133,13 +118,13 @@ describe('OpenAI-compatible Chat transport cancellation', () => {
     await reading.promise;
     controller.abort(cause);
     await expect(pending).rejects.toMatchObject({ name: 'AbortError', cause });
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(http).toHaveBeenCalledOnce();
     expect(logger.error).not.toHaveBeenCalled();
   });
 
   it('reports an independent body error even when cancellation has the same message', async () => {
     const controller = new AbortController();
-    fetch.mockResolvedValueOnce(
+    http.mockResolvedValueOnce(
       new Response(
         new ReadableStream(
           {
@@ -163,24 +148,24 @@ describe('OpenAI-compatible Chat transport cancellation', () => {
   it.each(['network', 'retry-after'])('stops during %s backoff', async (kind) => {
     vi.useFakeTimers();
     if (kind === 'network') {
-      fetch.mockRejectedValueOnce(new Error('Temporary failure'));
+      http.mockRejectedValueOnce(new Error('Temporary failure'));
     } else {
-      fetch.mockResolvedValueOnce(
+      http.mockResolvedValueOnce(
         Response.json({}, { status: 429, headers: { 'retry-after': '60' } }),
       );
     }
     const controller = new AbortController();
     const pending = provider(2).callApi('fixture', undefined, { abortSignal: controller.signal });
     await vi.advanceTimersByTimeAsync(0);
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(http).toHaveBeenCalledOnce();
     controller.abort();
     await expect(pending).rejects.toBe(controller.signal.reason);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(http).toHaveBeenCalledOnce();
   });
 
   it('returns a network failure to an uncancelled caller', async () => {
-    fetch.mockRejectedValueOnce(new Error('Offline'));
+    http.mockRejectedValueOnce(new Error('Offline'));
     const result = await provider().callApi('fixture');
     expect(result.error).toContain('Offline');
     expect(result.metadata?.http).toMatchObject({ status: 0, statusText: 'Error' });
@@ -205,7 +190,7 @@ describe('OpenAI-compatible Chat transport cancellation', () => {
       const options = cancelled ? { abortSignal: controller.signal } : undefined;
       const result = await target.callApi('fixture', context, options);
       expect(result.error).toContain('x.ai API error: Preparation failed');
-      expect(fetch).not.toHaveBeenCalled();
+      expect(http).not.toHaveBeenCalled();
     },
   );
 });
@@ -223,7 +208,7 @@ describe('Chat cache cancellation', () => {
           error: 'API call error: ' + name + ': Cache failed',
           metadata: { http: { status: 0, statusText: 'Error' } },
         });
-        expect(fetch).not.toHaveBeenCalled();
+        expect(http).not.toHaveBeenCalled();
       });
     },
   );
@@ -232,7 +217,7 @@ describe('Chat cache cancellation', () => {
     const backing = getCache();
     await withCompletedCache(async () => {
       const target = provider();
-      fetch.mockResolvedValueOnce(response());
+      http.mockResolvedValueOnce(Response.json(ready));
       expect(await target.callApi('same')).toMatchObject({ output: 'Ready', cached: false });
       const cancelled = AbortSignal.abort();
       await expect(target.callApi('same', undefined, { abortSignal: cancelled })).rejects.toBe(
@@ -250,7 +235,7 @@ describe('Chat cache cancellation', () => {
       const pending = target.callApi('same', undefined, { abortSignal: controller.signal });
       await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
       expect(await target.callApi('same')).toMatchObject({ output: 'Ready', cached: true });
-      expect(fetch).toHaveBeenCalledOnce();
+      expect(http).toHaveBeenCalledOnce();
       expect(logger.error).not.toHaveBeenCalled();
     });
   });
@@ -259,8 +244,8 @@ describe('Chat cache cancellation', () => {
     'isolates in-flight cancellation from a survivor (signaled: %s)',
     async (signaled) =>
       withCompletedCache(async () => {
-        const first = holdFetch();
-        const second = holdFetch();
+        const first = holdRequest(http);
+        const second = holdRequest(http);
         const controller = new AbortController();
         const target = provider();
         const cancelled = target.callApi('same', undefined, { abortSignal: controller.signal });
@@ -269,13 +254,13 @@ describe('Chat cache cancellation', () => {
         const survivor = target.callApi('same', undefined, { abortSignal: signal });
         const secondSignal = await second.started;
         controller.abort();
-        second.resolve(response());
+        second.reply(ready);
         await expect(cancelled).rejects.toBe(controller.signal.reason);
         expect(await survivor).toMatchObject({ output: 'Ready', cached: false });
         expect(firstSignal.aborted).toBe(true);
         expect(secondSignal.aborted).toBe(false);
         expect(await target.callApi('same')).toMatchObject({ output: 'Ready', cached: true });
-        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(http).toHaveBeenCalledTimes(2);
       }),
   );
 });
@@ -290,7 +275,7 @@ describe('Chat quota handling in the real transport', () => {
         'x-ratelimit-reset-requests': '60s',
       };
       const onResponseHeaders = vi.fn();
-      fetch.mockResolvedValueOnce(
+      http.mockResolvedValueOnce(
         Response.json(
           { error: { code: 'billing_hard_limit_reached', message: 'Quota' } },
           { headers },
@@ -300,7 +285,7 @@ describe('Chat quota handling in the real transport', () => {
         'Quota',
       );
       expect(onResponseHeaders).not.toHaveBeenCalled();
-      fetch.mockResolvedValueOnce(
+      http.mockResolvedValueOnce(
         Response.json({ choices: [{ message: { content: 'Ready' } }] }, { headers }),
       );
       await target.callApi('live', undefined, { onResponseHeaders });
@@ -309,7 +294,7 @@ describe('Chat quota handling in the real transport', () => {
   );
 
   it('reports a 429 quota error without retrying', async () => {
-    fetch.mockResolvedValueOnce(
+    http.mockResolvedValueOnce(
       Response.json(
         { error: { code: 'insufficient_quota', message: 'Exhausted' } },
         { status: 429 },
@@ -320,6 +305,6 @@ describe('Chat quota handling in the real transport', () => {
     expect(result.error).toContain('insufficient_quota');
     expect(result.error).toContain('Retries will not help');
     expect(result.metadata).toMatchObject({ rateLimitKind: 'quota', http: { status: 429 } });
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(http).toHaveBeenCalledOnce();
   });
 });

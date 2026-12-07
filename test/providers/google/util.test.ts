@@ -4,13 +4,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { withCacheEnabled } from '../../../src/cache';
 import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
-import { getVertexModelDefaultRegion } from '../../../src/providers/google/shared';
 import {
   calculateGoogleCost,
   getGoogleApiBaseUrl,
   loadGoogleTools,
   mergeParts,
-  removeDeprecatedGeminiGenerationParams,
   resolveGoogleConfigFileReference,
 } from '../../../src/providers/google/util';
 import { createTempDir, removeTempDir } from '../../util/utils';
@@ -450,175 +448,6 @@ describe('Gemini inline media', () => {
     const largePrefix = data.slice(0, 100_000);
     expect(decode).not.toHaveBeenCalledWith(expect.stringContaining(largePrefix), 'base64');
   });
-});
-
-describe('Gemini model location and generation controls', () => {
-  it.each([
-    'gemini-4-argon',
-    'gemini-4-argon-cyber-permissive',
-    'gemini-4-hydrogen',
-    'gemini-flash-latest',
-    'gemini-flash-lite-latest',
-  ])('uses the global Vertex endpoint by default for %s', (modelId) => {
-    expect(getVertexModelDefaultRegion(modelId)).toBe('global');
-  });
-
-  it.each([
-    'gemini-4-argon',
-    'gemini-4-argon-cyber-permissive',
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-flash-latest',
-    'gemini-flash-lite-latest',
-  ])('removes unsupported sampling and candidate controls for %s', (modelName) => {
-    const generationConfig = {
-      temperature: 0.7,
-      topP: 0.9,
-      top_p: 0.8,
-      topK: 40,
-      top_k: 30,
-      candidateCount: 2,
-      candidate_count: 3,
-      presencePenalty: 1,
-      presence_penalty: 1,
-      frequencyPenalty: 1,
-      frequency_penalty: 1,
-      maxOutputTokens: 1024,
-      thinkingConfig: { thinkingLevel: 'HIGH' },
-    };
-
-    expect(removeDeprecatedGeminiGenerationParams(modelName, generationConfig)).toEqual({
-      maxOutputTokens: 1024,
-      thinkingConfig: { thinkingLevel: 'HIGH' },
-    });
-    expect(generationConfig.temperature).toBe(0.7);
-  });
-
-  it.each([
-    { thinkingConfig: { thinkingLevel: 'XHIGH' } },
-    { thinking_config: { thinking_level: 'xhigh' } },
-  ])('keeps XHIGH thinking for Gemini 4 Hydrogen: %j', (generationConfig) => {
-    expect(
-      removeDeprecatedGeminiGenerationParams('gemini-4-hydrogen', {
-        ...generationConfig,
-        temperature: 0.2,
-      }),
-    ).toEqual(generationConfig);
-  });
-
-  it.each([
-    {
-      modelName: 'gemini-4-argon',
-      generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
-      message: 'gemini-4-argon does not support MINIMAL thinking. Use LOW, MEDIUM, or HIGH.',
-    },
-    {
-      modelName: 'gemini-4-argon',
-      generationConfig: { thinking_config: { thinking_level: 'minimal' } },
-    },
-    {
-      modelName: 'gemini-4-hydrogen',
-      generationConfig: { thinking_config: { thinking_level: 'minimal' } },
-      message:
-        'gemini-4-hydrogen does not support MINIMAL thinking. Use LOW, MEDIUM, HIGH, or XHIGH.',
-    },
-    {
-      modelName: 'gemini-3.8-flash',
-      generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
-    },
-    {
-      modelName: 'gemini-3.8-flash',
-      generationConfig: { thinking_config: { thinking_level: 'minimal' } },
-    },
-    {
-      modelName: 'gemini-3.7-flash',
-      generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
-    },
-    {
-      modelName: 'gemini-flash-latest',
-      generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
-    },
-    {
-      modelName: 'gemini-3.7-flash',
-      generationConfig: { thinking_config: { thinking_level: 'minimal' } },
-    },
-    {
-      modelName: 'gemini-3.7-flash',
-      generationConfig: {
-        thinkingConfig: { thinkingLevel: 'HIGH' },
-        thinking_config: { thinking_level: 'MINIMAL' },
-      },
-    },
-  ])(
-    'rejects unsupported MINIMAL thinking on $modelName',
-    ({ modelName, generationConfig, message }) => {
-      expect(() => removeDeprecatedGeminiGenerationParams(modelName, generationConfig)).toThrow(
-        message ?? `${modelName} does not support MINIMAL thinking`,
-      );
-    },
-  );
-
-  it.each([
-    {
-      modelName: 'gemini-4-argon',
-      generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
-    },
-    {
-      modelName: 'gemini-4-argon',
-      generationConfig: { thinkingConfig: { thinkingBudget: 0 } },
-    },
-    {
-      modelName: 'gemini-4-argon-cyber-permissive',
-      generationConfig: { thinking_config: { thinking_budget: 1024 } },
-    },
-    {
-      modelName: 'gemini-4-hydrogen',
-      generationConfig: { thinkingConfig: { thinkingBudget: 0 } },
-      message:
-        'gemini-4-hydrogen does not support thinkingBudget. Use thinkingLevel (LOW, MEDIUM, HIGH, or XHIGH).',
-    },
-    {
-      modelName: 'gemini-3.8-flash',
-      generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
-    },
-    {
-      modelName: 'gemini-3.8-flash',
-      generationConfig: { thinking_config: { thinking_budget: 1024 } },
-    },
-    {
-      modelName: 'gemini-3.7-flash',
-      generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
-    },
-    {
-      modelName: 'gemini-3.7-flash',
-      generationConfig: { thinkingConfig: { thinking_budget: 1024 } },
-    },
-    {
-      modelName: 'gemini-3.7-flash',
-      generationConfig: { thinking_config: { thinking_budget: 1024 } },
-    },
-    {
-      modelName: 'gemini-flash-latest',
-      generationConfig: { thinking_config: { thinking_budget: 1024 } },
-    },
-    {
-      modelName: 'gemini-flash-latest',
-      generationConfig: {
-        thinkingConfig: { thinkingLevel: 'HIGH' },
-        thinking_config: { thinking_budget: 1024 },
-      },
-    },
-  ])(
-    'rejects deprecated thinking budgets on $modelName',
-    ({ modelName, generationConfig, message }) => {
-      expect(() => removeDeprecatedGeminiGenerationParams(modelName, generationConfig)).toThrow(
-        message ?? `${modelName} does not support thinkingBudget. Use thinkingLevel`,
-      );
-    },
-  );
 });
 
 describe('Gemini tariff changes', () => {

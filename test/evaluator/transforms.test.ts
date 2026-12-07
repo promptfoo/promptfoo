@@ -1,11 +1,10 @@
-import { randomUUID } from 'crypto';
-
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { loadApiProviders } from '../../src/providers/index';
 import { createDeferred } from '../util/utils';
+import { evaluateSuite } from './helpers';
 
 import type { ApiProvider, TestSuite } from '../../src/types/index';
 
@@ -17,15 +16,12 @@ async function evaluateTransforms(overrides: Partial<TestSuite>, maxConcurrency?
     prompts: [{ raw: 'input', label: 'prompt' }],
     ...overrides,
   };
-  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-  await evaluate(suite, record, { maxConcurrency });
+  const record = await evaluateSuite(suite, { maxConcurrency });
   return record.toEvaluateSummary();
 }
 
 describe('evaluator transforms', () => {
-  beforeAll(async () => {
-    await runDbMigrations();
-  });
+  beforeAll(() => runDbMigrations());
 
   it('grades the transformed output and stores the value before the assertion transform', async () => {
     const { results } = await evaluateTransforms({
@@ -116,15 +112,10 @@ describe('evaluator transforms', () => {
       ],
     });
 
-    expect(results).toHaveLength(2);
-    expect(results.find(({ testIdx }) => testIdx === 0)).toMatchObject({
-      success: true,
-      response: { output: 3 },
-    });
-    expect(results.find(({ testIdx }) => testIdx === 1)).toMatchObject({
-      success: true,
-      response: { output: 6 },
-    });
+    expect(results.sort((a, b) => a.testIdx - b.testIdx)).toMatchObject([
+      { testIdx: 0, success: true, response: { output: 3 } },
+      { testIdx: 1, success: true, response: { output: 6 } },
+    ]);
   });
 
   it('merges variables before transforming them and renders with the per-test or default transform', async () => {
@@ -199,41 +190,17 @@ describe('evaluator transforms', () => {
     },
   );
 
-  it('reports a rejected provider transform on the result', async () => {
-    const { results } = await evaluateTransforms({
-      providers: [
-        {
-          ...provider,
-          transform: async () => {
-            throw new Error('provider transform boom');
-          },
-        },
-      ],
-    });
-
-    expect(results[0]).toMatchObject({
-      success: false,
-      error: expect.stringContaining('provider transform boom'),
-    });
-  });
-
-  it('reports a throwing test transform on the result', async () => {
-    const { results } = await evaluateTransforms({
-      tests: [
-        {
-          options: {
-            transform: () => {
-              throw new Error('test transform boom');
-            },
-          },
-        },
-      ],
-    });
-
-    expect(results[0]).toMatchObject({
-      success: false,
-      error: expect.stringContaining('test transform boom'),
-    });
+  it.each(['provider', 'test'])('reports a failed %s transform on the result', async (source) => {
+    const message = source + ' transform boom';
+    const fail = () => {
+      throw new Error(message);
+    };
+    const { results } = await evaluateTransforms(
+      source === 'provider'
+        ? { providers: [{ ...provider, transform: async () => fail() }] }
+        : { tests: [{ options: { transform: fail } }] },
+    );
+    expect(results[0]).toMatchObject({ success: false, error: expect.stringContaining(message) });
   });
 
   it.each([false, true])('counts missing output as an error with redteam=%s', async (isRedteam) => {
