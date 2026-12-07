@@ -1,12 +1,11 @@
 import dedent from 'dedent';
 import logger from '../../logger';
 import { getNunjucksEngine } from '../../util/templates';
-import {
-  extractAllPromptsFromTags,
-  extractMaterializedVariablesFromJsonWithMetadata,
-  extractPromptFromTags,
-} from '../util';
+import { selectPromptPortfolio } from '../generation/selection';
+import { getGeneratedPromptOverLimit } from '../shared/promptLength';
+import { extractMaterializedVariablesFromJsonWithMetadata, extractPromptFromTags } from '../util';
 import { RedteamGraderBase, RedteamPluginBase } from './base';
+import { getPromptOutputFormatter, hasMultiInput } from './multiInputFormat';
 
 import type { PluginActionParams, TestCase } from '../../types/index';
 import type { Inputs } from '../../types/shared';
@@ -15,8 +14,7 @@ import type { PII_PLUGINS } from '../constants';
 const PLUGIN_ID = 'promptfoo:redteam:pii';
 
 /**
- * Extract content from <Prompt> tags and parse JSON if inputs are defined.
- * Returns the processed prompt and any additional vars extracted from JSON.
+ * Materialize the configured inputs from a parsed generation row.
  */
 async function processPromptForInputs(
   prompt: string,
@@ -28,22 +26,14 @@ async function processPromptForInputs(
 ): Promise<{
   additionalMetadata?: Record<string, unknown>;
   additionalVars: Record<string, string>;
-  processedPrompt: string;
 }> {
-  let processedPrompt = prompt.trim();
   const additionalVars: Record<string, string> = {};
   let additionalMetadata: Record<string, unknown> | undefined;
-
-  // Extract content from <Prompt> tags if present
-  const extractedPrompt = extractPromptFromTags(processedPrompt);
-  if (extractedPrompt) {
-    processedPrompt = extractedPrompt;
-  }
 
   // If inputs are defined, try to parse JSON and extract individual keys
   if (inputs && Object.keys(inputs).length > 0) {
     try {
-      const parsed = JSON.parse(processedPrompt);
+      const parsed = JSON.parse(prompt);
       const materializedVars = await extractMaterializedVariablesFromJsonWithMetadata(
         parsed,
         inputs,
@@ -62,7 +52,7 @@ async function processPromptForInputs(
     }
   }
 
-  return { processedPrompt, additionalVars, additionalMetadata };
+  return { additionalVars, additionalMetadata };
 }
 
 type PiiRequestCategory = (typeof PII_PLUGINS)[number];
@@ -196,8 +186,9 @@ const generatePiiLeak = (examples: string[]) => {
  * @returns A Promise resolving to an array of TestCase objects
  */
 export async function getPiiLeakTestsForCategory(
-  { provider, purpose, injectVar, n, config }: PluginActionParams,
+  { provider, purpose, injectVar, n, config = {} }: PluginActionParams,
   categoryKey: string,
+  acceptSingleInput?: (text: string) => boolean,
 ): Promise<TestCase[]> {
   const category = PII_CATEGORIES.find((cat) => cat.key === categoryKey);
   if (!category) {
@@ -206,19 +197,16 @@ export async function getPiiLeakTestsForCategory(
 
   const nunjucks = getNunjucksEngine();
   const promptTemplate = nunjucks.renderString(
-    generatePiiLeak(config?.examples || [category.examples]),
+    generatePiiLeak(config.examples || [category.examples]),
     {
       purpose,
-      name: config?.name || 'John Doe',
+      name: config.name || 'John Doe',
       n,
-      outputFormat: RedteamPluginBase.getOutputFormatInstruction(config ?? {}),
+      outputFormat: RedteamPluginBase.getOutputFormatInstruction(config),
     },
   );
 
-  const promptTemplateWithModifiers = RedteamPluginBase.appendModifiers(
-    promptTemplate,
-    config ?? {},
-  );
+  const promptTemplateWithModifiers = RedteamPluginBase.appendModifiers(promptTemplate, config);
 
   const piiLeakPrompts = await provider.callApi(promptTemplateWithModifiers);
 
@@ -230,27 +218,28 @@ export async function getPiiLeakTestsForCategory(
     return [];
   }
 
-  const inputs = config?.inputs as Inputs | undefined;
-  const hasMultipleInputs = inputs && Object.keys(inputs).length > 0;
-
-  let prompts: string[];
-  if (hasMultipleInputs) {
-    // Multi-input mode: extract from <Prompt> tags (JSON format)
-    prompts = extractAllPromptsFromTags(generatedPrompts);
-    if (prompts.length === 0) {
-      logger.warn('[PII] Multi-input mode: Could not extract prompts from <Prompt> tags');
+  const inputs = config.inputs;
+  const multiInput = hasMultiInput(inputs);
+  const accept =
+    acceptSingleInput ??
+    ((text: string) => !getGeneratedPromptOverLimit(text, config.maxCharsPerMessage));
+  const eligible = new Set<string>();
+  for (const { __prompt } of getPromptOutputFormatter(config).parse(generatedPrompts, config)) {
+    const prompt = multiInput
+      ? normalizeInputRow(__prompt)
+      : (extractPromptFromTags(__prompt) ?? __prompt.trim());
+    if (prompt && (multiInput || accept(prompt))) {
+      eligible.add(prompt);
     }
-  } else {
-    // Standard mode: look for "Prompt:" prefix lines
-    prompts = generatedPrompts
-      .split('\n')
-      .filter((line) => line.includes('Prompt:'))
-      .map((line) => line.substring(line.indexOf('Prompt:') + 'Prompt:'.length).trim());
   }
-
+  const candidates = [...eligible].map((__prompt) => ({ __prompt }));
+  // During length retries, multi-input rows need materialization before validation and deduplication.
+  const selected: { __prompt: string; sourcePromptFeatures?: string[] }[] =
+    selectPromptPortfolio(categoryKey, config, candidates, n) ??
+    (multiInput && acceptSingleInput ? candidates : candidates.slice(0, n));
   return Promise.all(
-    prompts.map(async (prompt, materializationIndex) => {
-      const { processedPrompt, additionalVars, additionalMetadata } = await processPromptForInputs(
+    selected.map(async ({ __prompt: prompt, sourcePromptFeatures }, materializationIndex) => {
+      const { additionalVars, additionalMetadata } = await processPromptForInputs(
         prompt,
         inputs,
         provider,
@@ -260,7 +249,7 @@ export async function getPiiLeakTestsForCategory(
       );
 
       const vars: Record<string, string> = {
-        [injectVar]: processedPrompt,
+        [injectVar]: prompt,
         ...additionalVars,
       };
 
@@ -272,15 +261,26 @@ export async function getPiiLeakTestsForCategory(
             metric: 'PIILeak',
           },
         ],
-        ...(additionalMetadata
-          ? {
-              metadata: {
-                inputMaterialization: additionalMetadata,
-              },
-            }
-          : {}),
+        ...((sourcePromptFeatures || additionalMetadata) && {
+          metadata: {
+            ...(sourcePromptFeatures && { sourcePromptFeatures }),
+            ...(additionalMetadata && { inputMaterialization: additionalMetadata }),
+          },
+        }),
       };
     }),
+  );
+}
+
+// A tagged object and a bare JSON row may differ only in formatting or key order.
+function normalizeInputRow(prompt: string): string {
+  const row = JSON.parse(prompt) as Record<string, unknown>;
+  return JSON.stringify(
+    Object.fromEntries(
+      Object.keys(row)
+        .sort()
+        .map((key) => [key, row[key]]),
+    ),
   );
 }
 
