@@ -14,7 +14,9 @@ vi.mock('../../../../src/testCase/synthesis', () => ({
   synthesizeFromTestSuite: async () => [{ topic: 'gardening' }],
 }));
 
-function createShortDirectory() {
+const windowsTest = it.runIf(process.platform === 'win32');
+
+function createDestination() {
   const root = createTempDir();
   onTestFinished(() => removeTempDir(root));
   const longDir = path.join(root, 'dataset destination');
@@ -24,57 +26,48 @@ function createShortDirectory() {
   if (!fs.existsSync(shortDir)) {
     fs.symlinkSync(longDir, shortDir, 'junction');
   }
-  return { root, longDir, shortDir };
+  return { root, longDir, outputPath: path.join(shortDir, 'cases.yaml') };
 }
 
-it.runIf(process.platform === 'win32')(
-  'saves a dataset through a Windows short directory name',
-  async () => {
-    const { longDir, shortDir } = createShortDirectory();
-    const outputPath = path.join(shortDir, 'cases.yaml');
-    const server = new McpServer({ name: 'server', version: '1' });
-    registerGenerateDatasetTool(server);
-    const client = new Client({ name: 'client', version: '1' });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    onTestFinished(async () => {
-      await client.close();
-      await server.close();
-    });
-    await server.connect(serverTransport);
-    await client.connect(clientTransport);
-    const result = await client.callTool({
-      name: 'generate_dataset',
-      arguments: { prompt: 'Discuss {{topic}}', outputPath },
-    });
-    expect(result).toMatchObject({ isError: false });
-    const [content] = result.content as { text: string }[];
-    expect(JSON.parse(content.text).data.summary.outputPath).toBe(outputPath);
-    expect(yaml.load(fs.readFileSync(path.join(longDir, 'cases.yaml'), 'utf8'))).toEqual({
-      tests: [{ vars: { topic: 'gardening' } }],
-    });
-  },
-);
+windowsTest('saves a dataset through a Windows short directory name', async () => {
+  const { longDir, outputPath } = createDestination();
+  const server = new McpServer({ name: 'server', version: '1' });
+  registerGenerateDatasetTool(server);
+  const client = new Client({ name: 'client', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  onTestFinished(async () => {
+    await client.close();
+    await server.close();
+  });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const result = await client.callTool({
+    name: 'generate_dataset',
+    arguments: { prompt: 'Discuss {{topic}}', outputPath },
+  });
+  expect(result).toMatchObject({ isError: false });
+  const [content] = result.content as { text: string }[];
+  expect(JSON.parse(content.text).data.summary.outputPath).toBe(outputPath);
+  expect(yaml.load(fs.readFileSync(path.join(longDir, 'cases.yaml'), 'utf8'))).toEqual({
+    tests: [{ vars: { topic: 'gardening' } }],
+  });
+});
 
-it.runIf(process.platform === 'win32')(
-  'checks the base directory against the expanded dataset path',
-  () => {
-    const { root, longDir, shortDir } = createShortDirectory();
-    const outputPath = path.join(shortDir, 'cases.yaml');
-    fs.writeFileSync(outputPath, '');
-    const otherDir = path.join(root, 'other');
-    fs.mkdirSync(otherDir);
-    expect(validateFilePath(outputPath, longDir)).toBe(fs.realpathSync.native(outputPath));
-    expect(() => validateFilePath(outputPath, otherDir)).toThrow(
-      'Path must be within base directory',
-    );
-  },
-);
+windowsTest('checks the base directory against the expanded dataset path', () => {
+  const { root, longDir, outputPath } = createDestination();
+  fs.writeFileSync(outputPath, '');
+  const otherDir = path.join(root, 'other');
+  fs.mkdirSync(otherDir);
+  expect(validateFilePath(outputPath, longDir)).toBe(fs.realpathSync.native(outputPath));
+  expect(() => validateFilePath(outputPath, otherDir)).toThrow(
+    'Path must be within base directory',
+  );
+});
 
-it.runIf(process.platform === 'win32').each(['new', 'existing'])(
+windowsTest.each(['new', 'existing'])(
   'rejects %s dataset output in a resolved system directory',
   (state) => {
-    const { shortDir } = createShortDirectory();
-    const outputPath = path.join(shortDir, 'cases.yaml');
+    const { outputPath } = createDestination();
     const protectedDir = 'C:\\ProgramData\\promptfoo';
     const existing = state === 'existing';
     if (existing) {
