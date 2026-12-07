@@ -15,6 +15,7 @@ import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { EchoProvider } from '../../src/providers/echo';
 import { providerRegistry } from '../../src/providers/providerRegistry';
+import { SimulatedUser } from '../../src/providers/simulatedUser';
 import { callTargetProvider } from '../../src/redteam/providers/shared';
 import { ProviderGroupedCallQueue } from '../../src/scheduler/providerCallQueue';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
@@ -1830,6 +1831,65 @@ describeEvaluator('evaluator execution control', () => {
     cliState.resume = true;
     await evaluate(suite, record, { maxConcurrency: 1 });
     expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(strategy.callApi).toHaveBeenCalledOnce();
+  });
+
+  it('retains a simulated-user target and does not replay it after a CLI pause', async () => {
+    const controller = new AbortController();
+    const target: ApiProvider = {
+      id: () => 'simulated-user-target',
+      delay: 10000,
+      callApi: vi.fn<ApiProvider['callApi']>().mockImplementation(async () => {
+        queueMicrotask(() => controller.abort());
+        return {
+          output: 'completed conversation target',
+          cost: 0.25,
+          tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
+        };
+      }),
+    };
+    const simulation = new SimulatedUser({
+      config: {
+        maxTurns: 0,
+        initialMessages: [{ role: 'user', content: 'seeded question' }],
+      },
+    });
+    const strategy: ApiProvider = {
+      id: () => 'simulated-user-pause-fixture',
+      callApi: vi
+        .fn<ApiProvider['callApi']>()
+        .mockImplementation(async (prompt, context, options) => {
+          if (!context) {
+            throw new Error('Expected evaluation context');
+          }
+          return simulation.callApi(prompt, { ...context, originalProvider: target }, options);
+        }),
+    };
+    const suite: TestSuite = {
+      providers: [strategy],
+      prompts: [toPrompt('simulation fixture')],
+      tests: [{}],
+    };
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+
+    const rows = await record.getResults();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      cost: 0.25,
+      success: false,
+      failureReason: ResultFailureReason.ERROR,
+      response: {
+        output: 'completed conversation target',
+        tokenUsage: { total: 5, numRequests: 1 },
+        metadata: { interruptedStrategy: true },
+      },
+    });
+    expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+    cliState.resume = true;
+    await evaluate(suite, record, { maxConcurrency: 1 });
+    expect(target.callApi).toHaveBeenCalledOnce();
     expect(strategy.callApi).toHaveBeenCalledOnce();
   });
 

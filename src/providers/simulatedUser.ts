@@ -1,5 +1,6 @@
 import logger, { isDebugEnabled } from '../logger';
 import { getSessionId } from '../redteam/util';
+import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { maybeLoadConfigFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
@@ -280,6 +281,9 @@ export class SimulatedUser implements ApiProvider {
     const response = abortSignal
       ? await targetProvider.callApi(targetPrompt, context, { abortSignal })
       : await targetProvider.callApi(targetPrompt, context);
+    // The evaluator must retain completed work if a pause interrupts the delay
+    // or the next turn, so resuming cannot repeat billed/stateful target calls.
+    getProviderCallExecutionContext()?.onTargetResponse?.(targetPrompt, response);
 
     if (response.sessionId) {
       context = context ?? { vars: {}, prompt: { raw: '', label: 'target' } };

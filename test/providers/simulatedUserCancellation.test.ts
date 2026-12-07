@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 
 import type {
   ApiProvider,
@@ -153,6 +154,40 @@ describe('simulated-user cancellation', () => {
     expect(userCall).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
     await pending;
+  });
+
+  it('records a completed target before cancellation interrupts its delay', async () => {
+    vi.useFakeTimers();
+    const { provider, context, target } = setup();
+    target.callApi.mockResolvedValue({
+      output: 'completed target',
+      cost: 0.25,
+      tokenUsage: { total: 5, numRequests: 1 },
+    });
+    (context.originalProvider as ApiProvider).delay = 10000;
+    const controller = new AbortController();
+    const reason = new Error('pause after target completion');
+    const completedTargets: { prompt: string; response: unknown }[] = [];
+    const pending = withProviderCallExecutionContext(
+      { onTargetResponse: (prompt, response) => completedTargets.push({ prompt, response }) },
+      () => provider.callApi('start', context, { abortSignal: controller.signal }),
+    ).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort(reason);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(await pending).toBe(reason);
+    expect(completedTargets).toEqual([
+      {
+        prompt: target.callApi.mock.calls[0][0],
+        response: {
+          output: 'completed target',
+          cost: 0.25,
+          tokenUsage: { total: 5, numRequests: 1 },
+        },
+      },
+    ]);
+    expect(target.callApi).toHaveBeenCalledTimes(1);
   });
 
   it('preserves the legacy participant call shapes when there is no cancellation signal', async () => {
