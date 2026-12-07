@@ -36,6 +36,7 @@ import {
   type TraceData,
   type VarValue,
 } from '../types/index';
+import { isJavascriptFile } from '../util/fileExtensions';
 import { resolveAssertionFileUrl } from '../util/functions/loadFunction';
 import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
@@ -496,9 +497,9 @@ async function runAssertionInternal({
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
       const basePath = cliState.basePath || '';
-      const { filePath, functionName, language } = resolveAssertionFileUrl(renderedValue, basePath);
+      const { filePath, functionName } = resolveAssertionFileUrl(renderedValue, basePath);
 
-      if (language === 'javascript') {
+      if (isJavascriptFile(filePath)) {
         // Load errors (missing file or export) are config mistakes and still throw.
         const assertionFunction = await resolveJavaScriptFileFunction(filePath, functionName);
         try {
@@ -509,10 +510,11 @@ async function runAssertionInternal({
           );
         }
         logger.debug(`Javascript script ${filePath} output: ${valueFromScript}`);
-      } else if (language === 'python' || language === 'ruby') {
+      } else if (filePath.endsWith('.py') || filePath.endsWith('.rb')) {
         try {
-          const runScript =
-            language === 'python' ? runPython : (await import('../ruby/rubyUtils.js')).runRuby;
+          const runScript = filePath.endsWith('.py')
+            ? runPython
+            : (await import('../ruby/rubyUtils.js')).runRuby;
           valueFromScript = await runScript<ValueFromScriptType>(
             filePath,
             functionName || 'get_assert',

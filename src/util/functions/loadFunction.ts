@@ -109,21 +109,13 @@ export function resolveAssertionFileUrl(fileUrl: string, basePath: string) {
   const reference = filePathFromUrl(fileUrl);
   // On Windows the root can include a drive colon, as in C:\graders\check.cjs:grade.
   const colonIndex = reference.indexOf(':', path.parse(reference).root.length);
-  let scriptPath = reference;
-  let functionName: string | undefined;
-  if (colonIndex !== -1) {
-    scriptPath = reference.slice(0, colonIndex);
-    functionName = reference.slice(colonIndex + 1);
+  if (colonIndex === -1) {
+    return { filePath: path.resolve(basePath, reference) };
   }
-  const filePath = path.resolve(basePath, scriptPath);
-  const language = isJavascriptFile(filePath)
-    ? 'javascript'
-    : filePath.endsWith('.py')
-      ? 'python'
-      : filePath.endsWith('.rb')
-        ? 'ruby'
-        : undefined;
-  return { filePath, functionName, language };
+  return {
+    filePath: path.resolve(basePath, reference.slice(0, colonIndex)),
+    functionName: reference.slice(colonIndex + 1),
+  };
 }
 
 /**
