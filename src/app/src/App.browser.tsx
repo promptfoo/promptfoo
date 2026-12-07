@@ -173,7 +173,9 @@ it.each([
 ])('lets Back leave a redirected %s bookmark', async (path, target, name) => {
   if (path === '/redteam') {
     const previous = useSetupState.getState();
-    onTestFinished(() => useSetupState.setState(previous));
+    onTestFinished(() => {
+      useSetupState.setState(previous);
+    });
     useSetupState.setState({ hasSeenSetup: false });
   }
   visit(path, '/datasets');
