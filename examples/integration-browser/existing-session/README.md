@@ -1,80 +1,18 @@
-# integration-browser/existing-session (Browser Existing Session)
+# existing-session (Browser Session Connection)
 
-Test OAuth-authenticated applications by connecting to existing Chrome browser sessions.
+This example contrasts connecting to Chrome through a DevTools debugging port with launching a new browser. The bundled page is a synthetic local demo; it does not establish that OAuth, SSO, or authorization controls work in another application.
 
-You can run this example with:
+Copy the files for inspection:
 
 ```bash
 npx promptfoo@latest init --example integration-browser/existing-session
 cd integration-browser/existing-session
 ```
 
-## Overview
+The command above retrieves the installed CLI version's example (falling back to `main`), not this checkout. Inspect the downloaded files before evaluation. For the checkout, see [Run the checked-in version](../../README.md#run-the-checked-in-version).
 
-This example demonstrates two browser provider modes:
+`promptfooconfig.yaml` contains two browser targets, both pointed at the demo on port 8080. The `existing-session` target connects to debugging port 9222; the `new-browser` target launches a headless browser. With the single test row, an unfiltered evaluation attempts both.
 
-1. **Connecting to existing Chrome sessions** - For OAuth/SSO authenticated testing
-2. **Launching new browsers** - Normal browser automation
+A DevTools connection can control the entire attached browser profile, including its authenticated pages, cookies, and sessions. Use a dedicated disposable profile containing only fictional data, bind debugging and the demo server to literal loopback, and confirm neither port is reachable from another machine. Do not attach your ordinary logged-in profile or sign in to a real account for this demo. The current demo server's bind settings and the browser provider's redirect behavior must be checked before running it; this README does not certify either control.
 
-## Quick Start
-
-### 1. Start the test server
-
-```bash
-cd examples/integration-browser/existing-session
-node server.js
-```
-
-### 2. For OAuth testing (existing session)
-
-```bash
-# Start Chrome with debugging
-chrome --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-test
-
-# Manually log into your application in that Chrome instance
-
-# Run tests using the existing session
-npx promptfoo eval --filter-providers existing-session
-```
-
-### 3. For normal browser testing
-
-```bash
-# Just run the tests (launches new browser)
-npx promptfoo eval --filter-providers new-browser
-```
-
-## Configuration
-
-The `promptfooconfig.yaml` includes both modes:
-
-```yaml
-providers:
-  # Connect to existing session
-  - id: browser
-    label: existing-session
-    config:
-      connectOptions:
-        debuggingPort: 9222
-      # ... test steps
-
-  # Launch new browser
-  - id: browser
-    label: new-browser
-    config:
-      headless: true
-      # ... test steps
-```
-
-## Prerequisites
-
-```bash
-npm install promptfoo "playwright@^1.63.0" "playwright-extra@^4.3.6" "puppeteer-extra-plugin-stealth@^2.11.2"
-npx playwright install chromium
-```
-
-## Files
-
-- `promptfooconfig.yaml` - Example configuration showing both modes
-- `server.js` - Test web server
-- `test-page.html` - Mock authenticated chat interface
+The browser actions and extracted text may be retained in local evaluation results. Disable sharing for a reviewed run with `--no-share`; that flag does not erase local results or Chrome profile state.

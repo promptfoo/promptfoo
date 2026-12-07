@@ -1,28 +1,12 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Human feedback via Slack
+description: Ask for one reply in Slack
 
-# Prerequisites:
-# 1. Co-install dependencies here: npm install promptfoo @slack/web-api@^8.1.1
-# 2. Set SLACK_BOT_TOKEN environment variable
-# 3. Replace C_YOUR_CHANNEL_ID with your actual Slack channel ID
-
+sharing: false
 prompts:
-  - 'Write a haiku about {{topic}}'
-  - 'Explain {{concept}} in simple terms'
-
+  - Reply with a short greeting for this fictional demo.
 providers:
-  # AI model for comparison
-  - openai:chat:gpt-5.4-nano
-
-  # Human feedback via Slack
-  - slack:C_YOUR_CHANNEL_ID # Replace with your channel ID
-
+  - slack:C_YOUR_CHANNEL_ID
 tests:
-  - vars:
-      topic: coffee
-  - vars:
-      topic: programming
-  - vars:
-      concept: machine learning
-  - vars:
-      concept: quantum computing
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0

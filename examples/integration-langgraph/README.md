@@ -67,8 +67,7 @@ npx promptfoo view
 
 ## Provider options and local checks
 
-Set `providers[0].config.model` to select another model, or `apiBaseUrl` to use an
-OpenAI-compatible endpoint. Failed model requests are reported as provider errors.
+Set `providers[0].config.model` to select another model. Keep the API destination pinned to the intended OpenAI endpoint; do not change `apiBaseUrl` while an ambient OpenAI credential is available. A custom gateway requires a separately reviewed credential and routing configuration. Failed model requests are reported as provider errors.
 
 ```bash
 python3 -m unittest discover -s . -p '*_test.py'

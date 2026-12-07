@@ -1,127 +1,39 @@
-# integration-opentelemetry/built-in (OpenTelemetry Built-in Tracing)
+# integration-opentelemetry/built-in (OpenTelemetry Tracing)
 
-You can run this example with:
+Trace two authored prompts through OpenAI GPT-6 Luna and Anthropic Claude Haiku 4.5. The configuration selects one prompt per test, so an uncached run makes four target requests. Its keyword assertions run locally and do not call a judge.
 
-```bash
-npx promptfoo@latest init --example integration-opentelemetry/built-in
-cd integration-opentelemetry/built-in
-```
-
-This example demonstrates promptfoo's built-in OpenTelemetry tracing for LLM provider calls.
-
-## Quick Start
-
-1. **Set up environment variables:**
+`npx promptfoo@latest init --example integration-opentelemetry/built-in` tries the installed version’s tag, then `main`; it does not copy this checkout. Use the checked-in configuration after installing the repository's reviewed dependencies, from the repository root:
 
 ```bash
-# Both providers are enabled in the example.
-export OPENAI_API_KEY=sk-...
-export ANTHROPIC_API_KEY=sk-ant-...
+export OPENAI_API_KEY=your_openai_key
+export ANTHROPIC_API_KEY=your_anthropic_key
+npm run local -- eval -c examples/integration-opentelemetry/built-in/promptfooconfig.yaml --no-cache --no-share
 ```
 
-To run only OpenAI, add `--filter-providers gpt-6-luna` to the eval command. Each test runs only against its matching prompt.
+Add `--filter-providers gpt-6-luna` to run only the two OpenAI rows. `tracing.enabled: true` records trace data for the evaluation; inspect the Trace Timeline for the row. Evaluation results and traces can persist locally even when sharing is disabled.
 
-2. **Run the evaluation:**
+## Export to a collector
 
-```bash
-npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache -o results.json
-```
+An external OTLP collector receives the spans you export, which can contain prompt and response bodies, attributes, exception messages, and stack traces. Use synthetic inputs, inspect the enabled instrumentation and collector policy, and avoid putting credentials in endpoint URLs.
 
-3. **View traces in the UI:**
-
-```bash
-npx promptfoo@latest view
-```
-
-Navigate to the Traces tab to see detailed span information.
-
-## Configuration
-
-This example enables tracing with `tracing.enabled: true`. For configurations without that setting, enable it with `PROMPTFOO_TRACING_ENABLED=true`.
-
-| Variable                      | Default     | Description                            |
-| ----------------------------- | ----------- | -------------------------------------- |
-| `PROMPTFOO_TRACING_ENABLED`   | `false`     | Enable tracing without a YAML setting  |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | -           | Export traces to external OTLP backend |
-| `PROMPTFOO_OTEL_SERVICE_NAME` | `promptfoo` | Service name in traces                 |
-
-## Viewing Traces Externally
-
-### With Jaeger
-
-1. Start Jaeger:
+For a local Jaeger instance, bind its ports only to loopback:
 
 ```bash
 docker run -d --name jaeger \
   -e COLLECTOR_OTLP_ENABLED=true \
-  -p 16686:16686 \
-  -p 4318:4318 \
+  -p 127.0.0.1:16686:16686 \
+  -p 127.0.0.1:4318:4318 \
   jaegertracing/all-in-one:latest
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces \
+  npm run local -- eval -c examples/integration-opentelemetry/built-in/promptfooconfig.yaml --no-cache --no-share
 ```
 
-2. Run eval with OTLP export:
-
-```bash
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318/v1/traces npx promptfoo@latest eval --no-cache
-```
-
-3. View at http://localhost:16686
-
-### With Honeycomb
+Open `http://127.0.0.1:16686` locally. For Honeycomb, set its endpoint and team header only after reviewing the data you intend to export:
 
 ```bash
 OTEL_EXPORTER_OTLP_ENDPOINT=https://api.honeycomb.io/v1/traces \
-OTEL_EXPORTER_OTLP_HEADERS="x-honeycomb-team=YOUR_API_KEY" \
-npx promptfoo@latest eval --no-cache
+OTEL_EXPORTER_OTLP_HEADERS="x-honeycomb-team=$HONEYCOMB_API_KEY" \
+npm run local -- eval -c examples/integration-opentelemetry/built-in/promptfooconfig.yaml --no-cache --no-share
 ```
 
-## Trace Attributes
-
-Each LLM call span includes:
-
-### GenAI Semantic Conventions
-
-- `gen_ai.provider.name` - Provider name (openai, anthropic, etc.)
-- `gen_ai.operation.name` - Operation type (chat, completion, embedding)
-- `gen_ai.request.model` - Requested model name
-- `gen_ai.request.max_tokens` - Max tokens setting
-- `gen_ai.request.temperature` - Temperature setting
-- `gen_ai.usage.input_tokens` - Prompt tokens used
-- `gen_ai.usage.output_tokens` - Completion tokens used
-- `gen_ai.usage.cache_read.input_tokens` - Provider-cached input tokens
-- `gen_ai.usage.cache_creation.input_tokens` - Input tokens used to create a provider cache entry
-- `gen_ai.usage.reasoning.output_tokens` - Reasoning output tokens
-- `gen_ai.response.model` - Actual model used
-- `gen_ai.response.id` - Provider response ID
-- `gen_ai.response.finish_reasons` - Finish reasons
-
-### Promptfoo Attributes
-
-- `promptfoo.provider.id` - Provider identifier
-- `promptfoo.usage.total_tokens` - Total tokens
-- `promptfoo.usage.cached_response_tokens` - Tokens served from the Promptfoo response cache
-- `promptfoo.eval.id` - Evaluation run ID
-- `promptfoo.test.index` - Test case index
-- `promptfoo.prompt.label` - Prompt label
-
-## Supported Providers
-
-All major providers are instrumented:
-
-| Provider          | Tracing Support |
-| ----------------- | --------------- |
-| OpenAI            | ✓               |
-| Anthropic         | ✓               |
-| Azure OpenAI      | ✓               |
-| AWS Bedrock       | ✓               |
-| Google Vertex AI  | ✓               |
-| Ollama            | ✓               |
-| Mistral           | ✓               |
-| Cohere            | ✓               |
-| Huggingface       | ✓               |
-| IBM Watsonx       | ✓               |
-| HTTP              | ✓               |
-| OpenRouter        | ✓               |
-| Replicate         | ✓               |
-| OpenAI-compatible | ✓ (inherited)   |
-| Cloudflare AI     | ✓ (inherited)   |
+Honeycomb receives the exported spans separately from Promptfoo Cloud sharing. Provider support and available GenAI attributes vary by route and version; confirm the spans actually present rather than treating a missing attribute as measured evidence.

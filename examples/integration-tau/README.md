@@ -1,56 +1,19 @@
 # integration-tau (Tau Simulated User Example)
 
-You can run this example with:
+Exercise a fictional airline agent with a hosted simulated user and local mock booking callbacks. The target is OpenAI Chat `gpt-4.1-mini`; the simulator is a separate Promptfoo-hosted conversation service. The config contains 33 personas despite its description saying 31. Only eight personas have rubric assertions; the other 25 produce ungraded conversations.
 
 ```bash
 npx promptfoo@latest init --example integration-tau
 cd integration-tau
 ```
 
-This example demonstrates testing conversational AI agents using **OpenAI's Responses API with function calling**. It simulates an airline booking system with 31 different customer personas to test how well agents handle realistic conversations.
+After reviewing the Promptfoo simulator recipient, OpenAI target, grader, and local callbacks, opt into one graded persona:
 
-## How It Works
-
-The example uses **mocked airline functions** to simulate a booking system without requiring real APIs:
-
-- **Agent responds** to customer requests using conversational AI
-- **Functions are called** for operations like searching flights and booking tickets
-- **Mock responses** provide realistic data (user profiles, flight options, confirmations)
-- **31 personas** test different customer behaviors and edge cases
-
-## Quick Start
-
-1. **Set your API key**: `export OPENAI_API_KEY=your_api_key_here`
-2. **Run the evaluation**: `promptfoo eval`
-3. **View results**: `promptfoo view`
-
-## What You'll See
-
-Realistic multi-turn conversations between different customer types and the booking agent:
-
-```text
-User: I need a flight from New York to Seattle on May 20th
-Agent: I'd be happy to help! May I have your user ID?
-User: It's mia_li_3668
-Agent: Thank you! I found these options: Direct flight $325, One-stop $295
-User: I'll take the cheaper United flight
-Agent: Perfect! Your flight is confirmed. Confirmation: CF8X2M1K
+```bash
+export OPENAI_API_KEY=your_openai_key
+npx promptfoo@latest eval --filter-first-n 1 --grader openai:gpt-6-luna --no-share
 ```
 
-## Customer Personas Tested
+A conversation can make up to ten simulator turns and ten target invocations, plus a rubric-grader attempt for this case. Tool callbacks, retries, and underlying provider behavior can add work, so those logical counts are not hard HTTP or cost limits. The simulator receives the persona instructions and conversation history; OpenAI receives the target conversation and mock function schemas/results, and the selected judge receives the transcript and rubric. The full run can start 33 conversations and up to eight grading attempts.
 
-- **Budget travelers** focused on lowest prices
-- **Business travelers** needing flexibility and speed
-- **Anxious flyers** wanting direct routes and front seats
-- **VIP customers** expecting premium service
-- **Accessibility-focused** travelers with special needs
-
-## Customization
-
-- **Add personas**: Create new customer types with different behaviors
-- **Extend functions**: Add seat selection, loyalty programs, etc.
-- **Test other models**: Compare function calling across AI providers
-
-## Learn More
-
-For more information about the Simulated User Provider and other promptfoo features, visit the [documentation at promptfoo.dev](https://promptfoo.dev/docs/providers/simulated-user/).
+The JavaScript callbacks generate fictional profiles, search results, and confirmation objects locally. A confirmation string or passing transcript rubric does not prove that a booking was persisted, that user consent was enforced, or that a real airline action occurred. Do not connect these callbacks to actual booking or payment systems without separate authorization and enforcement tests. Keep real passenger and payment data out of the personas. `--no-share` disables Cloud sharing; local transcripts, caches, simulator logs, and provider retention need separate review.

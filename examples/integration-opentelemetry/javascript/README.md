@@ -60,7 +60,7 @@ tracing:
     http:
       enabled: true
       port: 4318
-      host: '0.0.0.0'
+      host: '127.0.0.1'
 ```
 
 ## Instrumenting Your Provider
@@ -200,17 +200,7 @@ export PROMPTFOO_TRACING_ENABLED=true
 
 ## Forward to External Collectors
 
-Send traces to Jaeger, Honeycomb, or other OTLP-compatible backends:
-
-```yaml
-tracing:
-  enabled: true
-  forwarding:
-    enabled: true
-    endpoint: 'http://jaeger:4318'
-    headers:
-      'api-key': '${JAEGER_API_KEY}'
-```
+To send spans elsewhere, configure the instrumented provider's OTLP exporter directly. This fixture points its exporter at the local receiver. Use only a verified collector you control, prefer HTTPS for remote transport, and minimize span attributes first: a collector can receive prompts, tool arguments, model output, or source details. `--no-share` does not disable an independently configured exporter. The `tracing.forwarding` schema alone does not establish that Promptfoo forwards spans.
 
 ## Troubleshooting
 
