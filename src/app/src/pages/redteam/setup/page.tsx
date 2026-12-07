@@ -73,6 +73,12 @@ interface SavedConfig {
   updatedAt: string;
 }
 
+function configPayload(name: string, config: Config): string {
+  return JSON.stringify({ name, type: 'redteam', config });
+}
+
+const emptySnapshot = { requestId: 0, payload: '', date: '' };
+
 const readFileAsText = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -150,13 +156,14 @@ export default function RedTeamSetupPage() {
   const [configName, setConfigName] = useState('');
   const toast = useToast();
 
-  // Add new state:
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-
-  // Add new state for tracking the config date
-  const [configDate, setConfigDate] = useState<string | null>(null);
-
-  const lastSavedConfig = useRef<string>('');
+  const latestRequest = useRef(0);
+  const [savedSnapshot, setSavedSnapshot] = useState(emptySnapshot);
+  const payload = useMemo(
+    () => (configName ? configPayload(configName, config) : ''),
+    [configName, config],
+  );
+  const hasUnsavedChanges = payload !== savedSnapshot.payload;
+  const configDate = savedSnapshot.date;
 
   // Track funnel on initial load
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
@@ -263,31 +270,33 @@ export default function RedTeamSetupPage() {
       targetType: config.target.id,
     });
 
+    const requestId = ++latestRequest.current;
     try {
       const response = await callApi('/configs', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          name: configName,
-          type: 'redteam',
-          config,
-        }),
+        body: payload,
       });
       const data = await response.json();
 
-      if (data.error) {
-        throw new Error(data.error);
+      if (!response.ok || data.error) {
+        throw new Error(data.error || 'Failed to save configuration');
       }
 
-      toast.showToast('Configuration saved successfully', 'success');
-      setSaveDialogOpen(false);
-      lastSavedConfig.current = JSON.stringify(config);
-      setHasUnsavedChanges(false);
-      setConfigName(configName);
-      setConfigDate(data.createdAt);
+      // An older successful save still counts if the more recent request failed.
+      setSavedSnapshot((saved) =>
+        requestId > saved.requestId ? { requestId, payload, date: data.createdAt } : saved,
+      );
+      if (requestId === latestRequest.current) {
+        toast.showToast('Configuration saved successfully', 'success');
+        setSaveDialogOpen(false);
+      }
     } catch (error) {
+      if (requestId !== latestRequest.current) {
+        return;
+      }
       console.error('Failed to save configuration', error);
       toast.showToast(
         error instanceof Error ? error.message : 'Failed to save configuration',
@@ -306,8 +315,6 @@ export default function RedTeamSetupPage() {
         throw new Error(data.error);
       }
 
-      setHasUnsavedChanges(false);
-
       setSavedConfigs(
         data.configs.sort(
           (a: SavedConfig, b: SavedConfig) =>
@@ -325,25 +332,34 @@ export default function RedTeamSetupPage() {
   };
 
   const handleLoadConfig = async (id: string) => {
+    const requestId = ++latestRequest.current;
     try {
       const response = await callApi(`/configs/redteam/${id}`);
       const data = await response.json();
 
-      if (data.error) {
-        throw new Error(data.error);
+      if (requestId !== latestRequest.current) {
+        return;
+      }
+      if (!response.ok || data.error) {
+        throw new Error(data.error || 'Failed to load configuration');
       }
 
       setFullConfig(data.config);
       setConfigName(data.name);
-      setConfigDate(data.updatedAt);
-      lastSavedConfig.current = JSON.stringify(data.config);
-      setHasUnsavedChanges(false);
+      setSavedSnapshot({
+        requestId,
+        payload: configPayload(data.name, data.config),
+        date: data.updatedAt,
+      });
 
       toast.showToast('Configuration loaded successfully', 'success');
       setLoadDialogOpen(false);
       // Faizan: This is a hack to reload the page and apply the new config, this needs to be fixed so a reload isn't required.
       window.location.reload();
     } catch (error) {
+      if (requestId !== latestRequest.current) {
+        return;
+      }
       console.error('Failed to load configuration', error);
       toast.showToast(
         error instanceof Error ? error.message : 'Failed to load configuration',
@@ -420,24 +436,10 @@ export default function RedTeamSetupPage() {
     event.target.value = '';
   };
 
-  // Replace the existing effect with this one
-  useEffect(() => {
-    if (!configName) {
-      setHasUnsavedChanges(false);
-      return;
-    }
-
-    const currentConfigString = JSON.stringify(config);
-    const hasChanges = lastSavedConfig.current !== currentConfigString;
-    setHasUnsavedChanges(hasChanges);
-  }, [config, configName]);
-
-  // Update handleResetConfig
   const handleResetConfig = () => {
     resetConfig();
     setConfigName('');
-    lastSavedConfig.current = '';
-    setHasUnsavedChanges(false);
+    setSavedSnapshot({ ...emptySnapshot, requestId: ++latestRequest.current });
     setResetDialogOpen(false);
     toast.showToast('Configuration reset to defaults', 'success');
   };

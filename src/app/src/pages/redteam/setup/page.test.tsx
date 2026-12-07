@@ -1,4 +1,5 @@
 import { useRedteamJobStore } from '@app/stores/redteamJobStore';
+import { formatDataGridDate } from '@app/utils/date';
 import { act, screen, waitFor } from '@testing-library/react';
 import * as yaml from 'js-yaml';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -37,7 +38,7 @@ const posts = (path: string) =>
     .mocked(fetch)
     .mock.calls.filter(([url, options]) => String(url).endsWith(path) && options?.method === 'POST')
     .map(([, options]) => JSON.parse(String(options?.body)));
-let save: () => Response;
+let save: () => Response | Promise<Response>;
 
 beforeEach(() => {
   resetWizard();
@@ -121,6 +122,83 @@ it.each(['network', 'server', 'success'])(
     ]);
     expect(config().target).toEqual(target);
     expect(screen.queryAllByText(/Unsaved changes/).length > 0).toBe(outcome !== 'success');
+  },
+);
+
+async function namedWizard() {
+  const { user, replace } = wizard('config');
+  act(() => settings().updateConfig('target', explicit(true, false)));
+  await user.click(button('Save Config'));
+  const rename = (name: string) => replace(screen.getByLabelText('Configuration Name'), name);
+  await rename('Private');
+  return { user, rename };
+}
+
+const unsaved = () => screen.queryAllByText(/Unsaved changes/).length > 0;
+
+function holdSave() {
+  let finish!: (response: Response) => void;
+  const response = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  save = () => response;
+  return (createdAt: string) => act(async () => finish(Response.json({ createdAt })));
+}
+
+it('tracks edits against the submitted draft while browsing configs and waiting for a save', async () => {
+  const { user } = await namedWizard();
+  const original = structuredClone(config());
+  await user.click(button('Save'));
+  expect(posts('/configs')).toEqual([{ type: 'redteam', name: 'Private', config: original }]);
+
+  const edit = (prompts: string[]) => act(() => settings().updateConfig('prompts', prompts));
+  edit(['First edit']);
+  await user.click(button('Load Config'));
+  await user.click(button('Cancel'));
+  expect(unsaved()).toBe(true);
+  edit(original.prompts);
+  expect(unsaved()).toBe(false);
+
+  edit(['First edit']);
+  const finish = holdSave();
+  const saveNow = () => user.click(screen.getAllByRole('button', { name: 'Save now' })[0]);
+  await saveNow();
+  edit(['Second edit']);
+  await finish('2026-09-12');
+  expect(unsaved()).toBe(true);
+
+  save = () => Response.json({ createdAt: '2026-09-13' });
+  await saveNow();
+  expect(
+    posts('/configs')
+      .slice(1)
+      .map((post) => post.config.prompts),
+  ).toEqual([['First edit'], ['Second edit']]);
+  expect(unsaved()).toBe(false);
+});
+
+it.each(['success', 'failure'])(
+  'keeps the latest successful name and date when the second save finishes first with %s',
+  async (outcome) => {
+    const { user, rename } = await namedWizard();
+    const finish = holdSave();
+    await user.click(button('Save'));
+    await rename('Renamed');
+    save = () =>
+      outcome === 'success'
+        ? Response.json({ createdAt: '2026-09-13' })
+        : Response.json({}, { status: 500 });
+    await user.click(button('Save'));
+    await finish('2026-09-11');
+    expect(posts('/configs').map((post) => post.name)).toEqual(['Private', 'Renamed']);
+    expect(screen.getAllByText('Config: Renamed').length).toBeGreaterThan(0);
+    if (outcome === 'failure') {
+      expect(unsaved()).toBe(true);
+      await rename('Private');
+    }
+    expect(unsaved()).toBe(false);
+    const date = outcome === 'success' ? '2026-09-13' : '2026-09-11';
+    expect(screen.getAllByText(formatDataGridDate(date)).length).toBeGreaterThan(0);
   },
 );
 
