@@ -5,6 +5,13 @@ import {
   type NormalizedTokenUsage,
   type TokenUsage,
 } from '../types/shared';
+import { isHttpRateLimitError } from './fetch/errors';
+
+/** Validate an externally reported token usage payload. */
+export function parseReportedTokenUsage(value: unknown): TokenUsage | undefined {
+  const parsed = BaseTokenUsageSchema.safeParse(value);
+  return parsed.success && Object.keys(parsed.data).length > 0 ? parsed.data : undefined;
+}
 
 /**
  * Safely extract token usage carried by a thrown value.
@@ -14,14 +21,25 @@ export function getErrorTokenUsage(error: unknown): TokenUsage | undefined {
     if (!error || typeof error !== 'object' || !('tokenUsage' in error)) {
       return undefined;
     }
-
-    const parsedTokenUsage = BaseTokenUsageSchema.safeParse(error.tokenUsage);
-    return parsedTokenUsage.success && Object.keys(parsedTokenUsage.data).length > 0
-      ? parsedTokenUsage.data
-      : undefined;
+    return parseReportedTokenUsage(error.tokenUsage);
   } catch {
     return undefined;
   }
+}
+
+/** Collect the accounting and retry details carried by a terminal HTTP rate limit. */
+export function getHttpRateLimitErrorDetails(error: unknown) {
+  if (!isHttpRateLimitError(error)) {
+    return undefined;
+  }
+
+  const { kind, retryAfterMs, resetAt, body } = error;
+  return {
+    kind,
+    retryAfterMs:
+      retryAfterMs ?? (resetAt === undefined ? undefined : Math.max(0, resetAt - Date.now())),
+    tokenUsage: getErrorTokenUsage(body),
+  };
 }
 
 /**

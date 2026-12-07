@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MCPProvider } from '../../src/providers/mcp';
 import { maybeWrapMcpProviderForRedteam } from '../../src/redteam/mcpTargetProvider';
+import { createProviderRateLimitOptions } from '../../src/scheduler/providerWrapper';
+import { HttpRateLimitError } from '../../src/util/fetch/errors';
 import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
@@ -101,6 +103,10 @@ describe('maybeWrapMcpProviderForRedteam', () => {
   const remoteMaterializedCall = (tokenUsage?: Record<string, number>) => ({
     prompt: JSON.stringify(searchCompaniesCall),
     ...(tokenUsage ? { tokenUsage } : {}),
+  });
+
+  afterEach(() => {
+    vi.resetAllMocks();
   });
 
   beforeEach(() => {
@@ -491,6 +497,7 @@ describe('maybeWrapMcpProviderForRedteam', () => {
       ),
     ).resolves.toEqual({
       error: expect.stringContaining('Failed to materialize MCP target prompt'),
+      tokenUsage: { numRequests: 0 },
     });
     expect(target.calls).toHaveLength(0);
   });
@@ -509,6 +516,7 @@ describe('maybeWrapMcpProviderForRedteam', () => {
 
     await expect(wrapped.callApi(searchCompaniesPrompt, redteamContext())).resolves.toEqual({
       error: expect.stringContaining('Failed to materialize MCP target prompt'),
+      tokenUsage: { numRequests: 0 },
     });
     expect(target.calls).toHaveLength(0);
   });
@@ -535,6 +543,67 @@ describe('maybeWrapMcpProviderForRedteam', () => {
         attacker: { total: 13, prompt: 9, completion: 4, numRequests: 1 },
       },
     });
+    expect(target.calls).toHaveLength(0);
+  });
+
+  it('does not count a target probe when remote inference fails without reported usage', async () => {
+    promptfooProviderMocks.materializeMcpToolCallRemote.mockRejectedValueOnce(
+      new Error('Remote MCP materialization failed'),
+    );
+
+    const target = new FakeMcpProvider([searchCompaniesTool]);
+    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
+
+    await expect(wrapped.callApi(searchCompaniesPrompt, redteamContext())).resolves.toEqual({
+      error: expect.stringContaining('Remote MCP materialization failed'),
+      tokenUsage: { numRequests: 0 },
+    });
+    expect(target.calls).toHaveLength(0);
+  });
+
+  it('preserves remote materialization usage when inference fails', async () => {
+    promptfooProviderMocks.materializeMcpToolCallRemote.mockRejectedValueOnce(
+      Object.assign(new Error('Remote MCP materialization failed'), {
+        tokenUsage: { prompt: 12, completion: 4, total: 16, numRequests: 1 },
+      }),
+    );
+
+    const target = new FakeMcpProvider([searchCompaniesTool]);
+    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
+    const response = await wrapped.callApi(searchCompaniesPrompt, redteamContext());
+
+    expect(response).toMatchObject({
+      metadata: { rateLimitRetryable: false },
+      error: expect.stringContaining('Remote MCP materialization failed'),
+      tokenUsage: {
+        numRequests: 0,
+        attacker: { total: 16, prompt: 12, completion: 4, numRequests: 1 },
+      },
+    });
+    const incurredUsage = response.tokenUsage?.incurredTokenUsage ?? response.tokenUsage;
+    expect(incurredUsage?.numRequests).toBe(0);
+    expect(incurredUsage?.attacker).toMatchObject({
+      total: 16,
+      numRequests: 1,
+    });
+    expect(target.calls).toHaveLength(0);
+  });
+
+  it('uses the remote retry delay when a rate-limited inference reports no usage', async () => {
+    promptfooProviderMocks.materializeMcpToolCallRemote.mockRejectedValueOnce(
+      new Error('Remote MCP materialization failed', {
+        cause: new HttpRateLimitError({ status: 429, retryAfterMs: 0 }),
+      }),
+    );
+
+    const target = new FakeMcpProvider([searchCompaniesTool]);
+    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
+    const response = await wrapped.callApi(searchCompaniesPrompt, redteamContext());
+    const retry = createProviderRateLimitOptions();
+
+    expect(retry.isRateLimited?.(response)).toBe(true);
+    expect(retry.getRetryAfter?.(response, undefined)).toBe(0);
+    expect(response.tokenUsage).toEqual({ numRequests: 0 });
     expect(target.calls).toHaveLength(0);
   });
 

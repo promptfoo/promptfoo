@@ -7,7 +7,11 @@ import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import invariant from '../../util/invariant';
-import { getErrorTokenUsage } from '../../util/tokenUsageUtils';
+import {
+  getErrorTokenUsage,
+  getHttpRateLimitErrorDetails,
+  parseReportedTokenUsage,
+} from '../../util/tokenUsageUtils';
 import { recordGenerationTokenUsage } from '../generationTokenUsage';
 import { normalizeMcpToolCall, stringifyMcpToolCall } from '../mcpToolCall';
 import {
@@ -131,23 +135,29 @@ export async function materializeMcpToolCallRemote(
     version: VERSION,
     ...remoteGenerationContextPayload(options.redteamGenerationContext ?? options.targetId),
   };
+  let tokenUsage: ProviderResponse['tokenUsage'];
 
   try {
     const response = await fetchWithCache<{
       result?: unknown;
-      tokenUsage?: ProviderResponse['tokenUsage'];
+      tokenUsage?: unknown;
     }>(
       getRemoteGenerationUrl(),
       {
         method: 'POST',
         headers: getRemoteGenerationHeaders(),
         body: JSON.stringify(body),
+        // A 5xx status or zero remaining quota can still accompany billed usage.
+        preserveSingleAttemptResponse: true,
         ...(callApiOptions?.abortSignal && { signal: callApiOptions.abortSignal }),
       },
       getRequestTimeoutMs(),
       'json',
       true,
+      // An automatic HTTP retry would discard any usage billed on the first attempt.
+      0,
     );
+    tokenUsage = parseReportedTokenUsage(response.data?.tokenUsage);
 
     if (response.status !== 200) {
       throw new Error(`API call failed with status ${response.status}: ${response.statusText}`);
@@ -162,13 +172,21 @@ export async function materializeMcpToolCallRemote(
     return {
       cached: response.cached,
       prompt: stringifyMcpToolCall(toolCall),
-      tokenUsage: response.data.tokenUsage,
+      tokenUsage,
     };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw err;
     }
-    throw new Error(`Remote MCP materialization failed: ${String(err)}`);
+    const materializationError = new Error(`Remote MCP materialization failed: ${String(err)}`, {
+      cause: err,
+    });
+    const failedTokenUsage =
+      tokenUsage ?? getErrorTokenUsage(err) ?? getHttpRateLimitErrorDetails(err)?.tokenUsage;
+    if (failedTokenUsage) {
+      Object.assign(materializationError, { tokenUsage: failedTokenUsage });
+    }
+    throw materializationError;
   }
 }
 
