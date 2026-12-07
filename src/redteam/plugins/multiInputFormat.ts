@@ -109,13 +109,21 @@ function toPromptObjects(prompts: string[]): { __prompt: string }[] {
   return prompts.map((prompt) => ({ __prompt: prompt }));
 }
 
+// A "PromptBlock:" marker, plus a list label ("1.", "2)", "-") and opening Markdown emphasis
+// when the marker starts a line (e.g. "1. **PromptBlock:**").
+const PROMPT_BLOCK_MARKER = /(?:^[ \t]*(\*+[ \t]*)?(?:\d+[.)]|-)[ \t]*)?(\*+[ \t]*)?PromptBlock:/gm;
+
 function parsePromptBlockEntries(generatedPrompts: string): { __prompt: string }[] {
-  return toPromptObjects(
-    generatedPrompts
-      .split('PromptBlock:')
-      .map((block) => block.trim())
-      .filter((block) => block.length > 0),
-  );
+  const markers = [...generatedPrompts.matchAll(PROMPT_BLOCK_MARKER)];
+  // Text before the first marker (e.g. "Here are the test cases:") is not a test case.
+  const blocks = markers.map((marker, i) => {
+    const start = marker.index + marker[0].length;
+    const end = markers[i + 1]?.index ?? generatedPrompts.length;
+    const block = generatedPrompts.slice(start, end);
+    // "**PromptBlock:** text" closes its emphasis after the colon.
+    return (marker[1] || marker[2] ? block.replace(/^\*+/, '') : block).trim();
+  });
+  return toPromptObjects(blocks.filter((block) => block.length > 0));
 }
 
 function getPromptLineIndices(lines: string[]): number[] {
