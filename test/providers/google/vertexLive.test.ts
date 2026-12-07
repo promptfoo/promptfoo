@@ -58,6 +58,7 @@ describe('VertexLiveProvider', () => {
   it('uses ADC and its quota project for a Vertex text turn with billed audio output', async () => {
     const provider = vertex();
     expect(provider.id()).toBe(`vertex:live:${model}`);
+    expect(provider.toString()).toBe(`[Vertex Live Provider ${model}]`);
     ws.respond(
       outputTranscript('Answer: '),
       {},
