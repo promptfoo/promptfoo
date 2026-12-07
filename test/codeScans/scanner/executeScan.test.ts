@@ -164,7 +164,6 @@ afterAll(async () => {
 
 async function scan(options: ScanOptions = {}) {
   await executeScan(repo, { diffsOnly: true, format: 'json', ...options });
-  expect(signals.flatMap(scanHandlers)).toEqual([]);
   expect(pendingOutcomes()).toEqual([]);
   expect(getLogLevel()).toBe('debug');
 }
@@ -526,6 +525,7 @@ describe('request lifecycle', () => {
     expect(result()).toEqual(clear);
     expect(submit).toHaveBeenCalledTimes(8);
     expect(listenersDuringBackoff).toEqual(Array(7).fill([]));
+    expect(signals.flatMap(scanHandlers)).toEqual([]);
   });
 
   it('clears the heartbeat when a request finishes during a pulse', async () => {
@@ -577,6 +577,7 @@ describe('request lifecycle', () => {
     expect(cancel).toHaveBeenCalledOnce();
     expect(disconnect).toHaveBeenCalledOnce();
     expect(console.log).not.toHaveBeenCalled();
+    expect(signals.flatMap(scanHandlers)).toEqual([]);
     await exit(130);
   });
 
