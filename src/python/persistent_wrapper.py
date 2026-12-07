@@ -63,7 +63,7 @@ _executor_bridge_state = None
 _wrap_executor_future = asyncio.wrap_future
 _request_asyncgens = weakref.WeakKeyDictionary()
 _request_callbacks = weakref.WeakKeyDictionary()
-_request_io_watchers = weakref.WeakKeyDictionary()
+_request_event_handles = weakref.WeakKeyDictionary()
 _request_callbacks_lock = threading.Lock()
 _native_asyncgen_finalizer_code = getattr(
     getattr(asyncio.BaseEventLoop, "_asyncgen_finalizer_hook", None), "__code__", None
@@ -725,6 +725,7 @@ def _track_request_tasks(loop):
         _replace_loop_method(loop, "create_task", create_task) as installed,
         _track_request_executors(loop),
         _track_request_io_watchers(loop),
+        _track_request_signal_handlers(loop),
         _track_request_loop_iterations(loop),
     ):
         with _track_request_callbacks(loop):
@@ -754,6 +755,9 @@ def _track_request_io_watchers(loop):
 
     def observe(add, direction):
         def register(fd, callback, *args):
+            # Signal registration has no private creation hook. Observe its actual
+            # slots before adding an I/O handle to retain their cleanup order.
+            _remember_request_signal_handles(loop)
             requested = _request_scope.get()
             handle = add(fd, callback, *args)
             if not isinstance(handle, asyncio.Handle):
@@ -771,7 +775,7 @@ def _track_request_io_watchers(loop):
                 if isinstance(current, tuple) and len(current) == 2:
                     if current[direction] is handle:
                         with _request_callbacks_lock:
-                            _request_io_watchers[handle] = (loop, key.fd, direction)
+                            _request_event_handles[handle] = (loop, key.fd, direction)
             return handle
 
         return register
@@ -786,17 +790,72 @@ def _track_request_io_watchers(loop):
         yield
 
 
-def _cancel_request_io_watchers(loop):
-    """Retire one still-owned selector registration before draining new cleanup."""
+def _is_request_signal_handle(handle):
+    if not isinstance(handle, asyncio.Handle):
+        return False
+    get_context = getattr(asyncio.Handle, "get_context", None)
+    context = (
+        get_context(handle)
+        if get_context is not None
+        else getattr(handle, "_context", None)
+    )
+    return isinstance(context, contextvars.Context) and context.get(
+        _request_scope, False
+    )
+
+
+def _remember_request_signal_handles(loop):
+    handlers = getattr(loop, "_signal_handlers", None)
+    if isinstance(handlers, dict):
+        for sig, handle in list(handlers.items()):
+            if _is_request_signal_handle(handle):
+                with _request_callbacks_lock:
+                    _request_event_handles[handle] = (loop, sig, None)
+
+
+@contextlib.contextmanager
+def _track_request_signal_handlers(loop):
+    """Keep identities of signal handles queued before their slot is replaced."""
+    previous = getattr(loop, "_add_callback_signalsafe", None)
+    if not isinstance(getattr(loop, "_signal_handlers", None), dict) or not callable(
+        previous
+    ):
+        yield
+        return
+
+    def add_callback(handle):
+        _remember_request_signal_handles(loop)
+        if _is_request_signal_handle(handle):
+            with _request_callbacks_lock:
+                _request_event_handles.setdefault(handle, (loop, None, None))
+        return previous(handle)
+
+    with _replace_loop_method(loop, "_add_callback_signalsafe", add_callback):
+        yield
+
+
+def _cancel_request_event_handles(loop):
+    """Retire one still-owned registration before draining new cleanup."""
+    # Native signal handles copy their creation Context. This also covers cached
+    # add_signal_handler aliases without changing public registration behavior.
+    _remember_request_signal_handles(loop)
     with _request_callbacks_lock:
         pending = [
             (handle, fd, direction)
-            for handle, (owner, fd, direction) in list(_request_io_watchers.items())
+            for handle, (owner, fd, direction) in list(_request_event_handles.items())
             if owner is loop
         ]
     for handle, fd, direction in pending:
         with _request_callbacks_lock:
-            _request_io_watchers.pop(handle, None)
+            _request_event_handles.pop(handle, None)
+        if direction is None:
+            handlers = getattr(loop, "_signal_handlers", None)
+            if isinstance(handlers, dict) and handlers.get(fd) is handle:
+                loop.remove_signal_handler(fd)
+            # Native removal does not cancel a queued Handle or release its
+            # arguments. Old queued identities remain ours after replacement.
+            handle.cancel()
+            return True
         selector = getattr(loop, "_selector", None)
         try:
             current = selector.get_key(fd).data
@@ -954,6 +1013,16 @@ async def _cancel_pending_tasks(worker_owned):
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        for task in pending:
+            error = None if task.cancelled() else task.exception()
+            if error is not None:
+                loop.call_exception_handler(
+                    {
+                        "message": "Unhandled exception during task shutdown",
+                        "exception": error,
+                        "task": task,
+                    }
+                )
         # Cancellation finalizers can create another request task. The tracker
         # remains installed during shutdown, so the next pass drains it as well.
 
@@ -982,22 +1051,35 @@ async def _shutdown_request_work():
             # A generator's finally block may await a request task's cancellation
             # cleanup. Cancel those tasks before waiting for submitted aclose work.
             await _cancel_pending_tasks(worker_owned=False)
-            if await _drain_request_futures(
-                _request_finalizer_tasks,
-                "Error finalizing a request asynchronous generator",
-            ):
-                continue
-            if any(
-                task.get_loop() is loop and not task.done()
-                for task in _request_finalizer_tasks.copy()
-            ):
-                continue
             generators = [
                 generator
                 for generator, owner in list(_request_asyncgens.items())
                 if owner is loop
             ]
+            for generator in generators:
+                del _request_asyncgens[generator]
+            # Retained and GC-submitted closures can depend on each other. Start
+            # all retained closures before waiting for either group to complete.
+            closing = (
+                asyncio.gather(
+                    *(generator.aclose() for generator in generators),
+                    return_exceptions=True,
+                )
+                if generators
+                else None
+            )
+            finalizers_drained = await _drain_request_futures(
+                _request_finalizer_tasks,
+                "Error finalizing a request asynchronous generator",
+            )
             if not generators:
+                if finalizers_drained:
+                    continue
+                if any(
+                    task.get_loop() is loop and not task.done()
+                    for task in _request_finalizer_tasks.copy()
+                ):
+                    continue
                 # Cancellation can precede cleanup while its done callbacks are
                 # still queued. Select the live completion without relying on them.
                 if await _drain_request_futures(
@@ -1015,18 +1097,15 @@ async def _shutdown_request_work():
                     # on an existing I/O watcher. Drain that work first.
                     await asyncio.sleep(0)
                     continue
-                if not _cancel_request_io_watchers(loop):
+                if not _cancel_request_event_handles(loop):
                     return
                 # Cancelling a handle can release arguments whose finalizers create
                 # more request work. Drain that work before reaching the fixed point.
                 await asyncio.sleep(0)
                 continue
-            for generator in generators:
-                del _request_asyncgens[generator]
-            results = await asyncio.gather(
-                *(generator.aclose() for generator in generators),
-                return_exceptions=True,
-            )
+            # Finish these tasks before another cancellation pass. Their finalizers
+            # have the same protection from cancellation as the submitted group.
+            results = await closing
             for generator, result in zip(generators, results):
                 if isinstance(result, Exception):
                     loop.call_exception_handler(
@@ -1292,7 +1371,7 @@ def main():
                 _request_asyncgens.clear()
                 with _request_callbacks_lock:
                     _request_callbacks.clear()
-                    _request_io_watchers.clear()
+                    _request_event_handles.clear()
                 if provider_loop is not None and not provider_loop.is_closed():
                     if _current_loop() is not provider_loop:
                         asyncio.set_event_loop(provider_loop)

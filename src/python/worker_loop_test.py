@@ -2701,6 +2701,439 @@ async def call_api(prompt, options, context):
             ],
         )
 
+    @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
+    def test_removes_request_signal_handlers_before_provider_exit(self) -> None:
+        for mode in (
+            "request",
+            "cached_request",
+            "provider_replace",
+            "provider_readd",
+            "request_readd",
+        ):
+            with self.subTest(mode=mode):
+                self.assert_signal_handler_cleanup(mode, False)
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
+    def test_unregisters_cancelled_request_signal_handlers(self) -> None:
+        for mode in ("cancel_before", "cancel_after"):
+            with self.subTest(mode=mode):
+                self.assert_signal_handler_cleanup(mode, False)
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
+    def test_preserves_provider_signal_method_replacements(self) -> None:
+        self.assert_signal_handler_cleanup("request", True)
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
+    def test_discards_queued_request_signal_handles_after_provider_replacement(
+        self,
+    ) -> None:
+        for mode in ("queued_request", "queued_cached"):
+            with self.subTest(mode=mode):
+                self.assert_signal_handler_cleanup(mode, False)
+
+    def assert_signal_handler_cleanup(self, mode: str, replace_method: bool) -> None:
+        self.maxDiff = None
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "signal-handlers.json"
+            source = (
+                """
+import asyncio
+import atexit
+import contextvars
+import json
+import os
+import signal
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+provider_context = contextvars.copy_context()
+events = []
+async def provider_work():
+    try:
+        await asyncio.Future()
+    finally:
+        events.append("provider task cancelled")
+provider_task = loop.create_task(provider_work())
+loop.run_until_complete(asyncio.sleep(0))
+native_add = loop.add_signal_handler
+native_remove = loop.remove_signal_handler
+native_queue = loop._add_callback_signalsafe
+native_run_once = loop._run_once
+request_callback = provider_task.cancel
+argument = ["request signal argument"]
+observed = []
+armed = False
+remove_result = None
+
+def observed_add(sig, callback, *args):
+    result = native_add(sig, callback, *args)
+    if callback is request_callback:
+        observed.append(sig == signal.SIGWINCH and len(args) == 1 and args[0] is argument)
+        handle = loop._signal_handlers[sig]
+        observed.append(handle._callback is callback and handle._args[0] is argument)
+        if __MODE__ == "cancel_before":
+            handle.cancel()
+    return result
+loop.add_signal_handler = observed_add
+cached_add = loop.add_signal_handler
+
+def provider_callback(label):
+    events.append(label)
+
+def provider_queue(handle):
+    return native_queue(handle)
+
+def run_once():
+    global armed
+    if armed:
+        armed = False
+        # Deliver only to this worker, then exercise the native dispatch path
+        # before cleanup runs so the old Handle is deterministically queued.
+        os.kill(os.getpid(), signal.SIGWINCH)
+        loop._read_from_self()
+        provider_context.run(
+            loop.add_signal_handler, signal.SIGWINCH,
+            provider_callback, "provider replacement",
+        )
+    return native_run_once()
+loop._run_once = run_once
+native_add(signal.SIGURG, provider_callback, "provider import")
+
+async def call_api(prompt, options, context):
+    global remove_result
+    if __MODE__ == "request_readd":
+        provider_context.run(
+            loop.add_signal_handler, signal.SIGWINCH,
+            provider_callback, "provider old",
+        )
+    add = cached_add if __MODE__ in ("cached_request", "queued_cached") else loop.add_signal_handler
+    result = add(signal.SIGWINCH, request_callback, argument)
+    if __MODE__ == "cancel_after":
+        loop._signal_handlers[signal.SIGWINCH].cancel()
+    if __MODE__ in ("provider_replace", "provider_readd"):
+        if __MODE__ == "provider_readd":
+            remove_result = native_remove(signal.SIGWINCH)
+        provider_context.run(
+            loop.add_signal_handler, signal.SIGWINCH,
+            provider_callback, "provider replacement",
+        )
+    if __REPLACE_METHOD__:
+        loop._add_callback_signalsafe = provider_queue
+    return {"output": "registered", "add_result": result}
+
+def arm():
+    global armed
+    armed = True
+    return "armed"
+
+async def drive():
+    for _ in range(8):
+        await asyncio.sleep(0)
+
+@atexit.register
+def finish():
+    state = {
+        "request_registration_present": signal.SIGWINCH in loop._signal_handlers,
+        "provider_registration_present": signal.SIGURG in loop._signal_handlers,
+        "provider_pending_before": not provider_task.done(),
+        "arguments_preserved": observed,
+        "remove_result": remove_result,
+        "public_method_preserved": loop.add_signal_handler is observed_add,
+        "queue_method_preserved": (
+            loop._add_callback_signalsafe is provider_queue if __REPLACE_METHOD__
+            else "_add_callback_signalsafe" not in vars(loop)
+        ),
+        "loop_open": not loop.is_closed(),
+    }
+    state["cancelled_remove_result"] = (
+        native_remove(signal.SIGWINCH)
+        if __MODE__ in ("cancel_before", "cancel_after") else None
+    )
+    try:
+        os.kill(os.getpid(), signal.SIGWINCH)
+        os.kill(os.getpid(), signal.SIGURG)
+        loop.run_until_complete(drive())
+        state["provider_pending_after"] = not provider_task.done()
+        state["events"] = sorted(events)
+    finally:
+        native_remove(signal.SIGWINCH)
+        native_remove(signal.SIGURG)
+        provider_task.cancel()
+        loop.run_until_complete(asyncio.gather(provider_task, return_exceptions=True))
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+                .replace("__MODE__", repr(mode))
+                .replace("__REPLACE_METHOD__", repr(replace_method))
+            )
+            calls = [("call_api", ["first", {}, {}])]
+            if mode.startswith("queued_"):
+                calls.append(("arm", []))
+            results = self.run_worker(directory, source, calls=calls)
+            state = json.loads(marker.read_text(encoding="utf-8"))
+        expected = [
+            {"type": "result", "data": {"output": "registered", "add_result": None}}
+        ]
+        if mode.startswith("queued_"):
+            expected.append({"type": "result", "data": "armed"})
+        self.assertEqual(results, expected)
+        replacement = mode in (
+            "provider_replace",
+            "provider_readd",
+            "queued_request",
+            "queued_cached",
+        )
+        self.assertEqual(
+            state,
+            {
+                "request_registration_present": replacement,
+                "provider_registration_present": True,
+                "provider_pending_before": True,
+                "provider_pending_after": True,
+                "arguments_preserved": [True, True],
+                "remove_result": True if mode == "provider_readd" else None,
+                "public_method_preserved": True,
+                "queue_method_preserved": True,
+                "loop_open": True,
+                "cancelled_remove_result": False
+                if mode in ("cancel_before", "cancel_after")
+                else None,
+                "events": ["provider import", "provider replacement"]
+                if replacement
+                else ["provider import"],
+            },
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
+    def test_drains_signal_argument_cleanup_before_dependent_io_watchers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "signal-cleanup-order.json"
+            source = """
+import asyncio
+import atexit
+import json
+import signal
+import socket
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+waiting, sender = socket.socketpair()
+waiting.setblocking(False)
+sender.setblocking(False)
+ready = loop.create_future()
+events = []
+exiting = False
+
+async def cleanup():
+    try:
+        await asyncio.sleep(0)
+    finally:
+        await ready
+        events.append("cleanup finished")
+
+class Argument:
+    def __del__(self):
+        if not exiting:
+            loop.create_task(cleanup())
+            sender.send(b"ready")
+
+def became_readable():
+    waiting.recv(65536)
+    loop.remove_reader(waiting)
+    ready.set_result(None)
+    events.append("reader finished")
+
+async def call_api(prompt, options, context):
+    loop.add_signal_handler(signal.SIGWINCH, lambda value: None, Argument())
+    loop.add_reader(waiting, became_readable)
+    return {"output": "registered"}
+
+@atexit.register
+def finish():
+    global exiting
+    exiting = True
+    state = {"events": list(events), "loop_open": not loop.is_closed()}
+    try:
+        loop.remove_signal_handler(signal.SIGWINCH)
+        loop.remove_reader(waiting)
+        waiting.close()
+        sender.close()
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertEqual(
+            results, [{"type": "result", "data": {"output": "registered"}}]
+        )
+        self.assertEqual(
+            state,
+            {
+                "events": ["reader finished", "cleanup finished"],
+                "loop_open": True,
+            },
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
+    def test_preserves_native_signal_registration_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            source = """
+import asyncio
+import signal
+import threading
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+async def coroutine_callback():
+    return None
+
+def registration_errors():
+    errors = []
+    for sig, callback in (
+        (0, lambda: None),
+        ("invalid", lambda: None),
+        (signal.SIGKILL, lambda: None),
+        (signal.SIGWINCH, coroutine_callback),
+    ):
+        try:
+            loop.add_signal_handler(sig, callback)
+        except Exception as error:
+            errors.append([type(error).__name__, str(error)])
+    def in_thread():
+        try:
+            loop.add_signal_handler(signal.SIGWINCH, lambda: None)
+        except Exception as error:
+            errors.append([type(error).__name__, str(error)])
+    thread = threading.Thread(target=in_thread)
+    thread.start()
+    thread.join()
+    return errors
+
+expected = registration_errors()
+async def call_api(prompt, options, context):
+    return {"output": registration_errors(), "expected": expected}
+"""
+            results = self.run_worker(Path(temp), source, ["first"])
+        data = results[0]["data"]
+        self.assertEqual(data["output"], data["expected"])
+        self.assertEqual(
+            [error[0] for error in data["output"]],
+            ["ValueError", "TypeError", "RuntimeError", "TypeError", "RuntimeError"],
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
+    def test_drains_io_argument_cleanup_before_dependent_signal_handlers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "io-signal-cleanup-order.json"
+            source = """
+import asyncio
+import atexit
+import json
+import os
+import signal
+import socket
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+waiting, unused = socket.socketpair()
+waiting.setblocking(False)
+unused.setblocking(False)
+ready = loop.create_future()
+events = []
+exiting = False
+
+async def cleanup():
+    try:
+        await asyncio.sleep(0)
+    finally:
+        await ready
+        events.append("cleanup finished")
+
+class Argument:
+    def __del__(self):
+        if not exiting:
+            loop.create_task(cleanup())
+            os.kill(os.getpid(), signal.SIGWINCH)
+
+def received_signal():
+    loop.remove_signal_handler(signal.SIGWINCH)
+    ready.set_result(None)
+    events.append("signal finished")
+
+async def call_api(prompt, options, context):
+    loop.add_reader(waiting, lambda value: None, Argument())
+    loop.add_signal_handler(signal.SIGWINCH, received_signal)
+    return {"output": "registered"}
+
+@atexit.register
+def finish():
+    global exiting
+    exiting = True
+    state = {"events": list(events), "loop_open": not loop.is_closed()}
+    try:
+        loop.remove_signal_handler(signal.SIGWINCH)
+        loop.remove_reader(waiting)
+        waiting.close()
+        unused.close()
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__MARKER__", repr(str(marker)))
+            results = self.run_worker(directory, source, ["first"])
+            state = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertEqual(
+            results, [{"type": "result", "data": {"output": "registered"}}]
+        )
+        self.assertEqual(
+            state,
+            {
+                "events": ["signal finished", "cleanup finished"],
+                "loop_open": True,
+            },
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix signal handlers")
+    def test_preserves_unsupported_signal_registration_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            source = """
+import asyncio
+import signal
+
+class ProviderLoop(asyncio.SelectorEventLoop):
+    def add_signal_handler(self, sig, callback, *args):
+        raise NotImplementedError("provider signals unavailable")
+
+loop = ProviderLoop()
+asyncio.set_event_loop(loop)
+async def call_api(prompt, options, context):
+    try:
+        loop.add_signal_handler(signal.SIGWINCH, lambda: None)
+    except Exception as error:
+        return {"output": [type(error).__name__, str(error)]}
+"""
+            results = self.run_worker(Path(temp), source, ["first"])
+        self.assertEqual(
+            results,
+            [
+                {
+                    "type": "result",
+                    "data": {
+                        "output": [
+                            "NotImplementedError",
+                            "provider signals unavailable",
+                        ]
+                    },
+                }
+            ],
+        )
+
     def test_cancels_request_timers_before_provider_exit_hooks(self) -> None:
         for eager in (
             (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
@@ -5482,6 +5915,391 @@ def finish():
                         ),
                     },
                 )
+
+    def test_reports_errors_raised_while_cancelling_request_tasks(self) -> None:
+        for borrowed_loop in (False, True):
+            with self.subTest(borrowed_loop=borrowed_loop):
+                self.assert_task_cancellation_errors(borrowed_loop, True, True)
+
+    def test_reports_task_cancellation_errors_to_stderr(self) -> None:
+        for borrowed_loop in (False, True):
+            for raise_error in (False, True):
+                with self.subTest(borrowed_loop=borrowed_loop, raise_error=raise_error):
+                    self.assert_task_cancellation_errors(
+                        borrowed_loop, False, raise_error
+                    )
+
+    def assert_task_cancellation_errors(
+        self, borrowed_loop: bool, custom_handler: bool, raise_error: bool
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            marker = directory / "task-cancellation.json"
+            script = directory / "provider.py"
+            script.write_text(
+                """
+import asyncio
+import atexit
+import json
+from pathlib import Path
+
+borrowed_loop = __BORROWED__
+custom_handler = __CUSTOM__
+raise_error = __RAISE__
+loop = None
+provider_task = None
+provider_release = None
+tasks = {}
+errors = []
+cancelled = []
+failures = {
+    "parent": RuntimeError("background flush failed"),
+    "child": ValueError("nested flush failed"),
+    "handled": LookupError("already retrieved failure"),
+}
+
+async def provider_work():
+    await provider_release
+    return "provider finished"
+
+if borrowed_loop:
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    provider_release = loop.create_future()
+    provider_task = loop.create_task(provider_work())
+    loop.run_until_complete(asyncio.sleep(0))
+
+def handle_error(error_loop, context):
+    task = context.get("task")
+    name = next((name for name, value in tasks.items() if value is task), None)
+    errors.append({
+        "task": name,
+        "exception_identity": context.get("exception") is failures.get(name),
+        "loop_identity": error_loop is loop and task.get_loop() is loop,
+        "drained": task.done() and not task.cancelled(),
+    })
+
+async def background(name):
+    try:
+        await asyncio.Future()
+    finally:
+        cancelled.append(name)
+        if raise_error and name != "normal":
+            if name == "parent":
+                # Force another cancellation pass and retain every Task so a
+                # garbage-collection warning cannot substitute for notification.
+                tasks["child"] = loop.create_task(background("child"))
+                await asyncio.sleep(0)
+            raise failures[name]
+
+async def handled_failure():
+    raise failures["handled"]
+
+async def call_api(prompt, options, context):
+    global loop
+    if not tasks:
+        loop = asyncio.get_running_loop()
+        if custom_handler:
+            loop.set_exception_handler(handle_error)
+        tasks["handled"] = loop.create_task(handled_failure())
+        try:
+            await tasks["handled"]
+        except LookupError as error:
+            assert error is failures["handled"]
+        tasks["parent"] = loop.create_task(background("parent"))
+        tasks["normal"] = loop.create_task(background("normal"))
+        await asyncio.sleep(0)
+    return {"output": prompt, "background_running": not tasks["parent"].done()}
+
+@atexit.register
+def finish():
+    state = {
+        "errors": errors,
+        "cancelled": sorted(cancelled),
+        "normal_cancelled": tasks["normal"].cancelled(),
+        "parent_cancelled": tasks["parent"].cancelled(),
+        "handled_exception_preserved": tasks["handled"].exception() is failures["handled"],
+        "loop_closed": loop.is_closed(),
+    }
+    if borrowed_loop:
+        state["provider_pending"] = not provider_task.done()
+        state["provider_release_cancelled"] = provider_release.cancelled()
+        try:
+            provider_release.set_result(None)
+            state["provider_result"] = loop.run_until_complete(provider_task)
+        finally:
+            loop.close()
+    Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+""".replace("__BORROWED__", repr(borrowed_loop))
+                .replace("__CUSTOM__", repr(custom_handler))
+                .replace("__RAISE__", repr(raise_error))
+                .replace("__MARKER__", repr(str(marker))),
+                encoding="utf-8",
+            )
+            commands = []
+            responses = []
+            for index, prompt in enumerate(("first", "second")):
+                request = directory / f"request-{index}.json"
+                response = directory / f"response-{index}.json"
+                request.write_text(json.dumps([prompt, {}, {}]), encoding="utf-8")
+                commands.append(f"CALL|call_api|{request}|{response}\n")
+                responses.append(response)
+            worker_env = os.environ.copy()
+            worker_env["PROMPTFOO_ENABLE_OTEL"] = "false"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("persistent_wrapper.py")),
+                    str(script),
+                    "call_api",
+                ],
+                input="".join(commands) + "SHUTDOWN\n",
+                capture_output=True,
+                text=True,
+                env=worker_env,
+                check=False,
+                timeout=20,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(completed.stdout.splitlines().count("READY"), 1)
+            self.assertEqual(completed.stdout.count("DONE|"), 2, completed.stdout)
+            self.assertEqual(
+                [json.loads(path.read_text(encoding="utf-8")) for path in responses],
+                [
+                    {
+                        "type": "result",
+                        "data": {"output": prompt, "background_running": True},
+                    }
+                    for prompt in ("first", "second")
+                ],
+            )
+            state = json.loads(marker.read_text(encoding="utf-8"))
+
+        self.assertEqual(state["loop_closed"], not borrowed_loop)
+        self.assertTrue(state["normal_cancelled"])
+        self.assertEqual(state["parent_cancelled"], not raise_error)
+        self.assertTrue(state["handled_exception_preserved"])
+        self.assertEqual(
+            state["cancelled"],
+            ["child", "normal", "parent"] if raise_error else ["normal", "parent"],
+        )
+        if borrowed_loop:
+            self.assertTrue(state["provider_pending"])
+            self.assertFalse(state["provider_release_cancelled"])
+            self.assertEqual(state["provider_result"], "provider finished")
+        if custom_handler:
+            self.assertEqual(
+                state["errors"],
+                [
+                    {
+                        "task": name,
+                        "exception_identity": True,
+                        "loop_identity": True,
+                        "drained": True,
+                    }
+                    for name in ("parent", "child")
+                ],
+            )
+            self.assertEqual(completed.stderr, "")
+        elif raise_error:
+            self.assertEqual(
+                completed.stderr.count("RuntimeError: background flush failed"),
+                1,
+                completed.stderr,
+            )
+            self.assertEqual(
+                completed.stderr.count("ValueError: nested flush failed"),
+                1,
+                completed.stderr,
+            )
+            self.assertNotIn("already retrieved failure", completed.stderr)
+            self.assertNotIn("Task exception was never retrieved", completed.stderr)
+        else:
+            self.assertEqual(completed.stderr, "")
+
+    def test_closes_dependent_gc_and_retained_request_generators(self) -> None:
+        eager_modes = (
+            (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
+        )
+        for dependency in ("gc_waits_retained", "retained_waits_gc"):
+            for eager in eager_modes:
+                with (
+                    self.subTest(dependency=dependency, eager=eager),
+                    tempfile.TemporaryDirectory() as temp,
+                ):
+                    directory = Path(temp)
+                    marker = directory / "dependent-generators.json"
+                    source = """
+import asyncio
+import atexit
+import json
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+if __EAGER__:
+    loop.set_task_factory(asyncio.eager_task_factory)
+dependency = __DEPENDENCY__
+task_started = asyncio.Event()
+task_released = asyncio.Event()
+gc_started = asyncio.Event()
+gc_released = asyncio.Event()
+retained_released = asyncio.Event()
+late_task_started = asyncio.Event()
+late_task_released = asyncio.Event()
+provider_released = asyncio.Event()
+events = []
+request_child = None
+late_child = None
+retained_generator = None
+late_generator = None
+
+async def provider_work():
+    await provider_released.wait()
+    events.append("provider task finished")
+
+async def provider_values():
+    try:
+        yield "provider"
+    finally:
+        await asyncio.sleep(0)
+        events.append("provider generator finished")
+
+provider_task = loop.create_task(provider_work())
+provider_generator = provider_values()
+assert loop.run_until_complete(provider_generator.__anext__()) == "provider"
+
+async def background():
+    try:
+        task_started.set()
+        await asyncio.Future()
+    finally:
+        events.append("task released")
+        task_released.set()
+
+async def late_background():
+    try:
+        late_task_started.set()
+        await asyncio.Future()
+    finally:
+        events.append("late task released")
+        late_task_released.set()
+
+async def late_values():
+    try:
+        yield "late"
+    finally:
+        await late_task_released.wait()
+        await asyncio.sleep(0)
+        events.append("late generator finished")
+
+async def gc_values():
+    try:
+        yield "dropped"
+    finally:
+        gc_started.set()
+        await task_released.wait()
+        if dependency == "gc_waits_retained":
+            await retained_released.wait()
+        else:
+            gc_released.set()
+        await asyncio.sleep(0)
+        events.append("gc generator finished")
+
+async def retained_values():
+    global late_child, late_generator
+    try:
+        yield "retained"
+    finally:
+        await task_released.wait()
+        if dependency == "retained_waits_gc":
+            await gc_released.wait()
+        else:
+            retained_released.set()
+        late_child = loop.create_task(late_background())
+        await late_task_started.wait()
+        late_generator = late_values()
+        assert await late_generator.__anext__() == "late"
+        await asyncio.sleep(0)
+        events.append("retained generator finished")
+
+async def call_api(prompt, options, context):
+    global request_child, retained_generator
+    request_child = loop.create_task(background())
+    await task_started.wait()
+    retained_generator = retained_values()
+    assert await retained_generator.__anext__() == "retained"
+    dropped = gc_values()
+    assert await dropped.__anext__() == "dropped"
+    del dropped
+    await gc_started.wait()
+    return {"output": prompt}
+
+@atexit.register
+def finish():
+    state = {
+        "events_before_exit": list(events),
+        "request_done": request_child.done(),
+        "late_request_done": late_child is not None and late_child.done(),
+        "provider_pending": not provider_task.done(),
+        "loop_open": not loop.is_closed(),
+    }
+    try:
+        provider_released.set()
+        loop.run_until_complete(provider_task)
+        loop.run_until_complete(provider_generator.aclose())
+        state["events_after_exit"] = sorted(events)
+    finally:
+        loop.close()
+        Path(__MARKER__).write_text(json.dumps(state), encoding="utf-8")
+"""
+                    source = (
+                        source.replace("__MARKER__", repr(str(marker)))
+                        .replace("__DEPENDENCY__", repr(dependency))
+                        .replace("__EAGER__", repr(eager))
+                    )
+                    results = self.run_worker(directory, source, ["first"])
+                    state = json.loads(marker.read_text(encoding="utf-8"))
+                    self.assertEqual(
+                        results, [{"type": "result", "data": {"output": "first"}}]
+                    )
+                    before = state.pop("events_before_exit")
+                    expected = [
+                        "gc generator finished",
+                        "late generator finished",
+                        "late task released",
+                        "retained generator finished",
+                        "task released",
+                    ]
+                    self.assertEqual(sorted(before), expected)
+                    self.assertLess(
+                        before.index("task released"),
+                        before.index("gc generator finished"),
+                    )
+                    self.assertLess(
+                        before.index("task released"),
+                        before.index("retained generator finished"),
+                    )
+                    self.assertLess(
+                        before.index("late task released"),
+                        before.index("late generator finished"),
+                    )
+                    self.assertEqual(
+                        state,
+                        {
+                            "request_done": True,
+                            "late_request_done": True,
+                            "provider_pending": True,
+                            "loop_open": True,
+                            "events_after_exit": sorted(
+                                expected
+                                + [
+                                    "provider generator finished",
+                                    "provider task finished",
+                                ]
+                            ),
+                        },
+                    )
 
 
 if __name__ == "__main__":
