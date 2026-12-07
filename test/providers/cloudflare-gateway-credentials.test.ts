@@ -136,11 +136,11 @@ it('keeps Azure and gateway credentials when a prompt overrides a header in anot
 });
 
 it.each([
-  ['prompt overrides', authenticated.headers, promptHeaders, mergedHeaders],
-  ['empty prompt headers', {}, {}, { 'cf-aig-authorization': 'Bearer gateway-token' }],
+  ['prompt overrides', undefined, authenticated.headers, promptHeaders, mergedHeaders],
+  ['empty prompt headers', 'gateway', {}, {}, { 'cf-aig-authorization': 'Bearer gateway-token' }],
 ] as const)(
   'sends both Claude requests with the gateway token under %s',
-  async (_, headers, overrides, expected) => {
+  async (_, label, headers, overrides, expected) => {
     using transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       Response.json({
         content: [{ type: 'text', text: 'Claude reply' }],
@@ -150,6 +150,7 @@ it.each([
     const provider = createCloudflareGatewayProvider(
       'cloudflare-gateway:anthropic:claude-sonnet-5',
       {
+        label,
         config: { ...gateway, ...authenticated, apiKey: 'claude', headers },
       },
     );
