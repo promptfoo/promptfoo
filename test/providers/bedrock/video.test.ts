@@ -340,7 +340,7 @@ describe('Luma Ray model input', () => {
       },
     } as const;
     start(completed);
-    await generate({ keyframes, startImage: '/9j/' });
+    await generate({ keyframes: structuredClone(keyframes), startImage: '/9j/' });
     expect(requestBody().modelInput.keyframes).toEqual(keyframes);
   });
 
@@ -398,7 +398,11 @@ describe('Nova Reel model input', () => {
       { text: 'Dusk', image: { format: 'jpeg' as const, source: { bytes: '/9j/' } } },
     ];
     start(completed);
-    await generate({ taskType: 'MULTI_SHOT_MANUAL', durationSeconds: 12, shots });
+    await generate({
+      taskType: 'MULTI_SHOT_MANUAL',
+      durationSeconds: 12,
+      shots: structuredClone(shots),
+    });
     expect(requestBody().modelInput).toMatchObject({
       taskType: 'MULTI_SHOT_MANUAL',
       multiShotManualParams: { shots },
