@@ -1,3 +1,4 @@
+import { deferred } from '@app/tests/apiMocks';
 import { useTestTimers } from '@app/tests/timers';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -31,10 +32,7 @@ const load = (hash: string) => renderHook(() => useVideoThumbnail('/' + hash + '
 
 it('waits for visibility and keeps the selected cached frame when an earlier read returns late', async () => {
   const videos = watchVideos();
-  let finishOld!: (value: string) => void;
-  const old = new Promise<string>((resolve) => {
-    finishOld = resolve;
-  });
+  const { promise: old, resolve: finishOld } = deferred<string>();
   vi.mocked(getThumbnail).mockImplementation(async (hash) =>
     hash === 'old' ? old : hash === 'scene' ? frame : null,
   );

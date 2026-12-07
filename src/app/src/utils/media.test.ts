@@ -1,5 +1,6 @@
 import useApiConfig from '@app/stores/apiConfig';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { captureDownloads } from '@app/tests/downloads';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   downloadMediaItem,
   formatBytes,
@@ -78,15 +79,10 @@ it.each([
 
 it('clicks the media URL with a shortened filename and cleans up the link', () => {
   const url = 'https://example.org/original';
-  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
-    this: HTMLAnchorElement,
-  ) {
-    expect(this.href).toBe(url);
-    expect(this.download).toBe('abcdef123456.jpg');
-  });
+  const downloads = captureDownloads();
   downloadMediaItem(url, 'abcdef1234567890', 'image/jpeg');
-  expect(click).toHaveBeenCalledOnce();
-  expect(click.mock.contexts[0]).not.toBeInTheDocument();
+  expect(downloads).toMatchObject([{ url, name: 'abcdef123456.jpg' }]);
+  expect(downloads[0].link).not.toBeInTheDocument();
 });
 
 describe('media references', () => {

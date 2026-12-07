@@ -3,6 +3,7 @@ import { useUserStore } from './userStore';
 
 const state = useUserStore.getState;
 const account = { email: 'someone@example.com', userId: '00123' };
+const networkError = ['network error', () => Promise.reject(new Error('offline'))] as const;
 const signedOut = { email: null, userId: null, isLoading: false };
 
 afterEach(() => useUserStore.setState(useUserStore.getInitialState(), true));
@@ -42,12 +43,7 @@ it.each([
     async () => Response.json({ email: account.email, id: account.userId }, { status: 403 }),
   ],
   ['invalid JSON', async () => new Response('invalid JSON')],
-  [
-    'network error',
-    async () => {
-      throw new Error('offline');
-    },
-  ],
+  networkError,
 ] as const)('finishes loading without identifying the user after %s', async (_failure, respond) => {
   const fetchApi = vi.spyOn(globalThis, 'fetch').mockImplementation(respond);
   await state().fetchEmail();
@@ -73,12 +69,7 @@ it('clears the local identity synchronously', () => {
 it.each([
   ['success', async () => new Response()],
   ['HTTP error', async () => new Response(null, { status: 500 })],
-  [
-    'network error',
-    async () => {
-      throw new Error('offline');
-    },
-  ],
+  networkError,
 ] as const)('posts logout and clears both local identifiers on %s', async (_outcome, respond) => {
   const fetchApi = vi.spyOn(globalThis, 'fetch').mockImplementation(respond);
   useUserStore.setState(account);
