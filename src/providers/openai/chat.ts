@@ -897,7 +897,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     let latencyMs: number | undefined;
     let deleteFromCache: (() => Promise<void>) | undefined;
     let responseHeaders: Record<string, string> | undefined;
-    let completedRefusal: ProviderResponse | undefined;
+    let preparedCompletion:
+      | { data: OpenAIChatCompletionResponse; refusal?: ProviderResponse }
+      | undefined;
     const getRefusalResponse = ({
       data,
       cached,
@@ -980,14 +982,16 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
               if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
                 callApiOptions?.onResponseHeaders?.(response.headers);
               }
-              completedRefusal = getRefusalResponse({
+              const data = this.parseChatResponse(response.data, body);
+              const refusal = getRefusalResponse({
                 ...response,
-                data: this.parseChatResponse(response.data, body),
+                data,
                 latencyMs:
                   streamStartTime !== undefined && !response.cached
                     ? Date.now() - streamStartTime
                     : response.latencyMs,
               });
+              preparedCompletion = { data, refusal };
             }
           },
           callApiOptions?.onResponseHeaders
@@ -1002,7 +1006,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
 
       if (status >= 200 && status < 300) {
-        data = this.parseChatResponse(data, body);
+        // Fresh responses were parsed before cache publication. Cache hits skip that callback.
+        data = preparedCompletion ? preparedCompletion.data : this.parseChatResponse(data, body);
       } else if (typeof data === 'string') {
         try {
           data = JSON.parse(data);
@@ -1121,8 +1126,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ) {
         // Publication can still be pending after a complete refusal. Preserve
         // that provider diagnostic while its owned cache write settles later.
-        if (completedRefusal) {
-          return completedRefusal;
+        if (preparedCompletion?.refusal) {
+          return preparedCompletion.refusal;
         }
         throwIfAborted(signal);
       }
@@ -1159,16 +1164,16 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       | Pick<ProviderResponse, 'tokenUsage' | 'cost' | 'cached' | 'latencyMs'>
       | undefined;
     try {
-      const refusal =
-        completedRefusal ??
-        getRefusalResponse({
-          data,
-          cached,
-          status,
-          statusText,
-          headers: responseHeaders,
-          latencyMs,
-        });
+      const refusal = preparedCompletion
+        ? preparedCompletion.refusal
+        : getRefusalResponse({
+            data,
+            cached,
+            status,
+            statusText,
+            headers: responseHeaders,
+            latencyMs,
+          });
       if (refusal) {
         return refusal;
       }
