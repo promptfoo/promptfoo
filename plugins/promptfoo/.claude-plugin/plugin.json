@@ -1,7 +1,7 @@
 {
   "name": "promptfoo",
-  "version": "0.6.2",
-  "description": "Agent skills for connecting to Promptfoo Enterprise, configuring targets, writing evals, and running red team workflows.",
+  "version": "0.7.0",
+  "description": "Agent skills for connecting to Promptfoo Enterprise, configuring targets and scan templates, writing evals, and running red team workflows.",
   "author": {
     "name": "Promptfoo",
     "email": "support@promptfoo.dev",

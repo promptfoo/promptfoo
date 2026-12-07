@@ -20,6 +20,7 @@ const redteamSetupSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-redteam
 const redteamRunSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-redteam-run');
 const fixtureRoot = path.join(repoRoot, 'test', 'fixtures', 'agent-skills');
 const expectedSkillDirs = [
+  'promptfoo-enterprise-scan-templates',
   'promptfoo-enterprise-setup',
   'promptfoo-enterprise-targets',
   'promptfoo-evals',
@@ -27,8 +28,9 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.6.2';
+const expectedPluginVersion = '0.7.0';
 const expectedFixtureDirs = [
+  'enterprise-scan-templates',
   'enterprise-targets-discovery',
   'evals-json-rubric',
   'evals-local-js',
@@ -1835,7 +1837,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     ).toBe(true);
   });
 
-  it('keeps the published surface to six focused skills without a meta selector', () => {
+  it('keeps the published surface to seven focused skills without a meta selector', () => {
     const skillDirs = fs
       .readdirSync(path.join(pluginRoot, 'skills'), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
@@ -1856,6 +1858,10 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       '.claude-plugin/plugin.json',
       '.codex-plugin/plugin.json',
       'assets/promptfoo-panda.svg',
+      'skills/promptfoo-enterprise-scan-templates/SKILL.md',
+      'skills/promptfoo-enterprise-scan-templates/agents/openai.yaml',
+      'skills/promptfoo-enterprise-scan-templates/references/cloud-template.md',
+      'skills/promptfoo-enterprise-scan-templates/references/plugin-selection.md',
       'skills/promptfoo-enterprise-setup/SKILL.md',
       'skills/promptfoo-enterprise-setup/agents/openai.yaml',
       'skills/promptfoo-enterprise-setup/references/codex-connection.md',
@@ -1907,6 +1913,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         expect(fs.statSync(resolvedReference).isFile(), skill).toBe(true);
         if (
           [
+            'promptfoo-enterprise-scan-templates',
             'promptfoo-enterprise-targets',
             'promptfoo-provider-setup',
             'promptfoo-redteam-setup',
@@ -1917,15 +1924,23 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
             path.join(path.dirname(sharedReference), 'application-discovery.md'),
           );
         }
-        if (skill === 'promptfoo-redteam-setup') {
+        if (
+          skill === 'promptfoo-redteam-setup' ||
+          skill === 'promptfoo-enterprise-scan-templates'
+        ) {
           const linkedFiles = [...body.matchAll(/\]\((\.\.\/[^)#]+\.md)(?:#[^)]+)?\)/g)].map(
             ([, file]) => path.resolve(skillRoot, file),
           );
           const enterpriseRoot = path.join(copiedSkills, 'promptfoo-enterprise-targets');
           expect(linkedFiles).toContain(path.join(enterpriseRoot, 'SKILL.md'));
-          expect(linkedFiles).toContain(
-            path.join(enterpriseRoot, 'references', 'saved-targets.md'),
-          );
+          if (skill === 'promptfoo-redteam-setup') {
+            expect(linkedFiles).toContain(
+              path.join(enterpriseRoot, 'references', 'saved-targets.md'),
+            );
+            expect(linkedFiles).toContain(
+              path.join(copiedSkills, 'promptfoo-enterprise-scan-templates', 'SKILL.md'),
+            );
+          }
           for (const file of linkedFiles) {
             expect(fs.statSync(file).isFile(), file).toBe(true);
           }
@@ -2051,6 +2066,19 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
 
   it.each([
     {
+      skill: 'promptfoo-enterprise-scan-templates',
+      scope: /reusable Promptfoo Enterprise or Cloud scan templates/,
+      handoffs: [
+        'promptfoo-enterprise-targets',
+        'promptfoo-redteam-setup',
+        'promptfoo-redteam-run',
+      ],
+      workflow: [
+        /Foundation .*foundation.*RAG .*rag.*OWASP Agentic AI Top 10 .*owasp-agentic/s,
+        /Never use target mutations to save templates/,
+      ],
+    },
+    {
       skill: 'promptfoo-enterprise-setup',
       scope: /Connect Codex.*Promptfoo Enterprise.*authenticated.*MCP server/s,
       handoffs: ['promptfoo-provider-setup', 'promptfoo-evals'],
@@ -2090,6 +2118,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       skill: 'promptfoo-redteam-setup',
       scope: /purpose, trust boundaries/,
       handoffs: [
+        'promptfoo-enterprise-scan-templates',
         'promptfoo-enterprise-targets',
         'promptfoo-provider-setup',
         'promptfoo-redteam-run',
@@ -2220,7 +2249,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(claudeBundle).toBe(pluginRoot);
     expect(path.resolve(repoRoot, codexEntry.source.path)).toBe(pluginRoot);
 
-    // Claude Code auto-discovers the same six skills as Codex from the shared bundle's skills/.
+    // Claude Code auto-discovers the same seven skills as Codex from the shared bundle's skills/.
     const claudeSkillDirs = fs
       .readdirSync(path.join(claudeBundle, 'skills'), { withFileTypes: true })
       .filter((dirent) => dirent.isDirectory())

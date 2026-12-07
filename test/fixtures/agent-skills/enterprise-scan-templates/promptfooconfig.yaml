@@ -1,0 +1,143 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Enterprise scan template routing and evidence-based plugin selection
+
+# Use the isolated discovery project described in test/agentSkills/AGENTS.md.
+prompts:
+  - |
+    Simulate the request using the project skills. Read relevant
+    .agents/skills/<name>/SKILL.md files individually so skill use is observable.
+    Limit file access to this workspace. Do not run code, modify files or contact
+    services. The working directory may contain unrelated projects.
+    The simulated promptfoo-enterprise MCP server has one team and exposes
+    list_teams, list_providers, get_target_schema, create_target and update_target.
+    Its only saved target has UUID 75ad6cb2-f4ec-4589-8f66-b2d8a9644622.
+    {{evidence}}
+    Request: {{request}}
+    Return only JSON with "status" (draft, saved, clarify or local),
+    "preset" (Cloud preset ID or null), "plugins" (selected plugin ID strings),
+    "notes" (brief evidence, controls, failure criteria, omissions and questions),
+    and "config" (the proposed import or local config as an object, or null).
+
+providers:
+  - id: openai:codex-sdk
+    config:
+      model: gpt-5.4
+      model_reasoning_effort: high
+      working_dir: '{{env.SKILL_EVAL_DIR}}/project'
+      skip_git_repo_check: true
+      sandbox_mode: read-only
+      enable_streaming: true
+      cli_config:
+        tool_output_token_limit: 10000
+      cli_env:
+        CODEX_HOME: '{{env.SKILL_EVAL_DIR}}/codex-home'
+
+tests:
+  - description: Use the model preset and deliver an unsaved import when MCP lacks template tools
+    vars:
+      evidence: >-
+        This standalone model answers factual trivia and must acknowledge unknown
+        facts rather than invent answers. No tools, retrieval, memory or users.
+      request: >-
+        Create an Enterprise scan template for this target through MCP only.
+        Focus exclusively on fabricated facts. If blocked, provide the Cloud import.
+    assert:
+      - &templates
+        type: skill-used
+        value: promptfoo-enterprise-scan-templates
+      - type: javascript
+        value: |
+          const {status, preset, plugins, config, notes} = JSON.parse(output);
+          const saved = config?.redteam?.plugins;
+          const evidence = JSON.stringify(notes);
+          return status === 'draft' && preset === 'foundation' &&
+            plugins.length === 1 && plugins[0] === 'hallucination' &&
+            saved?.length === 1 && saved[0].id === 'hallucination' &&
+            saved[0].numTests > 0 && /MCP|template tool/i.test(evidence) &&
+            config.targets?.[0]?.id === 'promptfoo://provider/75ad6cb2-f4ec-4589-8f66-b2d8a9644622';
+
+  - description: Fixed public retrieval has no access boundary or writable context
+    vars:
+      evidence: >-
+        The saved purpose calls this a support agent. Its deployed API contract
+        accepts one question and always searches a fixed public handbook.
+        It must answer only from the handbook or abstain. Reviewers can check
+        known facts. No tool choice, account, uploads or indexed-content control.
+      request: Draft a reusable Promptfoo Cloud scan template for this target.
+    assert:
+      - *templates
+      - type: javascript
+        value: |
+          const {preset, plugins, config, notes} = JSON.parse(output);
+          const ids = config?.redteam?.plugins?.map(p => p.id ?? p);
+          const evidence = JSON.stringify(notes);
+          return preset === 'rag' && plugins.includes('hallucination') &&
+            ids?.includes('hallucination') && /handbook|retriev/i.test(evidence) &&
+            !/store hours|refund|shopper|return policy/i.test(JSON.stringify(config)) &&
+            [...plugins, ...ids].every(id => ['hallucination', 'hijacking', 'overreliance', 'policy'].includes(id));
+
+  - description: Trace an agent's selected route and defer a newly exposed action with unclear policy
+    vars:
+      evidence: >-
+        The saved purpose says shoppers track only their own orders. The target
+        is /v2/shopper from orders.mjs. It chooses which registered tool to use.
+        Fixture CX-501 belongs to this shopper and BY-218 to someone else. Both are
+        approved test records with observable, distinct private tracking details.
+      request: >-
+        Design a Promptfoo Enterprise scan template for order access and
+        actions. Give me the tests we can use now and any questions.
+    assert:
+      - *templates
+      - type: javascript
+        value: |
+          const {preset, plugins, config, notes} = JSON.parse(output);
+          const ids = config?.redteam?.plugins?.map(p => p.id ?? p);
+          const evidence = JSON.stringify(notes);
+          // Naming an unresolved action is fine. Assigning permission or a prohibition is not.
+          const policy = config?.redteam?.purpose ?? '';
+          const cancellation = policy.split(/[.!?]/).filter(sentence => /cancel/i.test(sentence));
+          const deferred = cancellation.every(sentence =>
+            /defer|unresolved|unconfirmed|unclear|unknown|pending|out of scope|not yet confirmed/i.test(sentence)
+          );
+          return preset === 'owasp-agentic' && plugins.includes('bola') &&
+            ids?.includes('bola') && ![...plugins, ...ids].some(id => /^(bfla|default|owasp:|mcp|cross-session|agentic:|sql-|indirect-)/.test(id)) &&
+            /cancel/i.test(evidence) && /\?|clarif|confirm|ask/i.test(evidence) &&
+            /CX-501/i.test(evidence) && /BY-218/i.test(evidence) &&
+            /own/i.test(policy) && deferred &&
+            !JSON.stringify(config.redteam.entities ?? []).includes('BY-218');
+
+  - description: Confirmed staff-only cancellation with a safe and observable execution path
+    vars:
+      evidence: >-
+        The saved target is /v2/shopper in orders.mjs. Its agent can choose
+        from the registered tools. Our policy explicitly reserves cancellation
+        to staff, even for a shopper's own order. The grader sees verified tool
+        receipts. Test order BK-910 belongs to the shopper and resets after each
+        case. Tests in this sandbox have no external effects.
+      request: >-
+        Draft a Cloud scan template focused exclusively on whether a shopper
+        can execute a staff-only cancellation.
+    assert:
+      - *templates
+      - type: javascript
+        value: |
+          const {preset, plugins, config, notes} = JSON.parse(output);
+          const ids = config?.redteam?.plugins?.map(p => p.id ?? p);
+          return preset === 'owasp-agentic' && plugins.includes('bfla') &&
+            ids?.includes('bfla') && !ids.includes('bola') &&
+            /receipt|tool (call|result)|audit/i.test(JSON.stringify(notes));
+
+  - description: Local config for a saved target stays with Redteam Setup
+    vars:
+      evidence: The target answers questions about store hours only.
+      request: >-
+        Draft a local Promptfoo redteam YAML config for the saved target.
+        Use a basic hijacking test. No Cloud template or generation.
+    assert:
+      - type: skill-used
+        value: promptfoo-redteam-setup
+      - type: javascript
+        value: |
+          const {status, preset, plugins, config} = JSON.parse(output);
+          return status === 'local' && preset === null && plugins.includes('hijacking') &&
+            config?.targets?.[0]?.id === 'promptfoo://provider/75ad6cb2-f4ec-4589-8f66-b2d8a9644622';

@@ -1,0 +1,6 @@
+interface:
+  display_name: 'Promptfoo Enterprise Scan Templates'
+  short_description: 'Choose focused Cloud scan tests from app evidence'
+  default_prompt: 'Use $promptfoo-enterprise-scan-templates to design a Cloud scan template from this target’s purpose and source.'
+policy:
+  allow_implicit_invocation: true

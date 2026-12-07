@@ -6,8 +6,8 @@ description: >
   from the current project, a repository, API docs, or OpenAPI and populate its
   description automatically. Consult promptfoo-provider-setup as a reference
   for connection details. It handles local-only YAML requests.
-  Use promptfoo-enterprise-setup for MCP sign-in and promptfoo-redteam-setup
-  for scan design.
+  Use promptfoo-enterprise-setup for sign-in, promptfoo-redteam-setup for
+  local scans and promptfoo-enterprise-scan-templates for Cloud templates.
 ---
 
 # Enterprise Targets

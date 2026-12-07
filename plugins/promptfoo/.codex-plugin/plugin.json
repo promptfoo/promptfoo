@@ -1,7 +1,7 @@
 {
   "name": "promptfoo",
-  "version": "0.6.2",
-  "description": "Agent skills for connecting to Promptfoo Enterprise, configuring targets, writing evals, and running red team workflows.",
+  "version": "0.7.0",
+  "description": "Agent skills for connecting to Promptfoo Enterprise, configuring targets and scan templates, writing evals, and running red team workflows.",
   "author": {
     "name": "Promptfoo",
     "email": "support@promptfoo.dev",
@@ -15,7 +15,7 @@
   "interface": {
     "displayName": "Promptfoo",
     "shortDescription": "Connect Enterprise, write evals, and red team LLM apps",
-    "longDescription": "Connect to Enterprise, manage saved team targets, configure providers, write eval suites, and set up or run red team workflows.",
+    "longDescription": "Connect to Enterprise, manage team targets and scan templates, configure providers, write eval suites, and set up or run red team workflows.",
     "developerName": "Promptfoo",
     "category": "Developer Tools",
     "capabilities": ["Read", "Write"],

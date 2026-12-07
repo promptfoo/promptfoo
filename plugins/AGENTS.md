@@ -19,11 +19,12 @@ Keep both manifests' `version` fields equal, and bump them together whenever the
 published bundle content changes. When a plugin declares an explicit version,
 Claude Code only delivers changed plugin content after that version changes.
 
-Keep the public surface to the six focused skills unless the product decision
+Keep the public surface to the seven focused skills unless the product decision
 changes:
 
 - `promptfoo-enterprise-setup` (Codex Enterprise MCP connection)
 - `promptfoo-enterprise-targets` (saved Enterprise team targets)
+- `promptfoo-enterprise-scan-templates` (reusable Cloud scans)
 - `promptfoo-evals`
 - `promptfoo-provider-setup`
 - `promptfoo-redteam-setup`
@@ -48,11 +49,11 @@ Each skill should keep:
 Keep examples one reference hop away from `SKILL.md`; avoid README-style files
 inside skill folders.
 
-All six bundled skills share the local Node.js/Promptfoo prerequisite workflow
+All seven bundled skills share the local Node.js/Promptfoo prerequisite workflow
 in `skills/promptfoo-provider-setup/references/local-prerequisites.md`. Link to
 that reference rather than duplicating installation instructions. Keep it inside
 the skills tree so whole-tree manual installs preserve the shared reference.
-Enterprise target management uses this check only when a local CLI or helper is needed.
+Enterprise target and scan template management use this check only when a local CLI or helper is needed.
 
 ## Provider And Redteam Assumptions
 
@@ -74,6 +75,7 @@ From the repo root:
 CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-enterprise-setup
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-enterprise-targets
+python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-enterprise-scan-templates
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-evals
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-provider-setup
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-redteam-setup

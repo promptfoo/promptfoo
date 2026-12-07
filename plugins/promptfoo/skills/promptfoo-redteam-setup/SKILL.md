@@ -5,12 +5,15 @@ description: >
   behavior, code, or OpenAPI evidence. Use for purpose, trust boundaries,
   plugins, strategies, and grading guidance. Use promptfoo-enterprise-targets
   for saved targets when Enterprise MCP is connected, promptfoo-provider-setup
-  for local connections and promptfoo-redteam-run for an existing scan.
+  for local connections, promptfoo-enterprise-scan-templates for reusable Cloud
+  scan templates and promptfoo-redteam-run for an existing scan.
 ---
 
 # Promptfoo Redteam Setup
 
 Create a focused scan that tests the real application's security boundaries.
+For a reusable Cloud template, follow
+[Enterprise Scan Templates](../promptfoo-enterprise-scan-templates/SKILL.md).
 Read `references/redteam-setup-patterns.md` for configs and generation recipes.
 
 Before running a Node.js helper or CLI command, follow the

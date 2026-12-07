@@ -5,8 +5,8 @@ Promptfoo plugin bundle (shared across Codex and Claude Code).
 
 ## What To Protect
 
-- The shared `plugins/promptfoo` bundle has exactly six skills: Enterprise setup, Enterprise targets, evals,
-  provider setup, redteam setup, and redteam run.
+- The shared `plugins/promptfoo` bundle has seven skills covering Enterprise setup, targets, scan templates,
+  evals, provider setup, redteam setup, and redteam run.
 - The bundle ships both a `.codex-plugin/plugin.json` and a
   `.claude-plugin/plugin.json`, and is exposed by both
   `.agents/plugins/marketplace.json` (Codex) and the repo-root
@@ -56,7 +56,7 @@ done
 For bundle behavior changes, also run a live Promptfoo skill eval with positive
 and near-miss routing prompts, following `site/docs/guides/test-agent-skills.md`.
 
-## Enterprise target discovery and redteam routing evals
+## Enterprise target discovery, scan template and redteam routing evals
 
 Run from the repo root with a model API key available to the Codex SDK. This
 optional eval sends synthetic project and skill content to the model. It runs
@@ -71,6 +71,7 @@ mkdir -p "$SKILL_EVAL_DIR/project/.agents" "$SKILL_EVAL_DIR/codex-home"
 cp -R plugins/promptfoo/skills "$SKILL_EVAL_DIR/project/.agents/"
 npm run local -- eval -c "$fixture/promptfooconfig.yaml" --no-cache --no-share --no-write -o "$SKILL_EVAL_DIR/output.json"
 npm run local -- eval -c test/fixtures/agent-skills/redteam-setup-routing/promptfooconfig.yaml --no-cache --no-share --no-write -o "$SKILL_EVAL_DIR/routing.json"
+npm run local -- eval -c test/fixtures/agent-skills/enterprise-scan-templates/promptfooconfig.yaml --no-cache --no-share --no-write -o "$SKILL_EVAL_DIR/templates.json"
 ```
 
 Check each skill read and proposed MCP request, including the reason for any
