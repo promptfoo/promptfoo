@@ -159,7 +159,7 @@ function startClock(platform: string) {
   Object.defineProperty(process, 'platform', { value: platform });
   vi.useFakeTimers({ now: 0, toFake: ['Date'] });
   vi.spyOn(timers, 'setTimeout').mockImplementation(async (ms = 1, value) => {
-    vi.advanceTimersByTime(ms);
+    await vi.advanceTimersByTimeAsync(ms);
     return value;
   });
 }
