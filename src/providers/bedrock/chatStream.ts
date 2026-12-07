@@ -10,26 +10,23 @@ export class BedrockChatStreamError extends Error {
   }
 }
 
-function collectErrorUsage(result: Record<string, any>, event: Record<string, any>) {
-  const latest = getReportedChatUsage(event.usage);
-  if (!latest) {
+function collectErrorUsage(result: Record<string, unknown>, event: Record<string, unknown>) {
+  const { usage, service_tier, created } = event;
+  const latest = getReportedChatUsage(usage);
+  // Only a complete terminal report can supersede an earlier one.
+  if (!latest || (!latest.complete && getReportedChatUsage(result.usage))) {
     return;
   }
-  // Final input and output counts supersede earlier usage, even if a malformed detail prevents pricing.
-  const { complete } = latest;
-  if (!complete && getReportedChatUsage(result.usage)) {
-    return;
-  }
-  result.usage = event.usage;
+  result.usage = usage;
   if (
-    (complete || result.service_tier == null) &&
-    typeof event.service_tier === 'string' &&
-    event.service_tier.trim()
+    typeof service_tier === 'string' &&
+    service_tier.trim() &&
+    (latest.complete || result.service_tier == null)
   ) {
-    result.service_tier = event.service_tier;
+    result.service_tier = service_tier;
   }
-  if (Number.isFinite(event.created) && (complete || result.created == null)) {
-    result.created = event.created;
+  if (Number.isFinite(created) && (latest.complete || result.created == null)) {
+    result.created = created;
   }
 }
 

@@ -836,17 +836,14 @@ describe('Runtime Chat streaming', () => {
   const finish = (index = 0) => ({ choices: [{ index, delta: {}, finish_reason: 'tool_calls' }] });
   const initial = [toolDelta(0), accounting];
 
-  function chat(lookup: (args: string) => Promise<string>) {
+  function chat(config: Record<string, unknown> = {}) {
     return new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
-      config: {
-        apiKey: 'fixture',
-        stream: true,
-        functionToolCallbacks: { lookup },
-      },
+      config: { apiKey: 'fixture', stream: true, ...config },
     }).callApi('hello');
   }
 
-  const billedFailure = { error: { message: 'Service failed' }, usage, service_tier: 'default' };
+  const failure = { error: { message: 'Service failed' } };
+  const billedFailure = { ...failure, usage, service_tier: 'default' };
   it.each([
     ['billed JSON error', billedFailure, 'Service failed'],
     ['billed SSE error', sse([toolDelta(0), finish(), billedFailure]), 'Service failed'],
@@ -905,11 +902,7 @@ describe('Runtime Chat streaming', () => {
       sse([...initial, finish(), toolDelta(0)]),
       'received data after choice 0 finished',
     ],
-    [
-      'service error',
-      sse([...initial, { error: { message: 'Service failed' } }]),
-      'Service failed',
-    ],
+    ['service error', sse([...initial, failure]), 'Service failed'],
     [
       'error payload after finish',
       sse([...initial, finish(), { type: 'error', message: 'Late failure' }]),
@@ -925,7 +918,7 @@ describe('Runtime Chat streaming', () => {
   ] as const)('rejects %s before executing tools and preserves charges', async (_, data, error) => {
     const callback = vi.fn();
     serve(data);
-    const result = await chat(callback);
+    const result = await chat({ functionToolCallbacks: { lookup: callback } });
     expect(result.error).toContain(error);
     expect(result.error!.length).toBeLessThan(500);
     expect(result.output).toBeUndefined();
@@ -965,15 +958,11 @@ describe('Runtime Chat streaming', () => {
     ],
   ] as const)('keeps usable counts and omits the charge with %s', async (_, data, expected) => {
     serve(data);
-    const provider = new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
-      config: {
-        apiKey: 'fixture',
-        stream: typeof data === 'string',
-        inputCost: 0.01,
-        outputCost: 0.02,
-      },
+    const result = await chat({
+      stream: typeof data === 'string',
+      inputCost: 0.01,
+      outputCost: 0.02,
     });
-    const result = await provider.callApi('hello');
     expect(result.error).toContain('Service failed');
     expect(result.tokenUsage).toEqual({ numRequests: 1, ...expected });
     expect(result.cost).toBeUndefined();
@@ -987,20 +976,23 @@ describe('Runtime Chat streaming', () => {
         { ...billedFailure, usage: partial, service_tier: 'priority' },
       ]),
     );
-    const result = await chat(vi.fn());
+    const result = await chat();
     expect(result.error).toContain('Service failed');
     expect(result.tokenUsage?.prompt).toBe(100);
     expectCost(result.cost, 0.0002816);
   });
 
   it.each([
-    ['JSON', { choices: [partial] }],
-    ['SSE', sse([toolDelta(0), finish()], false)],
-  ] as const)('rejects incomplete %s without inventing usage or cost', async (_, data) => {
+    ['incomplete JSON', { choices: [partial] }, incomplete],
+    ['unfinished SSE', sse([toolDelta(0), finish()], false), incomplete],
+    ['error without usage', failure, 'Service failed'],
+    ['error with empty usage', { ...failure, usage: {} }, 'Service failed'],
+    ['error with invalid total', { ...failure, usage: { total_tokens: -1 } }, 'Service failed'],
+  ] as const)('rejects %s without inventing usage or cost', async (_, data, message) => {
     const callback = vi.fn();
     serve(data);
-    const result = await chat(callback);
-    expect(result.error).toContain(incomplete);
+    const result = await chat({ functionToolCallbacks: { lookup: callback } });
+    expect(result.error).toContain(message);
     expect(result.output).toBeUndefined();
     expect(result.tokenUsage).toBeUndefined();
     expect(result.cost).toBeUndefined();
@@ -1019,23 +1011,11 @@ describe('Runtime Chat streaming', () => {
   ] as const)('accepts a complete %s JSON fallback', async (_, data, output, calls) => {
     const callback = vi.fn(async () => 'TOOL_OK');
     serve(data);
-    const result = await chat(callback);
+    const result = await chat({ functionToolCallbacks: { lookup: callback } });
     expect(result.output).toBe(output);
     expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
     expect(callback).toHaveBeenCalledTimes(calls);
   });
-
-  it.each([undefined, {}, { total_tokens: -1 }])(
-    'surfaces an error-only JSON fallback with usage %j',
-    async (usage) => {
-      serve({ error: { message: 'fixture service error' }, usage });
-      const result = await chat(vi.fn());
-      expect(result.error).toContain('fixture service error');
-      expect(result.tokenUsage).toBeUndefined();
-      expect(result.cost).toBeUndefined();
-      expect(result.output).toBeUndefined();
-    },
-  );
 
   it('collects reasoning, text, usage and actual service tier before shared normalization', async () => {
     serve(
@@ -1046,10 +1026,7 @@ describe('Runtime Chat streaming', () => {
         { choices: [], usage: chatReply.usage, service_tier: 'default' },
       ]),
     );
-    const provider = new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
-      config: { apiKey: 'fixture', stream: true, service_tier: 'priority' },
-    });
-    const result = await provider.callApi('hello');
+    const result = await chat({ service_tier: 'priority' });
     expect(result.error).toBeUndefined();
     expect(result.output).toBe('Thinking: Consider.\n\nREADY');
     expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20 });
@@ -1080,7 +1057,7 @@ describe('Runtime Chat streaming', () => {
         finish(1),
       ]),
     );
-    const result = await chat(callback);
+    const result = await chat({ functionToolCallbacks: { lookup: callback } });
     expect(result.error).toBeUndefined();
     expect(result.output).toBe('Lima\nOslo');
     expect(callback.mock.calls.map(([args]) => JSON.parse(args).city)).toEqual(['Lima', 'Oslo']);
