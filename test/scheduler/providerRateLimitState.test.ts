@@ -229,6 +229,39 @@ describe('ProviderRateLimitState', () => {
     expect(state.getMetrics()).toMatchObject({ failedRequests: 1, rateLimitHits: 0 });
   });
 
+  it('attributes queue cancellation and timeout to their respective waiters', async () => {
+    const cancelled = listen('queue:cancelled');
+    const expired = listen('queue:timeout');
+    const held = createDeferred<void>();
+    const active = Array.from({ length: state.getMetrics().maxConcurrency }, (_, i) =>
+      state.executeWithRetry(String(i), () => held.promise, {}),
+    );
+    const send = vi.fn();
+    const controller = new AbortController();
+    const reason = new Error('caller stopped');
+    const aborted = state.executeWithRetry('short', send, { abortSignal: controller.signal });
+    const waiting = state.executeWithRetry('long', send, {});
+    controller.abort(reason);
+    await expect(aborted).rejects.toBe(reason);
+    expect(expired).not.toHaveBeenCalled();
+    const timeout = expect(waiting).rejects.toThrow('timed out');
+    await vi.runAllTimersAsync();
+    await timeout;
+    expect(cancelled).toHaveBeenCalledExactlyOnceWith({
+      rateLimitKey: 'pool',
+      requestId: 'short',
+      error: String(reason),
+    });
+    expect(expired).toHaveBeenCalledExactlyOnceWith({
+      rateLimitKey: 'pool',
+      requestId: 'long',
+      error: expect.stringContaining('timed out'),
+    });
+    expect(send).not.toHaveBeenCalled();
+    held.resolve();
+    await Promise.all(active);
+  });
+
   it('honors a throttled header delay for other callers after exhausting the first request', async () => {
     const hit = listen('ratelimit:hit');
     await expect(

@@ -177,7 +177,7 @@ describe('RateLimitRegistry', () => {
     expect(warning).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ rateLimitKey: 'model', requestRatio: 0.5, tokenRatio: 0.05 }),
     );
-    expect(decreased).toHaveBeenCalledWith(
+    expect(decreased).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         rateLimitKey: 'model',
         reason: 'proactive',
