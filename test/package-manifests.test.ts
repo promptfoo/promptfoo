@@ -2,7 +2,6 @@ import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { globSync } from 'glob/raw';
 import { intersects, minVersion, satisfies, validRange } from 'semver';
 import { describe, expect, it } from 'vitest';
 import packageJson from '../package.json';
@@ -211,14 +210,16 @@ function rejectedDockerCommands(commands: string[][]) {
     .map((args) => ['npm', ...args].join(' '));
 }
 
-function sourceFiles(root: string, ignore: string[] = []) {
-  return globSync('**/*.{ts,tsx,mts,cts,js,mjs,cjs}', {
-    cwd: root,
-    absolute: true,
-    dot: true,
-    nodir: true,
-    nocase: false,
-    ignore: ['**/node_modules/**', ...ignore],
+function sourceFiles(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.name === 'node_modules' || (dir === 'src' && entry.name === 'app')) {
+      return [];
+    }
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      return sourceFiles(file);
+    }
+    return /\.(ts|tsx|mts|cts|js|mjs|cjs)$/.test(entry.name) ? [file] : [];
   });
 }
 
@@ -717,7 +718,7 @@ describe('package manifests', () => {
     // previously broke `npx promptfoo` on Node 24 via ERR_REQUIRE_ASYNC_MODULE.
     // The src/app workspace is excluded because it legitimately uses jsdom
     // as a browser test environment.
-    const offenders = sourceFiles('src', ['app/**']).filter((file) => {
+    const offenders = sourceFiles('src').filter((file) => {
       const source = fs.readFileSync(file, 'utf8');
       return (
         source.includes('jsdom') &&
