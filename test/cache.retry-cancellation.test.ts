@@ -1,5 +1,7 @@
+import { setImmediate } from 'node:timers/promises';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, fetchWithCache } from '../src/cache';
+import { clearCache, fetchWithCache, getCache } from '../src/cache';
 import { clearAgentCache } from '../src/util/fetch/index';
 import { withFetchRetryContext } from '../src/util/fetch/retryContext';
 import { createDeferred } from './util/utils';
@@ -28,6 +30,35 @@ const broken = () =>
       },
     }),
   );
+
+it.each(['hit', 'miss'])('cancels the caller before a pending cache %s settles', async (result) => {
+  transport.mockResolvedValueOnce(Response.json('stored'));
+  await fetchWithCache(url);
+
+  const cache = getCache();
+  const get = cache.get.bind(cache);
+  const started = createDeferred<unknown>();
+  const resume = createDeferred<void>();
+  vi.spyOn(cache, 'get').mockImplementationOnce(async (key) => {
+    const value = await get(key);
+    started.resolve(value);
+    await resume.promise;
+    return value;
+  });
+  const target = result === 'hit' ? url : `${url}/absent`;
+  const controller = new AbortController();
+  const pending = fetchWithCache(target, { signal: controller.signal }).catch((error) => error);
+  const value = await started.promise;
+
+  controller.abort();
+  const outcome = await Promise.race([pending, setImmediate('waiting')]);
+  resume.resolve();
+  await setImmediate();
+  expect(value != null).toBe(result === 'hit');
+  expect(outcome).toBe(controller.signal.reason);
+  await expect(fetchWithCache(url)).resolves.toMatchObject({ data: 'stored', cached: true });
+  expect(transport).toHaveBeenCalledOnce();
+});
 
 describe('body retries and response deadlines', () => {
   it.each([
