@@ -500,6 +500,31 @@ describe('CloudflareGateway Provider', () => {
       expect(headers.get('x-api-key')).toBe('testApiKey');
     });
 
+    it('keeps the gateway token when a prompt sets its own headers', async () => {
+      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
+        config: {
+          ...minimumConfig,
+          cfAigToken: 'fake-cf-aig-token-for-test',
+          headers: { 'x-provider-header': 'from-provider' },
+        },
+      });
+      mockFetch.mockImplementation(async () => Response.json(createAnthropicResponse()));
+
+      await provider.callApi('Test prompt', {
+        prompt: {
+          raw: 'Test prompt',
+          label: 'Test prompt',
+          config: { headers: { 'x-prompt-header': 'from-prompt' } },
+        },
+        vars: {},
+      });
+
+      const headers = new Headers(mockFetch.mock.calls[0][1].headers);
+      expect(headers.get('cf-aig-authorization')).toBe('Bearer fake-cf-aig-token-for-test');
+      expect(headers.get('x-provider-header')).toBe('from-provider');
+      expect(headers.get('x-prompt-header')).toBe('from-prompt');
+    });
+
     it('does not send a Claude Code login through the gateway', () => {
       const claudeConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-cf-claude-'));
       try {
@@ -700,7 +725,7 @@ describe('CloudflareGateway Provider', () => {
           cfAigToken: 'fake-cf-aig-token-for-test',
           resourceName: 'my-resource',
           deploymentName: 'my-deployment',
-          headers: { 'x-provider-header': 'from-provider' },
+          headers: { 'x-provider-header': 'from-provider', 'X-Tenant': 'from-provider' },
         },
       });
       mockChatCompletion();
@@ -709,17 +734,22 @@ describe('CloudflareGateway Provider', () => {
         prompt: {
           raw: 'Test prompt',
           label: 'Test prompt',
-          config: { headers: { 'x-prompt-header': 'from-prompt' } },
+          config: { headers: { 'x-prompt-header': 'from-prompt', 'x-tenant': 'from-prompt' } },
         },
         vars: {},
       });
 
-      expect(getSentRequest().headers).toMatchObject({
+      const sentHeaders = (mockFetch.mock.calls[0][1] as { headers: Record<string, string> })
+        .headers;
+      expect(sentHeaders).toMatchObject({
         'api-key': 'fake-azure-key-for-test',
         'cf-aig-authorization': 'Bearer fake-cf-aig-token-for-test',
         'x-provider-header': 'from-provider',
         'x-prompt-header': 'from-prompt',
+        'x-tenant': 'from-prompt',
       });
+      // A prompt header replaces a provider header of the same name in any letter case.
+      expect(sentHeaders).not.toHaveProperty('X-Tenant');
     });
   });
 

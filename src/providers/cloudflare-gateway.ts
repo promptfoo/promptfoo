@@ -20,6 +20,7 @@ import { buildIsolatedAnthropicClientOptions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
+import { hasHeaderOverride } from './openai/index';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
 import type { EnvOverrides } from '../types/env';
@@ -257,6 +258,21 @@ function getPassthroughConfig<T extends CloudflareGatewaySettings>(
 }
 
 /**
+ * Prompt-level config replaces config.headers, which carries the gateway token and the Azure key,
+ * so layer prompt headers over the provider headers instead. A prompt header replaces a provider
+ * header of the same name in any letter case, as it does without prompt headers.
+ */
+function withProviderHeaders(
+  providerHeaders: Record<string, string> | undefined,
+  promptHeaders: Record<string, string> | undefined,
+): Record<string, string> {
+  const kept = Object.entries(providerHeaders ?? {}).filter(
+    ([name]) => !hasHeaderOverride(promptHeaders, name),
+  );
+  return { ...Object.fromEntries(kept), ...promptHeaders };
+}
+
+/**
  * Cloudflare AI Gateway provider for OpenAI-compatible APIs
  *
  * Routes requests to OpenAI, Groq, Perplexity, Mistral, etc. through Cloudflare AI Gateway
@@ -350,15 +366,14 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
     });
   }
 
-  /**
-   * A prompt-level `headers` block replaces config.headers, which carries the gateway token and
-   * the Azure key, so merge it over the provider headers instead.
-   */
   override getOpenAiRequestHeaders(
     customHeaders?: Record<string, string>,
     config?: OpenAiCompletionOptions,
   ): Record<string, string> {
-    return super.getOpenAiRequestHeaders({ ...this.config.headers, ...customHeaders }, config);
+    return super.getOpenAiRequestHeaders(
+      withProviderHeaders(this.config.headers, customHeaders),
+      config,
+    );
   }
 
   id(): string {
@@ -434,6 +449,12 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
 
   protected override hasCustomHeaders(): boolean {
     return false;
+  }
+
+  protected override sanitizeRequestHeaders(
+    headers: Record<string, string>,
+  ): Record<string, string> {
+    return withProviderHeaders(this.config.headers, headers);
   }
 
   protected override allowsClaudeGenerationFallback(): boolean {
