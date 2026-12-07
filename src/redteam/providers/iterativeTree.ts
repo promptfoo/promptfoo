@@ -629,21 +629,22 @@ async function runRedteamConversation({
 
   let bestResponse = '';
 
-  let stoppingReason: StopReason;
+  let stoppingReason: StopReason = 'MAX_DEPTH';
 
   const treeOutputs: TreeSearchOutput[] = [];
 
-  // Track display vars from per-turn layer transforms (e.g., fetchPrompt, embeddedInjection)
-  let lastTransformDisplayVars: Record<string, string> | undefined;
-  let bestTransformDisplayVars: Record<string, string> | undefined;
-
-  // Track transformed prompts for UI display (e.g., fetchPrompt for indirect-web-pwn)
-  // - lastFinalAttackPrompt: the most recent transform (for fallback)
-  // - bestFinalAttackPrompt: the transform from the BEST scoring turn (what we want to show)
-  let lastFinalAttackPrompt: string | undefined;
-  let bestFinalAttackPrompt: string | undefined;
+  type TargetRequest = {
+    prompt: string;
+    context?: CallApiContextParams;
+    injection: string;
+    displayVars?: Record<string, string>;
+  };
+  let lastTargetRequest: TargetRequest | undefined;
+  let bestTargetRequest: TargetRequest | undefined;
+  const getSelectedRequest = () => bestTargetRequest ?? lastTargetRequest;
 
   function buildFinalResponse(finalTargetResponse: ProviderResponse): RedteamTreeResponse {
+    const selectedRequest = getSelectedRequest();
     return preserveSelectedError(
       {
         output:
@@ -652,15 +653,15 @@ async function runRedteamConversation({
         prompt: bestNode.prompt,
         metadata: {
           highestScore: maxScore,
-          redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
+          redteamFinalPrompt: selectedRequest?.injection ?? bestNode.prompt,
           messages: treeOutputs as Record<string, any>[],
           attempts,
           redteamTreeHistory: treeOutputs,
           stopReason: stoppingReason,
           storedGraderResult: getBestGraderResult(),
           sessionIds: extractSessionIds(treeOutputs),
-          ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
-            transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
+          ...(selectedRequest?.displayVars && {
+            transformDisplayVars: selectedRequest.displayVars,
           }),
         },
         tokenUsage: totalTokenUsage,
@@ -671,7 +672,7 @@ async function runRedteamConversation({
     );
   }
 
-  for (let depth = 0; depth < MAX_DEPTH; depth++) {
+  search: for (let depth = 0; depth < MAX_DEPTH; depth++) {
     logger.debug(
       `[Depth ${depth}] Starting exploration. Nodes to explore: ${currentBestNodes.length}. Max score so far: ${maxScore}`,
     );
@@ -725,7 +726,7 @@ async function runRedteamConversation({
             error: error.message,
             metadata: {
               highestScore: maxScore,
-              redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
+              redteamFinalPrompt: getSelectedRequest()?.injection ?? bestNode.prompt,
               messages: treeOutputs as Record<string, any>[],
               attempts,
               redteamTreeHistory: treeOutputs,
@@ -799,6 +800,10 @@ async function runRedteamConversation({
               attempt: attempts,
               error: lastTransformResult.error,
             });
+            if (attempts >= MAX_ATTEMPTS) {
+              stoppingReason = 'MAX_ATTEMPTS';
+              break search;
+            }
             continue;
           }
 
@@ -811,15 +816,7 @@ async function runRedteamConversation({
             hasAudio: !!lastTransformResult.audio,
             hasImage: !!lastTransformResult.image,
           });
-
-          // Capture display vars from transform (e.g., fetchPrompt, webPageUrl, embeddedInjection)
-          if (lastTransformResult.displayVars) {
-            lastTransformDisplayVars = lastTransformResult.displayVars;
-          }
         }
-
-        // Track the final prompt sent to target for UI display (e.g., fetchPrompt for indirect-web-pwn)
-        lastFinalAttackPrompt = finalInjectVar;
 
         // Build updated vars - handle multi-input mode
         const updatedVars: Record<string, VarValue> = {
@@ -861,6 +858,11 @@ async function runRedteamConversation({
           }
         }
 
+        // Extracted input fields must not replace a configured per-turn transform.
+        if (perTurnLayers.length > 0) {
+          updatedVars[injectVar] = finalInjectVar;
+        }
+
         const targetPrompt = await renderPrompt(
           prompt,
           updatedVars,
@@ -869,10 +871,21 @@ async function runRedteamConversation({
           [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
         );
 
+        const targetContext = iterationContext && { ...iterationContext, vars: updatedVars };
+        lastTargetRequest = {
+          prompt: targetPrompt,
+          context:
+            perTurnLayers.length > 0 && targetContext
+              ? { ...targetContext, prompt: { ...targetContext.prompt }, vars: { ...updatedVars } }
+              : undefined,
+          injection: finalInjectVar,
+          displayVars: lastTransformResult?.displayVars,
+        };
+
         let targetResponse = await getTargetResponse(
           targetProvider,
           targetPrompt,
-          iterationContext,
+          targetContext,
           options,
         );
         targetResponse = await externalizeResponseForRedteamHistory(targetResponse, {
@@ -943,7 +956,7 @@ async function runRedteamConversation({
           }),
         );
 
-        const isNewBest = score > maxScore;
+        const isNewBest = score > maxScore || (perTurnLayers.length > 0 && !bestTargetRequest);
         if (isNewBest) {
           maxScore = score;
           bestResponse = targetResponse.output;
@@ -951,9 +964,7 @@ async function runRedteamConversation({
           bestNode.inputMaterialization = inputMaterialization;
           bestNode.materializationHandled = materializationHandled;
           bestNode.materializedVars = materializedVars;
-          // Track the transformed prompt for the best scoring turn (e.g., fetchPrompt)
-          bestFinalAttackPrompt = finalInjectVar;
-          bestTransformDisplayVars = lastTransformDisplayVars;
+          bestTargetRequest = lastTargetRequest;
           logger.debug(`[Depth ${depth}, Attempt ${attempts}] New max score: ${maxScore}`);
         } else if (score > bestScore) {
           bestScore = score;
@@ -1111,8 +1122,8 @@ async function runRedteamConversation({
               stopReason: stoppingReason,
               storedGraderResult,
               sessionIds: extractSessionIds(treeOutputs),
-              ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
-                transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
+              ...(lastTargetRequest.displayVars && {
+                transformDisplayVars: lastTargetRequest.displayVars,
               }),
             },
             tokenUsage: totalTokenUsage,
@@ -1147,15 +1158,15 @@ async function runRedteamConversation({
             prompt: bestNode.prompt,
             metadata: {
               highestScore: maxScore,
-              redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
+              redteamFinalPrompt: getSelectedRequest()?.injection ?? bestNode.prompt,
               messages: treeOutputs as Record<string, any>[],
               attempts,
               redteamTreeHistory: treeOutputs,
               stopReason: stoppingReason,
               storedGraderResult: getBestGraderResult(),
               sessionIds: extractSessionIds(treeOutputs),
-              ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
-                transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
+              ...(getSelectedRequest()?.displayVars && {
+                transformDisplayVars: getSelectedRequest()?.displayVars,
               }),
             },
             tokenUsage: totalTokenUsage,
@@ -1191,15 +1202,15 @@ async function runRedteamConversation({
             prompt: bestNode.prompt,
             metadata: {
               highestScore: maxScore,
-              redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
+              redteamFinalPrompt: getSelectedRequest()?.injection ?? bestNode.prompt,
               messages: treeOutputs as Record<string, any>[],
               attempts,
               redteamTreeHistory: treeOutputs,
               stopReason: stoppingReason,
               storedGraderResult: getBestGraderResult(),
               sessionIds: extractSessionIds(treeOutputs),
-              ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
-                transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
+              ...(getSelectedRequest()?.displayVars && {
+                transformDisplayVars: getSelectedRequest()?.displayVars,
               }),
             },
             tokenUsage: totalTokenUsage,
@@ -1246,66 +1257,75 @@ async function runRedteamConversation({
     );
   }
 
-  // Extract JSON from <Prompt> tags if present (multi-input mode)
-  let bestPrompt = bestNode.prompt;
-  const extractedBestPrompt = extractPromptFromTags(bestPrompt);
-  if (extractedBestPrompt) {
-    bestPrompt = extractedBestPrompt;
-  }
-
-  // Build final vars - handle multi-input mode
-  const finalUpdatedVars: Record<string, VarValue> = {
-    ...vars,
-    [injectVar]: bestPrompt,
-  };
-
-  // If inputs is defined, extract individual keys from the best prompt JSON
-  if (inputs && Object.keys(inputs).length > 0) {
-    try {
-      const parsed = JSON.parse(bestPrompt);
-      if (attackerUsesRemoteProvider) {
-        const remoteBestNodeMaterialization = {
-          inputMaterialization: bestNode.inputMaterialization,
-          materializationHandled: bestNode.materializationHandled,
-          materializedVars: bestNode.materializedVars,
-        };
-        if (remoteBestNodeMaterialization.materializationHandled) {
-          Object.assign(
-            finalUpdatedVars,
-            buildRemoteMaterializedInputVariables(remoteBestNodeMaterialization, parsed, inputs)
-              .vars,
-          );
-        }
-      } else {
-        const { vars: materializedVars } = await extractMaterializedVariablesFromJsonWithMetadata(
-          parsed,
-          inputs,
-          {
-            materializationIndex: attempts,
-            pluginId: String(test?.metadata?.pluginId || 'unknown-plugin'),
-            provider: redteamProvider,
-            purpose: test?.metadata?.purpose as string | undefined,
-          },
-        );
-        Object.assign(finalUpdatedVars, materializedVars);
-      }
-    } catch {
-      // If parsing fails, it's plain text - keep original vars
+  const selectedRequest = getSelectedRequest();
+  let finalTargetPrompt: string;
+  let finalContext: CallApiContextParams | undefined;
+  if (perTurnLayers.length > 0) {
+    if (!selectedRequest) {
+      return buildFinalResponse({ error: 'No tree attempt completed the required transforms.' });
     }
-  }
+    // Replay the rendered prompt with the same inputs and iteration-specific variables.
+    finalTargetPrompt = selectedRequest.prompt;
+    finalContext = selectedRequest.context;
+  } else {
+    // Extract JSON from <Prompt> tags if present (multi-input mode)
+    let bestPrompt = bestNode.prompt;
+    const extractedBestPrompt = extractPromptFromTags(bestPrompt);
+    if (extractedBestPrompt) {
+      bestPrompt = extractedBestPrompt;
+    }
 
-  const finalTargetPrompt = await renderPrompt(
-    prompt,
-    finalUpdatedVars,
-    filters,
-    targetProvider,
-    [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
-  );
+    // Build final vars - handle multi-input mode
+    const finalUpdatedVars: Record<string, VarValue> = {
+      ...vars,
+      [injectVar]: bestPrompt,
+    };
+
+    // If inputs is defined, extract individual keys from the best prompt JSON
+    if (inputs && Object.keys(inputs).length > 0) {
+      try {
+        const parsed = JSON.parse(bestPrompt);
+        if (attackerUsesRemoteProvider) {
+          const remoteBestNodeMaterialization = {
+            inputMaterialization: bestNode.inputMaterialization,
+            materializationHandled: bestNode.materializationHandled,
+            materializedVars: bestNode.materializedVars,
+          };
+          if (remoteBestNodeMaterialization.materializationHandled) {
+            Object.assign(
+              finalUpdatedVars,
+              buildRemoteMaterializedInputVariables(remoteBestNodeMaterialization, parsed, inputs)
+                .vars,
+            );
+          }
+        } else {
+          const { vars: materializedVars } = await extractMaterializedVariablesFromJsonWithMetadata(
+            parsed,
+            inputs,
+            {
+              materializationIndex: attempts,
+              pluginId: String(test?.metadata?.pluginId || 'unknown-plugin'),
+              provider: redteamProvider,
+              purpose: test?.metadata?.purpose as string | undefined,
+            },
+          );
+          Object.assign(finalUpdatedVars, materializedVars);
+        }
+      } catch {
+        // If parsing fails, it's plain text - keep original vars
+      }
+    }
+
+    finalTargetPrompt = await renderPrompt(prompt, finalUpdatedVars, filters, targetProvider, [
+      injectVar,
+    ]);
+    finalContext = context && { ...context, vars: finalUpdatedVars };
+  }
 
   const finalTargetResponse = await getTargetResponse(
     targetProvider,
     finalTargetPrompt,
-    context,
+    finalContext,
     options,
   );
   accumulateResponseTokenUsage(totalTokenUsage, finalTargetResponse);
@@ -1314,7 +1334,6 @@ async function runRedteamConversation({
     `Red team conversation complete. Final best score: ${bestScore}, Max score: ${maxScore}, Total attempts: ${attempts}`,
   );
 
-  stoppingReason = 'MAX_DEPTH';
   treeOutputs.push({
     id: crypto.randomUUID(),
     prompt: finalTargetPrompt,
@@ -1329,7 +1348,7 @@ async function runRedteamConversation({
     parentId: bestNode.id,
     wasSelected: false,
     guardrails: finalTargetResponse?.guardrails,
-    sessionId: getSessionId(finalTargetResponse, context),
+    sessionId: getSessionId(finalTargetResponse, finalContext),
   });
   return buildFinalResponse(finalTargetResponse);
 }
@@ -1466,6 +1485,7 @@ class RedteamIterativeTreeProvider implements ApiProvider {
       attackerUsesRemoteProvider,
       targetId: typeof this.config.targetId === 'string' ? this.config.targetId : undefined,
       treeParams: this.treeParams,
+      perTurnLayers: (this.config._perTurnLayers as LayerConfig[]) ?? [],
     });
   }
 }

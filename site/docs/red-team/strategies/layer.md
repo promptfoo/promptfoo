@@ -43,6 +43,8 @@ When the **first step** is an agentic strategy (hydra, crescendo, goat, jailbrea
 2. **Per-Turn Transforms**: Remaining steps (e.g., audio, image) are applied to each turn dynamically
 3. **Multi-Modal Attacks**: Combine conversation-based attacks with audio/image delivery
 
+Set provider inputs in the step's `config.inputs`. Plugin schemas stay in test metadata. Layer steps respect plugin targeting and `excludeStrategies`, using either the registered strategy ID or the alias in `steps`. When an input field shares the injection-variable name, per-turn transforms still determine the value sent to the target. Tree attacks replay the selected prompt with its transformed value and the same inputs. If every required transform fails, the tree sends no request to the target.
+
 ```yaml title="promptfooconfig.yaml"
 providers:
   - id: openai:chat:gpt-audio-1.5
