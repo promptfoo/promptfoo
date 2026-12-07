@@ -272,6 +272,249 @@ describeEvaluator('agent SDK caller cancellation', () => {
     return provider;
   }
 
+  function createClaudeResultProvider(
+    messages: Record<string, unknown>[],
+    drain: Operation,
+    resume = false,
+  ) {
+    const provider = new ClaudeCodeSDKProvider({
+      config: {
+        working_dir: workingDir,
+        apiKey: 'test-api-key',
+        ...(resume ? { resume: 'session' } : {}),
+      },
+    });
+    activeProviders.push(provider);
+    mocks.query.mockImplementation(({ options }) => {
+      const stream = (async function* () {
+        if (resume) {
+          await options.hooks.UserPromptSubmit[0].hooks[0]();
+        }
+        yield* messages;
+        await drain(options.abortController.signal);
+      })();
+      return Object.assign(stream, {
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: vi.fn(async () => ({
+          session: {
+            total_cost_usd: 0.5,
+            model_usage: { 'claude-test': { inputTokens: 10, outputTokens: 20, costUSD: 0.5 } },
+          },
+        })),
+      });
+    });
+    return provider;
+  }
+
+  function claudeResult(overrides: Record<string, unknown> = {}) {
+    return {
+      type: 'result',
+      subtype: 'success',
+      origin: { kind: 'human' },
+      session_id: 'session',
+      result: 'completed main response',
+      usage: { input_tokens: 2, output_tokens: 3 },
+      total_cost_usd: 0.25,
+      duration_ms: 10,
+      duration_api_ms: 5,
+      is_error: false,
+      num_turns: 1,
+      ...overrides,
+    };
+  }
+
+  it.each([
+    { name: 'main result', origin: { kind: 'human' }, resume: false },
+    { name: 'legacy result', origin: undefined, resume: false },
+    {
+      name: 'resumed scheduled result',
+      origin: { kind: 'task-notification', subkind: 'scheduled-trigger', runId: 'scheduled' },
+      resume: true,
+    },
+  ])(
+    'retains a completed Claude $name when caller cancellation interrupts draining',
+    async ({ origin, resume }) => {
+      const controller = new AbortController();
+      const started = createDeferred<void>();
+      const drain = vi.fn<Operation>().mockImplementation((signal) => {
+        started.resolve();
+        return waitForAbort(signal);
+      });
+      const main = claudeResult({
+        origin,
+        ...(resume
+          ? {
+              total_cost_usd: 0.75,
+              modelUsage: { 'claude-test': { inputTokens: 12, outputTokens: 23, costUSD: 0.75 } },
+            }
+          : {}),
+      });
+      const background = claudeResult({
+        origin: { kind: 'task-notification', runId: 'background' },
+        result: 'background follow-up',
+        usage: { input_tokens: 100, output_tokens: 200 },
+        total_cost_usd: 9,
+      });
+      const provider = createClaudeResultProvider([main, background], drain, resume);
+      const suite: TestSuite = {
+        providers: [provider],
+        prompts: [toPrompt('Run the agent')],
+        tests: [{}],
+      };
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      const pending = evaluate(suite, record, {
+        maxConcurrency: 1,
+        pauseSignal: controller.signal,
+      });
+      try {
+        await Promise.race([
+          started.promise,
+          pending.then(() => {
+            throw new Error('Evaluation finished before the Claude stream started draining');
+          }),
+        ]);
+        controller.abort(new Error('pause after completed main result'));
+        await pending;
+        const rows = await record.getResults();
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          cost: 0.25,
+          response: {
+            output: 'completed main response',
+            tokenUsage: { prompt: 2, completion: 3, total: 5 },
+            cost: 0.25,
+            incurredCost: 0.25,
+            sessionId: 'session',
+            metadata: { interruptedStrategy: true, numTurns: 1, durationApiMs: 5 },
+          },
+        });
+        expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+        if (resume) {
+          expect(rows[0].response?.metadata).toMatchObject({
+            usageAccounting: 'query',
+            sessionCost: 0.75,
+            modelUsage: { 'claude-test': { inputTokens: 2, outputTokens: 3, costUSD: 0.25 } },
+          });
+        }
+        cliState.resume = true;
+        await evaluate(suite, record, { maxConcurrency: 1 });
+        expect(await record.getResults()).toHaveLength(1);
+        expect(mocks.query).toHaveBeenCalledOnce();
+        expect(drain).toHaveBeenCalledOnce();
+      } finally {
+        controller.abort();
+        await pending;
+      }
+    },
+  );
+
+  it.each(['background result', 'auxiliary call', 'standalone call'])(
+    'does not retain a Claude %s when caller cancellation interrupts draining',
+    async (kind) => {
+      const controller = new AbortController();
+      const reason = new Error('pause Claude drain');
+      const provider = createClaudeResultProvider(
+        [
+          claudeResult({
+            ...(kind === 'background result'
+              ? { origin: { kind: 'task-notification', runId: 'background' } }
+              : {}),
+          }),
+        ],
+        async (signal) => {
+          controller.abort(reason);
+          await waitForAbort(signal);
+        },
+      );
+      const onTargetResponse = vi.fn();
+      const invoke = () =>
+        provider.callApi('Run the agent', undefined, { abortSignal: controller.signal });
+      if (kind === 'standalone call') {
+        await expect(invoke()).resolves.toEqual({ error: 'Claude Agent SDK call aborted' });
+      } else {
+        const target: ApiProvider =
+          kind === 'auxiliary call'
+            ? { id: () => 'actual-target', callApi: vi.fn<ApiProvider['callApi']>() }
+            : provider;
+        await expect(
+          withProviderCallExecutionContext({ onTargetResponse }, () =>
+            withTargetProviderCall(target, invoke),
+          ),
+        ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+      }
+      expect(onTargetResponse).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retains a completed Claude terminal error when caller cancellation interrupts draining', async () => {
+    const controller = new AbortController();
+    const reason = new Error('pause after terminal main error');
+    const provider = createClaudeResultProvider(
+      [claudeResult({ subtype: 'error_max_turns', result: undefined, is_error: true })],
+      async (signal) => {
+        controller.abort(reason);
+        await waitForAbort(signal);
+      },
+    );
+    const onTargetResponse = vi.fn();
+    await expect(
+      withProviderCallExecutionContext({ onTargetResponse }, () =>
+        withTargetProviderCall(provider, () =>
+          provider.callApi('Run the agent', undefined, { abortSignal: controller.signal }),
+        ),
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+    expect(onTargetResponse).toHaveBeenCalledOnce();
+    expect(onTargetResponse).toHaveBeenCalledWith(
+      'Run the agent',
+      expect.objectContaining({
+        error: 'Claude Agent SDK call failed: error_max_turns',
+        tokenUsage: { prompt: 2, completion: 3, total: 5 },
+        cost: 0.25,
+        sessionId: 'session',
+      }),
+    );
+  });
+
+  it.each(['Error', 'TimeoutError', 'AbortError'])(
+    'preserves an unrelated Claude %s after a completed result',
+    async (name) => {
+      const controller = new AbortController();
+      const failure = new Error('Claude drain failed');
+      failure.name = name;
+      const provider = createClaudeResultProvider([claudeResult()], async () => {
+        if (name !== 'AbortError') {
+          controller.abort(new Error('concurrent caller cancellation'));
+        }
+        throw failure;
+      });
+      const onTargetResponse = vi.fn();
+      await expect(
+        withProviderCallExecutionContext({ onTargetResponse }, () =>
+          withTargetProviderCall(provider, () =>
+            provider.callApi('Run the agent', undefined, { abortSignal: controller.signal }),
+          ),
+        ),
+      ).resolves.toMatchObject({
+        error:
+          name === 'AbortError'
+            ? 'Claude Agent SDK call aborted'
+            : expect.stringContaining(failure.message),
+      });
+      expect(onTargetResponse).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not report a normally drained Claude result twice', async () => {
+    const provider = createClaudeResultProvider([claudeResult()], async () => {});
+    const onTargetResponse = vi.fn();
+    await expect(
+      withProviderCallExecutionContext({ onTargetResponse }, () =>
+        withTargetProviderCall(provider, () => provider.callApi('Run the agent')),
+      ),
+    ).resolves.toMatchObject({ output: 'completed main response', cost: 0.25 });
+    expect(onTargetResponse).not.toHaveBeenCalled();
+  });
+
   it.each(providers)(
     'resumes an unfinished %s call instead of saving an abort response',
     async (kind) => {

@@ -2209,105 +2209,129 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // but the last are empty, so a workflow's empty result hands its answer on to
           // the next result in the same session.
           let workflowBatchSessionId: string | undefined;
+          let reportInterruptedResult: ((response: ProviderResponse) => never) | undefined;
 
-          for await (const msg of res) {
-            if (msg.type === 'assistant') {
-              const turnIndex = emitTurnSpan(msg);
-              // Extract tool_use content blocks from assistant messages
-              for (const block of msg.message.content) {
-                if (block.type === 'tool_use') {
-                  toolCallsMap.set(block.id, {
-                    id: block.id,
-                    name: block.name,
-                    input: block.input,
-                    output: undefined,
-                    is_error: false,
-                    parentToolUseId: msg.parent_tool_use_id,
-                  });
-                  toolStartTimes.set(block.id, Date.now());
-                  toolTurnIndex.set(block.id, turnIndex);
+          try {
+            for await (const msg of res) {
+              if (msg.type === 'assistant') {
+                const turnIndex = emitTurnSpan(msg);
+                // Extract tool_use content blocks from assistant messages
+                for (const block of msg.message.content) {
+                  if (block.type === 'tool_use') {
+                    toolCallsMap.set(block.id, {
+                      id: block.id,
+                      name: block.name,
+                      input: block.input,
+                      output: undefined,
+                      is_error: false,
+                      parentToolUseId: msg.parent_tool_use_id,
+                    });
+                    toolStartTimes.set(block.id, Date.now());
+                    toolTurnIndex.set(block.id, turnIndex);
+                  }
                 }
-              }
-              if (msg.error) {
-                assistantErrors.push({
-                  error: msg.error,
-                  uuid: msg.uuid,
-                  parentToolUseId: msg.parent_tool_use_id,
-                  ...(msg.request_id ? { request_id: msg.request_id } : {}),
-                  ...(msg.subagent_type ? { subagent_type: msg.subagent_type } : {}),
-                  ...(msg.task_description ? { task_description: msg.task_description } : {}),
-                });
-              }
-            } else if (msg.type === 'user') {
-              // Extract tool_result content blocks and match to tool calls
-              const content = msg.message?.content;
-              if (Array.isArray(content)) {
-                for (const block of content) {
-                  if (block.type === 'tool_result') {
-                    const entry = toolCallsMap.get(block.tool_use_id);
-                    if (entry) {
-                      entry.output =
-                        entry.name === 'TaskOutput' &&
-                        isRawSubagentTranscript(msg.tool_use_result) &&
-                        !config.forward_subagent_text
-                          ? REDACTED_SUBAGENT_TRANSCRIPT
-                          : block.content;
-                      entry.is_error = block.is_error ?? false;
-                      const startMs = toolStartTimes.get(block.tool_use_id);
-                      if (startMs !== undefined) {
-                        const endedAt = Date.now();
-                        const turnIndex = toolTurnIndex.get(block.tool_use_id);
-                        emitOrDeferSyntheticSpan(() => {
-                          emitToolSpan(entry, startMs, endedAt, entry.is_error, false, turnIndex);
-                        });
-                        toolStartTimes.delete(block.tool_use_id);
-                        toolTurnIndex.delete(block.tool_use_id);
+                if (msg.error) {
+                  assistantErrors.push({
+                    error: msg.error,
+                    uuid: msg.uuid,
+                    parentToolUseId: msg.parent_tool_use_id,
+                    ...(msg.request_id ? { request_id: msg.request_id } : {}),
+                    ...(msg.subagent_type ? { subagent_type: msg.subagent_type } : {}),
+                    ...(msg.task_description ? { task_description: msg.task_description } : {}),
+                  });
+                }
+              } else if (msg.type === 'user') {
+                // Extract tool_result content blocks and match to tool calls
+                const content = msg.message?.content;
+                if (Array.isArray(content)) {
+                  for (const block of content) {
+                    if (block.type === 'tool_result') {
+                      const entry = toolCallsMap.get(block.tool_use_id);
+                      if (entry) {
+                        entry.output =
+                          entry.name === 'TaskOutput' &&
+                          isRawSubagentTranscript(msg.tool_use_result) &&
+                          !config.forward_subagent_text
+                            ? REDACTED_SUBAGENT_TRANSCRIPT
+                            : block.content;
+                        entry.is_error = block.is_error ?? false;
+                        const startMs = toolStartTimes.get(block.tool_use_id);
+                        if (startMs !== undefined) {
+                          const endedAt = Date.now();
+                          const turnIndex = toolTurnIndex.get(block.tool_use_id);
+                          emitOrDeferSyntheticSpan(() => {
+                            emitToolSpan(entry, startMs, endedAt, entry.is_error, false, turnIndex);
+                          });
+                          toolStartTimes.delete(block.tool_use_id);
+                          toolTurnIndex.delete(block.tool_use_id);
+                        }
                       }
                     }
                   }
                 }
-              }
-            } else if (msg.type === 'system' && msg.subtype === 'task_started') {
-              const launcher = msg.tool_use_id ? toolCallsMap.get(msg.tool_use_id) : undefined;
-              if (
-                msg.task_type === 'local_workflow' &&
-                msg.run_id &&
-                launcher &&
-                !launcher.parentToolUseId
-              ) {
-                mainWorkflowRunIds.add(msg.run_id);
-              }
-            } else if (msg.type === 'result') {
-              lastResultMsg = msg;
-              resultMsgCount++;
-              // A background sub-agent completion is the one result we must not mistake
-              // for the main-agent answer. Scheduled triggers share the task-notification
-              // kind but are the session's own assigned prompt, so they stay candidates.
-              // The sibling 'peer-send-message' subkind is deliberately not exempted: it
-              // is another session's message, not a result for the prompt we submitted.
-              // Absent origin (older SDKs) and every other kind stay candidates too; the
-              // position-based last-wins fallback below covers them.
-              const isBackgroundTaskResult =
-                msg.origin?.kind === 'task-notification' &&
-                !('subkind' in msg.origin && msg.origin.subkind === 'scheduled-trigger');
-              const runId = msg.origin?.kind === 'task-notification' ? msg.origin.runId : undefined;
-              const answersWorkflow =
-                workflowBatchSessionId === msg.session_id ||
-                (runId !== undefined && mainWorkflowRunIds.has(runId));
-              if (
-                isBackgroundTaskResult &&
-                msg.subtype === 'success' &&
-                msg.num_turns === 0 &&
-                !msg.result
-              ) {
-                if (answersWorkflow) {
-                  workflowBatchSessionId = msg.session_id;
+              } else if (msg.type === 'system' && msg.subtype === 'task_started') {
+                const launcher = msg.tool_use_id ? toolCallsMap.get(msg.tool_use_id) : undefined;
+                if (
+                  msg.task_type === 'local_workflow' &&
+                  msg.run_id &&
+                  launcher &&
+                  !launcher.parentToolUseId
+                ) {
+                  mainWorkflowRunIds.add(msg.run_id);
                 }
-              } else if (!isBackgroundTaskResult || answersWorkflow) {
-                lastMainResultMsg = msg;
-                workflowBatchSessionId = undefined;
+              } else if (msg.type === 'result') {
+                lastResultMsg = msg;
+                resultMsgCount++;
+                // A background sub-agent completion is the one result we must not mistake
+                // for the main-agent answer. Scheduled triggers share the task-notification
+                // kind but are the session's own assigned prompt, so they stay candidates.
+                // The sibling 'peer-send-message' subkind is deliberately not exempted: it
+                // is another session's message, not a result for the prompt we submitted.
+                // Absent origin (older SDKs) and every other kind stay candidates too; the
+                // position-based last-wins fallback below covers them.
+                const isBackgroundTaskResult =
+                  msg.origin?.kind === 'task-notification' &&
+                  !('subkind' in msg.origin && msg.origin.subkind === 'scheduled-trigger');
+                const runId =
+                  msg.origin?.kind === 'task-notification' ? msg.origin.runId : undefined;
+                const answersWorkflow =
+                  workflowBatchSessionId === msg.session_id ||
+                  (runId !== undefined && mainWorkflowRunIds.has(runId));
+                if (
+                  isBackgroundTaskResult &&
+                  msg.subtype === 'success' &&
+                  msg.num_turns === 0 &&
+                  !msg.result
+                ) {
+                  if (answersWorkflow) {
+                    workflowBatchSessionId = msg.session_id;
+                  }
+                } else if (!isBackgroundTaskResult || answersWorkflow) {
+                  lastMainResultMsg = msg;
+                  workflowBatchSessionId = undefined;
+                }
               }
             }
+          } catch (error) {
+            const executionContext = getProviderCallExecutionContext();
+            const onTargetResponse = executionContext?.onTargetResponse;
+            const signal = callOptions?.abortSignal;
+            if (
+              !lastMainResultMsg ||
+              !onTargetResponse ||
+              executionContext?.targetProvider !== this ||
+              !signal ||
+              !isCallerAbortError(error, signal)
+            ) {
+              throw error;
+            }
+            // The main result is complete even if cancellation interrupts background
+            // draining. Normalize it below with the same per-query usage accounting.
+            const callerAbort = getCallerAbortError(signal);
+            reportInterruptedResult = (response) => {
+              onTargetResponse(prompt, response);
+              throw callerAbort;
+            };
           }
 
           // The stream is about to close; emit any orphan tool spans first so
@@ -2546,6 +2570,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               },
             };
 
+            reportInterruptedResult?.(response);
             // Cache the response using shared utilities
             await cacheResponse(cacheResult, response, 'Claude Agent SDK');
             return response;
@@ -2563,7 +2588,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           const errorMessage = lastAssistantError
             ? `Claude Agent SDK call failed: ${reason} (${lastAssistantError})`
             : `Claude Agent SDK call failed: ${reason}`;
-          return {
+          const response: ProviderResponse = {
             error: errorMessage,
             tokenUsage,
             cost,
@@ -2587,6 +2612,8 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               ...(assistantErrors.length > 0 ? { assistantErrors } : {}),
             },
           };
+          reportInterruptedResult?.(response);
+          return response;
         },
         (response) => {
           const metadata = response.metadata ?? {};
