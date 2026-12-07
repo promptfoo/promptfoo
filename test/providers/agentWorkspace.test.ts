@@ -106,6 +106,7 @@ describe('agent workspaces', () => {
     const file = path.join(root, 'global.gitconfig');
     write(file, content);
     onTestFinished(mockProcessEnv({ GIT_CONFIG_GLOBAL: file }));
+    return file;
   }
 
   let restoreBasePath: string | undefined;
@@ -392,9 +393,8 @@ describe('agent workspaces', () => {
         fs.mkdirSync(source);
         git(source, 'init', '-q', '--object-format=' + format);
         makeRepository(source, { '.gitignore': '*.snap\n' });
-        const file = path.join(root, 'global.gitconfig');
-        write(file, configuration === 'global' ? '[core]\n splitIndex = true\n' : '');
-        onTestFinished(mockProcessEnv({ GIT_DEFAULT_HASH: defaultHash, GIT_CONFIG_GLOBAL: file }));
+        globalGitConfig(configuration === 'global' ? '[core]\n splitIndex = true\n' : '');
+        onTestFinished(mockProcessEnv({ GIT_DEFAULT_HASH: defaultHash }));
         const workspace = await create(source);
         if (configuration === 'agent') {
           git(workspace.dir, 'update-index', '--split-index');
@@ -433,51 +433,45 @@ describe('agent workspaces', () => {
       expect(await workspace.metadata()).toEqual({ workingDir: workspace.dir });
     });
 
-    it('bounds the total size of copied shared indexes', async () => {
-      const source = repository();
-      const workspace = await create(source);
-      for (const hash of ['a', 'b']) {
-        const file = path.join(workspace.dir, '.git', `sharedindex.${hash.repeat(40)}`);
+    it.each([
+      { limit: 'total size', count: 2, bytes: 33 * 1024 * 1024 },
+      { limit: 'number', count: 65, bytes: 0 },
+    ])('bounds the $limit of copied shared indexes', async ({ count, bytes }) => {
+      const workspace = await create(repository());
+      for (let index = 0; index < count; index++) {
+        const hash = index.toString(16).padStart(40, '0');
+        const file = path.join(workspace.dir, '.git', 'sharedindex.' + hash);
         write(file, '');
-        fs.truncateSync(file, 33 * 1024 * 1024);
+        fs.truncateSync(file, bytes);
       }
-
       expect(await workspace.metadata()).toEqual({ workingDir: workspace.dir });
     });
 
-    it('bounds the number of copied shared indexes', async () => {
-      const source = repository();
-      const workspace = await create(source);
-      for (let index = 0; index < 65; index++) {
-        write(
-          path.join(workspace.dir, '.git', `sharedindex.${index.toString(16).padStart(40, '0')}`),
-          '',
-        );
-      }
-
-      expect(await workspace.metadata()).toEqual({ workingDir: workspace.dir });
-    });
-
-    it('copies filtered tracked files and rejects explicit git mode', async () => {
-      const source = path.join(root, 'repo');
+    function filterDriver() {
       const filter = path.join(root, 'filter.cjs');
       const marker = path.join(root, 'filter-ran');
       write(
         filter,
-        [
-          `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');`,
-          "let data = ''; process.stdin.on('data', chunk => data += chunk);",
-          "process.stdin.on('end', () => process.stdout.write(process.argv[2] === 'clean' ? data.replaceAll('MATERIALIZED', 'CANONICAL') : data.replaceAll('CANONICAL', 'MATERIALIZED')));",
-        ].join('\n'),
+        `
+        const fs = require('node:fs');
+        fs.writeFileSync(${JSON.stringify(marker)}, 'ran');
+        const data = fs.readFileSync(0, 'utf8');
+        const [from, to] = process.argv.slice(2);
+        process.stdout.write(data.replaceAll(from, to));
+      `,
       );
-      const configFile = path.join(root, 'global.gitconfig');
-      const command = `node "${filter.split(path.sep).join('/')}"`;
-      write(
-        configFile,
-        `[filter "review"]\n clean = ${command} clean\n smudge = ${command} smudge\n`,
-      );
-      onTestFinished(mockProcessEnv({ GIT_CONFIG_GLOBAL: configFile }));
-      makeRepository(source, {
+      const command = 'node "' + filter.split(path.sep).join('/') + '"';
+      return {
+        marker,
+        clean: command + ' MATERIALIZED CANONICAL',
+        smudge: command + ' CANONICAL MATERIALIZED',
+      };
+    }
+
+    it('copies filtered tracked files and rejects explicit git mode', async () => {
+      const { marker, clean, smudge } = filterDriver();
+      globalGitConfig(`[filter "review"]\n clean = ${clean}\n smudge = ${smudge}\n`);
+      const source = repository({
         '.gitattributes': '*.txt filter=review\n',
         'report data.txt': 'MATERIALIZED\n',
       });
@@ -493,18 +487,15 @@ describe('agent workspaces', () => {
       expect(fs.existsSync(marker)).toBe(false);
     });
 
-    it('copies ident fixtures without expanding their contents in automatic mode', async () => {
-      const source = repository({ '.gitattributes': '*.txt ident\n', 'fixture.txt': '$Id$\n' });
+    async function checkMaterializedFixture(source: string, expectedClone: RegExp) {
       expect(git(source, 'status', '--porcelain')).toBe('');
-
       const workspace = await create(source);
-
       expect(workspace.strategy).toBe('copy');
       expect(read(workspace.dir, 'fixture.txt')).toBe('$Id$\n');
       const clone = await create(source, 'git');
       expect(clone.strategy).toBe('git');
-      expect(read(clone.dir, 'fixture.txt')).toMatch(/^\$Id: /);
-    });
+      expect(read(clone.dir, 'fixture.txt')).toMatch(expectedClone);
+    }
 
     it.each(['.gitattributes', '.git/info/attributes'])(
       'copies encoded fixture bytes with attributes in %s',
@@ -529,47 +520,36 @@ describe('agent workspaces', () => {
     );
 
     it.each([
-      ['ident', '-ident'],
-      ['text eol=crlf', 'text eol=lf'],
-    ])('copies files when repository attributes override %s', async (tracked, override) => {
-      const source = repository({
-        '.gitattributes': `*.txt ${tracked}\n`,
-        'fixture.txt': '$Id$\n',
-      });
-      write(path.join(source, '.git/info/attributes'), `*.txt ${override}\n`);
-      expect(git(source, 'status', '--porcelain')).toBe('');
-
-      const workspace = await create(source);
-
-      expect(workspace.strategy).toBe('copy');
-      expect(read(workspace.dir, 'fixture.txt')).toBe('$Id$\n');
-      const clone = await create(source, 'git');
-      expect(clone.strategy).toBe('git');
-      expect(read(clone.dir, 'fixture.txt')).not.toBe('$Id$\n');
-    });
+      { tracked: 'ident', override: '', expectedClone: /^\$Id: / },
+      { tracked: 'ident', override: '-ident', expectedClone: /^\$Id: / },
+      { tracked: 'text eol=crlf', override: '', expectedClone: /^\$Id\$\r\n$/ },
+      { tracked: 'text eol=crlf', override: 'text eol=lf', expectedClone: /^\$Id\$\r\n$/ },
+    ])(
+      'preserves fixture bytes for $tracked with local override "$override"',
+      async ({ tracked, override, expectedClone }) => {
+        const source = repository({
+          '.gitattributes': '*.txt ' + tracked + '\n',
+          'fixture.txt': '$Id$\n',
+        });
+        if (override) {
+          write(path.join(source, '.git/info/attributes'), '*.txt ' + override + '\n');
+        }
+        await checkMaterializedFixture(source, expectedClone);
+      },
+    );
 
     it.each([false, true])(
       'copies files when core.attributesFile overrides global attributes (empty: %s)',
       async (empty) => {
         const source = repository({ 'fixture.txt': '$Id$\n' });
-        const configFile = path.join(root, 'global.gitconfig');
+        const configFile = globalGitConfig('');
         const globalAttributes = path.join(root, 'global.attributes');
         const localAttributes = path.join(root, 'local.attributes');
-        write(configFile, '');
         write(globalAttributes, '*.txt text eol=crlf\n');
         write(localAttributes, '*.txt text eol=lf\n');
         git(source, 'config', '--file', configFile, 'core.attributesFile', globalAttributes);
         git(source, 'config', 'core.attributesFile', empty ? '' : localAttributes);
-        onTestFinished(mockProcessEnv({ GIT_CONFIG_GLOBAL: configFile }));
-        expect(git(source, 'status', '--porcelain')).toBe('');
-
-        const workspace = await create(source);
-
-        expect(workspace.strategy).toBe('copy');
-        expect(read(workspace.dir, 'fixture.txt')).toBe('$Id$\n');
-        const clone = await create(source, 'git');
-        expect(clone.strategy).toBe('git');
-        expect(read(clone.dir, 'fixture.txt')).toBe('$Id$\r\n');
+        await checkMaterializedFixture(source, /^\$Id\$\r\n$/);
       },
     );
 
@@ -710,16 +690,6 @@ describe('agent workspaces', () => {
       },
     );
 
-    it('copies LF files that attributes would convert to CRLF during checkout', async () => {
-      const source = repository({ '.gitattributes': '*.txt text eol=crlf\n' });
-      expect(git(source, 'status', '--porcelain')).toBe('');
-
-      const workspace = await create(source);
-
-      expect(workspace.strategy).toBe('copy');
-      expect(read(workspace.dir, 'src/app.txt')).toBe('app\n');
-    });
-
     it('copies untracked files when status.showUntrackedFiles hides them', async () => {
       const source = repository();
       git(source, 'config', 'status.showUntrackedFiles', 'no');
@@ -853,23 +823,12 @@ describe('agent workspaces', () => {
       const source = repository();
       const sourceFiles = listFiles(path.join(source, '.git'));
       const workspace = await create(source);
-      const marker = path.join(root, 'filter-ran');
-      const script = path.join(root, 'filter.cjs');
-      write(
-        script,
-        `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran');process.stdin.pipe(process.stdout);`,
-      );
+      const { marker, clean } = filterDriver();
       globalGitConfig('');
       const attributes = path.join(root, 'attributes');
       write(attributes, '* filter=agent\n');
       git(workspace.dir, 'config', '--' + scope, 'core.attributesFile', attributes);
-      git(
-        workspace.dir,
-        'config',
-        '--' + scope,
-        'filter.agent.clean',
-        `node "${script.split(path.sep).join('/')}"`,
-      );
+      git(workspace.dir, 'config', '--' + scope, 'filter.agent.clean', clean);
       write(path.join(workspace.dir, '.gitattributes'), '* filter=agent\n');
       write(path.join(workspace.dir, 'README.md'), 'changed\n');
       git(workspace.dir, 'add', 'README.md');
@@ -906,13 +865,9 @@ describe('agent workspaces', () => {
     it('copies filter attributes even when their driver is configured later', async () => {
       const source = repository({ '.gitattributes': '*.txt filter=user\n' });
       const workspace = await create(source);
-      const marker = path.join(root, 'filter-ran');
-      const filter = path.join(root, 'filter.cjs');
-      write(filter, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');`);
-      const userConfig = path.join(root, 'user.gitconfig');
-      write(userConfig, `[filter "user"]\n clean = node "${filter.split(path.sep).join('/')}"\n`);
+      const { marker, clean } = filterDriver();
+      globalGitConfig('[filter "user"]\n clean = ' + clean + '\n');
       write(path.join(workspace.dir, 'src', 'app.txt'), 'changed\n');
-      onTestFinished(mockProcessEnv({ GIT_CONFIG_GLOBAL: userConfig }));
       expect(workspace.strategy).toBe('copy');
       expect(await workspace.metadata()).toEqual({ workingDir: workspace.dir });
       expect(fs.existsSync(marker)).toBe(false);

@@ -5,6 +5,7 @@ import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
+import { localModelTarget } from './Targets/testFixtures';
 import { TestCaseGenerationProvider, useTestCaseGeneration } from './TestCaseGenerationProvider';
 
 import type { Config } from '../types';
@@ -303,18 +304,7 @@ describe('preview generation', () => {
 
 describe('preview execution', () => {
   it('normalizes the local generator and target separately and executes the generated prompt', async () => {
-    const target = {
-      id: 'openai:chat',
-      label: 'Local target',
-      config: {
-        type: 'llamafile' as const,
-        model: 'tenant/model:Q4',
-        apiBaseUrl: 'https://local.example.test/v1',
-        apiKeyEnvar: 'LOCAL_MODEL_KEY',
-        useDefaultApiKey: '{{ env.LOCAL_SOURCE }}',
-        stop: ['<end>'],
-      },
-    };
+    const target = localModelTarget('llamafile');
     const provider = {
       ...target,
       id: 'openai:chat:generation-model',
