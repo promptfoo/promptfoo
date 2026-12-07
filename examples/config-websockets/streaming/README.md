@@ -4,6 +4,8 @@ Run one paid OpenAI request through an authenticated loopback WebSocket server. 
 
 The `0.126.0` copy retrieved by `npx promptfoo@latest init --example config-websockets/streaming` predates the checked-in loopback and authentication changes. Do not run that released server as this example. Use the [source checkout](../../README.md#run-the-checked-in-version).
 
+## Run the checked-in fixture
+
 Provide an OpenAI key to the server shell and the same destination-specific `WS_DEMO_TOKEN` of at least 24 characters to both shells through an approved secret mechanism. Do not use a real production credential for the loopback token. The resolved Authorization header can be present in evaluation configuration, so avoid local writes and exports containing it.
 
 In the server shell:

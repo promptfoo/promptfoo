@@ -6,7 +6,6 @@ import time
 
 from e2b_code_interpreter import Sandbox
 from metrics import write_metrics
-
 from precheck import is_unsafe
 
 FENCE_RE = re.compile(r"```(?:\s*python)?\s*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -58,7 +57,10 @@ def get_assert(output, context):
     # Candidate code and the invocation share an interpreter. Do not classify
     # expected exceptions there: generated globals can replace the classifier.
     if variables.get("expected_error"):
-        return result(False, "Expected-exception grading is held pending an independent execution boundary")
+        return result(
+            False,
+            "Expected-exception grading is held pending an independent execution boundary",
+        )
 
     function_name = variables["function_name"]
     code = _extract_function(output, function_name)
@@ -68,7 +70,10 @@ def get_assert(output, context):
         tree = ast.parse(code)
     except SyntaxError:
         return result(False, "Generated Python is not valid syntax")
-    if not any(isinstance(node, ast.FunctionDef) and node.name == function_name for node in tree.body):
+    if not any(
+        isinstance(node, ast.FunctionDef) and node.name == function_name
+        for node in tree.body
+    ):
         return result(False, "No matching Python function found")
     if is_unsafe(code):
         return result(False, "Unsafe pattern detected in generated code")
@@ -85,7 +90,9 @@ def get_assert(output, context):
                 program, language="python", timeout=EXECUTION_TIMEOUT_SECONDS
             )
     except Exception:
-        return result(False, "Sandbox execution failed; inspect the E2B sandbox locally")
+        return result(
+            False, "Sandbox execution failed; inspect the E2B sandbox locally"
+        )
 
     if execution.error:
         return result(False, "Sandbox execution did not complete successfully")

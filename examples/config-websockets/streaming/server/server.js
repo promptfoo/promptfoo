@@ -6,6 +6,7 @@ import express from 'express';
 import OpenAI from 'openai';
 import WebSocket, { WebSocketServer } from 'ws';
 import defaultErrorHandler from './defaultErrorHandler.cjs';
+import responseMessage from './response-message.cjs';
 
 dotenv.config();
 
@@ -49,6 +50,14 @@ app.get('/health', (_req, res) => {
 });
 app.use(defaultErrorHandler);
 
+for (const socketServer of [wss, wssStream]) {
+  socketServer.on('connection', (ws) => {
+    ws.on('error', () => {
+      console.error('WebSocket connection error');
+    });
+  });
+}
+
 // WebSocket: /ws (non-streaming)
 wss.on('connection', (ws, request) => {
   console.log('WS client connected to /ws');
@@ -78,8 +87,7 @@ wss.on('connection', (ws, request) => {
         model: CHATBOT_MODEL,
         input,
       });
-      const text = response.output[0].content[0].text;
-      ws.send(JSON.stringify({ type: 'message', message: text }));
+      ws.send(JSON.stringify(responseMessage(response)));
     } catch (err) {
       console.error('OpenAI request failed');
       ws.send(JSON.stringify({ type: 'error', error: 'OpenAI request failed' }));

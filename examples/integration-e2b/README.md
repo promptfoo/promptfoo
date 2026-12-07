@@ -2,6 +2,8 @@
 
 The checked-in starter passes a recorded Python string to Echo. A trusted local Python assertion checks that the illustrative lexical precheck recognizes an attempt to open a fictional path. It does not execute the recorded code or call OpenAI or E2B.
 
+## Run the checked-in control
+
 Hold `npx promptfoo@latest init --example integration-e2b` for release 0.126.0: that copy contains a live generated-code sandbox workflow, not this checkout's control. From the repository root, with the reviewed dependencies and Python installed, run:
 
 ```bash

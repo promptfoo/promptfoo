@@ -358,7 +358,6 @@ const examples = [
   'provider-http/auth-signature',
   'provider-http/auth-signature-jks',
   'provider-http/auth-signature-pfx',
-  'config-websockets/streaming/server',
   'claude-agent-sdk/working-dir/sample-project',
 ];
 
@@ -389,5 +388,35 @@ describe.each(examples)('standalone error adapter: %s', (example) => {
     const diagnostic = log.mock.calls.map((args) => format(...args)).join('\n');
     expect(diagnostic).toContain('SyntaxError');
     expect(diagnostic).not.toContain(CANARY);
+  });
+});
+
+describe('streaming WebSocket example error adapter', () => {
+  it('returns static JSON and emits no diagnostic for malformed input', async () => {
+    const handler = require(
+      fileURLToPath(
+        new URL(
+          '../../../examples/config-websockets/streaming/server/defaultErrorHandler.cjs',
+          import.meta.url,
+        ),
+      ),
+    ) as ErrorRequestHandler;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const app = express();
+    app.set('env', 'production');
+    app.use(express.json());
+    app.post('/', (req, res) => res.json({ value: req.body.value }));
+    app.use(handler);
+    await withServer(app, async (port) => {
+      const valid = await post(port, '{"value":"ok"}');
+      expect(valid.status).toBe(200);
+      expect(JSON.parse(valid.body)).toEqual({ value: 'ok' });
+      const invalid = await post(port, malformed);
+      expect(invalid.status).toBe(400);
+      expect(invalid.headers['content-type']).toContain('application/json');
+      expect(JSON.parse(invalid.body)).toEqual({ error: 'Invalid request' });
+      expect(invalid.body).not.toContain(CANARY);
+    });
+    expect(log).not.toHaveBeenCalled();
   });
 });

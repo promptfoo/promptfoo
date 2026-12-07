@@ -9,6 +9,9 @@ const wss = new WebSocket.Server({
 });
 
 wss.on('connection', (ws) => {
+  ws.on('error', () => {
+    console.error('WebSocket connection error');
+  });
   console.log('Client connected');
 
   ws.on('message', (message) => {

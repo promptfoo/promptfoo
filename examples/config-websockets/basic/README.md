@@ -4,6 +4,8 @@ Send one authored marker to a loopback WebSocket echo server and check the retur
 
 The `0.126.0` copy retrieved by `npx promptfoo@latest init --example config-websockets/basic` predates the checked-in loopback and authentication changes. Do not run that released server as this example. Use the [source checkout](../../README.md#run-the-checked-in-version).
 
+## Run the checked-in fixture
+
 In one terminal, install the test server's declared dependency and start it:
 
 ```bash

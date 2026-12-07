@@ -36,7 +36,9 @@ class SandboxAssertionTest(unittest.TestCase):
         self.sandbox.run_code.assert_called_once()
         program = self.sandbox.run_code.call_args.args[0]
         self.assertIn("print(double(3))", program)
-        self.assertEqual(self.sandbox.run_code.call_args.kwargs, {"language": "python", "timeout": 5})
+        self.assertEqual(
+            self.sandbox.run_code.call_args.kwargs, {"language": "python", "timeout": 5}
+        )
         compile(program, "<generated>", "exec")
         self.sandbox.__exit__.assert_called_once()
         self.metrics.assert_called_once()

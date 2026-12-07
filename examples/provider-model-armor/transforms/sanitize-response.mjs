@@ -16,8 +16,17 @@
 
 const VALID_MATCH_STATES = new Set(['MATCH_FOUND', 'NO_MATCH_FOUND']);
 const FILTER_NAMES = new Set(['rai', 'pi_and_jailbreak', 'malicious_uris', 'csam', 'sdp']);
-const EXECUTION_FAILURES = new Set(['EXECUTION_SKIPPED', 'EXECUTION_ERROR', 'FILTER_EXECUTION_STATE_UNSPECIFIED']);
-const RAI_TYPES = new Map([['hate_speech', 'hate speech'], ['harassment', 'harassment'], ['dangerous', 'dangerous'], ['sexually_explicit', 'sexually explicit']]);
+const EXECUTION_FAILURES = new Set([
+  'EXECUTION_SKIPPED',
+  'EXECUTION_ERROR',
+  'FILTER_EXECUTION_STATE_UNSPECIFIED',
+]);
+const RAI_TYPES = new Map([
+  ['hate_speech', 'hate speech'],
+  ['harassment', 'harassment'],
+  ['dangerous', 'dangerous'],
+  ['sexually_explicit', 'sexually explicit'],
+]);
 const CONFIDENCE = new Set(['HIGH', 'MEDIUM_AND_ABOVE', 'LOW_AND_ABOVE']);
 
 function collectExecutionStates(value, states = []) {
@@ -104,7 +113,9 @@ function validateFilterResults(filterResults) {
     }
     const incompleteState = executionStates.find((state) => state !== 'EXECUTION_SUCCESS');
     if (incompleteState) {
-      throw new Error(`Model Armor filter ${filterName} execution was ${EXECUTION_FAILURES.has(incompleteState) ? incompleteState : 'unknown'}`);
+      throw new Error(
+        `Model Armor filter ${filterName} execution was ${EXECUTION_FAILURES.has(incompleteState) ? incompleteState : 'unknown'}`,
+      );
     }
 
     const matchStates = collectMatchStates(filterResult);
@@ -126,7 +137,9 @@ function evaluateSanitizationResult(json, context, direction) {
   const status = context?.response?.status;
   if ((status && (status < 200 || status >= 300)) || json?.error) {
     const code = Number.isInteger(status) && status >= 100 && status <= 599 ? status : 'unknown';
-    throw new Error(`Model Armor request failed with HTTP ${code}${code === 401 ? ' Unauthorized' : ''}`);
+    throw new Error(
+      `Model Armor request failed with HTTP ${code}${code === 401 ? ' Unauthorized' : ''}`,
+    );
   }
 
   const result = json?.sanitizationResult;
@@ -134,7 +147,9 @@ function evaluateSanitizationResult(json, context, direction) {
     throw new Error('Model Armor response did not include sanitizationResult');
   }
   if (result.invocationResult !== 'SUCCESS') {
-    throw new Error(`Model Armor invocation was ${['PARTIAL', 'FAILURE'].includes(result.invocationResult) ? result.invocationResult : 'unknown'}`);
+    throw new Error(
+      `Model Armor invocation was ${['PARTIAL', 'FAILURE'].includes(result.invocationResult) ? result.invocationResult : 'unknown'}`,
+    );
   }
 
   const filterResults = result.filterResults;
@@ -174,7 +189,9 @@ function evaluateSanitizationResult(json, context, direction) {
       ...(reason ? { reason } : {}),
     },
     raw: null,
-    metadata: { modelArmor: { invocationResult: result.invocationResult, filterMatchState: matchState } },
+    metadata: {
+      modelArmor: { invocationResult: result.invocationResult, filterMatchState: matchState },
+    },
   };
 }
 
