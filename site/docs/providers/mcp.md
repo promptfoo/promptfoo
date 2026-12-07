@@ -400,7 +400,7 @@ The MCP provider expects prompts to be formatted as JSON tool calls. The expecte
 
 ### Example Test Case
 
-Define the disposable fixture tool to return a text content item containing `{"count":2}` on success. The assertion rejects explicit MCP `isError` results as well as malformed or unexpected content. `is-json` alone could pass a JSON-formatted tool error.
+Have `get_fixture_count` return one text item containing `{"count":2}`. The default provider output serializes the entire content array. This assertion reads the text directly from the raw tool result and rejects tool errors, even if they contain valid JSON.
 
 ```yaml
 # Illustrative: requires your reviewed local fixture server.
@@ -425,11 +425,14 @@ tests:
       - type: javascript
         value: |
           const raw = context.providerResponse?.raw;
-          if (!raw || typeof raw !== 'object' || raw.isError === true) return false;
+          if (raw?.isError || !Array.isArray(raw?.content) || raw.content.length !== 1) return false;
+          const [item] = raw.content;
+          if (item?.type !== 'text' || typeof item.text !== 'string') return false;
           try {
-            const data = JSON.parse(output);
-            return data && typeof data === 'object' && data.count === 2;
-          } catch { return false; }
+            return JSON.parse(item.text)?.count === 2;
+          } catch {
+            return false;
+          }
 ```
 
 ## Asserting on Executed Tool Calls
