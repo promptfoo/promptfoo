@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -106,42 +107,40 @@ function restoreEnvVar(name: 'OPENAI_API_KEY' | 'CODEX_API_KEY', value: string |
   }
 }
 
-const bundledCodexCli = path.resolve(process.cwd(), 'node_modules/@openai/codex/bin/codex.js');
-
 describe('bundled Codex model metadata', () => {
-  it.runIf(fs.existsSync(bundledCodexCli))(
-    'includes the supported Codex reasoning modes offline',
-    () => {
-      const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-codex-models-'));
-      try {
-        const output = execFileSync(
-          process.execPath,
-          [bundledCodexCli, 'debug', 'models', '--bundled'],
-          {
-            cwd: codexHome,
-            encoding: 'utf8',
-            env: { ...process.env, CODEX_HOME: codexHome, CODEX_API_KEY: '', OPENAI_API_KEY: '' },
-            maxBuffer: 10 * 1024 * 1024,
-          },
-        );
-        const catalog = JSON.parse(output) as {
-          models: Array<{ slug: string; supported_reasoning_levels: Array<{ effort: string }> }>;
-        };
-        const modelEfforts = (slug: string) =>
-          catalog.models
-            .find((model) => model.slug === slug)
-            ?.supported_reasoning_levels.map(({ effort }) => effort);
-        for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
-          expect(modelEfforts(model)).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
-        }
-        expect(modelEfforts('gpt-6-sol')).toEqual(expect.arrayContaining(['high', 'max', 'ultra']));
-        expect(modelEfforts('gpt-6-luna')).toEqual(expect.arrayContaining(['high', 'max']));
-        expect(modelEfforts('gpt-6-luna')).not.toContain('ultra');
-      } finally {
-        fs.rmSync(codexHome, { recursive: true, force: true });
+  it('includes the supported Codex reasoning modes offline', () => {
+    const bundledCodexCli = createRequire(import.meta.resolve('@openai/codex-sdk')).resolve(
+      '@openai/codex/bin/codex.js',
+    );
+    const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-codex-models-'));
+    try {
+      const output = execFileSync(
+        process.execPath,
+        [bundledCodexCli, 'debug', 'models', '--bundled'],
+        {
+          cwd: codexHome,
+          encoding: 'utf8',
+          env: { ...process.env, CODEX_HOME: codexHome, CODEX_API_KEY: '', OPENAI_API_KEY: '' },
+          maxBuffer: 10 * 1024 * 1024,
+        },
+      );
+      const catalog = JSON.parse(output) as {
+        models: Array<{ slug: string; supported_reasoning_levels: Array<{ effort: string }> }>;
+      };
+      const modelEfforts = (slug: string) =>
+        catalog.models
+          .find((model) => model.slug === slug)
+          ?.supported_reasoning_levels.map(({ effort }) => effort);
+      for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
+        expect(modelEfforts(model)).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
       }
-    },
-  );
+      expect(modelEfforts('gpt-6-sol')).toEqual(expect.arrayContaining(['high', 'max', 'ultra']));
+      expect(modelEfforts('gpt-6-luna')).toEqual(expect.arrayContaining(['high', 'max']));
+      expect(modelEfforts('gpt-6-luna')).not.toContain('ultra');
+    } finally {
+      fs.rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('OpenAICodexSDKProvider', () => {
@@ -197,15 +196,15 @@ describe('OpenAICodexSDKProvider', () => {
     await clearCache();
   });
 
-  it.each(['0.156.0', '0.166.0-beta.1', '0.170.0', '1.0.0', 'invalid', null])(
+  it.each(['0.156.0', '0.166.0-beta.1', '0.173.0', '1.0.0', 'invalid', null])(
     'rejects incompatible SDK %s before importing it',
     async (version) => {
       vi.mocked(getPackageVersion).mockReturnValue(version);
       const provider = new OpenAICodexSDKProvider({ config: { apiKey: 'test-key' } });
       const response = await provider.callApi('test');
-      expect(response.error).toContain('requires @openai/codex-sdk@>=0.156.1 <0.170.0');
+      expect(response.error).toContain('requires @openai/codex-sdk@>=0.156.1 <0.173.0');
       expect(response.error).toContain(
-        'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.170.0"',
+        'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.173.0"',
       );
       expect(importModule).not.toHaveBeenCalled();
     },
@@ -2235,13 +2234,20 @@ describe('OpenAICodexSDKProvider', () => {
         ['insufficient_quota: credit_balance_exhausted', 'credit_balance_exhausted'],
         ['rate_limit_exceeded: billing_not_active', 'billing_not_active'],
         ['insufficient_quota: no credits remaining', 'credit_balance_exhausted'],
+        [
+          'stream disconnected before completion: api_key_spend_limit_exceeded',
+          'billing_hard_limit_reached',
+        ],
+        ['project_spend_limit_exceeded', 'billing_hard_limit_reached'],
+        ['organization_spend_limit_exceeded', 'billing_hard_limit_reached'],
+        ['Your API key has reached its spend limit.', 'billing_hard_limit_reached'],
+        ['Your API project has reached its spend limit.', 'billing_hard_limit_reached'],
+        ['Your API organization has reached its spend limit.', 'billing_hard_limit_reached'],
       ])('keeps mixed billing messages non-retryable: %s', async (message, code) => {
         vi.spyOn(logger, 'error').mockImplementation(() => {});
         const mockEvents = async function* () {
-          yield {
-            type: 'turn.failed',
-            error: { message: `${message}. Please try again in 25ms.` },
-          };
+          yield { type: 'error', message: 'rate_limit_exceeded: Please try again in 250ms.' };
+          yield { type: 'turn.failed', error: { message } };
         };
         mockRunStreamed.mockResolvedValue({ events: mockEvents() });
         const provider = new OpenAICodexSDKProvider({
@@ -2253,6 +2259,7 @@ describe('OpenAICodexSDKProvider', () => {
 
         expect(result.metadata?.rateLimitKind).toBe('quota');
         expect(result.metadata?.http?.headers).toEqual({});
+        expect(result.error).toContain(message);
         expect(result.error).toContain(`(code: ${code})`);
         expect(result.error).toContain('Retries will not help');
       });
