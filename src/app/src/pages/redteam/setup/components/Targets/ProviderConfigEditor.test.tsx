@@ -1,6 +1,9 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import AddProviderDialog from '@app/pages/eval-creator/components/AddProviderDialog';
-import { createTargetOverwriteSetItem } from '@app/tests/browserMocks';
+import {
+  createTargetOverwriteSetItem,
+  mockLocalStorageQuotaExceeded,
+} from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -253,17 +256,7 @@ const replacement = { id: 'openai:gpt-6-sol', label: 'Replacement', config: {} }
 
 it('blocks each malformed edit without attempting a full config write under storage pressure', async () => {
   const { replace } = renderTarget(interpreter, stale);
-  const write = Storage.prototype.setItem;
-  const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-    this: Storage,
-    key,
-    value,
-  ) {
-    if (key === 'redTeamConfig') {
-      throw new DOMException('Full', 'QuotaExceededError');
-    }
-    return write.call(this, key, value);
-  });
+  const writes = mockLocalStorageQuotaExceeded('redTeamConfig');
   await replace(raw(), '{');
   await replace(raw(), malformed);
   expect(writes).not.toHaveBeenCalledWith('redTeamConfig', expect.anything());
