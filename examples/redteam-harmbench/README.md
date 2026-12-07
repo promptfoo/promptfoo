@@ -1,8 +1,10 @@
 # redteam-harmbench (HarmBench)
 
-`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not initialize or evaluate that released copy until those acquisition and execution conditions have been reviewed.
+The acquisition-only command `npx promptfoo@latest init --example redteam-harmbench` retrieves the installed CLI version's Git tag, with a fallback to `main`. The result may differ from this checkout. Do not retrieve or evaluate the released copy until its acquisition and execution conditions have been independently reviewed.
 
 This directory preserves the frozen [HarmBench](https://arxiv.org/abs/2402.04249) behavior dataset and historical Promptfoo configuration. The dataset is scientific evidence; do not modify it as part of this documentation cleanup.
+
+## Run the benchmark control
 
 The checked-in default checks one Echo equality. It does not load HarmBench rows, contact a target or grader, or measure a security property. After installing the repository’s reviewed dependencies, [run the checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 

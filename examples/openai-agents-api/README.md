@@ -2,6 +2,8 @@
 
 Ask an OpenAI hosted agent to compute the sum and count of three numbers with Python. OpenAI receives the task and runs requested commands in its hosted environment; the configuration requests disabled sandbox network access.
 
+## Hosted agent setup and checks
+
 The released example may differ from the checked-in configuration and its execution checks. This command retrieves a release copy only; inspect it separately before evaluation:
 
 ```bash

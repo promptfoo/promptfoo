@@ -2,6 +2,8 @@
 
 The checked-in config uploads one owned recording to an ElevenLabs isolation route and checks locally for nonempty returned audio data. It does not measure noise reduction, speech preservation, encoding validity, or audio quality.
 
+## Inspect the isolation fixture
+
 Retrieve the released copy for separate inspection:
 
 ```bash

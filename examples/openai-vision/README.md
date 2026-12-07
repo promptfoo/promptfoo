@@ -2,6 +2,8 @@
 
 Send one authored question and the bundled Blue Marble image data to OpenAI GPT-6 Sol. A local case-insensitive substring assertion checks whether the response includes `Earth`; it does not verify every visual detail.
 
+## Evaluate the bundled image
+
 ```bash
 npx promptfoo@latest init --example openai-vision
 cd openai-vision

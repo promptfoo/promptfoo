@@ -2,6 +2,8 @@
 
 Compare Claude Sonnet 5 and GPT-5.4 on the same riddles. The checks include expected words, illustrative cost and latency thresholds, a length score, and two model-graded cases.
 
+## Run the Claude and GPT comparison
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

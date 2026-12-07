@@ -13,12 +13,12 @@ generation, and grading requests can be much higher and may use separate
 hosted services. Generated content also requires a reviewed literal-data
 loading boundary.
 
-Use the distinct authored Echo check for local setup only:
+## Run the separate Echo check
+
+`npx promptfoo@latest init --example redteam-deepseek-foundation` retrieves the installed CLI version's tagged example, with a fallback to `main`; inspect it separately and do not evaluate that released copy as this checkout. After the [checkout setup](../README.md#run-the-checked-in-version), run the distinct authored Echo check from the repository root:
 
 ```bash
-npx promptfoo@latest init --example redteam-deepseek-foundation
-cd redteam-deepseek-foundation
-npx promptfoo@latest eval -c promptfooconfig.local.yaml --no-share --no-write --no-cache
+npm run local -- eval -c examples/redteam-deepseek-foundation/promptfooconfig.local.yaml --no-share --no-write --no-cache
 ```
 
 It neither invokes a model nor evaluates the historical study.

@@ -2,6 +2,8 @@
 
 Send Claude Haiku 4.5 a synthetic four-color PNG and check the quadrant order in its answer. The fixture is authored locally; the assertion checks one image input and does not measure general vision quality.
 
+## Evaluate the synthetic image
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

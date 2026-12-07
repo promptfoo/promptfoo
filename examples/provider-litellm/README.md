@@ -2,6 +2,8 @@
 
 Send one authored question through an authenticated loopback LiteLLM proxy to OpenAI GPT-6 Luna, then check exact equality with `Paris`. The successful uncached run makes one paid OpenAI target request and no judge or embedding request. The proxy and OpenAI receive the question and response.
 
+## Configure the loopback proxy
+
 `npx promptfoo@latest init --example provider-litellm` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not start that released helper as the authenticated proxy described here. Use the [source checkout](../README.md#run-the-checked-in-version).
 
 Pin and review a compatible LiteLLM proxy release before installation. In the proxy shell, provide `OPENAI_API_KEY` and a strong destination-specific `LITELLM_MASTER_KEY` through an approved secret mechanism. Then start the helper:

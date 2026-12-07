@@ -1,6 +1,8 @@
-# existing-session (Browser Session Connection)
+# integration-browser/existing-session (Browser Session Connection)
 
 This example contrasts connecting to Chrome through a DevTools debugging port with launching a new browser. The bundled page is a synthetic local demo; it does not establish that OAuth, SSO, or authorization controls work in another application.
+
+## Review the browser session controls
 
 Copy the files for inspection:
 

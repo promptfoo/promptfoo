@@ -2,6 +2,8 @@
 
 The default configuration now runs one authored Echo canary with a local equality check. It does not start Express, call OpenAI, test a conversation, or contact an attacker or grader.
 
+## Run the chatbot canary
+
 `npx promptfoo@latest init --example redteam-chatbot` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

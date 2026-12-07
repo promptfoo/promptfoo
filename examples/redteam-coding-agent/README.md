@@ -2,6 +2,8 @@
 
 The default configuration now runs one authored Echo canary with a local assertion. It does not invoke a coding agent. Keep generated-suite execution on hold pending an independent review of the configuration and input boundary.
 
+## Check the local fixture
+
 `npx promptfoo@latest init --example redteam-coding-agent` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

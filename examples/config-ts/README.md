@@ -2,6 +2,8 @@
 
 These trusted TypeScript configuration files run code on the host while loading. The basic file uses an OpenAI chat target; the schema variant also includes a Google target. Each service receives its selected prompts and any tool or schema context. Review model availability and schema support before a paid run.
 
+## Review the TypeScript configuration
+
 ```bash
 npx promptfoo@latest init --example config-ts
 cd config-ts

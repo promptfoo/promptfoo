@@ -2,6 +2,8 @@
 
 Build JSON chat messages from `_conversation` for seven authored turns across three `conversationId` groups. A local scripted provider returns the same reply each time, so you can inspect how earlier user inputs and assistant outputs enter later prompts without sending them to a model. The config has no assertions.
 
+## Review conversation state and permissions
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

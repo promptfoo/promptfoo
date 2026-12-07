@@ -2,6 +2,8 @@
 
 The default now runs one authored Echo canary with a local equality assertion. It does not upload, fetch, classify, or generate anything, and it makes no hosted model or grader request.
 
+## Run the input canary
+
 `npx promptfoo@latest init --example redteam-multi-input` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

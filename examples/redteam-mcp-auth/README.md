@@ -2,6 +2,8 @@
 
 The default and OAuth-named configurations now run one authored Echo canary each without contacting an MCP server or token endpoint. They do not test authentication. Do not send a client secret to historical demo URLs or load a generated suite until the destination and suite-loading controls have been verified.
 
+## Run the authentication canary
+
 `npx promptfoo@latest init --example redteam-mcp-auth` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

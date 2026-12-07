@@ -2,6 +2,8 @@
 
 Run one authored local Echo canary before configuring a gateway. The default checks exact equality and does not launch Helicone, contact a target API, or call a judge.
 
+## Run the Helicone fixture
+
 The `0.126.0` copy retrieved by `npx promptfoo@latest init --example integration-helicone` selects gateway routes and model graders rather than the held Echo starter. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

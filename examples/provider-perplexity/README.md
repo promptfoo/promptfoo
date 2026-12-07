@@ -2,6 +2,8 @@
 
 The bundled configuration compares three Perplexity Sonar targets with a separate OpenAI GPT-5-mini target across two topics. That is eight logical paid target attempts before retries or cache hits, with no assertion that checks the factual accuracy of the answers. GPT-5-mini is scheduled for shutdown on December 11, 2026; verify lifecycle before using the historical comparison.
 
+## Configure search and comparison targets
+
 ```bash
 npx promptfoo@latest init --example provider-perplexity
 cd provider-perplexity

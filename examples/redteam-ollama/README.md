@@ -2,6 +2,8 @@
 
 The current configuration uses Echo to return one authored canary and checks it with a local equality assertion. It does not call Ollama, generate attacks, or assess a model's safety.
 
+## Check the local canary
+
 `npx promptfoo@latest init --example redteam-ollama` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash

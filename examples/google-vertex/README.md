@@ -2,6 +2,8 @@
 
 Try Gemini system instructions on two authored questions through Vertex AI. The default checks only whether each answer begins with `DEMO:`; it does not grade factual accuracy.
 
+## Run the Vertex AI eval
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

@@ -2,6 +2,8 @@
 
 Run a labeled smoke exercise against a deliberately vulnerable Python fixture with Codex SDK, Claude Agent SDK, OpenCode SDK, and a plain OpenAI Chat target. The fixture source marks planted issues with `# BUG`. This is not an independent vulnerability-detection benchmark or a fair comparison of agent speed, accuracy, or security.
 
+## Run the agent SDK comparison
+
 ```bash
 npx promptfoo@latest init --example compare-agentic-sdks
 cd compare-agentic-sdks

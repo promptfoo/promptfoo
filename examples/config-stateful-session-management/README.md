@@ -2,6 +2,8 @@
 
 Release retrieval is on hold: `npx promptfoo@latest init --example config-stateful-session-management` fetches the installed CLI version’s Git tag, then falls back to `main`; it does not copy this checkout. The reviewed 0.126.0 release includes a generated suite and a vulnerable server that forwards messages to OpenAI. Do not initialize or evaluate that released copy until those acquisition and execution conditions have been reviewed.
 
+## Inspect the stateful-session fixture
+
 This example is on hold as a live red-team workflow. Its original Express server kept conversation history by session ID and forwarded messages to OpenAI; the extension hook created and cleaned up sessions for test cases. A session ID identifies application state, but does not by itself establish authorization or isolation between users.
 
 Do not evaluate the tracked or newly generated red-team YAML as trusted configuration. Review generated content and its execution path before evaluation. Review changes in an isolated environment without credentials. The demo server is intentionally vulnerable and should never be exposed beyond a disposable loopback test environment.

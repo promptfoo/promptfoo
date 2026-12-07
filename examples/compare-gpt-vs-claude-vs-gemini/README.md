@@ -2,6 +2,8 @@
 
 Compare three configured provider routes on three authored riddles. The config can make nine paid target requests and up to six model-rubric judge calls before retries or caching. The judge is not explicitly selected, so choose and authorize its recipient before running. The five-second latency check and local length score are sample criteria, not a cost or general-quality benchmark.
 
+## Run the three-provider comparison
+
 ```bash
 npx promptfoo@latest init --example compare-gpt-vs-claude-vs-gemini
 cd compare-gpt-vs-claude-vs-gemini

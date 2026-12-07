@@ -2,6 +2,8 @@
 
 Open one paid GPT-Live session for an authored question and capture a fixed 30-second response window. The configured Responses backend may receive delegated work and incur separate usage; delegation is conditional, not guaranteed by the question or transcript. The local assertion checks only whether the transcript contains `Paris`.
 
+## Session setup and recording limits
+
 ```sh
 npx promptfoo@latest init --example openai-live
 cd openai-live

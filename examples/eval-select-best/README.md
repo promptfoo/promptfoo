@@ -2,6 +2,8 @@
 
 Ask GPT-6 Luna to choose between two scripted answers using a stated fictional fact. Echo supplies the candidates; the selection is a model judgment, not an independent factual verification.
 
+## Check the selection fixture
+
 The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

@@ -2,6 +2,8 @@
 
 Ask Command A for a fictional ticket color and compare its answer with `violet` using Cohere Embed v3. Similarity is a numerical comparison, not proof that the answer is correct.
 
+## Configure generation and embeddings
+
 `init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout:
 
 ```bash

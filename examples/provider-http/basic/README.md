@@ -1,6 +1,8 @@
-# basic (HTTP Provider Example)
+# provider-http/basic (HTTP Provider Example)
 
 **Do not run the bundled configuration as-is.** Its target is a public third-party webhook collector. The two prompts and request bodies would be sent to that collector, and its response is not guaranteed to match the configured OpenAI-shaped transform. Never send credentials, private prompts, or real customer data to a public request-inspection service.
+
+## Inspect the held HTTP configuration
 
 ```bash
 npx promptfoo@latest init --example provider-http/basic

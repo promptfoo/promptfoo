@@ -1,6 +1,8 @@
 # provider-truefoundry (TrueFoundry gateway example)
 
-`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not initialize or evaluate that released copy until those acquisition and execution conditions have been reviewed.
+`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not run `npx promptfoo@latest init --example provider-truefoundry` or evaluate that released copy until those acquisition and execution conditions have been reviewed.
+
+## Gateway and hosted workflow review
 
 A TrueFoundry gateway route forwards a prompt to its registered upstream model. Both the gateway operator and upstream service may receive the content; logging and retention depend on gateway settings and upstream policy. Configure the exact trusted gateway URL and destination-specific credential before sending private data.
 

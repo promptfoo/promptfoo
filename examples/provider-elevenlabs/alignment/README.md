@@ -2,6 +2,8 @@
 
 The checked-in config submits one owned recording and matching transcript to ElevenLabs. A local assertion checks that returned metadata reports at least one word; it does not measure transcript accuracy or timestamp precision.
 
+## Inspect and evaluate alignment
+
 Retrieve the released copy for separate inspection:
 
 ```bash

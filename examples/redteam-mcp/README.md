@@ -2,6 +2,8 @@
 
 Call `lookup_ticket` for the fictional ticket `DEMO-001` over MCP stdio. The bundled server exposes one read-only tool and rejects other names, ticket IDs, and extra arguments. A local assertion checks the typed tool result and the provider's tool-name metadata.
 
+## Call the bundled fixture
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

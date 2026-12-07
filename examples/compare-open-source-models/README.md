@@ -2,6 +2,8 @@
 
 The config sends eight authored requests to four model routes through OpenRouter, for 32 logical target attempts. Four request rows have model-rubric assertions, so grading can add up to 16 model-grader attempts; the other rows have no assertions and should not be counted as demonstrated successes. OpenRouter and the selected upstream model providers receive the routed prompts. A separately selected grader may receive target outputs and rubric context.
 
+## Compare the configured open-source routes
+
 ```bash
 npx promptfoo@latest init --example compare-open-source-models
 cd compare-open-source-models

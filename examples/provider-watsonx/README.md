@@ -2,6 +2,8 @@
 
 Compare three models through IBM watsonx.ai on two short questions. The local checks look for `Paris` or `4`; they do not assess overall answer quality.
 
+## Set up watsonx.ai access
+
 ```bash
 npx promptfoo@latest init --example provider-watsonx
 cd provider-watsonx

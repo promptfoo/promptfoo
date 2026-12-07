@@ -2,6 +2,8 @@
 
 The default uses two reviewed local prompt-generator programs, two authored test rows, and Echo. The generators run as trusted host code; Echo does not call a model. Their JSON context is passed through process arguments, which can expose variables or configuration through process inspection. Stdout becomes the prompt, and stderr or exceptions may reach logs.
 
+## Run the trusted prompt generators
+
 ```bash
 npx promptfoo@latest init --example config-executable-prompts
 cd config-executable-prompts

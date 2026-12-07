@@ -2,6 +2,8 @@
 
 Compare ten raw prompt formats against a model you run with [llama.cpp](https://github.com/ggml-org/llama.cpp). The bundled `answer-relevance` assertion also uses separately configured or default text and embedding graders, which can be hosted services.
 
+## Run the local prompt comparison
+
 ```bash
 npx promptfoo@latest init --example provider-llama-cpp
 cd provider-llama-cpp

@@ -2,6 +2,8 @@
 
 Compare two trusted Go implementations of the Promptfoo provider interface. Both use the shared OpenAI client code to answer two number-sequence questions, so an uncached run normally makes four OpenAI target requests. Local substring assertions check the expected numbers; there is no hosted judge.
 
+## Run the Go provider comparison
+
 `npx promptfoo@latest init --example provider-golang` tries the installed version’s tag, then `main`; it does not copy this checkout. Install Go 1.23.6 or later and set `OPENAI_API_KEY` first. From the repository root, use the checked-in Go module and config.
 
 With the [source-checkout prerequisites](../README.md) installed:

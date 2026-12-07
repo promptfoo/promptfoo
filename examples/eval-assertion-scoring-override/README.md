@@ -2,6 +2,8 @@
 
 This example compares a default JavaScript scoring function with named JavaScript and Python overrides. Those files execute as trusted host code. The checked-in three-row configuration sends translations to an OpenAI target, uses model-graded accuracy/fluency/grammar rubrics, and can send strings to an embedding provider for similarity.
 
+## Test the scoring override
+
 ```bash
 npx promptfoo@latest init --example eval-assertion-scoring-override
 cd eval-assertion-scoring-override

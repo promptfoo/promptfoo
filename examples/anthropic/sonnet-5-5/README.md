@@ -2,6 +2,8 @@
 
 Compare adaptive and `between_tools` thinking on the same login investigation, with effort set to `high` for both. No tools are configured, so these cases cannot show what the model does between actual tool calls.
 
+## Compare Sonnet 5.5 thinking modes
+
 The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash

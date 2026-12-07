@@ -2,6 +2,8 @@
 
 Ask Fable 5.2 and Fable 5.1 to explain how replica lag and concurrent requests can undermine a fictional idempotency check. The rubric accepts justified locking, serialization, atomic-insert, or equivalent designs; it does not assume a unique constraint is the only fix or invent a retry interval.
 
+## Run the Fable coding comparison
+
 The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash

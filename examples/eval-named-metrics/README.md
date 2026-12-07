@@ -2,6 +2,8 @@
 
 Render assertion metric names from test variables and define a derived aggregate. Two prompts applied to five authored rows create ten paid OpenAI target evaluations. The shared `llm-rubric` can add ten judge calls through an unspecified default judge; the final row also uses similarity and can make up to four embedding requests across the two prompts. Choose and approve the judge and embedding recipients before running.
 
+## Collect named metrics
+
 ```bash
 npx promptfoo@latest init --example eval-named-metrics
 cd eval-named-metrics

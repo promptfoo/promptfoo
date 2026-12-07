@@ -2,6 +2,8 @@
 
 The directory keeps the name of an older DeepSeek/OpenAI comparison. Its current starter is a local answer-format canary: Echo returns one authored string, and an equality assertion checks it. It makes no dataset, model, or grader request and does not measure accuracy or compare models.
 
+## Inspect the historical comparison fixture
+
 Hold `npx promptfoo@latest init --example compare-deepseek-r1-vs-openai-o1` for release 0.126.0: the released copy runs an external dataset and hosted models rather than the local canary. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash

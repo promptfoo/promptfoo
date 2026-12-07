@@ -2,6 +2,8 @@
 
 Evaluate a PydanticAI weather agent that can call a local mock weather function and returns a `WeatherResponse` object. The mock contains fixed values for London, New York, and Tokyo; it does not query a weather service.
 
+## Set up the PydanticAI agent
+
 ```bash
 npx promptfoo@latest init --example integration-pydantic-ai
 cd integration-pydantic-ai

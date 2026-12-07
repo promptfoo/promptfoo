@@ -2,6 +2,8 @@
 
 The Python assertion compares a generated answer with a reference using a downloaded BERTScore model. The default configuration also sends two paraphrase prompts to an OpenAI target; this is not a fully offline evaluation. Installing requirements and the first model acquisition contact their respective package or model hosts and consume disk space.
 
+## Run the BERTScore eval
+
 ```bash
 npx promptfoo@latest init --example eval-bert-score
 cd eval-bert-score

@@ -2,6 +2,8 @@
 
 The generation, vectorization, and pipeline configurations each run one authored Echo marker check. They do not call QuiverAI, OpenAI, or a grader, acquire images, or establish SVG quality.
 
+## Run the Echo controls
+
 `npx promptfoo@latest init --example provider-quiverai` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash

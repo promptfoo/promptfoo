@@ -2,6 +2,8 @@
 
 Use a test's `providers` field to select which configured provider runs it. The example has three tests and two OpenAI routes: the quick-facts test runs only on `fast-model`, the reasoning test only on `smart-model`, and the unfiltered basic test on both. That produces four target rows, rather than the six-row cross-product.
 
+## Select cases for each provider
+
 `npx promptfoo@latest init --example config-tests-per-provider` tries the installed version’s tag, then `main`; it does not copy this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root.
 
 ```bash

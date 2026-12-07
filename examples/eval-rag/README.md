@@ -4,6 +4,8 @@ Evaluate answers to two questions about fictional Acme policies: manager
 pre-approval for non-travel expenses and the duration of maternity leave.
 The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
+## Evaluate the RAG cases
+
 ```bash
 npx promptfoo@latest init --example eval-rag
 ```

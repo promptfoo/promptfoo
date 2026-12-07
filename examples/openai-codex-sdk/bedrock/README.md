@@ -2,6 +2,8 @@
 
 Run one Codex agent case against GPT-6.1 Terra on Amazon Bedrock in `us-east-1`. The local assertion checks for `def factorial` in the response; it does not execute or verify the proposed code. An agent case can make multiple internal model or tool requests.
 
+## Bedrock agent setup
+
 The example retrieved by `init` follows the installed CLI version's Git tag, with a fallback to `main`; it may differ from this checkout:
 
 ```bash

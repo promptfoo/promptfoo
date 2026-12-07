@@ -2,6 +2,8 @@
 
 Ask Claude Sonnet 5 to request a memory-directory operation through Anthropic's native `memory_20250818` tool. One authored row makes one paid Anthropic target request and uses local substring assertions; it does not create a memory store, execute a handler, or make a judge call.
 
+## Try the memory-tool request
+
 ```bash
 npx promptfoo@latest init --example anthropic/memory-tool
 cd anthropic/memory-tool

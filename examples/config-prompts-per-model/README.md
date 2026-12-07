@@ -2,6 +2,8 @@
 
 Route two labeled prompts to GPT-5.4 Mini and only the first prompt to GPT-5.5. Start with one topic to inspect the three configured prompt–provider combinations:
 
+## Select prompts for each model
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

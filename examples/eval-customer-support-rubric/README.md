@@ -2,6 +2,8 @@
 
 Grade one fictional support reply along five dimensions: correctness, resolution, honesty, handoff, and language fit. Echo returns the authored reply. Five separately configured rubric assertions send the fictional customer message, account context, reply, and rubric to OpenAI GPT-6 Luna; a successful uncached run can make five paid judge calls and one local Echo evaluation.
 
+## Check the customer-support rubric
+
 The `0.126.0` copy retrieved by `npx promptfoo@latest init --example eval-customer-support-rubric` uses the older CSV and aggregate threshold. Do not run it as this one-reply, five-judge starter. Use the [source checkout](../README.md#run-the-checked-in-version).
 
 Provide a destination-specific `OPENAI_API_KEY` through an approved secret mechanism before evaluating:

@@ -4,6 +4,8 @@ Request a brief greeting from xAI's Voice Agent over WebSocket, with text and au
 
 `npx promptfoo@latest init --example xai/voice` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Keep that released copy on hold; do not evaluate it as the one-session example described here.
 
+## Run one voice session
+
 After the [checkout setup](../../README.md#run-the-checked-in-version), set `XAI_API_KEY` privately for an account with access to the configured `grok-voice-3.0` model. Run from the repository root:
 
 ```bash

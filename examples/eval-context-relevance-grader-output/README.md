@@ -2,6 +2,8 @@
 
 Inspect the raw judge response retained with a successful `context-relevance` assertion. Echo returns the authored prompt and a trusted local mock judge always returns both context sentences. The resulting score is illustrative; it does not establish that the judge selected only relevant evidence or that a target answered the question correctly.
 
+## Inspect context-relevance grading
+
 ```bash
 npx promptfoo@latest init --example eval-context-relevance-grader-output
 cd eval-context-relevance-grader-output

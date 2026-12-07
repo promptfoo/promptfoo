@@ -2,6 +2,8 @@
 
 This example renders text, JSON, JSONL, Markdown, YAML, globbed files, Nunjucks-compatible `.j2` templates, and JavaScript, TypeScript, or Python prompt functions. Some functions return both a prompt and provider configuration. The bundled active target is Echo, so it shows rendered content without a hosted model request; the commented OpenAI and Anthropic targets are separate opt-ins.
 
+## Run the custom prompt fixture
+
 ```bash
 npx promptfoo@latest init --example config-custom-prompt-function
 cd config-custom-prompt-function

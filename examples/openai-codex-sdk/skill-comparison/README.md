@@ -1,4 +1,4 @@
-# skill-comparison (Codex Review Skill Comparison)
+# openai-codex-sdk/skill-comparison (Codex Review Skill Comparison)
 
 This configuration compares two authored review fixtures in separate working directories. Each Codex target receives the same request and JSON output schema; a local JavaScript assertion compares reported issue IDs with the authored answer key, and `max-score` compares the resulting scores.
 

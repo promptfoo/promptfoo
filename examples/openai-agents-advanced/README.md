@@ -2,6 +2,8 @@
 
 Run three support-agent tests against GPT-6 Luna in one shared in-memory session. The agent remembers a fictional code word, looks up a synthetic order and reads a customer tier from local context. The tests run sequentially; each agent run can make multiple paid model requests. The fixture tools execute locally, and their arguments and results can return to OpenAI.
 
+## Shared-session evaluation
+
 `init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Retrieve it for inspection only:
 
 ```bash

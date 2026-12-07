@@ -2,6 +2,8 @@
 
 Compare how Cohere Command A, GPT-6 Luna, and Claude Haiku 4.5 summarize the same synthetic three-term agreement. Command A separately judges each summary against the supplied terms; the judge is a model, not a legal review.
 
+## Set up the summarization comparison
+
 `init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout:
 
 ```bash

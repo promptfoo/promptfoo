@@ -2,6 +2,8 @@
 
 Exercise a fictional airline agent with a hosted simulated user and local mock booking callbacks. The target is OpenAI Chat `gpt-4.1-mini`; the simulator is a separate Promptfoo-hosted conversation service. The config contains 33 personas despite its description saying 31. Only eight personas have rubric assertions; the other 25 produce ungraded conversations.
 
+## Set up the tau benchmark wrapper
+
 ```bash
 npx promptfoo@latest init --example integration-tau
 cd integration-tau

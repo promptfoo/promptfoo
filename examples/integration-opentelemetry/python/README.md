@@ -1,6 +1,8 @@
-# python (Python OpenTelemetry Trace Example)
+# integration-opentelemetry/python (Python OpenTelemetry Trace Example)
 
 `provider.py` simulates a retrieval workflow and model call, then exports spans as OTLP protobuf over HTTP to `http://localhost:4318/v1/traces`. It does not call a real model or knowledge base. The two authored test rows use local trace assertions to check span counts, duration, and errors.
+
+## Export the Python trace fixture
 
 ```bash
 npx promptfoo@latest init --example integration-opentelemetry/python

@@ -2,6 +2,8 @@
 
 The config submits two bundled recordings to two OpenAI Chat audio targets. That expands to four logical target attempts and up to four additional model-rubric grading attempts. One target requests text and audio output; the other requests text only. The rubric can receive the target answer and, depending on the output path, audio material. Generated or uploaded media and evaluation artifacts may be retained separately from Cloud sharing.
 
+## Audio inputs and evaluation
+
 ```bash
 npx promptfoo@latest init --example openai-audio
 cd openai-audio

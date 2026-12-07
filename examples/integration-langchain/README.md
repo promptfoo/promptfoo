@@ -2,6 +2,8 @@
 
 Compare seven fixed math questions using a direct OpenAI `gpt-5.4` chat request and a trusted local Python LangChain pipeline backed by OpenAI `gpt-4.1-mini`. An uncached run normally makes 14 OpenAI requests. The config has no assertions, so it records answers without checking the math.
 
+## Set up the LangChain provider
+
 `npx promptfoo@latest init --example integration-langchain` tries the installed version’s tag, then `main`; it does not copy this checkout. From the repository root, prepare the checkout's Python environment.
 
 With the [source-checkout prerequisites](../README.md) installed:

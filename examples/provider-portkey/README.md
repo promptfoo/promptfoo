@@ -1,6 +1,6 @@
 # provider-portkey (Portkey Prompt and Gateway Examples)
 
-This directory has two explicit configurations rather than an autodiscovered `promptfooconfig.yaml`:
+This directory has two explicit configurations rather than an autodiscovered default configuration:
 
 - `prompt_example.yaml`: Portkey receives the test variables and returns a rendered prompt; Promptfoo then sends that prompt to the separately configured OpenAI target.
 - `provider_example.yaml`: Promptfoo sends the prompt to Portkey's gateway, which routes it to the configured upstream provider.

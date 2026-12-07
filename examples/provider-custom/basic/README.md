@@ -2,6 +2,8 @@
 
 The configuration loads `customProvider.cjs`, combines two prompt templates with two CSV test rows, and sends the four rendered prompts to OpenAI's Chat Completions API using `OPENAI_API_KEY`. The provider is trusted local JavaScript, and its `fetchWithCache` call can cache API responses; Promptfoo can also retain evaluation results locally.
 
+## Inspect the custom provider fixture
+
 `npx promptfoo@latest init --example provider-custom/basic` tries the installed version’s tag, then `main`; it does not copy this checkout. The commands below use the checkout's config and provider; the provider separately imports the installed Promptfoo package for its cache API. Run from the repository root.
 
 With the [source-checkout prerequisites](../../README.md) installed:

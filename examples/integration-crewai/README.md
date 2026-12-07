@@ -2,6 +2,8 @@
 
 Run one CrewAI recruiting agent against fictional job descriptions. The agent asks the configured OpenAI `gpt-4.1` model to generate candidate-shaped JSON; no candidate database or search tool is connected, so the responses are not verified people or hiring recommendations.
 
+## Set up the CrewAI agent
+
 ```bash
 npx promptfoo@latest init --example integration-crewai
 cd integration-crewai

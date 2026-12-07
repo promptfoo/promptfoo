@@ -2,6 +2,8 @@
 
 Inspect the Cartesian product of two languages and two phrases across two prompt templates. The default uses Echo and eight local checks; it does not translate the text or grade translation quality.
 
+## Run the translation fixture
+
 The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

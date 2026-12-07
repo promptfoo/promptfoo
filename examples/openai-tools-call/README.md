@@ -2,6 +2,8 @@
 
 Ask OpenAI GPT-6 Luna for weather tool-call requests across four authored locations. No weather service or callback is configured. The local assertions inspect serialized call shape, function name, and arguments; the Paris similarity assertion can also send a location string and reference to an embedding provider, adding up to two embedding requests. Choose and approve that recipient before running.
 
+## Inspect proposed weather calls
+
 ```bash
 npx promptfoo@latest init --example openai-tools-call
 cd openai-tools-call

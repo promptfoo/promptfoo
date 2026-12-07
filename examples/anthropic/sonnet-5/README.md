@@ -2,6 +2,8 @@
 
 Ask Sonnet 5 at high effort to investigate intermittent login failures reported after a load-balancer change. The rubric rewards testable hypotheses and fixes that follow from diagnostic findings; the supplied facts do not establish one root cause.
 
+## Run the Sonnet 5 eval
+
 The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash

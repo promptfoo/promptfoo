@@ -3,6 +3,8 @@
 Load test cases by exact path and wildcard, mix in inline cases, and import an
 assertion from a JavaScript file. Echo runs the resulting prompts locally.
 
+## Combine the authored test files
+
 The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

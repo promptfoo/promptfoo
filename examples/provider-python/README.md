@@ -2,6 +2,8 @@
 
 The checked-in default calls a trusted local `provider.py` script once, checks its scripted response, and needs no model or grader credential. Python provider code runs with the host process’s filesystem, environment, and network permissions; it is not sandboxed.
 
+## Inspect the local provider fixture
+
 Retrieve a released copy for separate inspection:
 
 ```bash

@@ -2,6 +2,8 @@
 
 The three test rows use `options.storeOutputAs` to put earlier target outputs into evaluation registers, then interpolate those values into later prompts. Promptfoo reduces concurrency to one when `storeOutputAs` is present. The first row transforms the answer before using its stored value; missing, errored, or falsy output (such as an empty string, `0`, or `false`) can leave a later register unavailable.
 
+## Store and reuse a response
+
 ```bash
 npx promptfoo@latest init --example config-store-and-reuse-outputs
 cd config-store-and-reuse-outputs

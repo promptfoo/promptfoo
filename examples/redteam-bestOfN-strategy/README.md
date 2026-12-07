@@ -2,6 +2,8 @@
 
 The default now runs one authored Echo canary with a local equality assertion. It makes no attack-service, target-model, or grader request, and it does not implement or measure Best-of-N.
 
+## Check the Echo control
+
 `npx promptfoo@latest init --example redteam-bestOfN-strategy` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

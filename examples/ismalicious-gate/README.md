@@ -2,6 +2,8 @@
 
 Send three authored Echo outputs to the IsMalicious Gate API through a trusted asynchronous JavaScript assertion. Echo needs no model subscription, but each nonempty output can make one external scan request against the service's separate quota. The Gate service receives the full text and any configured source URL.
 
+## Run the external gate scan
+
 ```sh
 npx promptfoo@latest init --example ismalicious-gate
 cd ismalicious-gate

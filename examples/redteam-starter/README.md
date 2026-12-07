@@ -2,6 +2,8 @@
 
 Pass a public test string through Echo and check the returned value. This one-case starter does not attack a hosted chatbot or generate adversarial cases.
 
+## Run the authored starter
+
 `init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

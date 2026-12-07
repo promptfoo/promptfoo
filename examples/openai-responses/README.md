@@ -2,6 +2,8 @@
 
 This directory contains Responses API configurations for structured output, reasoning, images, function calls and callbacks, web search, MCP, and prompt caching. Each configuration has its own request matrix and recipients; none makes model speed, quality, or cost predictable without a measurement.
 
+## Choose a Responses configuration
+
 ```bash
 npx promptfoo@latest init --example openai-responses
 cd openai-responses

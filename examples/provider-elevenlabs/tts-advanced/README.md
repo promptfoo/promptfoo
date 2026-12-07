@@ -1,6 +1,8 @@
 # provider-elevenlabs/tts-advanced (ElevenLabs advanced TTS recipes, archived)
 
-`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not initialize or evaluate that released copy until those acquisition and execution conditions have been reviewed.
+`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not run `npx promptfoo@latest init --example provider-elevenlabs/tts-advanced` or evaluate that released copy until those acquisition and execution conditions have been reviewed.
+
+## Archived advanced TTS workflow
 
 The historical configuration in this directory used pronunciation-rule creation, voice design, voice remixing, and streaming combinations that the current adapter has not verified against a supported first-party ElevenLabs protocol. Do not run it with an API key. Some adapter setup paths can create remote voices or dictionaries before generation fails, leaving billable or persistent vendor-side resources.
 

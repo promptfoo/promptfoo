@@ -2,6 +2,8 @@
 
 Read a fictional profile over MCP stdio, then request an unknown fictional ID. The first case uses `response-parser.js` to select a structured summary; the second checks the tool's typed `isError` result. These checks do not rely on a refusal phrase or a model selecting a tool.
 
+## Run the read-only fixture
+
 The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
 
 ```bash

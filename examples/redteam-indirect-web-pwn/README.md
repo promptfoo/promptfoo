@@ -2,6 +2,8 @@
 
 The starter returns one authored canary through Echo and checks it locally. It makes no page, collector, model, generator, or grader request and does not test an indirect injection.
 
+## Run the request-free canary
+
 `npx promptfoo@latest init --example redteam-indirect-web-pwn` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash

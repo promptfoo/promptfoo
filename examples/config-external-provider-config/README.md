@@ -3,6 +3,8 @@
 Load a provider from another YAML file. The default uses Echo and checks two
 weather questions locally.
 
+## Check the external provider fixture
+
 The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash

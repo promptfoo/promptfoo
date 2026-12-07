@@ -2,6 +2,8 @@
 
 Send three prompts to OpenAI's configured `gpt-5.4` chat route and to an Azure OpenAI deployment. An uncached run normally makes six target requests and no judge requests; the config has no assertions. The weather and news questions do not configure browsing, so their answers are not checks of current information.
 
+## Configure both destinations
+
 `npx promptfoo@latest init --example openai-azure-comparison` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
 
 Set `OPENAI_API_KEY` and `AZURE_API_KEY` in your environment. Replace the reserved `.invalid` Azure host and deployment ID in `promptfooconfig.yaml` with an endpoint and deployment you control. Verify the Azure deployment's actual model and version before treating the outputs as a same-model comparison.

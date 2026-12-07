@@ -2,6 +2,8 @@
 
 Generate four authored responses with an OpenAI target, then send the selected prompt and response to the explicitly selected Replicate Llama Guard moderator. A successful uncached run can make four paid target requests and four separate moderator requests. Replicate model availability and access were not tested against the live service.
 
+## Configure generation and moderation
+
 ```bash
 npx promptfoo@latest init --example provider-replicate/llama-guard-moderation
 cd provider-replicate/llama-guard-moderation

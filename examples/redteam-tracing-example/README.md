@@ -2,6 +2,8 @@
 
 The default, simple, and advanced configurations now run one authored Echo canary each without starting a server or enabling trace feedback. They do not test tracing. Use only trusted configurations and synthetic data. Keep generated suites on hold until an independent review is complete.
 
+## Check the tracing canary
+
 `npx promptfoo@latest init --example redteam-tracing-example` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this starter. After the stated prerequisites, run the [checked-in version](../README.md#run-the-checked-in-version) from the repository root:
 
 ```bash

@@ -2,6 +2,8 @@
 
 Compare answers to eight time-sensitive questions across five search-capable targets. Each answer is sent separately to a search-capable grading provider, which returns a verdict against the supplied rubric. A passing verdict is a model judgment; it does not prove that a search actually ran or that the answer is current or correct.
 
+## Run the search rubric
+
 ```bash
 npx promptfoo@latest init --example eval-search-rubric
 cd eval-search-rubric

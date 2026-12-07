@@ -2,6 +2,8 @@
 
 The two authored questions use the default OpenClaw provider, which can discover gateway URL and authentication from local OpenClaw configuration or overrides. That gateway may be local or remote and can route requests to a model or agent with its own tools and credentials. The bundled config is not a no-network mock.
 
+## Inspect gateway configuration
+
 ```bash
 npx promptfoo@latest init --example provider-openclaw
 cd provider-openclaw

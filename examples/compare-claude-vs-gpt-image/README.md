@@ -2,6 +2,8 @@
 
 A trusted local prompt function formats one authored red PNG for Anthropic Claude Haiku 4.5 and OpenAI GPT-6 Luna. The local assertion requires the exact answer `red`; it checks this simple response, not general image understanding.
 
+## Compare the image-capable routes
+
 Hold `npx promptfoo@latest init --example compare-claude-vs-gpt-image` for release 0.126.0: the released image matrix is not the authored two-target fixture. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash

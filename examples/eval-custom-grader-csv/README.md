@@ -2,6 +2,8 @@
 
 Load four authored CSV rows and check each scripted response against its requested language and source phrase. A French greeting cannot satisfy a pirate row, and a hunger translation need not contain a greeting.
 
+## Check the authored grading fixture
+
 The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

@@ -2,6 +2,8 @@
 
 Send one question to Novita's configured Llama chat model and check locally whether the response contains `Paris`.
 
+## Test the configured Llama route
+
 ```bash
 npx promptfoo@latest init --example provider-novita
 cd provider-novita

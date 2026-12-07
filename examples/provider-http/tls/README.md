@@ -2,6 +2,8 @@
 
 The default and mock configs each run one authored Echo marker check. They make no HTTPS request, do not create certificates, and do not prove mTLS works.
 
+## Run the local Echo controls
+
 `npx promptfoo@latest init --example provider-http/tls` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. With the [source-checkout prerequisites](../../README.md) installed, run the checked-in configuration from the repository root instead.
 
 ```bash

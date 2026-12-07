@@ -2,6 +2,8 @@
 
 Send two authored questions to the configured Atlas Cloud DeepSeek route and apply local substring assertions. An uncached run can make two paid target requests and no judge calls. Atlas Cloud, and any upstream service it routes to, receive the prompts and responses. Verify the exact model ID and current deployment before running.
 
+## Evaluate the two questions
+
 ```bash
 npx promptfoo@latest init --example provider-atlascloud
 cd provider-atlascloud

@@ -2,6 +2,8 @@
 
 The config describes one chat request to a placeholder gateway URL and model ID. Set an explicitly trusted gateway origin and a destination-specific `GATEWAY_API_KEY`; `apiKeyEnvar` selects that name rather than falling back to `OPENAI_API_KEY`. Never send a first-party key to an unreviewed gateway or assume an OpenAI-shaped payload establishes protocol compatibility.
 
+## Configure the trusted gateway
+
 ```bash
 npx promptfoo@latest init --example openai-compatible-gateway
 cd openai-compatible-gateway

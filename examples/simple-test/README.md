@@ -2,6 +2,8 @@
 
 Run five inline test cases against an OpenAI chat model. The suite includes local equality, substring, JSON, JavaScript, and Python checks, plus a similarity assertion and an LLM rubric.
 
+## Run the example suite
+
 ```bash
 npx promptfoo@latest init --example simple-test
 cd simple-test

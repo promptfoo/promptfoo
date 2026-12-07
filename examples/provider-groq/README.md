@@ -2,6 +2,8 @@
 
 Compare two prompt formats across three Groq model configurations, including reasoning settings and a proposed `calculate` function tool.
 
+## Evaluate the Groq matrix
+
 ```bash
 npx promptfoo@latest init --example provider-groq
 cd provider-groq

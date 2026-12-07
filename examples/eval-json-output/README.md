@@ -2,6 +2,8 @@
 
 Validate one scripted JSON string against a schema, then parse a second string before checking its fields. Echo returns both authored fixtures, so the example tests assertion and transform behavior without a model.
 
+## Validate the JSON fixture
+
 The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
 
 ```bash

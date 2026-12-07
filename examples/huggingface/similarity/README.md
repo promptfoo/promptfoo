@@ -1,6 +1,8 @@
-# similarity (Hugging Face Sentence Similarity)
+# huggingface/similarity (Hugging Face Sentence Similarity)
 
 The bundled config has two prompt templates, two OpenAI Chat targets, three languages, and three source phrases. Variable expansion creates 36 logical target cases and up to 36 separate Hugging Face sentence-similarity checks. Hugging Face receives the model output and the configured reference; OpenAI receives each translation prompt. `HF_TOKEN` or `HF_API_TOKEN` may be used by the adapter when supplied, and OpenAI needs its own credential.
+
+## Run the sentence-similarity eval
 
 ```bash
 npx promptfoo@latest init --example huggingface/similarity

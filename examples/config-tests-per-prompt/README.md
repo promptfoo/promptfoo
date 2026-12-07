@@ -2,6 +2,8 @@
 
 Use a test's `prompts` field to select prompt IDs or labels. The bundled configuration defines three prompts, five cases limited to one prompt each, one case selecting two prompts, and one unrestricted case selecting all three. With one Echo target, that expands to ten local evaluation cases. Echo returns the rendered prompt; the assertions check matching words in that prompt, not a model's answer.
 
+## Check prompt-specific cases
+
 ```bash
 npx promptfoo@latest init --example config-tests-per-prompt
 cd config-tests-per-prompt

@@ -2,6 +2,8 @@
 
 Upload one recording you own or have permission to use to ElevenLabs Scribe v2. The example does not provide an authorized recording for this fixture. The local assertion requires a nonblank transcript; it does not measure transcription accuracy.
 
+## Authorize a transcription upload
+
 `npx promptfoo@latest init --example provider-elevenlabs/stt` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Place an authorized WAV at `examples/provider-elevenlabs/stt/audio/user-owned.wav`, then install the [source-checkout prerequisites](../../README.md) and run from the repository root:
 
 ```bash

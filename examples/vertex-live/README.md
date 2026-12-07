@@ -2,6 +2,8 @@
 
 Open two Vertex Live sessions for authored questions and check each returned transcript locally for `Paris` or `Mars`. The config selects `gemini-3.8-live`; set `VERTEX_REGION` to a supported location and verify model availability and project access before attempting a paid run. No model judge is configured.
 
+## Inspect the release and run the checkout
+
 ```bash
 npx promptfoo@latest init --example vertex-live
 ```

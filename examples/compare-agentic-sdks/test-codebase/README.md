@@ -1,4 +1,4 @@
-# test-codebase (Code Review Fixture)
+# compare-agentic-sdks/test-codebase (Code Review Fixture)
 
 This directory contains a fictional Python application for the parent example. It is supplied for local review exercises and is not intended for deployment or real account or payment data.
 

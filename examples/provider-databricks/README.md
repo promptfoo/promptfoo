@@ -2,6 +2,8 @@
 
 The configuration names one placeholder Databricks workspace endpoint and three questions. It can make three hosted target attempts plus up to two model-rubric grading attempts. The creative-writing JavaScript assertion checks only that the answer has at least three nonblank lines; it does not establish a valid haiku.
 
+## Configure the workspace endpoint
+
 ```bash
 npx promptfoo@latest init --example provider-databricks
 cd provider-databricks

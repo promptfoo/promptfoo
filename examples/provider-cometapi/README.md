@@ -2,6 +2,8 @@
 
 Ask GPT-6.1 Terra for three capital cities through CometAPI and compare each answer with the expected city name. The checks run locally and require an exact match.
 
+## Check the capital-city answers
+
 `init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout:
 
 ```bash

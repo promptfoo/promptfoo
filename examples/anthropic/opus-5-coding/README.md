@@ -2,6 +2,8 @@
 
 Grade a review against the React code actually supplied. The component lacks fetch failure handling, but an empty dependency array and an initial array do not establish defects. The rubric separates those facts from context-dependent improvements.
 
+## Evaluate the Opus coding prompt
+
 The published `0.126.0` example predates the reviewed configuration in this checkout. Retrieve the released copy only for separate inspection; do not evaluate it as this version:
 
 ```bash

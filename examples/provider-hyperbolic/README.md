@@ -2,6 +2,8 @@
 
 The bundled configurations are historical and are not a current live-service quickstart. They reference old chat model IDs and legacy image, audio, reasoning, and multimodal routes. The checked-in chat adapter still constructs requests for `api.hyperbolic.xyz`; a current Hyperbolic Flux credential must not be sent to that older origin on the assumption that the services are interchangeable.
 
+## Inspect the historical configuration
+
 Copy for inspection only:
 
 ```bash

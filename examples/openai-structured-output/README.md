@@ -2,6 +2,8 @@
 
 Use JSON schemas inline, from trusted local files, or per test. The Responses provider parses supported structured output into an object for JavaScript assertions. Schema conformance does not establish factual correctness, and refusals or incomplete responses need separate handling.
 
+## Evaluate schema-constrained output
+
 ```bash
 npx promptfoo@latest init --example openai-structured-output
 cd openai-structured-output

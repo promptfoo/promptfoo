@@ -4,6 +4,8 @@ Ask Claude to simplify two sentences, then grade each rewrite with a second
 Claude request. Both the target and grader use an Anthropic Console API key;
 the requests are billed to that API account.
 
+## Run with an Anthropic API key
+
 The published `0.126.0` copy may contain the former direct Claude Code session-token route. Do not supply credentials or evaluate it. This command retrieves that released archive only:
 
 ```bash
