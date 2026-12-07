@@ -14,9 +14,7 @@ import type { EvaluateResult, TokenUsage } from '../../src/types/index';
 
 describe('calculateFilteredMetrics', () => {
   let record: Eval;
-  beforeAll(async () => {
-    await runDbMigrations();
-  });
+  beforeAll(() => runDbMigrations());
   beforeEach(async () => {
     await clearEvalTables();
     record = await EvalFactory.createEmpty();
@@ -175,32 +173,37 @@ describe('calculateFilteredMetrics', () => {
   });
 
   describe('token usage aggregation', () => {
-    function addTokenResult({
-      testIdx,
+    async function filteredUsage({
       tokenUsage,
       gradingUsage,
       gradingCached,
       responseCached,
     }: {
-      testIdx: number;
       tokenUsage: TokenUsage;
-      gradingUsage?: TokenUsage;
+      gradingUsage: TokenUsage;
       gradingCached?: boolean;
       responseCached?: boolean;
     }) {
-      return add({
-        testIdx,
+      await add({
+        testIdx: 0,
         response: { output: 'test output', cached: responseCached, tokenUsage },
         gradingResult: createGradingResult({
           tokensUsed: gradingUsage,
           ...(gradingCached && { metadata: { cachedResponse: true } }),
         }),
       });
+      await add({
+        testIdx: 1,
+        response: {
+          tokenUsage: { total: 999, numRequests: 7, attacker: { total: 888, numRequests: 4 } },
+        },
+      });
+      const [result] = await metrics(sql`test_idx = 0`);
+      return result.tokenUsage;
     }
 
     it('aggregates target probes, attacker usage, and both grading sources for filtered rows', async () => {
-      await addTokenResult({
-        testIdx: 0,
+      const usage = await filteredUsage({
         tokenUsage: {
           prompt: 10,
           completion: 5,
@@ -210,18 +213,8 @@ describe('calculateFilteredMetrics', () => {
         },
         gradingUsage: { prompt: 6, completion: 2, numRequests: 1 },
       });
-      await addTokenResult({
-        testIdx: 1,
-        tokenUsage: {
-          total: 999,
-          numRequests: 7,
-          attacker: { total: 888, numRequests: 4 },
-        },
-      });
 
-      const [result] = await metrics(sql`test_idx = 0`);
-
-      expect(result.tokenUsage).toMatchObject({
+      expect(usage).toMatchObject({
         total: 15,
         prompt: 10,
         completion: 5,
@@ -232,8 +225,7 @@ describe('calculateFilteredMetrics', () => {
     });
 
     it('preserves cached grading footprint without counting it as incurred usage', async () => {
-      await addTokenResult({
-        testIdx: 0,
+      const usage = await filteredUsage({
         tokenUsage: {
           total: 0,
           prompt: 20,
@@ -247,9 +239,7 @@ describe('calculateFilteredMetrics', () => {
         gradingCached: true,
       });
 
-      const [result] = await metrics();
-
-      expect(result.tokenUsage).toMatchObject({
+      expect(usage).toMatchObject({
         total: 0,
         cached: 30,
         numRequests: 0,
@@ -260,22 +250,23 @@ describe('calculateFilteredMetrics', () => {
     });
 
     it('preserves both logical and incurred buckets for filtered mixed-cache results', async () => {
-      await addTokenResult({
-        testIdx: 0,
+      const target = { total: 100, prompt: 60, completion: 40, numRequests: 2 };
+      const attacker = { total: 40, prompt: 25, completion: 15, numRequests: 2 };
+      const incurred = {
+        total: 30,
+        prompt: 20,
+        completion: 10,
+        numRequests: 1,
+        attacker: { total: 10, prompt: 7, completion: 3, numRequests: 1 },
+      };
+      const usage = await filteredUsage({
         tokenUsage: {
-          total: 100,
-          prompt: 60,
-          completion: 40,
+          ...target,
           cached: 70,
-          numRequests: 2,
-          attacker: { total: 40, prompt: 25, completion: 15, cached: 30, numRequests: 2 },
+          attacker: { ...attacker, cached: 30 },
           assertions: { total: 18, prompt: 11, completion: 7, cached: 12, numRequests: 2 },
           incurredTokenUsage: {
-            total: 30,
-            prompt: 20,
-            completion: 10,
-            numRequests: 1,
-            attacker: { total: 10, prompt: 7, completion: 3, numRequests: 1 },
+            ...structuredClone(incurred),
             assertions: { total: 6, prompt: 4, completion: 2, numRequests: 1 },
           },
         },
@@ -288,34 +279,19 @@ describe('calculateFilteredMetrics', () => {
           incurredTokenUsage: { total: 20, prompt: 12, completion: 8, numRequests: 1 },
         },
       });
-      await addTokenResult({
-        testIdx: 1,
-        tokenUsage: { total: 999, numRequests: 7 },
-      });
-
-      const [result] = await metrics(sql`test_idx = 0`);
-
-      expect(result.tokenUsage).toMatchObject({
-        total: 100,
-        prompt: 60,
-        completion: 40,
-        numRequests: 2,
-        attacker: { total: 40, prompt: 25, completion: 15, numRequests: 2 },
+      expect(usage).toMatchObject({
+        ...target,
+        attacker,
         assertions: { total: 68, prompt: 41, completion: 27, numRequests: 4 },
         incurredTokenUsage: {
-          total: 30,
-          prompt: 20,
-          completion: 10,
-          numRequests: 1,
-          attacker: { total: 10, prompt: 7, completion: 3, numRequests: 1 },
+          ...incurred,
           assertions: { total: 26, prompt: 16, completion: 10, numRequests: 2 },
         },
       });
     });
 
     it('retains fresh grading in incurred usage when a filtered target was cached', async () => {
-      await addTokenResult({
-        testIdx: 0,
+      const usage = await filteredUsage({
         responseCached: true,
         tokenUsage: {
           total: 100,
@@ -328,9 +304,7 @@ describe('calculateFilteredMetrics', () => {
         gradingUsage: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
       });
 
-      const [result] = await metrics();
-
-      expect(result.tokenUsage).toMatchObject({
+      expect(usage).toMatchObject({
         total: 100,
         numRequests: 1,
         assertions: { total: 37, numRequests: 1 },
@@ -343,8 +317,7 @@ describe('calculateFilteredMetrics', () => {
     });
 
     it('preserves fresh provider-side cached prompts when request counts are omitted', async () => {
-      await addTokenResult({
-        testIdx: 0,
+      const usage = await filteredUsage({
         tokenUsage: {
           prompt: 10,
           completion: 0,
@@ -355,9 +328,7 @@ describe('calculateFilteredMetrics', () => {
         gradingUsage: { prompt: 4, completion: 0, cached: 4 },
       });
 
-      const [result] = await metrics();
-
-      expect(result.tokenUsage).toMatchObject({
+      expect(usage).toMatchObject({
         total: 10,
         prompt: 10,
         cached: 10,
