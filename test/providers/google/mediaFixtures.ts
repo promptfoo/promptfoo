@@ -86,7 +86,21 @@ export function mockGoogleMedia() {
   }
   const reply = (data: unknown, init?: ResponseInit) =>
     http.mockResolvedValueOnce(Response.json(data, init));
-  return { http, grant, file, body, request, reply };
+  async function expectRequestTimeout(ms: number, call: () => Promise<ProviderResponse>) {
+    mockProcessEnv({ REQUEST_TIMEOUT_MS: String(ms) });
+    const deadline = new AbortController();
+    using timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    http.mockImplementationOnce(async ({ signal }) => {
+      deadline.abort(new DOMException('timed out', 'TimeoutError'));
+      signal.throwIfAborted();
+      throw new Error('Image request did not receive the deadline');
+    });
+    const result = await call();
+    expect(timeout).toHaveBeenCalledWith(ms);
+    expect(http.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(result.error).toMatch(/timeout|timed out/i);
+  }
+  return { http, grant, file, body, request, reply, expectRequestTimeout };
 }
 
 export const bytes = Buffer.from([0, 255, 65, 128]);
@@ -129,11 +143,4 @@ export async function expectOwnedVideo(result: ProviderResponse, mimeType: strin
 
 export async function expectNoAssets() {
   expect(await (await getDb()).select().from(blobAssetsTable)).toEqual([]);
-}
-
-export function stall({ signal }: Request) {
-  return new Promise<Response>((_, reject) => {
-    signal.throwIfAborted();
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-  });
 }
