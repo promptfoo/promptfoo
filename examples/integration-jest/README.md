@@ -2,9 +2,12 @@
 
 Install the Promptfoo package and add two custom test matchers to Jest or Vitest. The default tests use an identical synthetic string and mocked grader failures; they do not call a model or embedding service.
 
+## Run the tests
+
+Start at the root of a [source checkout](../README.md#run-the-checked-in-version). The Jest script enables Node.js VM modules so Jest can load Promptfoo’s ES module dependencies.
+
 ```bash
-npx promptfoo@latest init --example integration-jest
-cd integration-jest
+cd examples/integration-jest
 npm install
 npm test
 # or: npm run test:vitest
