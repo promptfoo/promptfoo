@@ -371,27 +371,6 @@ describe('Bedrock InvokeModel', () => {
   const claudeResponse = (usage: unknown) => ({ content: [{ type: 'text', text: 'ok' }], usage });
 
   describe('native model protocols', () => {
-    it('separates the Claude system instruction from the image and reply in the conversation', async () => {
-      const question = {
-        role: 'user',
-        content: [
-          { type: 'text', text: 'Describe this image.' },
-          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ==' } },
-        ],
-      };
-      const prompt = JSON.stringify([
-        { role: 'system', content: 'You are a helpful assistant.' },
-        question,
-        { role: 'assistant', content: 'A blue boat.' },
-      ]);
-      const params = await request(claude, {}, prompt);
-      expect(params.messages).toEqual([
-        question,
-        { role: 'assistant', content: [{ type: 'text', text: 'A blue boat.' }] },
-      ]);
-      expect(params.system).toEqual([{ type: 'text', text: 'You are a helpful assistant.' }]);
-    });
-
     it.each([
       [{ maxTokens: 256 }, '512', 256],
       [{ max_new_tokens: 128 }, '512', 128],
@@ -994,6 +973,24 @@ describe('Claude InvokeModel parameters', () => {
   const disabled = { type: 'disabled' } as const;
   const adaptive = { type: 'adaptive' } as const;
   const betweenTools = { type: 'between_tools' } as const;
+
+  it('extracts system text and preserves the image and assistant turn', async () => {
+    const message = {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Describe' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ==' } },
+      ],
+    };
+    const reply = { role: 'assistant', content: 'A blue boat.' };
+    const prompt = JSON.stringify([{ role: 'system', content: 'Be concise' }, message, reply]);
+    const { system, messages } = await request(claude, {}, prompt);
+    expect(system).toEqual([{ type: 'text', text: 'Be concise' }]);
+    expect(messages).toEqual([
+      message,
+      { role: 'assistant', content: [{ type: 'text', text: 'A blue boat.' }] },
+    ]);
+  });
 
   it('translates developer messages and tool history like the Messages API', async () => {
     const prompt = JSON.stringify([
