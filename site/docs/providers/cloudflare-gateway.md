@@ -54,20 +54,21 @@ export GROQ_API_KEY=your_groq_key
 
 ### Using BYOK (Bring Your Own Keys)
 
-If you've configured [BYOK in Cloudflare](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), you can omit provider API keys entirely. Cloudflare will use the keys stored in your gateway configuration.
+If you've configured [BYOK in Cloudflare](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), Cloudflare uses the provider key stored in your authenticated gateway when a request carries no provider key. Set `apiKeyRequired: false` and leave the provider key unset, so promptfoo sends only the `cf-aig-authorization` header. If a provider key is set, promptfoo sends it and Cloudflare uses it instead of the stored key.
 
 ```yaml
 providers:
-  # No OPENAI_API_KEY needed - Cloudflare uses stored key
+  # Leave OPENAI_API_KEY unset (including in .env) so Cloudflare uses the stored key
   - id: cloudflare-gateway:openai:gpt-5.2
     config:
       accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
       gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
       cfAigToken: '{{env.CF_AIG_TOKEN}}'
+      apiKeyRequired: false
 ```
 
 :::note
-BYOK works best with OpenAI-compatible providers. Anthropic requires an API key because the SDK mandates it.
+The `anthropic` and `azure-openai` routes always send a provider key, so Cloudflare does not substitute a stored key for them.
 :::
 
 ### Authenticated Gateways
@@ -132,7 +133,7 @@ AWS Bedrock request signing is not implemented by the `cloudflare-gateway` adapt
 
 ### Azure OpenAI Configuration
 
-Azure OpenAI requires additional configuration:
+Set `AZURE_OPENAI_API_KEY`, or name another variable with `apiKeyEnvar`. Promptfoo sends the key only in Azure's `api-key` header. Azure OpenAI also requires these settings:
 
 | Option           | Type   | Description                                       |
 | ---------------- | ------ | ------------------------------------------------- |
