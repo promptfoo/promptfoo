@@ -92,6 +92,7 @@
   "ignoreBinaries": [
     // System tools invoked by package scripts and subprocesses.
     "act",
+    "ffmpeg",
     "go",
     // POSIX utility used by workspace FIFO regression tests.
     "mkfifo",
