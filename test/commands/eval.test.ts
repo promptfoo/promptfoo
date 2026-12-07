@@ -91,7 +91,8 @@ async function parse(...args: string[]) {
   await program.parseAsync(['eval', '--no-table', ...args], { from: 'user' });
 }
 
-async function latest() {
+async function runConfig(...args: string[]) {
+  await parse('-c', ...args);
   const record = await Eval.latest();
   expect.assert(record, 'No persisted evaluation');
   return record;
@@ -104,8 +105,7 @@ describe('eval command', () => {
       tags: { build: 'local', source: 'local', suite: 'smoke' },
       commandLineOptions: { tags: { build: 'default', source: 'default' } },
     });
-    await parse(
-      '-c',
+    const record = await runConfig(
       config,
       '--tag',
       'build=first',
@@ -116,7 +116,7 @@ describe('eval command', () => {
       '--tag',
       'build=last',
     );
-    expect((await latest()).config.tags).toEqual({
+    expect(record.config.tags).toEqual({
       suite: 'smoke',
       source: 'default',
       build: 'last',
@@ -151,8 +151,8 @@ describe('eval command', () => {
 
   it('passes whitespace, newlines and extra separators from --var to the prompt', async () => {
     const config = file('vars.yaml', { ...base, prompts: ['[{{a}}][{{b}}][{{c}}]'] });
-    await parse('-c', config, '--var', 'a=', '--var', 'b= ', '--var', 'c=a=b=c\nend ');
-    expect(await (await latest()).getResults()).toMatchObject([
+    const record = await runConfig(config, '--var', 'a=', '--var', 'b= ', '--var', 'c=a=b=c\nend ');
+    expect(await record.getResults()).toMatchObject([
       { response: { output: '[][ ][a=b=c\nend ]' } },
     ]);
   });
@@ -205,8 +205,7 @@ describe('eval command', () => {
       vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => ({
         output: String(isCacheEnabled()),
       }));
-      await parse('-c', file('config.yaml', { ...base, ...config }), ...args);
-      const record = await latest();
+      const record = await runConfig(file('config.yaml', { ...base, ...config }), ...args);
       expect(record.runtimeOptions?.cache).toBe(enabled);
       expect(await record.getResults()).toMatchObject([{ response: { output: String(enabled) } }]);
       expect(isCacheEnabled()).toBe(enabled);
@@ -226,8 +225,8 @@ describe('eval command', () => {
       ...base,
       tests: [{ assert: [{ type: 'javascript', value: 'true' }] }],
     });
-    await parse('-c', config, '--safe-mode');
-    expect(await (await latest()).getResults()).toMatchObject([
+    const record = await runConfig(config, '--safe-mode');
+    expect(await record.getResults()).toMatchObject([
       { success: false, error: expect.stringContaining('safe mode') },
     ]);
   });
@@ -254,8 +253,7 @@ describe('eval command', () => {
       prompts: ['{{first}} {{last}}'],
       defaultTest: 'file://defaults.yaml',
     });
-    await parse('-c', config, '--grader', 'echo', '--var', 'last=new');
-    const record = await latest();
+    const record = await runConfig(config, '--grader', 'echo', '--var', 'last=new');
     expect(record.config.defaultTest).toMatchObject({ options: { provider: 'echo' } });
     expect(await record.getResults()).toMatchObject([
       {
@@ -491,8 +489,8 @@ describe('config sources', () => {
     mkdirSync(empty);
     const warn = vi.spyOn(logger, 'warn');
     const fetch = vi.spyOn(cloud, 'getEvalConfigFromCloud');
-    await parse('-c', start, middle, empty, end);
-    expect((await latest()).config.metadata).toEqual({ first: 1, middle: 2, last: 3 });
+    const record = await runConfig(start, middle, empty, end);
+    expect(record.config.metadata).toEqual({ first: 1, middle: 2, last: 3 });
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining(`No configuration file found in directory: ${empty}`),
     );
@@ -536,8 +534,7 @@ describe('config sources', () => {
     file('scalar/exact.yaml', { description: 'final', config: [{}], tests: 'file://nested.yaml' });
     const scalar = file('scalar/config.yaml', { prompts: [], scenarios: 'file://exact.yaml' });
 
-    await parse('-c', ...paths, scalar);
-    const record = await latest();
+    const record = await runConfig(...paths, scalar);
     const outputs = (await record.getResults()).map((r) => r.response?.output);
     expect(outputs.splice(0, 2)).toEqual(['second top first', 'second top second']);
     for (const name of ['first', 'second']) {
@@ -1596,8 +1593,7 @@ it('saves CLI variable overrides and preserves other default values for replay',
     prompts: ['{{word}}'],
     defaultTest: { vars: { word: 'amber', style: 'plain' }, options: { prefix: 'Card ' } },
   });
-  await parse('-c', config, '--var', 'word=blue');
-  const saved = await latest();
+  const saved = await runConfig(config, '--var', 'word=blue');
   expect(saved.config.defaultTest).toMatchObject({
     vars: { word: 'blue', style: 'plain' },
     options: { prefix: 'Card ' },
