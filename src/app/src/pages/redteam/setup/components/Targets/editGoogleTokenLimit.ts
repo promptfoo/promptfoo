@@ -12,6 +12,7 @@ export interface TokenLimit {
   fields: readonly string[];
   value: number | string | null | undefined;
   googleStyle?: LimitStyle;
+  claudeStyle?: boolean;
 }
 
 /** Identify where each Google text adapter reads the native maxOutputTokens field. */
@@ -78,7 +79,13 @@ export function resolveGoogleTokenLimit(id: string, config?: Config): TokenLimit
     return {
       key: 'max_tokens',
       fields: ['max_tokens', 'maxOutputTokens'],
-      value: config?.max_tokens ?? config?.maxOutputTokens,
+      // Vertex Claude treats a zero cap as unset and reads the nested value first.
+      value:
+        config?.generationConfig?.maxOutputTokens ||
+        config?.max_tokens ||
+        config?.maxOutputTokens ||
+        undefined,
+      claudeStyle: true,
     };
   }
   if (!googleStyle) {

@@ -218,7 +218,10 @@ const FoundationModelConfiguration = ({
   );
   const useVertexHost = providerType === 'vertex' && limit.googleStyle !== 'interactions';
   const { apiHost, apiBaseUrl } = selectedTarget.config ?? {};
-  const usesHostAlias = limit.googleStyle && apiHost && (providerType !== 'vertex' || !apiBaseUrl);
+  const usesVertexEndpoint =
+    providerType === 'vertex' ||
+    (limit.googleStyle === 'interactions' && selectedTarget.config?.vertexai);
+  const usesHostAlias = limit.googleStyle && apiHost && (!usesVertexEndpoint || !apiBaseUrl);
   const hostUrl = /^https?:\/\//i.test(apiHost) ? apiHost : `https://${apiHost}`;
   const baseUrl = usesHostAlias ? hostUrl : apiBaseUrl;
   const lastEditedTarget = useRef<{ id: string; providerType: string } | undefined>(undefined);
@@ -289,6 +292,8 @@ const FoundationModelConfiguration = ({
   const needsTokenMigration = (destination: TokenLimit) =>
     limit.key !== destination.key ||
     limit.googleStyle !== destination.googleStyle ||
+    (destination.claudeStyle &&
+      selectedTarget.config?.generationConfig?.maxOutputTokens !== undefined) ||
     [...limit.fields, ...destination.fields].some(
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
     );
@@ -305,6 +310,10 @@ const FoundationModelConfiguration = ({
         : { ...selectedTarget.config };
     for (const field of [...limit.fields, ...fields]) {
       delete config[field];
+    }
+    if (destination.claudeStyle && config.generationConfig?.maxOutputTokens !== undefined) {
+      const { maxOutputTokens: _nestedCap, ...generationConfig } = config.generationConfig;
+      config.generationConfig = generationConfig;
     }
     updateCustomTarget(
       'config',
