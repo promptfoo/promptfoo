@@ -3,6 +3,7 @@ import {
   accumulateAssertionTokenUsage,
   accumulateAttackerTokenUsage,
   accumulateGradingRequest,
+  accumulateGradingResponseTokenUsage,
   accumulateResponseTokenUsage,
   accumulateTokenUsage,
   createEmptyAssertions,
@@ -289,6 +290,19 @@ describe('tokenUsageUtils', () => {
       });
       accumulateAttackerTokenUsage(split, structuredClone(response));
       expect(split.incurredTokenUsage?.attacker).toMatchObject(fresh);
+    });
+  });
+
+  it('counts one grading task with zero incurred usage when the response reports all tokens cached', () => {
+    const target = createEmptyTokenUsage();
+
+    accumulateGradingResponseTokenUsage(target, {
+      tokenUsage: { total: 40, cached: 40, numRequests: 0 },
+    });
+
+    expect(target).toMatchObject({
+      assertions: { total: 40, cached: 40, numRequests: 1 },
+      incurredTokenUsage: { assertions: { total: 0, numRequests: 0 } },
     });
   });
 
