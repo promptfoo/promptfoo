@@ -4,6 +4,8 @@ import path from 'path';
 
 import { z } from 'zod';
 import cliState from '../cliState';
+import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
+import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { renderVarsInObject } from '../util/render';
 import {
   CodexAppServerConfigSchema,
@@ -659,6 +661,14 @@ export class OpenInterpreterProvider implements ApiProvider {
         },
       };
     } catch (error) {
+      const signal = callOptions?.abortSignal;
+      if (
+        getProviderCallExecutionContext()?.onTargetResponse &&
+        signal &&
+        isCallerAbortError(error, signal, { requireReasonMatch: true })
+      ) {
+        throw getCallerAbortError(signal);
+      }
       return { error: error instanceof Error ? error.message : String(error) };
     } finally {
       if (temporaryWorkspace) {

@@ -7,8 +7,11 @@ import { PassThrough } from 'stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { loadApiProvider } from '../../src/providers/index';
+import { OpenAICodexAppServerProvider } from '../../src/providers/openai/codex-app-server';
 import { OpenInterpreterProvider } from '../../src/providers/openinterpreter';
 import { providerRegistry } from '../../src/providers/providerRegistry';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
+import { getCallerAbortError } from '../../src/util/fetch/requestSignal';
 import { mockProcessEnv } from '../util/utils';
 import { waitForMessage } from './appServerTestUtils';
 
@@ -1567,6 +1570,66 @@ describe('OpenInterpreterProvider', () => {
     });
     expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
   });
+
+  it.each(['Error', 'TimeoutError', 'AbortError'])(
+    'preserves an independent delegate %s during concurrent caller cancellation',
+    async (name) => {
+      const provider = new OpenInterpreterProvider();
+      const controller = new AbortController();
+      const failure = Object.assign(new Error('independent delegate failure'), { name });
+      const onTargetResponse = vi.fn();
+      let workspace: string | undefined;
+      vi.spyOn(OpenAICodexAppServerProvider.prototype, 'callApi').mockImplementationOnce(
+        async (_prompt, context) => {
+          workspace = context?.prompt.config?.working_dir as string;
+          expect(fs.existsSync(workspace)).toBe(true);
+          controller.abort(new Error('concurrent caller cancellation'));
+          throw failure;
+        },
+      );
+
+      await expect(
+        withProviderCallExecutionContext({ onTargetResponse }, () =>
+          provider.callApi('hello', undefined, { abortSignal: controller.signal }),
+        ),
+      ).resolves.toEqual({ error: failure.message });
+      expect(onTargetResponse).not.toHaveBeenCalled();
+      expect(workspace).toBeDefined();
+      expect(fs.existsSync(workspace!)).toBe(false);
+    },
+  );
+
+  it.each(['standalone', 'active caller'] as const)(
+    'preserves the delegate error contract for an %s call',
+    async (mode) => {
+      const provider = new OpenInterpreterProvider();
+      const controller = new AbortController();
+      const reason = new Error('delegate request stopped');
+      const onTargetResponse = vi.fn();
+      let workspace: string | undefined;
+      vi.spyOn(OpenAICodexAppServerProvider.prototype, 'callApi').mockImplementationOnce(
+        async (_prompt, context) => {
+          workspace = context?.prompt.config?.working_dir as string;
+          expect(fs.existsSync(workspace)).toBe(true);
+          if (mode === 'standalone') {
+            controller.abort(reason);
+            throw getCallerAbortError(controller.signal);
+          }
+          throw Object.assign(new Error(reason.message), { name: 'AbortError' });
+        },
+      );
+      const call = () => provider.callApi('hello', undefined, { abortSignal: controller.signal });
+
+      await expect(
+        mode === 'standalone'
+          ? call()
+          : withProviderCallExecutionContext({ onTargetResponse }, call),
+      ).resolves.toEqual({ error: reason.message });
+      expect(onTargetResponse).not.toHaveBeenCalled();
+      expect(workspace).toBeDefined();
+      expect(fs.existsSync(workspace!)).toBe(false);
+    },
+  );
 
   it('fails closed and cleans up when an upstream JSON-RPC message is oversized', async () => {
     mockProcessEnv({ OPENAI_API_KEY: undefined });
