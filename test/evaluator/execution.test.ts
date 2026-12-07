@@ -14,6 +14,7 @@ import logger from '../../src/logger';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { EchoProvider } from '../../src/providers/echo';
+import { PromptfooSimulatedUserProvider } from '../../src/providers/promptfoo';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import { callTargetProvider } from '../../src/redteam/providers/shared';
@@ -1891,6 +1892,98 @@ describeEvaluator('evaluator execution control', () => {
     await evaluate(suite, record, { maxConcurrency: 1 });
     expect(target.callApi).toHaveBeenCalledOnce();
     expect(strategy.callApi).toHaveBeenCalledOnce();
+  });
+
+  it('retains earlier simulated-user targets when pausing an in-flight target request', async () => {
+    const controller = new AbortController();
+    const reason = new Error('pause during the next target request');
+    const targetStarted = createDeferred<void>();
+    const target: ApiProvider = {
+      id: () => 'simulated-user-in-flight-target',
+      callApi: vi
+        .fn<ApiProvider['callApi']>()
+        .mockResolvedValueOnce({
+          output: 'completed first target',
+          cost: 0.25,
+          tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
+        })
+        .mockImplementationOnce(async (_prompt, _context, options) => {
+          const signal = options?.abortSignal;
+          if (!signal) {
+            throw new Error('Expected target cancellation signal');
+          }
+          targetStarted.resolve();
+          return new Promise<ProviderResponse>((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => reject(new DOMException('target invocation aborted', 'AbortError')),
+              { once: true },
+            );
+          });
+        }),
+    };
+    const simulation = new SimulatedUser({
+      config: {
+        maxTurns: 1,
+        initialMessages: [{ role: 'user', content: 'seeded question' }],
+      },
+    });
+    const strategy: ApiProvider = {
+      id: () => 'simulated-user-in-flight-pause-fixture',
+      callApi: vi
+        .fn<ApiProvider['callApi']>()
+        .mockImplementation(async (prompt, context, options) => {
+          if (!context) {
+            throw new Error('Expected evaluation context');
+          }
+          return simulation.callApi(prompt, { ...context, originalProvider: target }, options);
+        }),
+    };
+    const suite: TestSuite = {
+      providers: [strategy],
+      prompts: [toPrompt('simulation fixture')],
+      tests: [{}],
+    };
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    const userCall = vi
+      .spyOn(PromptfooSimulatedUserProvider.prototype, 'callApi')
+      .mockResolvedValue({ output: 'follow-up question' });
+    const pending = evaluate(suite, record, {
+      maxConcurrency: 1,
+      pauseSignal: controller.signal,
+    });
+
+    try {
+      await targetStarted.promise;
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      controller.abort(reason);
+      await pending;
+
+      const rows = await record.getResults();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        cost: 0.25,
+        success: false,
+        failureReason: ResultFailureReason.ERROR,
+        response: {
+          output: 'completed first target',
+          tokenUsage: { total: 5, numRequests: 1 },
+          metadata: { interruptedStrategy: true },
+        },
+      });
+      expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+      expect(userCall).toHaveBeenCalledOnce();
+
+      cliState.resume = true;
+      await evaluate(suite, record, { maxConcurrency: 1 });
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      expect(strategy.callApi).toHaveBeenCalledOnce();
+      expect(userCall).toHaveBeenCalledOnce();
+    } finally {
+      controller.abort(reason);
+      userCall.mockRestore();
+      await pending;
+    }
   });
 
   it('leaves a retried call resumable when CLI pause interrupts its next attempt', async () => {

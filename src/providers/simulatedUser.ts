@@ -1,6 +1,7 @@
 import logger, { isDebugEnabled } from '../logger';
 import { getSessionId } from '../redteam/util';
 import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
+import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { maybeLoadConfigFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
@@ -278,9 +279,19 @@ export class SimulatedUser implements ApiProvider {
 
     logger.debug(`[SimulatedUser] Sending message to target provider: ${targetPrompt}`);
 
-    const response = abortSignal
-      ? await targetProvider.callApi(targetPrompt, context, { abortSignal })
-      : await targetProvider.callApi(targetPrompt, context);
+    let response: ProviderResponse;
+    try {
+      response = abortSignal
+        ? await targetProvider.callApi(targetPrompt, context, { abortSignal })
+        : await targetProvider.callApi(targetPrompt, context);
+    } catch (error) {
+      // Some targets create a fresh abort error. Keep the caller's reason linked
+      // so a CLI pause can retain responses from earlier completed turns.
+      if (abortSignal && isCallerAbortError(error, abortSignal)) {
+        throw getCallerAbortError(abortSignal);
+      }
+      throw error;
+    }
     // The evaluator must retain completed work if a pause interrupts the delay
     // or the next turn, so resuming cannot repeat billed/stateful target calls.
     getProviderCallExecutionContext()?.onTargetResponse?.(targetPrompt, response);

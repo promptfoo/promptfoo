@@ -190,6 +190,67 @@ describe('simulated-user cancellation', () => {
     expect(target.callApi).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    {
+      name: 'AbortError',
+      createError: () => new DOMException('target invocation aborted', 'AbortError'),
+    },
+    {
+      name: 'AbortException',
+      createError: () =>
+        Object.assign(new Error('target invocation aborted'), { name: 'AbortException' }),
+    },
+  ])('links an in-flight target $name to the caller reason', async ({ createError }) => {
+    const { target, provider, context } = setup();
+    const controller = new AbortController();
+    const reason = new Error('pause the target request');
+    target.callApi.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw createError();
+    });
+
+    const error = await provider
+      .callApi('start', context, { abortSignal: controller.signal })
+      .catch((error) => error);
+
+    expect(error.name).toBe('AbortError');
+    expect(error.cause).toBe(reason);
+    expect(target.callApi).toHaveBeenCalledTimes(1);
+    expect(userCall).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: 'provider failure', createError: () => new Error('independent target failure') },
+    {
+      name: 'timeout',
+      createError: () => new DOMException('independent target deadline', 'TimeoutError'),
+    },
+  ])('preserves an independent target $name after caller cancellation', async ({ createError }) => {
+    const { target, provider, context } = setup();
+    const controller = new AbortController();
+    const failure = createError();
+    target.callApi.mockImplementationOnce(async () => {
+      controller.abort(new Error('concurrent caller pause'));
+      throw failure;
+    });
+
+    await expect(
+      provider.callApi('start', context, { abortSignal: controller.signal }),
+    ).rejects.toBe(failure);
+  });
+
+  it('preserves a target AbortError when the caller has not cancelled', async () => {
+    const { target, provider, context } = setup();
+    const controller = new AbortController();
+    const failure = new DOMException('independent target abort', 'AbortError');
+    target.callApi.mockRejectedValueOnce(failure);
+
+    await expect(
+      provider.callApi('start', context, { abortSignal: controller.signal }),
+    ).rejects.toBe(failure);
+    expect(controller.signal.aborted).toBe(false);
+  });
+
   it('preserves the legacy participant call shapes when there is no cancellation signal', async () => {
     const { target, provider, context } = setup();
     const result = await provider.callApi('start', context);
