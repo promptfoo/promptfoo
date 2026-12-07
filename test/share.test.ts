@@ -1,6 +1,6 @@
 import input from '@inquirer/input';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { storeBlob } from '../src/blobs';
+import * as blobs from '../src/blobs';
 import * as envars from '../src/envars';
 import { setUserEmail } from '../src/globalConfig/accounts';
 import { cloudConfig } from '../src/globalConfig/cloud';
@@ -35,7 +35,7 @@ const blobUrl = api + '/api/blobs';
 const link = 'https://promptfoo.app/eval/remote';
 
 function storeImage(text: string, evalId = 'local') {
-  return storeBlob(Buffer.from(text), 'image/png', { evalId, kind: 'image' });
+  return blobs.storeBlob(Buffer.from(text), 'image/png', { evalId, kind: 'image' });
 }
 
 const savedTrace = {
@@ -185,7 +185,7 @@ it.each(['preset@example.com', null])(
 
 async function restrictedMedia() {
   const copied = await storeImage('another image', 'other');
-  const unclassified = await storeBlob(Buffer.from('unclassified'), 'audio/ogg', {
+  const unclassified = await blobs.storeBlob(Buffer.from('unclassified'), 'audio/ogg', {
     evalId: 'local',
   });
   return [copied.ref.uri, unclassified.ref.uri];
@@ -196,7 +196,7 @@ it('uploads repeated media once per distinct coordinate and shares it again unde
   cloudConfig.setAuthHeaderName('Authorization');
   vi.stubEnv('PROMPTFOO_SHARE_CHUNK_SIZE', '2');
   const store = await prepareBlobStore();
-  const { ref } = await storeBlob(Buffer.from('clip'), 'audio/ogg', {
+  const { ref } = await blobs.storeBlob(Buffer.from('clip'), 'audio/ogg', {
     evalId: 'local',
     kind: 'audio',
   });
@@ -273,7 +273,7 @@ it('waits for cloud media with the remote row coordinates on a manual share', as
 
 it('inlines imported audio and preserves explicit bytes and copied references', async () => {
   const store = await prepareBlobStore();
-  const { ref } = await storeBlob(Buffer.from('clip'), 'audio/ogg', {
+  const { ref } = await blobs.storeBlob(Buffer.from('clip'), 'audio/ogg', {
     evalId: 'local',
     location: 'import',
   });
@@ -305,13 +305,17 @@ it('inlines imported audio and preserves explicit bytes and copied references', 
   expect(send).toHaveBeenCalledTimes(2);
 });
 
-it('reports each failed cloud media upload while sharing the complete row', async () => {
+it('shares the complete row and reports each failed blob lookup or upload', async () => {
   useCloud();
   const store = await prepareBlobStore();
-  const names = ['ok', 'missing', 'unsupported', 'unavailable', 'invalid', 'lost'];
+  const names = ['ok', 'missing', 'locked', 'unsupported', 'unavailable', 'invalid', 'lost'];
   const refs = await Promise.all(names.map(async (name) => (await storeImage(name)).ref));
-  const [ok, missing] = refs;
+  const [ok, missing, locked] = refs;
   await store.deleteByHash(missing.hash);
+  const lookup = blobs.getShareAuthorizedBlob;
+  vi.spyOn(blobs, 'getShareAuthorizedBlob').mockImplementation((hash, evalId) =>
+    hash === locked.hash ? Promise.reject(new Error('db locked')) : lookup(hash, evalId),
+  );
   const media = refs.map((ref) => ref.uri);
   rows([{ response: { output: media } }]);
   const attempts: string[] = [];
@@ -340,7 +344,7 @@ it('reports each failed cloud media upload while sharing the complete row', asyn
       expect.objectContaining({ evalId: 'remote', hash: ref.hash }),
     );
   }
-  expect(warn).toHaveBeenCalledWith(expect.stringContaining('5 of 6'));
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('6 of 7'));
 });
 
 describe('privacy of the shared snapshot and result rows', () => {
