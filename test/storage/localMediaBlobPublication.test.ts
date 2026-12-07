@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import * as timers from 'node:timers/promises';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FilesystemBlobStorageProvider } from '../../src/blobs/filesystemProvider';
@@ -9,11 +10,7 @@ import { LocalFileSystemProvider } from '../../src/storage/localFileSystemProvid
 import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
 
 vi.mock('node:fs/promises', async (load) => ({ ...(await load<typeof fs>()) }));
-// Route the promise timer through Vitest's clock so a lock can expire mid-publication.
-vi.mock('node:timers/promises', async (load) => ({
-  ...(await load<typeof import('node:timers/promises')>()),
-  setTimeout: (ms: number) => vi.advanceTimersByTimeAsync(ms),
-}));
+vi.mock('node:timers/promises', async (load) => ({ ...(await load<typeof timers>()) }));
 
 const { rename, writeFile } = fs;
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -160,8 +157,11 @@ it('repairs the fallback MIME left by a rejected sidecar rename', async () => {
 
 function startClock(platform: string) {
   Object.defineProperty(process, 'platform', { value: platform });
-  vi.useFakeTimers({ now: 0, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-  vi.setTimerTickMode('nextTimerAsync');
+  vi.useFakeTimers({ now: 0, toFake: ['Date'] });
+  vi.spyOn(timers, 'setTimeout').mockImplementation(async (ms = 1, value) => {
+    vi.advanceTimersByTime(ms);
+    return value;
+  });
 }
 
 function windowsDestination(stage: string) {
