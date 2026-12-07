@@ -80,7 +80,7 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { ProviderOptions } from '../../types/providers';
-import type { McpToolCallEntry } from '../mcp/types';
+import type { MCPToolResult, McpToolCallEntry } from '../mcp/types';
 import type { OpenAiBillingConfig, OpenAiChatConfig, OpenAiRequestBody } from './config';
 import type { ReasoningEffort } from './types';
 
@@ -1266,7 +1266,10 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         (config.functionToolCallbacks || this.mcpClient)
       ) {
         const results: string[] = [];
-        const callbackResponse = (outputs: string[]): ProviderResponse => ({
+        const callbackResponse = (
+          outputs: string[],
+          toolCalls: McpToolCallEntry[] = mcpToolCalls,
+        ): ProviderResponse => ({
           output: outputs.join('\n'),
           tokenUsage: getTokenUsage(data, cached),
           cached,
@@ -1278,7 +1281,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           metadata: {
             ...providerMetadata,
             http: { status, statusText, headers: responseHeaders ?? {} },
-            ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
+            ...(toolCalls.length > 0 && { toolCalls }),
           },
         });
         let hasSuccessfulCallback = false;
@@ -1304,6 +1307,35 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                   functionName,
                   parsedArgs,
                   callApiOptions?.abortSignal,
+                  ...(onCompletedTarget
+                    ? [
+                        (result: MCPToolResult) => {
+                          const completedCount = results.length;
+                          const completedToolCount = mcpToolCalls.length;
+                          const isError = isMcpErrorResult(result);
+                          const content = isError
+                            ? getMcpErrorMessage(result)
+                            : normalizeMcpToolContent(result.content);
+                          completedCallbackResponse = () =>
+                            callbackResponse(
+                              [
+                                ...results.slice(0, completedCount),
+                                `MCP Tool ${isError ? 'Error' : 'Result'} (${functionName}): ${content}`,
+                              ],
+                              [
+                                ...mcpToolCalls.slice(0, completedToolCount),
+                                {
+                                  id: toolCallId,
+                                  name: functionName,
+                                  input: parsedArgs,
+                                  output: content,
+                                  is_error: isError,
+                                },
+                              ],
+                            );
+                        },
+                      ]
+                    : []),
                 );
 
                 if (isMcpErrorResult(mcpResult)) {

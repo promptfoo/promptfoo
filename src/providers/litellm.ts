@@ -1,3 +1,7 @@
+import {
+  getProviderCallExecutionContext,
+  withTargetProviderCall,
+} from '../scheduler/providerCallExecutionContext';
 import { resolveProviderCreatorInput } from './creator';
 import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
@@ -77,7 +81,12 @@ abstract class LiteLLMProviderWrapper implements ApiProvider {
       this.providerType === 'chat'
         ? (context?.prompt?.config?.headers ?? this.config.headers)
         : this.config.headers;
-    return this.withAuthHint(await this.provider.callApi(prompt, context, options), headers);
+    const call = () => this.provider.callApi(prompt, context, options);
+    // Forward only this target invocation through the transparent adapter.
+    const response = await (getProviderCallExecutionContext()?.targetProvider === this
+      ? withTargetProviderCall(this.provider, call)
+      : call());
+    return this.withAuthHint(response, headers);
   }
 
   protected withAuthHint<T extends { error?: string }>(
