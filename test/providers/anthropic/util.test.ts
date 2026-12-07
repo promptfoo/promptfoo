@@ -4,6 +4,7 @@ import {
   calculateAnthropicCost,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
+  getRefusalDetails,
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isClaudeHaiku55Model,
@@ -254,6 +255,21 @@ describe('Anthropic utilities', () => {
       prompt: 160,
       completion: 50,
       completionDetails: { cacheReadInputTokens: 0, cacheCreationInputTokens: 60 },
+    });
+  });
+
+  describe('getRefusalDetails', () => {
+    it('reports the refusal category when the classifier omits its explanation', () => {
+      const message = {
+        stop_reason: 'refusal',
+        stop_details: {
+          type: 'refusal',
+          category: 'bio',
+          explanation: null,
+        },
+      } as Parameters<typeof getRefusalDetails>[0];
+      const result = getRefusalDetails(message);
+      expect(result).toContain('category: bio');
     });
   });
 

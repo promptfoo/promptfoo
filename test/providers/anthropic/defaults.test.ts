@@ -1,4 +1,4 @@
-import { aroundEach, expect, it } from 'vitest';
+import { aroundEach, describe, expect, it } from 'vitest';
 import cliState from '../../../src/cliState';
 import { AnthropicLlmRubricProvider } from '../../../src/providers/anthropic/defaults';
 import { getDefaultProviders } from '../../../src/providers/defaults';
@@ -79,6 +79,17 @@ it.each([
         expect(request().headers.get('x-api-key')).toBe(key);
         const body = await request().json();
         expect(body.model).toBe(model);
+        if (rubric) {
+          expect(body).toMatchObject({
+            tool_choice: { type: 'tool', name: 'grade_output' },
+            tools: [
+              {
+                name: 'grade_output',
+                input_schema: { required: expect.arrayContaining(['pass', 'score', 'reason']) },
+              },
+            ],
+          });
+        }
         if (role === 'webSearchProvider') {
           expect(body.tools).toContainEqual(expect.objectContaining({ name: 'web_search' }));
         }
@@ -87,23 +98,26 @@ it.each([
   },
 );
 
-it('extracts a forced grade beside thinking and redacted blocks when thinking is visible', async () => {
-  const p = new AnthropicLlmRubricProvider(model, {
-    config: { apiKey: 'test-key', showThinking: true },
-  });
-  reply(graded);
-  expect((await p.callApi('Grade this output')).output).toEqual(grade);
-  expect(await request().json()).toMatchObject({
-    model,
-    tool_choice: { type: 'tool', name: 'grade_output' },
-    tools: [
-      {
-        name: 'grade_output',
-        input_schema: { required: expect.arrayContaining(['pass', 'score', 'reason']) },
+describe.each([false, true])(
+  'forced grader verdicts with thinking and redacted blocks (stream=%s)',
+  (stream) => {
+    it.each([undefined, true])(
+      'should parse grades with thinking blocks when showThinking is %s',
+      async (showThinking) => {
+        const provider = new AnthropicLlmRubricProvider(model, {
+          config: { apiKey: 'test-key', showThinking, stream },
+        });
+        const create = send.mockResolvedValueOnce(
+          stream ? streamed(graded) : Response.json(graded),
+        );
+
+        const result = await provider.callApi('Grade this output');
+        expect(result.output).toEqual(grade);
+        expect(create).toHaveBeenCalledOnce();
       },
-    ],
-  });
-});
+    );
+  },
+);
 
 it.each([
   ['Invalid JSON', {}, 'invalid JSON'],
