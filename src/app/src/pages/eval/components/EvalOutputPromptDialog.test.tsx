@@ -159,6 +159,14 @@ it('uses the supplied cloud destination and replaces existing filters with the p
   ]);
 });
 
+it('closes the drawer when a metadata filter is clicked without filter callbacks', async () => {
+  const onClose = vi.fn();
+  renderWithProviders(drawer({ metadata: { policyName: 'Safety' }, onClose }));
+  await userEvent.click(tab('Metadata'));
+  await userEvent.click(button('Filter by policyName'));
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
 it('distinguishes an unavailable replay from a provider error and permits retrying', async () => {
   const user = userEvent.setup();
   const props = { provider: 'echo', evaluationId: 'eval' };
