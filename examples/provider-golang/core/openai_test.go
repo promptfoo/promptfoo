@@ -42,8 +42,13 @@ func TestCreateCompletion(t *testing.T) {
 			if err != nil || output != "Hello" {
 				t.Fatalf("output=%q error=%v", output, err)
 			}
-			if actualEffort := <-efforts; actualEffort != effort {
-				t.Errorf("effort=%q, want %q", actualEffort, effort)
+			select {
+			case actualEffort := <-efforts:
+				if actualEffort != effort {
+					t.Errorf("effort=%q, want %q", actualEffort, effort)
+				}
+			default:
+				t.Errorf("missing completion request for effort %q", effort)
 			}
 		})
 	}
