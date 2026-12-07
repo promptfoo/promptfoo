@@ -2059,11 +2059,12 @@ describe('AnthropicMessagesProvider', () => {
 
         expect(result.cost).toBeCloseTo(cost, 10);
         expect(result.output).toBe('');
-        if (category === null) {
-          expect(result.guardrails?.reason).toBe('Content refused by Anthropic safety filters');
-        } else {
-          expect(result.guardrails?.reason).toContain('category: ' + category);
-        }
+        const suffix = category === null ? '' : ' — category: ' + category;
+        expect(result.guardrails).toEqual({
+          flagged: true,
+          reason: 'Content refused by Anthropic safety filters' + suffix,
+        });
+        expect(result.isRefusal).toBe(true);
         expect(result.finishReason).toBe('content_filter');
         expect(result.tokenUsage?.prompt).toBe(1000);
       },

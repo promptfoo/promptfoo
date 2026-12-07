@@ -306,17 +306,11 @@ describe('Anthropic utilities', () => {
     });
   });
 
-  it.each([
-    [undefined, 'Content refused by Anthropic safety filters'],
-    [
-      { type: 'refusal', category: 'bio', explanation: null },
-      'Content refused by Anthropic safety filters — category: bio',
-    ],
-  ] as const)('flags a refusal with stop details %j', (stop_details, reason) => {
-    expect(getRefusalDetails({ stop_reason: 'refusal', stop_details })).toEqual({
+  it('flags a refusal without stop_details', () => {
+    expect(getRefusalDetails({ stop_reason: 'refusal' })).toEqual({
       finishReason: 'content_filter',
       isRefusal: true,
-      guardrails: { flagged: true, reason },
+      guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
     });
   });
 
