@@ -43,7 +43,7 @@ Promptfoo normalizes some structured safety signals in built-in providers. Suppo
 | Google Vertex AI                                                              | Prompt block reasons, including Model Armor input blocks                            | Candidate safety finishes return errors outside red-team mode; output `MODEL_ARMOR` also returns an error.       |
 | OpenAI Chat Completions and shorthand IDs migrated from Chat to Responses     | `invalid_prompt`, structured refusals, and output stopped due to a `content_filter` | For explicit Responses and IDs that already used Responses, check `isRefusal`.                                   |
 | OpenRouter and Snowflake Cortex                                               | Structured `message.refusal` and `finish_reason: content_filter`                    | Other OpenAI-compatible providers are not normalized.                                                            |
-| Anthropic Messages                                                            | Structured classifier refusals that include refusal details                         | Ordinary refusal text and input-validation errors are separate response paths.                                   |
+| Anthropic Messages (including Vertex Claude and Bedrock Claude InvokeModel)   | Classifier refusals with `stop_reason: refusal`                                     | Optional refusal details supply the category and explanation.                                                    |
 
 For provider-specific configuration, see [AWS Bedrock](/docs/providers/aws-bedrock#guardrails), [Azure OpenAI](/docs/providers/azure), [Google Vertex AI](/docs/providers/vertex#model-armor-integration), and [Google Cloud Model Armor](/docs/guides/google-cloud-model-armor).
 
