@@ -269,6 +269,9 @@ The conversation will automatically stop when:
 - The `maxTurns` limit is reached
 - The simulated user includes `###STOP###` anywhere in its message
 - An error occurs during the conversation
+- The evaluation's cancellation signal is aborted
+
+Cancellation is forwarded to both the simulated-user request and the target provider. It also interrupts any configured target delay and prevents starting another turn. Custom target providers must honor the `abortSignal` call option to interrupt an in-flight request.
 
 Promptfoo checks for `###STOP###` before sending the simulated user's message to the target. You can include instructions such as "say `###STOP###` once the booking is confirmed." The marker has no effect in the target's own response.
 
