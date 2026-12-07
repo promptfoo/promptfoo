@@ -19,11 +19,14 @@ function getAssertionRegex(): RegExp {
       .sort((a, b) => b.length - a.length)
       .join('|');
     _assertionRegex = new RegExp(
-      `^(not-)?(${assertionTypesRegex})(?:\\((\\d+(?:\\.\\d+)?)\\))?(?::([\\s\\S]*))?$`,
+      `^(not-)?(${assertionTypesRegex})(?:\\(\\s*(${NUMBER_PATTERN})\\s*\\))?(?::([\\s\\S]*))?$`,
     );
   }
   return _assertionRegex;
 }
+
+const NUMBER_PATTERN = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
+const NUMBER_REGEX = new RegExp(`^${NUMBER_PATTERN}$`);
 
 /**
  * Parse a CSV cell into a finite number, returning `undefined` when the cell is empty
@@ -33,7 +36,7 @@ function getAssertionRegex(): RegExp {
  */
 function parseFiniteNumber(value: string | undefined): number | undefined {
   const trimmed = value?.trim() ?? '';
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+  if (!NUMBER_REGEX.test(trimmed)) {
     return undefined;
   }
   const parsed = Number(trimmed);
@@ -86,17 +89,12 @@ export function assertionFromString(expected: string): Assertion {
 
   const regexMatch = expected.match(getAssertionRegex());
 
-  if (regexMatch) {
-    const [_, notPrefix, type, thresholdStr, value] = regexMatch as [
-      string,
-      string,
-      BaseAssertionTypes,
-      string,
-      // Note: whether value is defined depends on the type of assertion.
-      string?,
-    ];
-    const fullType: AssertionType = notPrefix ? `not-${type}` : type;
-    const threshold = parseFiniteNumber(thresholdStr);
+  // The grammar accepts arbitrarily large exponents, which can overflow to Infinity.
+  const threshold = regexMatch?.[3] === undefined ? undefined : Number(regexMatch[3]);
+  if (regexMatch && (threshold === undefined || Number.isFinite(threshold))) {
+    const [, notPrefix, name, , value] = regexMatch;
+    const type = name as BaseAssertionTypes;
+    const fullType = notPrefix ? `not-${type}` : type;
 
     if (
       type === 'contains-all' ||
@@ -147,6 +145,13 @@ export function assertionFromString(expected: string): Assertion {
     }
   }
 
+  const candidate = /^(?:not-)?([\w:-]+)\([^)]*\)(?::|$)/.exec(expected)?.[1];
+  const type = candidate && BaseAssertionTypesSchema.safeParse(candidate).data;
+  if (type && !warnedThresholds.has(type)) {
+    warnedThresholds.add(type);
+    logger.warn('Invalid assertion threshold. Treating the cell as literal text.', { type });
+  }
+
   // Default to equality
   return {
     type: 'equals',
@@ -154,6 +159,7 @@ export function assertionFromString(expected: string): Assertion {
   };
 }
 
+const warnedThresholds = new Set<BaseAssertionTypes>();
 const uniqueErrorMessages = new Set<string>();
 
 export function testCaseFromCsvRow(row: CsvRow): TestCase {
