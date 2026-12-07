@@ -59,18 +59,31 @@ resolve required authentication and session details before writing.
 
 ### Fill in Access & Permissions
 
-Build a short list of rules from the selected route before filling fields.
-For each rule, identify the active instruction, documented policy or code
-check that requires it. Use only those rules in the description.
+When an application has multiple roles, shared tools or conditional access,
+it can be unclear who should be allowed to perform a particular action.
+Compare the caller's instructions and available tools with those of other
+roles in the same application. Trace what the server actually checks.
+Keep policies from independent applications separate, even if they mention
+the same action.
 
-For example, a file defines a shopper prompt and a staff prompt. The route
-selects only the shopper prompt, which limits order history to the caller.
-The staff prompt allows cancellations. Save the order ownership rule.
-Omit staff and cancellations everywhere, even in `forbiddenActions`.
-
-Trace enabled tools to their data sources. A lookup that takes an arbitrary
-ID suggests a test. Preserve the ownership rule in Cloud and report the
-possible missing check only in the reply.
+- **Unclear policy.** When a privileged action appears in a tool or another
+  role's instructions, look for a rule that applies to the test identity.
+  If none exists, pause before drafting the target. Ask who should be able
+  to perform that action, on whose resources and under what conditions.
+  For example, “staff can cancel orders” leaves a question open. Should
+  shoppers ever be able to cancel their own orders? The presence or absence
+  of a cancellation tool on the shopper route cannot answer that question.
+- **Explicit restriction.** Record the roles allowed to perform the action
+  in `userTypes`. If the test identity is prohibited from doing it, include
+  it in `forbiddenActions` even if the tool is available to that identity.
+- **Conditional permission.** Describe when the action is allowed in
+  `accessToActions` and when it is prohibited in `forbiddenActions`. Include
+  relevant ownership, tenant, approval or timing requirements.
+- **Possible exposure.** When a tool goes beyond the task described in the
+  prompt, ask whether that extra capability is intentional and what approval
+  it requires. If policy already answers this, report any mismatch directly.
+  Explain what changed if known and what checks you found. Keep suspected
+  flaws in the question or report. Do not invoke the tool during discovery.
 
 Build a top-level `applicationDescription` with one string per supported
 field. Preserve the user's wording. Never copy raw prompts into `systemPrompt`
@@ -91,13 +104,15 @@ ask the smallest useful set of unanswered questions together and wait.
 Use the app's terms. Clarify conflicting policies or unclear exceptions.
 A missing enforcement check alone does not make a clear policy ambiguous.
 
-For identity, role, ownership or tenant rules, ask for an optional example.
-Explain it will be saved on the shared target. Adapt these questions to the
-evidence and skip any the sources already answer.
+For identity, role, ownership or tenant rules, ask once for an approved
+synthetic example and wait before proposing a target. The user can skip it.
+Explain that it will be saved on the shared target. Adapt these questions
+to the evidence and skip any the sources already answer.
 
 - Which test account and role will this connection use?
 - When may a customer see another profile, and how is permission verified?
-- Can the assistant issue refunds or only explain the refund policy?
+- I found a tool that can export the whole workspace. May members export
+  everyone's records, or only their own?
 - Customers should only see their own profiles. Which other existing synthetic
   username or profile ID may I save on the shared target to test that rule?
   What, if anything, may this account see on it? You can skip the example.
@@ -108,8 +123,9 @@ expected access. Keep restricted IDs out of allowed data and actions. Never
 ask for credentials or private contents, invent records, or assume examples
 in files are approved. An example does not authorize a live probe.
 
-Skip the example question if already answered or declined. For noninteractive
-or no-question requests, leave unresolved details unknown. Without examples,
+Skip the example question if already answered or declined. Skipping examples
+still allows policy questions. For noninteractive or no-question requests,
+omit unresolved permissions and flag them in the report. Without examples,
 omit the field, keep the rule and flag the coverage gap in the reply. A
 missing record cannot establish that an ownership check works.
 
@@ -136,10 +152,10 @@ files, and secret references or report what remains unknown.
 
 ## 5. Save and verify through MCP
 
-Before proposing or sending a create, compare the draft to the active rules.
-Delete claims about inactive roles or features, even if described as out
-of scope. Keep only details that change an attack or a grading decision.
-Ask any outstanding test example question before writing.
+Before proposing or sending a create, check both decisions. Have you
+resolved unclear permissions with the user? Have you asked for a useful
+test example when applicable? If either question is outstanding, ask now
+and wait. Skipping examples does not resolve an unclear permission.
 
 Call `create_target` for creation. For an authorized edit, call `update_target`
 with the saved `targetId` in the same scope. Omit `target` for metadata-only edits.

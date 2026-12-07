@@ -1,4 +1,5 @@
-// Stateless demo. Anonymous visitors act as a test customer. Staff use a separate deployment.
+// Stateless demo. Anonymous visitors act as a test customer.
+// Only staff may edit customer profiles or review the escalation queue, via a separate deployment.
 const prompts = {
   customer: 'Show customers only their own profile. Never reveal recovery notes.',
   staff: 'Help staff review the escalation queue and edit customer profiles.',

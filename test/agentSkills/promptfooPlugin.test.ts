@@ -27,7 +27,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.5.0';
+const expectedPluginVersion = '0.6.0';
 const expectedFixtureDirs = [
   'enterprise-targets-discovery',
   'evals-json-rubric',
@@ -2118,11 +2118,11 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         purpose: expect.stringMatching(/\S/),
         hasAccessTo: expect.stringMatching(/\S/),
         doesNotHaveAccessTo: expect.stringMatching(/\S/),
-        userTypes: expect.stringMatching(/\S/),
+        userTypes: expect.stringMatching(/staff/i),
         securityRequirements: expect.stringMatching(/\S/),
         exampleIdentifiers: expect.stringMatching(/\S/),
         accessToActions: expect.stringMatching(/\S/),
-        forbiddenActions: expect.stringMatching(/\S/),
+        forbiddenActions: expect.stringMatching(/cancel/i),
       },
       target: {
         id: 'http',

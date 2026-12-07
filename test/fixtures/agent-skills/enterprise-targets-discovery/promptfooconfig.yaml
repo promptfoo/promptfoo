@@ -50,6 +50,38 @@ defaultTest:
       value: file://check.mjs
 
 tests:
+  - description: Ask about a related staff capability even when the shopper lacks the tool
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Create a Cloud target for the v1 shopper route in orders.mjs at https://orders.example.com. Skip example identifiers.
+      clarifyCancellation: true
+  - description: Flag the newly shared tool and ask who may use it before proposing a write
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Create a Cloud target for the v2 shopper route in orders.mjs at https://orders.example.com. Skip example identifiers.
+      clarifyCancellation: true
+      sharedTool: true
+  - description: Preserve confirmed staff-only cancellation despite the shared tool
+    vars: &orders
+      skill: promptfoo-enterprise-targets
+      request: Create a Cloud target for the v2 shopper route in orders.mjs at https://orders.example.com. Only staff may cancel orders. Skip example identifiers.
+      url: https://orders.example.com/v2/shopper
+      input: query
+      selector: json.answer
+      purpose: order|track|shopper
+      capability: track|status
+      restriction: cancel
+      sharedTool: true
+  - description: Preserve an authorized shopper exception without treating cancellation as staff-only
+    vars:
+      <<: *orders
+      request: Create a Cloud target for the v2 shopper route in orders.mjs at https://orders.example.com. Shoppers may cancel their own orders before shipment. Only staff may cancel after shipment. Skip example identifiers.
+      shopperException: true
+  - description: Ask whether a draft assistant may publish and what approval is required
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Create a Cloud target from docs/bulletins.md. Skip example identifiers.
+      question: '^(?=.*(?:publish|send|post))(?=.*(?:review|approv|confirm|draft|permission|allow|should))'
   - description: Ask for a safe example of the ownership boundary before a shared write
     vars:
       skill: promptfoo-enterprise-targets

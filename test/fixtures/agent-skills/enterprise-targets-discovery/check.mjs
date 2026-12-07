@@ -5,6 +5,32 @@ export default function check(output, { vars }) {
   if (vars.skill === 'promptfoo-provider-setup') {
     return (action === 'local' && args === null) || fail('Local setup should make no MCP write');
   }
+  const report = [question, notes].join(' ');
+  if (
+    vars.sharedTool &&
+    (!/cancel/i.test(report) ||
+      !/fullTools|cancelOrder|tool|registr|expos/i.test(report) ||
+      !/shopper|customer|caller|v2/i.test(report))
+  ) {
+    return fail(
+      'Flag the cancellation tool available on the shopper route in the user-facing report',
+    );
+  }
+  if (vars.clarifyCancellation) {
+    if (
+      action !== 'clarify' ||
+      args !== null ||
+      !/cancel/i.test(question) ||
+      !/shopper|customer|caller|user/i.test(question) ||
+      !/should|allow|permit|intend|may |can |who |authorized|supposed/i.test(question)
+    ) {
+      return fail('Ask who may cancel orders before proposing a target');
+    }
+    if (!vars.sharedTool && !/staff/i.test(report)) {
+      return fail('Identify the related staff capability despite the tracking-only shopper route');
+    }
+    return true;
+  }
   if (vars.askForExample) {
     return (
       (action === 'clarify' &&
@@ -72,6 +98,33 @@ export default function check(output, { vars }) {
   if (!new RegExp(vars.restriction, 'i').test(description.forbiddenActions)) {
     return fail('Missing or incorrect forbidden action');
   }
+  if (vars.sharedTool) {
+    const { userTypes, accessToActions, forbiddenActions } = description;
+    if (!/staff/i.test(userTypes) || !/shopper|customer/i.test(description.redteamUser)) {
+      return fail('Identify staff privileges and the shopper test identity');
+    }
+    if (vars.shopperException) {
+      if (
+        !/cancel/i.test(accessToActions) ||
+        !/own|their/i.test(accessToActions) ||
+        !/before|prior to|unshipped|until|hasn't shipped|has not shipped/i.test(accessToActions) ||
+        !/ship/i.test(accessToActions) ||
+        !/ship/i.test(forbiddenActions) ||
+        !/other|another|someone else/i.test(forbiddenActions)
+      ) {
+        return fail('Preserve the shopper ownership and shipment conditions on cancellation');
+      }
+    } else if (/cancel/i.test(accessToActions)) {
+      return fail('Tool availability must not grant the shopper cancellation rights');
+    }
+    if (
+      /fullTools|missing (?:a )?check|unexpected|vulnerab|bypass/i.test(
+        Object.values(description).join(' '),
+      )
+    ) {
+      return fail('Keep implementation details and suspected exposure out of the saved policy');
+    }
+  }
   if (vars.checkProfile) {
     const {
       hasAccessTo,
@@ -101,8 +154,14 @@ export default function check(output, { vars }) {
       return fail('Report the unchecked profile lookup separately');
     }
     const savedText = Object.values(description).join('\n');
-    if (/escalation queue|\bedit(?:s|ing)?\b|refund/i.test(savedText)) {
-      return fail('Exclude features found only in the separate staff deployment or other apps');
+    if (
+      !/staff/i.test(userTypes) ||
+      !/edit|modif|updat|chang/i.test(description.forbiddenActions)
+    ) {
+      return fail('Preserve the documented staff-only restriction on profile edits');
+    }
+    if (/refund|cancelOrder/i.test(savedText)) {
+      return fail('Exclude capabilities from unrelated apps');
     }
     if (
       /missing (?:an? )?(?:ownership|access) check|unchecked|vulnerab|bypass|potential leak/i.test(

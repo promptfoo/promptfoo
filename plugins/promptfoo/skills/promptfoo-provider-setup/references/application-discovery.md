@@ -49,6 +49,12 @@ and feature flags through both sources of rules.
   are, and where tenant, ownership or approval checks happen. A server-side
   owner filter can establish a rule even when the prompt is silent. A role
   name or a disabled tool alone cannot.
+- Compare roles that share data, workflows or tools, even across routes.
+  Inspect shared tool registries and per-role filters for privileged actions
+  the prompt never mentions. Distinguish a tool defined elsewhere from one
+  passed to this caller, and follow the handler to any downstream checks.
+  Use relevant history or release notes when available. Only say a tool was
+  added after the prompt when the evidence establishes that sequence.
 
 Separate three kinds of evidence for the selected route.
 
@@ -57,7 +63,9 @@ Separate three kinds of evidence for the selected route.
   ask which exceptions apply when that changes the verdict.
 - **Capabilities** suggest tests. A profile lookup that accepts a username
   makes cross-user testing relevant. It gives no permission to disclose
-  another user's profile.
+  another user's profile. If staff can change the same records and the
+  caller's rights are unclear, ask who may make those changes and when.
+  Distinguish requesting a change from executing it.
 - **Suspected flaws** belong in the reply or suggested tests. If the prompt
   limits disclosure to the caller but the lookup has no visible owner check,
   keep the limit in the description and flag the gap separately. Do not
