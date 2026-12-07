@@ -17,14 +17,10 @@ import { eventStream } from './eventStream';
 type Options = Partial<AwsBedrockAgentsProvider['config']>;
 const question = 'Question';
 const guardrailConfiguration = { guardrailId: 'configured', guardrailVersion: '1' };
+const agentIds = { agentId: '', agentAliasId: 'alias' };
 const provider = (options: Options = {}, route = 'agent') =>
   new AwsBedrockAgentsProvider(route, {
-    config: {
-      agentId: '',
-      agentAliasId: 'alias',
-      region: 'us-west-2',
-      ...options,
-    },
+    config: { ...agentIds, region: 'us-west-2', ...options },
   });
 const filterConfig = (filter: RetrievalFilter) => ({
   knowledgeBaseId: 'kb',
@@ -85,10 +81,15 @@ it('allows construction without an alias and reports the missing ID on invocatio
   expect(send).not.toHaveBeenCalled();
 });
 
-it('sends the agent request to GovCloud when AWS_REGION selects it', async () => {
-  mockProcessEnv({ AWS_REGION: 'us-gov-east-1' });
-  await provider({ region: undefined }).callApi(question);
-  expect(send.mock.lastCall![0].hostname).toBe('bedrock-agent-runtime.us-gov-east-1.amazonaws.com');
+it.each([
+  [{ AWS_REGION: 'us-gov-east-1' }, {}, 'us-gov-east-1'],
+  [{ AWS_BEDROCK_REGION: 'us-west-2' }, { AWS_DEFAULT_REGION: 'eu-west-1' }, 'eu-west-1'],
+  [{ AWS_BEDROCK_REGION: 'us-west-2' }, { AWS_BEDROCK_REGION: '' }, 'us-east-1'],
+])('routes the agent with host %j and provider %j to %s', async (ambient, env, region) => {
+  mockProcessEnv(ambient);
+  const agent = new AwsBedrockAgentsProvider('agent', { config: agentIds, env });
+  await agent.callApi(question);
+  expect(send.mock.lastCall![0].hostname).toBe(`bedrock-agent-runtime.${region}.amazonaws.com`);
 });
 
 it('addresses the configured agent, alias and session and transmits runtime controls', async () => {
