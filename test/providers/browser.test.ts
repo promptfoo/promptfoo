@@ -23,22 +23,25 @@ const browser = { contexts: () => [], newContext: () => context, close: vi.fn() 
 const chromium = {
   use: () => {},
   launch: vi.fn(() => browser),
-  connect: () => browser,
+  connect: vi.fn(() => browser),
   connectOverCDP: vi.fn(),
 };
 
 afterEach(() => vi.resetAllMocks());
 
-it('waits for a new direct child after the configured delays', async () => {
-  document.body.innerHTML = '<main id="answers"><div><span>reply</span></div></main>';
+it.each([
+  [{}, 1000, 30000],
+  [{ delay: 15, timeout: 900 }, 15, 900],
+] as const)('waits for a new direct child with options %j', async (timing, delay, timeout) => {
+  document.body.innerHTML = '<main id="answers"><div><span>reply</span></div><div></div></main>';
   const target = create([
     { action: 'wait', args: { ms: 42 } },
-    { action: 'waitForNewChildren', args: { parentSelector: '#answers', delay: 15, timeout: 900 } },
+    { action: 'waitForNewChildren', args: { parentSelector: '#answers', ...timing } },
   ]);
   await target.callApi('example');
-  expect(page.waitForTimeout.mock.calls).toEqual([[42], [15]]);
+  expect(page.waitForTimeout.mock.calls).toEqual([[42], [delay]]);
   const [predicate, args, options] = page.waitForFunction.mock.calls[0];
-  expect(options.timeout).toBe(900);
+  expect(options).toEqual({ timeout, polling: 'raf' });
   document.querySelector('div')!.appendChild(document.createElement('span'));
   expect(predicate(args)).toBe(false);
   document.querySelector('main')!.appendChild(document.createElement('div'));
@@ -76,6 +79,8 @@ it.each([
 });
 
 it('runs setup once across two prompts on a persisted page', async () => {
+  const wsEndpoint = 'ws://browser.example/devtools/browser/123';
+  const cookies = [{ name: 'session', value: 'id', domain: 'tenant.example', path: '/' }];
   const target = create(
     [
       { action: 'click', args: { selector: '#start' }, runOnce: true },
@@ -83,12 +88,16 @@ it('runs setup once across two prompts on a persisted page', async () => {
     ],
     {
       persistSession: true,
-      connectOptions: { mode: 'websocket', wsEndpoint: 'ws://browser.example' },
+      connectOptions: { mode: 'websocket', wsEndpoint },
+      cookies,
+      transformResponse: '[extracted, finalHtml]',
     },
   );
-  await target.callApi('first');
+  expect(await target.callApi('first')).toEqual({ output: [{}, '<main>reply</main>'] });
   expect(page.click).toHaveBeenCalledWith('#start');
   await target.callApi('second');
+  expect(chromium.connect).toHaveBeenCalledExactlyOnceWith({ wsEndpoint });
+  expect(context.addCookies).toHaveBeenCalledExactlyOnceWith(cookies);
   expect(context.newPage).toHaveBeenCalledOnce();
   expect(page.click).toHaveBeenCalledOnce();
   expect(page.fill.mock.calls).toEqual([
@@ -106,11 +115,12 @@ it('types the terminal key in a connected WebSocket session and replaces a close
   expect(await target.callApi('hello<ENTER>')).toEqual({ output: '<MAIN>REPLY</MAIN>' });
   expect(page.fill.mock.calls).toEqual([['#input', 'hello']]);
   expect(page.press).toHaveBeenCalledWith('#input', 'Enter');
-  const replacement = { ...page, fill: vi.fn() };
+  const replacement = { ...page, fill: vi.fn(), press: vi.fn() };
   context.newPage.mockReturnValue(replacement);
   page.isClosed.mockReturnValue(true);
-  await target.callApi('next');
+  await target.callApi('next<enter>');
   expect(replacement.fill).toHaveBeenCalledWith('#input', 'next');
+  expect(replacement.press).toHaveBeenCalledWith('#input', 'Enter');
 });
 
 it('passes parsed cookie pairs to the browser and returns its validation error', async () => {
@@ -122,6 +132,60 @@ it('passes parsed cookie pairs to the browser and returns its validation error',
     { name: 'id', value: 'alice' },
     { name: 'mode', value: 'demo' },
   ]);
+});
+
+it('reads a templated URL in the existing CDP context and closes only its new tab', async () => {
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ Browser: 'Chrome' }));
+  onTestFinished(() => {
+    fetch.mockRestore();
+    document.body.replaceChildren();
+  });
+  const html = '<main><h1>Results</h1><ul><li>A</li><li>B</li></ul></main>';
+  const tab = {
+    ...page,
+    goto: vi.fn(() => {
+      document.body.innerHTML = html;
+    }),
+    content: () => document.body.innerHTML,
+    $eval: (selector: string, fn: (element: Element) => unknown) =>
+      fn(document.querySelector(selector)!),
+    evaluate: (fn: (script: string) => unknown, script: string) => fn(script),
+    close: vi.fn(),
+  };
+  const caller = { contexts: () => [{ newPage: () => tab }], newContext: vi.fn(), close: vi.fn() };
+  chromium.connectOverCDP.mockResolvedValueOnce(caller);
+  const target = create(
+    [
+      { action: 'navigate', args: { url: 'https://search.example/{{prompt}}' } },
+      { action: 'extract', name: 'heading', args: { selector: 'h1' } },
+      {
+        action: 'extract',
+        name: 'count',
+        args: { script: 'return document.querySelectorAll("li").length' },
+      },
+    ],
+    {
+      connectOptions: { debuggingPort: 9333 },
+      transformResponse: (extracted: Record<string, unknown>, finalHtml: string) => ({
+        output: extracted,
+        metadata: { html: finalHtml },
+        tokenUsage: { total: 7, prompt: 3, completion: 4 },
+      }),
+    },
+  );
+
+  expect(await target.callApi('books')).toEqual({
+    output: { heading: 'Results', count: 2 },
+    metadata: { html },
+    tokenUsage: { total: 7, prompt: 3, completion: 4 },
+  });
+  expect(chromium.connectOverCDP).toHaveBeenCalledWith('http://localhost:9333');
+  expect(tab.goto).toHaveBeenCalledWith('https://search.example/books');
+  expect(caller.newContext).not.toHaveBeenCalled();
+  expect(tab.close).toHaveBeenCalledOnce();
+  expect(caller.close).not.toHaveBeenCalled();
 });
 
 it('explains how to start Chrome when the debugging endpoint is unreachable or returns HTML', async () => {
@@ -170,6 +234,7 @@ it.each(['playwright', 'playwright-extra', 'puppeteer-extra-plugin-stealth'])(
 it.each([
   ['playwright-extra', '4.3.5'],
   ['puppeteer-extra-plugin-stealth', '2.11.1'],
+  ['playwright', '1.62.0'],
   ['playwright', 'invalid'],
 ])('rejects incompatible %s %s before launching the browser', async (name, version) => {
   mockMetadata(name, version);
