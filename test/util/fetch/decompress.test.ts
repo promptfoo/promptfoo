@@ -79,8 +79,9 @@ describe('decompression warnings', () => {
       process.emitWarning = replacementEmitWarning;
     });
     vi.mocked(interceptors.decompress).mockImplementation(() => {
+      const decoder = factory();
       process.emitWarning('another notice');
-      return factory();
+      return decoder;
     });
 
     createDecompressionInterceptor();
