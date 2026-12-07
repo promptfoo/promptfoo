@@ -935,10 +935,16 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       const responseFormat = this.getChatResponseFormat(body);
       const bustCache = this.shouldBustCache(context);
       let streamFailure: { error: unknown } | undefined;
+      const prepareCompletion = (raw: unknown) => {
+        if (streamFailure) {
+          throw streamFailure.error;
+        }
+        preparedCompletion ??= { data: this.parseChatResponse(raw, body) };
+        return preparedCompletion;
+      };
       const canCacheStream = (raw: unknown) => {
         try {
-          preparedCompletion = { data: this.parseChatResponse(raw, body) };
-          return !preparedCompletion.data?.error;
+          return !prepareCompletion(raw).data?.error;
         } catch (error) {
           // Report the failure once the caller has the HTTP metadata.
           streamFailure = { error };
@@ -996,21 +1002,15 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
               if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
                 callApiOptions?.onResponseHeaders?.(response.headers);
               }
-              if (streamFailure) {
-                throw streamFailure.error;
-              }
-              const data = preparedCompletion
-                ? preparedCompletion.data
-                : this.parseChatResponse(response.data, body);
-              const refusal = getRefusalResponse({
+              const completion = prepareCompletion(response.data);
+              completion.refusal = getRefusalResponse({
                 ...response,
-                data,
+                data: completion.data,
                 latencyMs:
                   streamStartTime !== undefined && !response.cached
                     ? Date.now() - streamStartTime
                     : response.latencyMs,
               });
-              preparedCompletion = { data, refusal };
             }
           },
           callApiOptions?.onResponseHeaders
