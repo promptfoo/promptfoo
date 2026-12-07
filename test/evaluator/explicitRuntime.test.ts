@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { getDb } from '../../src/database/index';
+import { getDb, getDbIfExists } from '../../src/database/index';
 import { evaluate } from '../../src/evaluator/engine';
 import {
   type InMemoryEvaluation,
@@ -99,6 +99,7 @@ it('isolates overlapping explicit runtimes from each other and from Node persist
 
   expect(loadNodeRuntime).not.toHaveBeenCalled();
   expect(getDb).not.toHaveBeenCalled();
+  expect(getDbIfExists).not.toHaveBeenCalled();
   const dir = process.env.PROMPTFOO_CONFIG_DIR!;
   const files = existsSync(dir) ? readdirSync(dir, { recursive: true, encoding: 'utf8' }) : [];
   expect(files.filter((file) => /\.(db|sqlite)(-|$)/.test(file))).toEqual([]);
