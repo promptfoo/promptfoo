@@ -113,12 +113,9 @@ describe('loadApiProvider', () => {
     },
   );
 
-  it.each([
-    ['azureopenai:completion:text-davinci-003', AzureCompletionProvider],
-    ['anthropic:completion', AnthropicCompletionProvider],
-  ] as const)('loads the adapter for %s', async (route, adapter) => {
-    const provider = await loadApiProvider(route);
-    expect(provider).toBeInstanceOf(adapter);
+  it('accepts a legacy Anthropic completion route without a model', async () => {
+    const provider = await loadApiProvider('anthropic:completion');
+    expect(provider).toBeInstanceOf(AnthropicCompletionProvider);
   });
 
   it('passes a URL containing colons to the webhook', async () => {
@@ -130,6 +127,7 @@ describe('loadApiProvider', () => {
   });
 
   it.each([
+    ['azureopenai:completion:text-davinci-003', AzureCompletionProvider, 'azure:text-davinci-003'],
     ['voyage:voyage-2', VoyageEmbeddingProvider, 'voyage:voyage-2'],
     ['vertex:chat:vertex-chat-model', VertexChatProvider, 'vertex:vertex-chat-model'],
     ['vertex:vertex-chat-model', VertexChatProvider, 'vertex:vertex-chat-model'],
