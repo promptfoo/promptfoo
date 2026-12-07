@@ -43,6 +43,18 @@ it('announces the version information politely and offers release notes', async 
   );
 });
 
+it('measures the banner immediately when ResizeObserver is unavailable', async () => {
+  vi.stubGlobal('ResizeObserver', undefined);
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(56);
+  try {
+    await show();
+    expect(document.documentElement.style.getPropertyValue('--update-banner-height')).toBe('56px');
+  } finally {
+    height.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('copies the supplied command and announces success', async () => {
   const user = userEvent.setup();
   await show({ commandType: 'npm' });

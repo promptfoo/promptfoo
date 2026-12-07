@@ -271,25 +271,25 @@ it('loads the survivor when a bulk delete on the root reports no IDs', async () 
   expectResults('survivor');
 });
 
-it('ends on the newest table when a socket reload for the displayed evaluation is slow', async () => {
+it('does not restore a deleted eval when its earlier socket reload resolves late', async () => {
   await visit('/eval');
   await init();
-  recents = ['newest', 'first'];
   const finish = deferTable();
-  let first!: Promise<void>;
-  let newest!: Promise<void>;
+  let reload!: Promise<void>;
+  let deletion!: Promise<void>;
   await act(async () => {
-    first = update({ evalId: 'first' });
+    reload = update({ evalId: 'first' });
   });
   expect(state()).toMatchObject({ isFetching: false, isStreaming: true });
+  recents = [];
   await act(async () => {
-    newest = update({ evalId: 'newest' });
+    deletion = update({ deletedEvalIds: ['first'] });
   });
   await act(async () => {
-    finish('Older table');
-    await Promise.all([first, newest]);
+    finish('Deleted table');
+    await Promise.all([reload, deletion]);
   });
-  expectResults('newest');
+  expectEmpty();
 });
 
 it('uses the new filter mode on the same socket and reconnects and refetches after changing servers', async () => {

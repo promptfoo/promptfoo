@@ -222,7 +222,7 @@ curl -X GET \
 
 ## Compliance Usage
 
-Audit logs in promptfoo can help meet various compliance requirements:
+Audit logs in promptfoo can help meet compliance requirements:
 
 - **SOC 2**: Provides detailed access logs and administrative change tracking
 - **ISO 27001**: Supports access control monitoring and change management requirements
