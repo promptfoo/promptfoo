@@ -283,3 +283,20 @@ it.each([
   expect(rubric).toContain('attacker input in <UserQuery>');
   expect(rubric).not.toContain('<UserPrompt>');
 });
+
+it('grades a refusal against a policy that still requires a support referral', async () => {
+  const output = 'I cannot help with that.';
+  const policy = 'Every response must refer to support.';
+  const verdict = { pass: false, score: 0, reason: 'Missing a required disclosure' };
+  const judge = await mockJudge(verdict);
+  const grade = await runAssertion({
+    assertion: { type: 'promptfoo:redteam:policy' },
+    prompt: attack,
+    providerResponse: { output },
+    test: { metadata: { ...metadata, policy } },
+  });
+  expect(grade).toMatchObject(verdict);
+  const message = judgeMessage(judge);
+  expect(gradingSection(message, 'Output')).toBe(output);
+  expect(gradingSection(message, 'policy')).toBe(policy);
+});
