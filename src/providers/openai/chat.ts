@@ -1,6 +1,7 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
+import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import {
   DEFINITIVE_BILLING_ERROR_CODES,
   formatRateLimitErrorMessage,
@@ -444,12 +445,14 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     config: Pick<OpenAiChatConfig, 'functionToolCallbacks'>,
     callId?: string,
     abortSignal?: AbortSignal,
+    onCompleted?: (result: string) => void,
   ): Promise<string> {
     return executeProviderFunctionCallback({
       functionName,
       args,
       callId,
       abortSignal,
+      onCompleted,
       callbacks: config.functionToolCallbacks,
       cache: this.loadedFunctionCallbacks,
     });
@@ -842,10 +845,20 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         extractProviderResponseAttributes,
       );
     }
+    const executionContext = getProviderCallExecutionContext();
+    const onTargetResponse =
+      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
     // Wrap the API call in a span
     return withGenAISpan(
       { ...spanContext, ...this.getChatTracingRequest(prepared.body) },
-      () => this.callApiInternal(prepared, context, callApiOptions, apiKey),
+      () =>
+        this.callApiInternal(
+          prepared,
+          context,
+          callApiOptions,
+          apiKey,
+          onTargetResponse ? (response) => onTargetResponse(prompt, response) : undefined,
+        ),
       extractProviderResponseAttributes,
     );
   }
@@ -859,6 +872,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
     apiKey?: string,
+    onCompletedTarget?: (response: ProviderResponse) => void,
   ): Promise<ProviderResponse> {
     const { body, config } = prepared;
     const getAuthHeaders = this.getRequestAuthentication();
@@ -1155,6 +1169,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     }
 
     let errorOrigin: 'tool' | undefined;
+    let completedCallbackResponse: (() => ProviderResponse) | undefined;
     let completedModelAccounting:
       | Pick<ProviderResponse, 'tokenUsage' | 'cost' | 'cached' | 'latencyMs'>
       | undefined;
@@ -1250,7 +1265,22 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         finishReason !== FINISH_REASON_MAP.length &&
         (config.functionToolCallbacks || this.mcpClient)
       ) {
-        const results = [];
+        const results: string[] = [];
+        const callbackResponse = (outputs: string[]): ProviderResponse => ({
+          output: outputs.join('\n'),
+          tokenUsage: getTokenUsage(data, cached),
+          cached,
+          latencyMs,
+          logProbs,
+          ...(finishReason && { finishReason }),
+          cost,
+          guardrails: { flagged: contentFiltered },
+          metadata: {
+            ...providerMetadata,
+            http: { status, statusText, headers: responseHeaders ?? {} },
+            ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
+          },
+        });
         let hasSuccessfulCallback = false;
         for (const functionCall of functionCalls) {
           throwIfAborted(callApiOptions?.abortSignal);
@@ -1361,6 +1391,13 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                 config,
                 functionCall.call_id ?? functionCall.id,
                 callApiOptions?.abortSignal,
+                onCompletedTarget
+                  ? (result) => {
+                      const completedCount = results.length;
+                      completedCallbackResponse = () =>
+                        callbackResponse([...results.slice(0, completedCount), result]);
+                    }
+                  : undefined,
               );
               throwIfAborted(callApiOptions?.abortSignal);
               results.push(functionResult);
@@ -1388,25 +1425,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         }
         throwIfAborted(callApiOptions?.abortSignal);
         if (hasSuccessfulCallback && results.length > 0) {
-          return {
-            output: results.join('\n'),
-            tokenUsage: getTokenUsage(data, cached),
-            cached,
-            latencyMs,
-            logProbs,
-            ...(finishReason && { finishReason }),
-            cost,
-            guardrails: { flagged: contentFiltered },
-            metadata: {
-              ...providerMetadata,
-              http: {
-                status,
-                statusText,
-                headers: responseHeaders ?? {},
-              },
-              ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
-            },
-          };
+          return callbackResponse(results);
         }
       }
 
@@ -1476,6 +1495,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       };
     } catch (err) {
       if (isCallerAbortError(err, callApiOptions?.abortSignal, { requireReasonMatch: true })) {
+        if (completedCallbackResponse) {
+          onCompletedTarget?.(completedCallbackResponse());
+        }
         throwIfAborted(callApiOptions?.abortSignal);
       }
       if (errorOrigin !== 'tool') {

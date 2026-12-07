@@ -5,6 +5,8 @@
  */
 
 import logger from '../../../logger';
+import { getProviderCallExecutionContext } from '../../../scheduler/providerCallExecutionContext';
+import { getCallerAbortError, isCallerAbortError } from '../../../util/fetch/requestSignal';
 import { providerRegistry } from '../../providerRegistry';
 import { waitForPromiseWithAbort } from '../../shared';
 import { getElevenLabsApiKey } from '../auth';
@@ -171,6 +173,14 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
       // Process results
       return this.buildResponse(response, startTime);
     } catch (error) {
+      const callerSignal = options?.abortSignal;
+      if (
+        callerSignal &&
+        getProviderCallExecutionContext()?.onTargetResponse &&
+        isCallerAbortError(error, callerSignal, { requireReasonMatch: true })
+      ) {
+        throw getCallerAbortError(callerSignal);
+      }
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.error('[ElevenLabs Agents] Simulation failed', { error: errorMessage });
 
