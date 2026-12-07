@@ -1,5 +1,9 @@
 import { getEnvInt } from '../../envars';
-import { calculateOpenAIUsageCost, getBedrockGptInferenceProfile } from '../openai/billing';
+import {
+  calculateOpenAIUsageCost,
+  getBedrockGptInferenceProfile,
+  hasValidOpenAICacheBreakdown,
+} from '../openai/billing';
 import { isGpt6Model } from '../openai/gpt6';
 import {
   getOpenAICacheWriteInputTokens,
@@ -281,7 +285,10 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
     if (!data || !report) {
       return undefined;
     }
-    const cost = report.valid ? this.calculateResponseCost(data, config, false) : undefined;
+    const cost =
+      report.valid && hasValidOpenAICacheBreakdown(data.usage)
+        ? this.calculateResponseCost(data, config, false)
+        : undefined;
     return {
       tokenUsage: getTokenUsage(report, false),
       cached: false,

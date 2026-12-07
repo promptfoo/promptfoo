@@ -1420,6 +1420,20 @@ export function extractOpenAIBillingUsage(rawUsage: any): OpenAIBillingUsage {
   };
 }
 
+function cachedModalityTotal(usage: OpenAIBillingUsage) {
+  return usage.cachedTextInputTokens + usage.cachedAudioInputTokens + usage.cachedImageInputTokens;
+}
+
+export function hasValidOpenAICacheBreakdown(rawUsage: unknown) {
+  const usage = extractOpenAIBillingUsage(rawUsage);
+  const { inputDetails } = getOpenAIUsageParts(rawUsage);
+  const writes30m = getNumericValue(inputDetails.cache_write_tokens_details?.ttl_30m_tokens);
+  return (
+    cachedModalityTotal(usage) <= usage.cachedInputTokens &&
+    writes30m + usage.cacheWrite12hInputTokens <= usage.cacheWriteInputTokens
+  );
+}
+
 function splitCachedInputTokens(
   usage: OpenAIBillingUsage,
 ): Pick<OpenAIBillingUsage, 'textInputTokens' | 'audioInputTokens' | 'imageInputTokens'> {
@@ -1431,9 +1445,7 @@ function splitCachedInputTokens(
     };
   }
 
-  const explicitCachedInputTokens =
-    usage.cachedTextInputTokens + usage.cachedAudioInputTokens + usage.cachedImageInputTokens;
-  if (explicitCachedInputTokens > 0) {
+  if (cachedModalityTotal(usage) > 0) {
     return {
       textInputTokens: Math.min(usage.cachedTextInputTokens, usage.textInputTokens),
       audioInputTokens: Math.min(usage.cachedAudioInputTokens, usage.audioInputTokens),
