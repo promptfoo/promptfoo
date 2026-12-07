@@ -11,13 +11,14 @@ import {
   mergeParts,
   resolveGoogleConfigFileReference,
 } from '../../../src/providers/google/util';
-import { createTempDir, removeTempDir } from '../../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
 import type { Content, GoogleProviderConfig, Part } from '../../../src/providers/google/types';
 import type { CallApiContextParams } from '../../../src/types/providers';
 
 const http = mockHttp('GOOGLE_');
+beforeEach(() => mockProcessEnv({}, { clearPrefixes: ['PALM_'] }));
 
 async function request(
   prompt: string,
