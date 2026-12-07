@@ -26,6 +26,28 @@ describe('ProviderRateLimitState', () => {
     return listener;
   }
 
+  it('reports the waiting depth before dispatching the next call on slot release', async () => {
+    const pool = new ProviderRateLimitState({
+      rateLimitKey: 'serial',
+      maxConcurrency: 1,
+      minConcurrency: 1,
+    });
+    const released = vi.fn();
+    pool.on('slot:released', released);
+    const held = createDeferred<string>();
+    const first = pool.executeWithRetry('first', () => held.promise, {});
+    const second = pool.executeWithRetry('second', async () => 'second', {});
+    const third = pool.executeWithRetry('third', async () => 'third', {});
+    try {
+      held.resolve('first');
+      await first;
+      expect(released).toHaveBeenNthCalledWith(1, { rateLimitKey: 'serial', queueDepth: 2 });
+      await expect(Promise.all([second, third])).resolves.toEqual(['second', 'third']);
+    } finally {
+      pool.dispose();
+    }
+  });
+
   it('propagates finalization failure without replaying paid work or releasing a sibling slot', async () => {
     const sibling = createDeferred<string>();
     const other = state.executeWithRetry('other', () => sibling.promise, {});
