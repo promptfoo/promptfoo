@@ -329,6 +329,43 @@ describe('CloudflareGateway Provider', () => {
       }
     });
 
+    it.each([
+      ['openai', {}, undefined],
+      ['groq', {}, undefined],
+      ['openai', { apiKeyEnvar: 'FAKE_CUSTOM_KEY' }, 'Bearer fake-custom-key-for-test'],
+      ['groq', { useDefaultApiKey: undefined }, 'Bearer fake-groq-key-for-test'],
+    ])(
+      'selects the %s route key with useDefaultApiKey: false overridden by %o',
+      async (route, keyConfig, expectedAuthorization) => {
+        const restoreEnv = mockProcessEnv({
+          OPENAI_API_KEY: 'sk-fake-openai-for-test',
+          GROQ_API_KEY: 'fake-groq-key-for-test',
+          FAKE_CUSTOM_KEY: 'fake-custom-key-for-test',
+        });
+        try {
+          const provider = new CloudflareGatewayOpenAiProvider(route, 'test-model', {
+            config: {
+              accountId: 'testAccountId',
+              gatewayId: 'testGatewayId',
+              cfAigToken: 'fake-cf-aig-token-for-test',
+              apiKeyRequired: false,
+              useDefaultApiKey: false,
+              ...keyConfig,
+            },
+          });
+          mockChatCompletion();
+
+          await provider.callApi('Test prompt');
+
+          const { headers } = getSentRequest();
+          expect(headers['cf-aig-authorization']).toBe('Bearer fake-cf-aig-token-for-test');
+          expect(headers.authorization).toBe(expectedAuthorization);
+        } finally {
+          restoreEnv();
+        }
+      },
+    );
+
     it('should add cf-aig-authorization header when token is provided', async () => {
       const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
         config: {

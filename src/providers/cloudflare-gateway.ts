@@ -320,6 +320,11 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
       // For non-Azure providers, use standard Bearer auth
       apiKeyEnvar = providerOptions.config?.apiKeyEnvar || providerConfig?.apiKeyEnvar;
     }
+    // As on the openai: provider, useDefaultApiKey: false skips the default key variable,
+    // so BYOK requests carry no key.
+    if (providerOptions.config?.useDefaultApiKey === false && !providerOptions.config.apiKeyEnvar) {
+      apiKeyEnvar = undefined;
+    }
 
     const config: OpenAiCompletionOptions = {
       ...passthrough,
