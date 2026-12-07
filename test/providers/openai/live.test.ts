@@ -1138,17 +1138,30 @@ describe('OpenAiLiveProvider', () => {
     expect(response.guardrails).toBeUndefined();
   });
 
-  it('ignores errors for commands cancelled by session.close', async () => {
+  async function errorDuringClose(error: object, command?: 'pending' | 'acknowledged') {
     const { finish, socket } = await capture();
+    const clientEventId = commentaryId(socket);
+    if (command === 'acknowledged') {
+      socket.receive('session.commentary.appended', { client_event_id: clientEventId });
+    }
     text(socket, 'Paris.');
     await vi.advanceTimersByTimeAsync(100);
     expect(socket.sent.at(-1)?.type).toBe('session.close');
-    apiError(socket, { ...cancelledAppend, client_event_id: commentaryId(socket) });
+    apiError(socket, command ? { ...error, client_event_id: clientEventId } : error);
     const response = await finish();
-    expect(response.error).toBeUndefined();
     expect(response.output).toBe('Paris.');
+    expect(response.metadata).toMatchObject({
+      finalUsageConfirmed: true,
+      closeReason: 'close_requested',
+    });
+    return { response, clientEventId };
+  }
+
+  it('ignores errors for commands cancelled by session.close', async () => {
+    const { response, clientEventId } = await errorDuringClose(cancelledAppend, 'pending');
+    expect(response.error).toBeUndefined();
     expect(response.metadata?.apiErrors).toEqual([
-      expect.objectContaining({ code: 'append_cancelled', clientEventId: commentaryId(socket) }),
+      expect.objectContaining({ code: 'append_cancelled', clientEventId }),
     ]);
   });
 
@@ -1175,23 +1188,16 @@ describe('OpenAiLiveProvider', () => {
         code: 'moderation_blocked',
         message: 'Commentary blocked.',
       },
-      pending: true,
+      command: 'pending' as const,
       reason:
         'GPT-Live moderation rejected session.commentary.append (moderation_blocked): Commentary blocked.',
     },
-  ])('grades $name received while closing as a refusal', async ({ error, reason, pending }) => {
-    const { finish, socket } = await capture();
-    text(socket, 'Here is');
-    await vi.advanceTimersByTimeAsync(100);
-    expect(socket.sent.at(-1)?.type).toBe('session.close');
-    apiError(socket, pending ? { ...error, client_event_id: commentaryId(socket) } : error);
-    const response = await finish();
+  ])('grades $name received while closing as a refusal', async ({ error, reason, command }) => {
+    const { response } = await errorDuringClose(error, command);
     expect(response.error).toBeUndefined();
     expect(response).toMatchObject({
-      output: 'Here is',
       isRefusal: true,
       guardrails: { flagged: true, flaggedOutput: true, reason },
-      metadata: { finalUsageConfirmed: true, closeReason: 'close_requested' },
     });
     expect(response.cost).toBeCloseTo(0.01);
   });
@@ -1214,56 +1220,41 @@ describe('OpenAiLiveProvider', () => {
     },
     {
       name: 'an error for an acknowledged command',
-      acknowledged: true,
+      command: 'acknowledged' as const,
       error: cancelledAppend,
       expected:
         'GPT-Live rejected session.commentary.append (append_cancelled): Pending append cancelled.',
     },
-  ])('reports $name received while closing', async ({ acknowledged, error, expected }) => {
-    const { finish, socket } = await capture();
-    if (acknowledged) {
-      socket.receive('session.commentary.appended', { client_event_id: commentaryId(socket) });
-    }
-    text(socket, 'Paris.');
-    await vi.advanceTimersByTimeAsync(100);
-    expect(socket.sent.at(-1)?.type).toBe('session.close');
-    apiError(socket, acknowledged ? { ...error, client_event_id: commentaryId(socket) } : error);
-    const response = await finish();
+  ])('reports $name received while closing', async ({ command, error, expected }) => {
+    const { response } = await errorDuringClose(error, command);
     expect(response.error).toBe(expected);
-    expect(response.output).toBe('Paris.');
     expect(response.isRefusal).toBeUndefined();
-    expect(response.metadata?.finalUsageConfirmed).toBe(true);
   });
 
-  it('closes on an opening rejection and ignores a late acknowledgment', async () => {
+  async function rejectOpening(code: string, message: string) {
     const { finish, socket } = await open(provider());
     start(socket, { ack: false });
     apiError(socket, {
       type: 'invalid_request_error',
-      code: 'invalid_value',
-      message: 'Instruction rejected.',
+      code,
+      message,
       client_event_id: instructionId(socket),
     });
     expect(socket.sent.at(-1)?.type).toBe('session.close');
     acknowledgeInstruction(socket);
     expect(socket.events('session.commentary.append')).toHaveLength(0);
-    expect((await finish()).error).toBe(
+    return finish(1);
+  }
+
+  it('closes on an opening rejection and ignores a late acknowledgment', async () => {
+    const response = await rejectOpening('invalid_value', 'Instruction rejected.');
+    expect(response.error).toBe(
       'GPT-Live rejected session.instructions.append (invalid_value): Instruction rejected.',
     );
   });
 
   it('grades moderation rejecting the opening instruction as a refusal and ends the capture', async () => {
-    const { finish, socket } = await open(provider());
-    start(socket, { ack: false });
-    apiError(socket, {
-      type: 'invalid_request_error',
-      code: 'moderation_blocked',
-      message: 'Instruction blocked.',
-      client_event_id: instructionId(socket),
-    });
-    expect(socket.sent.at(-1)?.type).toBe('session.close');
-    expect(socket.events('session.commentary.append')).toHaveLength(0);
-    const response = await finish(1);
+    const response = await rejectOpening('moderation_blocked', 'Instruction blocked.');
     expect(response.error).toBeUndefined();
     expect(response).toMatchObject({
       output: '',
