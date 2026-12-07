@@ -109,9 +109,11 @@ function toPromptObjects(prompts: string[]): { __prompt: string }[] {
   return prompts.map((prompt) => ({ __prompt: prompt }));
 }
 
-// A "PromptBlock:" marker, plus a list label ("1.", "2)", "-") and opening Markdown emphasis
-// when the marker starts a line (e.g. "1. **PromptBlock:**").
-const PROMPT_BLOCK_MARKER = /(?:^[ \t]*(\*+[ \t]*)?(?:\d+[.)]|-)[ \t]*)?(\*+[ \t]*)?PromptBlock:/gm;
+// A "PromptBlock:" marker, plus a list label ("1.", "2)", "-", "* ", "+ ") and opening Markdown
+// emphasis when the marker starts a line (e.g. "1. **PromptBlock:**"). A "*" followed by a
+// space is a bullet, not emphasis.
+const PROMPT_BLOCK_MARKER =
+  /(?:^[ \t]*(\*+[ \t]*)?(?:\d+[.)]|-|[*+](?=[ \t]))[ \t]*)?(\*+[ \t]*)?PromptBlock:/gm;
 
 function parsePromptBlockEntries(generatedPrompts: string): { __prompt: string }[] {
   const markers = [...generatedPrompts.matchAll(PROMPT_BLOCK_MARKER)];
