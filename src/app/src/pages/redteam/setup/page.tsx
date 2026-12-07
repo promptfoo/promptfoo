@@ -25,6 +25,7 @@ import { useToast } from '@app/hooks/useToast';
 import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
 import { formatDataGridDate } from '@app/utils/date';
+import { isPlainObject } from '@app/utils/isPlainObject';
 import { REDTEAM_DEFAULTS } from '@promptfoo/redteam/constants';
 import { loadYaml } from '@promptfoo/util/yamlLoad';
 import { ProviderOptionsSchema } from '@promptfoo/validators/providers';
@@ -87,14 +88,6 @@ async function requestConfig(path: string, options: RequestInit, errorMessage: s
   }
   return data;
 }
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-};
 
 const withStatefulTargetConfig = (
   target: Config['target'] | string,
