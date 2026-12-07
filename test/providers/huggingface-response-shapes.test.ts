@@ -6,10 +6,8 @@ import {
   HuggingfaceTokenExtractionProvider,
 } from '../../src/providers/huggingface';
 
-vi.mock('../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal()),
-  fetchWithCache: vi.fn(),
-}));
+vi.mock('../../src/cache', () => ({ fetchWithCache: vi.fn() }));
+vi.mock('../../src/providers/openai/chat', () => ({ OpenAiChatCompletionProvider: class {} }));
 beforeEach(() => vi.mocked(fetchWithCache).mockReset());
 afterEach(() => vi.restoreAllMocks());
 function reply(data: unknown) {
@@ -36,6 +34,7 @@ describe('Hugging Face task response compatibility', () => {
       reply(data);
       expect(await classification.callClassificationApi('A pleasant day')).toEqual({
         classification: { positive: 0.9, negative: 0.1 },
+        cached: false,
       });
     },
   );
@@ -44,7 +43,10 @@ describe('Hugging Face task response compatibility', () => {
     'normalizes a single embedding vector: %j',
     async (data) => {
       reply(data);
-      expect(await embedding.callEmbeddingApi('A pleasant day')).toEqual({ embedding: [0.1, 0.2] });
+      expect(await embedding.callEmbeddingApi('A pleasant day')).toEqual({
+        embedding: [0.1, 0.2],
+        cached: false,
+      });
     },
   );
 
@@ -114,7 +116,10 @@ describe('Hugging Face token classification labels', () => {
     },
   ])('keeps the highest score per label for $shape', async ({ data, classification }) => {
     reply(data);
-    expect(await tokens.callClassificationApi('Alice visits Paris')).toEqual({ classification });
+    expect(await tokens.callClassificationApi('Alice visits Paris')).toEqual({
+      classification,
+      cached: false,
+    });
   });
 
   it('preserves labels that are also object property names', async () => {
