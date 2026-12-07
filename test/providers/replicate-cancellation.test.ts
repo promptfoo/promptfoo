@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, getCacheTtlMs, withCacheEnabled, withCacheNamespace } from '../../src/cache';
+import {
+  clearCache,
+  getCache,
+  getCacheTtlMs,
+  withCacheEnabled,
+  withCacheNamespace,
+} from '../../src/cache';
 import {
   ReplicateImageProvider,
   ReplicateModerationProvider,
@@ -165,11 +171,21 @@ describe('a row joining a job that is already polling', () => {
   });
 });
 
-it.each([text, image])('skips submission if a %s caller cancels immediately', async (provider) => {
-  const active = row(provider);
-  await active.stop();
-  expect(fetch).not.toHaveBeenCalled();
-});
+it.each([text, image])(
+  'skips submission when a %s caller cancels during cache lookup',
+  async (provider) => {
+    const miss = createDeferred<undefined>();
+    const lookup = vi.spyOn(getCache(), 'get').mockReturnValueOnce(miss.promise);
+    const active = row(provider);
+    await tick();
+    expect(lookup).toHaveBeenCalledOnce();
+    const cancelled = active.stop();
+    miss.resolve(undefined);
+    await cancelled;
+    await tick();
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
 
 const moderate = (signal?: AbortSignal) =>
   withFetchRetryContext(0, () =>
