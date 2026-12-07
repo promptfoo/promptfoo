@@ -1,13 +1,13 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { access, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { loadApiProvider } from '../../../src/providers';
 import telemetry from '../../../src/telemetry';
-import { mockProcessEnv } from '../../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
 
 import type { GoogleProviderConfig } from '../../../src/providers/google/types';
 import type { ApiProvider } from '../../../src/types';
@@ -26,40 +26,27 @@ const tools: GoogleProviderConfig['tools'] = [
 ];
 
 describe('Google callback file ownership through the public loader', () => {
-  const fetchMock = vi.fn<typeof fetch>();
+  const http = mockHttp('GOOGLE_');
   let root: string;
   let providerDir: string;
   let promptDir: string;
   let contextDir: string;
-  let restoreEnv: () => void;
-  let previousBasePath: typeof cliState.basePath;
-  let previousConfig: typeof cliState.config;
-
   beforeEach(async () => {
-    previousBasePath = cliState.basePath;
-    previousConfig = cliState.config;
+    const { basePath, config } = cliState;
     cliState.basePath = undefined;
     cliState.config = undefined;
-    restoreEnv = mockProcessEnv({
-      GOOGLE_API_KEY: undefined,
-      GEMINI_API_KEY: undefined,
-      GOOGLE_GENERATIVE_AI_API_KEY: undefined,
-      PALM_API_KEY: undefined,
-      VERTEX_API_KEY: undefined,
-      GOOGLE_API_HOST: undefined,
-      GOOGLE_API_BASE_URL: undefined,
-      VERTEX_API_HOST: undefined,
-      GOOGLE_GENAI_API_HOST: undefined,
-      GOOGLE_GENAI_USE_VERTEXAI: undefined,
-      PROMPTFOO_DISABLE_CALLBACK_PATH_GUARD: undefined,
-      HTTP_PROXY: undefined,
-      HTTPS_PROXY: undefined,
-      ALL_PROXY: undefined,
-      http_proxy: undefined,
-      https_proxy: undefined,
-      all_proxy: undefined,
+    onTestFinished(() => {
+      cliState.basePath = basePath;
+      cliState.config = config;
     });
-    root = await mkdtemp(path.join(os.tmpdir(), 'google-callback-owner-'));
+    onTestFinished(
+      mockProcessEnv(
+        { PROMPTFOO_DISABLE_CALLBACK_PATH_GUARD: undefined },
+        { clearPrefixes: ['VERTEX_', 'GEMINI_', 'PALM_'] },
+      ),
+    );
+    root = createTempDir();
+    onTestFinished(() => removeTempDir(root));
     [providerDir, promptDir, contextDir] = ['provider', 'prompt', 'context'].map((name) =>
       path.join(root, name),
     );
@@ -73,28 +60,12 @@ export function getWeather(args) {
 }
 `,
       );
-      await writeFile(
-        path.join(directory, 'default.mjs'),
-        "export default () => 'default must not replace a missing named export';\n",
-      );
     }
-    vi.spyOn(telemetry, 'record').mockImplementation(() => {});
-    fetchMock.mockReset();
-    // Only the HTTP response is replaced. Provider routing, serialization, path
-    // guards, importModule, and the callback module all execute normally.
-    fetchMock.mockImplementation(async () =>
-      Response.json({ candidates: [{ content: { parts: [functionCall] } }] }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-  });
-
-  afterEach(async () => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    restoreEnv();
-    cliState.basePath = previousBasePath;
-    cliState.config = previousConfig;
-    await rm(root, { recursive: true, force: true });
+    const record = vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+    onTestFinished(() => {
+      record.mockRestore();
+    });
+    useResponseForm('native');
   });
 
   function call(
@@ -117,19 +88,17 @@ export function getWeather(args) {
       form === 'native'
         ? [functionCall]
         : [{ text: JSON.stringify(form === 'JSON array' ? [functionCall] : functionCall) }];
-    fetchMock.mockImplementation(async () =>
-      Response.json({ candidates: [{ content: { parts } }] }),
-    );
+    http.mockImplementation(async () => Response.json({ candidates: [{ content: { parts } }] }));
   }
 
-  function expectRequest(route: string) {
-    const [url, options] = fetchMock.mock.calls.at(-1)!;
-    expect(String(url)).toContain('models/gemini-2.5-pro:');
-    expect(new URL(String(url)).hostname).toBe(
+  async function expectRequest(route: string) {
+    const [request] = http.mock.lastCall!;
+    expect(request.url).toContain('models/gemini-2.5-pro:');
+    expect(new URL(request.url).hostname).toBe(
       route === 'google' ? 'generativelanguage.googleapis.com' : 'aiplatform.googleapis.com',
     );
-    expect(new Headers(options?.headers).get('x-goog-api-key')).toBe('test-callback-key');
-    const body = JSON.parse(options?.body as string);
+    expect(request.headers.get('x-goog-api-key')).toBe('test-callback-key');
+    const body = await request.json();
     expect(body.tools).toEqual(tools);
     expect(body).not.toHaveProperty('functionToolCallbacks');
     expect(body).not.toHaveProperty('basePath');
@@ -155,53 +124,34 @@ export function getWeather(args) {
       const provider = await load({}, contextDir);
       expect((await call(provider)).output).toBe('context:Boston:1');
       expect(cliState.basePath).toBeUndefined();
-      expectRequest(route);
+      await expectRequest(route);
     });
 
-    it('keeps explicit provider basePath ahead of loader context and global state', async () => {
+    it('uses the provider directory under competing loader, global and prompt paths', async () => {
       cliState.basePath = promptDir;
       const provider = await load({ basePath: providerDir }, contextDir);
       expect((await call(provider)).output).toBe('provider:Boston:1');
+      expect((await call(provider, { basePath: promptDir })).output).toBe('provider:Boston:2');
+      expect((await call(provider, { functionToolCallbacks: callbacks })).output).toBe(
+        'provider:Boston:3',
+      );
     });
-
-    it('does not relocate an inherited provider callback for a prompt-only basePath', async () => {
-      const provider = await load({ basePath: providerDir });
-      expect((await call(provider, { basePath: promptDir })).output).toBe('provider:Boston:1');
-    });
-
-    it.each(['native', 'JSON object', 'JSON array'])(
-      'uses the owning callback directory for %s and distinguishes identical references',
-      async (form) => {
-        useResponseForm(form);
-        const provider = await load({ basePath: providerDir });
-        expect((await call(provider)).output).toBe('provider:Boston:1');
-        expect(
-          (await call(provider, { basePath: promptDir, functionToolCallbacks: callbacks })).output,
-        ).toBe('prompt:Boston:1');
-        expect(
-          (await call(provider, { basePath: promptDir, functionToolCallbacks: callbacks })).output,
-        ).toBe('prompt:Boston:2');
-        expect((await call(provider)).output).toBe('provider:Boston:2');
-      },
-    );
 
     it.each(['native', 'JSON object', 'JSON array'])(
       'replays cached %s with the current callback mapping and owning directory',
       async (form) => {
-        // This explicit cache-replay control uses an isolated in-memory namespace.
         useResponseForm(form);
         const provider = await load({ basePath: providerDir });
         const first = await call(provider, undefined, true);
         expect(first.output).toBe('provider:Boston:1');
         expect(first.cached).not.toBe(true);
 
-        const fromPrompt = await call(
-          provider,
-          { basePath: promptDir, functionToolCallbacks: callbacks },
-          true,
-        );
-        expect(fromPrompt.output).toBe('prompt:Boston:1');
-        expect(fromPrompt.cached).toBe(true);
+        const prompt = { basePath: promptDir, functionToolCallbacks: callbacks };
+        expect(await call(provider, prompt, true)).toMatchObject({
+          output: 'prompt:Boston:1',
+          cached: true,
+        });
+        expect((await call(provider, prompt, true)).output).toBe('prompt:Boston:2');
 
         const unconfigured = await call(provider, { functionToolCallbacks: {} }, true);
         const original =
@@ -226,30 +176,17 @@ export function getWeather(args) {
         const fromProvider = await call(provider, undefined, true);
         expect(fromProvider.output).toBe('provider:Boston:2');
         expect(fromProvider.cached).toBe(true);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-        expectRequest(route);
+        expect(http).toHaveBeenCalledTimes(1);
+        await expectRequest(route);
       },
     );
-
-    it('uses the provider directory when a prompt-owned callback omits basePath', async () => {
-      const provider = await load({ basePath: providerDir });
-      expect((await call(provider, { functionToolCallbacks: callbacks })).output).toBe(
-        'provider:Boston:1',
-      );
-    });
 
     it('retains global fallback and distinguishes a change of fallback directory', async () => {
       const provider = await load();
       cliState.basePath = contextDir;
-      expect((await call(provider)).output).toBe('context:Boston:1');
+      expect((await call(provider, { basePath: promptDir })).output).toBe('context:Boston:1');
       cliState.basePath = promptDir;
       expect((await call(provider)).output).toBe('prompt:Boston:1');
-    });
-
-    it('retains global ownership when only the prompt supplies a basePath', async () => {
-      const provider = await load();
-      cliState.basePath = contextDir;
-      expect((await call(provider, { basePath: promptDir })).output).toBe('context:Boston:1');
     });
 
     it('retains cwd fallback when no owning or global directory is configured', async () => {
@@ -263,19 +200,23 @@ export function getWeather(args) {
       }
     });
 
-    it('preserves function callbacks and prompt callback replacement', async () => {
+    it('replaces callbacks per prompt and rejects an empty replacement without reusing the old function', async () => {
       const callback = vi.fn(async (args: string) => `function:${JSON.parse(args).location}`);
       const provider = await load({ basePath: providerDir });
+      const initial = await call(provider, {
+        basePath: promptDir,
+        functionToolCallbacks: { get_weather: callback },
+      });
+      expect(initial.output).toBe('function:Boston');
+      const replacement = vi.fn(async () => 'replaced');
       expect(
-        (
-          await call(provider, {
-            basePath: promptDir,
-            functionToolCallbacks: { get_weather: callback },
-          })
-        ).output,
-      ).toBe('function:Boston');
-      expect(callback).toHaveBeenCalledExactlyOnceWith('{"location":"Boston"}');
+        (await call(provider, { functionToolCallbacks: { get_weather: replacement } })).output,
+      ).toBe('replaced');
+      const empty = await call(provider, { functionToolCallbacks: { get_weather: '' } });
+      expect(empty.error).toContain('get_weather');
       expect((await call(provider, { functionToolCallbacks: {} })).output).toEqual([functionCall]);
+      expect(callback).toHaveBeenCalledExactlyOnceWith('{"location":"Boston"}');
+      expect(replacement).toHaveBeenCalledExactlyOnceWith('{"location":"Boston"}');
     });
 
     it('reports a missing named export without invoking the default callback', async () => {
@@ -283,7 +224,7 @@ export function getWeather(args) {
       await writeFile(
         path.join(providerDir, 'default.mjs'),
         `import { writeFileSync } from 'node:fs';
-export default () => writeFileSync(${JSON.stringify(marker)}, 'unexpected');
+export default () => writeFileSync(${JSON.stringify(marker)}, 'called');
 `,
       );
       const provider = await load({
@@ -295,8 +236,11 @@ export default () => writeFileSync(${JSON.stringify(marker)}, 'unexpected');
       expect(response.error).toContain(
         "Function callback 'get_weather' failed after 0 completed callback(s)",
       );
-      expect(response.error).toContain('missing');
+      expect(response.error).toContain('file://default.mjs:missing');
+      expect(response.error).toContain("must export a named function 'missing'");
       await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+      await call(provider, { functionToolCallbacks: { get_weather: 'file://default.mjs' } });
+      await access(marker);
     });
 
     it('keeps the path guard when the owning directory is explicit', async () => {
@@ -309,6 +253,7 @@ export default () => writeFileSync(${JSON.stringify(marker)}, 'unexpected');
       expect(response.error).toContain(
         "Function callback 'get_weather' failed after 0 completed callback(s)",
       );
+      expect(response.error).toContain('Path traversal rejected');
       expect(
         (await call(provider, { basePath: promptDir, functionToolCallbacks: callbacks })).output,
       ).toBe('prompt:Boston:1');

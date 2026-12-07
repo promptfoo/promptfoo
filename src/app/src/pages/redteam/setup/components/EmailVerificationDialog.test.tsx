@@ -1,216 +1,127 @@
-import type { ComponentProps } from 'react';
-
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { ToastProvider } from '@app/contexts/ToastContext';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { EmailVerificationDialog } from './EmailVerificationDialog';
 
-const { mockSaveEmail, mockClearEmail, mockCheckEmailStatus } = vi.hoisted(() => ({
-  mockSaveEmail: vi.fn(),
-  mockClearEmail: vi.fn(),
-  mockCheckEmailStatus: vi.fn(),
-}));
-const mockShowToast = vi.fn();
-
-vi.mock('@app/utils/emailVerification', () => ({
-  saveEmail: mockSaveEmail,
-  clearEmail: mockClearEmail,
-  checkEmailStatus: mockCheckEmailStatus,
-}));
-
-vi.mock('@app/hooks/useToast', () => ({
-  useToast: () => ({
-    showToast: mockShowToast,
-  }),
-}));
-
-describe('EmailVerificationDialog', () => {
-  const mockProps: ComponentProps<typeof EmailVerificationDialog> = {
-    open: true,
-    onClose: vi.fn(),
-    onSuccess: vi.fn(),
+const email = 'person@example.test';
+const verified = { hasEmail: true, status: 'ok' };
+const button = (name: string) => screen.getByRole('button', { name });
+const path = '/user/email';
+function dialog() {
+  const user = userEvent.setup();
+  const success = vi.fn();
+  const close = vi.fn();
+  const send = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => Response.json(verified));
+  render(
+    <ToastProvider>
+      <EmailVerificationDialog
+        open
+        message="Verify to start the run"
+        onClose={close}
+        onSuccess={success}
+      />
+    </ToastProvider>,
+  );
+  const input = screen.getByRole('textbox', { name: 'Work Email Address' });
+  return {
+    user,
+    send,
+    success,
+    close,
+    input,
+    submit: async () => {
+      await user.type(input, email);
+      await user.click(button('Verify Email'));
+    },
   };
+}
 
-  const renderComponent = (props: ComponentProps<typeof EmailVerificationDialog> = mockProps) => {
-    return render(<EmailVerificationDialog {...props} />);
-  };
+it('rejects malformed work emails before sending and lets the user cancel', async () => {
+  const { user, send, input, close } = dialog();
+  expect(screen.getByText('Verify to start the run')).toBeVisible();
+  expect(button('Verify Email')).toBeDisabled();
+  await user.type(input, 'invalid{Enter}');
+  expect(screen.getByText('Please enter a valid email address')).toBeVisible();
+  expect(send).not.toHaveBeenCalled();
+  await user.click(button('Cancel'));
+  expect(close).toHaveBeenCalled();
+});
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    // Note: Do NOT use vi.useFakeTimers() here - it breaks userEvent interactions
-    mockSaveEmail.mockResolvedValue({ error: null });
-    mockCheckEmailStatus.mockResolvedValue({ canProceed: true, error: null });
+function hold() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((r) => {
+    resolve = r;
   });
+  return { promise, resolve };
+}
 
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
+it('blocks cancellation and duplicate submits until saving and validation both finish', async () => {
+  const { user, send, input, success, close } = dialog();
+  const save = hold(),
+    status = hold();
+  send.mockReturnValueOnce(save.promise).mockReturnValueOnce(status.promise);
+  await user.type(input, email + '{Enter}');
+  const [[url, req]] = send.mock.calls;
+  expect(String(url)).toMatch(/\/user\/email$/);
+  expect(req?.method).toBe('POST');
+  expect(new Headers(req?.headers).get('content-type')).toContain('application/json');
+  expect(JSON.parse(String(req?.body))).toEqual({ email });
+  async function pending(count: number) {
+    expect(button('Verifying...')).toBeDisabled();
+    expect(button('Cancel')).toBeDisabled();
+    expect(input).toBeDisabled();
+    await user.keyboard('{Escape}{Enter}');
+    expect(close).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(count);
+  }
+  await pending(1);
+  save.resolve(Response.json({}));
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  const request = new URL(String(send.mock.calls[1][0]), location.origin);
+  expect(request.pathname.endsWith(path + '/status')).toBe(true);
+  expect(request.searchParams.get('validate')).toBe('true');
+  await pending(2);
+  status.resolve(Response.json(verified));
+  await waitFor(() => expect(success).toHaveBeenCalledOnce());
+});
 
-  it('renders correctly when open', () => {
-    renderComponent();
-
-    expect(screen.getByText('Email Required')).toBeInTheDocument();
-    expect(screen.getByLabelText('Work Email Address')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /cancel/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /verify email/i })).toBeInTheDocument();
-  });
-
-  it('does not render when closed', () => {
-    renderComponent({ ...mockProps, open: false });
-    expect(screen.queryByText('Email Required')).not.toBeInTheDocument();
-  });
-
-  it('displays custom message when provided', () => {
-    const customMessage = 'Custom verification message';
-    renderComponent({
-      open: true,
-      onClose: vi.fn(),
-      onSuccess: vi.fn(),
-      message: customMessage,
-    });
-
-    expect(screen.getByText(customMessage)).toBeInTheDocument();
-  });
-
-  it('calls onClose when Cancel button is clicked', async () => {
-    renderComponent();
-
-    await userEvent.click(screen.getByRole('button', { name: /cancel/i }));
-    expect(mockProps.onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it('disables submit button when email is empty', () => {
-    renderComponent();
-
-    const submitButton = screen.getByRole('button', { name: /verify email/i });
-    expect(submitButton).toBeDisabled();
-  });
-
-  it('enables submit button when email is entered', async () => {
-    renderComponent();
-
-    const emailInput = screen.getByLabelText('Work Email Address');
-    await userEvent.type(emailInput, 'test@example.com');
-
-    const submitButton = screen.getByRole('button', { name: /verify email/i });
-    expect(submitButton).toBeEnabled();
-  });
-
-  it('shows validation error for invalid email', async () => {
-    renderComponent();
-
-    const emailInput = screen.getByLabelText('Work Email Address');
-    await userEvent.type(emailInput, 'invalid-email');
-
-    const submitButton = screen.getByRole('button', { name: /verify email/i });
-    await userEvent.click(submitButton);
-
-    expect(screen.getByText('Please enter a valid email address')).toBeInTheDocument();
-    expect(mockSaveEmail).not.toHaveBeenCalled();
-  });
-
-  it('submits valid email and calls onSuccess', async () => {
-    renderComponent();
-
-    const emailInput = screen.getByLabelText('Work Email Address');
-    await userEvent.type(emailInput, 'test@example.com');
-
-    const submitButton = screen.getByRole('button', { name: /verify email/i });
-    await userEvent.click(submitButton);
-
-    await waitFor(() => {
-      expect(mockSaveEmail).toHaveBeenCalledWith('test@example.com');
-      expect(mockCheckEmailStatus).toHaveBeenCalledWith({ validate: true });
-      expect(mockShowToast).toHaveBeenCalledWith('Email saved successfully, starting redteam.');
-      expect(mockProps.onSuccess).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it('displays error when saveEmail fails', async () => {
-    mockSaveEmail.mockResolvedValue({ error: 'Invalid email domain' });
-
-    renderComponent();
-
-    const emailInput = screen.getByLabelText('Work Email Address');
-    await userEvent.type(emailInput, 'test@example.com');
-
-    await userEvent.click(screen.getByRole('button', { name: /verify email/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText('Invalid email domain')).toBeInTheDocument();
-      expect(mockClearEmail).toHaveBeenCalled();
-      expect(mockProps.onSuccess).not.toHaveBeenCalled();
-    });
-  });
-
-  it('displays error when checkEmailStatus fails', async () => {
-    mockCheckEmailStatus.mockResolvedValue({ error: 'Validation failed', canProceed: false });
-
-    renderComponent();
-
-    const emailInput = screen.getByLabelText('Work Email Address');
-    await userEvent.type(emailInput, 'test@example.com');
-
-    await userEvent.click(screen.getByRole('button', { name: /verify email/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText('Validation failed')).toBeInTheDocument();
-      expect(mockClearEmail).toHaveBeenCalled();
-      expect(mockProps.onSuccess).not.toHaveBeenCalled();
-    });
-  });
-
-  it('handles Enter key submission', async () => {
-    const user = userEvent.setup();
-    renderComponent();
-
-    const emailInput = screen.getByLabelText('Work Email Address');
-    await userEvent.type(emailInput, 'test@example.com');
-
-    emailInput.focus();
-    await user.keyboard('{Enter}');
-
-    await waitFor(() => {
-      expect(mockSaveEmail).toHaveBeenCalledWith('test@example.com');
-    });
-  });
-
-  it.each(['save', 'status'])('disables form while %s is pending', async (stage) => {
-    let resolveSaveEmail: (value: { error: null; canProceed: boolean }) => void;
-    (stage === 'save' ? mockSaveEmail : mockCheckEmailStatus).mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveSaveEmail = resolve;
-        }),
+it.each([
+  ['save', 'Unable to save'],
+  ['save without details', 'Failed to set email'],
+  ['save offline', 'Failed to set email: Error: offline'],
+  ['status', 'Failed to check email verification status. Please try again.'],
+  ['missing', 'Email validation failed. Please use a different email.'],
+] as const)('handles %s failure without starting a run', async (stage, message) => {
+  const { send, submit, success, user } = dialog();
+  if (stage === 'save') {
+    send.mockResolvedValueOnce(Response.json({ error: message }, { status: 400 }));
+  } else if (stage === 'save without details') {
+    send.mockResolvedValueOnce(Response.json({}, { status: 500 }));
+  } else if (stage === 'save offline') {
+    send.mockRejectedValueOnce(new Error('offline'));
+  } else {
+    send.mockResolvedValueOnce(Response.json({}));
+    if (stage === 'status') {
+      send.mockRejectedValueOnce(new Error('offline'));
+    } else {
+      send
+        .mockResolvedValueOnce(Response.json({ hasEmail: false }))
+        .mockRejectedValueOnce(new Error('clear failed'));
+    }
+  }
+  await submit();
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(success).not.toHaveBeenCalled();
+  if (stage === 'status' || stage === 'missing') {
+    const clears = send.mock.calls.filter(
+      ([url, req]) => String(url).endsWith(path + '/clear') && req?.method === 'PUT',
     );
-
-    renderComponent();
-
-    const emailInput = screen.getByLabelText('Work Email Address');
-    await userEvent.type(emailInput, 'test@example.com');
-
-    await userEvent.click(screen.getByRole('button', { name: /verify email/i }));
-
-    // Wait for the button to change to "Verifying..." state
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /verifying/i })).toBeDisabled();
-    });
-    expect(emailInput).toBeDisabled();
-    expect(screen.getByRole('button', { name: /cancel/i })).toBeDisabled();
-    await userEvent.keyboard('{Enter}{Escape}');
-    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(mockSaveEmail).toHaveBeenCalledTimes(1);
-    expect(mockCheckEmailStatus).toHaveBeenCalledTimes(stage === 'status' ? 1 : 0);
-    expect(mockProps.onClose).not.toHaveBeenCalled();
-    expect(mockProps.onSuccess).not.toHaveBeenCalled();
-
-    // Resolve the pending API operation
-    await act(async () => {
-      resolveSaveEmail!({ error: null, canProceed: true });
-    });
-
-    await waitFor(() => {
-      expect(mockProps.onSuccess).toHaveBeenCalled();
-    });
-  });
+    expect(clears).toHaveLength(1);
+  }
+  await user.click(button('Verify Email'));
+  await waitFor(() => expect(success).toHaveBeenCalledOnce());
 });
