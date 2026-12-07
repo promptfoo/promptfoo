@@ -60,6 +60,9 @@ _request_executor_futures = set()
 _request_asyncgens = weakref.WeakKeyDictionary()
 _request_callbacks = weakref.WeakKeyDictionary()
 _request_callbacks_lock = threading.Lock()
+_native_asyncgen_finalizer_code = getattr(
+    getattr(asyncio.BaseEventLoop, "_asyncgen_finalizer_hook", None), "__code__", None
+)
 
 
 def _init_tracing():
@@ -328,6 +331,18 @@ def _create_request_task(loop, create_task, coroutine, kwargs):
         if isinstance(task_context, contextvars.Context) and not task_context.get(
             _request_scope, False
         ):
+            # A directly constructed eager Task can suspend without scheduling a
+            # step through the observer. Protect existing tasks in this Context
+            # before temporarily marking the same object for a new request Task.
+            get_context = getattr(asyncio.Task, "get_context", None)
+            if get_context is not None:
+                for existing in asyncio.all_tasks(loop):
+                    if (
+                        isinstance(existing, asyncio.Task)
+                        and existing not in _request_tasks
+                        and get_context(existing) is task_context
+                    ):
+                        _provider_tasks.add(existing)
             try:
                 context_token = task_context.run(_request_scope.set, True)
             except RuntimeError:
@@ -440,6 +455,33 @@ def _track_request_asyncgens(loop):
                 del owned[identity]
 
 
+def _task_execution_owner(callback):
+    """Recognize task stepping and wakeups, excluding ordinary bound methods."""
+    task = getattr(callback, "__self__", None)
+    if not isinstance(task, asyncio.Task):
+        return None
+    callback_type = type(callback)
+    if callback_type.__module__ in (
+        "_asyncio",
+        "builtins",
+    ) and callback_type.__name__ in (
+        "TaskStepMethWrapper",
+        "TaskWakeupMethWrapper",
+    ):
+        # CPython 3.9 uses wrappers for both operations; newer versions retain
+        # the step wrapper but expose wakeups as a built-in bound method.
+        return task
+    if inspect.isbuiltin(callback) and callback.__name__ == "task_wakeup":
+        return task
+    if inspect.ismethod(callback) and any(
+        callback.__func__ is getattr(type(task), name, None)
+        for name in ("_Task__step", "_Task__wakeup")
+    ):
+        # Preserve asyncio's Python Task implementation as well.
+        return task
+    return None
+
+
 @contextlib.contextmanager
 def _track_request_callbacks(loop):
     """Observe callback work and remember request-owned handles for shutdown."""
@@ -455,7 +497,7 @@ def _track_request_callbacks(loop):
             or getattr(callback, "_is_coroutine", None) is not None
         ):
             return schedule(callback, *args, **kwargs)
-        task = getattr(callback, "__self__", None)
+        task = _task_execution_owner(callback)
         handle_ref = None
         executed = False
 
@@ -476,6 +518,8 @@ def _track_request_callbacks(loop):
                     _remember_request_task(
                         task, finalizing=_request_finalizer_submit.get()
                     )
+                elif not requested:
+                    _provider_tasks.add(task)
             if not requested and not isinstance(task, asyncio.Task):
                 return callback(*args)
             # A shared explicit Context can be marked by another task while this
@@ -508,8 +552,14 @@ def _track_request_callbacks(loop):
             else isinstance(context, contextvars.Context)
             and context.get(_request_scope, False)
         )
-        if isinstance(task, asyncio.Task) and task in _provider_tasks:
-            requested = False
+        if isinstance(task, asyncio.Task):
+            requested = task in _request_tasks or (
+                requested and task not in _provider_tasks
+            )
+            if not requested:
+                # Direct Task construction bypasses the public create_task hook.
+                # Remember its first provider step before a shared Context changes.
+                _provider_tasks.add(task)
         if requested and isinstance(task, asyncio.Task):
             # Cleanup may return before a new Task takes its first step. Its
             # explicitly inherited Context already establishes request ownership.
@@ -534,9 +584,44 @@ def _track_request_callbacks(loop):
         return schedule_callback(previous_call_soon, callback, *args, **kwargs)
 
     def call_soon_threadsafe(callback, *args, **kwargs):
-        return schedule_callback(
-            previous_call_soon_threadsafe, callback, *args, **kwargs
+        # A generator first iterated before borrowing retains the native hook,
+        # so its GC submission does not pass through our first-iteration observer.
+        # Identify that exact caller, not the aclose/athrow awaitable type: users
+        # can legitimately submit the same callback shape as ordinary work.
+        native_finalizer = False
+        if (
+            _native_asyncgen_finalizer_code is not None
+            and len(args) == 1
+            and not kwargs
+            and inspect.isawaitable(args[0])
+        ):
+            try:
+                create_task = loop.create_task
+                if callback is create_task or (
+                    getattr(callback, "__self__", None) is loop
+                    and getattr(callback, "__func__", None) is not None
+                    and getattr(callback, "__func__", None)
+                    is getattr(create_task, "__func__", None)
+                ):
+                    native_finalizer = (
+                        sys._getframe(1).f_code is _native_asyncgen_finalizer_code
+                    )
+            except Exception:
+                # Optional provenance inspection may be unavailable or rejected by
+                # a provider audit hook. Preserve the original scheduling behavior.
+                pass
+        token = (
+            _request_finalizer_submit.set(True)
+            if native_finalizer and _request_scope.get()
+            else None
         )
+        try:
+            return schedule_callback(
+                previous_call_soon_threadsafe, callback, *args, **kwargs
+            )
+        finally:
+            if token is not None:
+                _request_finalizer_submit.reset(token)
 
     def call_at(when, callback, *args, **kwargs):
         def schedule(callback, *args, **kwargs):
