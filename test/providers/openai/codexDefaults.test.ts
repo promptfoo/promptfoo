@@ -145,6 +145,14 @@ it('runs grading and live search in an isolated, read-only workspace with the re
   expect(effectiveConfig(search.args)).toEqual(
     expect.arrayContaining(['sandbox_workspace_write.network_access=true', 'web_search="live"']),
   );
+
+  clearCodexDefaultProvidersForTesting();
+  const fresh = get();
+  expect(fresh).not.toBe(bundle);
+  expect((await fresh.gradingProvider.callApi('fresh')).output).toBe('fresh');
+  const [freshDir] = flags(requests.at(-1)!.args, '--cd');
+  expect(path.dirname(freshDir)).toBe(codexHome);
+  expect(freshDir).not.toBe(dir);
 });
 
 function fill() {
