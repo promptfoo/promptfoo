@@ -58,9 +58,7 @@ const savedSpan = {
 
 async function saveTrace() {
   const saved = await Eval.create({}, [], { id: 'local' });
-  onTestFinished(async () => {
-    await saved.delete();
-  });
+  onTestFinished(() => saved.delete());
   const store = new TraceStore();
   await store.createTrace(savedTrace);
   await store.addSpans('trace', [{ ...savedSpan, statusCode: 1 }]);
@@ -98,9 +96,7 @@ async function expectUploadsToExclude(pattern: RegExp) {
   }
 }
 
-beforeAll(async () => {
-  await runDbMigrations();
-});
+beforeAll(() => runDbMigrations());
 beforeEach(async () => {
   cloudConfig.delete();
   vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', api);
@@ -806,25 +802,24 @@ describe('adaptive result upload', () => {
     },
   );
 
-  it('rolls back the remote eval after a split when its last row is still too large', async () => {
-    send
-      .mockResolvedValueOnce(Response.json({ id: 'remote' }))
-      .mockResolvedValueOnce(new Response(null, { status: 413 }))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(new Response(null, { status: 413 }));
+  const pair = ['first', 'second'];
+  it.each([
+    {
+      failure: 'oversized row after splitting',
+      statuses: [413, 204, 413],
+      chunks: [pair, ['first'], ['second']],
+    },
+    { failure: 'server error before splitting', statuses: [500], chunks: [pair] },
+  ])('rolls back the remote eval on $failure', async ({ statuses, chunks }) => {
+    send.mockResolvedValueOnce(Response.json({ id: 'remote' }));
+    for (const status of statuses) {
+      send.mockResolvedValueOnce(new Response(null, { status }));
+    }
     expect(await share()).toBeNull();
-    expect(await uploadedIds()).toEqual([['first', 'second'], ['first'], ['second']]);
-    expect(requests().slice(4)).toEqual([['DELETE', localResults + '/remote']]);
-  });
-
-  it('rolls back without splitting a multi-row upload after a server error', async () => {
-    send
-      .mockResolvedValueOnce(Response.json({ id: 'remote' }))
-      .mockResolvedValueOnce(new Response(null, { status: 500 }));
-    expect(await share()).toBeNull();
+    expect(await uploadedIds()).toEqual(chunks);
     expect(requests()).toEqual([
       ['POST', localResults],
-      ['POST', chunkUrl],
+      ...chunks.map(() => ['POST', chunkUrl]),
       ['DELETE', localResults + '/remote'],
     ]);
   });

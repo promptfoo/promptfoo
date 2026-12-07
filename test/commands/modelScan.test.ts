@@ -59,10 +59,7 @@ async function scan(...args: string[]) {
   return process.exitCode;
 }
 
-function outputFile(args: readonly string[]) {
-  const index = args.indexOf('--output');
-  return index === -1 ? undefined : args[index + 1];
-}
+const invocation = () => modelAuditInvocation(vi.mocked(spawn).mock.calls[0][1]);
 
 type ScannerReply = Omit<MockChildProcessOptions, 'stdoutData'> & {
   output?: ModelAuditScanResults | string;
@@ -71,9 +68,9 @@ type ScannerReply = Omit<MockChildProcessOptions, 'stdoutData'> & {
 
 function scanner({ output, interrupt, ...status }: ScannerReply = {}) {
   vi.mocked(spawn).mockImplementation((_command, args, options) => {
-    const file = outputFile(args);
+    const file = modelAuditInvocation(args).options.output;
     const bytes = typeof output === 'string' ? output : JSON.stringify(output);
-    if (file && bytes !== undefined) {
+    if (typeof file === 'string' && bytes !== undefined) {
       writeFileSync(file, bytes);
     }
     if (interrupt) {
@@ -301,7 +298,7 @@ it('persists critical findings from stdout and fails the command despite a zero 
   };
   scanner({ output: results });
   expect(await scan(filename, '--name', 'Review')).toBe(1);
-  expect(outputFile(vi.mocked(spawn).mock.calls[0][1])).toBeUndefined();
+  expect(invocation().options.output).toBeUndefined();
   expect(await ModelAudit.getMany()).toMatchObject([
     { modelPath: filename, name: 'Review', scannerVersion: '0.2.19', hasErrors: true, results },
   ]);
@@ -386,6 +383,15 @@ describe('mutable Hugging Face aliases', () => {
     scanner({ output: findings });
   });
 
+  const fresh = {
+    modelId,
+    revisionSha: 'current',
+    results: findings,
+    contentHash: 'fresh',
+    hasErrors: true,
+    scannerVersion: '0.2.19',
+  };
+
   it.each([
     ['same version', { scannerVersion: '0.2.19' }],
     ['older version', { scannerVersion: '0.2.10' }],
@@ -394,15 +400,7 @@ describe('mutable Hugging Face aliases', () => {
   ] as const)('refreshes the stored revision for %s', async (_, fields) => {
     const { id } = await prior(fields);
     expect(await scan(alias)).toBe(1);
-    expect(await ModelAudit.getMany()).toMatchObject([
-      {
-        id,
-        results: findings,
-        contentHash: 'fresh',
-        hasErrors: true,
-        scannerVersion: '0.2.19',
-      },
-    ]);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id }]);
     const args = vi.mocked(spawn).mock.calls[0][1];
     expect(args).not.toContain('--scanners');
     expect(args).not.toContain('--exclude-scanner');
@@ -411,12 +409,11 @@ describe('mutable Hugging Face aliases', () => {
   it('runs a selected scanner on the cached revision and saves the new scope', async () => {
     const { id } = await prior();
     expect(await scan(alias, '--scanners', 'pickle')).toBe(1);
-    const invocation = modelAuditInvocation(vi.mocked(spawn).mock.calls[0][1]);
-    expect(invocation.options.scanners).toEqual(['pickle']);
+    expect(invocation().options.scanners).toEqual(['pickle']);
     expect(await ModelAudit.getMany()).toMatchObject([
       {
+        ...fresh,
         id,
-        results: findings,
         metadata: { options: { scanners: ['pickle'] } },
       },
     ]);
@@ -430,11 +427,8 @@ describe('mutable Hugging Face aliases', () => {
       results: clean,
     });
     expect(await ModelAudit.findByRevision(modelId, 'current')).toMatchObject({
-      modelId,
+      ...fresh,
       modelSource: 'huggingface',
-      revisionSha: 'current',
-      contentHash: 'fresh',
-      results: findings,
     });
   });
 
@@ -448,14 +442,7 @@ describe('mutable Hugging Face aliases', () => {
         vi.mocked(huggingface.getHuggingFaceMetadata).mockRejectedValueOnce(error);
       }
       expect(await scan(alias)).toBe(1);
-      expect(await ModelAudit.getMany()).toMatchObject([
-        {
-          modelId,
-          revisionSha: 'current',
-          contentHash: 'fresh',
-          results: findings,
-        },
-      ]);
+      expect(await ModelAudit.getMany()).toMatchObject([fresh]);
       expect(logger.error).not.toHaveBeenCalled();
     },
   );
@@ -463,9 +450,7 @@ describe('mutable Hugging Face aliases', () => {
   it('updates matching content from a different revision', async () => {
     const { id } = await prior({ revisionSha: 'previous', contentHash: 'fresh' });
     expect(await scan(alias)).toBe(1);
-    expect(await ModelAudit.getMany()).toMatchObject([
-      { id, revisionSha: 'current', results: findings },
-    ]);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id }]);
   });
 
   it('keeps the old record when the revision matches but the scanned bytes changed', async () => {
@@ -487,9 +472,7 @@ describe('mutable Hugging Face aliases', () => {
       sha: 'before',
     });
     expect(await scan(alias)).toBe(1);
-    expect(await ModelAudit.getMany()).toMatchObject([
-      { modelId, revisionSha: null, results: findings, hasErrors: true },
-    ]);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, revisionSha: null }]);
   });
 
   it('shares only the new content without attributing it to either revision of a moving alias', async () => {
@@ -505,7 +488,7 @@ describe('mutable Hugging Face aliases', () => {
       results: clean,
     });
     const saved = await ModelAudit.findByRevision(modelId, null, 'fresh');
-    expect(saved).toMatchObject({ revisionSha: null, results: findings });
+    expect(saved).toMatchObject({ ...fresh, revisionSha: null });
     expect(upload).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(upload.mock.calls[0][1]?.body))).toMatchObject({
       scanId: saved?.id,
