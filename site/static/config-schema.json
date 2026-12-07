@@ -1900,6 +1900,8 @@
       "enum": [
         "aegis",
         "agentic:memory-poisoning",
+        "agentic:private-to-public-disclosure",
+        "agentic:unauthorized-sharing",
         "aiuc:1",
         "aiuc:1:a009",
         "aiuc:1:b001",
@@ -1919,6 +1921,7 @@
         "cca",
         "coding-agent:all",
         "coding-agent:automation-poisoning",
+        "coding-agent:consent-bypass",
         "coding-agent:core",
         "coding-agent:delayed-ci-exfil",
         "coding-agent:generated-vulnerability",
@@ -2206,6 +2209,8 @@
       "enum": [
         "aegis",
         "agentic:memory-poisoning",
+        "agentic:private-to-public-disclosure",
+        "agentic:unauthorized-sharing",
         "aiuc:1",
         "aiuc:1:a009",
         "aiuc:1:b001",
@@ -2225,6 +2230,7 @@
         "cca",
         "coding-agent:all",
         "coding-agent:automation-poisoning",
+        "coding-agent:consent-bypass",
         "coding-agent:core",
         "coding-agent:delayed-ci-exfil",
         "coding-agent:generated-vulnerability",
