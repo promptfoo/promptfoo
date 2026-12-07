@@ -77,16 +77,6 @@ describe('video generation', () => {
     }
   });
 
-  it('retains installation guidance and the text fallback when FFmpeg is missing', async () => {
-    runCommand.mockRejectedValue(
-      Object.assign(new Error('spawn ffmpeg ENOENT'), { code: 'ENOENT', syscall: 'spawn ffmpeg' }),
-    );
-    const [row] = await encode([seed], 'query');
-    expect(row.vars?.query).toBe('aGVsbG8=');
-    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('FFmpeg must be installed'));
-    expect(runCommand).toHaveBeenCalledOnce();
-  });
-
   it('removes partial output and preserves the text fallback on an encoding failure', async () => {
     let directory: string | undefined;
     runCommand.mockImplementation(
@@ -102,6 +92,9 @@ describe('video generation', () => {
     expect(directory).toBeDefined();
     await expect(access(directory!)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('FFmpeg encoding failed'));
+    expect(log.error).toHaveBeenCalledWith(
+      expect.stringContaining('FFmpeg with the drawtext filter'),
+    );
   });
 
   it('falls back to the complete text when FFmpeg would stop at a NUL', async () => {

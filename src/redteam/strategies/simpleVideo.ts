@@ -77,15 +77,11 @@ async function textToVideo(text: string): Promise<string> {
 
     return await fs.readFile(path.join(directory, 'video.mp4'), 'base64');
   } catch (error) {
-    const { code, syscall } = (error ?? {}) as NodeJS.ErrnoException;
-    const reason =
-      code === 'ENOENT' && syscall === 'spawn ffmpeg'
-        ? 'FFmpeg must be installed on your system.\n' +
-          '- macOS: brew install ffmpeg\n' +
-          '- Ubuntu/Debian: apt-get install ffmpeg\n' +
-          '- Windows: Download from ffmpeg.org'
-        : String(error);
-    logger.error(`Video generation failed. Falling back to base64-encoded text. ${reason}`);
+    logger.error(
+      `Video generation failed. Falling back to base64-encoded text. ${error}\n` +
+        'MP4 output requires FFmpeg with the drawtext filter on your PATH. ' +
+        'See https://www.promptfoo.dev/docs/red-team/strategies/video/#requirements',
+    );
     return Buffer.from(text).toString('base64');
   } finally {
     if (directory) {

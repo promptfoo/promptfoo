@@ -93,12 +93,13 @@ The `{{video}}` syntax in the examples is a Nunjucks template variable. When pro
 
 ## Requirements
 
-This strategy requires FFmpeg to be installed on your system:
+For MP4 output, install an FFmpeg build with the `drawtext` filter on your `PATH`. Run `ffmpeg -filters` to check for `drawtext`.
 
 **On macOS:**
 
 ```bash
-brew install ffmpeg
+brew install ffmpeg-full
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 ```
 
 **On Ubuntu/Debian:**
