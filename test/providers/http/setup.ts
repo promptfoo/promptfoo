@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, vi } from 'vitest';
+import { afterEach, beforeEach, onTestFinished, vi } from 'vitest';
 import { withCacheEnabled } from '../../../src/cache';
 import { HttpProvider } from '../../../src/providers/http';
+import { mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
 
 import type { CallApiContextParams } from '../../../src/types/providers';
 
@@ -35,6 +36,7 @@ export function sentJson(index = 0) {
 
 beforeEach(() => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}'));
+  onTestFinished(mockProcessEnv({}, { clearPrefixes: PROXY_ENV_KEYS }));
 });
 
 afterEach(() => {
