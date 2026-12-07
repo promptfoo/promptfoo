@@ -5,8 +5,9 @@ import { getFinalTest } from '../../src/assertions/utils';
 import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import * as python from '../../src/python/pythonUtils';
 
-import type { ApiProvider, Assertion, AssertionOrSet, AssertionSet } from '../../src/types';
+import type { ApiProvider, Assertion, AssertionSet } from '../../src/types';
 
 const id = 'fixture-judge';
 const grade = { pass: true, score: 1, reason: 'Graded by the target' };
@@ -53,23 +54,49 @@ it('isolates direct and nested grading definitions while reusing live providers'
   expect(test.assert).toHaveLength(2);
 });
 
-it.each<[string, AssertionOrSet]>([
-  ['direct', { ...rubric, provider: id }],
-  ['typed', { ...rubric, provider: { text: id } }],
-  ['nested', { type: 'assert-set', assert: [{ ...rubric, provider: id }] }],
-])('resolves a %s grading ID to the target with its circular client', async (_, assertion) => {
-  const target = new Target();
-  const suite = {
-    providers: [target],
-    prompts: [{ raw: 'Question', label: 'Question' }],
-    tests: [{ assert: [assertion] }],
-  };
-  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-  await evaluate(suite, record, {});
-  const { results } = await record.toEvaluateSummary();
-  expect(results).toMatchObject([{ success: true, score: 1, response: { output: 'An answer' } }]);
-  expect(target.callApi.mock.calls.map(([, context]) => context?.prompt?.label)).toEqual([
-    'Question',
-    'llm-rubric',
-  ]);
-});
+it.each([false, true])(
+  'resolves option, direct, typed and nested grading IDs to the circular target (JSON hook: %s)',
+  async (withHook) => {
+    const target = new Target();
+    const direct = { ...rubric, provider: id };
+    const test = {
+      options: { provider: id },
+      assert: [
+        rubric,
+        direct,
+        { ...rubric, provider: { text: id } },
+        { type: 'assert-set' as const, assert: [direct] },
+      ],
+    };
+    const hookInputs: unknown[] = [];
+    const added = { type: 'contains', value: 'answer' };
+    using _python = vi
+      .spyOn(python, 'runPython')
+      .mockImplementationOnce(async (_file, _hook, [context]) => {
+        const copy = JSON.parse(JSON.stringify(context));
+        hookInputs.push(structuredClone(copy.test));
+        copy.test.assert.unshift(added);
+        return copy;
+      });
+    const suite = {
+      providers: [target],
+      prompts: [{ raw: 'Question', label: 'Question' }],
+      tests: [structuredClone(test)],
+      extensions: withHook ? ['file://hook.py:beforeEach'] : [],
+    };
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, {});
+    const { results, stats } = await record.toEvaluateSummary();
+    expect(hookInputs).toMatchObject(withHook ? [test] : []);
+    expect(results[0].gradingResult?.componentResults?.[0]?.assertion).toMatchObject(
+      withHook ? added : rubric,
+    );
+    expect(stats.successes).toBe(1);
+    expect(results).toMatchObject([{ success: true, score: 1, response: { output: 'An answer' } }]);
+    expect(results[0].error).toBeUndefined();
+    expect(target.callApi.mock.calls.map(([, context]) => context?.prompt?.label)).toEqual([
+      'Question',
+      ...Array(4).fill('llm-rubric'),
+    ]);
+  },
+);
