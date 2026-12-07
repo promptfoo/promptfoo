@@ -112,6 +112,17 @@ describe('ElevenLabs streaming speech', () => {
     expect(close).toHaveBeenCalledBefore(mkdir);
   });
 
+  it('closes a silent stream at the five-second initial deadline', async () => {
+    const pending = stream();
+    const socket = await connect();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(socket.readyState).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.readyState).toBe(2);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await pending).toMatchObject({ audio: { data: '' }, metadata: { totalChunks: 0 } });
+  });
+
   it('replaces the initial timeout when sending synchronously produces audio', async () => {
     const connection = createStreamingConnection(apiKey, 'voice', { modelId });
     const socket = await connect();

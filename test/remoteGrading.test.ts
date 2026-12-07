@@ -32,20 +32,23 @@ it.each([
   ],
   [{ prompt: 8, completion: 6 }, 14],
   [{ total: 0, prompt: 3, completion: 5 }, 0],
-  [undefined, 0],
+  [undefined, 0, { pluginId: 'test-plugin' }],
 ] as const)(
   'charges one remote task for fresh usage %j and only cached tokens on replay',
-  (usage, expected) =>
+  (usage, expected, metadata?: { pluginId: string }) =>
     cached(async () => {
-      send.mockResolvedValueOnce(Response.json({ result: { ...verdict, tokensUsed: usage } }));
+      send.mockResolvedValueOnce(
+        Response.json({ result: { ...verdict, tokensUsed: usage, metadata } }),
+      );
       expect(await doRemoteGrading({ ...payload })).toEqual({
         ...verdict,
+        metadata,
         tokensUsed: usage && { ...usage, numRequests: 1 },
       });
       expect(await doRemoteGrading({ ...payload })).toEqual({
         ...verdict,
         tokensUsed: { total: 0, cached: expected, numRequests: 0 },
-        metadata: { cachedResponse: true },
+        metadata: { ...metadata, cachedResponse: true },
       });
       expect(send).toHaveBeenCalledOnce();
     }),
