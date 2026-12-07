@@ -1,10 +1,13 @@
-import { beforeEach, vi } from 'vitest';
+import { aroundEach, beforeEach, vi } from 'vitest';
 import { mockProcessEnv } from '../util/utils';
 
 export function mockHttp(envPrefix: string) {
   const send = vi.fn<(request: Request) => Promise<Response>>();
-  beforeEach(() => {
+  aroundEach((run) => {
     const restoreEnv = mockProcessEnv({}, { clearPrefixes: [envPrefix] });
+    return run().finally(restoreEnv);
+  });
+  beforeEach(() => {
     send
       .mockReset()
       .mockImplementation(async () =>
@@ -13,10 +16,7 @@ export function mockHttp(envPrefix: string) {
     const fetch = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation((url, init) => send(new Request(url, init)));
-    return () => {
-      fetch.mockRestore();
-      restoreEnv();
-    };
+    return () => fetch.mockRestore();
   });
   return send;
 }
