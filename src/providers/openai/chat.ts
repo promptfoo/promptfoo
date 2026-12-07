@@ -55,6 +55,7 @@ import {
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
+  classifyChatTokenCounts,
   formatOpenAiError,
   getOpenAiChatChoiceError,
   getOpenAiEffectiveServiceTier,
@@ -776,7 +777,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     config: OpenAiBillingConfig,
     cached: boolean,
   ) {
-    if (!data.usage || typeof data.usage !== 'object' || Array.isArray(data.usage)) {
+    if (!classifyChatTokenCounts(data.usage)) {
       return undefined;
     }
     const cost = this.calculateResponseCost(data, config, cached);

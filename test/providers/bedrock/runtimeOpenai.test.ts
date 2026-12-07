@@ -850,7 +850,19 @@ describe('Runtime Chat streaming', () => {
     ['billed JSON error', billedFailure, 'Service failed'],
     [
       'billed SSE error',
-      sse([toolDelta(0), { ...finish(), service_tier: 'priority' }, billedFailure]),
+      sse([
+        toolDelta(0),
+        { ...finish(), usage: { prompt_tokens: 100 }, service_tier: 'priority' },
+        billedFailure,
+      ]),
+      'Service failed',
+    ],
+    [
+      'partial usage on error after billing',
+      sse([
+        ...initial,
+        { ...billedFailure, usage: { completion_tokens: 20 }, service_tier: 'priority' },
+      ]),
       'Service failed',
     ],
     ['JSON missing finish reason', { choices: [toolChoice], usage }, incomplete],
@@ -942,14 +954,17 @@ describe('Runtime Chat streaming', () => {
     expect(callback).toHaveBeenCalledTimes(calls);
   });
 
-  it('surfaces an error-only JSON fallback', async () => {
-    serve({ error: { message: 'fixture service error' } });
-    const result = await chat(vi.fn());
-    expect(result.error).toContain('fixture service error');
-    expect(result.tokenUsage).toBeUndefined();
-    expect(result.cost).toBeUndefined();
-    expect(result.output).toBeUndefined();
-  });
+  it.each([undefined, {}, { total_tokens: -1 }])(
+    'surfaces an error-only JSON fallback with usage %j',
+    async (usage) => {
+      serve({ error: { message: 'fixture service error' }, usage });
+      const result = await chat(vi.fn());
+      expect(result.error).toContain('fixture service error');
+      expect(result.tokenUsage).toBeUndefined();
+      expect(result.cost).toBeUndefined();
+      expect(result.output).toBeUndefined();
+    },
+  );
 
   it('collects reasoning, text, usage and actual service tier before shared normalization', async () => {
     serve(

@@ -1377,6 +1377,18 @@ export function getOpenAICompletionTokenDetails(
   };
 }
 
+export function classifyChatTokenCounts(usage: unknown): 'complete' | 'partial' | undefined {
+  if (!isRecord(usage)) {
+    return undefined;
+  }
+  const prompt = isSafeTokenCount(usage.prompt_tokens);
+  const completion = isSafeTokenCount(usage.completion_tokens);
+  if (prompt && completion) {
+    return 'complete';
+  }
+  return prompt || completion || isSafeTokenCount(usage.total_tokens) ? 'partial' : undefined;
+}
+
 export function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
   if (!isRecord(data?.usage)) {
     return {};

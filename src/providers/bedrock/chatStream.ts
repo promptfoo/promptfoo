@@ -1,4 +1,4 @@
-import { isOpenAiErrorOnlyResponse } from '../openai/util';
+import { classifyChatTokenCounts, isOpenAiErrorOnlyResponse } from '../openai/util';
 
 export class BedrockChatStreamError extends Error {
   constructor(
@@ -8,6 +8,12 @@ export class BedrockChatStreamError extends Error {
     super(cause instanceof Error ? cause.message : String(cause));
     this.name = cause instanceof Error ? cause.name : 'Error';
   }
+}
+
+function preferErrorUsage(previous: unknown, terminal: unknown): boolean {
+  // Use the stream's billing snapshot, including its tier and cache details, when available.
+  const received = classifyChatTokenCounts(previous);
+  return !received || (received === 'partial' && classifyChatTokenCounts(terminal) === 'complete');
 }
 
 /** Collect SSE before dispatching any client tools. A failed/truncated stream is never a completion. */
@@ -47,12 +53,22 @@ export function collectBedrockChatStream(body: string): Record<string, any> {
         break;
       }
       const chunk = JSON.parse(payload);
-      for (const key of ['id', 'model', 'created', 'system_fingerprint', 'service_tier', 'usage']) {
-        if (chunk[key] != null) {
-          result[key] = chunk[key];
+      const failed = chunk.error || chunk.type === 'error' || /^event:\s*error$/m.test(event);
+      if (!failed || preferErrorUsage(result.usage, chunk.usage)) {
+        for (const key of [
+          'id',
+          'model',
+          'created',
+          'system_fingerprint',
+          'service_tier',
+          'usage',
+        ]) {
+          if (chunk[key] != null) {
+            result[key] = chunk[key];
+          }
         }
       }
-      if (chunk.error || chunk.type === 'error' || /^event:\s*error$/m.test(event)) {
+      if (failed) {
         throw new Error(
           `Bedrock chat stream error: ${chunk.error?.message ?? chunk.message ?? JSON.stringify(chunk.error ?? chunk)}`,
         );
