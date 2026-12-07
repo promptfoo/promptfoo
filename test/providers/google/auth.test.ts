@@ -20,11 +20,7 @@ aroundEach(withoutCache);
 beforeEach(() => {
   vi.spyOn(logger, 'warn');
   vi.spyOn(logger, 'debug');
-  return mockProcessEnv({
-    GOOGLE_APPLICATION_CREDENTIALS: undefined,
-    gcloud_project: undefined,
-    google_cloud_project: undefined,
-  });
+  return mockProcessEnv({ GOOGLE_APPLICATION_CREDENTIALS: undefined });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -241,6 +237,7 @@ describe('optional ADC probes', () => {
     GoogleAuthManager.clearCache();
     getClient.mockReset();
     vi.spyOn(GoogleAuth.prototype, 'getClient').mockImplementation(getClient);
+    vi.spyOn(GoogleAuth.prototype, 'getProjectId').mockImplementation(async () => 'test-project');
   });
   afterEach(() => {
     GoogleAuthManager.clearCache();

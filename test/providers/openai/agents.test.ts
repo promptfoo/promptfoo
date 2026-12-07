@@ -551,10 +551,13 @@ describe('prompt conversion', () => {
     ]);
   });
 
-  it('wraps one structured message and preserves an empty content array', async () => {
-    await provider().callApi('{"role":"user","content":[]}');
-    expect(requests[0].input).toMatchObject([{ role: 'user', content: [] }]);
-  });
+  it.each([{ content: [] }, { content: 'Describe this request.' }])(
+    'wraps one structured message with content $content',
+    async ({ content }) => {
+      await provider().callApi(JSON.stringify({ role: 'user', content }));
+      expect(requests[0].input).toMatchObject([{ role: 'user', content }]);
+    },
+  );
 
   it('sends linked shell and patch outputs, compaction and extension items as structured input', async () => {
     const items = [
