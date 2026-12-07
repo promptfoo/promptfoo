@@ -548,6 +548,15 @@ if ('${timing}' === 'during spawn') {
     cancel();
     return child;
   };
+  // Discovery succeeds, then the first post-kill process scan times out.
+  const execFileSync = childProcess.execFileSync;
+  let scans = 0;
+  childProcess.execFileSync = (file, ...args) => {
+    if (file === 'ps' && ++scans === 2) {
+      throw Object.assign(new Error('spawnSync ps ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    }
+    return execFileSync(file, ...args);
+  };
   syncBuiltinESMExports();
 } else {
   const timer = setInterval(() => {
