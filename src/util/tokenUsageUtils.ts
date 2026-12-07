@@ -506,6 +506,38 @@ export function accumulateResponseTokenUsage(
   });
 }
 
+export interface CostAccumulator {
+  cost?: number;
+  incurredCost?: number;
+}
+
+/** Sum reported target costs, excluding cache replays from actual spend. */
+export function accumulateResponseCost(
+  target: CostAccumulator,
+  response?: CostAccumulator & { cached?: boolean },
+): void {
+  if (!response || (response.cost === undefined && response.incurredCost === undefined)) {
+    return;
+  }
+  if (response.cost !== undefined) {
+    target.cost = (target.cost ?? 0) + response.cost;
+  }
+  const incurred = response.incurredCost ?? (response.cached ? 0 : response.cost);
+  if (incurred !== undefined) {
+    target.incurredCost = (target.incurredCost ?? 0) + incurred;
+  }
+}
+
+export function accumulatedCostFields({
+  cost,
+  incurredCost,
+}: CostAccumulator = {}): CostAccumulator {
+  return {
+    ...(cost !== undefined && { cost }),
+    ...(incurredCost !== undefined && incurredCost !== cost && { incurredCost }),
+  };
+}
+
 /**
  * Record generation-time provider tokens separately from target usage and probes.
  * Returns whether the payload contained observable generation usage.

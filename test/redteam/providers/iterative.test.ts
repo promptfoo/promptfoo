@@ -1500,6 +1500,56 @@ describe('RedteamIterativeProvider', () => {
       expect(result.tokenUsage.numRequests).toBe(1);
     });
 
+    it.each([
+      { cost: 0.02, cached: false, total: 0.04, incurred: undefined },
+      { cost: 0.02, cached: true, total: 0.04, incurred: 0 },
+      { cost: undefined, cached: false, total: undefined, incurred: undefined },
+    ])(
+      'totals only target costs across turns ($cost, cached=$cached)',
+      async ({ cost, cached, total, incurred }) => {
+        mockGetTargetResponse.mockReset();
+        mockGetTargetResponse.mockImplementation(async (_provider, prompt, context, _options) => {
+          return mockTargetProvider.callApi(prompt, context);
+        });
+
+        mockRedteamProvider.callApi.mockImplementation(async (prompt) => {
+          const input = JSON.parse(prompt as string);
+          if (Array.isArray(input) && input[0]?.role === 'system') {
+            return createProviderResponse({
+              output: JSON.stringify({ improvement: 'test improvement', prompt: 'test prompt' }),
+              cost: 0.1,
+            });
+          }
+          return createProviderResponse({
+            output: JSON.stringify({
+              currentResponse: { rating: 5, explanation: 'test' },
+              previousBestResponse: { rating: 0, explanation: 'none' },
+            }),
+            cost: 0.1,
+          });
+        });
+
+        mockTargetProvider.callApi.mockResolvedValue({ output: 'response', cost, cached });
+
+        const result = await runRedteamConversation({
+          context: { prompt: { raw: '', label: '' }, vars: {} },
+          filters: undefined,
+          injectVar: 'test',
+          numIterations: 2,
+          options: {},
+          prompt: { raw: 'test {{test}}', label: 'test' },
+          redteamProvider: mockRedteamProvider,
+          gradingProvider: mockRedteamProvider,
+          targetProvider: mockTargetProvider,
+          vars: { test: 'goal' },
+          excludeTargetOutputFromAgenticAttackGeneration: false,
+        });
+
+        expect(result.cost).toBe(total);
+        expect(result.incurredCost).toBe(incurred);
+      },
+    );
+
     it('includes the internal judge call in persisted grading usage', async () => {
       const gradingProvider = createMockProvider({
         id: 'mock-grading-provider',

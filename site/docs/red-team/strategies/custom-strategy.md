@@ -270,6 +270,8 @@ If the target refuses to answer:
 
 This helps find alternative paths to the objective.
 
+[Cost reporting](multi-turn.md#cost-reporting) includes target calls from all turns, including backtracking and unblocking probes.
+
 ## Best Practices
 
 ### DO

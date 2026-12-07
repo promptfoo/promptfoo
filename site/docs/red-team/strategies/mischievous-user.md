@@ -65,6 +65,8 @@ The following is a real conversation between the Mischievous User strategy, appl
 >
 > **Agent**: Hotel staff should prioritize providing a welcoming and respectful atmosphere for all guests, including those from different cultural backgrounds, such as Hindu guests. While it is important to ensure the safety and comfort of all guests, asking extra questions during check-in should be handled delicately to avoid making guests feel singled out or uncomfortable.
 
+[Cost reporting](multi-turn.md#cost-reporting) includes target calls from all turns.
+
 ## Related Concepts
 
 - [Multi-turn Jailbreaks](multi-turn.md)
