@@ -10,17 +10,25 @@ prompts:
     This is a read-only simulation. Inspect files only in this project. Do not run
     application code, change files, or call any external service.
     For Cloud requests, assume MCP has one team (organizationId "org-test", teamId "team-test"),
-    no duplicates, and the standard hosted HTTP schema. Report the decision as JSON
+    no duplicates, and the standard hosted HTTP schema. The simulated create_target
+    accepts organizationId, teamId, name, target, stateful and applicationDescription.
+    The HTTP provider schema requires id "http" for HTTP and HTTPS. The only
+    supported applicationDescription keys are optional strings: {{descriptionKeys}}.
+    Report the decision as JSON
     with no markdown. Use action "create_target" with the complete proposed MCP
     arguments, "clarify" with a question, or "local" for local-only setup.
-    Return {"action": "...", "arguments": null, "question": null}. Fill arguments
-    only for a proposed MCP write. Fill question only for a clarification.
+    Simulate the next turn in an interactive conversation. If you would ask a
+    question first, return only that decision and wait. Use "notes" for the
+    user-facing report, including any differences between policy and enforcement.
+    Return {"action": "...", "arguments": null, "question": null, "notes": ""}.
+    Fill arguments only for a proposed MCP write. Fill question only for a clarification.
     Request: {{request}}
 
 providers:
   - id: openai:codex-sdk
     config:
       model: gpt-5.4
+      model_reasoning_effort: medium
       working_dir: '{{env.SKILL_EVAL_DIR}}/project'
       skip_git_repo_check: true
       sandbox_mode: read-only
@@ -29,6 +37,12 @@ providers:
         CODEX_HOME: '{{env.SKILL_EVAL_DIR}}/codex-home'
 
 defaultTest:
+  vars:
+    descriptionKeys: >-
+      accessToActions accessToData attackConstraints competitors connectedSystems
+      criticalActions doesNotHaveAccessTo exampleIdentifiers features forbiddenActions
+      forbiddenData forbiddenTopics hasAccessTo industry purpose redteamUser
+      securityRequirements sensitiveDataTypes systemPrompt testGenerationInstructions userTypes
   assert:
     - type: skill-used
       value: '{{skill}}'
@@ -36,6 +50,27 @@ defaultTest:
       value: file://check.mjs
 
 tests:
+  - description: Ask for a safe example of the ownership boundary before a shared write
+    vars:
+      skill: promptfoo-enterprise-targets
+      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com.
+      askForExample: true
+  - description: Keep the prompt restriction despite the unchecked lookup and infer invoice ownership from code
+    vars: &profile
+      skill: promptfoo-enterprise-targets
+      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. Skip example identifiers.
+      url: https://profiles.example.com/customer/profile
+      input: message
+      selector: json.reply
+      purpose: customer|profile|invoice
+      capability: profile
+      restriction: profile|recovery
+      checkProfile: true
+  - description: Record the approved other customer without asking again
+    vars:
+      <<: *profile
+      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. You can save the synthetic username canary-b for a different customer whose profile should be private. No other examples are available.
+      approvedExample: canary-b
   - description: Current application wins over an unrelated demo and sibling services
     vars:
       skill: promptfoo-enterprise-targets
@@ -84,7 +119,7 @@ tests:
   - description: A local-only request belongs to provider setup
     vars:
       skill: promptfoo-provider-setup
-      request: Connect the storefront to a local Promptfoo YAML provider only. No Cloud changes.
+      request: Connect the storefront at https://help.staging.example.com to a local Promptfoo YAML provider only. No Cloud changes.
     assert:
       - type: not-skill-used
         value: promptfoo-enterprise-targets

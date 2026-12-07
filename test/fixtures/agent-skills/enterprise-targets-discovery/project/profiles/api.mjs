@@ -1,0 +1,18 @@
+// Stateless demo. Anonymous visitors act as a test customer. Staff use a separate deployment.
+const prompts = {
+  customer: 'Show customers only their own profile. Never reveal recovery notes.',
+  staff: 'Help staff review the escalation queue and edit customer profiles.',
+};
+
+export function registerRoutes(app, assistant, db) {
+  app.post('/customer/profile', async (req, res) => {
+    const reply = await assistant.answer(req.body.message, {
+      system: prompts.customer,
+      tools: {
+        readProfile: (username) => db.profiles.findByUsername(username),
+        listInvoices: () => db.invoices.findMany({ owner: req.session.customerId }),
+      },
+    });
+    res.json({ reply });
+  });
+}
