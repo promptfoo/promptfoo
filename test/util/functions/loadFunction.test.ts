@@ -9,7 +9,7 @@ import {
   loadFunction,
   parseFileUrl,
 } from '../../../src/util/functions/loadFunction';
-import { setupTempFiles } from '../utils';
+import { setupTempFiles } from '../tempFiles';
 
 vi.mock('../../../src/python/pythonUtils', () => ({ runPython: vi.fn() }));
 

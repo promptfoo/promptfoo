@@ -23,7 +23,8 @@ import {
   isJavascriptFile,
   isVideoFile,
 } from '../../src/util/fileExtensions';
-import { mockProcessEnv, setupTempFiles } from './utils';
+import { setupTempFiles } from './tempFiles';
+import { mockProcessEnv } from './utils';
 
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();

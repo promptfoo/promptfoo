@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { clearWrapperDirCache, getWrapperDir, importModule, isCjsInEsmError } from '../src/esm';
 import logger from '../src/logger';
 import { parsePackageProvider } from '../src/providers/packageParser';
-import { setupTempFiles } from './util/utils';
+import { setupTempFiles } from './util/tempFiles';
 
 const files = setupTempFiles("promptfoo-O'Brien-");
 const { write } = files;

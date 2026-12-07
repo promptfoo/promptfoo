@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runPython } from '../../src/python/pythonUtils';
 import { loadFileReference, processConfigFileReferences } from '../../src/util/fileReference';
-import { setupTempFiles } from './utils';
+import { setupTempFiles } from './tempFiles';
 
 vi.mock('../../src/python/pythonUtils', () => ({ runPython: vi.fn() }));
 
