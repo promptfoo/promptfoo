@@ -1,4 +1,4 @@
-import { getCallApiMock, resetCallApiMock } from '@app/tests/apiMocks';
+import { deferred, getCallApiMock, resetCallApiMock } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -277,10 +277,7 @@ it('finds matching scanners and saves only the chosen inclusions and exclusions'
 });
 
 it('discards edits on cancel and ignores an outdated catalog after reopening', async () => {
-  let finishFirst!: (response: Response) => void;
-  const first = new Promise<Response>((resolve) => {
-    finishFirst = resolve;
-  });
+  const { promise: first, resolve: finishFirst } = deferred<Response>();
   api
     .mockResolvedValueOnce(ready())
     .mockReturnValueOnce(first)

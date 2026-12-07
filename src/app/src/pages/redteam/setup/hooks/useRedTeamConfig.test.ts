@@ -80,6 +80,19 @@ function markInvalidJson(validation: typeof useRedTeamTargetConfigValidation, dr
   validation.getState().setTargetConfigError(invalidJsonError);
 }
 
+function expectDraft(
+  error: string | null,
+  draft: string | null,
+  store = useRedTeamTargetConfigValidation,
+) {
+  expect(store.getState()).toMatchObject({ targetConfigError: error, targetConfigDraft: draft });
+}
+
+async function expectReloadedError(error: string | null) {
+  const store = await reloadValidationStore();
+  expect(store.getState().targetConfigError).toBe(error);
+}
+
 async function reloadValidationStore() {
   vi.resetModules();
   const { useRedTeamTargetConfigValidation } = await import('./useRedTeamTargetConfigValidation');
@@ -206,8 +219,7 @@ describe('useRedTeamConfig', () => {
     } as Config['target']);
 
     expect(useRedTeamConfig.getState().config.target.config).toEqual({});
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
+    expectDraft(null, null);
     expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
     expect(readStoredConfig().target.config).toEqual({});
     expect(window.sessionStorage.getItem(markerKey)).toBeNull();
@@ -225,8 +237,7 @@ describe('useRedTeamConfig', () => {
       config: invalidConfig as unknown as Config['target']['config'],
     });
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(draft);
+    expectDraft(nonObjectError, draft);
     expect(window.localStorage.getItem(markerKey)).toMatch(nonObjectMarkerPattern);
   });
 
@@ -246,15 +257,13 @@ describe('useRedTeamConfig', () => {
 
     expect(useRedTeamConfig.getState().config.target.config).toEqual([]);
     expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
+    expectDraft(nonObjectError, '[]');
     const invalidMarker = window.localStorage.getItem(markerKey);
     expect(invalidMarker).toMatch(nonObjectMarkerPattern);
     expect(invalidMarker).not.toBe(clearMarker);
     setItem.mockRestore();
 
-    const reloadedValidation = await reloadValidationStore();
-    expect(reloadedValidation.getState().targetConfigError).toBe(nonObjectError);
+    await expectReloadedError(nonObjectError);
   });
 
   it('rotates the durable marker for repeated non-object target imports', () => {
@@ -268,8 +277,7 @@ describe('useRedTeamConfig', () => {
 
     importMalformedConfig('openai:gpt-5');
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('null');
+    expectDraft(nonObjectError, 'null');
     const secondMarker = window.localStorage.getItem(markerKey);
     expect(secondMarker).toMatch(nonObjectMarkerPattern);
     expect(secondMarker).not.toBe(firstMarker);
@@ -283,10 +291,7 @@ describe('useRedTeamConfig', () => {
 
     expect(() => importMalformedConfig('openai:gpt-5', cyclic)).toThrow(TypeError);
     expect(readStoredConfig().target.config).toEqual([]);
-    expect(useRedTeamTargetConfigValidation.getState()).toMatchObject({
-      targetConfigError: nonObjectError,
-      targetConfigDraft: '[]',
-    });
+    expectDraft(nonObjectError, '[]');
     expect(window.localStorage.getItem(markerKey)).toBe(marker);
   });
 
@@ -308,16 +313,14 @@ describe('useRedTeamConfig', () => {
       }),
     ).toThrow('The quota has been exceeded.');
     expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
+    expectDraft(nonObjectError, '[]');
     expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
     setItem.mockRestore();
 
     importTarget(createFoundationProvider(0.4));
 
     expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
+    expectDraft(null, null);
     expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
   });
 
@@ -338,10 +341,7 @@ describe('useRedTeamConfig', () => {
       }),
     ).toThrow('The quota has been exceeded.');
     expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
-      JSON.stringify({ sandbox_mode: 'danger-full-access' }, null, 2),
-    );
+    expectDraft(invalidJsonError, JSON.stringify({ sandbox_mode: 'danger-full-access' }, null, 2));
     expect(window.localStorage.getItem(markerKey)).toMatch(/^invalid-import-json:[a-z0-9-]+$/);
   });
 
@@ -794,8 +794,7 @@ describe('useRedTeamConfig', () => {
   it('clears an imported non-object foundation target only after a valid structured replacement persists', () => {
     importMalformedConfig('openai:gpt-5');
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('null');
+    expectDraft(nonObjectError, 'null');
     const invalidMarker = window.localStorage.getItem(markerKey);
     expect(invalidMarker).toMatch(nonObjectMarkerPattern);
 
@@ -809,8 +808,7 @@ describe('useRedTeamConfig', () => {
 
     expect(useRedTeamConfig.getState().config.target.config).toEqual({ temperature: 0.4 });
     expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
+    expectDraft(null, null);
     expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
   });
 
@@ -834,10 +832,7 @@ describe('useRedTeamConfig', () => {
     expect(useRedTeamConfig.getState().config.target.config).toEqual({ temperature: 0.3 });
     expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
     expect(window.localStorage.getItem(markerKey)).toBe(marker);
-    expect(useRedTeamTargetConfigValidation.getState()).toMatchObject({
-      targetConfigError: nonObjectError,
-      targetConfigDraft: 'null',
-    });
+    expectDraft(nonObjectError, 'null');
   }
 
   it.each([
@@ -851,8 +846,7 @@ describe('useRedTeamConfig', () => {
       const temperature = section === 'target' ? 0.4 : 0.3;
       expect(useRedTeamConfig.getState().config.target.config).toEqual({ temperature });
       expect(readStoredConfig().target.config).toEqual({ temperature });
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
+      expectDraft(null, null);
       expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
     },
   );
@@ -868,15 +862,13 @@ describe('useRedTeamConfig', () => {
       }),
     ).toThrow('The quota has been exceeded.');
     expect(useRedTeamConfig.getState().config.target.config).toEqual([]);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
+    expectDraft(nonObjectError, '[]');
     setItem.mockRestore();
 
     replaceTargetConfig({ temperature: 0.4 });
 
     expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
+    expectDraft(null, null);
     expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
   });
 
@@ -924,8 +916,7 @@ describe('useRedTeamConfig', () => {
       const durableConfig = readStoredConfig();
       expect(durableConfig.description).toBe('retry after freeing storage');
       expect(durableConfig.target.config).toEqual({ temperature: 0.3 });
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(expectedDraft);
+      expectDraft(nonObjectError, expectedDraft);
       expect(window.localStorage.getItem(markerKey)).toBe(expectedMarker);
     },
   );
@@ -961,11 +952,9 @@ describe('useRedTeamConfig', () => {
 
       expect(newerMarker).toMatch(nonObjectMarkerPattern);
       expect(newerMarker).not.toBe(originalMarker);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
+      expectDraft(nonObjectError, '[]');
       expect(window.localStorage.getItem(markerKey)).toBe(newerMarker);
-      const reloadedValidation = await reloadValidationStore();
-      expect(reloadedValidation.getState().targetConfigError).toBe(nonObjectError);
+      await expectReloadedError(nonObjectError);
     },
   );
 
@@ -1023,10 +1012,7 @@ describe('useRedTeamConfig', () => {
     ).toBe(false);
     useRedTeamTargetConfigValidation.getState().setTargetConfigError(null);
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
-      '{"sandbox_mode":"read-only",}',
-    );
+    expectDraft(invalidJsonError, '{"sandbox_mode":"read-only",}');
     expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
   });
 
@@ -1059,10 +1045,7 @@ describe('useRedTeamConfig', () => {
       expect(activeMarkerDuringWrite).toBe(invalidMarker);
       expect(cleared).toBe(false);
       expect(readStoredConfig().target.config).toEqual({ sandbox_mode: 'danger-full-access' });
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
-        '{"sandbox_mode":"read-only",}',
-      );
+      expectDraft(invalidJsonError, '{"sandbox_mode":"read-only",}');
       expect(
         storage === 'local'
           ? window.localStorage.getItem(markerKey)
@@ -1083,8 +1066,7 @@ describe('useRedTeamConfig', () => {
     replaceTargetConfig({ temperature: 0.4 });
 
     expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
+    expectDraft(nonObjectError, '[]');
     expect(window.localStorage.getItem(markerKey)).toBe(newerInvalidMarker);
   });
 
@@ -1097,8 +1079,7 @@ describe('useRedTeamConfig', () => {
     replaceTargetConfig({ temperature: 0.4 });
 
     expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
+    expectDraft(nonObjectError, '[]');
     expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
   });
 
@@ -1155,8 +1136,7 @@ describe('useRedTeamConfig', () => {
         await reloadConfigStores();
 
       expect(rehydratedConfig.getState().config.target.config).toEqual(expectedConfig);
-      expect(rehydratedValidation.getState().targetConfigError).toBe(expectedError);
-      expect(rehydratedValidation.getState().targetConfigDraft).toBe(expectedDraft);
+      expectDraft(expectedError, expectedDraft, rehydratedValidation);
       expect(window.localStorage.getItem(markerKey)).toEqual(
         expectedError
           ? expect.stringMatching(nonObjectMarkerPattern)
@@ -1177,20 +1157,21 @@ describe('useRedTeamConfig', () => {
       markInvalidJson(tabValidation, '{"sandbox_mode":"read-only",}');
       deliver(oldClear);
 
-      expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
-      expect(tabValidation.getState().targetConfigDraft).toBe('{"sandbox_mode":"read-only",}');
+      expectDraft(invalidJsonError, '{"sandbox_mode":"read-only",}', tabValidation);
       expect(window.localStorage.getItem(markerKey)).toMatch(invalidMarkerPattern);
       expect(tabConfig.getState().config.target.config.sandbox_mode).toBe('danger-full-access');
     },
   );
 
   it.each([
-    ['storage', 'matching'],
-    ['storage', 'mismatched'],
-    ['broadcast', 'matching'],
+    ['storage', 'matching', 'clear'],
+    ['storage', 'mismatched', 'clear'],
+    ['broadcast', 'matching', 'clear'],
+    ['storage', 'matching', null],
+    ['storage', 'matching', 'corrupt'],
   ] as const)(
-    'restores a newer draft when a stale %s clear with a %s target overwrites its marker',
-    async (delivery, target) => {
+    'restores a draft overwritten by a stale clear (%s, %s target, queued value %s)',
+    async (delivery, target, queued) => {
       const deliver = mockMarkerDelivery(delivery);
       const {
         validation: tabValidation,
@@ -1203,60 +1184,23 @@ describe('useRedTeamConfig', () => {
       expect(secondInvalid).not.toBe(firstInvalid);
 
       if (target === 'mismatched') {
-        const persistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
-        persistedConfig.state.config.target.config.sandbox_mode = 'danger-full-access';
-        window.localStorage.setItem('redTeamConfig', JSON.stringify(persistedConfig));
+        writeStoredTarget(createCodingTarget('danger-full-access'));
       }
 
-      window.localStorage.setItem(markerKey, oldClear!);
-      deliver(oldClear);
+      const value = queued === 'clear' ? oldClear : queued;
+      window.localStorage.setItem(markerKey, oldClear);
+      deliver(value);
 
-      expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
-      expect(tabValidation.getState().targetConfigDraft).toBe(
-        '{"sandbox_mode":"danger-full-access",}',
-      );
+      expectDraft(invalidJsonError, '{"sandbox_mode":"danger-full-access",}', tabValidation);
       expect(window.localStorage.getItem(markerKey)).toBe(secondInvalid);
 
-      const reloadedValidation = await reloadValidationStore();
-      expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
+      await expectReloadedError(invalidJsonError);
 
-      window.localStorage.setItem(markerKey, oldClear!);
+      window.localStorage.setItem(markerKey, oldClear);
       mockLocalStorageQuotaExceeded(markerKey);
-      deliver(oldClear);
+      deliver(value);
       expect(window.sessionStorage.getItem(markerKey)).toBe(secondInvalid);
-      const quotaReloadedValidation = await reloadValidationStore();
-      expect(quotaReloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
-    },
-  );
-
-  it.each([
-    ['deletion', null],
-    ['non-marker', 'corrupt'],
-  ])(
-    'restores a newer invalid marker when a queued %s storage event follows a stale clear overwrite',
-    async (_case, queuedValue) => {
-      const { validation: tabValidation, clear: oldClear } = await correctSavedDraft();
-      markInvalidJson(tabValidation, '{"sandbox_mode":"danger-full-access",}');
-      const secondInvalid = window.localStorage.getItem(markerKey);
-      expect(secondInvalid).toMatch(invalidMarkerPattern);
-      window.localStorage.setItem(markerKey, oldClear!);
-
-      dispatchStorageEvent(markerKey, queuedValue);
-
-      expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
-      expect(tabValidation.getState().targetConfigDraft).toBe(
-        '{"sandbox_mode":"danger-full-access",}',
-      );
-      expect(window.localStorage.getItem(markerKey)).toBe(secondInvalid);
-      const reloadedValidation = await reloadValidationStore();
-      expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
-
-      window.localStorage.setItem(markerKey, oldClear!);
-      mockLocalStorageQuotaExceeded(markerKey);
-      dispatchStorageEvent(markerKey, queuedValue);
-      expect(window.sessionStorage.getItem(markerKey)).toBe(secondInvalid);
-      const quotaReloadedValidation = await reloadValidationStore();
-      expect(quotaReloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
+      await expectReloadedError(invalidJsonError);
     },
   );
 
@@ -1275,8 +1219,7 @@ describe('useRedTeamConfig', () => {
 
       expect(tabValidation.getState().targetConfigError).toBe(expectedError);
       expect(window.localStorage.getItem(markerKey)).toBe(queuedInvalid);
-      const reloadedValidation = await reloadValidationStore();
-      expect(reloadedValidation.getState().targetConfigError).toBe(expectedError);
+      await expectReloadedError(expectedError);
     },
   );
 
@@ -1294,15 +1237,13 @@ describe('useRedTeamConfig', () => {
 
     expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
     expect(window.localStorage.getItem(markerKey)).toBe(queuedInvalid);
-    const reloadedValidation = await reloadValidationStore();
-    expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
+    await expectReloadedError(invalidJsonError);
 
     window.localStorage.setItem(markerKey, oldClear!);
     mockLocalStorageQuotaExceeded(markerKey);
     dispatchStorageEvent(markerKey, queuedInvalid);
     expect(window.sessionStorage.getItem(markerKey)).toBe(queuedInvalid);
-    const quotaReloadedValidation = await reloadValidationStore();
-    expect(quotaReloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
+    await expectReloadedError(invalidJsonError);
   });
 
   it.each([
@@ -1323,8 +1264,7 @@ describe('useRedTeamConfig', () => {
 
       expect(validation.getState().targetConfigError).toBe(invalidJsonError);
       expect(window[store].getItem(markerKey)).toBe(invalid);
-      const reloaded = await reloadValidationStore();
-      expect(reloaded.getState().targetConfigError).toBe(invalidJsonError);
+      await expectReloadedError(invalidJsonError);
     },
   );
 
@@ -1339,8 +1279,7 @@ describe('useRedTeamConfig', () => {
 
     expect(validationWithoutReconciler.getState().targetConfigError).toBe(invalidJsonError);
     expect(window.sessionStorage.getItem(markerKey)).toBe(matchedInvalid);
-    const reloadedValidation = await reloadValidationStore();
-    expect(reloadedValidation.getState().targetConfigError).toBeNull();
+    await expectReloadedError(null);
   });
 
   it.each([
@@ -1366,8 +1305,7 @@ describe('useRedTeamConfig', () => {
 
       expect(tabValidation.getState().targetConfigError).toBe(error);
       expect(window.localStorage.getItem(markerKey)).toBe(marker);
-      const reloadedValidation = await reloadValidationStore();
-      expect(reloadedValidation.getState().targetConfigError).toBe(error);
+      await expectReloadedError(error);
     },
   );
 
@@ -1416,8 +1354,7 @@ describe('useRedTeamConfig', () => {
     }).not.toThrow();
     expect(window.sessionStorage.getItem(markerKey)).toMatch(nonObjectMarkerPattern);
 
-    const reloadedValidation = await reloadValidationStore();
-    expect(reloadedValidation.getState().targetConfigError).toBe(nonObjectError);
+    await expectReloadedError(nonObjectError);
   });
 
   it.each(['local', 'session'] as const)(
@@ -1432,8 +1369,7 @@ describe('useRedTeamConfig', () => {
       }
       document.cookie = 'redTeamTargetConfigValidation=invalid-json; Path=/; SameSite=Lax';
 
-      const reloadedValidation = await reloadValidationStore();
-      expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
+      await expectReloadedError(invalidJsonError);
     },
   );
 
@@ -1544,10 +1480,7 @@ describe('useRedTeamConfig', () => {
     expect(sent).toEqual([expect.stringMatching(invalidMarkerPattern)]);
 
     deliver('invalid-json');
-    expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
-    expect(tabValidation.getState().targetConfigDraft).toBe(
-      '{"sandbox_mode":"danger-full-access",}',
-    );
+    expectDraft(invalidJsonError, '{"sandbox_mode":"danger-full-access",}', tabValidation);
   });
 
   it('ignores a delayed invalid broadcast whose token has already been cleared', async () => {
@@ -1561,8 +1494,7 @@ describe('useRedTeamConfig', () => {
 
     deliver(oldInvalid);
 
-    expect(tabValidation.getState().targetConfigError).toBeNull();
-    expect(tabValidation.getState().targetConfigDraft).toBeNull();
+    expectDraft(null, null, tabValidation);
     expect(window.localStorage.getItem(markerKey)).toBe(clearMarker);
   });
 
@@ -1623,8 +1555,7 @@ describe('useRedTeamConfig', () => {
         window.sessionStorage.removeItem(markerKey);
       }
 
-      const reloadedValidation = await reloadValidationStore();
-      expect(reloadedValidation.getState().targetConfigError).toBeNull();
+      await expectReloadedError(null);
     },
   );
 
@@ -1697,11 +1628,9 @@ describe('useRedTeamConfig', () => {
 
       deliver(olderInvalid);
 
-      expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
-      expect(tabValidation.getState().targetConfigDraft).toBe('{"temperature":"newer",}');
+      expectDraft(invalidJsonError, '{"temperature":"newer",}', tabValidation);
       expect(window.sessionStorage.getItem(markerKey)).toBe(newerInvalid);
-      const reloadedValidation = await reloadValidationStore();
-      expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
+      await expectReloadedError(invalidJsonError);
     },
   );
 

@@ -1,6 +1,6 @@
 import { resolveObjectURL } from 'node:buffer';
 
-import { mockCallApiRoutes } from '@app/tests/apiMocks';
+import { deferred, mockCallApiRoutes } from '@app/tests/apiMocks';
 import { captureDownloads } from '@app/tests/downloads';
 import {
   expectEmptySetup,
@@ -21,10 +21,7 @@ const sample = savedScan();
 const button = (name: string) => screen.getByRole('button', { name });
 
 it('ignores a slow result after navigating to a different scan', async () => {
-  let finish!: (result: Response) => void;
-  const old = new Promise<Response>((resolve) => {
-    finish = resolve;
-  });
+  const { promise: old, resolve: finish } = deferred<Response>();
   const api = mockCallApiRoutes([
     {
       path: '/model-audit/scans/other',

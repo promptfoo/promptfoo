@@ -1,4 +1,5 @@
 import { TooltipProvider } from '@app/components/ui/tooltip';
+import { deferred } from '@app/tests/apiMocks';
 import { mockIntersectionObserver, mockMatchMedia } from '@app/tests/browserMocks';
 import { useTestTimers } from '@app/tests/timers';
 import { act, render, screen, within } from '@testing-library/react';
@@ -38,14 +39,6 @@ function serve(library: Endpoint = () => list(items), evals: Endpoint = () => su
         throw new Error('Unexpected path ' + pathname);
     }
   });
-}
-
-function pendingResponse() {
-  let finish!: (response: Response) => void;
-  const promise = new Promise<Response>((resolve) => {
-    finish = resolve;
-  });
-  return { promise, finish };
 }
 
 async function visit(search = '') {
@@ -171,7 +164,7 @@ it('opens the failed image with its original cell and expandable grader reason',
 
 it('loads an off-page bookmark by hash without offering navigation in the wrong list', async () => {
   const saved = mediaItem('saved', { evalId: 'another-eval', testIdx: 0 });
-  const pending = pendingResponse();
+  const pending = deferred<Response>();
   serve((q) => {
     if (q.get('hash') === 'old') {
       return pending.promise;
@@ -182,7 +175,7 @@ it('loads an off-page bookmark by hash without offering navigation in the wrong 
   expect(screen.getByText('Loading media item...')).toBeVisible();
   await navigate('?hash=saved');
   expect(screen.getByRole('dialog')).toHaveAccessibleName(/saved/);
-  await act(async () => pending.finish(list([mediaItem('old')])));
+  await act(async () => pending.resolve(list([mediaItem('old')])));
   const dialog = within(screen.getByRole('dialog'));
   expect(dialog.getByRole('link', { name: 'View in saved' })).toHaveAttribute(
     'href',
@@ -243,8 +236,8 @@ it.each([
 });
 
 it('offers storage setup after clearing filters from an empty disabled library', async () => {
-  const videos = pendingResponse();
-  const images = pendingResponse();
+  const videos = deferred<Response>();
+  const images = deferred<Response>();
   const disabled = () => list([], { blobStorageEnabled: false });
   serve((q) => {
     if (q.get('type') === 'video') {
@@ -257,9 +250,9 @@ it('offers storage setup after clearing filters from an empty disabled library',
   });
   const { user, params } = await visit('?type=video&evalId=run');
   await user.click(screen.getByRole('tab', { name: 'Images' }));
-  await act(async () => videos.finish(disabled()));
+  await act(async () => videos.resolve(disabled()));
   expect(screen.queryByText('No media found')).toBeNull();
-  await act(async () => images.finish(disabled()));
+  await act(async () => images.resolve(disabled()));
   expect(screen.getByText('No media found')).toBeInTheDocument();
   await user.click(button('Clear Filters'));
   await screen.findByText('Blob storage is not enabled');
@@ -324,16 +317,16 @@ it('searches server-side, selects the evaluation by ID and restores all evaluati
 });
 
 it('keeps the library usable while the evaluation picker loads and fails', async () => {
-  const initial = pendingResponse();
-  const search = pendingResponse();
+  const initial = deferred<Response>();
+  const search = deferred<Response>();
   serve(undefined, (q) => (q.has('search') ? search.promise : initial.promise));
   const { user } = await visit();
   await user.click(screen.getByText('All Evaluations'));
   expect(screen.getByText('Loading evaluations...')).toBeInTheDocument();
   await user.type(screen.getByPlaceholderText('Search evaluations...'), 'x');
-  await act(async () => initial.finish(success([])));
+  await act(async () => initial.resolve(success([])));
   expect(screen.getByText('Loading evaluations...')).toBeVisible();
-  search.finish(new Response(null, { status: 500 }));
+  search.resolve(new Response(null, { status: 500 }));
   await screen.findByText('Failed to load evaluations');
   await user.keyboard('{Escape}');
   expect(button('Image: second')).toBeEnabled();
@@ -341,7 +334,7 @@ it('keeps the library usable while the evaluation picker loads and fails', async
 
 it('retries the library and appends the next page for the active filter at its loaded offset', async () => {
   let down = true;
-  const stale = pendingResponse();
+  const stale = deferred<Response>();
   serve((q) => {
     if (down) {
       return new Response(null, { status: 500 });
@@ -361,7 +354,7 @@ it('retries the library and appends the next page for the active filter at its l
   await user.click(screen.getByRole('tab', { name: 'Images' }));
   await user.click(await screen.findByRole('button', { name: 'Load more' }));
   await screen.findByText('third');
-  await act(async () => stale.finish(list([mediaItem('old')])));
+  await act(async () => stale.resolve(list([mediaItem('old')])));
   expect(screen.queryByText('old')).toBeNull();
   expect(screen.getByRole('list', { name: 'Media library - 3 items' })).toBeInTheDocument();
   expect(button('Image: second')).toBeEnabled();

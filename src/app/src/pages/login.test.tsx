@@ -1,4 +1,5 @@
 import { useUserStore } from '@app/stores/userStore';
+import { deferred } from '@app/tests/apiMocks';
 import { mockBrowserProperty } from '@app/tests/browserMocks';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -59,12 +60,8 @@ async function expectDestination(url: string) {
 }
 
 it('submits the trimmed key to the chosen host and follows the latest redirect when the request finishes', async () => {
-  let complete!: (response: Response) => void;
-  login.mockReturnValue(
-    new Promise<Response>((resolve) => {
-      complete = resolve;
-    }),
-  );
+  const { promise, resolve: complete } = deferred<Response>();
+  login.mockReturnValue(promise);
   const user = open('?redirect=/old');
   expect(screen.getByRole('progressbar')).toBeInTheDocument();
   const key = await screen.findByLabelText('API Key');
