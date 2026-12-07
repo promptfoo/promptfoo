@@ -473,6 +473,28 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
     await exit(1);
   }
 
+  it.each([
+    ['before', 'error before ready: write EPIPE'],
+    ['after', 'disconnected during scan'],
+  ])('skips the announcement if the input fails just %s readiness', async (when, message) => {
+    const wait = filesystem.waitForFilesystemMcpServerReady;
+    vi.spyOn(filesystem, 'waitForFilesystemMcpServerReady').mockImplementationOnce(
+      async (server) => {
+        const ready = wait(server);
+        if (when === 'after') {
+          await ready;
+        }
+        server.stdin!.emit('error', new Error('write EPIPE'));
+        return ready;
+      },
+    );
+    await scan({ diffsOnly: false });
+    expect(hello).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(`Scan failed: Filesystem MCP server ${message}`);
+    await exit(1);
+  });
+
   it('skips submission if the server input fails during preparation', async () => {
     hello.mockImplementationOnce(() => child!.stdin!.destroy(new Error('write EPIPE')));
     await expectLostRepository();

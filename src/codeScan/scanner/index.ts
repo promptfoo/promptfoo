@@ -227,13 +227,16 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
         abortController.signal,
       );
       mcpProcess = startFilesystemMcpServer(snapshot.rootDir, snapshot.checkout);
-      await waitForFilesystemMcpServerReady(mcpProcess);
-      logger.debug('Filesystem MCP server ready');
       mcpProcess.once('exit', onMcpFailure);
       mcpProcess.stdin?.once('error', onMcpFailure);
+      await waitForFilesystemMcpServerReady(mcpProcess);
+      logger.debug('Filesystem MCP server ready');
       mcpBridge = new SocketIoMcpBridge(mcpProcess, client.socket, sessionId);
       await mcpBridge.connect();
 
+      if (abortController.signal.aborted) {
+        throw new Error('cancelled by user');
+      }
       client.socket.emit('runner:hello', {
         session_id: sessionId,
         repo_root: snapshot.rootDir,
@@ -341,7 +344,10 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
   } catch (cause) {
     // The request and its retry backoff share the user's cancellation path.
     const reason = abortController.signal.reason;
-    const error = reason instanceof FilesystemMcpError ? reason : cause;
+    const error =
+      reason instanceof FilesystemMcpError && !(cause instanceof FilesystemMcpError)
+        ? reason
+        : cause;
     const errorMessage = error instanceof Error ? error.message : String(error);
 
     // Handle fork PR auth rejection as success for interactive and JSON consumers — the
