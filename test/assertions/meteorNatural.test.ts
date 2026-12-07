@@ -7,16 +7,15 @@ vi.mock('natural', async (importOriginal) => {
   return { default: 'default' in natural ? natural.default : natural };
 });
 
-it('scores adjacent WordNet and Porter matches using the original words', async () => {
-  const assertion = { type: 'meteor', value: 'rejected friend leaves' } as const;
+it('scores a WordNet synonym and two Porter stems as one chunk', async () => {
+  const assertion = { type: 'meteor', value: 'TENDENCY toward sleep.' } as const;
   const result = await runAssertion({
     assertion,
     test: {},
-    providerResponse: { output: 'JILTED friends.' },
+    providerResponse: { output: 'Leaning towards sleeping.' },
   });
 
-  // Porter matches friends to friend. WordNet matches jilted to rejected in one lookup.
-  // Two consecutive matches among three reference words give F-mean 20/29 and penalty 1/16.
-  expect(result).toMatchObject({ assertion, pass: true });
-  expect(result.score).toBeCloseTo(75 / 116, 12);
+  // Only the final synset of "leaning" contains "tendency". Both original words matter.
+  // Porter matches the other two pairs. Three adjacent matches score 1 - (1/2)(1/3)^3.
+  expect(result).toMatchObject({ assertion, pass: true, score: 53 / 54 });
 });
