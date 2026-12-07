@@ -1,5 +1,9 @@
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
-import { mockClipboard, mockDocumentExecCommand } from '@app/tests/browserMocks';
+import {
+  mockBrowserProperty,
+  mockClipboard,
+  mockDocumentExecCommand,
+} from '@app/tests/browserMocks';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
@@ -44,14 +48,13 @@ it('announces the version information politely and offers release notes', async 
 });
 
 it('measures the banner immediately when ResizeObserver is unavailable', async () => {
-  vi.stubGlobal('ResizeObserver', undefined);
+  mockBrowserProperty(globalThis, 'ResizeObserver', undefined);
   const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(56);
   try {
     await show();
     expect(document.documentElement.style.getPropertyValue('--update-banner-height')).toBe('56px');
   } finally {
     height.mockRestore();
-    vi.unstubAllGlobals();
   }
 });
 
