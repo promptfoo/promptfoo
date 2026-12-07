@@ -1,17 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../../src/cache';
+import { loadApiProvider } from '../../../src/providers';
 import { BedrockOpenAiResponsesProvider } from '../../../src/providers/bedrock/openaiResponses';
-import {
-  getBedrockRuntimeModelError,
-  getBedrockTextRoute,
-} from '../../../src/providers/bedrock/routing';
+import { getBedrockTextRoute } from '../../../src/providers/bedrock/routing';
 import {
   BedrockRuntimeChatProvider,
   BedrockRuntimeResponsesProvider,
 } from '../../../src/providers/bedrock/runtimeOpenai';
-import { awsProviderFactories } from '../../../src/providers/families/aws';
 import { OpenAiResponsesProvider } from '../../../src/providers/openai/responses';
-import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
 const send = mockHttp('AWS_');
@@ -56,6 +52,39 @@ const responsesReply = {
     input_tokens_details: { cached_tokens: 40, cache_write_tokens: 0 },
   },
 };
+
+type Mode = 'chat' | 'responses';
+
+function load(mode: Mode, model: string, config: object = {}) {
+  return loadApiProvider(`bedrock:runtime:${mode}:${model}`, {
+    options: { config: { apiKey: 'fixture', ...config } },
+  });
+}
+
+function promptContext(config?: object) {
+  return config
+    ? { vars: {}, prompt: { raw: 'hello', label: 'hello', config: { ...config } } }
+    : undefined;
+}
+
+async function post(mode: Mode, model: string, config: object = {}, promptConfig?: object) {
+  serve(mode === 'chat' ? chatReply : responsesReply);
+  const provider = await load(mode, model, config);
+  const result = await withCacheEnabled(false, () =>
+    provider.callApi('hello', promptContext(promptConfig)),
+  );
+  expect(result.output, result.error).toBe('READY');
+  return lastRequest().json();
+}
+
+function modelPlacements(model: string, fallback: string) {
+  const override = { passthrough: { model } };
+  return [
+    [model, {}, undefined],
+    [fallback, override, undefined],
+    [fallback, {}, override],
+  ] as const;
+}
 
 beforeEach(() => {
   vi.stubEnv('OPENAI_API_KEY', 'unrelated-openai-key');
@@ -249,57 +278,23 @@ describe.each([
     });
   });
 
-  it.each([
-    'xai.grok-4.6',
-    'xai.grok-4.7',
-    'arn:aws:bedrock:us-east-1::foundation-model/xai.grok-4.6',
-    'arn:aws:bedrock:us-east-1::foundation-model/xai.grok-4.7',
-    'moonshotai.kimi-k3',
-    'arn:aws:bedrock:us-east-1::foundation-model/moonshotai.kimi-k3',
-  ])('rejects profile-only model %s in the effective request', async (model) => {
-    for (const scope of ['model', 'provider', 'prompt']) {
-      const provider = new Provider(scope === 'model' ? model : 'us.xai.grok-4.6', {
-        config: {
-          apiKey: 'fixture',
-          ...(scope === 'provider' ? { passthrough: { model } } : {}),
-        },
-      });
-      const context =
-        scope === 'prompt'
-          ? {
-              vars: {},
-              prompt: { raw: 'hello', label: 'hello', config: { passthrough: { model } } },
-            }
-          : undefined;
-      await expect(provider.callApi('hello', context)).rejects.toThrow(
-        'a system inference profile',
-      );
-      expect(send).not.toHaveBeenCalled();
-    }
-  });
-
-  const bedrockFactory = awsProviderFactories.find((factory) =>
-    factory.test('bedrock:runtime:chat:us.moonshotai.kimi-k3'),
-  )!;
-
-  it.each(['moonshotai.kimi-k3', 'arn:aws:bedrock:us-east-1::foundation-model/moonshotai.kimi-k3'])(
-    'rejects Kimi K3 factory selector or override %s before dispatch',
+  it.each(['xai.grok-4.6', 'xai.grok-4.7', 'moonshotai.kimi-k3', 'zai.glm-5.3'])(
+    'rejects profile-only model %s in selectors and overrides before dispatch',
     async (model) => {
-      for (const scope of ['selector', 'provider']) {
-        await expect(
-          bedrockFactory.create(
-            `bedrock:runtime:${mode}:${scope === 'selector' ? model : 'us.moonshotai.kimi-k3'}`,
-            {
-              config: {
-                apiKey: 'fixture',
-                ...(scope === 'provider' ? { passthrough: { model } } : {}),
-              },
-            },
-            {},
-          ),
-        ).rejects.toThrow('Kimi K3 on Bedrock Runtime requires a system inference profile');
-        expect(send).not.toHaveBeenCalled();
+      for (const id of [model, 'arn:aws:bedrock:us-east-1::foundation-model/' + model]) {
+        const message =
+          model === 'moonshotai.kimi-k3'
+            ? 'Kimi K3 on Bedrock Runtime requires a system inference profile'
+            : 'a system inference profile';
+        for (const [selector, config, prompt] of modelPlacements(id, 'us.' + model)) {
+          if (!prompt) {
+            await expect(load(mode, selector, config)).rejects.toThrow(message);
+          }
+          const provider = new Provider(selector, { config: { apiKey: 'fixture', ...config } });
+          await expect(provider.callApi('hello', promptContext(prompt))).rejects.toThrow(message);
+        }
       }
+      expect(send).not.toHaveBeenCalled();
     },
   );
 
@@ -310,48 +305,30 @@ describe.each([
       mode === 'chat'
         ? { reasoning_effort: 'none', max_completion_tokens: 64 }
         : { reasoning: { effort: 'none' } };
-    serve(reply);
     for (const model of [
       `${prefix}.moonshotai.kimi-k3`,
       `arn:aws:bedrock:${region}:123456789012:inference-profile/${prefix}.moonshotai.kimi-k3`,
     ]) {
-      for (const scope of ['selector', 'provider', 'prompt']) {
-        const provider = await bedrockFactory.create(
-          `bedrock:runtime:${mode}:${scope === 'selector' ? model : 'qwen.qwen3-coder-next'}`,
-          {
-            config: {
-              apiKey: 'fixture',
-              region,
-              reasoning_effort: 'none',
-              ...controls,
-              ...(scope === 'provider' ? { passthrough: { model } } : {}),
-            },
-          },
-          {},
+      for (const [selector, config, prompt] of modelPlacements(model, 'qwen.qwen3-coder-next')) {
+        const body = await post(
+          mode,
+          selector,
+          { region, reasoning_effort: 'none', ...controls, ...config },
+          prompt,
         );
-        const context =
-          scope === 'prompt'
-            ? {
-                vars: {},
-                prompt: { raw: 'hello', label: 'hello', config: { passthrough: { model } } },
-              }
-            : undefined;
-        const result = await provider.callApi('hello', context);
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('READY');
         const request = lastRequest();
         expect(request.url).toBe(
           `https://bedrock-runtime.${region}.amazonaws.com/openai/v1/${path}`,
         );
-        expect(await request.json()).toMatchObject({ model, ...expected });
+        expect(body).toMatchObject({ model, ...expected });
       }
     }
   });
 
   it.each(['moonshotai.kimi-k2.5', 'moonshotai.kimi-k3-custom'])(
     'does not apply the Kimi K3 profile requirement to similar Kimi model %s',
-    (model) => {
-      expect(getBedrockRuntimeModelError(`runtime-${mode}`, model)).toBeUndefined();
+    async (model) => {
+      expect((await post(mode, model)).model).toBe(model);
     },
   );
 
@@ -743,13 +720,15 @@ describe.each([
     expect(manual.cost).toBeCloseTo(0.14, 10);
   });
 
-  it('supports GovCloud and China endpoint suffixes and rejects malformed regions', () => {
-    expect(new Provider('example.model', { config: { region: 'us-gov-west-1' } }).getApiUrl()).toBe(
-      'https://bedrock-runtime.us-gov-west-1.amazonaws.com/openai/v1',
-    );
-    expect(new Provider('example.model', { config: { region: 'cn-north-1' } }).getApiUrl()).toBe(
-      'https://bedrock-runtime.cn-north-1.amazonaws.com.cn/openai/v1',
-    );
+  it.each([
+    ['us-gov-west-1', 'bedrock-runtime.us-gov-west-1.amazonaws.com'],
+    ['cn-north-1', 'bedrock-runtime.cn-north-1.amazonaws.com.cn'],
+  ])('sends %s requests to %s', async (region, host) => {
+    await post(mode, 'example.model', { region });
+    expect(lastRequest().url).toBe(`https://${host}/openai/v1/${path}`);
+  });
+
+  it('rejects malformed regions', () => {
     expect(
       () => new Provider('example.model', { config: { region: 'evil.example/path' } }),
     ).toThrow('Invalid AWS region');
@@ -758,14 +737,10 @@ describe.each([
 
 describe('Runtime Responses restrictions and state', () => {
   it('preserves stored conversation controls and Runtime service tiers', async () => {
-    const provider = new BedrockRuntimeResponsesProvider('us.openai.gpt-5.6-sol', {
-      config: {
-        apiKey: 'fixture',
-        service_tier: 'priority',
-        passthrough: { store: false, previous_response_id: 'previous' },
-      },
+    const body = await post('responses', 'us.openai.gpt-5.6-sol', {
+      service_tier: 'priority',
+      passthrough: { store: false, previous_response_id: 'previous' },
     });
-    const { body } = await provider.getOpenAiBody('hello');
     expect(body).toMatchObject({
       model: 'us.openai.gpt-5.6-sol',
       service_tier: 'priority',
@@ -788,15 +763,16 @@ describe('Runtime Responses restrictions and state', () => {
     const provider = new BedrockRuntimeResponsesProvider('us.openai.gpt-5.6-sol', {
       config: { apiKey: 'fixture', passthrough },
     });
-    await expect(provider.getOpenAiBody('hello')).rejects.toThrow(error);
+    await expect(provider.callApi('hello')).rejects.toThrow(error);
     expect(send).not.toHaveBeenCalled();
   });
 
   it('preserves Grok reasoning and explicit sampling for profile IDs', async () => {
-    const provider = new BedrockRuntimeResponsesProvider('global.xai.grok-4.7', {
-      config: { apiKey: 'fixture', reasoning_effort: 'high', top_p: 0.8, temperature: 0.2 },
+    const body = await post('responses', 'global.xai.grok-4.7', {
+      reasoning_effort: 'high',
+      top_p: 0.8,
+      temperature: 0.2,
     });
-    const { body } = await provider.getOpenAiBody('hello');
     expect(body).toMatchObject({
       model: 'global.xai.grok-4.7',
       reasoning: { effort: 'high' },
@@ -1090,10 +1066,7 @@ it.each([true, false])(
 );
 
 it('preserves an explicit completion cap for models outside the reasoning catalog', async () => {
-  const provider = new BedrockRuntimeChatProvider('example.future-model', {
-    config: { apiKey: 'fixture', max_completion_tokens: 64 },
-  });
-  const { body } = await provider.getOpenAiBody('hello');
+  const body = await post('chat', 'example.future-model', { max_completion_tokens: 64 });
   expect(body.max_completion_tokens).toBe(64);
   expect(body.max_tokens).toBeUndefined();
 });
@@ -1130,17 +1103,9 @@ it('preserves streamed log probabilities for perplexity assertions', async () =>
 });
 
 it('preserves environment sampling defaults for Runtime reasoning models', async () => {
-  const restore = mockProcessEnv({ OPENAI_TOP_P: '0.7' });
-  try {
-    const provider = new BedrockRuntimeResponsesProvider('us.xai.grok-4-7', {
-      config: { apiKey: 'fixture', reasoning_effort: 'high' },
-    });
-    const { body } = await provider.getOpenAiBody('hello');
-    expect(body.top_p).toBe(0.7);
-    expect(body.reasoning).toMatchObject({ effort: 'high' });
-  } finally {
-    restore();
-  }
+  vi.stubEnv('OPENAI_TOP_P', '0.7');
+  const body = await post('responses', 'us.xai.grok-4-7', { reasoning_effort: 'high' });
+  expect(body).toMatchObject({ top_p: 0.7, reasoning: { effort: 'high' } });
 });
 
 it.each(['<html>upstream unavailable</html>', '{"error":{"message":"upstream unavailable"}}'])(
@@ -1178,10 +1143,8 @@ it('joins legacy function-call deltas before parsing the completed response', as
 it.each(['chat', 'responses'] as const)(
   'allows account-scoped system profiles for Runtime %s',
   async (mode) => {
-    const Provider = mode === 'chat' ? BedrockRuntimeChatProvider : BedrockRuntimeResponsesProvider;
     const model = 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-5.6-sol';
-    const provider = new Provider(model, { config: { apiKey: 'fixture' } });
-    expect((await provider.getOpenAiBody('hello')).body.model).toBe(model);
+    expect((await post(mode, model)).model).toBe(model);
   },
 );
 
@@ -1194,7 +1157,7 @@ it('rejects application profiles in Runtime Chat before transport', async () => 
       },
     },
   });
-  await expect(provider.getOpenAiBody('hello')).rejects.toThrow('application inference profiles');
+  await expect(provider.callApi('hello')).rejects.toThrow('application inference profiles');
   expect(send).not.toHaveBeenCalled();
 });
 
@@ -1239,21 +1202,13 @@ describe('Runtime Chat streaming lifecycle', () => {
   it.each(['provider', 'prompt'] as const)(
     'preserves an explicit false %s streaming override',
     async (scope) => {
-      const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
-        config: {
-          apiKey: 'fixture',
-          stream: true,
-          ...(scope === 'provider' ? { passthrough: { stream: false } } : {}),
-        },
-      });
-      const context =
-        scope === 'prompt'
-          ? {
-              vars: {},
-              prompt: { raw: 'hello', label: 'hello', config: { passthrough: { stream: false } } },
-            }
-          : undefined;
-      const { body } = await provider.getOpenAiBody('hello', context);
+      const override = { passthrough: { stream: false } };
+      const body = await post(
+        'chat',
+        'openai.gpt-oss-120b-1:0',
+        { stream: true, ...(scope === 'provider' ? override : {}) },
+        scope === 'prompt' ? override : undefined,
+      );
       expect(body.stream).toBe(false);
       expect(body.stream_options).toBeUndefined();
     },
@@ -1336,9 +1291,7 @@ it.each([
     const provider = new BedrockRuntimeResponsesProvider('us.openai.gpt-5.6-sol', {
       config: { apiKey: 'fixture', passthrough: { model } },
     });
-    await expect(provider.getOpenAiBody('hello')).rejects.toThrow(
-      'require a system inference profile',
-    );
+    await expect(provider.callApi('hello')).rejects.toThrow('require a system inference profile');
     expect(send).not.toHaveBeenCalled();
   },
 );
@@ -1346,33 +1299,16 @@ it.each([
 it.each(['us.openai.gpt-6-sol', 'us.openai.gpt-6.1-sol'])(
   'preserves explicit provider and prompt GPT6 output-cap resets for %s',
   async (model) => {
-    for (const scope of ['provider', 'prompt']) {
-      const provider = new BedrockRuntimeChatProvider(model, {
-        config: {
-          apiKey: 'fixture',
-          max_completion_tokens: 512,
-          ...(scope === 'provider' ? { passthrough: { max_completion_tokens: null } } : {}),
-        },
-      });
-      const context =
-        scope === 'prompt'
-          ? {
-              vars: {},
-              prompt: {
-                raw: 'hello',
-                label: 'hello',
-                config: { passthrough: { max_completion_tokens: null } },
-              },
-            }
-          : undefined;
-      const { body } = await provider.getOpenAiBody('hello', context);
+    const config = { max_completion_tokens: 512 };
+    const reset = { passthrough: { max_completion_tokens: null } };
+    expect((await post('chat', model, config)).max_completion_tokens).toBe(512);
+    for (const body of [
+      await post('chat', model, { ...config, ...reset }),
+      await post('chat', model, config, reset),
+    ]) {
       expect(body).not.toHaveProperty('max_completion_tokens');
       expect(body).not.toHaveProperty('max_tokens');
     }
-    const configured = new BedrockRuntimeChatProvider(model, {
-      config: { apiKey: 'fixture', max_completion_tokens: 512 },
-    });
-    expect((await configured.getOpenAiBody('hello')).body.max_completion_tokens).toBe(512);
   },
 );
 
@@ -1381,20 +1317,14 @@ it.each([
   'global.xai.grok-4.6',
   'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.xai.grok-4.6',
 ])('filters unsupported Grok parameters for effective Runtime model %s', async (model) => {
-  const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
-    config: {
-      apiKey: 'fixture',
-      temperature: 0.4,
-      top_p: 0.8,
-      presence_penalty: 0.2,
-      frequency_penalty: 0.3,
-      stop: ['END'],
-    },
-  });
-  const { body } = await provider.getOpenAiBody('hello', {
-    vars: {},
-    prompt: { raw: 'hello', label: 'hello', config: { passthrough: { model } } },
-  });
+  const config = {
+    temperature: 0.4,
+    top_p: 0.8,
+    presence_penalty: 0.2,
+    frequency_penalty: 0.3,
+    stop: ['END'],
+  };
+  const body = await post('chat', 'openai.gpt-oss-120b-1:0', config, { passthrough: { model } });
   expect(body).toMatchObject({ model, temperature: 0.4, top_p: 0.8 });
   expect(body).not.toHaveProperty('presence_penalty');
   expect(body).not.toHaveProperty('frequency_penalty');
@@ -1561,9 +1491,9 @@ describe('Runtime Responses terminal stream policy', () => {
 });
 
 describe.each([
-  ['Chat', BedrockRuntimeChatProvider],
-  ['Responses', BedrockRuntimeResponsesProvider],
-] as const)('Runtime %s tier spelling', (_name, Provider) => {
+  ['chat', BedrockRuntimeChatProvider],
+  ['responses', BedrockRuntimeResponsesProvider],
+] as const)('Runtime %s tier spelling', (mode, Provider) => {
   it.each(['provider', 'provider-passthrough', 'prompt', 'prompt-passthrough'])(
     'rejects camelCase serviceTier in %s before transport',
     async (scope) => {
@@ -1586,13 +1516,7 @@ describe.each([
   it.each(['priority', 'flex'] as const)(
     'retains Runtime %s through prompt passthrough',
     async (tier) => {
-      const provider = new Provider('us.xai.grok-4.6', {
-        config: { apiKey: 'fixture' },
-      });
-      const { body } = await provider.getOpenAiBody('hello', {
-        vars: {},
-        prompt: { raw: 'hello', label: 'hello', config: { passthrough: { service_tier: tier } } },
-      });
+      const body = await post(mode, 'us.xai.grok-4.6', {}, { passthrough: { service_tier: tier } });
       expect(body.service_tier).toBe(tier);
     },
   );
@@ -1602,65 +1526,43 @@ describe.each([
     async (scope) => {
       const providerTier = { serviceTier: { type: 'priority' } };
       const promptTier = { serviceTier: undefined, service_tier: 'flex' };
-      const provider = new Provider('us.xai.grok-4.6', {
-        config: {
-          apiKey: 'fixture',
-          ...(scope === 'passthrough' ? { passthrough: providerTier } : providerTier),
-        },
-      });
-      const { body } = await provider.getOpenAiBody('hello', {
-        vars: {},
-        prompt: {
-          raw: 'hello',
-          label: 'hello',
-          config: scope === 'passthrough' ? { passthrough: promptTier } : promptTier,
-        },
-      });
+      const body = await post(
+        mode,
+        'us.xai.grok-4.6',
+        scope === 'passthrough' ? { passthrough: providerTier } : providerTier,
+        scope === 'passthrough' ? { passthrough: promptTier } : promptTier,
+      );
       expect(body.service_tier).toBe('flex');
       expect(body.serviceTier).toBeUndefined();
     },
   );
 });
 
-describe.each([
-  ['chat', BedrockRuntimeChatProvider],
-  ['responses', BedrockRuntimeResponsesProvider],
-] as const)('Runtime GLM %s contract', (mode, Provider) => {
+describe.each(['chat', 'responses'] as const)('Runtime GLM %s contract', (mode) => {
   it.each([
     'us.zai.glm-5.3',
     'global.zai.glm-5.3',
     'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.zai.glm-5.3',
     'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.zai.glm-5.3',
   ])('preserves explicit reasoning and sampling for effective %s', async (model) => {
-    for (const scope of ['model', 'provider', 'prompt']) {
-      for (const effort of ['low', 'high', 'max'] as const) {
-        const provider = new Provider(scope === 'model' ? model : 'openai.gpt-oss-120b-1:0', {
-          config: {
-            apiKey: 'fixture',
-            reasoning_effort: effort,
-            temperature: 0,
-            top_p: 0.8,
-            ...(scope === 'provider' ? { passthrough: { model } } : {}),
-          },
-        });
-        const context =
-          scope === 'prompt'
-            ? {
-                vars: {},
-                prompt: { raw: 'hello', label: 'hello', config: { passthrough: { model } } },
-              }
-            : undefined;
-        const { body } = await provider.getOpenAiBody('hello', context);
+    for (const [selector, config, prompt] of modelPlacements(model, 'qwen.qwen3-coder-next')) {
+      for (const reasoning_effort of ['low', 'high', 'max']) {
+        const body = await post(
+          mode,
+          selector,
+          { reasoning_effort, temperature: 0, top_p: 0.8, ...config },
+          prompt,
+        );
         expect(body).toMatchObject({ model, temperature: 0, top_p: 0.8 });
-        expect(mode === 'chat' ? body.reasoning_effort : body.reasoning?.effort).toBe(effort);
+        expect(mode === 'chat' ? body.reasoning_effort : body.reasoning?.effort).toBe(
+          reasoning_effort,
+        );
       }
     }
   });
 
   it('does not invent reasoning, sampling or token defaults', async () => {
-    const { body } = await new Provider('us.zai.glm-5.3', {
-      config: { apiKey: 'fixture' },
-    }).getOpenAiBody('hello');
+    const body = await post(mode, 'us.zai.glm-5.3');
     for (const field of [
       'reasoning',
       'reasoning_effort',
@@ -1673,31 +1575,6 @@ describe.each([
       expect(body).not.toHaveProperty(field);
     }
   });
-
-  it.each(['zai.glm-5.3', 'arn:aws:bedrock:us-east-1::foundation-model/zai.glm-5.3'])(
-    'rejects invalid effective selector %s without dispatch',
-    async (model) => {
-      for (const scope of ['model', 'provider', 'prompt']) {
-        const provider = new Provider(scope === 'model' ? model : 'us.zai.glm-5.3', {
-          config: {
-            apiKey: 'fixture',
-            ...(scope === 'provider' ? { passthrough: { model } } : {}),
-          },
-        });
-        const context =
-          scope === 'prompt'
-            ? {
-                vars: {},
-                prompt: { raw: 'hello', label: 'hello', config: { passthrough: { model } } },
-              }
-            : undefined;
-        await expect(provider.callApi('hello', context)).rejects.toThrow(
-          'requires a system inference profile',
-        );
-        expect(send).not.toHaveBeenCalled();
-      }
-    },
-  );
 });
 
 it.each([
@@ -1715,19 +1592,11 @@ it.each([
   },
   { config: { max_tokens: 0 }, expected: 0 },
 ])('preserves the explicit GLM Chat cap %j', async ({ config, expected }) => {
-  for (const scope of ['provider', 'prompt']) {
-    const provider = new BedrockRuntimeChatProvider('us.zai.glm-5.3', {
-      config: {
-        apiKey: 'fixture',
-        reasoning_effort: 'low',
-        ...(scope === 'provider' ? config : {}),
-      },
-    });
-    const context =
-      scope === 'prompt'
-        ? { vars: {}, prompt: { raw: 'hello', label: 'hello', config } }
-        : undefined;
-    const { body } = await provider.getOpenAiBody('hello', context);
+  const defaults = { reasoning_effort: 'low' };
+  for (const body of [
+    await post('chat', 'us.zai.glm-5.3', { ...defaults, ...config }),
+    await post('chat', 'us.zai.glm-5.3', defaults, config),
+  ]) {
     expect(body.max_completion_tokens).toBe(expected);
     expect(body).not.toHaveProperty('max_tokens');
     expect(body.reasoning_effort).toBe('low');
@@ -1735,26 +1604,18 @@ it.each([
 });
 
 it('forwards structured reasoning for an effective Kimi Responses model', async () => {
-  const provider = new BedrockRuntimeResponsesProvider('qwen.qwen3-coder-next', {
-    config: {
-      apiKey: 'fixture',
-      reasoning: { effort: 'low' },
-      passthrough: { model: 'global.moonshotai.kimi-k3' },
-    },
+  const body = await post('responses', 'qwen.qwen3-coder-next', {
+    reasoning: { effort: 'low' },
+    passthrough: { model: 'global.moonshotai.kimi-k3' },
   });
-  const { body } = await provider.getOpenAiBody('hello');
   expect(body.reasoning).toEqual({ effort: 'low' });
 });
 
 it('preserves full GLM Responses reasoning settings and output cap', async () => {
-  const provider = new BedrockRuntimeResponsesProvider('global.zai.glm-5.3', {
-    config: {
-      apiKey: 'fixture',
-      reasoning: { effort: 'low', summary: 'auto' },
-      max_output_tokens: 73,
-    },
+  const body = await post('responses', 'global.zai.glm-5.3', {
+    reasoning: { effort: 'low', summary: 'auto' },
+    max_output_tokens: 73,
   });
-  const { body } = await provider.getOpenAiBody('hello');
   expect(body.reasoning).toEqual({ effort: 'low', summary: 'auto' });
   expect(body.max_output_tokens).toBe(73);
 });
@@ -1767,33 +1628,17 @@ it.each([
   { completion: '48', config: { passthrough: { max_tokens: 29 } }, expected: 29 },
   { completion: '48', config: { passthrough: { max_completion_tokens: null } }, expected: null },
 ])('preserves GLM environment cap precedence %j', async ({ completion, config, expected }) => {
-  const restore = mockProcessEnv({
-    OPENAI_MAX_TOKENS: '37',
-    OPENAI_MAX_COMPLETION_TOKENS: completion,
-  });
-  try {
-    const { body } = await new BedrockRuntimeChatProvider('us.zai.glm-5.3', {
-      config: { apiKey: 'fixture', ...config },
-    }).getOpenAiBody('hello');
-    expect(body.max_completion_tokens).toBe(expected);
-    expect(body).not.toHaveProperty('max_tokens');
-  } finally {
-    restore();
-  }
+  vi.stubEnv('OPENAI_MAX_TOKENS', '37');
+  vi.stubEnv('OPENAI_MAX_COMPLETION_TOKENS', completion);
+  const body = await post('chat', 'us.zai.glm-5.3', config);
+  expect(body.max_completion_tokens).toBe(expected);
+  expect(body).not.toHaveProperty('max_tokens');
 });
 
 it('does not apply the GLM legacy environment cap to Grok', async () => {
-  const restore = mockProcessEnv({
-    OPENAI_MAX_TOKENS: '37',
-    OPENAI_MAX_COMPLETION_TOKENS: undefined,
-  });
-  try {
-    const { body } = await new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
-      config: { apiKey: 'fixture' },
-    }).getOpenAiBody('hello');
-    expect(body).not.toHaveProperty('max_completion_tokens');
-    expect(body).not.toHaveProperty('max_tokens');
-  } finally {
-    restore();
-  }
+  vi.stubEnv('OPENAI_MAX_TOKENS', '37');
+  vi.stubEnv('OPENAI_MAX_COMPLETION_TOKENS', undefined);
+  const body = await post('chat', 'us.xai.grok-4.6');
+  expect(body).not.toHaveProperty('max_completion_tokens');
+  expect(body).not.toHaveProperty('max_tokens');
 });
