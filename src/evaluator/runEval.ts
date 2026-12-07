@@ -14,6 +14,7 @@ import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLeng
 import { getSessionId } from '../redteam/util';
 import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
+  type TargetResponseMetadata,
   withProviderCallExecutionContext,
   withProviderCallTracingContext,
   withTargetProviderCall,
@@ -627,6 +628,62 @@ async function collectExternalTraceAfterProviderCall({
   }
 }
 
+function preserveKnownTargetCosts(
+  response: ProviderResponse,
+  previous: { response: ProviderResponse }[],
+): ProviderResponse {
+  if (response.cost !== undefined) {
+    return response;
+  }
+  let cost: number | undefined;
+  let incurredCost: number | undefined;
+  for (const { response: child } of previous) {
+    if (child.cost !== undefined) {
+      cost = (cost ?? 0) + child.cost;
+    }
+    const incurred = child.incurredCost ?? (child.cached ? 0 : child.cost);
+    if (incurred !== undefined) {
+      incurredCost = (incurredCost ?? 0) + incurred;
+    }
+  }
+  return {
+    ...response,
+    ...(cost !== undefined && { cost }),
+    ...(response.incurredCost === undefined && incurredCost !== undefined && { incurredCost }),
+  };
+}
+
+function createTargetResponseRecorder(
+  completedTargets: { prompt: string; response: ProviderResponse }[],
+) {
+  const scopes = new WeakMap<(typeof completedTargets)[number], readonly object[]>();
+  return (prompt: string, response: ProviderResponse, metadata?: TargetResponseMetadata) => {
+    const replacement = metadata?.replaces;
+    const retained = metadata?.retains ?? [];
+    const replaced = replacement
+      ? completedTargets.filter((target) => {
+          const targetScopes = scopes.get(target);
+          return (
+            targetScopes?.includes(replacement) &&
+            !retained.some((scope) => targetScopes.includes(scope))
+          );
+        })
+      : [];
+    // Keep known child costs when the aggregate only reports token usage.
+    // The provider's actual successful response remains unchanged.
+    const accountedResponse =
+      replaced.length > 0 ? preserveKnownTargetCosts(response, replaced) : response;
+    for (const target of replaced) {
+      completedTargets.splice(completedTargets.indexOf(target), 1);
+    }
+    const target = { prompt, response: accountedResponse };
+    completedTargets.push(target);
+    if (metadata?.scopes) {
+      scopes.set(target, metadata.scopes);
+    }
+  };
+}
+
 async function callActiveProvider({
   abortSignal,
   pauseSignal,
@@ -677,6 +734,7 @@ async function callActiveProvider({
   });
   let completedResponse: ProviderResponse | undefined;
   const completedTargets: { prompt: string; response: ProviderResponse }[] = [];
+  const onTargetResponse = createTargetResponseRecorder(completedTargets);
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
     // A previous response belongs only to backoff until the next attempt starts.
     completedResponse = undefined;
@@ -712,9 +770,7 @@ async function callActiveProvider({
         abortSignal,
         rateLimitRegistry,
         rateLimitProvider: activeProvider,
-        onTargetResponse: (prompt, response) => {
-          completedTargets.push({ prompt, response });
-        },
+        onTargetResponse,
       },
       () =>
         testSuite?.tracing

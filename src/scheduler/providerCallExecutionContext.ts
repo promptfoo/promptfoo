@@ -8,6 +8,14 @@ import type {
 } from '../types/index';
 import type { ProviderCallQueue } from './providerCallQueue';
 
+/** Runtime-only membership used to replace partial snapshots with an aggregate. */
+export interface TargetResponseMetadata {
+  scopes?: readonly object[];
+  replaces?: object;
+  /** Paid scopes omitted by a partial error return remain separate snapshots. */
+  retains?: readonly object[];
+}
+
 /**
  * Runtime-only scheduler context for provider calls made below the evaluator.
  *
@@ -24,7 +32,11 @@ export interface ProviderCallExecutionContext {
   /** A child scheduler owns retries; the parent must not replay the whole operation. */
   onNestedScheduledCall?: () => void;
   /** Preserve completed target work when cancellation interrupts evaluation. */
-  onTargetResponse?: (prompt: string, response: ProviderResponse) => void;
+  onTargetResponse?: (
+    prompt: string,
+    response: ProviderResponse,
+    metadata?: TargetResponseMetadata,
+  ) => void;
   /** Exact receiver of the current target invocation; other calls cannot report partial targets. */
   targetProvider?: ApiProvider;
 }

@@ -2,6 +2,7 @@ import logger, { isDebugEnabled } from '../logger';
 import { getSessionId } from '../redteam/util';
 import {
   getProviderCallExecutionContext,
+  type TargetResponseMetadata,
   withProviderCallExecutionContext,
   withTargetProviderCall,
 } from '../scheduler/providerCallExecutionContext';
@@ -285,15 +286,23 @@ export class SimulatedUser implements ApiProvider {
 
     const executionContext = getProviderCallExecutionContext();
     const onTargetResponse = executionContext?.onTargetResponse;
-    const targetResponses: { prompt: string; response: ProviderResponse }[] = [];
+    const targetResponses: {
+      prompt: string;
+      response: ProviderResponse;
+      metadata?: TargetResponseMetadata;
+    }[] = [];
     let published = 0;
     let settled = false;
     let abortFlushScheduled = false;
     let abortFlushStarted = false;
     const publishTargetResponses = () => {
       while (published < targetResponses.length) {
-        const { prompt: completedPrompt, response } = targetResponses[published++];
-        onTargetResponse?.(completedPrompt, response);
+        const { prompt: completedPrompt, response, metadata } = targetResponses[published++];
+        if (metadata) {
+          onTargetResponse?.(completedPrompt, response, metadata);
+        } else {
+          onTargetResponse?.(completedPrompt, response);
+        }
       }
     };
     const scheduleAbortFlush = () => {
@@ -327,11 +336,15 @@ export class SimulatedUser implements ApiProvider {
         ? await withProviderCallExecutionContext(
             {
               ...executionContext,
-              onTargetResponse: (completedPrompt, completedResponse) => {
+              onTargetResponse: (completedPrompt, completedResponse, metadata) => {
                 if (settled) {
                   return;
                 }
-                targetResponses.push({ prompt: completedPrompt, response: completedResponse });
+                targetResponses.push({
+                  prompt: completedPrompt,
+                  response: completedResponse,
+                  metadata,
+                });
                 // Inner targets may publish after our abort listener has run.
                 if (abortSignal?.aborted) {
                   if (abortFlushStarted) {
@@ -397,6 +410,55 @@ export class SimulatedUser implements ApiProvider {
   ): Promise<ProviderResponse> {
     const abortSignal = callApiOptions?.abortSignal;
     abortSignal?.throwIfAborted();
+    const executionContext = getProviderCallExecutionContext();
+    const onTargetResponse = executionContext?.onTargetResponse;
+    if (!onTargetResponse || !executionContext?.targetProvider) {
+      return this.callConversation(prompt, context, callApiOptions);
+    }
+    const responseScope = {};
+    const reportedResponseScopes = new WeakMap<ProviderResponse, readonly object[]>();
+    let retainedScopes: readonly object[] | undefined;
+    let published = false;
+    const response = await withProviderCallExecutionContext(
+      {
+        ...executionContext,
+        onTargetResponse: (targetPrompt, response, metadata) => {
+          published = true;
+          if (metadata?.retains) {
+            reportedResponseScopes.set(response, metadata.retains);
+          } else {
+            reportedResponseScopes.delete(response);
+          }
+          onTargetResponse(targetPrompt, response, {
+            ...metadata,
+            scopes: [responseScope, ...(metadata?.scopes ?? [])],
+          });
+        },
+      },
+      () =>
+        this.callConversation(prompt, context, callApiOptions, (targetResponse) => {
+          retainedScopes = reportedResponseScopes.get(targetResponse);
+        }),
+    );
+    if (abortSignal?.aborted && published) {
+      // The serialized conversation is a new object. Reconcile its completed
+      // targets before an enclosing strategy can propagate the same cancellation.
+      onTargetResponse(prompt, response, {
+        scopes: [responseScope],
+        replaces: responseScope,
+        ...(retainedScopes && { retains: retainedScopes }),
+      });
+    }
+    return response;
+  }
+
+  private async callConversation(
+    prompt: string,
+    context?: CallApiContextParams,
+    callApiOptions?: CallApiOptionsParams,
+    onTargetError?: (response: ProviderResponse) => void,
+  ): Promise<ProviderResponse> {
+    const abortSignal = callApiOptions?.abortSignal;
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
     const targetProvider = context.originalProvider;
 
@@ -452,6 +514,7 @@ export class SimulatedUser implements ApiProvider {
 
       // Check for errors from agent response
       if (agentResponse.error) {
+        onTargetError?.(agentResponse);
         return {
           error: agentResponse.error,
           tokenUsage,
@@ -503,6 +566,7 @@ export class SimulatedUser implements ApiProvider {
 
       // Check for errors from agent response
       if (agentResponse.error) {
+        onTargetError?.(agentResponse);
         return {
           error: agentResponse.error,
           tokenUsage,

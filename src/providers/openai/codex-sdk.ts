@@ -1146,12 +1146,17 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     try {
       for await (const event of events) {
         const eventTime = Date.now();
-        if (callOptions?.abortSignal?.aborted) {
+        // A delivered completion remains billable when cancellation arrives in
+        // the same turn. Record its result and usage before propagating the abort.
+        if (callOptions?.abortSignal?.aborted && event.type !== 'turn.completed') {
           throw createAbortError('OpenAI Codex SDK call aborted');
         }
 
         this.handleStreamingEvent(event, state, tracer, eventTime, skillRootPrefixes);
         state.lastEventTime = eventTime;
+        if (callOptions?.abortSignal?.aborted) {
+          throw createAbortError('OpenAI Codex SDK call aborted');
+        }
       }
 
       if (!state.turnCompleted) {
@@ -1167,8 +1172,8 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     } catch (error) {
       const signal = callOptions?.abortSignal;
       if (state.turnCompleted && onCompletedTurn && signal && isCallerAbortError(error, signal)) {
-        // A completed turn remains billable when cancellation interrupts the
-        // iterator's remaining drain. Preserve it before propagating cancellation.
+        // Preserve a received completion before cancellation interrupts event
+        // delivery or the iterator's remaining drain.
         onCompletedTurn(this.buildStreamingTurnResult(state));
       }
       throw error;

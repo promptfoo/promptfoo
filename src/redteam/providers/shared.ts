@@ -17,7 +17,10 @@ import {
   sleepWithAbort,
   wrapProviderWithRateLimiting,
 } from '../../scheduler';
-import { withTargetProviderCall } from '../../scheduler/providerCallExecutionContext';
+import {
+  withProviderCallExecutionContext,
+  withTargetProviderCall,
+} from '../../scheduler/providerCallExecutionContext';
 import {
   type ApiProvider,
   type Assertion,
@@ -540,10 +543,35 @@ export function callTargetProvider(
         }
       : options;
     const call = async (callContext?: CallApiContextParams) => {
-      const response = await withTargetProviderCall(targetProvider, () =>
-        targetProvider.callApi(targetPrompt, callContext, targetOptions),
-      );
-      executionContext?.onTargetResponse?.(targetPrompt, response);
+      const reportedAggregates = new Set<ProviderResponse>();
+      const invokeTarget = () =>
+        withTargetProviderCall(targetProvider, () =>
+          targetProvider.callApi(targetPrompt, callContext, targetOptions),
+        );
+      const onTargetResponse = executionContext?.onTargetResponse;
+      const response = onTargetResponse
+        ? await withProviderCallExecutionContext(
+            {
+              ...getProviderCallExecutionContext(),
+              onTargetResponse: (prompt, response, metadata) => {
+                if (metadata?.replaces) {
+                  reportedAggregates.add(response);
+                }
+                if (metadata) {
+                  onTargetResponse(prompt, response, metadata);
+                } else {
+                  onTargetResponse(prompt, response);
+                }
+              },
+            },
+            invokeTarget,
+          )
+        : await invokeTarget();
+      // Composite providers can reconcile an aggregate after publishing partial
+      // work. Its original response still returns normally, but is reported once.
+      if (!reportedAggregates.has(response)) {
+        onTargetResponse?.(targetPrompt, response);
+      }
       return response;
     };
     return tracingContext

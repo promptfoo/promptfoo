@@ -258,6 +258,239 @@ describeEvaluator('sequence snapshots before scheduler cancellation', () => {
     },
   );
 
+  it.each([
+    {
+      pause: true,
+      partial: false,
+      independent: false,
+      simulated: false,
+      childError: false,
+      nested: false,
+    },
+    {
+      pause: true,
+      partial: true,
+      independent: false,
+      simulated: false,
+      childError: false,
+      nested: false,
+    },
+    {
+      pause: true,
+      partial: false,
+      independent: true,
+      simulated: false,
+      childError: false,
+      nested: false,
+    },
+    {
+      pause: false,
+      partial: false,
+      independent: false,
+      simulated: false,
+      childError: false,
+      nested: false,
+    },
+    {
+      pause: true,
+      partial: false,
+      independent: false,
+      simulated: true,
+      childError: false,
+      nested: false,
+    },
+    {
+      pause: true,
+      partial: true,
+      independent: false,
+      simulated: true,
+      childError: false,
+      nested: false,
+    },
+    {
+      pause: true,
+      partial: false,
+      independent: false,
+      simulated: false,
+      childError: true,
+      nested: false,
+    },
+    {
+      pause: true,
+      partial: true,
+      independent: false,
+      simulated: false,
+      childError: true,
+      nested: false,
+    },
+    {
+      pause: true,
+      partial: true,
+      independent: false,
+      simulated: false,
+      childError: false,
+      nested: true,
+    },
+    {
+      pause: true,
+      partial: true,
+      independent: false,
+      simulated: true,
+      childError: true,
+      nested: false,
+    },
+  ])(
+    'reconciles a later-nextTick Sequence aggregate (pause: $pause, partial: $partial, independent: $independent, simulated: $simulated, error: $childError, nested: $nested)',
+    async ({ pause, partial, independent, simulated, childError, nested }) => {
+      const started = createDeferred<void>();
+      const release = createDeferred<ProviderResponse>();
+      const controller = new AbortController();
+      const reason = new Error('pause before the later-nextTick aggregate');
+      const response: ProviderResponse = { ...firstResponse };
+      const finalResponse = childError
+        ? { ...response, output: 'second step failed', error: 'independent response error' }
+        : response;
+      const child: ApiProvider = {
+        id: () => 'later-next-tick-sequence-child',
+        callApi: vi
+          .fn<ApiProvider['callApi']>()
+          .mockResolvedValueOnce(response)
+          .mockImplementationOnce(async (prompt, _context, options) => {
+            const execution = getProviderCallExecutionContext();
+            const signal = options?.abortSignal;
+            if (!signal) {
+              throw new Error('Expected the real evaluator request signal');
+            }
+            signal.addEventListener(
+              'abort',
+              () => {
+                if (partial) {
+                  execution?.onTargetResponse?.(prompt, {
+                    output: 'partial second step',
+                    cost: 0.1,
+                    tokenUsage: { prompt: 2, total: 2, numRequests: 1 },
+                  });
+                }
+                // Sequence's deferred abort flush gets its own nextTick first.
+                queueMicrotask(() => process.nextTick(() => release.resolve(finalResponse)));
+              },
+              { once: true },
+            );
+            started.resolve();
+            return release.promise;
+          }),
+      };
+      const sequence = new BoundSequence(child);
+      const outerSequence = new SequenceProvider({ config: { inputs: ['Wrapped step'] } });
+      const callOuterSequence = outerSequence.callApi.bind(outerSequence);
+      outerSequence.callApi = (prompt, context, options) =>
+        callOuterSequence(prompt, { ...context!, originalProvider: sequence }, options);
+      const simulation = new SimulatedUser({
+        config: { maxTurns: 0, initialMessages: [{ role: 'user', content: 'seeded question' }] },
+      });
+      const simulatedTarget: ApiProvider = {
+        id: () => 'sequence-accounting-simulated-target',
+        callApi: (prompt, context, options) =>
+          simulation.callApi(prompt, { ...context!, originalProvider: sequence }, options),
+      };
+      const target = simulated ? simulatedTarget : nested ? outerSequence : sequence;
+      const independentTarget: ApiProvider = {
+        id: () => 'independent-sequence-accounting-control',
+        // Reuse the exact response object from the Sequence's children. Its
+        // separate invocation must remain billable when the Sequence reconciles.
+        callApi: vi.fn<ApiProvider['callApi']>().mockResolvedValue(response),
+      };
+      let aggregate: ProviderResponse | undefined;
+      const strategy: ApiProvider = {
+        id: () => 'later-next-tick-sequence-strategy',
+        callApi: vi
+          .fn<ApiProvider['callApi']>()
+          .mockImplementation(async (prompt, context, options) => {
+            if (independent) {
+              await callTargetProvider(independentTarget, prompt, context, options);
+            }
+            aggregate = await callTargetProvider(target, prompt, context, options);
+            if (pause) {
+              throw reason;
+            }
+            return aggregate;
+          }),
+      };
+      const suite: TestSuite = {
+        providers: [sequence],
+        prompts: [toPrompt('Later-nextTick Sequence accounting fixture')],
+        defaultTest: { provider: strategy },
+        tests: [{}],
+      };
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      const pending = evaluate(suite, record, {
+        maxConcurrency: 1,
+        pauseSignal: controller.signal,
+      });
+      try {
+        await started.promise;
+        if (pause) {
+          controller.abort(reason);
+        } else {
+          process.nextTick(() => release.resolve(finalResponse));
+        }
+        await pending;
+        if (childError && !simulated) {
+          expect(aggregate).toBe(finalResponse);
+        } else if (childError) {
+          expect(aggregate).toMatchObject({
+            error: finalResponse.error,
+            tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 1 },
+          });
+          expect(aggregate?.cost).toBeUndefined();
+        } else {
+          expect(aggregate?.tokenUsage).toMatchObject({
+            prompt: 4,
+            completion: 6,
+            total: 10,
+            numRequests: 2,
+          });
+          expect(aggregate?.output).toContain(firstResponse.output);
+          expect(aggregate?.cost).toBeUndefined();
+        }
+        const rows = await record.getResults();
+        expect(rows).toHaveLength(1);
+        expect({
+          prompt: rows[0].response?.tokenUsage?.prompt,
+          completion: rows[0].response?.tokenUsage?.completion,
+          total: rows[0].response?.tokenUsage?.total,
+          numRequests: rows[0].response?.tokenUsage?.numRequests,
+        }).toEqual({
+          prompt: independent ? 6 : 4,
+          completion: independent ? 9 : 6,
+          total: independent ? 15 : 10,
+          numRequests: independent ? 3 : 2,
+        });
+        if (pause) {
+          expect(rows[0]).toMatchObject({
+            success: false,
+            failureReason: ResultFailureReason.ERROR,
+            response: { metadata: { interruptedStrategy: true } },
+          });
+          expect(rows[0].response?.cost).toBe(independent ? 0.75 : 0.5);
+          expect(rows[0].response?.incurredCost).toBe(independent ? 0.75 : 0.5);
+          cliState.resume = true;
+          await evaluate(suite, record, { maxConcurrency: 1 });
+          expect(await record.getResults()).toHaveLength(1);
+        } else {
+          expect(rows[0].response?.metadata?.interruptedStrategy).toBeUndefined();
+        }
+        expect(strategy.callApi).toHaveBeenCalledOnce();
+        expect(child.callApi).toHaveBeenCalledTimes(2);
+        expect(independentTarget.callApi).toHaveBeenCalledTimes(independent ? 1 : 0);
+      } finally {
+        release.resolve(finalResponse);
+        controller.abort(reason);
+        await pending;
+      }
+    },
+  );
+
   it.each(['Error', 'TimeoutError'])(
     'preserves an independent %s while the caller also cancels',
     async (name) => {

@@ -1,6 +1,7 @@
 import logger from '../logger';
 import {
   getProviderCallExecutionContext,
+  type TargetResponseMetadata,
   withProviderCallExecutionContext,
   withTargetProviderCall,
 } from '../scheduler/providerCallExecutionContext';
@@ -20,6 +21,23 @@ import type {
 interface SequenceProviderConfig {
   inputs: string[];
   separator?: string;
+}
+
+function createChildResponseMetadata(
+  scope: object,
+  response: ProviderResponse,
+  replacingPublishedChild: boolean,
+  previousScopes: readonly object[],
+  nestedRetainedScopes: readonly object[] = [],
+): TargetResponseMetadata {
+  // An error response contains only this child, so its enclosing aggregate
+  // must keep earlier paid steps and any work omitted by a nested error.
+  const retains = [...nestedRetainedScopes, ...(response.error ? previousScopes : [])];
+  return {
+    scopes: [scope],
+    ...(replacingPublishedChild || response.error ? { replaces: scope } : {}),
+    ...(retains.length > 0 && { retains }),
+  };
 }
 
 export class SequenceProvider implements ApiProvider {
@@ -55,18 +73,27 @@ export class SequenceProvider implements ApiProvider {
     const isTargetCall = executionContext?.targetProvider === this;
     const onTargetResponse = isTargetCall ? executionContext?.onTargetResponse : undefined;
     const signal = options?.abortSignal ?? executionContext?.abortSignal;
-    const targetResponses: { prompt: string; response: ProviderResponse }[] = [];
+    const responseScope = {};
+    const targetResponses: {
+      prompt: string;
+      response: ProviderResponse;
+      metadata?: TargetResponseMetadata;
+    }[] = [];
     let published = 0;
     let settled = false;
     let abortFlushScheduled = false;
     let abortFlushStarted = false;
+    let completedSequence = false;
     const publishResponses = () => {
       if (settled || !onTargetResponse) {
         return;
       }
       while (published < targetResponses.length) {
-        const { prompt: targetPrompt, response } = targetResponses[published++];
-        onTargetResponse(targetPrompt, response);
+        const { prompt: targetPrompt, response, metadata } = targetResponses[published++];
+        onTargetResponse(targetPrompt, response, {
+          ...metadata,
+          scopes: [responseScope, ...(metadata?.scopes ?? [])],
+        });
       }
     };
     const onAbort = () => {
@@ -90,6 +117,7 @@ export class SequenceProvider implements ApiProvider {
       const nunjucks = getNunjucksEngine();
       const responses: string[] = [];
       const accumulatedTokenUsage = createEmptyTokenUsage();
+      const completedChildScopes: object[] = [];
 
       // Send each input to the original provider
       for (const input of this.sequenceInputs) {
@@ -101,17 +129,51 @@ export class SequenceProvider implements ApiProvider {
         logger.debug(`Sequence provider sending input: ${renderedInput}`);
 
         const start = targetResponses.length;
+        const childScope = {};
+        const childExecutionContext = getProviderCallExecutionContext();
+        const returnedResponseScopes = new WeakMap<ProviderResponse, readonly object[]>();
         const call = () => targetProvider.callApi(renderedInput, context, options);
-        const response = isTargetCall
-          ? await withTargetProviderCall(targetProvider, call)
-          : await call();
-        if (onTargetResponse && start >= published) {
-          // A completed child response includes its nested work. Replace only
-          // snapshots that have not already been published during cancellation.
-          targetResponses.splice(start, targetResponses.length - start, {
+        const callChild = () => withTargetProviderCall(targetProvider, call);
+        const invokeChild = isTargetCall ? callChild : call;
+        const response = onTargetResponse
+          ? await withProviderCallExecutionContext(
+              {
+                ...childExecutionContext,
+                onTargetResponse: (prompt, response, metadata) => {
+                  if (metadata?.retains) {
+                    returnedResponseScopes.set(response, metadata.retains);
+                  } else {
+                    returnedResponseScopes.delete(response);
+                  }
+                  childExecutionContext?.onTargetResponse?.(prompt, response, {
+                    ...metadata,
+                    scopes: [childScope, ...(metadata?.scopes ?? [])],
+                  });
+                },
+              },
+              callChild,
+            )
+          : await invokeChild();
+        if (onTargetResponse) {
+          const replacingPublishedChild = start < published;
+          const completedChild = {
             prompt: renderedInput,
             response,
-          });
+            metadata: createChildResponseMetadata(
+              childScope,
+              response,
+              replacingPublishedChild,
+              completedChildScopes,
+              returnedResponseScopes.get(response),
+            ),
+          };
+          if (replacingPublishedChild) {
+            // A later full response can add work beyond an already-published
+            // partial snapshot, including when this child returns an error.
+            targetResponses.push(completedChild);
+          } else {
+            targetResponses.splice(start, targetResponses.length - start, completedChild);
+          }
           if (signal?.aborted) {
             if (abortFlushStarted) {
               publishResponses();
@@ -126,10 +188,12 @@ export class SequenceProvider implements ApiProvider {
         }
 
         responses.push(response.output);
+        completedChildScopes.push(childScope);
 
         accumulateResponseTokenUsage(accumulatedTokenUsage, response);
       }
 
+      completedSequence = true;
       return {
         output: responses.join(this.separator),
         tokenUsage: accumulatedTokenUsage,
@@ -141,14 +205,14 @@ export class SequenceProvider implements ApiProvider {
     }
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      return await withProviderCallExecutionContext(
+      const response = await withProviderCallExecutionContext(
         {
           ...executionContext,
-          onTargetResponse: (targetPrompt, response) => {
+          onTargetResponse: (targetPrompt, response, metadata) => {
             if (settled) {
               return;
             }
-            targetResponses.push({ prompt: targetPrompt, response });
+            targetResponses.push({ prompt: targetPrompt, response, metadata });
             if (signal?.aborted) {
               if (abortFlushStarted) {
                 publishResponses();
@@ -160,6 +224,12 @@ export class SequenceProvider implements ApiProvider {
         },
         callSequence,
       );
+      if (published > 0 && completedSequence) {
+        // A later nextTick can fulfill after cancellation has already published
+        // children. Replace only this invocation's snapshots with its full usage.
+        onTargetResponse(prompt, response, { scopes: [responseScope], replaces: responseScope });
+      }
+      return response;
     } catch (error) {
       if (signal && isCallerAbortError(error, signal)) {
         // Completed sequences are recorded by their caller. Only publish the

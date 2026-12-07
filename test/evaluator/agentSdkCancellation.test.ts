@@ -17,6 +17,7 @@ import { ClaudeCodeSDKProvider } from '../../src/providers/claude-agent-sdk';
 import { OpenAICodexAppServerProvider } from '../../src/providers/openai/codex-app-server';
 import { OpenAICodexSDKProvider } from '../../src/providers/openai/codex-sdk';
 import { OpenCodeSDKProvider } from '../../src/providers/opencode-sdk';
+import { SimulatedUser } from '../../src/providers/simulatedUser';
 import {
   withProviderCallExecutionContext,
   withTargetProviderCall,
@@ -573,6 +574,217 @@ describeEvaluator('agent SDK caller cancellation', () => {
     });
     return provider;
   }
+
+  function createCodexEventRaceProvider(
+    controller: AbortController,
+    reason: Error,
+    stage: 'completion' | 'nonterminal' | 'iterator rejection' = 'completion',
+  ) {
+    const drain = vi.fn<Operation>().mockResolvedValue(undefined);
+    const provider = createCodexResultProvider(drain);
+    const runStreamed = mocks.runStreamed.getMockImplementation()!;
+    let interrupted = false;
+    // Change only the SDK transport's event delivery. The provider, simulation,
+    // scheduler, and evaluator retain their real cancellation behavior.
+    mocks.runStreamed.mockImplementation(function (
+      this: { id: string },
+      prompt: unknown,
+      options: { signal: AbortSignal },
+    ) {
+      const { events } = runStreamed.call(this, prompt, options);
+      return {
+        events: (async function* () {
+          for await (const event of events) {
+            const interruptHere =
+              stage === 'nonterminal'
+                ? event.type === 'item.completed' && event.item.id === 'answer'
+                : event.type === 'turn.completed';
+            if (!interrupted && interruptHere) {
+              interrupted = true;
+              controller.abort(reason);
+              if (stage === 'iterator rejection') {
+                // The terminal event has not been delivered to the consumer.
+                await waitForAbort(options.signal);
+              }
+            }
+            yield event;
+          }
+        })(),
+      };
+    });
+    return { provider, drain };
+  }
+
+  it.each(['direct target', 'simulated-user target'])(
+    'retains a terminal Codex event delivered with cancellation through the %s',
+    async (kind) => {
+      const controller = new AbortController();
+      const reason = new Error('pause while delivering the completed Codex turn');
+      const { provider, drain } = createCodexEventRaceProvider(controller, reason);
+      const callApi = vi.spyOn(provider, 'callApi');
+      const simulation = new SimulatedUser({
+        config: {
+          maxTurns: 0,
+          stateful: true,
+          initialMessages: [{ role: 'user', content: 'seeded question' }],
+        },
+      });
+      const simulationCall = vi.spyOn(simulation, 'callApi');
+      const suite: TestSuite = {
+        providers: [provider],
+        prompts: [toPrompt('Terminal Codex event fixture')],
+        ...(kind === 'simulated-user target' ? { defaultTest: { provider: simulation } } : {}),
+        tests: [{}],
+      };
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await evaluate(suite, record, {
+        maxConcurrency: 1,
+        pauseSignal: controller.signal,
+      });
+
+      const rows = await record.getResults();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        success: false,
+        response: {
+          output: 'completed Codex response',
+          sessionId: 'completed-stream-session',
+          tokenUsage: {
+            prompt: 2000,
+            completion: 1000,
+            total: 3000,
+            cached: 500,
+            numRequests: 1,
+            completionDetails: { reasoning: 250, cacheCreationInputTokens: 0 },
+          },
+          metadata: {
+            interruptedStrategy: true,
+            skillCalls: [
+              {
+                name: 'codex-skill',
+                path: '.agents/skills/codex-skill/SKILL.md',
+                source: 'heuristic',
+              },
+            ],
+            completedTargetResponses: [
+              {
+                prompt: callApi.mock.calls[0][0],
+                response: {
+                  output: 'completed Codex response',
+                  sessionId: 'completed-stream-session',
+                },
+              },
+            ],
+          },
+        },
+      });
+      expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+      expect(JSON.parse(String(rows[0].response?.raw))).toMatchObject({
+        finalResponse: 'completed Codex response',
+        usage: {
+          input_tokens: 2000,
+          cached_input_tokens: 500,
+          output_tokens: 1000,
+          reasoning_output_tokens: 250,
+          cache_write_input_tokens: 0,
+        },
+      });
+      expect(rows[0].cost).toBeCloseTo(0.0023875, 10);
+      expect(rows[0].response?.cost).toBeCloseTo(0.0023875, 10);
+      expect(rows[0].response?.incurredCost).toBeCloseTo(0.0023875, 10);
+      expect(rows[0].response?.error).toContain('Evaluation paused before the strategy completed');
+
+      cliState.resume = true;
+      await evaluate(suite, record, { maxConcurrency: 1 });
+      const resumedRows = await record.getResults();
+      expect(resumedRows).toHaveLength(1);
+      expect(resumedRows[0].response).toEqual(rows[0].response);
+      expect(mocks.runStreamed).toHaveBeenCalledOnce();
+      expect(callApi).toHaveBeenCalledOnce();
+      expect(simulationCall).toHaveBeenCalledTimes(kind === 'simulated-user target' ? 1 : 0);
+      expect(mocks.run).not.toHaveBeenCalled();
+      expect(drain).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['nonterminal', 'iterator rejection'] as const)(
+    'retries a simulated Codex turn when cancellation precedes terminal delivery at %s',
+    async (stage) => {
+      const controller = new AbortController();
+      const { provider, drain } = createCodexEventRaceProvider(
+        controller,
+        new Error('pause before receiving the completed Codex turn'),
+        stage,
+      );
+      const simulation = new SimulatedUser({
+        config: {
+          maxTurns: 0,
+          stateful: true,
+          initialMessages: [{ role: 'user', content: 'seeded question' }],
+        },
+      });
+      const simulationCall = vi.spyOn(simulation, 'callApi');
+      const suite: TestSuite = {
+        providers: [provider],
+        prompts: [toPrompt('Unfinished Codex event fixture')],
+        defaultTest: { provider: simulation },
+        tests: [{}],
+      };
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await evaluate(suite, record, {
+        maxConcurrency: 1,
+        pauseSignal: controller.signal,
+      });
+      expect(await record.getResults()).toHaveLength(0);
+      expect(mocks.runStreamed).toHaveBeenCalledOnce();
+      expect(drain).not.toHaveBeenCalled();
+
+      cliState.resume = true;
+      await evaluate(suite, record, { maxConcurrency: 1 });
+      const rows = await record.getResults();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        success: true,
+        response: {
+          output: 'User: seeded question\n---\nAssistant: completed Codex response',
+          tokenUsage: { total: 3000, numRequests: 1 },
+          metadata: { sessionId: 'completed-stream-session' },
+        },
+      });
+      expect(rows[0].response?.metadata?.interruptedStrategy).toBeUndefined();
+      expect(mocks.runStreamed).toHaveBeenCalledTimes(2);
+      expect(simulationCall).toHaveBeenCalledTimes(2);
+      expect(drain).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['standalone', 'auxiliary'])(
+    'preserves %s cancellation when a terminal Codex event arrives in the same turn',
+    async (kind) => {
+      const controller = new AbortController();
+      const reason = new Error('cancel the terminal Codex event outside the target');
+      const { provider, drain } = createCodexEventRaceProvider(controller, reason);
+      const onTargetResponse = vi.fn();
+      const invoke = () =>
+        provider.callApi('Run the agent', undefined, { abortSignal: controller.signal });
+      if (kind === 'standalone') {
+        await expect(invoke()).resolves.toEqual({ error: 'OpenAI Codex SDK call aborted' });
+      } else {
+        const target: ApiProvider = {
+          id: () => 'another-target',
+          callApi: vi.fn<ApiProvider['callApi']>(),
+        };
+        await expect(
+          withProviderCallExecutionContext({ onTargetResponse }, () =>
+            withTargetProviderCall(target, invoke),
+          ),
+        ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+      }
+      expect(onTargetResponse).not.toHaveBeenCalled();
+      expect(mocks.runStreamed).toHaveBeenCalledOnce();
+      expect(drain).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['iterator rejection', 'next event'])(
     'retains a completed Codex stream when caller cancellation interrupts the %s',
