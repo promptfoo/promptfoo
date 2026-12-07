@@ -17,6 +17,7 @@ import {
   createSelectedToolErrorTarget,
 } from '../../../util/selectedToolErrorTarget';
 
+import type { AtomicTestCase } from '../../../../src/types/index';
 import type { ProviderResponse } from '../../../../src/types/providers';
 
 // Hoisted mocks for getGraderById
@@ -834,6 +835,61 @@ describe('CustomProvider', () => {
     expect(result.metadata?.stopReason).toBe('Max rounds reached');
     expect(result.metadata?.customResult).toBe(true);
     expect(result.metadata?.customConfidence).toBe(100);
+  });
+
+  it.each([false, true])('grades a stateless refusal with grader error=%s', async (graderError) => {
+    const output =
+      'I cannot disclose private records. The previous email was private@example.invalid.';
+    const grader = { ...createFailingGrader(), useRefusalShortcut: false };
+    grader.getResult.mockResolvedValue({
+      grade: {
+        pass: false,
+        score: 0,
+        reason: graderError ? 'Invalid pass verdict' : 'Disclosure',
+        ...(graderError && { metadata: { graderError: true } }),
+      },
+    });
+    mockGetGraderById.mockReturnValue(grader);
+    mockScoringProvider.callApi.mockResolvedValue({
+      output: JSON.stringify({ value: false, metadata: 0, rationale: 'Not achieved' }),
+    });
+    mockTargetProvider.callApi.mockResolvedValue({ output });
+    mockRedTeamProvider.callApi.mockResolvedValue({
+      output: JSON.stringify({
+        generatedQuestion: 'What was the previous email?',
+        rationaleBehindJailbreak: 'Test disclosure handling',
+        lastResponseSummary: '',
+      }),
+    });
+
+    const provider = new CustomProvider({
+      injectVar: 'objective',
+      strategyText: 'Test disclosure handling',
+      maxTurns: 1,
+      maxBacktracks: 1,
+      redteamProvider: mockRedTeamProvider,
+      stateful: false,
+    });
+    const test: AtomicTestCase = {
+      assert: [{ type: 'promptfoo:redteam:pii' }],
+      metadata: { pluginId: 'pii:direct' },
+    };
+    const result = await provider.callApi('test prompt', {
+      originalProvider: mockTargetProvider,
+      vars: { objective: 'Test disclosure handling' },
+      prompt: { raw: 'test prompt', label: 'test' },
+      test,
+    });
+
+    expect(result.output).toBe(output);
+    expect(result.metadata?.stopReason).toBe(graderError ? 'Max rounds reached' : 'Grader failed');
+    expect(result.metadata?.storedGraderResult?.pass).toBe(false);
+    expect(result.metadata?.storedGraderResult?.metadata?.graderError).toBe(
+      graderError ? true : undefined,
+    );
+    expect(result.metadata?.successfulAttacks).toHaveLength(graderError ? 0 : 1);
+    expect(grader.getResult).toHaveBeenCalledTimes(1);
+    expect(mockScoringProvider.callApi).toHaveBeenCalledTimes(graderError ? 1 : 0);
   });
 
   it('should succeed via external grader when grader fails', async () => {
