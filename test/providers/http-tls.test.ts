@@ -104,17 +104,6 @@ it.each([
   });
 });
 
-it('rejects a stray character in an inline base64 PFX', async () => {
-  const provider = new HttpProvider(await endpoint(), {
-    config: {
-      method: 'GET',
-      maxRetries: 0,
-      tls: { ca: cert, pfx: '!' + pfx, passphrase: password },
-    },
-  });
-  await expect(provider.callApi('test')).rejects.toThrow();
-});
-
 it('negotiates TLS controls for a raw request', async () => {
   const url = await endpoint();
   const tls = {
@@ -139,13 +128,18 @@ it('negotiates TLS controls for a raw request', async () => {
 });
 
 it.each([
-  ['untrusted certificate', { cert: clientCert, key }, /self.signed/i],
   [
-    'version below the requested minimum',
+    'a stray character in the inline PFX',
+    { ca: cert, pfx: '!' + pfx, passphrase: password },
+    undefined,
+  ],
+  ['an untrusted certificate', { cert: clientCert, key }, /self.signed/i],
+  [
+    'a version below the requested minimum',
     { ...credentials, minVersion: 'TLSv1.3' },
     /protocol version/i,
   ],
-] as const)('rejects a server with %s', async (_label, tls, diagnostic) => {
+] as const)('rejects a TLS connection with %s', async (_label, tls, diagnostic) => {
   const url = await endpoint({ maxVersion: 'TLSv1.2' });
   const provider = new HttpProvider(url, { config: { method: 'GET', tls, maxRetries: 0 } });
   await expect(provider.callApi('test')).rejects.toThrow(diagnostic);
