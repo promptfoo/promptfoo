@@ -2,57 +2,53 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { interceptors } from 'undici';
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HttpProvider } from '../../../src/providers/http';
 import { createDecompressionInterceptor } from '../../../src/util/fetch/decompress';
 import { clearAgentCache } from '../../../src/util/fetch/index';
-import { PROXY_ENV_KEYS } from '../utils';
+import { mockProcessEnv, PROXY_ENV_KEYS } from '../utils';
 
 const notice = 'DecompressInterceptor is experimental and subject to change';
 const factory = interceptors.decompress;
 
 describe('decompression warnings', () => {
-  let emitWarning: MockInstance<typeof process.emitWarning>;
-
   beforeEach(() => {
-    emitWarning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
     vi.spyOn(interceptors, 'decompress');
+    return mockProcessEnv({}, { clearPrefixes: PROXY_ENV_KEYS });
   });
 
   afterEach(() => {
     clearAgentCache();
-    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
-  it.each(['direct', 'proxy', 'provider TLS'])(
-    'silences the decoder notice on a %s request',
-    async (mode) => {
-      for (const key of PROXY_ENV_KEYS) {
-        vi.stubEnv(key, undefined);
-      }
-      if (mode === 'proxy') {
-        vi.stubEnv('HTTPS_PROXY', 'http://proxy.invalid');
-      }
-      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ready'));
-      vi.mocked(interceptors.decompress).mockImplementation((options) => {
-        process.emitWarning(notice, 'ExperimentalWarning');
-        return factory(options);
-      });
-      const provider = new HttpProvider('https://decoder.invalid/' + mode, {
-        config: { method: 'GET', tls: mode === 'provider TLS' ? {} : undefined, maxRetries: 0 },
-      });
-      expect((await provider.callApi('hello')).output).toBe('ready');
-      expect(interceptors.decompress).toHaveBeenCalledWith({
-        skipErrorResponses: false,
-        maxSize: 64 * 1024 * 1024,
-      });
-      expect(emitWarning).not.toHaveBeenCalledWith(notice, 'ExperimentalWarning');
-      expect(process.emitWarning).toBe(emitWarning);
-    },
-  );
+  it.each([
+    ['direct', {}, {}],
+    ['proxy', { HTTPS_PROXY: 'http://proxy.invalid' }, {}],
+    ['provider TLS', {}, { tls: {} }],
+  ] as const)('silences the decoder notice on a %s request', async (mode, env, config) => {
+    mockProcessEnv(env);
+    const { emitWarning } = process;
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ready'));
+    vi.mocked(interceptors.decompress).mockImplementation((options) => {
+      process.emitWarning(notice, 'ExperimentalWarning');
+      return factory(options);
+    });
+    const provider = new HttpProvider('https://decoder.invalid/' + mode, {
+      config: { method: 'GET', maxRetries: 0, ...config },
+    });
+    expect((await provider.callApi('hello')).output).toBe('ready');
+    expect(interceptors.decompress).toHaveBeenCalledWith({
+      skipErrorResponses: false,
+      maxSize: 64 * 1024 * 1024,
+    });
+    expect(emitWarning).not.toHaveBeenCalledWith(notice, 'ExperimentalWarning');
+    expect(process.emitWarning).toBe(emitWarning);
+  });
 
   it('forwards unrelated warnings with their receiver and restores the handler on failure', () => {
+    const emitWarning = vi.mocked(process.emitWarning);
     function warningOrigin() {}
     const error = Object.assign(new Error(notice), { name: 'ExperimentalWarning' });
     const options = { type: 'ExperimentalWarning', code: 'ANOTHER_NOTICE', detail: 'details' };
@@ -77,14 +73,14 @@ describe('decompression warnings', () => {
   });
 
   it('preserves a newer warning handler installed during initialization', () => {
-    const replacementEmitWarning = vi.fn() as typeof process.emitWarning;
+    const emitWarning = vi.mocked(process.emitWarning);
+    const replacementEmitWarning = vi.fn();
     emitWarning.mockImplementation(() => {
       process.emitWarning = replacementEmitWarning;
     });
     vi.mocked(interceptors.decompress).mockImplementation(() => {
-      const decoder = factory();
       process.emitWarning('another notice');
-      return decoder;
+      return factory();
     });
 
     createDecompressionInterceptor();
@@ -97,18 +93,14 @@ describe('decompression warnings', () => {
 
   it('suppresses the real dependency notice without disabling other Node warnings', () => {
     // A fresh process ensures undici has not already emitted its once-per-process notice.
-    const helperUrl = new URL('../../../src/util/fetch/decompress.ts', import.meta.url).href;
+    const script = `
+      import { createDecompressionInterceptor } from './src/util/fetch/decompress.ts';
+      createDecompressionInterceptor();
+      process.emitWarning('Unrelated runtime notice', 'ExperimentalWarning');
+    `;
     const result = spawnSync(
       process.execPath,
-      [
-        '--import',
-        'tsx',
-        '--input-type=module',
-        '--eval',
-        `import { createDecompressionInterceptor } from ${JSON.stringify(helperUrl)};
-         createDecompressionInterceptor();
-         process.emitWarning('Unrelated runtime notice', 'ExperimentalWarning');`,
-      ],
+      ['--import', 'tsx', '--input-type=module', '-e', script],
       {
         cwd: fileURLToPath(new URL('../../../', import.meta.url)),
         encoding: 'utf8',
@@ -116,7 +108,6 @@ describe('decompression warnings', () => {
         timeout: 10000,
       },
     );
-
     expect(result.status, result.error?.message ?? result.stderr).toBe(0);
     expect(result.stderr).not.toContain(notice);
     expect(result.stderr).toContain('ExperimentalWarning: Unrelated runtime notice');
