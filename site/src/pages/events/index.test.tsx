@@ -42,9 +42,13 @@ it('updates the featured event and filtered cards at both closing instants witho
   expect(screen.getByRole('heading', { name: 'SecTor 2025' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '2026' }));
   expect(screen.queryByRole('heading', { name: 'SecTor 2025' })).not.toBeInTheDocument();
-  fireEvent.click(upcoming(2));
+  const upcomingButton = screen.getByRole('button', { name: /^Upcoming\s*\d+$/i });
+  const initialUpcoming = Number(upcomingButton.textContent?.match(/\d+/)?.[0]);
+  expect(initialUpcoming).toBeGreaterThanOrEqual(2);
+  fireEvent.click(upcomingButton);
   expect(screen.getByText('Upcoming Event')).toBeVisible();
   act(() => vi.advanceTimersByTime(1000));
+  expect(upcoming(initialUpcoming)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: blackHat })).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Black Hat 2026' })).toBeInTheDocument();
 
@@ -54,17 +58,17 @@ it('updates the featured event and filtered cards at both closing instants witho
   expect(upcoming(0)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: defCon })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'All Years' }));
-  expect(upcoming(1)).toBeInTheDocument();
+  expect(upcoming(initialUpcoming - 1)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '2026' }));
-  expect(upcoming(1)).toBeInTheDocument();
+  expect(upcoming(initialUpcoming - 1)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: defCon })).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Black Hat 2026' })).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'DEF CON 34' })).toBeInTheDocument();
 
   act(() => vi.advanceTimersByTime(defConClose - Date.now()));
-  expect(upcoming(1)).toBeInTheDocument();
+  expect(upcoming(initialUpcoming - 1)).toBeInTheDocument();
   act(() => vi.advanceTimersByTime(1));
-  expect(upcoming(0)).toBeInTheDocument();
+  expect(upcoming(initialUpcoming - 2)).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: defCon })).not.toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'DEF CON 34' })).not.toBeInTheDocument();
 

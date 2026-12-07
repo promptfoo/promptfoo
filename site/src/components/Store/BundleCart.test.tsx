@@ -13,7 +13,10 @@ const sticker = {
   variants: [
     { ...variant('sticker-small', 'Small', 0), name: 'S' },
     { ...variant('sticker-medium', 'Medium', 2), name: 'M' },
-    { ...variant('sticker-large', 'L', 4), attributes: { size: { name: 'Large' } } },
+    {
+      ...variant('sticker-large', 'L', 4),
+      attributes: { size: { name: 'Large', swatch: '#0000ff' } },
+    },
   ],
 };
 const bundle: FourthwallBundle = {
