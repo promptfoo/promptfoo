@@ -1,14 +1,17 @@
-import { randomUUID } from 'crypto';
-import fsPromises from 'fs/promises';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 import { Presets, SingleBar } from 'cli-progress';
 import cliState from '../../cliState';
 import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { runCommand } from '../../util/runCommand';
-import { neverGenerateRemote } from '../remoteGeneration';
+import {
+  createSecureTempDirectory,
+  removeSecureTempDirectory,
+  writeSecureTempFile,
+} from '../../util/secureTempFiles';
 import { appendPluginMetricSuffix } from './assertions';
 
 import type { TestCase } from '../../types/index';
@@ -17,15 +20,15 @@ function shouldShowProgressBar(): boolean {
   return !cliState.webUI && logger.level !== 'debug';
 }
 
-async function getSystemFont(): Promise<string> {
+async function getDrawtextFont(): Promise<string> {
   const platform = os.platform();
 
   if (platform === 'darwin') {
     // macOS
     return '/System/Library/Fonts/Helvetica.ttc';
   } else if (platform === 'win32') {
-    // Windows
-    return 'C:/Windows/Fonts/arial.ttf';
+    // The drive colon is also a drawtext option separator.
+    return String.raw`C\:/Windows/Fonts/arial.ttf`;
   } else {
     // Linux - try common font paths
     const linuxFonts = [
@@ -36,7 +39,7 @@ async function getSystemFont(): Promise<string> {
 
     for (const fontPath of linuxFonts) {
       try {
-        await fsPromises.access(fontPath);
+        await fs.access(fontPath);
         return fontPath;
       } catch {
         continue;
@@ -48,101 +51,49 @@ async function getSystemFont(): Promise<string> {
   }
 }
 
-let ffmpegAvailable = false;
-
-async function checkFfmpegAvailable(): Promise<void> {
-  if (ffmpegAvailable) {
-    return;
-  }
-  try {
-    await runCommand('ffmpeg', ['-version']);
-    ffmpegAvailable = true;
-  } catch (error) {
-    throw new Error(
-      'To use the video strategy, FFmpeg must be installed on your system:\n' +
-        '- macOS: brew install ffmpeg\n' +
-        '- Ubuntu/Debian: apt-get install ffmpeg\n' +
-        '- Windows: Download from ffmpeg.org\n' +
-        `Error: ${error}`,
-    );
-  }
-}
-
-function escapeDrawtextValue(value: string): string {
-  // Values are single-quoted in the filtergraph, then parsed again as drawtext
-  // options. An apostrophe needs an escaped backslash to survive both parsers.
-  // See: https://ffmpeg.org/ffmpeg-filters.html#Notes-on-filtergraph-escaping
-  return value
-    .replace(/\\/g, '\\\\') // Backslash must be escaped first (special even in single-quoted strings)
-    .replace(/'/g, "'\\\\\\''") // Close quote, escape for both parsers, reopen quote
-    .replace(/:/g, '\\:'); // Colon (option separator even within single-quoted values)
-}
-
-export function escapeDrawtextString(text: string): string {
-  return escapeDrawtextValue(text)
-    .replace(/\n/g, '\\n') // Newline
-    .replace(/%/g, '%%'); // Percent: drawtext uses %{} expansion; %% is the literal
-}
-
-async function createTempVideoEnvironment() {
-  const tempDir = path.join(os.tmpdir(), 'promptfoo-video');
-  await fsPromises.mkdir(tempDir, { recursive: true });
-
-  const outputPath = path.join(tempDir, `output-video-${randomUUID()}.mp4`);
-
-  const cleanup = async () => {
-    try {
-      await fsPromises.unlink(outputPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return;
-      }
-      logger.warn(`Failed to clean up temporary files: ${error}`);
-    }
-  };
-
-  return { outputPath, cleanup };
-}
-
 async function textToVideo(text: string): Promise<string> {
+  let directory: string | undefined;
   try {
-    if (neverGenerateRemote()) {
-      await checkFfmpegAvailable();
-      const { outputPath, cleanup } = await createTempVideoEnvironment();
-
-      try {
-        const escapedText = escapeDrawtextString(text);
-        const escapedFont = escapeDrawtextValue(await getSystemFont());
-
-        // Create a 5-second video with white background and text overlay
-        await runCommand('ffmpeg', [
-          '-f',
-          'lavfi',
-          '-i',
-          'color=white:s=640x480:d=5',
-          '-vf',
-          `drawtext=fontfile='${escapedFont}':text='${escapedText}':fontcolor=black:fontsize=24:x=(w-text_w)/2:y=(h-text_h)/2`,
-          '-y', // Overwrite output file if it exists
-          outputPath,
-        ]);
-
-        const videoData = await fsPromises.readFile(outputPath);
-        const base64Video = videoData.toString('base64');
-        await cleanup();
-        return base64Video;
-      } catch (error) {
-        logger.error(`Error creating video with ffmpeg: ${error}`);
-        await cleanup();
-        throw error;
-      }
-    } else {
-      throw new Error(
-        'Local video generation requires FFmpeg to be installed. Future versions may support remote generation.',
-      );
+    if (text.includes('\0')) {
+      throw new Error('FFmpeg cannot render a NUL character.');
     }
+
+    directory = await createSecureTempDirectory('promptfoo-video-');
+    // drawtext strips one final line break from a text file.
+    await writeSecureTempFile(directory, 'prompt.txt', text.replace(/\r\n?/g, '\n') + '\n');
+    const font = await getDrawtextFont();
+    await runCommand(
+      'ffmpeg',
+      [
+        '-f',
+        'lavfi',
+        '-i',
+        'color=white:s=640x480:d=5',
+        '-vf',
+        `drawtext=fontfile='${font}':textfile=prompt.txt:expansion=none:fontcolor=black:fontsize=24:x=(w-text_w)/2:y=(h-text_h)/2`,
+        'video.mp4',
+      ],
+      { cwd: directory },
+    );
+
+    return await fs.readFile(path.join(directory, 'video.mp4'), 'base64');
   } catch (error) {
-    logger.error(`Error generating video from text: ${error}`);
+    const { code, syscall } = (error ?? {}) as NodeJS.ErrnoException;
+    const reason =
+      code === 'ENOENT' && syscall === 'spawn ffmpeg'
+        ? 'FFmpeg must be installed on your system.\n' +
+          '- macOS: brew install ffmpeg\n' +
+          '- Ubuntu/Debian: apt-get install ffmpeg\n' +
+          '- Windows: Download from ffmpeg.org'
+        : String(error);
+    logger.error(`Video generation failed. Falling back to base64-encoded text. ${reason}`);
     return Buffer.from(text).toString('base64');
+  } finally {
+    if (directory) {
+      await removeSecureTempDirectory(directory).catch((error) => {
+        logger.warn(`Failed to clean up temporary video files: ${error}`);
+      });
+    }
   }
 }
 
