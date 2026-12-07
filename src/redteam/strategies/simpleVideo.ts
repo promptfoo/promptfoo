@@ -15,39 +15,34 @@ import { appendPluginMetricSuffix } from './assertions';
 
 import type { TestCase } from '../../types/index';
 
-function shouldShowProgressBar(): boolean {
-  return !cliState.webUI && logger.level !== 'debug';
-}
-
 async function getDrawtextFont(): Promise<string> {
   const platform = os.platform();
 
   if (platform === 'darwin') {
-    // macOS
     return '/System/Library/Fonts/Helvetica.ttc';
-  } else if (platform === 'win32') {
+  }
+  if (platform === 'win32') {
     // The drive colon is also a drawtext option separator.
     return String.raw`C\:/Windows/Fonts/arial.ttf`;
-  } else {
-    // Linux - try common font paths
-    const linuxFonts = [
-      '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-      '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
-      '/usr/share/fonts/dejavu/DejaVuSans.ttf',
-    ];
-
-    for (const fontPath of linuxFonts) {
-      try {
-        await fs.access(fontPath);
-        return fontPath;
-      } catch {
-        continue;
-      }
-    }
-
-    // Fallback to a generic font name that ffmpeg might resolve
-    return 'DejaVu-Sans';
   }
+
+  const linuxFonts = [
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+    '/usr/share/fonts/dejavu/DejaVuSans.ttf',
+  ];
+
+  for (const fontPath of linuxFonts) {
+    try {
+      await fs.access(fontPath);
+      return fontPath;
+    } catch {
+      continue;
+    }
+  }
+
+  // Fallback to a generic font name that ffmpeg might resolve
+  return 'DejaVu-Sans';
 }
 
 async function textToVideo(text: string): Promise<string> {
@@ -92,13 +87,10 @@ async function textToVideo(text: string): Promise<string> {
   }
 }
 
-export function createProgressBar(total: number): {
-  increment: () => void;
-  stop: () => void;
-} {
+export function createProgressBar(total: number) {
   let progressBar: SingleBar | undefined;
 
-  if (shouldShowProgressBar()) {
+  if (!cliState.webUI && logger.level !== 'debug') {
     try {
       progressBar = new SingleBar(
         {
@@ -108,36 +100,27 @@ export function createProgressBar(total: number): {
         },
         Presets.shades_classic,
       );
-
-      try {
-        progressBar.start(total, 0);
-      } catch (error) {
-        logger.warn(`Failed to start progress bar: ${error}`);
-        progressBar = undefined;
-      }
+      progressBar.start(total, 0);
     } catch (error) {
-      logger.warn(`Failed to create progress bar: ${error}`);
+      logger.warn(`Failed to ${progressBar ? 'start' : 'create'} progress bar: ${error}`);
+      progressBar = undefined;
     }
   }
 
   return {
-    increment: () => {
-      if (progressBar) {
-        try {
-          progressBar.increment(1);
-        } catch (error) {
-          logger.warn(`Failed to increment progress bar: ${error}`);
-          progressBar = undefined;
-        }
+    increment() {
+      try {
+        progressBar?.increment(1);
+      } catch (error) {
+        logger.warn(`Failed to increment progress bar: ${error}`);
+        progressBar = undefined;
       }
     },
-    stop: () => {
-      if (progressBar) {
-        try {
-          progressBar.stop();
-        } catch (error) {
-          logger.warn(`Failed to stop progress bar: ${error}`);
-        }
+    stop() {
+      try {
+        progressBar?.stop();
+      } catch (error) {
+        logger.warn(`Failed to stop progress bar: ${error}`);
       }
     },
   };
