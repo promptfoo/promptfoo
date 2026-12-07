@@ -110,6 +110,10 @@ in the application description. Supply the deployed base URL if the code only
 defines a route. The skill saves and verifies the target through authenticated
 Enterprise MCP without starting a scan.
 
+The skill compares active prompts with code and documentation to fill in Access & Permissions.
+For rules like customer account isolation, it may ask for a synthetic username or record ID
+to save on the shared target. You can skip this question and keep the rule without an example.
+
 ### Manual install
 
 For an eval-only setup, copy the self-contained
