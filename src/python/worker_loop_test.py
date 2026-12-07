@@ -1133,6 +1133,388 @@ def finish():
                 self.assertTrue(exit_state["loop_open"])
                 self.assertEqual(exit_state["method_overrides"], [])
 
+    def test_finalizers_can_await_previously_scheduled_request_callbacks(self) -> None:
+        eager_modes = (
+            (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
+        )
+        for owner in ("task", "generator"):
+            for eager in eager_modes:
+                with self.subTest(owner=owner, eager=eager):
+                    with tempfile.TemporaryDirectory() as temp:
+                        directory = Path(temp)
+                        results = self.run_worker(
+                            directory,
+                            """
+import asyncio
+import atexit
+import json
+import os
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+if os.environ["USE_EAGER_FACTORY"] == "true":
+    loop.set_task_factory(asyncio.eager_task_factory)
+clock = loop.time
+clock_offset = 0
+loop.time = lambda: clock() + clock_offset
+events = []
+resolver = loop.create_future()
+resolver_handle = None
+leftover_handle = None
+request_task = None
+request_generator = None
+
+loop.call_later(10000, events.append, "provider timer")
+
+def resolve_finalizer():
+    events.append("resolver")
+    resolver.set_result(None)
+
+async def finish_finalizer(owner):
+    global clock_offset
+    events.append(owner + " finalizer")
+    # The resolver is not due during the request. Make it due only after
+    # shutdown has entered the finalizer, without sleeping in the test.
+    clock_offset = 1000
+    await resolver
+    events.append(owner + " resolved")
+
+async def background():
+    try:
+        await loop.create_future()
+    finally:
+        await finish_finalizer("task")
+
+async def values():
+    try:
+        yield "value"
+    finally:
+        await finish_finalizer("generator")
+
+async def call_api(prompt, options, context):
+    global resolver_handle, leftover_handle, request_task, request_generator
+    resolver_handle = loop.call_later(100, resolve_finalizer)
+    leftover_handle = loop.call_later(10000, events.append, "leftover request")
+    if os.environ["FINALIZER_OWNER"] == "task":
+        request_task = loop.create_task(background())
+        await asyncio.sleep(0)
+    else:
+        request_generator = values()
+        assert await request_generator.__anext__() == "value"
+    return {"output": prompt, "resolver_pending": not resolver.done()}
+
+@atexit.register
+def finish():
+    global clock_offset
+    before = list(events)
+    clock_offset = 20000
+    loop.run_until_complete(asyncio.sleep(0))
+    observed = {
+        "before": before,
+        "after": list(events),
+        "resolver_cancelled": resolver_handle.cancelled(),
+        "leftover_cancelled": leftover_handle.cancelled(),
+        "task_done": request_task is None or request_task.done(),
+        "generator_closed": request_generator is None or request_generator.ag_frame is None,
+        "loop_open": not loop.is_closed(),
+        "method_overrides": [
+            name for name in ("create_task", "call_soon", "call_at", "call_soon_threadsafe")
+            if name in loop.__dict__
+        ],
+    }
+    Path(__file__).with_name("exit.json").write_text(json.dumps(observed))
+    loop.close()
+""",
+                            ["first"],
+                            extra_env={
+                                "USE_EAGER_FACTORY": str(eager).lower(),
+                                "FINALIZER_OWNER": owner,
+                            },
+                        )
+                        exit_state = json.loads((directory / "exit.json").read_text())
+                        self.assertEqual(
+                            results,
+                            [
+                                {
+                                    "type": "result",
+                                    "data": {
+                                        "output": "first",
+                                        "resolver_pending": True,
+                                    },
+                                }
+                            ],
+                        )
+                        completed = [
+                            owner + " finalizer",
+                            "resolver",
+                            owner + " resolved",
+                        ]
+                        self.assertEqual(
+                            exit_state,
+                            {
+                                "before": completed,
+                                "after": completed + ["provider timer"],
+                                "resolver_cancelled": False,
+                                "leftover_cancelled": True,
+                                "task_done": True,
+                                "generator_closed": True,
+                                "loop_open": True,
+                                "method_overrides": [],
+                            },
+                        )
+
+    def test_threadsafe_request_callbacks_serialize_registry_updates(self) -> None:
+        eager_modes = (
+            (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
+        )
+        for iteration in ("items", "keys"):
+            for eager in eager_modes:
+                with self.subTest(iteration=iteration, eager=eager):
+                    with tempfile.TemporaryDirectory() as temp:
+                        directory = Path(temp)
+                        results = self.run_worker(
+                            directory,
+                            """
+import __main__ as worker
+import asyncio
+import atexit
+import contextvars
+import json
+import os
+import threading
+import weakref
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+if os.environ["USE_EAGER_FACTORY"] == "true":
+    loop.set_task_factory(asyncio.eager_task_factory)
+clock = loop.time
+clock_offset = 0
+loop.time = lambda: clock() + clock_offset
+provider_context = contextvars.copy_context()
+snapshot_started = threading.Event()
+producer_started = threading.Event()
+producer_done = threading.Event()
+observed = {}
+retained = []
+provider_callbacks = []
+
+class ControlledRegistry(weakref.WeakKeyDictionary):
+    armed = False
+    triggered = False
+
+    def iterate(self, original, selected):
+        for value in original:
+            yield value
+            if selected and self.armed and not self.triggered:
+                self.triggered = True
+                snapshot_started.set()
+                # Suspend the real dictionary iterator while the executor thread
+                # posts a callback. A locked writer resumes after this bound.
+                observed["writer_finished_inside_snapshot"] = producer_done.wait(0.5)
+
+    def items(self):
+        return self.iterate(super().items(), os.environ["REGISTRY_ITERATION"] == "items")
+
+    def __iter__(self):
+        return self.iterate(super().__iter__(), os.environ["REGISTRY_ITERATION"] == "keys")
+
+worker._request_callbacks = ControlledRegistry()
+provider_timer = loop.call_later(10000, provider_callbacks.append, "provider timer")
+
+class ReentrantArgument:
+    def __del__(self):
+        # Handle.cancel releases its arguments. Their finalizers must be able to
+        # schedule/cancel another request callback without reentering a held lock.
+        loop.call_soon_threadsafe(lambda: None).cancel()
+        observed["cancel_reentered"] = True
+
+def produce(post):
+    observed["inherited_request_scope"] = worker._request_scope.get()
+    producer_started.set()
+    if not snapshot_started.wait(5):
+        observed["producer_error"] = "snapshot barrier was never reached"
+        producer_done.set()
+        return
+    try:
+        post(lambda: None)
+        post(provider_callbacks.append, "provider callback", context=provider_context)
+        observed["threadsafe_post_returned"] = True
+    except BaseException as error:
+        observed["producer_error"] = repr(error)
+    finally:
+        producer_done.set()
+
+async def background():
+    try:
+        await asyncio.Event().wait()
+    finally:
+        observed["task_finalized"] = True
+
+async def values():
+    try:
+        yield "ready"
+    finally:
+        observed["generator_finalized"] = True
+
+async def call_api(prompt, options, context):
+    # Keep multiple real handles alive so the underlying iterator has another
+    # entry after the controlled writer is released.
+    retained.extend(loop.call_later(3600, lambda: None) for _ in range(3))
+    retained.append(loop.call_later(3600, lambda value: None, ReentrantArgument()))
+    retained.append(asyncio.create_task(background()))
+    generator = values()
+    retained.append(generator)
+    assert await generator.__anext__() == "ready"
+    retained.append(asyncio.create_task(asyncio.to_thread(produce, loop.call_soon_threadsafe)))
+    while not producer_started.is_set():
+        await asyncio.sleep(0)
+    worker._request_callbacks.armed = True
+    return {"output": prompt}
+
+@atexit.register
+def finish():
+    global clock_offset
+    # A failed worker must not leave this fixture's executor thread blocked.
+    snapshot_started.set()
+    observed["producer_finished"] = producer_done.wait(5)
+    observed["snapshot_triggered"] = worker._request_callbacks.triggered
+    observed["task_finalized_before_exit"] = observed.get("task_finalized", False)
+    observed["generator_finalized_before_exit"] = observed.get("generator_finalized", False)
+    clock_offset = 20000
+    loop.run_until_complete(asyncio.sleep(0))
+    observed["provider_callbacks"] = sorted(provider_callbacks)
+    observed["provider_timer_cancelled"] = provider_timer.cancelled()
+    observed["loop_open"] = not loop.is_closed()
+    observed["method_overrides"] = [
+        name for name in ("create_task", "call_soon", "call_at", "call_soon_threadsafe")
+        if name in loop.__dict__
+    ]
+    Path(__file__).with_name("exit.json").write_text(json.dumps(observed))
+    # Cleanup here is only a fallback after observing what the real worker did.
+    tasks = list(asyncio.all_tasks(loop))
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+    loop.run_until_complete(loop.shutdown_asyncgens())
+    loop.run_until_complete(loop.shutdown_default_executor())
+    loop.close()
+""",
+                            ["first"],
+                            extra_env={
+                                "USE_EAGER_FACTORY": str(eager).lower(),
+                                "REGISTRY_ITERATION": iteration,
+                            },
+                        )
+                        self.assertEqual(
+                            results,
+                            [{"type": "result", "data": {"output": "first"}}],
+                        )
+                        observed = json.loads((directory / "exit.json").read_text())
+                        self.assertNotIn("producer_error", observed)
+                        self.assertFalse(observed["writer_finished_inside_snapshot"])
+                        for key in (
+                            "inherited_request_scope",
+                            "threadsafe_post_returned",
+                            "producer_finished",
+                            "snapshot_triggered",
+                            "task_finalized_before_exit",
+                            "generator_finalized_before_exit",
+                            "cancel_reentered",
+                            "loop_open",
+                        ):
+                            self.assertTrue(observed[key], key)
+                        self.assertEqual(
+                            observed["provider_callbacks"],
+                            ["provider callback", "provider timer"],
+                        )
+                        self.assertFalse(observed["provider_timer_cancelled"])
+                        self.assertEqual(observed["method_overrides"], [])
+
+    def test_drains_request_work_created_when_discarding_callbacks(self) -> None:
+        eager_modes = (
+            (False, True) if hasattr(asyncio, "eager_task_factory") else (False,)
+        )
+        for eager in eager_modes:
+            with self.subTest(eager=eager):
+                with tempfile.TemporaryDirectory() as temp:
+                    directory = Path(temp)
+                    results = self.run_worker(
+                        directory,
+                        """
+import asyncio
+import atexit
+import json
+import os
+from pathlib import Path
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+if os.environ["USE_EAGER_FACTORY"] == "true":
+    loop.set_task_factory(asyncio.eager_task_factory)
+events = []
+child = None
+request_timer = None
+clock = loop.time
+clock_offset = 0
+loop.time = lambda: clock() + clock_offset
+provider_timer = loop.call_later(1000, events.append, "provider timer")
+
+async def background():
+    try:
+        await asyncio.Event().wait()
+    finally:
+        events.append("child finalized")
+
+class Argument:
+    def __del__(self):
+        global child, request_timer
+        child = loop.create_task(background())
+        request_timer = loop.call_later(1000, events.append, "request timer")
+
+async def call_api(prompt, options, context):
+    loop.call_later(1000, lambda value: None, Argument())
+    return {"output": prompt}
+
+@atexit.register
+def finish():
+    global clock_offset
+    observed = {
+        "child_done_before_exit": child is not None and child.done(),
+        "request_timer_cancelled": request_timer is not None and request_timer.cancelled(),
+        "provider_timer_cancelled": provider_timer.cancelled(),
+        "loop_open": not loop.is_closed(),
+    }
+    clock_offset = 2000
+    loop.run_until_complete(asyncio.sleep(0))
+    observed["events"] = list(events)
+    Path(__file__).with_name("exit.json").write_text(json.dumps(observed))
+    # Record the worker's result before cleaning up a failing fixture.
+    pending = list(asyncio.all_tasks(loop))
+    for task in pending:
+        task.cancel()
+    if pending:
+        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+    loop.close()
+""",
+                        ["first"],
+                        extra_env={"USE_EAGER_FACTORY": str(eager).lower()},
+                    )
+                    self.assertEqual(
+                        results,
+                        [{"type": "result", "data": {"output": "first"}}],
+                    )
+                    observed = json.loads((directory / "exit.json").read_text())
+                    self.assertTrue(observed["child_done_before_exit"])
+                    self.assertTrue(observed["request_timer_cancelled"])
+                    self.assertFalse(observed["provider_timer_cancelled"])
+                    self.assertTrue(observed["loop_open"])
+                    self.assertIn("provider timer", observed["events"])
+                    self.assertNotIn("request timer", observed["events"])
+
     def test_dropped_request_generators_finalize_during_the_request(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

@@ -28,6 +28,7 @@ import inspect
 import json
 import os
 import sys
+import threading
 import traceback
 import warnings
 import weakref
@@ -52,6 +53,7 @@ _request_scope = contextvars.ContextVar("promptfoo_request_scope", default=False
 _request_tasks = set()
 _request_asyncgens = weakref.WeakKeyDictionary()
 _request_callbacks = weakref.WeakKeyDictionary()
+_request_callbacks_lock = threading.Lock()
 
 
 def _init_tracing():
@@ -412,9 +414,10 @@ def _track_request_callbacks(loop):
 
         def run_callback(*args):
             nonlocal executed
-            executed = True
-            if handle_ref is not None:
-                _request_callbacks.pop(handle_ref(), None)
+            with _request_callbacks_lock:
+                executed = True
+                if handle_ref is not None:
+                    _request_callbacks.pop(handle_ref(), None)
             requested = (
                 task in _request_tasks
                 if isinstance(task, asyncio.Task)
@@ -440,10 +443,12 @@ def _track_request_callbacks(loop):
         # Task steps and wakeups must remain runnable while cancellation drains
         # their finally blocks. Only ordinary callbacks have queued work to cancel.
         if requested and not isinstance(task, asyncio.Task):
-            handle_ref = weakref.ref(handle)
-            _request_callbacks[handle] = loop
-            if executed or handle.cancelled():
-                _request_callbacks.pop(handle, None)
+            # A threadsafe callback can execute before its scheduling thread gets
+            # here. Register it only if the execution/registration handshake is open.
+            with _request_callbacks_lock:
+                handle_ref = weakref.ref(handle)
+                if not executed and not handle.cancelled():
+                    _request_callbacks[handle] = loop
         return handle
 
     def call_soon(callback, *args, **kwargs):
@@ -469,9 +474,10 @@ def _track_request_callbacks(loop):
                 ):
                     yield
     finally:
-        for handle in list(_request_callbacks):
-            if handle.cancelled():
-                del _request_callbacks[handle]
+        with _request_callbacks_lock:
+            for handle in list(_request_callbacks):
+                if handle.cancelled():
+                    del _request_callbacks[handle]
 
 
 @contextlib.contextmanager
@@ -558,16 +564,20 @@ async def _shutdown_request_work():
     token = _request_scope.set(True)
     try:
         while True:
-            _cancel_request_callbacks(loop)
             await _cancel_pending_tasks(worker_owned=False)
-            _cancel_request_callbacks(loop)
             generators = [
                 generator
                 for generator, owner in list(_request_asyncgens.items())
                 if owner is loop
             ]
             if not generators:
-                return
+                # Task and generator finalizers may await callbacks registered
+                # during the request. Discard leftovers only after both have drained.
+                if not _cancel_request_callbacks(loop):
+                    return
+                # Cancelling a handle can release arguments whose finalizers create
+                # more request work. Drain that work before reaching the fixed point.
+                continue
             for generator in generators:
                 del _request_asyncgens[generator]
             results = await asyncio.gather(
@@ -590,10 +600,19 @@ async def _shutdown_request_work():
 
 def _cancel_request_callbacks(loop):
     """Discard queued request callbacks without touching provider handles."""
-    for handle, owner in list(_request_callbacks.items()):
-        if owner is loop:
+    with _request_callbacks_lock:
+        handles = [
+            handle
+            for handle, owner in list(_request_callbacks.items())
+            if owner is loop
+        ]
+        for handle in handles:
             del _request_callbacks[handle]
-            handle.cancel()
+    # Cancelling releases callback arguments, whose finalizers can schedule work.
+    # Never run those provider finalizers while holding the registry lock.
+    for handle in handles:
+        handle.cancel()
+    return bool(handles)
 
 
 def _truncate_body(text, max_length=4096):
@@ -805,7 +824,8 @@ def main():
                 _provider_loop = None
                 _request_tasks.clear()
                 _request_asyncgens.clear()
-                _request_callbacks.clear()
+                with _request_callbacks_lock:
+                    _request_callbacks.clear()
                 if provider_loop is not None and not provider_loop.is_closed():
                     if _current_loop() is not provider_loop:
                         asyncio.set_event_loop(provider_loop)
