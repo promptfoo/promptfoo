@@ -103,9 +103,12 @@ For red teaming, `promptfoo-provider-setup` connects the system under test,
 into a scan plan, and `promptfoo-redteam-run` executes and triages the
 generated probes.
 
-Use `promptfoo-enterprise-targets` when you want to save that connection as a
-shared team target. It requires an authenticated Enterprise MCP connection with
-the necessary target tools and permissions; it does not start a scan.
+Ask `promptfoo-enterprise-targets` to create a shared Cloud target from the
+current project, a specific repository or service, API docs, or an OpenAPI
+operation. It uses the evidence it finds to configure the connection and fill
+in the application description. Supply the deployed base URL if the code only
+defines a route. The skill saves and verifies the target through authenticated
+Enterprise MCP without starting a scan.
 
 ### Manual install
 
