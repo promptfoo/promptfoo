@@ -33,7 +33,7 @@ Before using the Python provider, ensure you have:
 
 ## Quick Start
 
-Let's create a simple Python provider that echoes back the input with a prefix.
+Create a Python provider that echoes back the input with a prefix.
 
 ### Step 1: Create your Python script
 
