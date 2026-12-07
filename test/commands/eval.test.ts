@@ -20,6 +20,7 @@ import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import * as suggestions from '../../src/suggestions';
 import * as cloud from '../../src/util/cloud';
 import * as configLoader from '../../src/util/config/load';
+import { deleteAllEvals } from '../../src/util/database';
 import { createDefaultPromptMetrics } from '../../src/util/eval/promptMetrics';
 import * as readline from '../../src/util/readline';
 import { __clearFeatureCache } from '../../src/util/server';
@@ -54,7 +55,7 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -62,6 +63,7 @@ afterEach(() => {
   cliState.resume = false;
   cliState.retryMode = false;
   cliState._retryErrorResultIds = undefined;
+  await deleteAllEvals();
 });
 
 function file(name: string, content: string | object) {
@@ -87,10 +89,7 @@ async function parse(...args: string[]) {
 
 async function latest() {
   const record = await Eval.latest();
-  if (!record) {
-    throw new Error('No persisted evaluation');
-  }
-  onTestFinished(() => record.delete());
+  expect.assert(record, 'No persisted evaluation');
   return record;
 }
 
@@ -294,7 +293,6 @@ describe('eval command', () => {
           tests: [{ assert: [{ type: 'contains', value: 'hello' }, { type: 'max-score' }] }],
         },
       );
-      onTestFinished(() => result.delete());
       expect(result.resultPersistenceFailed).toBe(fails);
       const rows = readFileSync(jsonl, 'utf8')
         .trim()
@@ -574,7 +572,11 @@ function observeWatch() {
     watcher,
     ready: ready.promise,
     paths: () => watch.mock.lastCall![0],
-    change: async (filename: string) => watcher.listeners('change')[0](filename),
+    change: async (filename: string) => {
+      for (const listener of watcher.listeners('change')) {
+        await listener(filename);
+      }
+    },
   };
 }
 
@@ -713,7 +715,6 @@ describe('watch mode', () => {
       .spyOn(EchoProvider.prototype, 'callApi')
       .mockImplementation(async (prompt) => ({ error: prompt }));
     const original = await run({ config, watch: true, write: true, cache: false });
-    onTestFinished(() => original.delete());
     expect((await original.getResults()).map((row) => row.error)).toEqual(expected);
     expect(paths()).toEqual(expect.arrayContaining(targets));
     for (const target of targets) {
@@ -882,15 +883,21 @@ describe('watch mode', () => {
   it.each([
     new configLoader.ConfigResolutionError('Add a prompt'),
     new EvalRunError('Missing required API keys'),
+    new evaluator.PromptSuggestionsRejectedError(),
   ])('recovers from $name on a later edit', async (failure) => {
     const { change } = observeWatch();
     const config = file('config.yaml', base);
     const output = path.join(directory, 'results.json');
     await run({ watch: true, config: [config], output: [output] });
     const error = vi.spyOn(logger, 'error');
-    vi.spyOn(configLoader, 'resolveConfigs').mockRejectedValueOnce(failure);
+    if (failure instanceof evaluator.PromptSuggestionsRejectedError) {
+      vi.spyOn(evaluator, 'evaluate').mockRejectedValueOnce(failure);
+    } else {
+      vi.spyOn(configLoader, 'resolveConfigs').mockRejectedValueOnce(failure);
+    }
     await change(config);
     expect(error).toHaveBeenCalledWith(failure.message);
+    expect(process.exitCode).toBeUndefined();
     file('config.yaml', { ...base, prompts: ['after edit'] });
     await change(config);
     expect(readJson(output).results.results).toMatchObject([
@@ -899,23 +906,7 @@ describe('watch mode', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('recovers on the next edit after evaluation rejects prompt suggestions', async () => {
-    const { change } = observeWatch();
-    const config = file('config.yaml', base);
-    const output = path.join(directory, 'results.json');
-    await run({ watch: true, config: [config], output: [output] });
-    const failure = new evaluator.PromptSuggestionsRejectedError();
-    const evaluate = vi.spyOn(evaluator, 'evaluate').mockRejectedValueOnce(failure);
-    await change(config);
-    expect(evaluate).toHaveBeenCalledOnce();
-    file('config.yaml', { ...base, prompts: ['after edit'] });
-    await change(config);
-    expect(readJson(output).results.results).toMatchObject([
-      { response: { output: 'after edit' } },
-    ]);
-  });
-
-  it('does not run the target after watch-mode email validation rejects', async () => {
+  it('blocks a watch edit on email validation and evaluates the next valid edit', async () => {
     const { change } = observeWatch();
     const config = file('config.yaml', base);
     await run({ watch: true, config: [config] });
@@ -936,6 +927,10 @@ describe('watch mode', () => {
     await change(config);
     expect(email).toHaveBeenCalledOnce();
     expect(target).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
+    file('config.yaml', { ...base, prompts: ['after edit'] });
+    await change(config);
+    expect(target.mock.calls.map(([prompt]) => prompt)).toEqual(['after edit']);
   });
 
   it('keeps overlapping watch runs tied to their own config, options and outputs', async () => {
@@ -1067,7 +1062,6 @@ describe('resume and retry', () => {
       completedPrompts: original.prompts.map(({ metrics, ...prompt }) => prompt),
       runtimeOptions: original.runtimeOptions,
     });
-    onTestFinished(() => record.delete());
     return record;
   }
 
@@ -1085,7 +1079,6 @@ describe('resume and retry', () => {
         .mockResolvedValueOnce({ error: 'initial failure' })
         .mockResolvedValue({ output: 'replayed response' });
       const original = await run({ write: true, cache: false }, { outputPath });
-      onTestFinished(() => original.delete());
       const saved = readFileSync(outputPath[0], 'utf8');
       const record = action === 'resume' ? await pendingCopy(original) : original;
       const flags = action === 'resume' ? { resume: record.id } : { retryErrors: true };
@@ -1129,7 +1122,6 @@ describe('resume and retry', () => {
         cache: false,
         filterProviders: 'selected',
       });
-      onTestFinished(() => original.delete());
       expect(await original.getResults()).toMatchObject([{ success: false }, { success: false }]);
       vi.mocked(EchoProvider.prototype.callApi).mockRestore();
       writeFileSync(prompt, 'edited');
@@ -1170,7 +1162,6 @@ describe('resume and retry', () => {
           ...config,
         },
       );
-      onTestFinished(() => original.delete());
       const pending = await pendingCopy(original, changedPrompts);
       send.mockImplementation(async (request) => {
         if (!request.url.endsWith('/chat/completions')) {
@@ -1242,7 +1233,6 @@ describe('resume and retry', () => {
 
   it('returns a completed evaluation without invoking the target when there are no errors', async () => {
     const completed = await run({ write: true });
-    onTestFinished(() => completed.delete());
     const target = vi.spyOn(EchoProvider.prototype, 'callApi');
     const retry = await run({ retryErrors: true });
     expect(retry.id).toBe(completed.id);
@@ -1263,7 +1253,6 @@ describe('resume and retry', () => {
         .spyOn(EchoProvider.prototype, 'callApi')
         .mockResolvedValue({ error: 'offline' });
       const record = await run({ write: true });
-      onTestFinished(() => record.delete());
       const [row] = await record.getResults();
       expect(row.success).toBe(false);
       target.mockClear();
@@ -1302,7 +1291,6 @@ describe('resumed cache-hit accounting', () => {
     const record = await Eval.create({ ...base, prompts: columns.map((p) => p.raw) }, [], {
       completedPrompts: columns,
     });
-    onTestFinished(() => record.delete());
     return (await Eval.findById(record.id))!;
   }
 
@@ -1525,7 +1513,6 @@ describe('exit status and provider cleanup', () => {
       },
       cli,
     );
-    onTestFinished(() => record.delete());
     expect(questions).toEqual(['first', 'second']);
     expect(record.prompts.map(({ metrics }) => metrics)).toMatchObject([
       { testPassCount: 2, testErrorCount: 0 },
@@ -1617,13 +1604,10 @@ it.each([false, true])(
     vi.spyOn(share, 'isSharingEnabled').mockReturnValue(false);
     const upload = vi.spyOn(share, 'createShareableUrl').mockResolvedValue(null);
     const info = vi.spyOn(logger, 'info').mockImplementation(() => logger);
-    const result = await run(
+    await run(
       { share: true, table: false, write, repeat: 2, cache: false },
       { tests: [{ description, assert: [{ type: 'equals', value: 'yes' }] }] },
     );
-    if (write) {
-      onTestFinished(() => result.delete());
-    }
     const lines = info.mock.calls.map(([message]) => String(message));
     const completion = lines.findIndex((line) => line.includes('Eval complete'));
     expect(completion).toBeGreaterThanOrEqual(0);
