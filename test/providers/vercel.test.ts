@@ -408,6 +408,29 @@ describe('cancellation', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it('aborts an embedding at its provider deadline with an uncancelled caller', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const caller = new AbortController();
+    const started = createDeferred<AbortSignal>();
+    send.mockImplementationOnce(({ signal }) => {
+      started.resolve(signal);
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const write = vi.spyOn(getCache(), 'set');
+    const p = new VercelAiEmbeddingProvider(model, { config: { timeout: 100, maxRetries: 0 } });
+    const pending = p.callEmbeddingApi(prompt, undefined, { abortSignal: caller.signal });
+    const signal = await started.promise;
+    await vi.advanceTimersByTimeAsync(99);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    expect(caller.signal.aborted).toBe(false);
+    expect(await pending).toEqual({ error: 'Request timed out after 100ms' });
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it.each(['caller abort', 'timeout'])('prioritizes %s over a structured refusal', async (stop) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const caller = new AbortController();

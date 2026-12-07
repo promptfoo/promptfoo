@@ -14,6 +14,7 @@ import {
   getPluginSeverityOverridesFromCloud,
   getPoliciesFromCloud,
   getProviderFromCloud,
+  getUserTeams,
   makeRequest,
   resolveTeamId,
   validateLinkedTargetId,
@@ -517,6 +518,16 @@ describe('team selection', () => {
       cloudConfig.setCurrentTeamId(id, 'own');
     }
   }
+
+  it('uses only the candidate login header when requesting teams on the saved host', async () => {
+    reply(teams);
+    expect(
+      await getUserTeams('https://reports.example/prefix', 'candidate-key', 'X-Custom-Auth'),
+    ).toEqual(teams);
+    expect(sent().url).toBe(base + 'users/me/teams');
+    expect(sent().headers.get('X-Custom-Auth')).toBe('Bearer candidate-key');
+    expect(sent().headers.has('Authorization')).toBe(false);
+  });
 
   it('checks creation rights for the oldest team, preserving API order on ties', async () => {
     reply([teams[1], teams[0], { ...teams[0], id: 'tied' }]);
