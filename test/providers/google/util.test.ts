@@ -9,6 +9,7 @@ import {
   calculateGoogleCost,
   getGoogleApiBaseUrl,
   loadGoogleTools,
+  mergeParts,
   removeDeprecatedGeminiGenerationParams,
   resolveGoogleConfigFileReference,
 } from '../../../src/providers/google/util';
@@ -762,4 +763,10 @@ it.each([
   [{}, {}, 'https://generativelanguage.googleapis.com'],
 ])('resolves %j with env %j to %s without a trailing slash', (config, env, expected) => {
   expect(getGoogleApiBaseUrl(config, env)).toBe(expected);
+});
+
+it('appends streamed parts to the same accumulator without copying earlier chunks', () => {
+  const accumulator: Part[] = [{ text: 'first' }];
+  expect(mergeParts(accumulator, [{ text: 'second' }])).toBe(accumulator);
+  expect(accumulator).toEqual([{ text: 'first' }, { text: 'second' }]);
 });
