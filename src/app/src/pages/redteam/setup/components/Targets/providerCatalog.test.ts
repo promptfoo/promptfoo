@@ -112,6 +112,20 @@ describe('provider catalog', () => {
   });
 });
 
+function localOption(label: string, type: string, model: string, port: number) {
+  return [
+    label,
+    type,
+    'openai:chat:' + model,
+    {
+      type,
+      apiBaseUrl: 'http://localhost:' + port + '/v1',
+      apiKeyRequired: false,
+      useDefaultApiKey: false,
+    },
+  ] as const;
+}
+
 it.each([
   ['Together AI', 'together', 'togetherai:meta-llama/Llama-3.3-70B-Instruct-Turbo', {}],
   ['Hugging Face', 'huggingface', 'huggingface:chat:meta-llama/Meta-Llama-3-70B-Instruct', {}],
@@ -129,39 +143,9 @@ it.each([
     {},
   ],
   ['llama.cpp', 'llama.cpp', 'llama:local-model', { n_predict: 1024 }],
-  [
-    'Llamafile',
-    'llamafile',
-    'openai:chat:local-model',
-    {
-      type: 'llamafile',
-      apiBaseUrl: 'http://localhost:8080/v1',
-      apiKeyRequired: false,
-      useDefaultApiKey: false,
-    },
-  ],
-  [
-    'vLLM',
-    'vllm',
-    'openai:chat:your-served-model-name',
-    {
-      type: 'vllm',
-      apiBaseUrl: 'http://localhost:8000/v1',
-      apiKeyRequired: false,
-      useDefaultApiKey: false,
-    },
-  ],
-  [
-    'Text Generation WebUI',
-    'text-generation-webui',
-    'openai:chat:your-served-model-name',
-    {
-      type: 'text-generation-webui',
-      apiBaseUrl: 'http://localhost:5000/v1',
-      apiKeyRequired: false,
-      useDefaultApiKey: false,
-    },
-  ],
+  localOption('Llamafile', 'llamafile', 'local-model', 8080),
+  localOption('vLLM', 'vllm', 'your-served-model-name', 8000),
+  localOption('Text Generation WebUI', 'text-generation-webui', 'your-served-model-name', 5000),
   ['Ollama', 'ollama', 'ollama:llama3.2:3b', {}],
   ['Databricks', 'databricks', 'databricks:databricks-meta-llama-3-3-70b-instruct', {}],
   ['Anthropic', 'anthropic', 'anthropic:messages:claude-sonnet-5', {}],

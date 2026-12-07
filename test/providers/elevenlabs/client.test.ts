@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadApiProvider } from '../../../src/providers';
 import { ElevenLabsClient } from '../../../src/providers/elevenlabs/client';
 import {
   ElevenLabsAPIError,
@@ -7,8 +8,17 @@ import {
 } from '../../../src/providers/elevenlabs/errors';
 import { mockHttp } from '../mockHttp';
 
+const send = mockHttp('ELEVENLABS_');
+
+it.each(['agents', 'alignment', 'history', 'isolation', 'stt', 'tts'])(
+  'requires credentials to load elevenlabs:%s',
+  async (capability) => {
+    await expect(loadApiProvider('elevenlabs:' + capability)).rejects.toThrow('ELEVENLABS_API_KEY');
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
 describe('ElevenLabs HTTP client', () => {
-  const send = mockHttp('ELEVENLABS_');
   const client = new ElevenLabsClient({
     apiKey: 'client-key',
     baseUrl: 'https://example.org/custom',
