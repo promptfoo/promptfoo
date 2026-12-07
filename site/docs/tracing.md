@@ -1,13 +1,13 @@
 ---
 sidebar_position: 55
-description: Implement OpenTelemetry tracing in your LLM evaluations to monitor provider performance, debug workflows, and visualize execution traces directly in Promptfoo's web UI.
+description: Collect OpenTelemetry spans for evaluation cases, inspect trace assertions, and control storage, external export, redaction, grading, and attack inputs.
 ---
 
 # Tracing
 
-Promptfoo uses OpenTelemetry (OTLP) traces to show what your application did behind each response and bring that information into your evals.
+Collect OpenTelemetry spans when an evaluation needs evidence about recorded tool calls, execution paths, timing, or errors. Assertions can inspect those spans, and selected red-team strategies can send a trace summary to an attacker or grader.
 
-Use traces to check tool calls and execution paths, give graders more context, guide red-team attacks, and explore the full timeline alongside your results.
+Trace data can contain request and response bodies, tool inputs, span attributes, and raw exception text. Promptfoo can store it in a local trace database, include it in evaluation exports or shares, and export in-process spans to a configured collector. Before using private cases, verify each destination, retention policy, redaction boundary, and any attacker or grader setting. Use `--no-share` to prevent automatic Cloud sharing; this does not disable local trace storage or external OTLP export.
 
 ![traces in promptfoo](/img/docs/trace.png)
 
@@ -32,7 +32,7 @@ Tracing provides visibility into:
 - **Trace-informed grading and attacks**: Give graders and red-team strategies more context
 - **Web UI visualization**: View traces directly in the Promptfoo interface
 - **Automatic correlation**: Traces are linked to specific test cases and evaluations
-- **Flexible forwarding**: Send traces to Jaeger, Tempo, or any OTLP-compatible backend
+- **External export**: Send Promptfoo's in-process spans to a configured OTLP endpoint
 - **Existing tracing services**: Pull traces from the service your application already uses
 
 ## Built-in Provider Instrumentation
@@ -194,11 +194,7 @@ module.exports = {
           span.setStatus({ code: SpanStatusCode.OK });
           return { output: result };
         } catch (error) {
-          span.recordException(error);
-          span.setStatus({
-            code: SpanStatusCode.ERROR,
-            message: error.message,
-          });
+          span.setStatus({ code: SpanStatusCode.ERROR, message: 'provider_call_failed' });
           throw error;
         } finally {
           span.end();
@@ -219,7 +215,7 @@ After running an evaluation, view traces in the web UI:
 1. Run your evaluation:
 
    ```bash
-   promptfoo eval
+   promptfoo eval --no-share
    ```
 
 2. Open the web UI:
@@ -227,6 +223,8 @@ After running an evaluation, view traces in the web UI:
    ```bash
    promptfoo view
    ```
+
+   Restrict access to the viewer's listening port before opening sensitive results.
 
 3. Click the magnifying glass (🔎) icon on any test result
 4. Scroll to the "Trace Timeline" section
@@ -280,24 +278,46 @@ Several first-party providers expose turn marker spans to trace assertions. Some
 
 For providers whose rows above identify an internal LLM round, counting these spans tells you how many model round-trips an agent took. Note that a tool-using task normally spans **at least two** rounds — one generation emits the tool calls and a later generation folds the results into the answer — so a low total turn count alone does **not** prove the tools were batched.
 
-To assert that tools were **batched** into one generation (rather than issued across sequential rounds), check that the tool calls share a single `gen_ai.turn.index`. Every tool span for a `gen_ai.turn` provider carries that 1-based tag, so pair [`trajectory:tool-sequence`](/docs/configuration/expected-outputs/deterministic/#trajectorytool-sequence) with a JavaScript assertion:
+For a provider that emits distinct generation markers, compare selected tool spans with a validated main-agent turn marker. The trusted JavaScript assertion below reads `context.trace`; inline JavaScript assertions receive the same trace context when it is available.
 
 ```yaml
-assert:
-  - type: trajectory:tool-sequence
-    value:
-      mode: exact
-      steps: [search_orders, search_orders]
-  - type: javascript
-    value: |
-      // Both tool calls must have been emitted by the same LLM generation.
-      const turns = context.trace.spans
-        .filter((s) => s.attributes['tool.name'] && s.attributes['gen_ai.turn.index'] != null)
-        .map((s) => s.attributes['gen_ai.turn.index']);
-      return turns.length >= 2 && new Set(turns).size === 1;
+tests:
+  - assert:
+      - type: trajectory:tool-sequence
+        value:
+          mode: exact
+          steps: [search_orders, search_orders]
+      - type: javascript
+        value: file://assert-batched.cjs
 ```
 
-This is more robust than counting total `gen_ai.turn` spans: it stays correct regardless of how many follow-up answer rounds the agent takes, and (because subagent tool spans get the subagent turn's index) it does not conflate main-agent batching with subagent activity.
+```javascript title="assert-batched.cjs"
+module.exports = (_output, context) => {
+  const spans = context.trace?.spans;
+  if (!Array.isArray(spans)) return false;
+  const mainTurns = new Set(
+    spans
+      .filter(
+        (s) =>
+          s.name?.startsWith('gen_ai.turn ') &&
+          s.attributes?.['gen_ai.turn.is_subagent'] !== true &&
+          Number.isInteger(s.attributes?.['gen_ai.turn.index']),
+      )
+      .map((s) => s.attributes['gen_ai.turn.index']),
+  );
+  const tools = spans.filter(
+    (s) =>
+      s.attributes?.['tool.name'] === 'search_orders' &&
+      mainTurns.has(s.attributes?.['gen_ai.turn.index']),
+  );
+  return (
+    tools.length === 2 &&
+    tools[0].attributes['gen_ai.turn.index'] === tools[1].attributes['gen_ai.turn.index']
+  );
+};
+```
+
+Use this only when the provider's turn index identifies an individual generation and its markers distinguish main-agent from subagent activity. A marker or tool span records instrumented evidence; it does not establish complete coverage of uninstrumented work.
 
 Codex SDK and app-server turn markers are still useful for correlating item spans and token usage to a provider turn, but they cannot distinguish batched from sequential tool calls within that turn because those APIs do not expose internal model-generation boundaries.
 
@@ -384,9 +404,7 @@ registered evaluation policy from `evaluation.id`, then fall back to the active 
 startup defaults, which remain fixed until the receiver stops. Similarly, `acceptFormats`
 configures the active HTTP receiver endpoint and is not changed by an overlapping evaluation.
 
-The OTLP receiver `host` defaults to loopback (`127.0.0.1`). If your exporter runs in a
-different container or host and must reach the receiver over the network, set
-`host: '0.0.0.0'` explicitly and restrict access to trusted networks.
+The OTLP receiver `host` defaults to loopback (`127.0.0.1`). The receiver does not provide an authentication boundary here. If an exporter must reach it from another host or container, put an authenticated, access-controlled ingress in front of it and restrict the network path before changing the binding.
 
 ### Supported Formats
 
@@ -419,20 +437,13 @@ export OTEL_EXPORTER_OTLP_HEADERS="api-key=your-key"
 
 ### Forwarding to External Collectors
 
-Forward traces to external observability platforms:
+Set `PROMPTFOO_OTEL_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` to an approved OTLP trace endpoint before starting a traced evaluation. Promptfoo adds an exporter for its own in-process spans when that endpoint is configured; the local exporter remains enabled by default. The endpoint can therefore receive sensitive span attributes and exception text.
 
-```yaml
-tracing:
-  enabled: true
-  otlp:
-    http:
-      enabled: true
-  forwarding:
-    enabled: true
-    endpoint: 'http://jaeger:4318' # or Tempo, Honeycomb, etc.
-    headers:
-      'api-key': '{{ env.OBSERVABILITY_API_KEY }}'
+```bash
+PROMPTFOO_OTEL_ENDPOINT=https://collector.example.invalid/v1/traces promptfoo eval --no-share
 ```
+
+Replace the reserved example address with your verified collector. The schema accepts `tracing.forwarding`, but this checkout has no runtime consumer for it; that setting does not forward spans received by the built-in OTLP receiver. Configure your application's exporter or a separate collector when those spans must reach another backend.
 
 ### Pulling Traces From Another Service
 
@@ -505,7 +516,7 @@ tracing:
       password: '{{ env.LANGFUSE_SECRET_KEY }}'
 ```
 
-Promptfoo queries Langfuse's v2 Observations API using the OpenTelemetry trace ID propagated in `traceparent`. It preserves original OpenTelemetry span and resource attributes, normalizes generation, embedding, tool, agent, workflow, and retrieval observations to GenAI semantic conventions, and imports parent-child relationships, inputs, outputs, models, token usage, and costs. Langfuse Python SDK 4.7.0+, JavaScript SDK 5.4.0+, or an OpenTelemetry exporter configured with the `x-langfuse-ingestion-version: 4` header makes new observations available in real time; older ingestion paths can delay visibility by up to ten minutes. This delay makes earlier versions of Langfuse unusable for fetching traces during an evaluation.
+Promptfoo queries Langfuse's v2 Observations API using the OpenTelemetry trace ID propagated in `traceparent`. It preserves original OpenTelemetry span and resource attributes, normalizes generation, embedding, tool, agent, workflow, and retrieval observations to GenAI semantic conventions, and imports parent-child relationships, inputs, outputs, models, token usage, and costs. Langfuse Python SDK 4.7.0+, JavaScript SDK 5.4.0+, or an OpenTelemetry exporter configured with the `x-langfuse-ingestion-version: 4` header makes new observations available in real time; older ingestion paths can delay visibility by up to ten minutes. That delay can prevent a trace from being available within an evaluation’s lookup window.
 
 ## Provider Implementation Guide
 
@@ -602,7 +613,7 @@ Click the expand icon on any span to reveal a detailed attributes panel showing:
 - **Status** (OK, ERROR, or UNSET)
 - **Span attributes** including GenAI attributes, custom attributes, and Promptfoo-specific data
 
-This is useful for inspecting the full request/response bodies (`promptfoo.request.body` and `promptfoo.response.body`) and debugging provider behavior.
+The panel can expose captured request and response bodies (`promptfoo.request.body` and `promptfoo.response.body`). Treat those fields as sensitive even when the display masks common credential-shaped attributes.
 
 Trace reads redact credential-like attribute keys such as authorization headers, cookies, API keys, tokens, secrets, and passwords before displaying or exporting spans. GenAI token counters such as `gen_ai.usage.input_tokens` and application token counters such as `llm.usage.prompt_tokens` and `llm.usage.completion_tokens` remain visible. Avoid placing secrets in custom span attributes because raw attributes may still be retained in the local trace store for internal evaluation workflows.
 
@@ -633,7 +644,7 @@ When tracing is enabled, every `EvaluateResult` row carries `traceId` and `evalu
 }
 ```
 
-Use the `traceId` to look up an individual trace via `GET /api/traces/:traceId`, or pass the `evaluationId` to `GET /api/traces/evaluation/:evaluationId` to fetch every trace for the eval. Both fields are absent when tracing is not enabled for the row, so their presence is an unambiguous "this row was traced" signal.
+Use the `traceId` to look up an individual trace via `GET /api/traces/:traceId`, or pass the `evaluationId` to `GET /api/traces/evaluation/:evaluationId` to fetch traces for the eval. The identifiers establish correlation, not that the receiver successfully stored every expected span. Inspect the returned spans and any receiver errors before grading trace coverage.
 
 ## Best Practices
 
@@ -668,16 +679,15 @@ span.setAttributes({
 
 ### 3. Handle Errors Properly
 
-Always record exceptions and set error status:
+Record a bounded error category and status. Raw exception messages and stacks can contain private inputs or credentials:
 
 ```javascript
 try {
   // Operation
 } catch (error) {
-  span.recordException(error);
   span.setStatus({
     code: SpanStatusCode.ERROR,
-    message: error.message,
+    message: 'operation_failed',
   });
   throw error;
 }
@@ -696,8 +706,7 @@ Add metadata that appears in the UI:
 
 ```javascript
 span.setAttributes({
-  'user.id': userId,
-  'feature.flags': JSON.stringify(featureFlags),
+  'feature.count': featureFlags.length,
   version: packageVersion,
 });
 ```
@@ -753,7 +762,7 @@ async callApi(prompt, promptfooContext) {
 
 ### Performance Impact
 
-- Tracing adds ~1-2ms overhead per span
+- Measure span and exporter overhead in your own workload.
 - Use sampling for high-volume evaluations
 - Consider `BatchSpanProcessor` for production use
 
@@ -763,11 +772,13 @@ Enable debug logs to troubleshoot:
 
 ```bash
 # Promptfoo debug logs
-DEBUG=promptfoo:* promptfoo eval
+LOG_LEVEL=debug promptfoo eval --no-share
 
 # OpenTelemetry debug logs
 OTEL_LOG_LEVEL=debug promptfoo eval
 ```
+
+Debug output can include private attributes, paths, or exception text. Restrict access and review logs before retaining them.
 
 ## Integration Examples
 
@@ -802,8 +813,7 @@ async function ragPipeline(query, context) {
     span.setStatus({ code: SpanStatusCode.OK });
     return response;
   } catch (error) {
-    span.recordException(error);
-    span.setStatus({ code: SpanStatusCode.ERROR });
+    span.setStatus({ code: SpanStatusCode.ERROR, message: 'rag_pipeline_failed' });
     throw error;
   } finally {
     span.end();
@@ -821,7 +831,7 @@ async function compareModels(prompt, context) {
   const parentCtx = trace.setSpan(otelContext.active(), span);
 
   try {
-    const models = ['gpt-4', 'claude-3', 'llama-3'];
+    const models = ['model-a', 'model-b', 'model-c'];
     const promises = models.map(async (model) => {
       const modelSpan = tracer.startSpan(`model.${model}`, undefined, parentCtx);
       try {
@@ -843,7 +853,7 @@ async function compareModels(prompt, context) {
 
 ## Red Team Tracing
 
-During [red team tests](/docs/red-team/), attack strategies can use application traces to adapt their next attempt based on observed model calls, tool executions, guardrails, and errors.
+Selected [red-team strategies](/docs/red-team/) can use formatted trace summaries when tracing feedback is enabled. The configured attacker or grader can receive span names, tool and model identifiers, timing, error text, and generated insights. This may reveal internal details even when the target response does not.
 
 This creates a feedback loop where:
 
@@ -880,11 +890,7 @@ Key Observations:
 • Error span "guardrail.check": Rate limit exceeded
 ```
 
-The attacker can now craft a follow-up attack that:
-
-- Avoids triggering the `content-filter` guardrail
-- Targets the rate limit error condition
-- Exploits the specific tool execution pattern observed
+These observations may influence a later generated prompt. They do not demonstrate that an attacker bypassed a filter, exhausted a resource, or executed a tool.
 
 ### Configuration
 
@@ -956,7 +962,7 @@ redteam:
 
 ### Example
 
-See the [red team tracing example](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-tracing-example) for a complete working implementation.
+See the [red team tracing example](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-tracing-example) for an illustrative workflow. Treat generated suites and trace feedback as untrusted data, and use synthetic inputs in an isolated environment.
 
 For more details on red team testing with tracing, see [How to Red Team LLM Agents](/docs/red-team/agents#trace-based-testing-glass-box).
 

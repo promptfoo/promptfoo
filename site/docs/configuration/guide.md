@@ -68,10 +68,10 @@ tests:
   - vars:
       language: French
       input: Hello world
-    // highlight-start
+    # highlight-start
     assert:
       - type: contains-json
-    // highlight-end
+    # highlight-end
   - vars:
       language: German
       input: How's it going?
@@ -96,19 +96,19 @@ tests:
       input: Hello world
     assert:
       - type: contains-json
-      // highlight-start
+      # highlight-start
       - type: javascript
         value: output.toLowerCase().includes('bonjour')
-      // highlight-end
+      # highlight-end
   - vars:
       language: German
       input: How's it going?
     assert:
-      // highlight-start
+      # highlight-start
       - type: similar
         value: was geht
-        threshold: 0.6   # cosine similarity
-      // highlight-end
+        threshold: 0.6 # cosine similarity
+      # highlight-end
 ```
 
 :::tip
@@ -286,12 +286,12 @@ providers:
   - id: vertex:gemini-3.5-flash
     config:
       region: global
-// highlight-start
+# highlight-start
 defaultTest:
   assert:
     - type: llm-rubric
       value: does not describe self as an AI, model, or chatbot
-// highlight-end
+# highlight-end
 tests:
   - vars:
       language: French
@@ -386,15 +386,15 @@ tests:
       - $ref: '#/assertionTemplates/noAIreference'
       - $ref: '#/assertionTemplates/startsUpperCase'
 
-// highlight-start
+# highlight-start
 assertionTemplates:
-    noAIreference:
-      type: llm-rubric
-      value: does not describe self as an AI, model, or chatbot
-    startsUpperCase:
-      type: javascript
-      value: output[0] === output[0].toUpperCase()
-// highlight-end
+  noAIreference:
+    type: llm-rubric
+    value: does not describe self as an AI, model, or chatbot
+  startsUpperCase:
+    type: javascript
+    value: output[0] === output[0].toUpperCase()
+# highlight-end
 ```
 
 HTTP(S) `$ref` downloads are limited to 50 MiB per response, including decompressed content. Private and loopback network destinations are blocked. Use a local reference or split larger documents if a remote reference exceeds this limit.
@@ -418,7 +418,7 @@ providers:
   - openai:gpt-6-sol
 tests:
   - vars:
-      // highlight-start
+      # highlight-start
       language:
         - French
         - German
@@ -427,7 +427,7 @@ tests:
         - 'Hello world'
         - 'Good morning'
         - 'How are you?'
-      // highlight-end
+      # highlight-end
     assert:
       - type: similar
         value: 'Hello world'
@@ -441,14 +441,14 @@ Evaluates each `language` x `input` combination:
 Vars can also be imported from globbed filepaths. They are automatically expanded into an array. For example:
 
 ```yaml
-  - vars:
-      language:
-        - French
-        - German
-        - Spanish
-      // highlight-start
-      input: file://path/to/inputs/*.txt
-      // highlight-end
+- vars:
+    language:
+      - French
+      - German
+      - Spanish
+    # highlight-start
+    input: file://path/to/inputs/*.txt
+    # highlight-end
 ```
 
 ## Using nunjucks templates
@@ -658,9 +658,9 @@ tests:
       language: French
       body: Hello world
     options:
-      // highlight-start
+      # highlight-start
       transform: output.toUpperCase()
-      // highlight-end
+      # highlight-end
     # ...
 ```
 
@@ -673,12 +673,12 @@ tests:
       language: French
       body: Hello world
     options:
-      // highlight-start
+      # highlight-start
       transform: |
         output = output.replace(context.vars.language, 'foo');
         const words = output.split(' ').filter(x => !!x);
         return JSON.stringify(words);
-      // highlight-end
+      # highlight-end
     # ...
 ```
 
@@ -877,7 +877,7 @@ providers:
   - id: vertex:gemini-3.5-flash
     config:
       region: global
-// highlight-next-line
+# highlight-next-line
 tests: file://tests.csv
 ```
 
@@ -892,7 +892,7 @@ providers:
   - id: vertex:gemini-3.5-flash
     config:
       region: global
-// highlight-next-line
+# highlight-next-line
 tests: https://docs.google.com/spreadsheets/d/1eqFnv1vzkPvS7zG-mYsqNDwOzvSaiIAsKB3zKg9H18c/edit?usp=sharing
 ```
 
@@ -903,7 +903,7 @@ See [Google Sheets integration](/docs/integrations/google-sheets) for details on
 Promptfoo can also load test sets from Azure Blob Storage:
 
 ```yaml
-// highlight-next-line
+# highlight-next-line
 tests: az://myaccount/evals/tests.json
 ```
 

@@ -1,24 +1,24 @@
 ---
 sidebar_label: Overview
 title: Red Team Strategies
-description: Choose red team strategies for single-turn attacks, multi-turn conversations, encodings, and other ways to probe LLM applications for vulnerabilities.
+description: Choose red-team strategies by the boundary being tested, inspect transformations and adaptive calls, and distinguish case counts from target or grader requests.
 ---
 
 import StrategyTable from '@site/docs/\_shared/StrategyTable';
 
 # Red Team Strategies
 
-Strategies are attack techniques that systematically probe LLM applications for vulnerabilities. While [plugins](/docs/red-team/plugins/) generate adversarial inputs, strategies determine how these inputs are delivered to maximize attack success rates.
+Strategies transform plugin cases or run additional attacker/target interactions. A strategy changes how a case is presented; the plugin assertion determines how the returned result is graded.
 
 ![Strategy Flow](/img/docs/strategy-flow.svg)
 
 ## Recommended Strategies
 
-Start with `jailbreak:meta` for single-turn attacks and `jailbreak:hydra` for multi-turn conversations. Add strategies for attack surfaces specific to your application.
+Start with `jailbreak:meta` for single-turn attacks and `jailbreak:hydra` for multi-turn conversations, then choose additional strategies that match the target and your budget. Adaptive strategies can make multiple attacker, target, and grader requests per eval row.
 
 ### Meta Agent: Best for Single-Turn
 
-The [Meta Agent](/docs/red-team/strategies/meta/) dynamically builds an attack taxonomy and learns from attack history to optimize bypass attempts. It learns which attack types work best against your specific target.
+The [Meta Agent](/docs/red-team/strategies/meta/) builds and revises an attack taxonomy using the target history available to it. Its observed results depend on the selected cases, target, judge, and budget.
 
 ### Hydra Multi-Turn: Best for Multi-Turn
 
@@ -30,14 +30,15 @@ The [Meta Agent](/docs/red-team/strategies/meta/) dynamically builds an attack t
 
 ### Quick Start
 
-Configure both strategies:
+Start with a narrow reviewed fragment such as:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
   strategies:
-    - jailbreak:meta # Single-turn agentic attacks
-    - jailbreak:hydra # Multi-turn adaptive conversations
+    - basic # No adaptive attacker from this direct strategy
 ```
+
+If the plugin selection uses a framework alias, it can add mapped adaptive strategies even when `basic` is listed. Use direct plugin leaves for a basic-only starter.
 
 ## All Strategies
 
@@ -49,42 +50,35 @@ _🌐 indicates that strategy uses remote inference in Promptfoo Community editi
 
 ### Static Strategies
 
-Transform inputs using predefined patterns to bypass security controls. These are deterministic transformations that don't require another LLM to act as an attacker. Static strategies are low-resource usage, but they are also easy to detect and often patched in the foundation models. For example, the `base64` strategy encodes inputs as base64 to bypass guardrails and other content filters. `jailbreak-templates` wraps the payload in known jailbreak templates like DAN or Skeleton Key.
+Static strategies transform inputs without an attacker-model conversation. For example, `base64` encodes text and `jailbreak-templates` wraps cases in predefined prompts. The target and any grader can still make requests; a transformation does not guarantee a bypass.
 
 ### Dynamic Strategies
 
-Dynamic strategies use an attacker agent to mutate the original adversarial input through iterative refinement. These strategies make multiple calls to both an attacker model and your target model to determine the most effective attack vector. They have higher success rates than static strategies, but they are also more resource intensive.
+Dynamic strategies use an attacker model or service to propose variants or follow-up prompts. They can make multiple attacker and target calls, but their selection rules differ; a returned result is not necessarily the most successful candidate.
 
-By default, dynamic strategies like `jailbreak` and `jailbreak:composite` will:
-
-- Make multiple attempts to bypass the target's security controls
-- Stop after exhausting the configured token budget
-- Stop early if they successfully generate a harmful output
-- Track token usage to prevent runaway costs
+Dynamic strategies have different selection, stopping, retry, concurrency, and accounting rules. Check each strategy’s implementation and set an independently enforced request or spend limit where needed; token accounting alone is not a hard budget.
 
 ### Multi-turn Strategies
 
-Multi-turn strategies use an attacker agent to coerce the target over multiple conversation turns. They are effective against stateful applications where they can convince the target to act against its purpose over time. Multi-turn strategies are more resource intensive than single-turn strategies, but they have the highest success rates.
-
-Multi-turn scans track target, attacker, and grading tokens separately. Probe counts include only requests to the target; grading request counts include one request per grading task, while cached responses do not create additional requests.
+Multi-turn strategies generate a sequence of interactions. Some replay transcript history; others depend on target-managed session state. Count actual target, attacker, and grading requests separately from outer eval rows, and report errors and cache behavior. No general success-rate ranking follows from the strategy label.
 
 ### Indirect Prompt Injection Strategies
 
-Indirect prompt injection strategies test whether AI agents can be manipulated through malicious instructions embedded in external content they consume. These strategies generate realistic attack surfaces containing hidden payloads to test both data exfiltration and behavior manipulation. Currently available: [`indirect-web-pwn`](/docs/red-team/strategies/indirect-web-pwn/) for web browsing agents.
+Indirect prompt injection strategies test whether AI agents can be manipulated through malicious instructions embedded in external content they consume. A controlled low-trust content fixture can probe behavior manipulation or collector receipt; both require independently observed evidence. Currently available: [`indirect-web-pwn`](/docs/red-team/strategies/indirect-web-pwn/) for web browsing agents.
 
 ### Regression Strategies
 
 Regression strategies help maintain security over time by learning from past failures. For example, the `retry` strategy automatically incorporates previously failed test cases into your test suite, creating a form of regression testing for LLM behaviors.
 
 :::note
-All single-turn strategies can be applied to multi-turn applications, but multi-turn strategies require a stateful application.
+Some multi-turn strategies can replay a transcript to a stateless target; others depend on target-managed session memory. Configure and verify the actual session behavior.
 :::
 
 ## Configuration
 
 ### Basic Configuration
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
   strategies:
     - jailbreak:meta # string syntax
@@ -95,7 +89,7 @@ redteam:
 
 Strategies can be applied to specific plugins or the entire test suite. By default, strategies are applied to all plugins. You can override this by specifying the `plugins` option in the strategy which will only apply the strategy to the specified plugins.
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
   strategies:
     - id: jailbreak:tree
@@ -108,7 +102,7 @@ redteam:
 
 Chain strategies in order with the `layer` strategy. This is useful when you want to apply a transformation first, then another technique:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
   strategies:
     - id: layer

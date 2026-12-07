@@ -906,45 +906,11 @@ When function tools are used, the provider output includes a `functionCalls` arr
 
 #### Custom Endpoint Configuration
 
-You can configure a custom WebSocket endpoint for the Voice API, useful for proxies or regional endpoints:
-
-```yaml
-providers:
-  - id: xai:voice:grok-voice-think-fast-2.0
-    config:
-      # Option 1: Full base URL (transforms https:// to wss://)
-      apiBaseUrl: 'https://my-proxy.example.com/v1'
-
-      # Option 2: Host only (builds https://{host}/v1)
-      # apiHost: 'my-proxy.example.com'
-```
-
-You can also use the `XAI_API_BASE_URL` environment variable:
-
-```sh
-export XAI_API_BASE_URL=https://my-proxy.example.com/v1
-```
-
-URL transformation: The provider automatically converts HTTP URLs to WebSocket URLs (`https://` → `wss://`, `http://` → `ws://`) and appends `/realtime` to reach the Voice API endpoint.
+The Voice provider accepts `apiBaseUrl`, `apiHost`, and `XAI_API_BASE_URL`, but it resolves `XAI_API_KEY` separately and attaches it as a bearer credential to the selected WebSocket destination. Do not point these settings at an unrelated gateway while a real xAI key is available. The current adapter does not enforce a trusted-origin boundary for custom endpoints. Use the default xAI endpoint for real credentials.
 
 #### Complete WebSocket URL Override
 
-For advanced use cases like local testing, custom proxies, or endpoints requiring query parameters, you can provide a complete WebSocket URL that will be used exactly as specified without any transformation:
-
-```yaml
-providers:
-  - id: xai:voice:grok-voice-think-fast-2.0
-    config:
-      # Use this URL exactly as-is (no transformation applied)
-      websocketUrl: 'wss://custom-endpoint.example.com/path?token=xyz&session=abc'
-```
-
-This is useful for:
-
-- Local development and testing with mock servers
-- Custom proxy configurations
-- Adding authentication tokens or session IDs as URL parameters
-- Using alternative WebSocket gateways or regional endpoints
+`websocketUrl` overrides the connection URL exactly. It still receives the provider's resolved bearer credential and the prompt. Do not put tokens or session secrets in the URL: they can enter configuration, logs, and intermediary records. Test a custom endpoint only with an explicitly isolated, nonsecret dummy credential and a controlled loopback fixture; do not reuse an ambient xAI key.
 
 #### Audio Configuration
 

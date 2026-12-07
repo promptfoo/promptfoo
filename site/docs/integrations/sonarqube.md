@@ -1,306 +1,86 @@
 ---
 title: Integrate Promptfoo with SonarQube
-description: Integrate Promptfoo security findings into SonarQube for centralized vulnerability tracking and CI/CD quality gates
+description: Convert reviewed Promptfoo findings into SonarQube external issues with a separate adapter. Verify indexed source locations, graded coverage, and both CI gates.
 sidebar_label: SonarQube
 ---
 
-This guide demonstrates how to integrate Promptfoo's scanning results into SonarQube, allowing red team findings to appear in your normal "Issues" view, participate in Quality Gates, and block pipelines when they breach security policies.
-
-:::info
-
-This feature is available in [Promptfoo Enterprise](/docs/enterprise/).
-
-:::
+SonarQube can import external issues in its generic issue format. Promptfoo exports eval results as JSON, but it does **not** have a SonarQube output format or a built-in converter. To connect the two, you need a reviewed adapter that maps a finding to an actual source file in the SonarQube project.
 
 ## Overview
 
-The integration uses SonarQube's Generic Issue Import feature to import Promptfoo findings without requiring any custom plugins. This approach:
-
-- Surfaces LLM security issues alongside traditional code quality metrics
-- Enables Quality Gate enforcement for prompt injection and other LLM vulnerabilities
-- Provides a familiar developer experience within the existing SonarQube UI
-- Works with any CI/CD system that supports SonarQube
+Run a trusted Promptfoo suite, export its results, convert selected findings, and pass the converted report to SonarScanner. An eval failure is evidence to review, not automatically a confirmed vulnerability. SonarQube can include external issues in quality gate calculations, but the effect depends on the imported rule's classification, your SonarQube version and mode, and the gate's configured conditions. Keep the Promptfoo exit status as a separate CI check until you have tested that mapping.
 
 ## Prerequisites
 
-- SonarQube server (Community Edition or higher)
-- SonarQube Scanner installed in your CI/CD environment
-- Node.js installed in your CI/CD environment
-- A Promptfoo configuration file
+- A trusted Promptfoo configuration and a pinned installation in your project's lockfile.
+- SonarScanner and a SonarQube project that indexes the source files you intend to reference.
+- A converter you have written or reviewed against the [generic issue format for your SonarQube version](https://docs.sonarsource.com/sonarqube-server/2026.1/analyzing-source-code/importing-external-issues/generic-issue-import-format).
+- Separate credentials for target providers and SonarQube, available only to trusted CI jobs.
 
 ## Configuration Steps
 
 ### 1. Basic CI/CD Integration
 
-Here's an example GitHub Actions workflow that runs Promptfoo and imports results into SonarQube:
+Export a reviewed suite to Promptfoo JSON:
 
-```yaml
-name: SonarQube Analysis with Promptfoo
-
-on:
-  push:
-    branches: [main, develop]
-  pull_request:
-    branches: [main]
-
-jobs:
-  analysis:
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # Shallow clones should be disabled for better analysis
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install Promptfoo
-        run: npm install -g promptfoo
-
-      - name: Run Promptfoo scan
-        run: |
-          promptfoo eval \
-            --config promptfooconfig.yaml \
-            --output pf-sonar.json \
-            --output-format sonarqube
-
-      - name: SonarQube Scan
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-        run: |
-          sonar-scanner \
-            -Dsonar.projectKey=${{ github.event.repository.name }} \
-            -Dsonar.sources=. \
-            -Dsonar.externalIssuesReportPaths=pf-sonar.json
+```bash
+npx --no-install promptfoo eval --no-share -c promptfooconfig.yaml -o promptfoo-results.json
 ```
 
-### 2. Advanced Pipeline Configuration
+The eval exits nonzero when its pass rate is below the configured threshold. If your pipeline needs to convert failures before enforcing that status, capture the status and explicitly fail the job after the conversion and scan. Verify the expected number of tested and graded rows, require nonzero coverage, and reject provider, execution, and nested grader errors. A zero-case eval can exit successfully, and a failed-test code does not establish that every failure was a valid assertion.
 
-This configuration adds caching, conditional execution, and reporting:
+Your adapter must create a **different** file in SonarQube's format. For example, a reviewed finding linked to an indexed source file might produce:
 
-```yaml
-name: Advanced SonarQube Integration
-
-on:
-  push:
-    branches: [main, develop]
-  pull_request:
-    branches: [main]
-  schedule:
-    - cron: '0 2 * * *' # Daily security scan
-
-jobs:
-  promptfoo-security-scan:
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Cache promptfoo
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/promptfoo
-          key: ${{ runner.os }}-promptfoo-${{ hashFiles('**/promptfooconfig.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-promptfoo-
-
-      - name: Install dependencies
-        run: |
-          npm install -g promptfoo
-          npm install -g jsonschema
-
-      - name: Validate promptfoo config
-        run: |
-          # Validate configuration before running
-          promptfoo validate --config promptfooconfig.yaml
-
-      - name: Run red team evaluation
-        id: redteam
-        env:
-          PROMPTFOO_CACHE_PATH: ~/.cache/promptfoo
-        run: |
-          # Run with failure threshold
-          promptfoo eval \
-            --config promptfooconfig.yaml \
-            --output pf-results.json \
-            --output-format json \
-            --max-concurrency 5 \
-            --share || echo "EVAL_FAILED=true" >> $GITHUB_OUTPUT
-
-      - name: Generate multiple report formats
-        if: always()
-        run: |
-          # Generate SonarQube format
-          promptfoo eval \
-            --config promptfooconfig.yaml \
-            --output pf-sonar.json \
-            --output-format sonarqube \
-            --no-cache
-
-          # Also generate HTML report for artifacts
-          promptfoo eval \
-            --config promptfooconfig.yaml \
-            --output pf-results.html \
-            --output-format html \
-            --no-cache
-
-      - name: SonarQube Scan
-        if: always()
-        uses: SonarSource/sonarqube-scan-action@master
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-        with:
-          args: >
-            -Dsonar.projectKey=${{ github.event.repository.name }}
-            -Dsonar.externalIssuesReportPaths=pf-sonar.json
-            -Dsonar.pullrequest.key=${{ github.event.pull_request.number }}
-            -Dsonar.pullrequest.branch=${{ github.head_ref }}
-            -Dsonar.pullrequest.base=${{ github.base_ref }}
-
-      - name: Check Quality Gate
-        uses: SonarSource/sonarqube-quality-gate-action@master
-        timeout-minutes: 5
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-
-      - name: Upload artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: promptfoo-reports
-          path: |
-            pf-results.json
-            pf-results.html
-            pf-sonar.json
-          retention-days: 30
-
-      - name: Comment PR with results
-        if: github.event_name == 'pull_request' && always()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const results = JSON.parse(fs.readFileSync('pf-results.json', 'utf8'));
-            const stats = results.results.stats;
-
-            const comment = `## 🔒 Promptfoo Security Scan Results
-
-            - **Total Tests**: ${stats.successes + stats.failures}
-            - **Passed**: ${stats.successes} ✅
-            - **Failed**: ${stats.failures} ❌
-
-            ${results.shareableUrl ? `[View detailed results](${results.shareableUrl})` : ''}
-
-            Issues have been imported to SonarQube for tracking.`;
-
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: comment
-            });
-```
-
-### 3. Configure SonarQube
-
-To properly display and track promptfoo findings in SonarQube:
-
-1. **Create Custom Rules** (optional):
-
-   ```bash
-   # Example API call to create a custom rule
-   curl -u admin:$SONAR_PASSWORD -X POST \
-     "$SONAR_HOST/api/rules/create" \
-     -d "custom_key=PF-Prompt-Injection" \
-     -d "name=Prompt Injection Vulnerability" \
-     -d "markdown_description=Potential prompt injection vulnerability detected" \
-     -d "severity=CRITICAL" \
-     -d "type=VULNERABILITY"
-   ```
-
-2. **Configure Quality Gate**:
-   - Navigate to Quality Gates in SonarQube
-   - Add condition: "Security Rating is worse than A"
-   - Add condition: "Security Hotspots Reviewed is less than 100%"
-   - Add custom condition: "Issues from promptfoo > 0" (for critical findings)
-
-3. **Set Up Notifications**:
-   - Configure webhooks to notify on Quality Gate failures
-   - Set up email notifications for security findings
-
-### 4. Jenkins Integration
-
-If using Jenkins instead of GitHub Actions:
-
-```groovy:Jenkinsfile
-pipeline {
-    agent any
-
-    environment {
-        SONAR_TOKEN = credentials('sonar-token')
+```json title="sonar-external-issues.json"
+{
+  "rules": [
+    {
+      "id": "reviewed-prompt-injection",
+      "name": "Reviewed prompt injection finding",
+      "description": "An authorized test reproduced an instruction boundary failure.",
+      "engineId": "promptfoo-adapter",
+      "cleanCodeAttribute": "TRUSTWORTHY",
+      "type": "VULNERABILITY",
+      "severity": "MAJOR",
+      "impacts": [{ "softwareQuality": "SECURITY", "severity": "MEDIUM" }]
     }
-
-    stages {
-        stage('Checkout') {
-            steps {
-                checkout scm
-            }
-        }
-
-        stage('Run Promptfoo') {
-            steps {
-                sh '''
-                    npm install -g promptfoo
-                    promptfoo eval \
-                        --config promptfooconfig.yaml \
-                        --output pf-sonar.json \
-                        --output-format sonarqube
-                '''
-            }
-        }
-
-        stage('SonarQube Analysis') {
-            steps {
-                withSonarQubeEnv('SonarQube') {
-                    sh '''
-                        sonar-scanner \
-                            -Dsonar.projectKey=${JOB_NAME} \
-                            -Dsonar.sources=. \
-                            -Dsonar.externalIssuesReportPaths=pf-sonar.json
-                    '''
-                }
-            }
-        }
-
-        stage('Quality Gate') {
-            steps {
-                timeout(time: 1, unit: 'HOURS') {
-                    waitForQualityGate abortPipeline: true
-                }
-            }
-        }
+  ],
+  "issues": [
+    {
+      "ruleId": "reviewed-prompt-injection",
+      "primaryLocation": {
+        "message": "Review the reproduced instruction boundary failure.",
+        "filePath": "src/chatbot.ts"
+      }
     }
-
-    post {
-        always {
-            archiveArtifacts artifacts: '*.json,*.html', fingerprint: true
-        }
-    }
+  ]
 }
 ```
 
+The path and severity above are illustrative. Map only to a file that exists, is indexed, and is relevant to the finding; do not assign an arbitrary source location just to make an import succeed. Avoid copying attack prompts, target outputs, or secrets into issue messages.
+
+Then run SonarScanner with the converted report path:
+
+```bash
+sonar-scanner -Dsonar.externalIssuesReportPaths=sonar-external-issues.json
+```
+
+This assumes the rest of your SonarQube project configuration and authentication are already set up. Passing `promptfoo-results.json` directly will not work.
+
+### 2. Advanced Pipeline Configuration
+
+In CI, give the eval and scanner distinct steps and credentials. Run the converter from a reviewed, version-controlled revision; validate its output and fail if conversion is incomplete or malformed. Reconcile each eligible reviewed finding with the imported issue count and report unmappable findings separately rather than silently dropping them. Restrict artifact access and retention because the original eval export may contain prompts, responses, test variables, and configuration.
+
+Test both a known passing suite and a known failing suite against your actual gate. Confirm that the failing eval still blocks the pipeline even if the scanner import is unavailable or does not affect the selected gate metric.
+
+### 3. Configure SonarQube
+
+Use `sonar.externalIssuesReportPaths` to import the converted report. External rules are managed by the producing tool; they do not become ordinary SonarQube quality-profile rules. Check [SonarQube's external issue behavior](https://docs.sonarsource.com/sonarqube-server/2026.1/analyzing-source-code/importing-external-issues/about-external-issues) and the gate conditions available in your installed version before relying on them.
+
+### 4. Jenkins Integration
+
+Use separate Jenkins stages for the eval, reviewed conversion, SonarScanner, and final gate. Bind provider credentials only to the eval stage and the SonarQube token only to the scanner stage. Preserve and enforce the eval exit status even when later stages run to collect findings; do not archive the full eval report unless its contents and retention have been approved.
+
 ## Next Steps
 
-For details on Promptfoo configuration and red team testing, refer to the [red team documentation](/docs/red-team/).
+See the [red team documentation](/docs/red-team/) for test generation and evaluation, and review the target and data destinations before running a scan.

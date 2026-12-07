@@ -1,11 +1,17 @@
 ---
 sidebar_label: Web Browser
-description: 'Execute LLM evaluations directly in browsers using WebGPU acceleration and local models for privacy-preserving testing'
+description: 'Use Playwright to evaluate web applications through browser actions, extract responses, and manage disposable browser sessions and connection settings.'
 ---
 
 # Browser Provider
 
-The Browser Provider uses [Playwright](https://playwright.dev/) to navigate pages, interact with elements, and extract data from web applications. It supports Chromium (Chrome and Edge), Firefox, and WebKit (the Safari engine).
+The browser provider uses [Playwright](https://playwright.dev/) to navigate a web application, enter each prompt, and extract a response. The application and any model service behind it receive the submitted content. Browser automation does not make inference local.
+
+:::warning[Browser and session access]
+The current provider launches Chromium with certificate errors ignored and creates new contexts with HTTPS errors ignored. Do not use it to send private content or credentials to a remote site that depends on verified TLS. Use a disposable local fixture while evaluating this provider.
+
+A CDP or WebSocket debugging connection can control the attached browser context, including its authenticated sessions. Keep debugging ports on loopback, use a dedicated disposable profile, and give the configuration and scripts only the permissions they need. Debug logs can include prompts, extracted page content, navigation URLs, selectors, and the WebSocket endpoint; use synthetic data if enabling verbose logging. Results, screenshots, exports, and Cloud sharing are separate retention paths.
+:::
 
 ## When to Use the Browser Provider
 
@@ -49,7 +55,7 @@ The browser provider supports Chromium-based browsers, including Chrome and Edge
 
 ## Configuration
 
-To use the Browser Provider, set the provider `id` to `browser` and define a series of `steps` to execute:
+Set the provider `id` to `browser` and define the actions for your fixture. The following fragment assumes a local app with the named selectors:
 
 ```yaml
 providers:
@@ -58,7 +64,7 @@ providers:
       steps:
         - action: navigate
           args:
-            url: 'https://example.com'
+            url: 'http://127.0.0.1:8080'
         - action: type
           args:
             selector: '#search-input'
@@ -75,7 +81,7 @@ providers:
 
 ### Connecting to Existing Browser Sessions
 
-You can connect to an existing Chrome browser session (e.g., with OAuth authentication already completed):
+Connect only to a disposable Chrome profile that you control. The provider uses the first available browser context and opens a new page; it does not select an existing tab.
 
 ```yaml
 providers:
@@ -85,14 +91,22 @@ providers:
         debuggingPort: 9222 # Chrome debugging port
 
       steps:
-        # Your test steps here
+        - action: navigate
+          args:
+            url: http://127.0.0.1:8080
 ```
 
 **Setup Instructions**:
 
-1. Start Chrome with debugging: `chrome --remote-debugging-port=9222 --user-data-dir=/tmp/test`
-2. Complete authentication manually
-3. Run your tests
+1. Create a fresh profile and start Chrome:
+
+   ```bash
+   BROWSER_PROFILE_DIR="$(mktemp -d)"
+   chrome --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --user-data-dir="$BROWSER_PROFILE_DIR"
+   ```
+
+2. Serve a synthetic fixture on loopback. Avoid attaching a personal or production profile.
+3. Run the evaluation with `--no-share`. Close Chrome, then remove exactly that profile directory with `rm -r -- "$BROWSER_PROFILE_DIR"`.
 
 **Connection Options**:
 
@@ -154,7 +168,7 @@ providers:
 - `persistSession: true` - Keep the browser page open between `callApi()` invocations. Because this is a stateful workflow, Promptfoo runs it with concurrency `1`.
 - `runOnce: true` on steps - Execute only on the first turn (skip on subsequent turns)
 
-This is essential for testing multi-turn jailbreak strategies against chat interfaces where you need to maintain conversation context.
+Persistent sessions retain page and application state between calls. Use a separate provider instance or reset the session when testing independent conversations.
 
 ## Supported Actions
 
@@ -453,10 +467,10 @@ providers:
 
 #### 2. Enable Debug Logging
 
-Get detailed information about each action:
+Use verbose logging only with synthetic prompts and pages. Logs may contain the submitted text, extracted DOM data, and connection details:
 
 ```bash
-npx promptfoo@latest eval --verbose
+npx promptfoo@latest eval --verbose --no-share
 ```
 
 #### 3. Take Screenshots

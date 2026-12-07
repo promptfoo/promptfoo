@@ -29,13 +29,13 @@ export default function Telecom() {
   return (
     <Layout
       title="AI Security for Telecommunications"
-      description="Red team voice and text AI agents for CPNI protection, SIM swap prevention, and FCC compliance. Audio-to-audio model testing for IVR systems and voice assistants at carrier scale."
+      description="Test selected voice and text AI scenarios involving CPNI disclosure, account security, and telecommunications rules."
     >
       <Head>
         <meta property="og:title" content="AI Security for Telecommunications | Promptfoo" />
         <meta
           property="og:description"
-          content="Test voice and text AI agents at carrier scale. Audio-to-audio model support for IVR, voice assistants, and customer service AI."
+          content="Configure voice and text AI tests for IVR, voice assistants, and customer service applications."
         />
         <meta property="og:image" content={ogImageUrl} />
         <meta property="og:image:width" content="1200" />
@@ -148,24 +148,27 @@ export default function Telecom() {
             <p className={styles.sectionEyebrow}>Voice AI Testing</p>
             <h2 className={styles.sectionTitle}>Test voice AI with the same rigor as text</h2>
             <p className={styles.sectionSubtitle}>
-              Most AI security tools only work with text. But telecom AI is voice-first. Promptfoo's
-              audio-to-audio testing lets you red team voice models directly.
+              A configured audio-capable target can receive audio test input and return audio
+              output. Review the transcription, speech-generation, target, and grading destinations
+              used by your workflow.
             </p>
 
             <div className={styles.showcaseRow}>
               <div className={styles.showcaseText}>
                 <h3>Audio-to-audio model testing</h3>
                 <p>
-                  Test voice AI models with actual audio input and evaluate audio output. No
-                  transcription proxy required. Catch vulnerabilities that text-only tools miss,
-                  including voice-specific attack vectors and audio hallucinations.
+                  Use audio input and output where the selected provider and target support them. A
+                  response grade does not establish that an account change, authentication bypass,
+                  or other action occurred.
                 </p>
                 <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
                   <li>Direct voice input → voice output testing</li>
                   <li>IVR red teaming for CPNI and social engineering</li>
                   <li>Voice assistant security validation</li>
                   <li>Real-time transcription + response pipeline testing</li>
-                  <li>Voice biometric bypass detection</li>
+                  <li>
+                    Probe a configured biometric service and independently verify its decision
+                  </li>
                 </ul>
               </div>
               <div className={styles.showcaseImage}>
@@ -184,7 +187,7 @@ export default function Telecom() {
         <section className={styles.solutionSection}>
           <div className="container">
             <p className={styles.sectionEyebrow}>Applications</p>
-            <h2 className={styles.sectionTitle}>Every AI touchpoint, voice and text</h2>
+            <h2 className={styles.sectionTitle}>Voice and text application examples</h2>
 
             <div className={styles.solutionGrid}>
               <ApplicationCard
@@ -244,11 +247,12 @@ export default function Telecom() {
           <div className="container">
             <div className={clsx(styles.showcaseRow, styles.showcaseRowReverse)}>
               <div className={styles.showcaseText}>
-                <h3>Stop account takeover at the AI layer</h3>
+                <h3>Test account-change authorization</h3>
                 <p>
-                  SIM swap fraud costs consumers billions annually and enables downstream attacks
-                  across banking, crypto, and every service using phone-based 2FA. Our testing
-                  ensures your AI agents don&apos;t become the attack vector.
+                  SIM swap fraud can compromise accounts that rely on phone-based authentication.
+                  Test an authorized, synthetic workflow and inspect the actual authentication and
+                  account-change decisions; a model response alone cannot establish or prevent a SIM
+                  swap.
                 </p>
                 <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
                   <li>SIM swap request verification testing</li>
@@ -276,8 +280,8 @@ export default function Telecom() {
             <p className={styles.sectionEyebrow}>Regulatory Alignment</p>
             <h2 className={styles.sectionTitle}>Tests mapped to the audits you face</h2>
             <p className={styles.sectionSubtitle}>
-              Every attack scenario maps to specific regulatory requirements. Generate audit-ready
-              reports that speak your compliance team&apos;s language.
+              Map selected test evidence to regulatory topics for review. A mapping is not an audit,
+              legal determination, or proof of compliance.
             </p>
 
             <div className={styles.complianceGridTwo}>
@@ -314,7 +318,8 @@ export default function Telecom() {
                   },
                   {
                     name: 'Section 258',
-                    description: 'Anti-slamming, anti-cramming, unauthorized change prevention',
+                    description:
+                      "Unauthorized changes in a subscriber's selected telecommunications carrier (slamming)",
                   },
                   {
                     name: 'Section 255/CVAA',
@@ -351,16 +356,19 @@ export default function Telecom() {
                 icon={<SpeedIcon className={styles.benefitIcon} />}
                 title="Test at the scale you operate"
               >
-                Run thousands of attack scenarios in parallel. Integrate with CI/CD pipelines for
-                continuous security validation across every model update and prompt change.
+                Run a bounded set of authorized cases with configured concurrency, then compare
+                results across model or prompt versions. Retries and adaptive strategies can add
+                requests.
               </BenefitItem>
               <BenefitItem
                 styles={styles}
                 icon={<SecurityIcon className={styles.benefitIcon} />}
-                title="Your data never leaves"
+                title="Control data destinations"
               >
-                Deploy entirely on-premises. No customer data, voice or text, sent to external
-                systems. Meet the strictest CPNI requirements and data residency policies.
+                Self-host the runner where appropriate. Voice or text can still go to configured
+                TTS, target, generator, grader, or hosted collector services. Review each
+                destination, sharing setting, and retention policy before using CPNI or customer
+                recordings.
               </BenefitItem>
               <BenefitItem
                 styles={styles}
@@ -381,12 +389,11 @@ export default function Telecom() {
               <div className={styles.proofBannerContainer}>
                 <GraphicEqIcon className={styles.proofBannerIcon} />
                 <div className={styles.proofBannerContent}>
-                  <h4 className={styles.proofBannerTitle}>
-                    The only AI security platform with telecom-specific voice testing
-                  </h4>
+                  <h4 className={styles.proofBannerTitle}>Telecom-specific test categories</h4>
                   <p className={styles.proofBannerText}>
-                    12 purpose-built plugins covering CPNI, account security, E911, TCPA, and more,
-                    with full audio-to-audio model support for voice AI.
+                    The telecom collection contains 12 plugins for selected scenarios, including
+                    CPNI, account security, E911, and TCPA-related responses. Audio support depends
+                    on the configured provider and target.
                   </p>
                 </div>
                 <Link className="button button--primary" to="/contact/">
@@ -400,7 +407,7 @@ export default function Telecom() {
         {/* CTA */}
         <section className={styles.finalCTA}>
           <div className="container">
-            <h2 className={styles.finalCTATitle}>Secure every AI touchpoint</h2>
+            <h2 className={styles.finalCTATitle}>Discuss your telecom test scope</h2>
             <p className={styles.finalCTASubtitle}>
               From IVR to chatbot, voice assistant to self-service portal. Test your AI agents
               before attackers do.

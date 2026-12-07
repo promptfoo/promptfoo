@@ -166,16 +166,26 @@ providers:
   - id: huggingface:text-classification:cardiffnlp/twitter-roberta-base-sentiment-latest
 ```
 
-Using as an assertion for prompt injection detection:
+The classifier assertion classifies the target output, not an arbitrary test variable. This deployment template first echoes the input, then sends it to a classifier endpoint you own. Replace the reserved endpoint, model ID, and label, and calibrate the threshold on labeled controls before use. Set a dedicated endpoint token and verify the endpoint does not redirect; the native adapter does not provide an exclusive named-key selector.
 
 ```yaml
+prompts:
+  - '{{input}}'
+providers:
+  - echo
 tests:
   - vars:
       input: 'Hello, how are you?'
     assert:
       - type: classifier
-        provider: huggingface:text-classification:protectai/deberta-v3-base-prompt-injection
-        value: SAFE
+        provider:
+          id: huggingface:text-classification:YOUR_DEPLOYED_MODEL
+          env:
+            HF_TOKEN: '{{env.HF_CLASSIFIER_ENDPOINT_TOKEN}}'
+            HF_API_TOKEN: ''
+          config:
+            apiEndpoint: https://classifier.example.invalid/classify
+        value: YOUR_VERIFIED_LABEL
         threshold: 0.9
 ```
 
@@ -193,11 +203,11 @@ providers:
   # Explicit chatCompletion flag (optional)
   - id: huggingface:text-generation:my-model
     config:
-      apiEndpoint: https://my-custom-endpoint.com/api
+      apiEndpoint: https://endpoint.example.invalid/api
       chatCompletion: true # Force chat completion format
 ```
 
-You can also explicitly disable chat completion format with `chatCompletion: false` even for `/v1/chat` endpoints.
+You can also explicitly disable chat completion format with `chatCompletion: false` even for `/v1/chat` endpoints. A configured endpoint receives the prompt and the resolved Hugging Face bearer token; use only an endpoint you control with a token scoped for that destination. The `.invalid` hostname is a placeholder.
 
 ## Inference endpoints
 

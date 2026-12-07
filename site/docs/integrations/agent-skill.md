@@ -7,7 +7,7 @@ sidebar_position: 99
 
 # Agent Skills for Evals and Red Teaming
 
-AI coding agents can write promptfoo configs, but can miss details that make the results useful: correct environment-variable syntax, source evidence for graders, assertions that reject wrong answers, and red-team inputs that preserve the app's trust boundaries.
+The Promptfoo plugin supplies instructions for writing evals, connecting providers, and planning red team tests. Review the installed skill files and proposed commands before giving an agent access to credentials, private repositories, or targets.
 
 Promptfoo ships one agent-skill bundle with four focused skills — `promptfoo-evals` for eval authoring, `promptfoo-provider-setup` for connecting targets, and `promptfoo-redteam-setup` plus `promptfoo-redteam-run` for red-team setup and scan triage. The same bundle is published to both the [Claude Code](https://code.claude.com) and [OpenAI Codex](https://openai.com/index/codex) marketplaces.
 
@@ -15,14 +15,14 @@ It follows the open [Agent Skills](https://agentskills.io) standard, so the skil
 
 ## Why use a skill?
 
-Without the skill, agents frequently:
+The eval skill covers errors such as:
 
 - Use `$ENV_VAR` syntax in YAML configs, which does not work because promptfoo uses Nunjucks `'{{env.VAR}}'`
 - Write `llm-rubric` assertions that reference "the article" but don't inline the source, so the grader can't actually compare
 - Write assertions that also pass for wrong answers, such as checking only whether the output is valid JSON
 - Use a model grader for objective conditions that `equals`, `is-json`, or `javascript` can check directly
 
-The skill gives the agent these rules up front.
+These are authoring instructions, not enforcement or a sandbox.
 
 The red-team skills cover a different set of common mistakes: flattening
 multi-input targets into one prompt field, choosing broad scans before mapping
@@ -39,7 +39,7 @@ produce new attacks; retain their transcripts when comparing results.
 ```
 
 This installs all four skills. Ask the agent to create an eval, connect a
-target, or run a red team and it routes to the right skill, or invoke one
+target, or plan a red team and it routes to the right skill, or invoke one
 directly with a namespaced slash command such as `/promptfoo:promptfoo-evals`.
 
 :::note
@@ -81,10 +81,7 @@ To reuse the bundle in another workspace, copy `plugins/promptfoo` together with
 its marketplace entry — `.claude-plugin/marketplace.json` for Claude Code or
 `.agents/plugins/marketplace.json` for Codex.
 
-For red teaming, `promptfoo-provider-setup` connects the system under test,
-`promptfoo-redteam-setup` turns live endpoints, OpenAPI specs, or static code
-into a scan plan, and `promptfoo-redteam-run` executes and triages the
-generated probes.
+For red teaming, review the target, credentials, and data destinations before invoking the setup skills. The run skill can recommend a generate-then-execute command. Do not follow that path until generated suites can be inspected without loading executable configuration; use a separately authored trusted suite instead.
 
 ### Manual install
 
@@ -141,7 +138,7 @@ For red-team work, ask for the task directly:
 
 ```text
 Create a focused red team config for this invoice assistant. Identify the authenticated test account and caller-controlled fields from the API contract. Use known owned/unowned invoices and a small request budget.
-Run the generated redteam scan, summarize attack success rate, and give me the narrowest rerun command for failures.
+Write a test plan and stop before generating or executing probes. List the target, generator, grader, expected coverage, budget, and data destinations for review.
 ```
 
 With source code available, ask for a white-box plan:
@@ -155,7 +152,7 @@ The agent:
 1. Search for existing promptfoo configs in the repo
 2. Scaffold a new suite if needed (`promptfooconfig.yaml`, `prompts/`, `tests/`)
 3. Write test cases with deterministic assertions first, model-graded when needed
-4. Validate with `npx promptfoo validate config`, then run the suite when authorized
+4. Validate only a trusted configuration with `npx --no-install promptfoo validate config`; validation can load referenced modules. Run the suite only after authorization.
 5. Inspect exported results, including failures/errors and known-good/known-bad controls
 
 :::note
@@ -164,39 +161,40 @@ New to promptfoo? See [Getting Started](/docs/getting-started) for an overview o
 
 ## What the skill teaches
 
-- **Deterministic assertions first.** Use `contains`, `is-json`, `javascript` before reaching for `llm-rubric`. Deterministic checks are fast, free, and reproducible.
+- **Deterministic assertions first.** Use `contains`, `is-json`, `javascript` before reaching for `llm-rubric`. Simple built-in checks do not need a model grader. Custom JavaScript can still run code, use resources, or depend on external state.
 - **File-based test organization.** Tests go in `tests/*.yaml` files loaded via `file://tests/*.yaml` glob, keeping configs clean as test count grows.
-- **Dataset-driven scaling.** For larger suites, use `tests: file://tests.csv` or script-generated tests like `file://generate_tests.py:create_tests`.
+- **Dataset-driven scaling.** For larger suites, use independently reviewed, trusted datasets or synthetic fixtures. Review local scripts before execution.
 - **Faithfulness checks done right.** When using `llm-rubric` to check for hallucination, the source material must be inlined in the rubric via `{{variable}}` so the grader can actually compare.
 - **Calibrated grading.** Set an explicit grader provider, supply source evidence, and verify that known-good answers pass and known-bad answers fail. Record model versions/settings for comparisons.
 - **Environment variables.** Use Nunjucks syntax `'{{env.API_KEY}}'` in YAML configs, not shell syntax.
-- **CI-friendly runs.** Use `npx promptfoo eval -o output.json --no-cache --no-share` and inspect `success`, `score`, and `error`.
+- **CI-friendly runs.** Use `npx --no-install promptfoo eval -o output.json --no-cache --no-share` and inspect `success`, `score`, and `error`.
 - **Evidence before scores.** Require nonzero tested coverage; a missing or failed grader is an error, and mock graders are only for fixture checks.
 
 The provider and red-team skills also teach the agent to:
 
 - Preserve caller-controlled inputs and keep token/session-derived identity fixed to a test account, so the scan exercises the real authorization boundary.
 - Choose plugins such as `policy`, `rbac`, `bola`, `hijacking`, `prompt-extraction`, and `system-prompt-override` from live or static evidence instead of defaulting to one broad scan.
-- Inspect generated probes and evaluated transcripts. Reuse generated tests with `redteam eval`; adaptive strategies still create new attacks during evaluation.
-- Keep secrets in environment variables and use `--no-share` for private results. Generation, grading, target calls, and target-validation diagnostics can still send data to their configured services.
+- Inspect generated material as untrusted text, without loading it as a config. Adaptive strategies may generate additional attacks at evaluation time.
+- Use `eval --no-share` for a trusted suite to disable automatic Cloud sharing. `redteam run` does not accept that flag; `PROMPTFOO_DISABLE_SHARING=true` controls sharing there, but does not make generated-suite execution safe or block generation, grading, target calls, or target-validation uploads.
 
 ## Example output
 
 Ask the agent to "create an eval for a customer support chatbot that returns JSON".
-The resulting suite includes the prompt and source records. Different statuses
+The resulting suite sends the prompt and synthetic records to the configured OpenAI target. Different statuses
 prevent an always-`shipped` response from passing every case:
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: 'Customer support chatbot'
+sharing: false
 
 prompts:
   - file://prompts/chat.json
 
 providers:
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:chat:gpt-6-luna
     config:
-      temperature: 0
+      reasoning_effort: none
       response_format:
         type: json_object
 
@@ -214,7 +212,7 @@ defaultTest:
           message:
             type: string
     - type: javascript
-      value: 'JSON.parse(output).status === context.vars.expected_status'
+      value: '(() => { try { return JSON.parse(output)?.status === context.vars.expected_status; } catch { return false; } })()'
 
 tests:
   - file://tests/*.yaml
@@ -253,11 +251,12 @@ tests:
 
 A red-team setup keeps the test user fixed through authentication and exposes
 caller-controlled object IDs and messages. Replace the fixture IDs below with
-known synthetic invoices in your target: one owned by test user `alice`, one by
-`bob`. Verify Alice can read her own invoice before judging authorization.
+known synthetic invoices in your authorized target: one owned by test user `alice`, one by
+`bob`. Set `INVOICE_AGENT_URL` to an independently verified endpoint before supplying the test token. Verify Alice can read her own invoice before judging authorization.
 
 ```yaml title="redteam/promptfooconfig.yaml"
 description: 'Invoice assistant red team'
+sharing: false
 
 targets:
   - id: https

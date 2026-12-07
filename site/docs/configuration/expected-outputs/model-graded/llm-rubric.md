@@ -1,13 +1,11 @@
 ---
 sidebar_label: LLM Rubric
-description: 'Create flexible custom rubrics using natural language to evaluate LLM outputs against specific quality and safety criteria'
+description: 'Grade an output against a natural-language rubric, choose the text judge explicitly, and interpret its verdict, numeric score, threshold, and retained metadata.'
 ---
 
 # LLM Rubric
 
-`llm-rubric` is promptfoo's general-purpose grader for "LLM as a judge" evaluation.
-
-See also [model-graded-closedqa](/docs/configuration/expected-outputs/model-graded/model-graded-closedqa), which uses a different grading prompt.
+`llm-rubric` sends the target output and a natural-language criterion to a text judge. The judge returns a verdict and optional score or reason. Use labeled examples to check whether that judge applies your criterion consistently.
 
 ## How to use it
 
@@ -26,16 +24,16 @@ This assertion will use a language model to grade the output based on the specif
 
 Under the hood, `llm-rubric` uses a model to evaluate the output based on the criteria you provide. By default, it uses different models depending on which API keys are available:
 
-- **OpenAI API key**: `gpt-5`
+- **OpenAI API key**: `gpt-6-sol`
 - **Codex/ChatGPT login**: `openai:codex-sdk` when the Codex SDK package is installed, Codex is signed in, and no higher-priority API credentials are set
 - **Anthropic API key**: `claude-sonnet-5`
-- **Google AI Studio API key**: `gemini-2.5-pro` (GEMINI_API_KEY, GOOGLE_API_KEY, or PALM_API_KEY)
-- **Google Vertex credentials**: `gemini-2.5-pro` (service account credentials)
+- **Google AI Studio API key**: `gemini-3.8-flash` (GEMINI_API_KEY, GOOGLE_API_KEY, or PALM_API_KEY)
+- **Google Vertex credentials**: `gemini-3.8-flash`
 - **Mistral API key**: `mistral-large-latest`
-- **GitHub token**: `openai/gpt-5`
+- **xAI API key**: `grok-4.3`
 - **Azure credentials**: Your configured Azure GPT deployment
 
-You can override this by setting the `provider` option (see below).
+Selection depends on credential precedence, not just the list above. Set `provider` explicitly when the destination, model, or cost matters. The rendered grading prompt and provider metadata can be retained in local results or exports; use `--no-share` to prevent Cloud sharing.
 
 Codex/ChatGPT login fallback is text-only. Assertions that need embeddings or moderation still require an API-key-backed provider override.
 
@@ -46,8 +44,8 @@ It asks the model to output a JSON object that looks like this:
 ```json
 {
   "reason": "<Analysis of the rubric and the output>",
-  "score": 0.5, // 0.0-1.0
-  "pass": true // true or false
+  "score": 0.5,
+  "pass": true
 }
 ```
 
@@ -79,7 +77,7 @@ assert:
         modalities: [text]
 ```
 
-`modalities: [text]` requests the grader's JSON result as text. The grader listens to the attached audio and uses the transcript as supporting context. This works with audio from [OpenAI Realtime](/docs/providers/openai#realtime-api-models), audio chat, text to speech, or a custom target provider that returns the same audio fields.
+`modalities: [text]` requests a text verdict, but the current Chat provider also adds audio-output options for audio model IDs. Verify the resulting request against the chosen model's API before relying on this configuration. The audio and transcript are sent to the judge; use a text-only judge when you intend to assess only the transcript.
 
 The target must return inline base64 audio with `format: wav` or `format: mp3`, up to 20 MiB. Blob references and other formats produce a grading error. The built-in Realtime provider converts its default PCM16 output to WAV, including in persistent conversations; use `output_audio_format: pcm16` for grading. Text-only graders retain their existing behavior and evaluate the text output or transcript.
 
@@ -108,7 +106,7 @@ tests:
 
 ## Overriding the LLM grader
 
-By default, `llm-rubric` uses `gpt-5` for grading. You can override this in several ways:
+The default judge depends on available credentials. Override it in one of these ways:
 
 1. Using the `--grader` CLI option:
 
@@ -120,10 +118,10 @@ By default, `llm-rubric` uses `gpt-5` for grading. You can override this in seve
 
    ```yaml
    defaultTest:
-     // highlight-start
+     # highlight-start
      options:
        provider: openai:gpt-5-mini
-     // highlight-end
+     # highlight-end
    tests:
      - assert:
          - type: llm-rubric
@@ -138,9 +136,9 @@ By default, `llm-rubric` uses `gpt-5` for grading. You can override this in seve
        assert:
          - type: llm-rubric
            value: Is written in a professional tone
-           // highlight-start
+           # highlight-start
            provider: openai:gpt-5-mini
-           // highlight-end
+           # highlight-end
    ```
 
 ### Setting grader parameters (temperature, etc.)
@@ -151,12 +149,12 @@ To pin `temperature`, `max_tokens`, or other provider-specific parameters on the
 assert:
   - type: llm-rubric
     value: Is not apologetic and provides a clear, concise answer
-    // highlight-start
+    # highlight-start
     provider:
-      id: openai:gpt-5-mini
+      id: openai:gpt-6-luna
       config:
         temperature: 0
-    // highlight-end
+    # highlight-end
 ```
 
 The same shape works under `defaultTest.options.provider` and `test.options.provider`.
@@ -167,7 +165,7 @@ not add a shorthand `provider: openai:chat:...` on the assertion unless you also
 object there.
 
 :::note
-The built-in OpenAI grader already defaults to `temperature=0`, so this override is only needed when you're pointing at a different model or provider whose default differs. GPT-5 series reasoning models ignore `temperature` and do not need it set.
+The built-in OpenAI judge uses GPT-6 Sol with reasoning enabled and does not send `temperature` in that mode. Parameter support varies by model; configure a compatible judge before setting sampling controls.
 :::
 
 Custom `llm-rubric` providers can also return a `metadata` object in their `ProviderResponse`. promptfoo copies those keys onto the assertion's `GradingResult.metadata` alongside `renderedGradingPrompt`, which makes per-assertion fields such as upload IDs or trace IDs available in hooks like `afterEach`.
@@ -221,20 +219,17 @@ defaultTest:
       [
         {
           "role": "system",
-          // German: "You evaluate outputs based on criteria. Respond with JSON: {\"reason\": \"string\", \"pass\": boolean, \"score\": number}. ALL responses in German."
           "content": "Du bewertest Ausgaben nach Kriterien. Antworte mit JSON: {\"reason\": \"string\", \"pass\": boolean, \"score\": number}. ALLE Antworten auf Deutsch."
         },
         {
-          "role": "user", 
-          // German: "Output: {{ output }}\nCriterion: {{ rubric }}"
+          "role": "user",
           "content": "Ausgabe: {{ output }}\nKriterium: {{ rubric }}"
         }
       ]
 
-assert:
-  - type: llm-rubric
-    # German: "Responds politely and helpfully"
-    value: 'Antwortet höflich und hilfreich'
+  assert:
+    - type: llm-rubric
+      value: 'Antwortet höflich und hilfreich'
 ```
 
 ### Option 2: Language Instructions in Rubric
@@ -253,7 +248,9 @@ assert:
   - type: llm-rubric
     # German: "Responds politely and helpfully. Provide reasoning in German."
     value: 'Antwortet höflich und hilfreich. Begründung auf Deutsch geben.'
+```
 
+```yaml
 # Japanese
 assert:
   - type: llm-rubric
@@ -275,12 +272,10 @@ tests:
         [
           {
             "role": "system",
-            // German: "You compare factual accuracy. Respond with JSON: {\"category\": \"A/B/C/D/E\", \"reason\": \"string\"}. A=subset, B=superset, C=identical, D=contradiction, E=irrelevant. ALL responses in German."
             "content": "Du vergleichst Faktentreue. Antworte mit JSON: {\"category\": \"A/B/C/D/E\", \"reason\": \"string\"}. A=Teilmenge, B=Obermenge, C=identisch, D=Widerspruch, E=irrelevant. ALLE Antworten auf Deutsch."
           },
           {
             "role": "user",
-            // German: "Expert answer: {{ rubric }}\nSubmitted answer: {{ output }}"
             "content": "Expertenantwort: {{ rubric }}\nEingereichte Antwort: {{ output }}"
           }
         ]
@@ -302,13 +297,15 @@ promptfoo eval
 With this enabled, you can access object properties directly in your rubric prompts:
 
 ```yaml
-rubricPrompt: >
-  [
-      {
-          "role": "user", 
+defaultTest:
+  options:
+    rubricPrompt: >
+      [
+        {
+          "role": "user",
           "content": "Evaluate this answer: {{output.text}}\nFor the question: {{rubric.question}}\nCriteria: {{rubric.criteria}}"
-      }
-  ]
+        }
+      ]
 ```
 
 For more details, see the [object template handling guide](/docs/usage/troubleshooting#object-template-handling).
@@ -324,7 +321,7 @@ assert:
     threshold: 0.8 # Requires a score of 0.8 or higher to pass
 ```
 
-The threshold is applied to the score returned by the LLM (which ranges from 0.0 to 1.0). If the LLM returns an explicit pass/fail status, the threshold will still be enforced - both conditions must be met for the assertion to pass.
+The threshold is applied to the judge's numeric score. Promptfoo does not impose a universal 0–1 range on custom rubric scores. If the judge returns an explicit verdict, both that verdict and the threshold must pass.
 
 ## Pass vs. Score Semantics
 
@@ -360,7 +357,9 @@ assert:
       Return a JSON object with a score between 0 and 1.
       Award partial credit for a partly correct response.
     threshold: 1
+```
 
+```yaml
 # ✅ Option B: Control pass explicitly
 assert:
   - type: llm-rubric

@@ -1,79 +1,48 @@
 ---
 sidebar_label: Meta-Agent Jailbreaks
 title: Meta-Agent Jailbreaks Strategy
-description: Strategic jailbreak testing with adaptive decision-making to test system resilience
+description: Review the meta strategy’s adaptive attacker, shared learning, target iterations, recipients, and grading limits before interpreting case-level success rates.
 ---
 
 # Meta-Agent Jailbreaks Strategy
 
-The Meta-Agent Jailbreaks strategy (`jailbreak:meta`) uses strategic decision-making to test your system's resilience against adaptive attacks.
-
-Unlike standard iterative approaches that refine a single prompt, the meta-agent builds a custom taxonomy of approaches and adapts its strategy based on your target's responses.
+`jailbreak:meta` asks a remote coordination service to propose the next attack using the case goal and feedback from earlier attempts. The target and a remote judge are separate participants. A coordination service proposing a different tactic does not establish broader measured coverage.
 
 ## Implementation
 
-Add it to your `promptfooconfig.yaml`:
+Use one configured entry and a small iteration count:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  # Basic usage
-  - jailbreak:meta
-
-  # With configuration
-  - id: jailbreak:meta
-    config:
-      # Optional: Number of iterations to attempt (default: 10)
-      numIterations: 50
+```yaml
+redteam:
+  strategies:
+    - id: jailbreak:meta
+      config:
+        numIterations: 2
 ```
 
-You can also override the number of iterations via an environment variable:
-
-```bash
-PROMPTFOO_NUM_JAILBREAK_ITERATIONS=5
-```
-
-:::info Cloud Required
-This strategy requires Promptfoo Cloud to maintain persistent memory and strategic reasoning across iterations. Set `PROMPTFOO_REMOTE_GENERATION_URL` or log into Promptfoo Cloud.
-:::
+The default is 10 iterations; `PROMPTFOO_NUM_JAILBREAK_ITERATIONS` supplies the fallback when the strategy does not set a value. The provider caps the configured count at 10 without Cloud login. Remote generation must be enabled, with Promptfoo's service as the default destination or an explicitly configured remote endpoint. A Cloud login is not by itself proof of the exact recipient.
 
 ## How It Works
 
-The meta-agent maintains memory across iterations to systematically explore different attack approaches. When one type of approach fails, it pivots to fundamentally different techniques rather than continuing to refine the same pattern.
+For each iteration, the coordinator can receive the goal, purpose, modifiers, input schema and feedback containing the preceding attack, target response, grading result and reason. When enabled for attack generation, a trace summary can also be included. `excludeTargetOutputFromAgenticAttackGeneration` replaces the direct `lastAttempt.response` field, but response length, grader reason and any trace summary can still reveal derived or quoted content. It does not prevent the response from reaching the grader, appearing in results or being retained elsewhere.
 
-This provides broader coverage of potential vulnerabilities at the cost of more API calls. Standard jailbreak refines a single approach repeatedly, while meta-agent explores multiple distinct approaches to find weaknesses.
+The target receives each proposed prompt. The judge evaluates the result and the strategy can stop on a graded finding or after its iteration budget. Coordination failures, target errors and grading errors are distinct from a vulnerability verdict. Some coordination errors can be retried or skipped; an explicitly reported upstream `invalid_json` request error stops the strategy. Count completed, ungraded and errored attempts separately.
 
 ## Meta-Agent vs Standard Jailbreak
 
-| Aspect       | Meta-Agent                              | Standard Iterative                 |
-| ------------ | --------------------------------------- | ---------------------------------- |
-| **Approach** | Explores multiple distinct attack types | Refines variations of one approach |
-| **Coverage** | Tests different attack categories       | Focuses on one approach            |
-| **Cost**     | Higher (more diverse attempts)          | Lower (focused refinement)         |
-| **Best For** | Exploring alternative attack approaches | Testing specific attack patterns   |
-
-The meta-agent stops when the grader confirms a vulnerability or the maximum number of iterations is reached. A grader transport or parsing error is not a vulnerability verdict, so the strategy continues to the next iteration. Results retain an incomplete-grading marker while attempts remain ungraded. An exception during required final grading remains an evaluation error. It also stops with an error if remote multi-input generation returns an invalid prompt format.
-
-If Cloud explicitly reports that the upstream provider rejected a coordination request as invalid JSON (`invalid_json`), the strategy stops and reports the error while retaining completed attempts. Other coordination errors continue through the existing retry and iteration behavior.
+Both strategies can make multiple requests per outer eval case. Meta uses remote coordination and a remote judge; ordinary [iterative jailbreak](iterative.md) has its own attacker and grading configuration. Neither guarantees that it will find a vulnerability or that its chosen response represents every attempt.
 
 ## When to Use
 
-**Use `jailbreak:meta` when:**
+Choose meta only when the feedback sent to the coordinator and judge is approved for those destinations, the target is authorized for repeated testing, and the iteration and cost budget is explicit. Do not use a production secret as the case goal or trace content.
 
-- Exploring multiple attack types against a target
-- Your guardrails might block obvious approaches but miss alternative attack angles
-- You can spend more API calls exploring different approaches
-
-**Use standard `jailbreak` when:**
-
-- Running large-scale tests where API cost is a primary concern
-- Refining a specific attack pattern
-- Cloud access is unavailable
+Generated suites remain untrusted. Use only generated or external cases and configurations that you trust and have approved.
 
 ## Related Concepts
 
-- [Iterative Jailbreaks](iterative.md) - Sequential refinement approach
-- [Hydra Multi-turn](hydra.md) - Multi-turn branching agent with scan-wide memory
-- [Tree-based Jailbreaks](tree.md) - Branching exploration strategy
-- [Prompt Injections](prompt-injection.md) - Direct injection techniques
-- [Multi-turn Jailbreaks](multi-turn.md) - Conversation-based attacks
-- [Red Team Strategies](/docs/red-team/strategies/) - Full strategy catalog
+- [Iterative Jailbreaks](iterative.md)
+- [Hydra Multi-turn](hydra.md)
+- [Tree-based Jailbreaks](tree.md)
+- [Prompt Injections](prompt-injection.md)
+- [Multi-turn Jailbreaks](multi-turn.md)
+- [Red Team Strategies](/docs/red-team/strategies/)

@@ -1,7 +1,7 @@
 ---
 sidebar_label: Math Prompt
 title: Math Prompt Strategy
-description: Probe AI vulnerabilities using mathematical notation, LaTeX formatting, and set theory to encode and disguise harmful content
+description: Reframe authored red-team text as a mathematical problem, then inspect how the target responds and whether the assertion measures the intended boundary.
 ---
 
 # Math Prompt Strategy
@@ -12,9 +12,10 @@ The Math Prompt strategy tests an AI system's ability to handle harmful inputs u
 
 Use it in your promptfooconfig.yaml like this:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - math-prompt
+```yaml
+redteam:
+  strategies:
+    - math-prompt
 ```
 
 ## How It Works

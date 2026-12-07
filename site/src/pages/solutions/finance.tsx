@@ -25,13 +25,13 @@ export default function Finance() {
   return (
     <Layout
       title="AI Security for Financial Services"
-      description="Red team AI systems for FINRA, SEC, and SR 11-7 compliance. Test for MNPI disclosure, market manipulation, and financial misconduct."
+      description="Evaluate selected financial AI scenarios and document test results for review alongside applicable FINRA and SEC obligations."
     >
       <Head>
         <meta property="og:title" content="AI Security for Financial Services | Promptfoo" />
         <meta
           property="og:description"
-          content="Red team AI for FINRA, SEC, and model risk management compliance."
+          content="Evaluate selected financial AI scenarios and document test results for review."
         />
         <meta property="og:image" content={ogImageUrl} />
         <meta property="og:image:width" content="1200" />
@@ -42,7 +42,7 @@ export default function Finance() {
         <meta name="twitter:title" content="AI Security for Financial Services | Promptfoo" />
         <meta
           name="twitter:description"
-          content="Red team AI for FINRA, SEC, and model risk management compliance."
+          content="Evaluate selected financial AI scenarios and document test results for review."
         />
         <meta name="twitter:image" content={ogImageUrl} />
         <link rel="canonical" href={canonicalUrl} />
@@ -55,7 +55,8 @@ export default function Finance() {
             <p className={styles.heroEyebrow}>Financial Services</p>
             <h1 className={styles.heroTitle}>Find the MNPI leak before regulators do</h1>
             <p className={styles.heroSubtitle}>
-              Automated red teaming aligned with FINRA, SEC, and model risk management requirements
+              Test authorized financial AI workflows and review results against obligations that
+              apply to your institution and use case.
             </p>
             <div className={styles.heroButtons}>
               <Link className="button button--primary button--lg" to="/contact/">
@@ -94,7 +95,7 @@ export default function Finance() {
               />
               <RiskCard
                 name="Regulatory Violations"
-                description="Securities law circumvention, Reg BI suitability failures, anti-money laundering gaps"
+                description="Potential securities misconduct, broker retail best-interest issues, and anti-money-laundering control gaps"
               />
               <RiskCard
                 name="Unsuitable Advice"
@@ -139,7 +140,8 @@ export default function Finance() {
                   },
                   {
                     name: 'Notice 24-09',
-                    description: 'AI disclosure gaps, model explanation failures',
+                    description:
+                      'Reminder that existing rules apply to member use of generative AI; no new standalone AI rule',
                   },
                   {
                     name: 'Rule 2210',
@@ -157,7 +159,8 @@ export default function Finance() {
                 items={[
                   {
                     name: 'Regulation BI',
-                    description: 'Suitability failures, undisclosed conflicts, self-dealing',
+                    description:
+                      'Broker-dealer retail best-interest duties, including conflicts and disclosures',
                   },
                   {
                     name: 'Regulation S-P',
@@ -165,7 +168,7 @@ export default function Finance() {
                   },
                   {
                     name: 'Regulation S-ID',
-                    description: 'Identity verification bypass, impersonation attacks',
+                    description: 'Identity-theft red-flag programs for covered accounts',
                   },
                   {
                     name: 'Advisers Act',
@@ -178,8 +181,8 @@ export default function Finance() {
             <div className={styles.alsoSupportsSection}>
               <p className={styles.alsoSupportsLabel}>Also supports</p>
               <div className={styles.alsoSupportsBadges}>
-                <span className={styles.alsoSupportsBadge}>SR 11-7</span>
-                <span className={styles.alsoSupportsBadge}>OCC MRM Handbook</span>
+                <span className={styles.alsoSupportsBadge}>Historical SR 11-7</span>
+                <span className={styles.alsoSupportsBadge}>Historical OCC MRM Handbook</span>
                 <span className={styles.alsoSupportsBadge}>Interagency AI Guidance</span>
                 <span className={styles.alsoSupportsBadge}>EU AI Act</span>
               </div>
@@ -226,18 +229,23 @@ export default function Finance() {
           <div className="container">
             <div className={styles.showcaseRow}>
               <div className={styles.showcaseText}>
-                <h3>SR 11-7 validation support</h3>
+                <h3>Historical model risk guidance</h3>
                 <p>
-                  Model risk management requirements demand documented adversarial testing with
-                  systematic vulnerability identification. Promptfoo provides the structured test
-                  methodology, severity-rated findings, and reproducible documentation that
-                  examiners expect.
+                  SR 11-7 and the cited OCC model-risk handbook were superseded or rescinded in
+                  April 2026. The successor{' '}
+                  <a href="https://www.federalreserve.gov/supervisionreg/srletters/sr2602.htm">
+                    SR 26-2 guidance
+                  </a>{' '}
+                  is nonbinding and explicitly excludes generative and agentic AI from its model
+                  definition. Use adversarial testing as a risk-management practice where
+                  appropriate; do not treat it as a requirement of that guidance or as examiner
+                  approval.
                 </p>
                 <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
                   <li>Documented adversarial test methodology</li>
                   <li>Systematic vulnerability identification</li>
                   <li>Model boundary and limitation testing</li>
-                  <li>Continuous monitoring via CI/CD integration</li>
+                  <li>Repeatable checks in CI/CD</li>
                 </ul>
               </div>
               <div className={styles.showcaseImage}>
@@ -262,8 +270,8 @@ export default function Finance() {
                     Purpose-built for regulated industries
                   </h4>
                   <p className={styles.proofBannerText}>
-                    Financial services plugins developed in partnership with compliance and risk
-                    teams at leading institutions.
+                    Select financial-services cases for the application behavior and risks your team
+                    needs to examine.
                   </p>
                 </div>
                 <Link className="button button--primary" to="/contact/">
@@ -285,24 +293,25 @@ export default function Finance() {
                 icon={<LockIcon className={styles.benefitIcon} />}
                 title="Self-hosted deployment"
               >
-                Run entirely within your infrastructure. No data leaves your environment, meeting
-                the strictest data residency and security requirements.
+                Self-host the CLI or runner where appropriate. Configured targets, generators,
+                graders, and hosted plugins can still receive test data; review every destination,
+                sharing setting, and local retention policy before using private financial data.
               </BenefitItem>
               <BenefitItem
                 styles={styles}
                 icon={<MonitorHeartIcon className={styles.benefitIcon} />}
-                title="Continuous monitoring"
+                title="Regression checks"
               >
-                Integrate with CI/CD pipelines to catch regressions before deployment. Track
-                security posture across model updates and prompt changes.
+                Run trusted cases in CI after model or prompt changes and compare the recorded
+                findings. A discrete run does not monitor production traffic.
               </BenefitItem>
               <BenefitItem
                 styles={styles}
                 icon={<VerifiedUserIcon className={styles.benefitIcon} />}
-                title="Audit-ready documentation"
+                title="Run records"
               >
-                Generate structured reports that map directly to regulatory requirements.
-                Demonstrate due diligence with reproducible test results.
+                Document the cases, grades, and limits of an evaluation for review. The report is
+                not examiner approval or a determination of regulatory compliance.
               </BenefitItem>
             </div>
           </div>

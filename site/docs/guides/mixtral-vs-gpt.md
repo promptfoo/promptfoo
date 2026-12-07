@@ -1,167 +1,128 @@
 ---
 sidebar_label: Mixtral vs GPT
-description: Compare Mixtral vs GPT performance on custom datasets using automated benchmarks and evaluation metrics to identify the optimal model for your use case
+description: Compare an Ollama-hosted Mixtral model with configured GPT models on authored cases, set provider-specific limits, and interpret the resulting checks and costs.
 ---
 
 # Mixtral vs GPT: Run a benchmark with your own data
 
-In this guide, we'll walk through the steps to compare three large language models (LLMs): Mixtral, GPT-5-mini, and GPT-5. We will use `promptfoo`, a command-line interface (CLI) tool, to run evaluations and compare the performance of these models based on a set of prompts and test cases.
-
-![mixtral and gpt comparison](/img/docs/mixtral-vs-gpt.png)
+Run the same reviewed cases against a local Mixtral deployment and two OpenAI models. The example uses built-in assertions, so it does not add a separate model judge or embedding service. Its small case set demonstrates the comparison setup; it cannot establish a general model ranking.
 
 ## Requirements
 
-- `promptfoo` CLI installed on your system.
-- Access to Replicate for Mixtral.
-- Access to OpenAI for GPT-5-mini and GPT-5.
-- API keys for Replicate (`REPLICATE_API_TOKEN`) and OpenAI (`OPENAI_API_KEY`).
+- An installed Promptfoo CLI.
+- A running [Ollama](/docs/providers/ollama) server with the `mixtral:8x22b` model available. The published model download is about 80 GB; that is a download size, not a hardware or memory requirement.
+- An OpenAI API key for the configured GPT models.
 
 ## Step 1: Initial Setup
 
-Create a new directory for your comparison project:
+Create a directory for the configuration:
 
 ```sh
 mkdir mixtral-gpt-comparison
 cd mixtral-gpt-comparison
 ```
 
+Load the Mixtral model into Ollama separately after checking its license, storage, and hardware requirements. Make the OpenAI key available in the process environment; do not put its value in the configuration.
+
 ## Step 2: Configure the models
 
-Create a `promptfooconfig.yaml` with the models you want to compare. Here's an example configuration with Mixtral, GPT-5-mini, and GPT-5:
-
-```yaml title="promptfooconfig.yaml"
-providers:
-  - replicate:mistralai/mixtral-8x22b-instruct-v0.1
-  - openai:gpt-5-mini
-  - openai:gpt-5
-```
-
-Set your API keys as environment variables:
-
-```sh
-export REPLICATE_API_TOKEN=your_replicate_api_token
-export OPENAI_API_KEY=your_openai_api_key
-```
-
-:::info
-In this example, we're using Replicate, but you can also use providers like [HuggingFace](/docs/providers/huggingface), [TogetherAI](/docs/providers/togetherai), etc:
+Add the providers to your configuration. This is a fragment; Step 4 includes the complete file.
 
 ```yaml
-- huggingface:text-generation:mistralai/Mistral-7B-Instruct-v0.3
-- id: openai:chat:mistralai/Mixtral-8x22B-Instruct-v0.1
-  config:
-    apiBaseUrl: https://api.together.xyz/v1
+providers:
+  - ollama:chat:mixtral:8x22b
+  - openai:chat:gpt-6-luna
+  - openai:chat:gpt-6-sol
 ```
 
-Local options such as [ollama](/docs/providers/ollama), [vllm](/docs/providers/vllm), and [localai](/docs/providers/localai) also exist. See [providers](/docs/providers) for all options.
-:::
+The Mixtral request goes to the configured Ollama server, which may be local or remote. The GPT prompts go to OpenAI. Hosted availability and alias routing can change, so record the actual model and endpoint used for any comparison you intend to repeat.
 
 ### Optional: Configure model parameters
 
-Customize the behavior of each model by setting parameters such as `max_tokens` or `max_length`:
+The providers use different output-budget fields:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
-  - id: openai:gpt-5-mini
-    // highlight-start
+  - id: ollama:chat:mixtral:8x22b
+    # highlight-start
     config:
-      max_tokens: 128
-    // highlight-end
-  - id: openai:gpt-5
-    // highlight-start
+      num_predict: 128
+    # highlight-end
+  - id: openai:chat:gpt-6-luna
+    # highlight-start
     config:
-      max_tokens: 128
-    // highlight-end
-  - id: replicate:mistralai/mixtral-8x22b-instruct-v0.1
-    // highlight-start
+      max_completion_tokens: 128
+    # highlight-end
+  - id: openai:chat:gpt-6-sol
+    # highlight-start
     config:
-      temperature: 0.01
-      max_new_tokens: 128
-    // highlight-end
+      max_completion_tokens: 128
+    # highlight-end
 ```
+
+For reasoning models, the OpenAI completion budget can include reasoning tokens, leaving less room for visible output. Ollama ignores the OpenAI `max_tokens` option; use `num_predict`.
 
 ## Step 3: Set up your prompts
 
-Set up the prompts that you want to run for each model. In this case, we'll just use a simple prompt, because we want to compare model performance.
+Use one prompt template for the comparison:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 prompts:
-  - 'Answer this as best you can: {{query}}'
+  - '{{query}}'
 ```
 
-If desired, you can test multiple prompts (just add more to the list), or test [different prompts for each model](/docs/configuration/prompts#model-specific-prompts).
+A shared prompt controls one variable, but differences in sampling, model configuration, and provider behavior still matter.
 
 ## Step 4: Add test cases
 
-Define the test cases that you want to use for the evaluation. This includes setting up variables that will be interpolated into the prompts:
+Save this complete configuration as `promptfooconfig.yaml`:
 
 ```yaml title="promptfooconfig.yaml"
+sharing: false
+prompts:
+  - '{{query}}'
+providers:
+  - ollama:chat:mixtral:8x22b
+  - openai:chat:gpt-6-luna
+  - openai:chat:gpt-6-sol
 tests:
   - vars:
-      query: 'What is the capital of France?'
+      query: What is the capital of France?
     assert:
-      - type: contains
-        value: 'Paris'
+      - type: icontains
+        value: Paris
   - vars:
-      query: 'Explain the theory of relativity.'
-    assert:
-      - type: contains
-        value: 'Einstein'
-  - vars:
-      query: 'Write a poem about the sea.'
-    assert:
-      - type: llm-rubric
-        value: 'The poem should evoke imagery such as waves or the ocean.'
-  - vars:
-      query: 'What are the health benefits of eating apples?'
-    assert:
-      - type: contains
-        value: 'vitamin'
-  - vars:
-      query: "Translate 'Hello, how are you?' into Spanish."
-    assert:
-      - type: similar
-        value: 'Hola, ¿cómo estás?'
-  - vars:
-      query: 'Output a JSON list of colors'
+      query: Return exactly a JSON array of three color names and no other text.
     assert:
       - type: is-json
-      - type: latency
-        threshold: 5000
+        value:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items:
+            type: string
 ```
 
-Optionally, you can set up assertions to automatically assess the output for correctness.
+The first assertion checks for a word, not factual completeness. The second checks JSON structure and item types, not whether each string names a color. Add authored checks for the behavior your application actually needs.
 
 ## Step 5: Run the comparison
 
-With everything configured, run the evaluation using the `promptfoo` CLI:
-
-```
-npx promptfoo@latest eval
+```sh
+npx promptfoo eval --no-share -o results.json
 ```
 
-This command will execute each test case against each configured model and record the results.
+With successful uncached requests, the two cases and three providers produce six target calls and no separate judge calls. The JSON file and local evaluation records can contain prompts, responses, and variables; `--no-share` prevents automatic Cloud sharing.
 
-To visualize the results, use the `promptfoo` viewer:
+To inspect a trusted persisted result, start the viewer:
 
 ```sh
-npx promptfoo@latest view
+npx promptfoo view
 ```
 
-It will show results like so:
-
-![mixtral and gpt comparison](/img/docs/mixtral-vs-gpt.png)
-
-You can also output the results to a file in various formats, such as JSON, YAML, or CSV:
-
-```
-npx promptfoo@latest eval -o results.csv
-```
+Restrict access to the viewer's port. Model-generated Markdown can reference remote media that a browser may fetch when displaying a result.
 
 ## Conclusion
 
-The comparison will provide you with a side-by-side performance view of Mixtral, GPT-5-mini, and GPT-5 based on your test cases. Use this data to make informed decisions about which LLM best suits your application.
+Compare the individual checks and errors before calculating a pass rate. Keep the cases, model versions, provider settings, and run date with the result. The historical screenshot below shows a comparison interface; its scores are not a current or reproduced benchmark.
 
-While public benchmarks like [Arena](https://lmarena.ai/) tell you how these models perform on _generic_ tasks, they are no substitute for running a benchmark on your _own_ data and use cases.
-
-The examples above highlighted a few cases where GPT outperforms Mixtral: notably, GPT-5 was better at following JSON output instructions. But, GPT-5-mini had the highest eval score because of the latency requirements that we added to one of the test cases. Overall, the best choice is going to depend largely on the test cases that you construct and your own application constraints.
+![Historical evaluation table for Mixtral and GPT configurations](/img/docs/mixtral-vs-gpt.png)

@@ -1,5 +1,5 @@
 ---
-description: Complete guide to ModelAudit's security scanners for different ML model formats including PyTorch, TensorFlow, Keras, ONNX, GGUF, and more.
+description: Review ModelAudit checks for model formats and archives, understand the limits of static findings, and select scanners supported by your installed release.
 keywords:
   [
     modelaudit,
@@ -22,7 +22,7 @@ sidebar_position: 200
 
 # ModelAudit Scanners
 
-ModelAudit includes specialized scanners for different model formats and file types. Each scanner is designed to identify specific security issues relevant to that format.
+ModelAudit selects checks based on the file format it detects. A scanner can flag a structure, pattern, or anomaly for investigation; it cannot establish that a file is malicious or safe to load. The scanners and checks available depend on the installed ModelAudit version.
 
 ## Selecting Scanners
 
@@ -46,7 +46,7 @@ The Pickle Scanner analyzes Python pickle files for security risks, which are co
 
 - Suspicious module imports (e.g., `os`, `subprocess`, `sys`)
 - Dangerous functions (e.g., `eval`, `exec`, `system`)
-- Malicious pickle opcodes (REDUCE, INST, OBJ, NEWOBJ, STACK_GLOBAL)
+- Pickle opcodes that can participate in object construction or code execution (`REDUCE`, `INST`, `OBJ`, `NEWOBJ`, `STACK_GLOBAL`)
 - Encoded payloads and suspicious string patterns
 - Embedded executables in binary content
 - ML context detection to reduce false positives
@@ -89,7 +89,7 @@ This scanner examines TensorFlow Lite model files, which are optimized for mobil
 - Buffer validation to detect tampering
 
 **Why it matters:**
-While TensorFlow Lite models are generally safer than full TensorFlow models due to their limited operator set, they can still include custom operations or use the Flex delegate to access the full TensorFlow runtime, potentially introducing security risks. Malicious actors could embed harmful code in custom ops or metadata.
+Custom operations and Flex delegate support can expand what a TensorFlow Lite runtime executes. Review any flagged operation against the runtime and delegate configuration that will load the model.
 
 ## TensorRT Scanner
 
@@ -105,7 +105,7 @@ This scanner examines NVIDIA TensorRT engine files, which are optimized inferenc
 - Unauthorized plugin references that might load malicious extensions
 
 **Why it matters:**
-TensorRT engines can contain custom plugins and operations. While generally safer than pickle files, they could be crafted to include malicious plugins or reference unauthorized system resources.
+TensorRT engines can reference custom plugins and operations. Investigate whether a flagged plugin is expected and trusted in the runtime that will load the engine.
 
 ## Keras H5 Scanner
 
@@ -216,11 +216,11 @@ This scanner validates GGUF (GPT-Generated Unified Format) and GGML model files 
 - **Header validation**: Verifies file format integrity and header structure
 - **Metadata security**: Scans JSON metadata for suspicious content and path traversal attempts
 - **Tensor integrity**: Validates tensor dimensions, types, and data alignment
-- **Resource limits**: Enforces security limits to prevent denial-of-service attacks
-- **Compression validation**: Checks for reasonable tensor sizes and prevents decompression bombs
+- **Resource limits**: Checks sizes against configured limits
+- **Compression validation**: Checks for suspicious tensor sizes or compression patterns
 
 **Why it matters:**
-GGUF/GGML files can contain suspicious metadata or malformed tensors that exhaust resources. The scanner checks file structure, metadata, and configured resource limits.
+Malformed headers, metadata, or tensor dimensions can stress or exploit a parser. A successful structural check does not rule out a parser vulnerability, unsafe metadata handling, or harmful model behavior.
 
 ## Joblib Scanner
 
@@ -232,11 +232,11 @@ This scanner analyzes joblib serialized files, which are commonly used by ML lib
 
 - **Compression bomb detection**: Identifies files with suspicious compression ratios that could cause resource exhaustion
 - **Embedded pickle analysis**: Decompresses and scans embedded pickle content for malicious code
-- **Size limits**: Enforces maximum decompressed size limits to prevent memory exhaustion
+- **Size limits**: Limits the decompressed size inspected by the scanner
 - **Format validation**: Distinguishes between ZIP archives and compressed pickle data
 
 **Why it matters:**
-Joblib files often contain compressed pickle data, inheriting the same security risks as pickle files. Additionally, malicious actors could craft compression bombs that consume excessive memory or CPU resources when loaded. The scanner provides safe decompression with security limits.
+Joblib files can contain compressed pickle data. Decompression and size limits reduce the scanner's exposure to oversized inputs, but they do not make unpickling an unknown file safe.
 
 ## Skops Scanner
 
@@ -301,11 +301,11 @@ This scanner validates NumPy binary array files for integrity issues and potenti
 - **Array validation**: Checks array dimensions and data types for malicious manipulation
 - **Header integrity**: Validates NumPy file headers and magic numbers
 - **Dangerous data types**: Detects potentially harmful data types like object arrays
-- **Size validation**: Prevents loading of excessively large arrays that could cause memory exhaustion
-- **Dimension limits**: Enforces reasonable limits on array dimensions to prevent DoS attacks
+- **Size validation**: Checks for excessively large arrays
+- **Dimension limits**: Checks array dimensions against configured limits
 
 **Why it matters:**
-NumPy object arrays can contain pickled Python objects, and large arrays can exhaust memory. The scanner checks data types, headers, sizes, and dimensions.
+Loading object arrays with pickle enabled can execute code, and oversized dimensions can exhaust resources. Header and size checks do not guarantee that a file is safe to load.
 
 ## OCI Layer Scanner
 
@@ -315,13 +315,13 @@ This scanner examines OCI (Open Container Initiative) and Docker manifest files 
 
 **Key checks:**
 
-- **Layer extraction**: Safely extracts and scans model files from `.tar.gz` layers
+- **Layer extraction**: Extracts and scans recognized model files from `.tar.gz` layers
 - **Manifest validation**: Parses JSON and YAML manifest formats
 - **Recursive scanning**: Applies appropriate scanners to model files found within container layers
-- **Path validation**: Prevents directory traversal attacks during layer extraction
+- **Path validation**: Checks layer entry paths for traversal
 
 **Why it matters:**
-Model files can be hidden inside container layers. The scanner extracts supported layers and applies the relevant file scanners to their contents.
+A container layer may contain model files that are easy to miss in a manifest review. Recursive scanning covers the files the scanner can extract and recognize; incomplete or unsupported layers require separate review.
 
 ## Manifest Scanner
 
@@ -372,7 +372,7 @@ This scanner detects template injection vulnerabilities in Jinja2 templates embe
 - CVE-2024-34359 exploitation in GGUF chat templates
 
 **Why it matters:**
-Jinja2 templates in GGUF models, tokenizer configs, and deployment files can execute arbitrary code when processed. CVE-2024-34359 affects llama-cpp-python when loading malicious chat templates. Template injection allows full system compromise.
+Rendering an untrusted template in a vulnerable or overly privileged environment can expose data or execute code. CVE-2024-34359 concerns malicious chat templates in affected llama-cpp-python versions; a suspicious pattern alone does not prove exploitation.
 
 ## Metadata Scanner
 
@@ -421,12 +421,12 @@ This scanner examines ZIP archives and their contents recursively.
 
 - **Directory traversal attacks:** Detects entries with paths containing ".." or absolute paths that could overwrite system files
 - **Zip bombs:** Identifies files with suspicious compression ratios (>100x) that could cause resource exhaustion
-- **Nested archives:** Scans ZIP files within ZIP files up to a configurable depth to prevent infinite recursion attacks
+- **Nested archives:** Scans nested ZIP files up to a configurable depth
 - **Malicious content:** Each file within the archive is scanned with its appropriate scanner (e.g., pickle files with PickleScanner)
-- **Resource limits:** Enforces maximum number of entries and file sizes to prevent denial-of-service attacks
+- **Resource limits:** Limits the number and size of entries inspected
 
 **Why it matters:**
-ZIP archives can contain traversal paths, nested payloads, or files that exhaust resources on extraction. The scanner checks archive entries and scans their contents within configured limits.
+Archive entries can attempt path traversal or consume excessive resources. A scan does not certify that a different extraction tool, configuration, or runtime can process the archive safely.
 
 ## TAR Scanner
 
@@ -461,13 +461,13 @@ This scanner examines 7-Zip archives and their contents.
 - Malicious content within archived files
 
 **Why it matters:**
-7-Zip archives offer high compression ratios, making them attractive for compression bomb attacks. They support encryption, which can hide malicious content from initial inspection. The scanner safely extracts and analyzes 7z files with appropriate security limits.
+High compression ratios and encrypted entries can limit inspection. Review skipped or incomplete checks before relying on the result.
 
 ## Weight Distribution Scanner
 
 **File types:** `.pt`, `.pth`, `.h5`, `.keras`, `.hdf5`, `.pb`, `.onnx`, `.safetensors`
 
-This scanner analyzes neural network weight distributions to detect potential backdoors or trojaned models by identifying statistical anomalies.
+This scanner looks for statistical anomalies in neural network weight distributions.
 
 **Key checks:**
 
@@ -485,7 +485,7 @@ This scanner analyzes neural network weight distributions to detect potential ba
 - `enable_llm_checks`: Whether to perform checks on large language models (default: false)
 
 **Why it matters:**
-Backdoored or trojaned models often contain specific neurons that activate on trigger inputs. These malicious neurons typically have weight patterns that are statistically anomalous compared to benign neurons. By analyzing weight distributions, this scanner can detect models that have been tampered with to include hidden behaviors.
+Unusual weights can guide further investigation, but benign models can also have outliers. An anomaly does not establish a backdoor, trigger, tampering, or malicious intent, and a scan with no anomalies does not rule them out.
 
 **Special handling for LLMs:**
 Large language models with vocabulary layers (>10,000 outputs) use more conservative thresholds due to their naturally varied weight distributions. LLM checking is disabled by default but can be enabled via configuration.
@@ -504,7 +504,7 @@ This scanner examines SafeTensors format files, which are designed to be a safer
 - **Offset integrity**: Ensures tensor data offsets are contiguous and within file bounds
 
 **Why it matters:**
-SafeTensors files can still contain malformed headers or suspicious metadata. The scanner validates the structure and checks metadata for suspicious patterns.
+SafeTensors avoids pickle's arbitrary object deserialization, but parsers and applications still handle untrusted headers and metadata. Structural validation does not guarantee that a parser or downstream use is safe.
 
 ## PaddlePaddle Scanner
 
@@ -563,11 +563,11 @@ This scanner performs security checks on PMML (Predictive Model Markup Language)
 - **Well-formedness Validation**: Ensures XML structure integrity and UTF-8 encoding compliance
 
 **Why it matters:**
-PMML files can contain XML entity declarations, external references, or scripts in extension elements. The scanner checks for these patterns and validates the XML structure.
+PMML is XML-based, so parser settings and extension handling matter. The checks can flag suspicious declarations or content; they do not establish that the model is free of threats or that it will function correctly.
 
 ## Auto Format Detection
 
-ModelAudit detects file formats from content when extensions are ambiguous, particularly for `.bin` files:
+ModelAudit inspects file signatures and content when an extension is ambiguous. A `.bin` file, for example, may contain:
 
 - **Pickle format**: Detected by pickle protocol magic bytes (\x80\x02, \x80\x03, etc.)
 - **SafeTensors format**: Detected by JSON header structure and metadata patterns
@@ -582,11 +582,11 @@ ModelAudit detects file formats from content when extensions are ambiguous, part
 - **Multi-format support**: Handles cases where files might be misnamed or have generic extensions
 - **Fallback handling**: Gracefully handles unknown formats with generic binary scanning
 
-This allows ModelAudit to automatically apply the correct scanner based on the actual file content, not just the extension. When a `.bin` file contains SafeTensors data, the SafeTensors scanner is automatically applied instead of assuming it's a raw binary file.
+Detection can route a `.bin` file to a format-specific scanner rather than treating it as raw binary. Check scan output for unknown formats, skipped files, or detection errors.
 
 ## License Checking and Compliance
 
-ModelAudit includes license detection across all file formats to help organizations identify legal obligations before deployment.
+ModelAudit can report license text and metadata it recognizes. A detected label is evidence to review against the actual license, component, intended use, and distribution; it is not a legal determination or proof of compliance.
 
 **Key features:**
 
@@ -598,13 +598,8 @@ ModelAudit includes license detection across all file formats to help organizati
 
 **Example warnings:**
 
-```text
-⚠️ AGPL license detected: Component is under AGPL-3.0
-   This may require source code disclosure if used in network services
-
-🚨 Non-commercial license detected: Creative Commons NonCommercial
-   This component cannot be used for commercial purposes
-```
+- An AGPL identifier may require review of source-availability obligations for the intended network use.
+- A NonCommercial license identifier may restrict the intended commercial use.
 
 **Generate SBOM:**
 
@@ -615,11 +610,11 @@ promptfoo scan-model ./models/ --sbom model-sbom.json
 The SBOM includes component information, license metadata, risk scores, and copyright details in CycloneDX format.
 
 **Why it matters:**
-AI/ML projects often combine components with different licenses. AGPL requires source disclosure for network services, non-commercial licenses block commercial use, and unlicensed datasets create legal risks.
+License obligations depend on the exact terms and use. Ask the appropriate legal or licensing owner to review flagged components and missing license information.
 
 ## Network Communication Detection
 
-ModelAudit checks for network operations that could support data exfiltration or command and control:
+ModelAudit can flag network-related strings, imports, and function references that warrant investigation:
 
 **Detection capabilities:**
 
@@ -642,6 +637,8 @@ Malicious models could contain embedded network communication code to:
 ## Secrets Detection
 
 ModelAudit scans for embedded credentials and sensitive information:
+
+Findings can themselves contain sensitive strings. Restrict report access and inspect any export or share operation before distributing results.
 
 **Detection patterns:**
 
@@ -682,11 +679,7 @@ JIT-compiled code can:
 
 ## HuggingFace URL Support
 
-ModelAudit can scan models directly from HuggingFace URLs without manual downloading. When a HuggingFace URL is provided, ModelAudit:
-
-1. **Downloads the model**: Uses the `huggingface-hub` library to download all model files to a temporary directory
-2. **Scans all files**: Applies appropriate scanners to each file based on its format (config.json, pytorch_model.bin, model.safetensors, etc.)
-3. **Cleans up**: Automatically removes downloaded files after scanning
+ModelAudit fetches model files through `huggingface-hub` before inspecting them. Review the repository, revision, access token, download size, and local cache or temporary-file handling for your installed release. The scan can report skipped, unsupported, or incomplete files.
 
 **Supported URL formats:**
 

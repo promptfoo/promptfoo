@@ -5,7 +5,6 @@ import Link from '@docusaurus/Link';
 import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
-import { SITE_CONSTANTS } from '../../constants';
 import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
 import styles from './defcon-2025.module.css';
 
@@ -189,16 +188,16 @@ export default function Defcon2025(): React.ReactElement {
             <h2 className={styles.sectionTitle}>Join the Movement</h2>
             <div className={styles.statsGrid}>
               <div className={styles.stat}>
-                <div className={styles.statNumber}>{`${SITE_CONSTANTS.USER_COUNT_DISPLAY}+`}</div>
-                <div className={styles.statLabel}>Open Source Users</div>
+                <div className={styles.statNumber}>CLI</div>
+                <div className={styles.statLabel}>Open-source project</div>
               </div>
               <div className={styles.stat}>
                 <div className={styles.statNumber}>∞</div>
                 <div className={styles.statLabel}>Drinks Poured</div>
               </div>
               <div className={styles.stat}>
-                <div className={styles.statNumber}>32M+</div>
-                <div className={styles.statLabel}>Security Tests Run</div>
+                <div className={styles.statNumber}>Tests</div>
+                <div className={styles.statLabel}>Configured evals</div>
               </div>
               <div className={styles.stat}>
                 <div className={styles.statNumber}>1</div>

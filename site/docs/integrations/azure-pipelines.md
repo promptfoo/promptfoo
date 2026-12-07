@@ -1,11 +1,11 @@
 ---
 sidebar_label: Azure Pipelines
-description: Integrate promptfoo LLM testing with Azure Pipelines CI/CD using step-by-step setup, environment variables, and matrix testing configurations for automated AI evaluation
+description: Run a trusted Promptfoo eval in Azure Pipelines, gate on its exit status, scope provider credentials, and restrict access to JSON or JUnit reports and caches.
 ---
 
 # Azure Pipelines Integration
 
-This guide demonstrates how to set up promptfoo with Azure Pipelines to run evaluations as part of your CI pipeline.
+Add a Promptfoo eval step to `azure-pipelines.yml` and publish selected JSON or JUnit reports as pipeline artifacts. Provider keys belong in secret pipeline variables; limit which branches and contributors can run jobs that receive them.
 
 ## Prerequisites
 
@@ -48,7 +48,7 @@ steps:
     displayName: 'Install dependencies'
 
   - script: |
-      npx promptfoo eval -o promptfoo-results.json -o promptfoo-results.junit.xml
+      npx promptfoo eval --no-share -o promptfoo-results.json -o promptfoo-results.junit.xml
     displayName: 'Run promptfoo evaluations'
     env:
       OPENAI_API_KEY: $(OPENAI_API_KEY)
@@ -79,17 +79,17 @@ Store your LLM provider API keys as [secret pipeline variables](https://learn.mi
 1. Navigate to your project in Azure DevOps
 2. Go to Pipelines > Your Pipeline > Edit > Variables
 3. Add variables for each provider API key (e.g., `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`)
-4. Mark them as secret to ensure they're not displayed in logs
+4. Mark them as secret, and check that scripts and reports do not print or retain them.
 
 ## Advanced Configuration
 
 ### Fail the Pipeline on Failed Assertions
 
-You can configure the pipeline to fail when promptfoo assertions don't pass by modifying the script step:
+`promptfoo eval` already exits nonzero when the pass rate falls below its configured threshold (100% by default):
 
 ```yaml
 - script: |
-    npx promptfoo eval --fail-on-error -o promptfoo-results.junit.xml
+    npx promptfoo eval --no-share -o promptfoo-results.junit.xml
   displayName: 'Run promptfoo evaluations'
   env:
     OPENAI_API_KEY: $(OPENAI_API_KEY)
@@ -101,7 +101,7 @@ If you want to customize where results are stored:
 
 ```yaml
 - script: |
-    npx promptfoo eval --output-path $(Build.ArtifactStagingDirectory)/promptfoo-results.json
+    npx promptfoo eval --no-share -o $(Build.ArtifactStagingDirectory)/promptfoo-results.json
   displayName: 'Run promptfoo evaluations'
 ```
 
@@ -137,7 +137,7 @@ steps:
     displayName: 'Install dependencies'
 
   - script: |
-      npx promptfoo eval
+      npx promptfoo eval --no-share
     displayName: 'Run promptfoo evaluations'
     condition: |
       and(
@@ -169,7 +169,7 @@ strategy:
 
 steps:
   - script: |
-      npx promptfoo eval --providers "$(PROVIDER)"
+      npx promptfoo eval --no-share --providers "$(PROVIDER)"
     displayName: 'Test with $(PROVIDER)'
     env:
       OPENAI_API_KEY: $(OPENAI_API_KEY)

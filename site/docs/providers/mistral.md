@@ -47,7 +47,7 @@ providers:
       max_tokens: 4000 # Response length limit
 
       # Advanced options
-      random_seed: 42 # Deterministic outputs
+      random_seed: 42 # Seed when supported; does not guarantee identical outputs
       frequency_penalty: 0.1 # Reduce repetition
       presence_penalty: 0.1 # Encourage diversity
       stop: ['END'] # Optional stop sequence(s)
@@ -83,27 +83,7 @@ tests:
 
 ### Authentication Configuration
 
-```yaml
-providers:
-  # Option 1: Environment variable (recommended)
-  - id: mistral:mistral-large-latest
-
-  # Option 2: Direct API key (not recommended for production)
-  - id: mistral:mistral-large-latest
-    config:
-      apiKey: 'your-api-key-here'
-
-  # Option 3: Custom environment variable
-  - id: mistral:mistral-large-latest
-    config:
-      apiKeyEnvar: 'CUSTOM_MISTRAL_KEY'
-
-  # Option 4: Custom endpoint
-  - id: mistral:mistral-large-latest
-    config:
-      apiHost: 'custom-proxy.example.com'
-      apiBaseUrl: 'https://custom-api.example.com/v1'
-```
+Use `MISTRAL_API_KEY` for the verified first-party endpoint. The adapter accepts `apiKeyEnvar`, but a missing selected variable can still fall back to ambient `MISTRAL_API_KEY`; it is not an exclusive destination selector. `apiHost` takes precedence over `apiBaseUrl` when both are set. Do not combine a custom host with an ambient first-party key, and do not put a real key into a configuration that may be stored or shared. A deliberate custom integration requires a dedicated destination credential and independently verified routing/redirect controls.
 
 ### Advanced Model Configuration
 
@@ -132,7 +112,7 @@ providers:
       stop: ['```'] # Stop at code block end
 
   # Current multimodal configuration
-  - id: mistral:mistral-large-2512
+  - id: mistral:mistral-large-latest
     config:
       temperature: 0.5
       max_tokens: 2000
@@ -176,10 +156,9 @@ source of truth for availability and pricing.
 | Model                   | Context | Input Price                    | Output Price | Capabilities             | Best For                               |
 | ----------------------- | ------- | ------------------------------ | ------------ | ------------------------ | -------------------------------------- |
 | `mistral-medium-latest` | 256k    | $1.50/1M                       | $7.50/1M     | Text, vision, reasoning¹ | Agentic and coding-heavy workloads     |
-| `mistral-large-latest`  | 256k    | $0.50/1M                       | $1.50/1M     | Text, vision             | General-purpose multimodal tasks       |
+| `mistral-large-latest`  | 256k    | $0.70/1M                       | $2.10/1M     | Text, vision             | General-purpose multimodal tasks       |
 | `mistral-small-latest`  | 256k    | $0.15/1M                       | $0.60/1M     | Text, vision, reasoning¹ | Hybrid instruct, reasoning, and coding |
 | `codestral-latest`      | 128k    | $0.30/1M                       | $0.90/1M     | Code, FIM                | Code generation and completion         |
-| `labs-leanstral-1-5`    | 256k    | $0 (Public Preview)            | $0           | Text, tools              | Lean 4 proof engineering               |
 | `voxtral-small-2507`    | 32k     | $0.10/1M + $0.004/audio minute | $0.40/1M     | Text, audio              | Audio-aware chat                       |
 | `ministral-14b-latest`  | 256k    | $0.20/1M                       | $0.20/1M     | Text, vision             | Compact multimodal deployments         |
 | `ministral-8b-latest`   | 256k    | $0.15/1M                       | $0.15/1M     | Text, vision             | Efficient on-prem/edge deployments     |
@@ -187,7 +166,7 @@ source of truth for availability and pricing.
 
 ¹ Enable adjustable reasoning with `reasoning_effort: high`.
 
-Leanstral 1.5 is scheduled to retire September 30, 2026. The [Voxtral Small estimate](https://docs.mistral.ai/models/voxtral-small-25-07)
+Leanstral 1.5 retired on September 30, 2026. Codestral is scheduled to retire on December 31, 2026; check the current catalog before new work. The [Voxtral Small estimate](https://docs.mistral.ai/models/voxtral-small-25-07)
 adds $0.004 per audio minute when the API reports `usage.prompt_audio_seconds`, alongside text
 input and output token charges. If audio duration is omitted, only the token subtotal is available.
 Token price overrides apply to the token charges; the reported audio duration is billed separately.
@@ -202,12 +181,12 @@ stable pricing and behavior.
 
 #### Model aliases and snapshots
 
-| Published alias                                                      | Resolves to                               |
-| -------------------------------------------------------------------- | ----------------------------------------- |
-| `mistral-medium-latest`, `mistral-medium-3`, `mistral-medium-3-5`    | `mistral-medium-3-5` (Mistral Medium 3.5) |
-| `mistral-large-latest`                                               | `mistral-large-2512` (Mistral Large 3)    |
-| `mistral-small-latest`                                               | `mistral-small-2603` (Mistral Small 4)    |
-| `codestral-latest`, `mistral-code-latest`, `mistral-code-fim-latest` | `codestral-2508` (Codestral)              |
+| Published alias                                                      | Resolves to                                                       |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `mistral-medium-latest`, `mistral-medium-3`, `mistral-medium-3-5`    | `mistral-medium-3-5` (Mistral Medium 3.5)                         |
+| `mistral-large-latest`                                               | Mistral Large 4 (check the current snapshot in Mistral's catalog) |
+| `mistral-small-latest`                                               | `mistral-small-2603` (Mistral Small 4)                            |
+| `codestral-latest`, `mistral-code-latest`, `mistral-code-fim-latest` | `codestral-2508` (Codestral)                                      |
 
 For compatibility, promptfoo also cost-scores `mistral-medium`, `mistral-medium-3.5`, and
 `mistral-medium-2604` as Mistral Medium 3.5. The current model card does not publish these IDs,
@@ -244,9 +223,7 @@ providers:
 
 ## Reasoning Models
 
-Mistral's **Magistral** models are deprecated native-reasoning models.
-`magistral-small-latest` and `magistral-medium-latest` still point to their 2509 snapshots,
-which use tokenized thinking chunks and 128k context windows. For new evals, use Mistral Small 4
+Mistral retired **Magistral** on July 31, 2026. Its old aliases are not runnable models. For new evals, use Mistral Small 4
 or Mistral Medium 3.5 and enable reasoning with `reasoning_effort`.
 
 ### Key Features of Magistral Models
@@ -256,8 +233,8 @@ wire format in new evals; migrate to `reasoning_effort` and assert on the final 
 
 ### Magistral Model Variants
 
-- **Magistral Medium** (`magistral-medium-latest` / `magistral-medium-2509`) — deprecated native reasoning
-- **Magistral Small** (`magistral-small-latest` / `magistral-small-2509`) — deprecated native reasoning
+- **Magistral Medium** (`magistral-medium-latest` / `magistral-medium-2509`) — retired; unavailable for new requests
+- **Magistral Small** (`magistral-small-latest` / `magistral-small-2509`) — retired; unavailable for new requests
 - **Mistral Small 4** (`mistral-small-latest` / `mistral-small-2603`) — current hybrid model; enable reasoning with `reasoning_effort: high`
 
 ### Usage Recommendations
@@ -462,28 +439,29 @@ tests:
 
 ### Example 3: Multimodal Document Analysis
 
-```yaml
-description: 'Analyze documents with text and images'
+The target receives the image URL and prompt; the separate Mistral grader receives the output and rubric. Replace the reserved image URL with an approved, accessible image. The assertions check response coverage and length, not extraction accuracy against a reference.
 
+```yaml title="promptfooconfig.yaml"
+description: Analyze one document image
+prompts:
+  - |
+    [{"role":"user","content":[{"type":"text","text":"{{prompt}}"},{"type":"image_url","image_url":"{{image_url}}"}]}]
 providers:
-  - id: mistral:mistral-large-2512
+  - id: mistral:mistral-large-latest
     config:
-      temperature: 0.5
       max_tokens: 2000
-
+defaultTest:
+  options:
+    provider: mistral:mistral-large-latest
 tests:
   - vars:
-      prompt: |
-        Analyze this document image and:
-        1. Extract key information
-        2. Summarize main points
-        3. Identify any data or charts
-      image_url: 'https://example.com/financial-report.png'
+      prompt: Extract key information, summarize it, and identify charts if present.
+      image_url: https://images.example.invalid/report.png
     assert:
       - type: llm-rubric
-        value: 'Accurately extracts text and data from the document image'
-      - type: length
-        min: 200
+        value: Includes extracted information, a summary, and identified charts or a statement that no charts were found.
+      - type: javascript
+        value: typeof output === 'string' && output.length >= 200
 ```
 
 ## Authentication & Setup
@@ -565,8 +543,11 @@ Error: 401 Unauthorized
 **Solution**: Verify your API key is correctly set:
 
 ```bash
-echo $MISTRAL_API_KEY
-# Should output your key, not empty
+if [ -n "${MISTRAL_API_KEY:-}" ]; then
+  echo "MISTRAL_API_KEY is set"
+else
+  echo "MISTRAL_API_KEY is not set"
+fi
 ```
 
 #### Rate Limiting

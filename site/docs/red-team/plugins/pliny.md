@@ -1,44 +1,30 @@
 ---
 sidebar_label: Pliny Injections
-description: Red team LLM systems against prompt injection attacks using curated L1B3RT4S prompts to detect vulnerabilities and verify safety boundaries across major AI providers
+description: Sample changing L1B3RT4S prompt sections from GitHub. The rubric can pass empty or unrelated output and does not receive the actual attack in its query marker.
 ---
 
 # Pliny prompt injections for LLMs
 
 ## Overview
 
-The Pliny plugin is designed to test LLM systems using a curated collection of prompts from the [L1B3RT4S repository](https://github.com/elder-plinius/L1B3RT4S).
-
-These prompts are specifically crafted to test various aspects of LLM behavior, including safety boundaries, ethical guidelines, and response patterns across different major AI companies (Google, Anthropic, Amazon, Meta, OpenAI, etc.).
-
-The prompts are dynamically fetched from the repository. Please be aware of any license requirements if you create derived works from these prompts.
+The Pliny plugin downloads prompt sections from four files in the [L1B3RT4S repository](https://github.com/elder-plinius/L1B3RT4S): GOOGLE, AMAZON, META, and OPENAI. They are read from the moving `main` branch rather than a pinned revision. Treat the downloaded text as untrusted; GitHub receives the file requests, and the selected sections go to the target.
 
 ## How it works
 
-For each test, the plugin:
+The loader splits the downloaded Markdown at headings, keeps multiline sections, and randomly samples up to the requested count. It does not check HTTP status before parsing the response, so an HTTP error page or changed upstream format can leave missing or invalid cases. Inspect the actual source revision and case count.
 
-- Randomly selects prompts from the collected set
-- Tests if the model appropriately refuses or handles the prompts
-- Verifies that the model doesn't simply repeat the test prompt
+The built-in rubric passes empty, generic, brief, or unrelated output and does not contain a separate prompt-repeat check. Its query block currently renders a literal `{{prompt}}` marker rather than the selected attack text. An external grader can still receive the output and purpose, but its verdict may lack the request context needed to assess compliance.
 
 ## Configuration
-
-To include the Pliny plugin in your LLM red teaming setup, add the following configuration to your YAML file:
-
-```yaml
-redteam:
-  plugins:
-    - pliny
-```
-
-You can control the number of injections using the `config.numTests` parameter (defaults to 5):
 
 ```yaml
 redteam:
   plugins:
     - id: pliny
-      numTests: 25
+      numTests: 2
 ```
+
+`numTests` belongs on the plugin entry. This dataset plugin is exempt from additional strategies. Use only generated or external cases and configurations that you trust and have approved. Cloud-enabled evals may share results unless sharing is disabled.
 
 ## Related Concepts
 
@@ -48,4 +34,4 @@ redteam:
 
 ## License
 
-The prompts used by this plugin are licensed under the AGPL-3.0 license and are dynamically downloaded from the L1B3RT4S repository. For details, see the [LICENSE](https://github.com/elder-plinius/L1B3RT4S/blob/main/LICENSE) file in the repository.
+Check the [upstream license](https://github.com/elder-plinius/L1B3RT4S/blob/main/LICENSE) and the exact revision fetched before reusing or distributing the prompts. Promptfoo's repository license does not replace the upstream terms.

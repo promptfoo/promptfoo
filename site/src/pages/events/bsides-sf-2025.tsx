@@ -107,33 +107,25 @@ export default function BSidesSF2025(): React.ReactElement {
                 <div className={styles.cardIcon}>🤝</div>
                 <h3>Community Connections</h3>
                 <p>
-                  Met with security researchers, bug bounty hunters, and AI enthusiasts who are
-                  pushing the boundaries of AI security research.
+                  We met security researchers, bug bounty hunters, and people building AI tools.
                 </p>
               </div>
               <div className={styles.recapCard}>
                 <div className={styles.cardIcon}>💬</div>
                 <h3>AI Security Discussions</h3>
                 <p>
-                  Engaged in deep conversations about LLM vulnerabilities, prompt injection, and the
-                  future of AI red teaming with the community.
+                  We talked about prompt injection, model vulnerabilities, and red team methods.
                 </p>
               </div>
               <div className={styles.recapCard}>
                 <div className={styles.cardIcon}>🎤</div>
                 <h3>Hallway Track</h3>
-                <p>
-                  Some of the best conversations happened between sessions—the hallway track is
-                  where the real magic of BSides happens.
-                </p>
+                <p>Some of our best conversations happened between sessions.</p>
               </div>
               <div className={styles.recapCard}>
                 <div className={styles.cardIcon}>🍻</div>
                 <h3>After-Hours Networking</h3>
-                <p>
-                  Connected with the community at evening events, building relationships that extend
-                  beyond the conference.
-                </p>
+                <p>We caught up with people at evening events, too.</p>
               </div>
             </div>
           </div>
@@ -152,8 +144,8 @@ export default function BSidesSF2025(): React.ReactElement {
                 <div className={styles.whyNumber}>01</div>
                 <h3>Grassroots Energy</h3>
                 <p>
-                  BSides is community-organized, volunteer-run, and focused on sharing knowledge
-                  over selling products.
+                  BSides is organized by the security community and volunteers. That leaves room for
+                  practical talks and informal conversations.
                 </p>
               </div>
               <div className={styles.whyItem}>

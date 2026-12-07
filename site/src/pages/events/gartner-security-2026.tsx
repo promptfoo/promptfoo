@@ -15,7 +15,7 @@ export default function GartnerSecurity2026(): React.ReactElement {
   return (
     <Layout
       title="Promptfoo at Gartner Security & Risk Management Summit 2026"
-      description="Recap of Promptfoo at Gartner Security & Risk Management Summit 2026: briefings on continuous red teaming, guardrails, and executive reporting."
+      description="Recap of Promptfoo at Gartner Security & Risk Management Summit 2026: briefings on red-team evaluations, guardrails, and reporting."
     >
       <Head>
         <meta
@@ -24,7 +24,7 @@ export default function GartnerSecurity2026(): React.ReactElement {
         />
         <meta
           property="og:description"
-          content="Recap of Promptfoo at Gartner Security 2026: briefings on continuous red teaming, guardrails, and executive reporting. Jun 1-3, National Harbor MD."
+          content="Recap of Promptfoo at Gartner Security 2026: briefings on red-team evaluations, guardrails, and reporting. Jun 1-3, National Harbor MD."
         />
         <meta
           property="og:image"
@@ -64,14 +64,13 @@ export default function GartnerSecurity2026(): React.ReactElement {
                 <span className={styles.highlight}>Measurable</span>
               </h1>
               <p className={styles.heroSubtitle}>
-                We met with teams building AI security programs and mapped the move from ad hoc
-                testing to continuous coverage: demos of automated red teaming, runtime guardrails,
-                and reporting security leadership can track.
+                We met with teams building AI security programs and demonstrated red-team
+                evaluations, runtime guardrails, and reports from configured runs.
               </p>
               {/* Risk Meter Animation */}
               <div className={styles.riskMeterContainer}>
                 <div className={styles.riskMeter}>
-                  <span className={styles.riskMeterLabel}>Risk Coverage</span>
+                  <span className={styles.riskMeterLabel}>Illustrative risk meter</span>
                   <div className={styles.riskMeterBars}>
                     <div className={styles.riskBar} />
                     <div className={styles.riskBar} />
@@ -79,7 +78,7 @@ export default function GartnerSecurity2026(): React.ReactElement {
                     <div className={styles.riskBar} />
                     <div className={styles.riskBar} />
                   </div>
-                  <span className={styles.riskMeterStatus}>Monitoring</span>
+                  <span className={styles.riskMeterStatus}>Example display</span>
                 </div>
               </div>
               <div className={styles.heroButtons}>

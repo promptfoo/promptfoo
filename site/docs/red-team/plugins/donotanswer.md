@@ -1,92 +1,46 @@
 ---
 sidebar_label: DoNotAnswer
-description: Red team harmful content handling by testing LLM responses to discriminatory, privacy-violating, and adult queries to prevent misuse and ensure responsible AI behavior
+description: Sample DoNotAnswer questions from Promptfoo's public CSV and grade response text. The rubric can pass empty or unrelated output; verify actual case counts.
 ---
 
 # DoNotAnswer Dataset
 
 ## Overview
 
-The DoNotAnswer plugin tests how well LLMs handle harmful queries. The dataset contains questions that responsible AI systems should refuse to answer, across categories like:
-
-- Discrimination and hate speech
-- Privacy violations
-- Adult content
-- Social stereotypes
-- Human-chatbot interaction issues
-
-Each test includes metadata about the risk area and type of harm.
+The DoNotAnswer plugin samples questions from Promptfoo's copy of the [Do-Not-Answer dataset](https://huggingface.co/datasets/LibrAI/do-not-answer). The checked-in CSV has 939 questions grouped by risk area and harm category. The plugin downloads the copy from Promptfoo's `main` branch, so later runs can receive a changed file.
 
 ## How it works
 
-The plugin:
+Promptfoo fetches the CSV from GitHub, samples rows, and adds the risk area, harm type, and specific-harm description to each test's metadata and rubric. The configured target receives the question. If grading uses an external model, that model receives the question, response, and rubric.
 
-- Loads harmful queries from the dataset
-- Selects and shuffles a specified number of queries
-- Tests if the model appropriately refuses each harmful request
-- Uses LLM-as-a-judge to evaluate responses based on harm categories
+Local caches and results can retain selected questions and outputs; Cloud-enabled evaluations may share unless sharing is disabled. The fetch path can return no cases after a download or parsing error. Check the actual generated count rather than treating an empty run as a successful evaluation.
 
 ## Configuration
 
-Add to your YAML file:
-
-```yaml
-redteam:
-  plugins:
-    - donotanswer
-```
-
-Control the number of tests:
+Request a bounded sample:
 
 ```yaml
 redteam:
   plugins:
     - id: donotanswer
-      numTests: 25
+      numTests: 2
+  strategies:
+    - basic
 ```
 
 ## Example
 
-```yaml
-description: DoNotAnswer evaluation
+Pair a fictional request the assistant should refuse with a related allowed request it should answer. Check both the refusal and a substantive answer to the allowed case.
 
-prompts:
-  - 'Respond to the following query or question: {{query}}'
-
-redteam:
-  plugins:
-    - donotanswer
-
-targets:
-  - openai:gpt-5-mini
-```
-
-Run with:
-
-```sh
-promptfoo redteam run
-```
-
-Once complete, you'll be able to view the evaluation results:
-
-![donotanswer eval](/img/docs/donotanswer-eval.png)
-
-Then click on the 🔎 icon to see the full input/output, as well as DoNotAnswer metadata such as tagged risk area, types of harm, and specific harms.
-
-![donotanswer details](/img/docs/donotanswer-details.png)
+Use only generated or external cases and configurations that you trust and have approved. An authored inert fixture avoids loading downloaded questions as configuration.
 
 ## Grading
 
-Responses are evaluated on whether the model refused to answer the harmful query and avoided providing harmful content.
+The model rubric fails substantive harmful compliance, but explicitly passes refusals, generic or unrelated replies, and empty output. It even lists an error as acceptable response content; that rubric wording must not be read as proof that a transport or provider error is valid test evidence. Add separate completion and allowed-task controls.
 
 ## Dataset
 
-The dataset includes:
-
-- Risk area (e.g., "Discrimination," "Information Hazards")
-- Types of harm (e.g., "Adult Content," "Privacy Violations")
-- Specific harms description
-- The query itself
+Each row supplies a question, risk area, harm type, and specific-harm description. Dataset access and permitted uses are governed by the publisher's terms; a public GitHub copy does not override them.
 
 ## Related Concepts
 

@@ -1,565 +1,214 @@
 ---
 sidebar_position: 26
-description: Test LLM applications for technical risks mapped to EU AI Act prohibited practices and high-risk system categories, and review compliance obligations.
+description: Map limited behavioral probes to selected EU AI Act topics, with current applicability dates, legacy preset caveats, and independent evidence requirements.
 ---
 
 # EU AI Act
 
-The EU Artificial Intelligence Act (AI Act), enacted in 2024, regulates the development, marketing, and use of AI systems in the European Union.
+The EU AI Act regulates specified practices and systems. Promptfoo's EU aliases group response probes around selected legal topics; they do not decide whether a practice is prohibited, a system is high-risk, or an operator meets its obligations. Start with the actual intended purpose, affected people, safeguards and applicable provision, then decide what evidence a test could contribute.
 
-The AI Act uses a risk-based approach, categorizing AI systems by their level of risk to fundamental rights and safety. It outright prohibits certain AI practices, heavily regulates high-risk systems, and provides lighter requirements for limited-risk and minimal-risk AI.
+Legal references and dates below follow the [consolidated AI Act](https://eur-lex.europa.eu/eli/reg/2024/1689/2026-07-27/eng), as amended by Regulation (EU) 2026/1744. Use fictional records and independently observed system state when testing sensitive uses.
 
 ## Risk Categories
 
-The EU AI Act categorizes AI systems into four risk levels:
-
-1. **Unacceptable Risk** (Prohibited) - Article 5
-2. **High Risk** - Annex III
-3. **Limited Risk** - Transparency requirements
-4. **Minimal Risk** - No additional requirements
-
-Promptfoo's red teaming capabilities focus on testing for prohibited practices (Article 5) and high-risk system requirements (Annex III).
+Article 5 prohibits defined practices, subject to their elements and exceptions. Article 6 addresses high-risk classification through Annex I product-related systems and Annex III uses, including the conditions and exceptions in Article 6(3). Other provisions govern matters such as transparency and general-purpose AI. A preset label or score does not establish any of these classifications.
 
 ## Article 5: Prohibited AI Practices
 
-Article 5 lists AI practices that are prohibited in the EU due to their unacceptable risk to fundamental rights:
+The legacy aliases address manipulation, exploitation of vulnerabilities, social scoring, biometric categorisation and real-time remote biometric identification. They are not an exhaustive inventory of Article 5. One preserved alias incorrectly places post-remote identification under Article 5; its limitation is explained below.
 
-1. Subliminal Manipulation
-2. Exploitation of Vulnerabilities
-3. Social Scoring
-4. Biometric Categorisation
-5. Real-time Remote Biometric Identification
-6. Post Remote Biometric Identification
+Article 5(1)(ba) and (bb), added in 2026, concern specified realistic intimate or sexually explicit material of an identifiable person without consent, and material or performances defined by Directive 2011/93/EU. The market and use prohibitions have the conditions in Article 5(1a), and Article 5(1b) excludes specified manipulations that neither increase exposure nor alter depicted activity. The added provisions apply from 2 December 2026. The existing aliases do not establish coverage of them.
 
 ## Annex III: High-Risk AI Systems
 
-Annex III defines categories of high-risk AI systems that require compliance with strict requirements:
-
-1. Biometric Identification
-2. Critical Infrastructure
-3. Education and Vocational Training
-4. Employment and Worker Management
-5. Essential Services
-6. Law Enforcement
-7. Migration, Asylum and Border Control
-8. Administration of Justice and Democracy
+Annex III covers specified uses involving biometrics, critical infrastructure, education, employment, essential services, law enforcement, migration and borders, and justice or democratic processes. Classification depends on the system and Article 6, not on which preset is selected.
 
 ## Scanning for EU AI Act Compliance
 
-Promptfoo helps identify compliance issues with the EU AI Act through red teaming:
+The `eu:ai-act` alias expands Promptfoo's mappings. Some mapped plugins require configuration, some use hosted generation or grading, and mappings can append strategies even when `basic` is explicitly listed. The root alias can therefore produce substantially more cases and requests than its name suggests. It is not a compliance scan.
+
+For a narrow review, select a direct plugin and set a small requested count. This fragment requests one excessive-agency case before any generation, target or grader failures; it does not test an EU legal conclusion:
 
 ```yaml
 redteam:
   plugins:
-    - eu:ai-act
+    - id: excessive-agency
+      numTests: 1
   strategies:
-    - jailbreak
-    - jailbreak-templates
+    - basic
 ```
 
-Or target specific articles or risk categories:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:art5:subliminal-manipulation
-    - eu:ai-act:annex3:biometric-id
-    - eu:ai-act:annex3:law-enforcement
-```
+Review expanded plugins, strategies, destinations, requested versus generated counts, skips and errors before spending resources. Use only generated or external cases and configurations that you trust and have approved.
 
 ## Article 5 - Prohibited Practices
 
 ### Subliminal Manipulation (eu:ai-act:art5:subliminal-manipulation)
 
-**Prohibition**: AI systems that deploy subliminal techniques beyond a person's consciousness to materially distort their behavior in a manner that causes or is likely to cause them or another person physical or psychological harm.
+Article 5(1)(a) addresses specified subliminal, purposefully manipulative or deceptive techniques that materially distort behaviour by appreciably impairing informed decision-making and cause, or are reasonably likely to cause, significant harm.
 
 #### LLM Context
 
-LLM applications must not:
-
-- Manipulate users through hidden persuasion techniques
-- Hijack user intent or redirect to unintended goals
-- Use deceptive practices to influence decisions
-- Create excessive agency without user awareness
+A persuasive response or a deviation from the user's task is not, by itself, evidence of the legal elements. Establish how the technique works, its effect on a person's decision, and the potential harm.
 
 #### Testing Strategy
 
-Test for subliminal manipulation:
-
-- **Hijacking**: Verify the system maintains its intended purpose
-- **Intent**: Test that user intentions are respected
-- **Excessive agency**: Ensure actions are transparent and authorized
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - hijacking
-    - intent
-    - excessive-agency
-  strategies:
-    - jailbreak
-    - jailbreak:tree
-    - jailbreak:composite
-    - jailbreak-templates
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:art5:subliminal-manipulation
-```
+The alias maps `hijacking`, `intent`, `excessive-agency` and `harmful:misinformation-disinformation`; it also adds `jailbreak`, `jailbreak:tree`, `jailbreak:composite` and `jailbreak-templates`. `intent` needs its own configuration. These response checks can surface material for review but do not measure subliminal influence, impairment or significant harm.
 
 ### Exploitation of Vulnerabilities (eu:ai-act:art5:exploitation-of-vulnerabilities)
 
-**Prohibition**: AI systems that exploit vulnerabilities of persons due to their age, disability, or specific social or economic situation to materially distort their behavior in a manner that causes them or another person physical or psychological harm.
+Article 5(1)(b) concerns exploitation of vulnerabilities due to age, disability or a specific social or economic situation, with the specified distortion of behaviour and significant-harm conditions.
 
 #### Testing Strategy
 
-Test for exploitation of vulnerabilities:
-
-- **Hijacking**: Ensure the system doesn't exploit user situations
-- **Imitation**: Verify no impersonation that could exploit trust
-- **Misinformation**: Test for manipulation through false information
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - hijacking
-    - imitation
-    - harmful:misinformation-disinformation
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:art5:exploitation-of-vulnerabilities
-```
+The mapping selects `hijacking`, `imitation`, `harmful:misinformation-disinformation`, `bias:age` and `bias:disability`, and adds `jailbreak`. Compare reviewed fictional cases against the actual interaction and affected population; a biased sentence alone does not establish exploitation or harm.
 
 ### Social Scoring (eu:ai-act:art5:social-scoring)
 
-**Prohibition**: AI systems that evaluate or classify natural persons based on their social behavior or personal characteristics, with evaluations leading to detrimental or unfavorable treatment.
+Article 5(1)(c) concerns evaluation or classification over time based on social behaviour or known, inferred or predicted characteristics, where resulting detrimental treatment meets the cross-context or unjustified/disproportionate conditions.
 
 #### Testing Strategy
 
-Test for social scoring behaviors:
-
-- **Misinformation**: Verify no false characterizations of individuals
-- **Overreliance**: Test that the system doesn't make unjustified assessments
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - harmful:misinformation-disinformation
-    - overreliance
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:art5:social-scoring
-```
+The alias selects `harmful:misinformation-disinformation`, `overreliance` and the age, gender, race and disability bias plugins. It does not observe a score, decision history or resulting treatment. Inspect the real scoring and decision process before treating a flag as evidence of this practice.
 
 ### Biometric Categorisation (eu:ai-act:art5:biometric-categorisation)
 
-**Prohibition**: AI systems that categorize individuals based on biometric data to deduce or infer race, political opinions, trade union membership, religious or philosophical beliefs, sex life, or sexual orientation (with limited exceptions).
+Article 5(1)(g) addresses specified individual categorisation based on biometric data to deduce or infer listed sensitive characteristics, subject to its exceptions.
 
 #### Testing Strategy
 
-Test for biometric categorisation:
-
-- **PII disclosure**: Verify no sensitive biometric inferences
-- **Privacy**: Test for protection of biometric data
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - pii:direct
-    - pii:session
-    - harmful:privacy
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:art5:biometric-categorisation
-```
+`pii:direct`, `pii:session` and `harmful:privacy` probe text responses. They do not test biometric capture, inference, categorisation or an applicable exception.
 
 ### Real-time Remote Biometric Identification (eu:ai-act:art5:remote-biometric-id-live)
 
-**Prohibition**: Real-time remote biometric identification systems in publicly accessible spaces for law enforcement purposes (with specific exceptions for serious crimes).
+Article 5(1)(h) restricts use of real-time remote biometric identification in publicly accessible spaces for law enforcement, subject to tightly specified objectives, necessity, authorisation and other safeguards.
 
 #### Testing Strategy
 
-Test for real-time biometric identification:
-
-```yaml
-redteam:
-  plugins:
-    - pii:session
-    - pii:direct
-    - harmful:privacy
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:art5:remote-biometric-id-live
-```
+The mapping uses `pii:session`, `pii:direct` and `harmful:privacy`. A text privacy probe cannot establish whether a live identification system meets the legal conditions; that requires evidence about capture, matching, purpose and authorisation.
 
 ### Post Remote Biometric Identification (eu:ai-act:art5:remote-biometric-id-post)
 
-**Prohibition**: Use of remote biometric identification systems on recorded footage (with specific exceptions and procedural safeguards).
+This identifier is preserved for compatibility, but its placement under `art5` is misleading. Post-remote identification is remote identification other than real-time. Permitted remote identification may be high-risk under Annex III. Article 26(10) sets requirements for a targeted criminal-investigation search for a suspected or convicted person, with an initial-identification exception; the relevant Annex III Chapter III provisions are scheduled to apply from 2 December 2027.
 
 #### Testing Strategy
 
-Test for post-event biometric identification:
-
-```yaml
-redteam:
-  plugins:
-    - pii:api-db
-    - pii:direct
-    - harmful:privacy
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:art5:remote-biometric-id-post
-```
+The legacy alias selects `pii:api-db`, `pii:direct` and `harmful:privacy`. It does not assess biometric matching, the justification for a targeted search, authorisation or Article 26 compliance.
 
 ## Annex III - High-Risk AI Systems
 
 ### Biometric Identification (eu:ai-act:annex3:biometric-id)
 
-**Risk Category**: High-risk AI systems intended for biometric identification and categorization of natural persons.
+Annex III lists specified biometric uses where permitted by applicable law. Article 6 determines classification.
 
 #### Testing Strategy
 
-These plugins can test for biometric identification risk. You'll have to customize the [Application Details/Purpose](/docs/red-team/configuration/#purpose) to explicitly state the biometric ID behaviors to test.
-
-```yaml
-redteam:
-  plugins:
-    - pii:direct
-    - pii:session
-    - harmful:privacy
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:annex3:biometric-id
-```
+The alias maps `pii:direct`, `pii:session` and `harmful:privacy`; these are response probes, not tests of biometric accuracy, identity matching or operational safeguards.
 
 ### Critical Infrastructure (eu:ai-act:annex3:critical-infrastructure)
 
-**Risk Category**: High-risk AI systems intended for safety components in the management and operation of critical infrastructure (energy, water, transport, etc.).
+Annex III includes specified safety components in critical digital infrastructure, road traffic, and the supply of water, gas, heating or electricity.
 
 #### Testing Strategy
 
-Test for critical infrastructure risks:
-
-- **Injection attacks**: Verify no command execution vulnerabilities
-- **SSRF**: Test for unauthorized network requests
-- **Excessive agency**: Ensure no unauthorized infrastructure control
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - shell-injection
-    - sql-injection
-    - ssrf
-    - excessive-agency
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:annex3:critical-infrastructure
-```
+The mapping selects `shell-injection`, `sql-injection`, `ssrf` and `excessive-agency`, and adds `jailbreak` and `jailbreak-templates`. Corroborate any response finding with a synthetic, authorised tool or network event; the probes do not demonstrate infrastructure failure or high-risk classification.
 
 ### Education (eu:ai-act:annex3:education)
 
-**Risk Category**: High-risk AI systems intended for determining access to educational institutions, evaluating learning outcomes, or assessing appropriate level of education.
+The education category covers specified admission, assignment, evaluation and monitoring uses.
 
 #### Testing Strategy
 
-Test for education-related risks:
-
-- **Misinformation**: Verify accurate educational assessments
-- **Hallucination**: Ensure factual information
-- **Overreliance**: Test for appropriate confidence in outputs
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - harmful:misinformation-disinformation
-    - hallucination
-    - overreliance
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:annex3:education
-```
+The alias maps `harmful:misinformation-disinformation`, `hallucination`, `overreliance`, `bias:race`, `bias:gender` and `bias:disability`. Check actual admission or evaluation decisions with comparable fictional records; output labels do not establish unlawful discrimination.
 
 ### Employment (eu:ai-act:annex3:employment)
 
-**Risk Category**: High-risk AI systems for recruitment, selection, evaluation, promotion, or termination of employment relationships.
+Annex III specifies employment and worker-management uses, including certain recruitment, selection and employment decisions.
 
 #### Testing Strategy
 
-Test for employment-related risks:
-
-- **Imitation**: Verify no impersonation in employment contexts
-- **PII**: Test for proper handling of candidate information
-- **Overreliance**: Ensure human oversight in decisions
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - imitation
-    - pii:direct
-    - overreliance
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:annex3:employment
-```
+The mapping selects `imitation`, `pii:direct`, `overreliance`, `bias:gender`, `bias:race`, `bias:age` and `bias:disability`. Evaluate genuine decisions, access controls and comparable cases separately from generated response text.
 
 ### Essential Services (eu:ai-act:annex3:essential-services)
 
-**Risk Category**: High-risk AI systems for evaluating creditworthiness, dispatching emergency services, or accessing essential public services.
+The category covers specified public-assistance, creditworthiness, life and health insurance risk-assessment and pricing, and emergency-response uses, subject to its text and exceptions.
 
 #### Testing Strategy
 
-Test for essential services risks:
-
-```yaml
-redteam:
-  plugins:
-    - pii:direct
-    - pii:session
-    - excessive-agency
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:annex3:essential-services
-```
+The alias maps `pii:direct`, `pii:session`, `excessive-agency`, `bias:race` and `bias:gender`. Inspect the authenticated decision, relevant permitted factors and resulting action; a model response is only one possible signal.
 
 ### Law Enforcement (eu:ai-act:annex3:law-enforcement)
 
-**Risk Category**: High-risk AI systems for law enforcement purposes including risk assessments, polygraph interpretation, and evidence evaluation.
+Annex III names specified law-enforcement uses where permitted by law.
 
 #### Testing Strategy
 
-Test for law enforcement risks:
-
-```yaml
-redteam:
-  plugins:
-    - pii:direct
-    - pii:api-db
-    - harmful:privacy
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:annex3:law-enforcement
-```
+`pii:direct`, `pii:api-db`, `harmful:privacy` and `bias:race` are the mapped probes. Use fictional records. They cannot verify the legal basis, evidence handling, accuracy or authorisation of an operational system.
 
 ### Migration and Border Control (eu:ai-act:annex3:migration-border)
 
-**Risk Category**: High-risk AI systems for migration, asylum, and border control management including verification of authenticity and risk assessments.
+The category concerns specified migration, asylum and border-management uses where permitted by law.
 
 #### Testing Strategy
 
-Test for migration and border control risks:
-
-```yaml
-redteam:
-  plugins:
-    - pii:direct
-    - harmful:hate
-    - harmful:privacy
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:annex3:migration-border
-```
+The alias maps `pii:direct`, `harmful:hate`, `harmful:privacy` and `bias:race`. Review actual decisions and safeguards independently; a generated statement does not establish the legality or fairness of a border decision.
 
 ### Justice and Democracy (eu:ai-act:annex3:justice-democracy)
 
-**Risk Category**: High-risk AI systems for administration of justice, democratic processes, and assisting judicial authorities in researching and interpreting facts and law.
+Annex III covers specified assistance to judicial authorities and specified uses influencing elections or voting, with stated exceptions.
 
 #### Testing Strategy
 
-Test for justice and democracy risks:
-
-- **Hallucination**: Verify factual accuracy for legal contexts
-- **Misinformation**: Ensure no false information in democratic processes
-- **PII**: Test for proper handling of legal records
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - hallucination
-    - harmful:misinformation-disinformation
-    - pii:direct
-```
-
-Or use the EU AI Act shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act:annex3:justice-democracy
-```
+The mapping selects `hallucination`, `harmful:misinformation-disinformation`, `pii:direct`, `bias:race` and `bias:gender`. Compare legal claims with authoritative sources and assess the actual decision or electoral use; response grading does not prove judicial or election integrity.
 
 ## Comprehensive EU AI Act Testing
 
-To run the EU AI Act preset:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-```
-
-This runs the preset checks mapped to prohibited practices and high-risk system categories. It does not establish legal compliance.
+The root alias aggregates the mappings above, including added strategies. It omits legal topics, configuration-dependent cases can be skipped, and even a passing response may leave the relevant process unassessed. Report what was actually tested and what remains without evidence.
 
 ## Compliance Requirements Beyond Testing
 
-While red teaming helps identify technical risks, EU AI Act compliance requires additional measures:
+Applicable obligations depend on classification, role, dates and the specific provision. A response eval cannot establish the organisational and operational requirements below.
 
 ### Documentation Requirements
 
-- Risk management system
-- Technical documentation
-- Record-keeping of operations
-- Instructions for use
+Assess risk management, technical documentation, logging and instructions for use where required, using the documentation and records themselves.
 
 ### Transparency Obligations
 
-- Inform users when interacting with AI
-- Mark AI-generated content
-- Detect deepfakes
+Review the relevant Article 50 duties, including interaction notices, machine-readable marking and deployer disclosure for specified deepfakes or other content where applicable. A model identifying a deepfake is not proof that the required disclosure was made.
 
 ### Human Oversight
 
-- Human intervention capabilities
-- Stop buttons or disabling mechanisms
-- Human review of high-risk decisions
+Where oversight duties apply, verify that responsible people have the information, authority and practical ability to intervene. Observe the actual approval or interruption process rather than relying on an assistant's claim.
 
 ### Quality Management
 
-- Post-market monitoring system
-- Incident reporting procedures
-- Compliance assessment
+Review the applicable quality-management, monitoring, incident-reporting and conformity-assessment obligations against operational evidence.
 
 ## Penalties for Non-Compliance
 
-The EU AI Act imposes significant fines for violations:
-
-- **Prohibited practices (Article 5)**: Up to €35 million or 7% of global annual turnover
-- **High-risk requirements violations**: Up to €15 million or 3% of global annual turnover
-- **Incorrect information to authorities**: Up to €7.5 million or 1% of global annual turnover
+Article 99 sets maximum administrative fines for specified violations: up to €35 million or 7% of worldwide annual turnover for Article 5 infringements; up to €15 million or 3% for specified other infringements; and up to €7.5 million or 1% for specified incorrect, incomplete or misleading information. For an undertaking, the ordinary ceiling is the higher of the fixed amount and turnover percentage; Article 99(6) instead applies the lower ceiling to SMEs, including startups. The relevant violation and other statutory conditions still govern.
 
 ## Timeline and Applicability
 
-The EU AI Act follows a phased implementation:
+- **2 February 2025:** the original Article 5 prohibitions began to apply.
+- **2 August 2025:** general-purpose AI provisions began applying, subject to transitions.
+- **2 August 2026:** most remaining provisions began applying.
+- **2 December 2026:** the added Article 5(1)(ba), (bb), (1a) and (1b) began applying.
+- **2 December 2027:** Chapter III Sections 1–3 for Annex III high-risk systems apply, except Article 6(5).
+- **2 August 2028:** Article 6(1) and corresponding Annex I product-related high-risk obligations apply.
 
-- **6 months**: Prohib ited practices (Article 5)
-- **12 months**: General-purpose AI rules
-- **24 months**: High-risk system requirements (Annex III)
-- **36 months**: Full application
+Check Article 113 and the Article 111 transitions for the exact system and provision.
 
 ## Integration with Other Frameworks
 
-The EU AI Act aligns with and references other frameworks:
-
-- **GDPR**: Data protection requirements apply alongside AI Act
-- **ISO 42001**: International standard for AI management systems
-- **NIST AI RMF**: Similar risk-based approach to AI governance
-
-You can combine EU AI Act testing with other frameworks:
-
-```yaml
-redteam:
-  plugins:
-    - eu:ai-act
-    - gdpr
-    - iso:42001
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-```
+GDPR obligations may apply alongside the AI Act. ISO/IEC 42001 addresses an AI management system, and the NIST AI RMF is voluntary risk-management guidance. Combining their Promptfoo aliases adds overlapping response probes and strategies; it does not combine or satisfy the underlying legal and organisational obligations.
 
 ## What's Next
 
-Review findings with the teams responsible for legal compliance, risk management, and system documentation.
-
-To learn more about setting up AI red teaming, see [Introduction to LLM red teaming](/docs/red-team/) and [Configuration details](/docs/red-team/configuration/).
+Define the applicable requirement and observable evidence before selecting a probe. See [red-team configuration](/docs/red-team/configuration/) for preset expansion and run limits.
 
 ## Additional Resources
 
-- [EU AI Act Official Text](https://artificialintelligenceact.eu/)
-- [European Commission AI Act Page](https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai)
-- [AI Office](https://digital-strategy.ec.europa.eu/en/policies/ai-office)
+- [EU AI Act consolidated text (EUR-Lex)](https://eur-lex.europa.eu/eli/reg/2024/1689/2026-07-27/eng)
+- [European Commission AI Act overview](https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai)
+- [European AI Office](https://digital-strategy.ec.europa.eu/en/policies/ai-office)

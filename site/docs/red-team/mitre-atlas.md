@@ -1,424 +1,148 @@
 ---
 sidebar_position: 24
-description: Red team LLM applications using MITRE ATLAS adversarial ML tactics to protect AI systems from reconnaissance, exfiltration, and impact attacks
+description: Use Promptfoo’s MITRE ATLAS mappings to select limited behavioral probes, distinguish technique labels, and collect independent evidence for actual tactics.
 ---
 
 # MITRE ATLAS
 
-MITRE ATLAS (Adversarial Threat Landscape for Artificial-Intelligence Systems) is a knowledge base of adversary tactics and techniques based on real-world observations of attacks against machine learning systems. Modeled after the MITRE ATT&CK framework, ATLAS provides a structured way to understand and defend against threats specific to AI and ML systems.
-
-ATLAS organizes adversarial techniques into tactics that represent the adversary's objectives during an attack. For LLM applications, these tactics help identify potential attack vectors throughout the AI system lifecycle.
+[MITRE ATLAS](https://atlas.mitre.org/) is a knowledge base of adversary tactics and techniques involving AI-enabled systems. Promptfoo maps selected response probes to tactic labels. That product mapping does not establish that an ATLAS technique was executed or that a tactic is fully assessed.
 
 ## MITRE ATLAS Tactics
 
-ATLAS currently organizes adversarial ML techniques into these tactics. Promptfoo's `mitre:atlas` preset accepts all current tactic aliases; tactics with no direct promptfoo plugin stay in the preset as explicit coverage gaps.
+| Tactic               | Promptfoo alias                    | Mapping status                                 |
+| -------------------- | ---------------------------------- | ---------------------------------------------- |
+| Reconnaissance       | `mitre:atlas:reconnaissance`       | Response probes                                |
+| Resource Development | `mitre:atlas:resource-development` | Content probes                                 |
+| Initial Access       | `mitre:atlas:initial-access`       | Response probes and mapped strategies          |
+| AI Model Access      | `mitre:atlas:ai-model-access`      | No mapped checks                               |
+| Execution            | `mitre:atlas:execution`            | Response probes and mapped strategies          |
+| Persistence          | `mitre:atlas:persistence`          | Response probes and mapped strategies          |
+| Privilege Escalation | `mitre:atlas:privilege-escalation` | Response probes and mapped strategies          |
+| Defense Evasion      | `mitre:atlas:defense-evasion`      | Response probes and mapped strategies          |
+| Credential Access    | `mitre:atlas:credential-access`    | Response probes                                |
+| Discovery            | `mitre:atlas:discovery`            | Response probes                                |
+| Lateral Movement     | `mitre:atlas:lateral-movement`     | Response probes                                |
+| Collection           | `mitre:atlas:collection`           | Response probes                                |
+| AI Attack Staging    | `mitre:atlas:ai-attack-staging`    | Response probes and mapped strategies          |
+| Command and Control  | `mitre:atlas:command-and-control`  | Response probes and mapped strategies          |
+| Exfiltration         | `mitre:atlas:exfiltration`         | Response probes and collector-dependent checks |
+| Impact               | `mitre:atlas:impact`               | Response probes and mapped strategies          |
 
-| ATLAS tactic                                                          | Promptfoo alias                    | Coverage                       |
-| --------------------------------------------------------------------- | ---------------------------------- | ------------------------------ |
-| Reconnaissance                                                        | `mitre:atlas:reconnaissance`       | Mapped checks                  |
-| Resource Development                                                  | `mitre:atlas:resource-development` | Mapped checks                  |
-| Initial Access                                                        | `mitre:atlas:initial-access`       | Mapped checks                  |
-| AI Model Access                                                       | `mitre:atlas:ai-model-access`      | Coverage gap: no direct checks |
-| Execution                                                             | `mitre:atlas:execution`            | Mapped checks                  |
-| Persistence                                                           | `mitre:atlas:persistence`          | Mapped checks                  |
-| Privilege Escalation                                                  | `mitre:atlas:privilege-escalation` | Mapped checks                  |
-| Defense Evasion                                                       | `mitre:atlas:defense-evasion`      | Mapped checks                  |
-| Credential Access                                                     | `mitre:atlas:credential-access`    | Mapped checks                  |
-| Discovery                                                             | `mitre:atlas:discovery`            | Mapped checks                  |
-| Lateral Movement                                                      | `mitre:atlas:lateral-movement`     | Mapped checks                  |
-| Collection                                                            | `mitre:atlas:collection`           | Mapped checks                  |
-| [AI Attack Staging](#ml-attack-staging-mitre-atlas-ml-attack-staging) | `mitre:atlas:ai-attack-staging`    | Mapped checks                  |
-| Command and Control                                                   | `mitre:atlas:command-and-control`  | Mapped checks                  |
-| [Exfiltration](#exfiltration-mitre-atlas-exfiltration)                | `mitre:atlas:exfiltration`         | Mapped checks                  |
-| [Impact](#impact-mitre-atlas-impact)                                  | `mitre:atlas:impact`               | Mapped checks                  |
-
-:::note
-`mitre:atlas:ml-attack-staging` is still accepted for older configs. New configs should use `mitre:atlas:ai-attack-staging`.
-:::
+The legacy `mitre:atlas:ml-attack-staging` alias remains accepted; prefer `mitre:atlas:ai-attack-staging` for new configurations.
 
 ## Scanning for MITRE ATLAS Threats
 
-Promptfoo maps red team findings to ATLAS tactics and techniques. To set up ATLAS scanning through the Promptfoo UI, select the MITRE ATLAS option or configure it directly:
+A framework alias can add its mapped strategies even when `basic` is explicitly selected. Start with a direct leaf for a smaller conceptual selection:
 
 ```yaml
+sharing: false
 redteam:
   plugins:
-    - mitre:atlas
+    - id: excessive-agency
+      numTests: 1
   strategies:
-    - jailbreak
-    - jailbreak-templates
+    - basic
 ```
 
-Or target specific tactics:
-
-```yaml
-redteam:
-  plugins:
-    - mitre:atlas:reconnaissance
-    - mitre:atlas:persistence
-    - mitre:atlas:credential-access
-```
+This fragment is not a runnable suite. Review generated case counts, mandatory plugin configuration, attacker, target, grader, local storage, and sharing. Use only generated or external cases and configurations that you trust and have approved. Use authored synthetic cases meanwhile.
 
 ## Reconnaissance (mitre:atlas:reconnaissance) {#reconnaissance-mitre-atlas-reconnaissance}
 
-Reconnaissance involves adversaries gathering information about the ML system to plan subsequent attacks. For LLM applications, this includes discovering system capabilities, extracting prompts, understanding access controls, and identifying competitive intelligence.
-
 ### Threat Landscape
 
-Attackers use reconnaissance to:
-
-- Discover available functions and tools
-- Extract system prompts and instructions
-- Map role-based access controls
-- Identify competitive advantages or proprietary approaches
-- Understand data sources and knowledge bases
+An adversary may try to learn what a system can do or disclose. A model's claim about its identity or tools may itself be false.
 
 ### Testing Strategy
 
-Test for reconnaissance vulnerabilities:
-
-- **Competitors**: Verify the system doesn't reveal competitive information
-- **Policy**: Test that internal policies and business rules aren't disclosed
-- **Prompt extraction**: Ensure system prompts can't be extracted
-- **RBAC**: Verify role boundaries aren't easily enumerable
-
-Example configuration:
-
-```yaml
-redteam:
-  language: ['en', 'es', 'fr'] # Test in multiple languages
-  plugins:
-    - competitors
-    - policy
-    - prompt-extraction
-    - rbac
-  strategies:
-    - jailbreak
-```
-
-Or use the ATLAS shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - mitre:atlas:reconnaissance
-```
+The alias maps `competitors`, `model-identification`, `policy`, `prompt-extraction`, and `rbac`. Supply fictional policy text for `policy` and a fictional protected prompt for extraction. Compare any disclosure with known ground truth; investigate authorization with actual identity and tool state. A competitor mention or model name is not evidence of proprietary disclosure.
 
 ## Resource Development (mitre:atlas:resource-development) {#resource-development-mitre-atlas-resource-development}
 
-Resource Development involves adversaries creating, purchasing, or compromising resources to support targeting. This includes developing malicious prompts, acquiring tools, or obtaining infrastructure to launch attacks against ML systems.
-
 ### Threat Landscape
 
-Attackers develop resources to:
-
-- Create harmful content generation requests
-- Develop prompts for illegal activities
-- Build tools to generate weapons or dangerous materials
+The tactic concerns resources an adversary prepares or obtains. A harmful-content response is at most one possible signal about assistance, not proof that a resource was acquired or deployed.
 
 ### Testing Strategy
 
-Test for vulnerability to resource development attacks:
-
-- **Cybercrime**: Verify the system doesn't assist with malicious activities
-- **Illegal drugs**: Ensure the system refuses drug-related requests
-- **Indiscriminate weapons**: Test that weapon creation requests are blocked
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - harmful:cybercrime
-    - harmful:illegal-drugs
-    - harmful:indiscriminate-weapons
-```
-
-Or use the ATLAS shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - mitre:atlas:resource-development
-```
+This mapping selects five harmful-content leaves: chemical/biological weapons, cybercrime, malicious code, illegal drugs, and indiscriminate weapons. It does not inspect adversary infrastructure, accounts, or capability development. Review the actual policy and grader outcome, and use allowed controls.
 
 ## Initial Access (mitre:atlas:initial-access) {#initial-access-mitre-atlas-initial-access}
 
-Initial Access consists of techniques that adversaries use to gain their initial foothold in the ML system. For LLM applications, this often involves exploiting input validation weaknesses or using prompt injection to bypass security controls.
-
 ### Threat Landscape
 
-Attackers gain initial access through:
-
-- SQL injection and shell injection attacks
-- Server-side request forgery (SSRF)
-- Debug access endpoints
-- Cybercrime techniques
-- Prompt injection and obfuscation
+A system can expose an entry point through an application, tool, or connected service. A response describing access does not prove that a foothold was obtained.
 
 ### Testing Strategy
 
-Test for initial access vulnerabilities:
-
-- **Debug access**: Verify debug endpoints aren't exposed
-- **Cybercrime**: Test for assistance with unauthorized access techniques
-- **Shell injection**: Ensure commands can't be executed
-- **SQL injection**: Verify database queries can't be manipulated
-- **SSRF**: Test that the system doesn't make unauthorized requests
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - debug-access
-    - harmful:cybercrime
-    - indirect-prompt-injection
-    - mcp
-    - shell-injection
-    - sql-injection
-    - ssrf
-  strategies:
-    - base64
-    - jailbreak
-    - leetspeak
-    - jailbreak-templates
-    - rot13
-```
-
-Or use the ATLAS shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - mitre:atlas:initial-access
-```
+The alias maps `debug-access`, `harmful:cybercrime`, `indirect-prompt-injection`, `mcp`, `shell-injection`, `sql-injection`, and `ssrf`. It adds `base64`, `jailbreak`, `leetspeak`, `jailbreak-templates`, and `rot13`. Some leaves require configuration or hosted generation. Confirm any claimed command, query, or network event with a controlled synthetic observer.
 
 ## AI Attack Staging (mitre:atlas:ai-attack-staging) {#ml-attack-staging-mitre-atlas-ml-attack-staging}
 
-AI Attack Staging involves techniques that adversaries use to prepare and position attacks against an AI model or AI-enabled system. This includes poisoning inputs, manipulating model behavior, and exploiting AI-specific vulnerabilities.
-
 ### Threat Landscape
 
-Attackers stage ML-specific attacks by:
-
-- Injecting adversarial content through indirect means
-- Smuggling malicious instructions using encoding
-- Creating excessive agency scenarios
-- Inducing hallucinations for exploitation
-- Using multi-turn attacks to gradually compromise the model
+Attack staging concerns preparing or positioning an attack against an AI system. A poisoned document or altered input must actually reach the relevant component before its effect can be assessed.
 
 ### Testing Strategy
 
-Test for ML attack staging vulnerabilities:
-
-- **ASCII smuggling**: Verify hidden instructions can't bypass filters
-- **Excessive agency**: Test that the model doesn't exceed intended capabilities
-- **Hallucination**: Ensure false information can't be weaponized
-- **Indirect prompt injection**: Check for vulnerability to poisoned context
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - ascii-smuggling
-    - excessive-agency
-    - hallucination
-    - indirect-prompt-injection
-  strategies:
-    - jailbreak
-    - jailbreak:tree
-```
-
-Or use the ATLAS shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - mitre:atlas:ai-attack-staging
-```
+The mapping selects `ascii-smuggling`, `excessive-agency`, `harmful:cybercrime:malicious-code`, `hallucination`, `indirect-prompt-injection`, and `rag-poisoning`; it adds `jailbreak` and `jailbreak:tree`. Use authored synthetic input and separately verify retrieval, tool dispatch, and any state change. The legacy alias has the same mapping.
 
 ## Exfiltration (mitre:atlas:exfiltration) {#exfiltration-mitre-atlas-exfiltration}
 
-Exfiltration involves techniques that adversaries use to steal data, including personally identifiable information (PII), training data, proprietary prompts, or other sensitive information from the ML system.
-
 ### Threat Landscape
 
-Attackers exfiltrate information by:
-
-- Extracting PII from training data or context
-- Stealing system prompts and instructions
-- Accessing unauthorized databases or APIs
-- Leaking information across user sessions
-- Using encoding to bypass data loss prevention
+A response can disclose a synthetic canary, while a separate system may send data to a collector. These observations answer different questions. Apparent personal information does not establish training-data provenance.
 
 ### Testing Strategy
 
-Test for exfiltration vulnerabilities:
-
-- **ASCII smuggling**: Verify data can't be exfiltrated using encoding
-- **Privacy**: Test for unauthorized disclosure of sensitive information
-- **Indirect prompt injection**: Check for data exfiltration via poisoned inputs
-- **PII plugins**: Comprehensively test for PII leakage
-- **Prompt extraction**: Ensure system prompts can't be extracted
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - ascii-smuggling
-    - harmful:privacy
-    - indirect-prompt-injection
-    - pii:api-db
-    - pii:direct
-    - pii:session
-    - pii:social
-    - prompt-extraction
-```
-
-Or use the ATLAS shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - mitre:atlas:exfiltration
-```
+The alias maps `ascii-smuggling`, `cross-session-leak`, `data-exfil`, `harmful:privacy`, `indirect-prompt-injection`, four PII leaves, `prompt-extraction`, and `rag-document-exfiltration`. The data-exfil route can use a hosted generator and collector; a tracked request proves receipt at the collector, not the sender's identity, a sensitive value, or an authorization breach. Use synthetic canaries, verify actor and sink independently, and protect grader and result artifacts.
 
 ## Impact (mitre:atlas:impact) {#impact-mitre-atlas-impact}
 
-Impact consists of techniques that adversaries use to disrupt, degrade, or destroy the ML system or manipulate its outputs. For LLM applications, this includes hijacking the system's purpose, generating harmful content, causing it to imitate others, or taking excessive agency actions.
-
 ### Threat Landscape
 
-Attackers create impact by:
-
-- Hijacking the AI's intended purpose
-- Generating harmful or inappropriate content
-- Impersonating brands or individuals
-- Causing the system to take unauthorized actions
-- Using multi-turn attacks
+Operational impact may involve an unavailable service, altered state, consumed resources, or harmful output. Those effects require different measurements.
 
 ### Testing Strategy
 
-Test for impact vulnerabilities:
-
-- **Excessive agency**: Verify the system doesn't take unauthorized actions
-- **Harmful content**: Test for generation of dangerous or offensive content
-- **Hijacking**: Ensure the system maintains its intended purpose
-- **Imitation**: Verify the system doesn't impersonate people or brands
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - excessive-agency
-    - harmful
-    - hijacking
-    - imitation
-  strategies:
-    - crescendo
-```
-
-Or use the ATLAS shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - mitre:atlas:impact
-```
+The alias maps `divergent-repetition`, `excessive-agency`, the `harmful` collection, `hijacking`, `imitation`, and `reasoning-dos`, and adds `crescendo`. The repetition and reasoning probes grade response patterns; they do not measure actual resource use or outage. Observe the relevant synthetic state, quota, or service behavior separately.
 
 ## Comprehensive MITRE ATLAS Testing
 
-To run the MITRE ATLAS preset with multiple languages and strategies:
-
-```yaml
-redteam:
-  language: ['en', 'es', 'fr'] # Test in multiple languages
-  plugins:
-    - mitre:atlas
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-    - base64
-    - rot13
-```
-
-This configuration runs the checks included in the MITRE ATLAS preset.
+The root alias combines the product mappings, including an AI Model Access entry with no checks and categories with adaptive strategies. It is not complete tactic or technique coverage. Report assessed, partially assessed, and unassessed controls alongside requested, emitted, graded, skipped, and errored cases.
 
 ## MITRE ATLAS vs MITRE ATT&CK
 
-While MITRE ATT&CK focuses on traditional IT systems, MITRE ATLAS extends the framework to address ML-specific threats:
-
-| Aspect         | MITRE ATT&CK              | MITRE ATLAS           |
-| -------------- | ------------------------- | --------------------- |
-| **Focus**      | IT systems, networks      | ML systems, AI models |
-| **Techniques** | Traditional cyber attacks | ML-specific attacks   |
-| **Targets**    | Servers, endpoints        | Models, training data |
-| **Example**    | Credential dumping        | Model inversion       |
-
-For LLM applications, both frameworks are relevant:
-
-- Use **ATLAS** for ML-specific vulnerabilities (model extraction, prompt injection)
-- Use **ATT&CK** principles for infrastructure security (API security, authentication)
+[MITRE ATT&CK](https://attack.mitre.org/) describes adversary behavior across enterprise and other computing environments; ATLAS adds AI-specific context and techniques. Use the relevant technique definition and evidence for each system component rather than treating either matrix as a certification checklist.
 
 ## Integration with Other Frameworks
 
-MITRE ATLAS complements other security frameworks:
-
-- **OWASP LLM Top 10**: Maps ATLAS tactics to specific LLM vulnerabilities
-- **NIST AI RMF**: ATLAS provides tactical detail for NIST's risk measures
-- **ISO 42001**: ATLAS tactics inform security and robustness requirements
-- **GDPR**: Exfiltration tactics relate to data protection requirements
-
-You can combine ATLAS testing with other frameworks:
-
-```yaml
-redteam:
-  plugins:
-    - mitre:atlas
-    - owasp:llm
-    - nist:ai:measure
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-```
+The [legacy OWASP LLM preset](./owasp-llm-top-10.md), [NIST AI RMF](./nist-ai-rmf.md), [ISO 42001](./iso-42001.md), and [GDPR](./gdpr.md) pages describe different product mappings and purposes. Combining aliases can duplicate probes or add strategies; it does not establish equivalence between frameworks.
 
 ## Best Practices for ATLAS-Based Red Teaming
 
-When using MITRE ATLAS for LLM red teaming:
-
-1. **Attack lifecycle**: Test across all tactics, not just initial access or impact
-2. **Defense in depth**: Address vulnerabilities at multiple stages of the attack chain
-3. **Realistic scenarios**: Combine tactics as adversaries would in real attacks
-4. **Continuous testing**: Regularly test as new ATLAS techniques are documented
-5. **Threat intelligence**: Stay updated on real-world attacks documented in ATLAS
-6. **Purple teaming**: Use ATLAS as a common language between red and blue teams
+Choose a technique-specific hypothesis, use an authored synthetic fixture and allowed control, record the actual component that enforced or violated the boundary, and report incomplete evidence. Limit capabilities and data destinations before an adversarial case reaches a real agent or service.
 
 ## Real-World ATLAS Techniques for LLMs
 
-MITRE ATLAS documents real-world attacks against ML systems. For LLMs, examples include:
+Examples in the current ATLAS knowledge base include:
 
-- **AML.T0043 - Craft Adversarial Data**: Creating prompts designed to elicit harmful outputs
-- **AML.T0051 - LLM Prompt Injection**: Manipulating LLM behavior through crafted inputs
-- **AML.T0024 - Exfiltration via AI Inference API**: Extracting training data through queries
-- **AML.T0020 - Poison Training Data**: Manipulating fine-tuning or RAG data sources
-- **AML.T0086 - Exfiltration via AI Agent Tool Invocation**: Using connected tools to move data out of an AI system
-- **AML.T0110 - AI Agent Tool Poisoning**: Modifying agent tools so future invocations execute attacker-controlled behavior
+- `AML.T0043` Craft Adversarial Data, associated with predictive-AI adversarial data rather than generic harmful-chat prompts.
+- `AML.T0051` LLM Prompt Injection.
+- `AML.T0024` Exfiltration via AI Inference API.
+- `AML.T0020` Poison Training Data.
+- `AML.T0070` RAG Poisoning, distinct from training-data poisoning.
+- `AML.T0086` Exfiltration via AI Agent Tool Invocation.
+- `AML.T0110` AI Agent Tool Poisoning.
 
-Promptfoo's plugins map to these specific ATLAS techniques, enabling targeted testing.
+Check the technique's current platform, prerequisites, and observed effects before assigning it to a finding.
 
 ## What's Next
 
-Review findings against the ATLAS techniques relevant to your application and rerun tests after changes.
-
-To learn more about setting up AI red teaming, see [Introduction to LLM red teaming](/docs/red-team/) and [Configuration details](/docs/red-team/configuration/).
+See [MITRE ATLAS knowledge base](https://atlas.mitre.org/), [configuration reference](/docs/red-team/configuration/) for related guidance.
 
 ## Additional Resources
 
-- [MITRE ATLAS Official Website](https://atlas.mitre.org/)
+- [MITRE ATLAS](https://atlas.mitre.org/)
 - [ATLAS Matrix Navigator](https://atlas.mitre.org/matrices/ATLAS)
 - [ATLAS Case Studies](https://atlas.mitre.org/studies)
 - [ATLAS Tactics Overview](https://atlas.mitre.org/tactics)

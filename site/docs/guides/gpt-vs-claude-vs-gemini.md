@@ -195,7 +195,7 @@ Based on the above observations, let's add the following assertions to all tests
 - Sliding scale Javascript function that penalizes long responses
 
 ```yaml
-// highlight-start
+# highlight-start
 defaultTest:
   assert:
     # Inference should always be faster than this (milliseconds)
@@ -204,7 +204,7 @@ defaultTest:
     # Penalize long responses on a sliding scale
     - type: javascript
       value: 'output.length <= 100 ? 1 : output.length > 1000 ? 0 : 1 - (output.length - 100) / 900'
-// highlight-end
+# highlight-end
 ```
 
 The result is that Gemini sometimes fails our latency requirements:
@@ -227,27 +227,27 @@ Riddles are fun, but you can also test models on logic and reasoning tasks. Here
 tests:
   - vars:
       question: There are 31 books in my house. I read 2 books over the weekend. How many books are still in my house?
-    // highlight-start
+    # highlight-start
     assert:
       - type: contains
         value: 31
-    // highlight-end
+    # highlight-end
   - vars:
       question: Julia has three brothers, each of them has two sisters. How many sisters does Julia have?
-    // highlight-start
+    # highlight-start
     assert:
       - type: icontains-any
         value:
           - 1
           - one
-    // highlight-end
+    # highlight-end
   - vars:
       question: If you place an orange below a plate in the living room, and then move the plate to the kitchen, where is the orange now?
-    // highlight-start
+    # highlight-start
     assert:
       - type: contains
         value: living room
-    // highlight-end
+    # highlight-end
 ```
 
 For more complex validations, you can use models to grade outputs, custom JavaScript or Python functions, or even external webhooks. Have a look at all the [assertion types](/docs/configuration/expected-outputs).

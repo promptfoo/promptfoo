@@ -550,7 +550,7 @@ forwarded via `passthrough`:
 ```yaml
 config:
   passthrough:
-    webhook_url: 'https://your-webhook.com/callback'
+    webhook_url: 'https://webhook.example.invalid/callback'
 ```
 
 ### Responses API Limitations
@@ -838,6 +838,8 @@ providers:
               key: ''
 ```
 
+If you supply an Azure AI Search API key here, it is included in the request to the Azure model service so that service can access the configured Search endpoint. Verify the endpoint and index, and use a narrowly scoped read credential. The empty sample key does not authenticate a request.
+
 :::note
 
 For legacy Azure OpenAI API versions before 2024-02-15-preview, you can also specify `deployment_id` and `dataSources`, used to integrate with the [Azure AI Search API](https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/use-your-data#conversation-history-for-better-results).
@@ -1061,11 +1063,11 @@ providers:
   - id: anthropic:messages:claude-opus-5
     config:
       apiBaseUrl: 'https://<resource>.services.ai.azure.com/anthropic'
-      apiKey: '{{env.AZURE_FOUNDRY_API_KEY}}'
+      apiKeyEnvar: AZURE_FOUNDRY_API_KEY
       max_tokens: 1024
 ```
 
-Promptfoo appends `/v1/messages` to the base URL automatically, so set `apiBaseUrl` to the `https://…/anthropic` prefix shown above.
+Promptfoo appends `/v1/messages` to the base URL automatically, so set `apiBaseUrl` to the verified Foundry resource's `https://…/anthropic` prefix. The named selector prevents a missing Foundry key from falling back to an ambient Anthropic Console key.
 
 :::warning
 `claude-mythos-5` is a gated research Preview and Azure documents Microsoft Entra ID as its only
@@ -1150,7 +1152,7 @@ providers:
     label: claude-opus-5
     config:
       apiBaseUrl: 'https://<resource>.services.ai.azure.com/anthropic'
-      apiKey: '{{env.AZURE_FOUNDRY_API_KEY}}'
+      apiKeyEnvar: AZURE_FOUNDRY_API_KEY
       max_tokens: 4096
       effort: medium
 
@@ -1420,8 +1422,8 @@ Use `azure:foundry-agent:<agent-name>` to eval an existing Foundry agent through
 
 Standard npm installs include the Azure packages for your Promptfoo version. If you omitted optional dependencies, check which client package the error names and install it alongside `@azure/identity` in the project that contains Promptfoo. Add `-g` for a global npm installation.
 
-- If discovery loads `@azure/ai-projects`, as in Promptfoo 0.125.1, run `npm install @azure/ai-projects @azure/identity`.
-- If discovery loads `@azure-rest/core-client`, run `npm install @azure-rest/core-client @azure/identity`.
+- For Promptfoo 0.126.0, run `npm install @azure-rest/core-client @azure/identity` if those optional packages are missing.
+- Promptfoo 0.125.1 used `@azure/ai-projects`; for that version, run `npm install @azure/ai-projects @azure/identity` if needed.
 
 For local development with Azure CLI credentials, sign in with `az login`.
 
@@ -1430,7 +1432,7 @@ The provider uses `DefaultAzureCredential`, which also supports service principa
 Copy the project endpoint from your Foundry project overview:
 
 ```bash
-export AZURE_AI_PROJECT_URL="https://your-resource.services.ai.azure.com/api/projects/your-project"
+export AZURE_AI_PROJECT_URL="<verified project endpoint from Foundry>"
 ```
 
 ### Basic Configuration
@@ -1622,7 +1624,7 @@ providers:
     config:
       apiBaseUrl: https://your-resource.cognitiveservices.azure.com
       # Authentication (choose one):
-      apiKey: ${AZURE_API_KEY} # Or use AZURE_API_KEY env var
+      # Set AZURE_API_KEY in the environment; do not use shell ${...} syntax in YAML.
       # Or use Entra ID (DefaultAzureCredential)
 
       # Video parameters

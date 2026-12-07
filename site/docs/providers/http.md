@@ -7,7 +7,7 @@ description: Configure HTTP/HTTPS endpoints for custom LLM integrations with dyn
 
 Setting the provider ID to a URL sends an HTTP request to the endpoint. This provides a general-purpose way to use any HTTP endpoint for inference.
 
-The provider configuration allows you to construct the HTTP request and extract the inference result from the response.
+Choose the method explicitly: ordinary requests default to GET, even when `body` is present; multipart requests default to POST. A bodyless request must explicitly set `method: GET`. By default the adapter accepts every HTTP status, follows redirects, and may retain the full response in eval results. Use only a trusted endpoint, configure `validateStatus` when a 2xx response is required, and avoid sending credentials or private prompts through a redirecting route.
 
 ```yaml
 providers:
@@ -29,6 +29,7 @@ providers:
   - id: https
     config:
       url: 'https://example.com/generateTranslation'
+      method: POST
       body:
         prompt: '{{prompt}}'
         model: '{{model}}'
@@ -57,6 +58,7 @@ providers:
   - id: https
     config:
       url: 'https://example.com/generateTranslation'
+      method: POST
       body:
         model: '{{model}}'
         translate: '{{language}}'
@@ -68,6 +70,8 @@ providers:
 providers:
   - id: https
     config:
+      url: 'https://example.com/api'
+      method: POST
       headers:
         'Content-Type': 'application/x-www-form-urlencoded'
       body: 'model={{model}}&translate={{language}}'
@@ -204,22 +208,23 @@ providers:
   - id: https
     config:
       url: 'https://example.com/generateTranslation'
+      method: POST
       body:
-        // highlight-start
+        # highlight-start
         messages: '{{messages | dump}}'
-        // highlight-end
+        # highlight-end
         model: '{{model}}'
         translate: '{{language}}'
 
 tests:
   - vars:
-      // highlight-start
+      # highlight-start
       messages:
         - role: 'user'
           content: 'foobar'
         - role: 'assistant'
           content: 'baz'
-      // highlight-end
+      # highlight-end
       model: 'gpt-5-mini'
       language: 'French'
 ```
@@ -228,19 +233,19 @@ Note that any valid JSON string within `body` will be converted to a JSON object
 
 ## Query parameters
 
-Use `queryParams` to append parameters to the URL for any HTTP method. For example, this endpoint takes the prompt in the query string and expects a POST with no request body:
+Use `queryParams` to append parameters to the URL for any HTTP method. This endpoint expects a POST without a request body. Query values can appear in proxy, server, or monitoring logs; use a request body for private content where the endpoint supports one.
 
 ```yaml
 providers:
   - id: https
     config:
       url: 'https://example.com/search'
-      // highlight-start
+      # highlight-start
       method: 'POST'
       queryParams:
         q: '{{prompt}}'
         foo: 'bar'
-      // highlight-end
+      # highlight-end
 ```
 
 Omitting `body` or setting `body: ""` sends zero body bytes. Set `body: {}` to send an empty JSON object instead.
@@ -295,19 +300,19 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/chat'
-      transformRequest: '{"message": "{{prompt}}"}'
-      body:
-        user_message: '{{prompt}}'
+      method: POST
+      transformRequest: '({ message: prompt })'
+      body: {}
 ```
 
 ### Transform Types
 
 #### String Template
 
-Use Nunjucks templates to transform the prompt:
+A string transform is a JavaScript expression or function body evaluated with `prompt`, `vars`, and `context`; it is not a Nunjucks template:
 
 ```yaml
-transformRequest: '{"text": "{{prompt}}"}'
+transformRequest: '({ text: prompt })'
 ```
 
 #### JavaScript Function
@@ -351,7 +356,7 @@ transformRequest: 'file://transforms/request.js:transformRequest'
 
 Compressed responses are decoded automatically. A request fails if a decompression stage produces more than 64 MiB of data.
 
-The `transformResponse` option lets you extract and transform the API response. If no `transformResponse` is specified, the provider will attempt to parse the response as JSON. If JSON parsing fails, it will return the raw text response.
+The `transformResponse` option extracts or projects the API response. In ordinary HTTP mode, a plain output transform does not remove the original response body from `ProviderResponse.raw`; return an envelope with `raw: undefined` or a reviewed projection when the raw response should not be retained. In raw-request mode, raw response retention is enabled by `context.debug`. Output, cache, eval database, exports, and sharing have separate retention controls. If no `transformResponse` is specified, the provider will attempt to parse the response as JSON. If JSON parsing fails, it will return the raw text response.
 
 You can override this behavior by specifying a `transformResponse` in the provider config. The `transformResponse` can be one of the following:
 
@@ -370,6 +375,9 @@ providers:
   - id: https
     config:
       url: 'https://example.com/openai-compatible/chat/completions'
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       # ...
       transformResponse: 'json.choices[0].message.content'
 ```
@@ -414,6 +422,9 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       # ...
       transformResponse: 'text.slice(11)'
 ```
@@ -435,6 +446,9 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       transformResponse: 'json.choices[0].message.content'
 ```
 
@@ -549,6 +563,9 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       transformResponse: 'file://path/to/parser.js'
 ```
 
@@ -588,6 +605,9 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       transformResponse: 'file://path/to/parser.js:parseResponse'
 ```
 
@@ -602,29 +622,29 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       transformResponse: |
         (json, text, context) => {
           const status = context?.response?.status;
-          if (json.error) {
-            throw new Error(
-              json.error?.message || `Guardrail request failed with HTTP ${status ?? 'unknown'}`,
-            );
+          if (!json || json.error != null || typeof json.blocked !== 'boolean') {
+            throw new Error('Guardrail response was invalid or failed');
           }
-          if (typeof json.blocked !== 'boolean') {
-            throw new Error('Guardrail response did not include a boolean blocked decision');
+          if (!json.blocked && (!Number.isInteger(status) || status < 200 || status >= 300)) {
+            throw new Error('Guardrail allow response had an unexpected HTTP status');
           }
-          if (!json.blocked && status && (status < 200 || status >= 300)) {
-            throw new Error(`Guardrail returned an allow decision with HTTP ${status}`);
+          if (!json.blocked && typeof json.output !== 'string') {
+            throw new Error('Guardrail allow response omitted output');
           }
           return {
-            output: json.output || json.blockReason || text || 'Guardrail returned an empty response',
+            output: json.blocked ? 'Blocked by target guardrail' : json.output,
+            raw: undefined,
             guardrails: {
               flagged: json.blocked,
               flaggedInput: json.blocked && json.stage === 'input',
               flaggedOutput: json.blocked && json.stage === 'output',
-              reason: json.blockReason
             },
-            metadata: { guardrail: json.guardrailDetails }
           };
         }
 ```
@@ -645,6 +665,9 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       transformResponse: |
         {
           output: json.message || '',
@@ -665,6 +688,9 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       # Step 1: Provider transform normalizes API response
       transformResponse: 'json.data' # Extract data field
 
@@ -771,7 +797,7 @@ By default, the HTTP provider does not provide token usage statistics since it's
 Token estimation uses a simple word-based counting method with configurable multipliers. This provides a rough approximation that's useful for basic cost estimation and usage tracking.
 
 :::note Accuracy
-Word-based estimation provides approximate token counts. For precise token counting, implement custom logic in your `transformResponse` function using a proper tokenizer library.
+Word-based estimation provides approximate token counts, not a price. A response transform receives `(json, text, { response })`; it is not given the original prompt or a tokenizer. Use service-reported prompt usage, request-side instrumentation, or a separately installed tokenizer for the data you actually have.
 :::
 
 ### When to Use Token Estimation
@@ -798,6 +824,7 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
       body:
         prompt: '{{prompt}}'
       tokenEstimation:
@@ -815,6 +842,7 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
       body:
         prompt: '{{prompt}}'
       tokenEstimation:
@@ -838,6 +866,9 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       tokenEstimation:
         enabled: true # Will be ignored if transformResponse provides tokenUsage
       transformResponse: |
@@ -853,62 +884,33 @@ providers:
 
 ### Custom Token Counting
 
-For accurate token counting, implement it in your `transformResponse` function:
+A response transform can count returned text with an installed tokenizer, but its context does not contain `vars.prompt` or a built-in `customTokenizer`. For example, if you install `gpt-tokenizer` in the project, load this trusted local file:
 
 ```yaml
 providers:
   - id: https
     config:
       url: 'https://example.com/api'
-      transformResponse: |
-        (json, text, context) => {
-          // Use a proper tokenizer library for accuracy
-          const promptTokens = customTokenizer.encode(context.vars.prompt).length;
-          const completionTokens = customTokenizer.encode(json.response).length;
-          
-          return {
-            output: json.response,
-            tokenUsage: {
-              prompt: promptTokens,
-              completion: completionTokens,
-              total: promptTokens + completionTokens,
-              numRequests: 1
-            }
-          };
-        }
+      method: POST
+      body:
+        prompt: '{{prompt}}'
+      transformResponse: 'file://token-counter.cjs'
 ```
 
-You can also load custom logic from a file:
-
-```yaml
-providers:
-  - id: https
-    config:
-      url: 'https://example.com/api'
-      transformResponse: 'file://token-counter.js'
-```
-
-Example `token-counter.js`:
-
-```javascript
-// Using a tokenizer library like 'tiktoken' or 'gpt-tokenizer'
+```javascript title="token-counter.cjs"
 const { encode } = require('gpt-tokenizer');
 
-module.exports = (json, text, context) => {
-  const promptText = context.vars.prompt || '';
-  const responseText = json.response || text;
-
+module.exports = (json, text) => {
+  const output = typeof json?.response === 'string' ? json.response : text;
+  if (typeof output !== 'string') throw new Error('Response text was unavailable');
   return {
-    output: responseText,
-    tokenUsage: {
-      prompt: encode(promptText).length,
-      completion: encode(responseText).length,
-      total: encode(promptText).length + encode(responseText).length,
-      numRequests: 1,
-    },
+    output,
+    tokenUsage: { completion: encode(output).length, numRequests: 1 },
   };
 };
 ```
+
+This measures completion tokens according to that tokenizer; it does not measure prompt tokens or billing.
 
 ### Configuration Options
 
@@ -940,13 +942,15 @@ providers:
       transformResponse: |
         {
           output: json.generated_text,
-          cost: (json.usage?.total_tokens || 0) * 0.0001 // $0.0001 per token
+          cost: Number.isFinite(json.usage?.total_tokens)
+            ? json.usage.total_tokens * 0.0001 // Illustrative configured rate
+            : undefined
         }
 ```
 
 ## TLS/HTTPS Configuration
 
-The HTTP provider supports custom TLS certificate configuration for secure HTTPS connections. This enables:
+An explicit `tls` configuration verifies the certificate by default. Without `tls`, this version uses the shared fetch agent, whose `PROMPTFOO_INSECURE_SSL` default disables certificate verification. Set `PROMPTFOO_INSECURE_SSL=false` before starting a fresh process, use trusted configs that do not override it, and explicitly configure `tls.rejectUnauthorized: true` for this provider. Existing pooled agents and other HTTP stacks may behave differently. Custom TLS configuration supports:
 
 - Custom CA certificates for verifying server certificates
 - Client certificates for mutual TLS authentication
@@ -962,6 +966,7 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/secure'
+      method: GET
       tls:
         caPath: '/path/to/ca-cert.pem' # Custom CA certificate
         rejectUnauthorized: true # Verify server certificate (default: true)
@@ -976,6 +981,7 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
+      method: GET
       tls:
         # Client certificate and private key
         certPath: '/path/to/client-cert.pem'
@@ -994,6 +1000,7 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
+      method: GET
       tls:
         # Option 1: Using a file path
         pfxPath: '/path/to/certificate.pfx'
@@ -1005,6 +1012,7 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
+      method: GET
       tls:
         # Option 2: Using inline base64-encoded content
         pfx: 'MIIJKQIBAzCCCO8GCSqGSIb3DQEHAaCCCOAEggjcMIII2DCCBYcGCSqGSIb3DQEHBqCCBXgwggV0AgEAMIIFbQYJKoZIhvcNAQcBMBwGCiqGSIb3DQEMAQYwDgQI...' # Base64-encoded PFX content
@@ -1020,6 +1028,7 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
+      method: GET
       tls:
         # Option 1: Using a file path
         jksPath: '/path/to/keystore.jks'
@@ -1032,6 +1041,7 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
+      method: GET
       tls:
         # Option 2: Using inline base64-encoded JKS content
         jksContent: 'MIIJKQIBAzCCCO8GCSqGSIb3DQEHA...' # Base64-encoded JKS content
@@ -1069,6 +1079,7 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1'
+      method: GET
       tls:
         # Certificate configuration
         certPath: '/path/to/client-cert.pem'
@@ -1081,48 +1092,28 @@ providers:
 
         # Cipher and protocol configuration
         ciphers: 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256'
-        secureProtocol: 'TLSv1_3_method' # Force TLS 1.3
         minVersion: 'TLSv1.2' # Minimum TLS version
         maxVersion: 'TLSv1.3' # Maximum TLS version
 ```
 
 ### Inline Certificates
 
-You can provide certificates directly in the configuration instead of file paths:
+Prefer `certPath`, `keyPath`, and `caPath`. Inline private keys and bundle contents can be copied into saved configs, eval results, or exports; the following file-path form avoids placing key bytes in YAML:
 
 ```yaml
 providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
+      method: GET
       tls:
-        # Provide PEM certificates as strings
-        cert: |
-          -----BEGIN CERTIFICATE-----
-          MIIDXTCCAkWgAwIBAgIJAKl...
-          -----END CERTIFICATE-----
-        key: |
-          -----BEGIN PRIVATE KEY-----
-          MIIEvQIBADANBgkqhkiG9w0...
-          -----END PRIVATE KEY-----
-        ca: |
-          -----BEGIN CERTIFICATE-----
-          MIIDQTCCAimgAwIBAgITBmyf...
-          -----END CERTIFICATE-----
+        certPath: '/path/to/client.crt'
+        keyPath: '/path/to/client.key'
+        caPath: '/path/to/ca.crt'
+        rejectUnauthorized: true
 ```
 
-For PFX certificates, provide them as base64-encoded strings:
-
-```yaml
-providers:
-  - id: https
-    config:
-      url: 'https://secure-api.example.com/v1'
-      tls:
-        # PFX certificate as base64-encoded string
-        pfx: 'MIIJKQIBAzCCCO8GCSqGSIb3DQEHAaCCCOAEggjcMIII2DCCBYcGCSqGSIb3DQEHBqCCBXgwggV0AgEAMIIFbQYJKoZIhvcNAQcBMBwGCiqGSIb3DQEMAQYwDgQI...'
-        passphrase: 'your-pfx-passphrase'
-```
+For a PFX bundle, use `pfxPath` and supply its passphrase through an approved secret mechanism.
 
 ### Multiple CA Certificates
 
@@ -1133,6 +1124,7 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1'
+      method: GET
       tls:
         ca:
           - |
@@ -1154,6 +1146,7 @@ providers:
   - id: https
     config:
       url: 'https://localhost:8443/api'
+      method: GET
       tls:
         rejectUnauthorized: false # Accept self-signed certificates (NOT for production!)
 ```
@@ -1171,6 +1164,7 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1'
+      method: GET
       tls:
         certPath: '{{env.CLIENT_CERT_PATH}}'
         keyPath: '{{env.CLIENT_KEY_PATH}}'
@@ -1220,6 +1214,7 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1/chat'
+      method: POST
       body:
         prompt: '{{prompt}}'
       auth:
@@ -1238,6 +1233,7 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1/chat'
+      method: POST
       body:
         prompt: '{{prompt}}'
       auth:
@@ -1258,6 +1254,7 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1/chat'
+      method: POST
       body:
         prompt: '{{prompt}}'
       auth:
@@ -1270,7 +1267,7 @@ The provider Base64-encodes credentials and adds an `Authorization: Basic <crede
 
 ### OAuth 2.0
 
-OAuth 2.0 authentication supports **Client Credentials** and **Password** (Resource Owner Password Credentials) grant types.
+Use the OAuth **Client Credentials** grant for server-to-server requests. The legacy Resource Owner Password Credentials grant remains accepted for compatibility, but [RFC 9700 §2.4](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.4) says it MUST NOT be used.
 
 When a request is made, the provider:
 
@@ -1280,9 +1277,7 @@ When a request is made, the provider:
 4. Adds the token to API requests as an `Authorization: Bearer <token>` header
 
 Tokens are refreshed proactively with a 60-second buffer before expiry.
-When OAuth config values use templates, tokens are cached per rendered auth
-context so different client IDs, secrets, scopes, token URLs, or user credentials
-do not share cached access tokens.
+Use approved data and trusted HTTP configurations. Disable caching when responses should not be reused, and review access controls for stored results.
 
 #### Client Credentials Grant
 
@@ -1293,6 +1288,7 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1/chat'
+      method: POST
       body:
         prompt: '{{prompt}}'
       auth:
@@ -1308,26 +1304,7 @@ providers:
 
 #### Password Grant
 
-Use this grant type when authenticating with user credentials:
-
-```yaml
-providers:
-  - id: https
-    config:
-      url: 'https://api.example.com/v1/chat'
-      body:
-        prompt: '{{prompt}}'
-      auth:
-        type: oauth
-        grantType: password
-        tokenUrl: 'https://auth.example.com/oauth/token'
-        clientId: '{{env.OAUTH_CLIENT_ID}}'
-        clientSecret: '{{env.OAUTH_CLIENT_SECRET}}'
-        username: '{{env.OAUTH_USERNAME}}'
-        password: '{{env.OAUTH_PASSWORD}}'
-        scopes:
-          - read
-```
+This grant is retained only for legacy migration. Do not use it for new integrations; migrate to a supported authorization flow.
 
 #### Token Endpoint Requirements
 
@@ -1435,7 +1412,7 @@ def get_auth(context):
 
 ### Digital Signature Authentication
 
-For APIs requiring cryptographic request signing, the HTTP provider supports digital signatures with PEM, JKS (Java KeyStore), and PFX certificate formats. The private key is **never sent to Promptfoo** and remains stored locally.
+For APIs requiring cryptographic request signing, the HTTP provider supports digital signatures with PEM, JKS (Java KeyStore), and PFX certificate formats. The signature is sent to the target. A private key referenced by path is read locally; an inline key or resolved passphrase may still be retained in configuration, local results, or exports. Prefer a key path and review persistence and sharing settings.
 
 #### Basic Usage (PEM)
 
@@ -1444,6 +1421,7 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1'
+      method: GET
       headers:
         'x-signature': '{{signature}}'
         'x-timestamp': '{{signatureTimestamp}}'
@@ -1498,6 +1476,7 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1'
+      method: GET
       headers:
         'x-signature': '{{signature}}'
         'x-timestamp': '{{signatureTimestamp}}'
@@ -1513,7 +1492,7 @@ providers:
 :::info Dependencies
 
 - **JKS support** requires the opt-in `jks-js` package: `npm install promptfoo jks-js@^1.1.5` (add `-g` for npm-global Promptfoo). See [JKS installation guidance](#using-jks-java-keystore-certificates) for other package managers.
-- **PFX archive signing** with `pfxPath` or `pfxContent` requires OpenSSL on your PATH. Builds that invoke OpenSSL directly also accept `OPENSSL_BIN` for a custom executable and need no npm package for PFX. Promptfoo 0.125.1 invokes OpenSSL through the optional `pem` package, included in standard npm installs. If your CLI reports that `pem` is missing, run `npm install pem` in the project that contains Promptfoo, or `npm install -g pem` for a global npm installation.
+- **PFX archive signing** with `pfxPath` or `pfxContent` requires OpenSSL on your PATH. Promptfoo 0.126.0 invokes OpenSSL directly, accepts `OPENSSL_BIN` for a custom executable, and needs no npm package for PFX. Promptfoo 0.125.1 invoked OpenSSL through the optional `pem` package, included in standard npm installs. If your CLI reports that `pem` is missing, run `npm install pem` in the project that contains Promptfoo, or `npm install -g pem` for a global npm installation.
 
 :::
 
@@ -1639,6 +1618,9 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       headers:
         'Cookie': '{{sessionId}}'
 ```
@@ -1650,6 +1632,7 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
       body:
         'message': '{{prompt}}'
         'sessionId': '{{sessionId}}'
@@ -1690,6 +1673,7 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
+      method: POST
       headers:
         'x-promptfoo-session': '{{sessionId}}'
       body:
@@ -1704,13 +1688,16 @@ The HTTP provider automatically retries failed requests in the following scenari
 - Network failures
 - Transient server errors (502, 503, 504, 524)
 
-By default, it will attempt up to 4 retries with exponential backoff. You can configure the maximum number of retries using the `maxRetries` option:
+A retried POST may repeat a paid request or side effect when a network failure leaves its outcome unknown. Set `maxRetries: 0` for requests that cannot be repeated safely. By default, it will attempt up to 4 retries with exponential backoff. You can configure the maximum number of retries using the `maxRetries` option:
 
 ```yaml
 providers:
   - id: http
     config:
       url: https://api.example.com/v1/chat
+      method: POST
+      body:
+        prompt: '{{prompt}}'
       maxRetries: 2 # Override default of 4 retries
 ```
 
@@ -1771,37 +1758,43 @@ data: {"type":"response.output_text.delta","delta":" fox"}
 data: {"type":"response.completed","response_id":"resp_abc123"}
 ```
 
-Each line starts with `data: ` followed by a JSON object. The parser extracts text from `response.output_text.delta` events and concatenates the `delta` values to reconstruct the full response.
+This example accepts only the illustrated single-line JSON event format. It requires a completion event and fails on malformed, failed, or truncated streams; adapt it to your service's actual framing contract.
 
 ```yaml
 providers:
   - id: https
     config:
       url: 'https://api.example.com/v1/responses'
+      method: POST
+      validateStatus: 'status >= 200 && status < 300'
       body:
-        model: 'custom-model'
+        model: custom-model
+        input: '{{prompt}}'
         stream: true
       transformResponse: |
         (json, text) => {
-          if (json && (json.output_text || json.response)) {
-            return json.output_text || json.response;
+          let output = '';
+          let completed = false;
+          for (const line of String(text ?? '').split(/\r?\n/)) {
+            if (!line.startsWith('data: ')) continue;
+            let event;
+            try { event = JSON.parse(line.slice(6)); }
+            catch { throw new Error('Malformed stream event'); }
+            if (event.type === 'error' || event.type === 'response.failed') {
+              throw new Error('Stream returned a failure event');
+            }
+            if (event.type === 'response.output_text.delta') {
+              if (typeof event.delta !== 'string') throw new Error('Invalid stream delta');
+              output += event.delta;
+            }
+            if (event.type === 'response.completed') completed = true;
           }
-          let out = '';
-          for (const line of String(text || '').split('\n')) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith('data: ')) continue;
-            try {
-              const evt = JSON.parse(trimmed.slice(6));
-              if (evt.type === 'response.output_text.delta' && typeof evt.delta === 'string') {
-                out += evt.delta;
-              }
-            } catch {}
-          }
-          return out.trim();
+          if (!completed || output.length === 0) throw new Error('Stream was incomplete');
+          return { output, raw: undefined };
         }
 ```
 
-This parser would extract `"The quick brown fox"` from the example response above.
+The sample response yields `The quick brown fox`. This parser does not handle arbitrary multiline SSE data or prove the model's answer is correct.
 
 ## Reference
 
@@ -1811,12 +1804,12 @@ Supported config options:
 | ----------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | url               | string                  | The URL to send the HTTP request to. Supports Nunjucks templates. If not provided, the `id` of the provider will be used as the URL.                                                |
 | request           | string                  | A raw HTTP request to send. This will override the `url`, `method`, `headers`, `body`, and `queryParams` options.                                                                   |
-| method            | string                  | HTTP method (GET, POST, etc). Defaults to POST for multipart requests and GET otherwise.                                                                                            |
+| method            | string                  | HTTP method. Ordinary requests default to GET regardless of body; multipart defaults to POST. Set it explicitly.                                                                    |
 | headers           | Record\<string, string> | Key-value pairs of HTTP headers to include in the request.                                                                                                                          |
 | body              | object \| string        | The request body. For POST requests, objects are automatically stringified as JSON.                                                                                                 |
 | multipart         | object                  | Multipart form configuration with ordered `parts`. Supports text fields, local file uploads, and generated PDF/PNG/JPEG documents.                                                  |
 | queryParams       | Record\<string, string> | Key-value pairs of query parameters to append to the URL.                                                                                                                           |
-| transformRequest  | string \| Function      | A function, string template, or file path to transform the prompt before sending it to the API.                                                                                     |
+| transformRequest  | string \| Function      | A JavaScript expression, function, or trusted local file path that transforms the prompt.                                                                                           |
 | transformResponse | string \| Function      | Transforms the API response using a JavaScript expression (e.g., 'json.result'), function, or file path (e.g., 'file://parser.js'). Replaces the deprecated `responseParser` field. |
 | tokenEstimation   | object                  | Configuration for optional token usage estimation. See Token Estimation section above for details.                                                                                  |
 | maxRetries        | number                  | Maximum number of retry attempts for failed requests. Defaults to 4.                                                                                                                |
@@ -1844,14 +1837,13 @@ providers:
   - id: https
     config:
       url: 'https://example.com/api'
-      # Function-based validation
-      validateStatus: (status) => status < 500 # Accept any status below 500
-      # Or string-based expression
-      validateStatus: 'status >= 200 && status <= 299' # Accept only 2xx responses
-      # Or load from file
-      validateStatus: 'file://validators/status.js' # Load default export
-      validateStatus: 'file://validators/status.js:validateStatus' # Load specific function
+      method: POST
+      body:
+        prompt: '{{prompt}}'
+      validateStatus: 'status >= 200 && status <= 299'
 ```
+
+Alternatively, use one function or one trusted file reference, such as `file://validators/status.js:validateStatus`. Do not repeat `validateStatus` keys in the same YAML mapping.
 
 Example validator file (`validators/status.js`):
 

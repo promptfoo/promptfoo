@@ -6,15 +6,7 @@ description: Route AI requests through Cloudflare AI Gateway for caching, rate l
 
 # Cloudflare AI Gateway
 
-[Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/) is a proxy service that routes requests to AI providers through Cloudflare's infrastructure. It provides:
-
-- **Caching** - Reduce costs by caching identical requests
-- **Rate limiting** - Control request rates to avoid quota issues
-- **Analytics** - Track usage and costs across providers
-- **Logging** - Monitor requests and responses
-- **Fallback** - Configure fallback providers for reliability
-
-The `cloudflare-gateway` provider routes promptfoo evals through Cloudflare AI Gateway using the chat protocols listed below. Cloudflare also offers an OpenAI-compatible account API for supported models.
+[Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/) receives the prompts, credentials, and responses routed through it, then forwards authorized requests to the selected upstream provider. Its caching, logging, rate limits, and fallback behavior depend on gateway configuration; none is a Promptfoo guarantee.
 
 ## Provider Format
 
@@ -54,29 +46,19 @@ export GROQ_API_KEY=your_groq_key
 
 ### Using BYOK (Bring Your Own Keys)
 
-If you've configured [BYOK in Cloudflare](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), you can omit provider API keys entirely. Cloudflare will use the keys stored in your gateway configuration.
-
-```yaml
-providers:
-  # No OPENAI_API_KEY needed - Cloudflare uses stored key
-  - id: cloudflare-gateway:openai:gpt-5.2
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-      cfAigToken: '{{env.CF_AIG_TOKEN}}'
-```
-
-:::note
-BYOK works best with OpenAI-compatible providers. Anthropic requires an API key because the SDK mandates it.
-:::
+Cloudflare supports gateway-stored [BYOK credentials](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), but the provider-specific Promptfoo wrappers still require their upstream provider's credential. Do not omit that credential or send an unrelated ambient key. Use Cloudflare's supported account API or gateway route when you need a true gateway-only BYOK flow.
 
 ### Authenticated Gateways
 
-If your gateway has [Authenticated Gateway](https://developers.cloudflare.com/ai-gateway/configuration/authentication/) enabled, you must provide the `cfAigToken`:
+New gateways require authentication. Supply the dedicated gateway token through `CF_AIG_TOKEN` rather than interpolating it into configuration:
 
 ```sh
 export CF_AIG_TOKEN=your_gateway_token_here
 ```
+
+:::warning Credential retention
+The current provider constructs a `cf-aig-authorization` header in memory. Direct provider serialization can include that header even when the token came from the shell; the Azure wrapper also constructs an `api-key` header. Do not serialize, export, or share an authenticated provider descriptor. For a sensitive test, use `--no-write --no-share --no-cache`, avoid `-o`, and keep debug logs disabled. These flags address distinct local/Cloud surfaces and do not control Cloudflare or upstream retention.
+:::
 
 ## Basic Usage
 
@@ -95,6 +77,10 @@ providers:
 tests:
   - vars:
       question: What is the capital of France?
+```
+
+```sh
+promptfoo eval --no-write --no-share --no-cache
 ```
 
 ## Supported Providers
@@ -149,7 +135,13 @@ providers:
       resourceName: my-azure-resource
       deploymentName: my-gpt4-deployment
       apiVersion: 2024-12-01-preview
+      apiKeyRequired: false
+      useDefaultApiKey: false
+      headers:
+        OpenAI-Organization: ''
 ```
+
+Set only the destination-specific `AZURE_OPENAI_API_KEY` for this route. Both flags are needed: disabling the key requirement alone does not stop an ambient `OPENAI_API_KEY` from being sent as an unrelated bearer credential. Do not also set `config.apiKey`, which the compatible adapter could use for bearer auth.
 
 ### Workers AI Configuration
 
@@ -171,7 +163,7 @@ For third-party models on the same account API, choose a supported model from Cl
 
 ### Provider-Specific Options
 
-All options from the underlying provider are supported. For example, when using `cloudflare-gateway:openai:gpt-5.2`, you can use any [OpenAI provider options](/docs/providers/openai).
+Only options emitted by the selected Promptfoo adapter and accepted by the exact Cloudflare route are effective. The compatible adapter may also forward ambient `OPENAI_ORGANIZATION`; for a non-OpenAI upstream, deliberately override `OpenAI-Organization` with an empty configured header or remove the ambient value before the run.
 
 ```yaml
 providers:
@@ -236,7 +228,6 @@ providers:
     config:
       accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
       gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-      cfAigToken: '{{env.CF_AIG_TOKEN}}'
 ```
 
 ### Custom Environment Variables
@@ -270,7 +261,7 @@ https://gateway.ai.cloudflare.com/v1/abc123/my-gateway/openai
 
 ### Cost Reduction Through Caching
 
-AI Gateway can cache identical requests, reducing costs when you run the same prompts multiple times (common during development and testing).
+Cloudflare can cache eligible requests when gateway caching is configured. Confirm the cache rules and billing behavior for your route.
 
 ### Unified Analytics
 
@@ -278,11 +269,11 @@ View usage across all your AI providers in a single Cloudflare dashboard, making
 
 ### Rate Limit Protection
 
-AI Gateway can help manage rate limits by queuing requests, preventing your evals from failing due to provider rate limits.
+Gateway rate limiting returns HTTP 429 for excess requests; it does not queue them or prevent upstream provider failures.
 
 ### Logging and Debugging
 
-All requests and responses are logged in Cloudflare, making it easier to debug issues and audit AI usage.
+By default, Gateway logs can store prompt and response bodies. Configure logging, payload collection, Logpush, and retention before sending private eval data. Cloudflare receives gateway traffic and forwards authorized requests to the selected upstream provider.
 
 ## See Also
 

@@ -54,33 +54,15 @@ Promptfoo automatically loads environment variables from `.env` files in your pr
 
 #### Option 3: Provider Configuration
 
-Specify the API key directly in your configuration:
-
-```yaml
-providers:
-  - id: google:gemini-3.8-flash
-    config:
-      apiKey: your_api_key_here
-```
-
-**Note:** Avoid hardcoding API keys in configuration files that might be committed to version control. The API key is automatically detected from the `GOOGLE_API_KEY` environment variable, so you typically don't need to specify it in the config.
-
-If you need to explicitly reference an environment variable in your config, use Nunjucks template syntax:
-
-```yaml
-providers:
-  - id: google:gemini-3.8-flash # Uses GOOGLE_API_KEY env var
-    config:
-      # apiKey: "{{ env.GOOGLE_API_KEY }}"  # optional, auto-detected
-      maxOutputTokens: 1024
-```
+The provider accepts `config.apiKey`, but prefer the implicit environment variable for the first-party endpoint. An environment template placed in config can be rendered into stored evaluation configuration; do not assume that hiding the YAML source protects the resolved value.
 
 ### 3. Verify Authentication
 
 Test your setup with a simple prompt:
 
 ```bash
-promptfoo eval --prompt "Hello, how are you?" --providers google:gemini-3.8-flash
+printf '%s\n' 'Hello, how are you?' > hello.txt
+promptfoo eval --no-share --prompts hello.txt --providers google:gemini-3.8-flash
 ```
 
 ## Configuration Options
@@ -90,15 +72,7 @@ In addition to authentication, you can configure:
 - `GOOGLE_API_HOST` - Override the Google API host (defaults to `generativelanguage.googleapis.com`)
 - `GOOGLE_API_BASE_URL` - Override the Google API base URL (defaults to `https://generativelanguage.googleapis.com`; a trailing slash is optional)
 
-Example with custom host:
-
-```yaml
-providers:
-  - id: google:gemini-3.8-flash
-    config:
-      apiHost: custom.googleapis.com
-      apiBaseUrl: https://custom.googleapis.com
-```
+Use only approved Gemini API endpoints and credentials dedicated to the selected destination. Review the request recipient, logging, billing, and data retention before a live run.
 
 For promptfoo's built-in cost estimates, Google providers also support `config.cost`,
 `config.inputCost`, and `config.outputCost`. Use `inputCost` and `outputCost` for separate
@@ -128,7 +102,7 @@ tests:
 Run the eval:
 
 ```bash
-promptfoo eval
+promptfoo eval --no-share
 ```
 
 ### 2. Comparing Models
@@ -221,20 +195,19 @@ export GOOGLE_API_KEY="your_api_key_here"
 
 ### Debugging Tips
 
-1. **Enable verbose logging**:
+1. **Use verbose logging only with synthetic inputs** (debug logs can retain prompts, responses, paths, and provider errors):
 
    ```bash
-   promptfoo eval --verbose
+   promptfoo eval --no-share --verbose
    ```
 
-2. **Test your API key directly**:
+2. **Check key presence without printing it**:
 
-   ```bash
-   google_api_key="${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}"
-   curl -X POST "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$google_api_key" \
-     -H "Content-Type: application/json" \
-     -d '{"contents":[{"parts":[{"text":"Hello"}]}]}'
+   ```sh
+   test -n "${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}" && echo 'Key is set' || echo 'Key is missing'
    ```
+
+   Avoid putting a key in a query URL: URLs can be retained in shell history, process listings, proxy logs, or diagnostics.
 
 3. **Check your environment**:
    ```bash
@@ -253,7 +226,7 @@ If you need more advanced features or enterprise capabilities, you can migrate t
 | `google:gemini-4-argon`        | `vertex:gemini-4-argon`                     | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-4-hydrogen`     | `vertex:gemini-4-hydrogen`                  | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-3.8-flash`      | `vertex:gemini-3.8-flash`                   | Vertex supports `global`, `us`, and `eu` |
-| `google:gemini-3.6-flash`      | `vertex:gemini-3.6-flash`                   | Vertex supports `global`, `us`, and `eu` |
+| `google:gemini-3.6-flash`      | Retired November 19, 2026                   | Use a current Vertex model instead       |
 | `google:gemini-3.5-flash-lite` | `vertex:gemini-3.5-flash-lite`              | Vertex supports `global`, `us`, and `eu` |
 | `GOOGLE_API_KEY`               | `GOOGLE_CLOUD_PROJECT` + auth               | Vertex uses Google Cloud authentication  |
 | Simple API key                 | Multiple auth methods                       | Vertex supports ADC, service accounts    |
@@ -396,8 +369,6 @@ Use distinct serving models when comparing results. Google can redirect a Gemini
 - `google:live:gemini-3.8-live` - Gemini 3.8 Live for low-latency voice dialogue
 - `google:live:gemini-3.8-live-extended-thinking` - Gemini 3.8 Live with background reasoning and asynchronous tools
 - `google:gemini-3-flash-preview` - Gemini 3.0 Flash preview with frontier intelligence, Pro-grade reasoning at Flash-level speed, thinking, and grounding ($0.50/1M input, $3/1M output)
-- `google:gemini-2.5-pro` - Gemini 2.5 Pro model with enhanced reasoning, coding, and multimodal understanding
-- `google:gemini-2.5-flash` - Gemini 2.5 Flash model with enhanced reasoning and thinking capabilities
 - `google:gemini-2.5-flash-lite` - Cost-efficient Gemini 2.5 model optimized for high-volume, latency-sensitive tasks
 - `google:gemini-3.8-flash-tts` and `google:gemini-3.8-flash-lite-tts` - [Text-to-speech generation](#text-to-speech)
 - `google:gemini-pro-latest` - Google-maintained alias for the latest Gemini Pro release (currently Gemini 3.1 Pro pricing)
@@ -990,7 +961,7 @@ For a single test, use the same `options.provider` structure on that test. To ch
 
 ### Tool Calling
 
-Google models support tool calling via the `tools` and `tool_config` config fields. The model returns tool calls in its response for your application to execute.
+Google models support tool calling via the `tools` and `toolConfig` config fields. The model returns tool calls in its response for your application to execute.
 
 OpenAI-style prompt history with `tool_calls` and `tool_call_id` is converted to Gemini function-call and result parts. Existing Gemini thought signatures are preserved; imported calls without signatures use Google's documented [synthetic-history marker](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures#faqs).
 
@@ -1017,7 +988,7 @@ providers:
           mode: AUTO # AUTO, ANY, VALIDATED, or NONE
 ```
 
-Promptfoo can execute configured `functionToolCallbacks`, including calls represented as JSON model output, or return the native `functionCall` parts for assertions such as `is-valid-function-call`. Callbacks run as trusted, unsandboxed local code; isolate evals that use untrusted models or content. If a callback fails, the eval reports an error with the number of completed callbacks and stops executing further calls. Check for side effects before retrying. A single callback that returns no value produces empty output.
+Without local callbacks, inspect native `functionCall` parts as proposals; a proposal is not evidence that a tool ran. The current callback implementation can also interpret plain model-written JSON as a call, and a cached model response can replay a callback. Do not enable `functionToolCallbacks` for untrusted model output or side-effecting tools without an independently enforced authorization and replay boundary. Callbacks execute trusted local code without a sandbox; retries and reruns can repeat effects.
 
 Returned thought signatures are available in `metadata.thoughtSignatures` without changing normal text or JSON output. Streamed function-call parts retain signatures from continuation chunks on the assembled call. For a subsequent model turn, preserve the returned `thoughtSignature` and provide a matching function response:
 
@@ -1406,7 +1377,7 @@ promptfoo init --example google-live
 cd google-live
 
 # Grade both models' spoken-response transcripts
-promptfoo eval -c promptfooconfig.yaml --no-cache -j 1
+promptfoo eval --no-share -c promptfooconfig.yaml --no-cache -j 1
 
 # Audio generation example
 cd ..

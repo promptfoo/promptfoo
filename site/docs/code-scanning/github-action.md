@@ -2,14 +2,14 @@
 title: GitHub Action
 sidebar_label: GitHub Action
 sidebar_position: 2
-description: Automatically scan pull requests for LLM security vulnerabilities with the promptfoo Code Scan GitHub Action. Find prompt injection, PII exposure, and jailbreak risks in CI/CD.
+description: Configure the Promptfoo Code Scan Action, understand which repository content reaches the hosted scanner, and restrict exploration with a trusted config file.
 ---
 
 # GitHub Action
 
-Automatically scan pull requests for LLM security vulnerabilities with promptfoo's [code scanning GitHub action.](/code-scanning/github-action/)
+Use the [Code Scan GitHub Action](/code-scanning/github-action/) to submit pull-request changes to a configured scanning service and report its findings.
 
-The scanner analyzes code changes for prompt injection, PII exposure, excessive agency, and other LLM-specific risks. After scanning, findings are posted with severity levels and suggested fixes as PR review comments.
+By default, the Action sends changed-file diffs, repository metadata, optional PR context, and guidance, and enables a repository-rooted filesystem bridge through which the service can request additional files. There is no `diffs-only` Action input. To skip the bridge, supply a trusted `config-path` file containing `diffsOnly: true`; the diff still goes to the service. Keep credentials, `.env` files, and unrelated private material out of the checkout. Findings can be posted as PR comments.
 
 <img src="/img/docs/code-scanning/github.png" alt="Code Scan Action results on PR" style={{borderRadius: '8px', border: '1px solid rgba(0,0,0,0.1)', boxShadow: '0 2px 8px rgba(0,0,0,0.08)'}} />
 <br/>
@@ -40,14 +40,14 @@ The action installs the scanner before requesting its short-lived OIDC token, so
 
 ### Action Inputs
 
-Most CLI options from [`promptfoo code-scans run`](/docs/code-scanning/cli) can be used as action inputs:
+The Action exposes these inputs; CLI flags are not automatically Action inputs:
 
 | Input               | Description                                                                                                                              | Default                     |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | `api-host`          | Promptfoo API host URL                                                                                                                   | `https://api.promptfoo.app` |
 | `min-severity`      | Minimum severity to report (`low`, `medium`, `high`, `critical`)                                                                         | `medium`                    |
 | `minimum-severity`  | Alias for `min-severity`. Takes effect only when `min-severity` is unset; if both are set, `min-severity` wins and a warning is emitted. | None                        |
-| `config-path`       | Path to the scan configuration file                                                                                                      | None                        |
+| `config-path`       | Path to an explicitly supplied scanner config file. Without it, the Action generates a temporary config with `diffsOnly: false`.         | Generated temporary config  |
 | `guidance`          | Custom guidance to tailor the scan (see [CLI docs][1])                                                                                   | None                        |
 | `guidance-file`     | Path to file containing custom guidance (see [CLI docs][1])                                                                              | None                        |
 | `enable-fork-prs`   | Enable scanning PRs from forked repositories                                                                                             | `false`                     |
@@ -112,8 +112,10 @@ To enable scanning of fork PRs by default, add `enable-fork-prs: true` to your w
 - name: Run Promptfoo Code Scan
   uses: promptfoo/code-scan-action@v0
   with:
-    config-path: .promptfoo-code-scan.yaml
+    config-path: ${{ runner.temp }}/promptfoo-code-scan.yaml
 ```
+
+Create that file from trusted workflow content before the scan. When `config-path` is supplied, put severity and guidance in the file: the Action's severity and guidance inputs are used to generate its temporary default config and are not merged into an explicitly supplied file.
 
 **Write SARIF output for GitHub Code Scanning:**
 
@@ -136,13 +138,13 @@ The action sets `sarif-path` only when a scan actually completes, so keep the up
 
 ### Configuration File
 
-To use `.promptfoo-code-scan.yaml`, set the action's `config-path` input to that file. By default, full scans also share eligible committed text files from the compared revision. Set `diffsOnly: true` in the file to limit hosted access to the diff. See the [CLI documentation](/docs/code-scanning/cli#configuration-file) for all available options.
+Pass the file's path through the `config-path` Action input. The Action does not auto-detect a repository config file. To restrict exploration, use a config whose contents a pull request cannot change, such as a file written from trusted workflow text into the runner's temporary directory. See the [CLI documentation](/docs/code-scanning/cli#configuration-file) for the schema.
 
 ```yaml
 # Minimum severity level to report
 minSeverity: medium
 
-# Scan only PR diffs without filesystem exploration (default: false)
+# Skip the filesystem bridge; the diff is still sent to the scanner.
 diffsOnly: true
 
 # Custom guidance to tailor the scan
@@ -184,11 +186,17 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: '24'
+
+      - name: Write trusted scanner configuration
+        shell: bash
+        run: |
+          printf 'minimumSeverity: medium\ndiffsOnly: true\n' > "$RUNNER_TEMP/promptfoo-code-scan.yaml"
 
       - name: Run Promptfoo Code Scan
         id: promptfoo-code-scan
@@ -197,7 +205,7 @@ jobs:
           PROMPTFOO_API_KEY: ${{ secrets.PROMPTFOO_API_KEY }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          min-severity: medium # or any other severity threshold: low, medium, high, critical
+          config-path: ${{ runner.temp }}/promptfoo-code-scan.yaml
           sarif-output-path: promptfoo-code-scan.sarif
           # ... other configuration options...
 
@@ -210,6 +218,8 @@ jobs:
 ```
 
 The example pins the third-party actions to full commit SHAs with version comments. Tags such as `v0` are convenient but mutable; a commit SHA is the only immutable reference. For maximum assurance, pin `promptfoo/code-scan-action` the same way — resolve a release tag to its commit with `gh api repos/promptfoo/code-scan-action/commits/<tag> --jq .sha` and use `uses: promptfoo/code-scan-action@<full-commit-sha> # <tag>`.
+
+The Action attempts a separate `git fetch` for the base branch. For a private repository, ensure the required base reference is available before removing checkout credentials; an unauthenticated fetch can fail. Do not leave a reusable token in the scanned repository merely to make that fetch work.
 
 ## Supply Chain Security
 

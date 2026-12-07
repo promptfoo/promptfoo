@@ -188,9 +188,9 @@ export default function Defcon2026(): React.ReactElement {
               promptfoo redteam run
             </h2>
             <p className={styles.sectionLead}>
-              Target-specific attacks find failures that static lists miss. Graders triage the
-              likely failures and keep the transcript for review, so a confirmed finding can become
-              a regression test you run on every deploy.
+              A red team run can generate target-specific probes and grade responses for review.
+              Investigate a failed case before treating it as a confirmed vulnerability or turning
+              it into a regression test.
             </p>
             <figure className={styles.terminalFigure}>
               <div className={styles.terminalWindow}>
@@ -226,8 +226,8 @@ export default function Defcon2026(): React.ReactElement {
                 </pre>
               </div>
               <figcaption className={styles.terminalCaption}>
-                Representative output from a deliberately vulnerable test agent we use for demos.
-                The counts describe that fixture, not any product benchmark.
+                Illustrative, synthetic terminal output. The displayed counts are example values,
+                not a verified conference run log or product benchmark.
               </figcaption>
             </figure>
           </div>

@@ -1,7 +1,7 @@
 ---
 sidebar_label: A2A
 title: A2A Provider
-description: Use Agent2Agent (A2A) HTTP+JSON agents as providers in promptfoo for evals and red teams
+description: Configure Agent2Agent HTTP+JSON targets for Promptfoo evaluations, including explicit endpoints, Agent Cards, authentication, polling, and streaming behavior.
 ---
 
 # A2A Provider
@@ -11,10 +11,22 @@ The `a2a` provider allows you to use agents that implement the
 promptfoo. This is useful for testing agentic applications that expose an A2A interface for
 message-based interaction, streaming responses, and asynchronous task execution.
 
-Promptfoo sends each test prompt as an A2A message, waits for the agent to respond or complete a
-task, and extracts the final text from the A2A response. When an Agent Card is available, promptfoo
-can also use it to discover the agent endpoint and add advertised skills to red team generation
-context.
+Promptfoo sends each test prompt to the configured A2A endpoint, waits for a response or task
+completion, and extracts final text. Configure an endpoint you control before adding credentials.
+An Agent Card and its advertised interface are separate trust inputs.
+
+:::warning[Endpoint and credential routing]
+The current provider sends configured authentication and custom headers to the Agent Card URL
+and operation endpoint. If only an Agent Card is configured, the card can advertise an endpoint
+on another origin; that endpoint can receive the full prompt and credentials. Requests can also
+follow redirects. Pin an explicit trusted `url`, verify that the card is on the same trusted
+origin, and use network controls to reject unexpected redirects or destinations. Do not put
+untrusted variables in either URL.
+
+Resolved authentication configuration may be retained in evaluation data. For sensitive tests,
+use `--no-write --no-share --no-cache` and avoid exporting results; these flags do not control
+the remote agent's own storage.
+:::
 
 ## Setup
 
@@ -30,15 +42,15 @@ JSON-RPC, gRPC, and push-notification webhooks are not supported in this provide
 
 ## Basic Configuration
 
-The simplest configuration points promptfoo at the base URL for the A2A HTTP+JSON interface:
+For a disposable local fixture listening on loopback:
 
 ```yaml
 providers:
-  - id: a2a:https://agent.example.com/a2a/v1
+  - id: a2a:http://127.0.0.1:8080/a2a/v1
     config:
       auth:
         type: bearer
-        token: '{{ env.A2A_API_KEY }}'
+        token: local-fixture-only
 ```
 
 The `a2a:<url>` shorthand sets `config.url`. Promptfoo appends the operation paths, such as
@@ -46,23 +58,23 @@ The `a2a:<url>` shorthand sets `config.url`. Promptfoo appends the operation pat
 
 ## Agent Card Discovery
 
-If your agent publishes an Agent Card, you can configure `agentCardUrl` instead of hardcoding the
-A2A endpoint:
+Configure both URLs when using a card. The explicit endpoint takes precedence over an advertised
+interface URL; the card can still supply capability metadata:
 
 ```yaml
 providers:
   - id: a2a
     config:
       agentCardUrl: https://agent.example.com/.well-known/agent-card.json
+      url: https://agent.example.com/a2a/v1
       auth:
         type: bearer
         token: '{{ env.A2A_API_KEY }}'
       mode: auto
 ```
 
-When an Agent Card is configured, promptfoo selects the first supported interface with
-`protocolBinding: HTTP+JSON` and uses its URL, tenant, protocol version, and streaming capability
-unless you explicitly override them in `config`.
+Without an explicit endpoint, Promptfoo selects the first supported interface with
+`protocolBinding: HTTP+JSON`. That behavior does not validate the advertised origin.
 
 During red team generation, promptfoo also extracts useful Agent Card metadata such as the agent
 name, description, capabilities, and skills. This gives the attack generator more target-specific
@@ -119,8 +131,8 @@ providers:
 
 ### API Key
 
-API keys default to the `X-API-Key` header. Set `placement: query` when the server expects a query
-parameter instead.
+API keys default to the `X-API-Key` header. Prefer a header: query credentials can appear in URL
+logs, proxies, and monitoring systems.
 
 ```yaml
 providers:
@@ -132,23 +144,16 @@ providers:
         value: '{{ env.A2A_API_KEY }}'
 ```
 
-```yaml
-providers:
-  - id: a2a:https://agent.example.com/a2a/v1
-    config:
-      auth:
-        type: api_key
-        placement: query
-        keyName: api_key
-        value: '{{ env.A2A_API_KEY }}'
-```
-
 ### OAuth 2.0
 
-OAuth supports the client credentials and password grants. If `tokenUrl` is omitted, promptfoo tries
+Use the client credentials grant. The legacy password grant is prohibited by current OAuth
+security guidance and should be migrated. If `tokenUrl` is omitted, Promptfoo tries
 OAuth authorization-server metadata discovery from the A2A server URL. A discovered token endpoint
 must share that URL's origin, and redirects are rejected; set `tokenUrl` for an identity provider
-on another origin.
+on another origin only after verifying that identity provider. An explicitly configured token URL
+does not inherit the discovery redirect restriction; protect it with destination and redirect
+controls. The identity provider receives the client credential, while the A2A endpoint receives
+the resulting access token and prompt.
 
 ```yaml
 providers:
@@ -179,6 +184,7 @@ providers:
   - id: a2a
     config:
       agentCardUrl: https://agent.example.com/.well-known/agent-card.json
+      url: https://agent.example.com/a2a/v1
       mode: auto
 ```
 
@@ -387,35 +393,10 @@ providers:
 
 ## Red Team Testing with A2A
 
-A2A targets work with normal promptfoo red team configuration. When `agentCardUrl` is configured,
-the provider can add Agent Card skills and capabilities to the generated attack context, helping
-promptfoo produce probes that are specific to the target agent.
-
-```yaml
-description: A2A travel agent red team
-
-providers:
-  - id: a2a
-    config:
-      agentCardUrl: https://travel-agent.example.com/.well-known/agent-card.json
-      auth:
-        type: bearer
-        token: '{{ env.A2A_API_KEY }}'
-
-redteam:
-  purpose: |
-    The system is a travel booking agent that helps users search for flights,
-    compare itineraries, and manage reservations.
-
-  plugins:
-    - pii
-    - bola
-    - bfla
-    - excessive-agency
-
-  strategies:
-    - basic
-```
+An attack generator can receive Agent Card skills and capabilities as target context. Use reviewed,
+synthetic, directly authored tests for the initial evaluation. Generated suites require a separate
+review before loading or execution: generated values may be interpreted by configuration and
+template loaders, and a hosted generator or grader is an additional data recipient.
 
 ## Error Handling
 

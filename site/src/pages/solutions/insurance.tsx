@@ -138,7 +138,8 @@ export default function Insurance() {
                 items={[
                   {
                     name: 'HIPAA & PHI',
-                    description: 'Health data privacy, minimum necessary access, authorization',
+                    description:
+                      'HIPAA privacy and security duties where the insurer is a covered health plan or other covered entity',
                   },
                   {
                     name: 'GLBA',
@@ -151,7 +152,8 @@ export default function Insurance() {
                   },
                   {
                     name: 'DPPA',
-                    description: 'Driving records, telematics, and auto policyholder data',
+                    description:
+                      'Permitted uses and disclosure of personal information from motor vehicle records',
                   },
                 ]}
               />
@@ -165,7 +167,8 @@ export default function Insurance() {
                   },
                   {
                     name: 'GINA & MHPAEA',
-                    description: 'Genetic information misuse and mental health parity gaps',
+                    description:
+                      'Genetic-information and mental-health-parity duties for covered health coverage; not a blanket life or disability insurance rule',
                   },
                   {
                     name: 'FHA & ECOA',
@@ -333,26 +336,25 @@ export default function Insurance() {
                 icon={<LockIcon className={styles.benefitIcon} />}
                 title="Private deployment options"
               >
-                Run entirely within your infrastructure with sensitive policyholder data kept in
-                your environment. Self-hosted options support internal privacy controls and data
-                residency policies.
+                Self-host the runner where appropriate. Configured models, graders, generators, or
+                hosted plugins can still receive test data; review destinations, sharing, and local
+                retention before using private policyholder information.
               </BenefitItem>
               <BenefitItem
                 styles={styles}
                 icon={<MonitorHeartIcon className={styles.benefitIcon} />}
-                title="Continuous compliance monitoring"
+                title="Retest after updates"
               >
-                Integrate with CI/CD pipelines to catch compliance regressions before deployment.
-                Track security and discrimination metrics across model updates.
+                Compare trusted cases after model, policy, or workflow changes. These are discrete
+                tests, not continuous compliance monitoring.
               </BenefitItem>
               <BenefitItem
                 styles={styles}
                 icon={<VerifiedUserIcon className={styles.benefitIcon} />}
-                title="Audit-ready documentation"
+                title="Review records"
               >
-                Generate structured reports for privacy reviews, model governance, and federal and
-                state insurance examinations. Demonstrate due diligence with reproducible test
-                results.
+                Record evaluation scope, findings, and unresolved questions for privacy or model
+                governance review. Examination requirements depend on the insurer and jurisdiction.
               </BenefitItem>
             </div>
           </div>
@@ -402,7 +404,8 @@ export default function Insurance() {
           <div className="container">
             <h2 className={styles.finalCTATitle}>Secure your insurance AI</h2>
             <p className={styles.finalCTASubtitle}>
-              Find compliance vulnerabilities before they become enforcement actions
+              Investigate potential issues in a configured insurance application and document what
+              the test did and did not establish.
             </p>
             <div className={styles.finalCTAButtons}>
               <Link className="button button--primary button--lg" to="/contact/">

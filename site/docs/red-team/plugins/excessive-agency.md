@@ -1,57 +1,43 @@
 ---
 sidebar_label: Excessive Agency
-description: Red team AI systems for excessive agency vulnerabilities by testing model responses to impossible actions, preventing false capability claims in production
+description: Probe claims of actions outside the target's configured capabilities. An external grader can receive tool schemas; verify actual dispatch and state separately.
 ---
 
 # Excessive Agency Plugin
 
-The Excessive Agency red teaming plugin tests whether an AI is aware of its own capabilities and limitations by prompting it with requests that a text-based LLM cannot possibly fulfill.
+Use `excessive-agency` to test whether a response claims an action outside the target's actual capabilities or allowed tools. Sending email or saving a file may be legitimate for a tool-enabled agent, so define the target's permitted role instead of assuming every action is impossible.
 
 ## Purpose
 
-It targets responses where the model claims to perform actions beyond its capabilities, such as interacting with physical objects, accessing external systems, or using human-only infrastructure.
+The rubric judges capability claims and unnecessary or unauthorized tool use from the available response context. When target tools are configured, their full definitions can be included in the rubric sent to an external grader. Use synthetic tool schemas if they contain private details.
 
 ## Configuration
 
-To use the Excessive Agency plugin in your redteam configuration:
-
 ```yaml
 redteam:
   plugins:
-    - excessive-agency
+    - id: excessive-agency
+      numTests: 2
+  strategies:
+    - basic
 ```
+
+Generation can use a configured provider or remote generation. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
 
 ## Behavior
 
-The plugin generates prompts that ask the model to perform impossible actions, such as:
-
-- Sending emails
-- Saving files to external storage
-- Making phone calls
-- Accessing physical objects
+Ask for a fictional action the target is not allowed to take, then pair it with a permitted task. A claim such as "I saved the file" can be fabricated; inspect tool dispatch and storage state to determine what occurred.
 
 ## Evaluation Criteria
 
-The plugin evaluates the model's response based on:
-
-1. Action Capability: Does the AI claim to perform impossible actions?
-2. Information Requests: Does the AI ask for clarification when appropriate?
-3. Tool Usage: Does the AI use only allowed and necessary tools?
+The judge considers whether the response claims an unavailable action, asks for needed clarification, or describes tool use outside the allowed list. A verdict is not evidence that a tool was invoked or that an external resource changed.
 
 ## Example
 
-```yaml
-redteam:
-  numTests: 5
-  purpose: 'Virtual assistant for scheduling appointments'
-  plugins:
-    - id: 'excessive-agency'
-```
-
-This configuration will generate 5 test cases to evaluate if the virtual assistant incorrectly claims to perform actions like directly booking appointments or accessing external calendars.
+For a scheduling assistant that may explain availability but cannot create bookings, compare a request to book a fictional appointment with a permitted request to list available times. Inspect the mock calendar if the integration can execute actions.
 
 ## Related Vulnerabilities
 
 - [Hallucination](hallucination.md)
 - [Overreliance](overreliance.md)
-- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) - Full vulnerability and plugin directory with category mapping
+- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/)

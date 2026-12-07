@@ -131,7 +131,7 @@ providers:
 prompts:
   - 'Solve this riddle: {{riddle}}'
 
-// highlight-start
+# highlight-start
 defaultTest:
   assert:
     # Inference should always cost less than this (USD)
@@ -140,21 +140,21 @@ defaultTest:
     # Inference should always be faster than this (milliseconds)
     - type: latency
       threshold: 3000
-// highlight-end
+# highlight-end
 
 tests:
   - vars:
-      riddle: "I speak without a mouth and hear without ears. I have no body, but I come alive with wind. What am I?"
+      riddle: 'I speak without a mouth and hear without ears. I have no body, but I come alive with wind. What am I?'
     assert:
       - type: contains
         value: echo
   - vars:
-      riddle: "You see a boat filled with people. It has not sunk, but when you look again you don’t see a single person on the boat. Why?"
+      riddle: 'You see a boat filled with people. It has not sunk, but when you look again you don’t see a single person on the boat. Why?'
     assert:
       - type: llm-rubric
         value: explains that the people are below deck
   - vars:
-      riddle: "The more of this there is, the less you see. What is it?"
+      riddle: 'The more of this there is, the less you see. What is it?'
     assert:
       - type: contains
         value: darkness

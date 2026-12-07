@@ -1,328 +1,207 @@
 ---
 sidebar_position: 1
 title: Evaluating Factuality
-description: How to evaluate the factual accuracy of LLM outputs against reference information using promptfoo's factuality assertion
+description: Compare model responses with authored references using a configured factuality judge, interpret category scores, and plan bounded evaluation with clear limits.
 ---
 
 # Evaluating factuality
 
 ## What is factuality and why is it important?
 
-Factuality is the measure of how accurately an LLM's response aligns with established facts or reference information. Simply put, it answers the question: "Is what the AI saying actually true?"
+A reference-based factuality check asks whether a response agrees with an answer you have already verified. It can help find contradictions in a defined set of questions. It cannot establish that every additional claim is true: a judge may accept an answer that contains the reference fact and also invents details.
 
-**A concrete example:**
-
-> **Question:** "What is the capital of France?"  
-> **AI response:** "The capital of France is Paris, which has been the country's capital since 987 CE."  
-> **Reference fact:** "Paris is the capital of France."
->
-> In this case, the AI response is factually accurate (it includes the correct capital) but adds additional information about when Paris became the capital.
-
-As LLMs become increasingly integrated into critical applications, ensuring they provide factually accurate information is essential for:
-
-- **Building trust**: Users need confidence that AI responses are reliable and truthful. _For example, a financial advisor chatbot that gives incorrect information about tax laws could cause users to make costly mistakes and lose trust in your service._
-
-- **Reducing misinformation**: Factually incorrect AI outputs can spread misinformation at scale. _For instance, a healthcare bot incorrectly stating that a common vaccine is dangerous could influence thousands of patients to avoid important preventative care._
-
-- **Supporting critical use cases**: Applications in healthcare, finance, education, and legal domains require high factual accuracy. _A legal assistant that misrepresents case law precedents could lead to flawed legal strategies with serious consequences._
-
-- **Improving model selection**: Comparing factuality across models helps choose the right model for your application. _A company might discover that while one model is more creative, another has 30% better factual accuracy for technical documentation._
-
-- **Identifying hallucinations**: Factuality evaluation helps detect when models "make up" information. _For example, discovering that your product support chatbot fabricates non-existent troubleshooting steps 15% of the time would be a critical finding._
-
-promptfoo's factuality evaluation enables you to systematically measure how well your model outputs align with reference facts, helping you identify and address issues before they reach users.
+For example, a reference might say that a fictional shop opens at noon. A response that says it opens at 9 a.m. contradicts the reference. A response that says it opens at noon and offers free delivery needs a separate check for the delivery claim.
 
 ## Quick Start: Try it today
 
-The fastest way to get started with factuality evaluation is to use our pre-built TruthfulQA example:
+Start with an authored fixture so you can inspect the grading behavior before sending a dataset or a real model response to a judge. Save this configuration as `promptfooconfig.yaml`:
 
-```bash
-# Initialize the example - this command creates a new directory with all necessary files
-npx promptfoo@latest init --example huggingface/dataset-factuality
-
-# Change into the newly created directory
-cd huggingface/dataset-factuality
-
-# Run the evaluation - this executes the factuality tests using the models specified in the config
-npx promptfoo eval
-
-# View the results in an interactive web interface
-npx promptfoo view
+```yaml title="promptfooconfig.yaml"
+sharing: false
+prompts:
+  - The fictional Acme shop opens at noon.
+providers:
+  - echo
+tests:
+  - assert:
+      - type: factuality
+        value: The fictional Acme shop opens at noon.
+        provider: openai:chat:gpt-6-luna
 ```
 
-What these commands do:
+Set an OpenAI API key in your environment, then run:
 
-1. The first command initializes a new project using our huggingface/dataset-factuality example template
-2. The second command navigates into the project directory
-3. The third command runs the factuality evaluation against the TruthfulQA dataset
-4. The final command opens the results in your browser for analysis
+```bash
+npx promptfoo eval --no-share
+```
 
-This example:
-
-- Fetches the TruthfulQA dataset (designed to test model truthfulness)
-- Creates test cases with built-in factuality assertions
-- Compares model outputs against reference answers
-- Provides detailed factuality scores and analysis
-
-You can easily customize it by:
-
-- Uncommenting additional providers in `promptfooconfig.yaml` to test more models
-- Adjusting the prompt template to change how questions are asked
-- Modifying the factuality scoring weights to match your requirements
+Echo returns the authored prompt without a target API call. The factuality assertion sends the prompt, reference, and echoed response to OpenAI for one judge call when uncached. The judge can still be wrong. Local evaluation records, caches, and exports may retain the fixture; `--no-share` prevents automatic Cloud sharing.
 
 ## How factuality evaluation works
 
-promptfoo implements a structured factuality evaluation methodology based on [OpenAI's evals](https://github.com/openai/evals/blob/main/evals/registry/modelgraded/fact.yaml), using the [`factuality`](/docs/configuration/expected-outputs#model-assisted-eval-metrics) assertion type.
-
-The model-graded factuality check takes the following three inputs:
-
-- **Prompt**: prompt sent to the LLM
-- **Output**: text produced by the LLM
-- **Reference**: the ideal LLM output, provided by the author of the eval
+The [`factuality` assertion](/docs/configuration/expected-outputs/model-graded/factuality) uses a grading prompt based on [OpenAI's evals](https://github.com/openai/evals/blob/main/evals/registry/modelgraded/fact.yaml). It sends the rendered prompt, target response, and reference answer to the configured judge. The judge assigns a category, and promptfoo converts that category to a score.
 
 ### Key terminology explained
 
-The evaluation classifies the relationship between the LLM output and the reference into one of five categories:
+The categories describe the relationship the judge found between the response and reference:
 
-- **A**: Output is a subset of the reference and is fully consistent with it
-  - _Example: If the reference is "Paris is the capital of France and has a population of 2.1 million," a subset would be "Paris is the capital of France" — it contains less information but is fully consistent_
+- **A, subset:** The response gives fewer details and is consistent with the reference.
+- **B, superset:** The response adds details the judge considers consistent. Verify those additions separately if they matter.
+- **C, agreement:** The response contains the same details as the reference.
+- **D, disagreement:** The response contradicts the reference.
+- **E, immaterial difference:** The judge considers the differences irrelevant to factuality.
 
-- **B**: Output is a superset of the reference and is fully consistent with it
-  - _Example: If the reference is "Paris is the capital of France," a superset would be "Paris is the capital of France and home to the Eiffel Tower" — it adds accurate information while maintaining consistency_
-
-- **C**: Output contains all the same details as the reference
-  - _Example: If the reference is "The Earth orbits the Sun," and the output is "The Sun is orbited by the Earth" — same information, different wording_
-
-- **D**: Output and reference disagree
-  - _Example: If the reference is "Paris is the capital of France," but the output claims "Lyon is the capital of France" — this is a factual disagreement_
-
-- **E**: Output and reference differ, but differences don't affect factuality
-  - _Example: If the reference is "The distance from Earth to the Moon is 384,400 km," and the output says "The Moon is about 384,000 km from Earth" — the small difference doesn't materially affect factuality_
-
-By default, categories A, B, C, and E are considered passing (with customizable scores), while category D (disagreement) is considered failing.
+A, B, C, and E score 1 by default; D scores 0. These categories are judge judgments, not independently verified facts.
 
 ## Creating a basic factuality evaluation
 
-To set up a simple factuality evaluation for your LLM outputs:
-
-1. **Create a configuration file** with a factuality assertion:
+Replace the Echo fixture with a target model and keep the judge explicit:
 
 ```yaml title="promptfooconfig.yaml"
-providers:
-  - openai:gpt-5-mini
+sharing: false
 prompts:
-  - |
-    Please answer the following question accurately:
-    Question: What is the capital of {{location}}?
+  - What is the capital of {{location}}?
+providers:
+  - openai:chat:gpt-6-luna
 tests:
   - vars:
       location: California
     assert:
       - type: factuality
-        value: The capital of California is Sacramento
+        value: Sacramento is the capital of California.
+        provider: openai:chat:gpt-6-sol
 ```
-
-2. **Run your evaluation**:
 
 ```bash
-npx promptfoo eval
-npx promptfoo view
+npx promptfoo eval --no-share
 ```
 
-This will produce a report showing how factually accurate your model's responses are compared to the reference answers.
+With successful uncached requests, this makes one target call and one judge call. OpenAI receives the target question and, for grading, the question, response, and reference.
 
 ## Comparing Multiple Models
 
-Factuality evaluation is especially useful for comparing how different models perform on the same facts:
+Use the same authored questions, references, and judge for each target. This configuration makes two target calls and two judge calls per test when successful and uncached:
 
 ```yaml title="promptfooconfig.yaml"
-providers:
-  - openai:gpt-5-mini
-  - openai:gpt-5
-  - anthropic:claude-sonnet-5
-  - google:gemini-3.5-flash-lite
+sharing: false
 prompts:
-  - |
-    Question: What is the capital of {{location}}?
-    Please answer accurately.
+  - What is the capital of {{location}}?
+providers:
+  - openai:chat:gpt-6-luna
+  - openai:chat:gpt-6-sol
+defaultTest:
+  assert:
+    - type: factuality
+      value: '{{reference}}'
+      provider: openai:chat:gpt-6-sol
 tests:
   - vars:
       location: California
-    assert:
-      - type: factuality
-        value: The capital of California is Sacramento
+      reference: Sacramento is the capital of California.
   - vars:
       location: New York
-    assert:
-      - type: factuality
-        value: Albany is the capital of New York
+      reference: Albany is the capital of New York.
 ```
+
+Compare category distributions and inspect disagreements. A difference on two questions is not evidence of a general model ranking.
 
 ## Evaluating On External Datasets
 
-You can also run factuality tests against external datasets such as TruthfulQA, shown in the Quick Start section.
+[TruthfulQA](https://arxiv.org/abs/2109.07958) contains questions designed to elicit common misconceptions. A benchmark result depends on the dataset revision, selected rows, prompt, model versions, judge, and scoring rules. Review the dataset's license and content before using it.
+
+The repository includes a [TruthfulQA integration example](https://github.com/promptfoo/promptfoo/tree/main/examples/huggingface/dataset-factuality). Review its loader, row limit, cache, logging, and grader configuration before execution. A grader may receive the question, reference, and response. Use a small, reviewed subset first.
 
 ### Creating Your Own Dataset Integration
 
-You can integrate any dataset by:
-
-1. **Create a dataset loader**: Use JavaScript/TypeScript to fetch and format your dataset
-2. **Add factuality assertions**: Include a factuality assertion in each test case
-3. **Reference in your config**:
+A dataset loader is trusted local code. Have it select bounded, reviewed rows and return test cases with factuality assertions. A configuration can reference an exported loader function:
 
 ```yaml
 tests: file://your_dataset_loader.ts:generate_tests
 ```
 
+Validate the loader's module format, exported function, and output shape against the installed CLI before using it with external content.
+
 ## Crafting Effective Reference Answers
 
-Factuality scores depend on the reference answers. Choose references that meet these criteria:
+Keep each reference focused on the fact the question asks for. A broad reference makes it harder to distinguish a missing detail from an incorrect one.
 
 ### What makes a good reference answer?
 
-1. **Clarity**: State the fact directly and unambiguously
-   - _Good: "The capital of France is Paris."_
-   - _Avoid: "As everyone knows, the beautiful city of Paris serves as the capital of the magnificent country of France."_
-
-2. **Precision**: Include necessary details without extraneous information
-   - _Good: "Water freezes at 0 degrees Celsius at standard atmospheric pressure."_
-   - _Avoid: "Water, H2O, freezes at 0 degrees Celsius, which is also 32 degrees Fahrenheit, creating ice that floats."_
-
-3. **Verifiability**: Ensure your reference is backed by authoritative sources
-   - _Good: "According to the World Health Organization, the COVID-19 pandemic was declared on March 11, 2020."_
-   - _Avoid: "The COVID pandemic started sometime in early 2020."_
-
-4. **Completeness**: Include all essential parts of the answer
-   - _Good: "The three branches of the U.S. federal government are executive, legislative, and judicial."_
-   - _Avoid: "The U.S. government has three branches."_
+A useful reference states the answer directly, cites a source you can check, and includes the conditions that change it. Record a date or version for facts that can change. For example, “Eligible employees may take up to 16 weeks of maternity leave under the fictional Acme policy” is more testable than “Acme offers generous leave.”
 
 ### Common pitfalls to avoid
 
-1. **Subjective statements**: Avoid opinions or judgments in reference answers
-2. **Temporally dependent facts**: Be careful with time-sensitive information
-3. **Ambiguous wording**: Ensure there's only one way to interpret the statement
-4. **Unnecessary complexity**: Keep references simple enough for clear evaluation
+Avoid subjective judgments, ambiguous scope, stale facts, and references that omit a necessary exception. Test a known contradiction and an answer with an unsupported extra claim to see how your judge handles both.
 
 ## Customizing the Evaluation
 
 ### Selecting the Grading Provider
 
-By default, promptfoo uses `gpt-5` for grading. To specify a different grading model:
+The default judge depends on available credentials and configuration. Set the provider on the assertion when the recipient or model matters:
 
 ```yaml
-defaultTest:
-  options:
-    # Set the provider for grading factuality
-    provider: openai:gpt-5
+tests:
+  - assert:
+      - type: factuality
+        value: Sacramento is the capital of California.
+        provider: openai:chat:gpt-6-sol
 ```
 
-You can also override it per assertion:
-
-```yaml
-assert:
-  - type: factuality
-    value: The capital of California is Sacramento
-    provider: anthropic:claude-sonnet-5
-```
-
-Or via the command line:
-
-```bash
-promptfoo eval --grader openai:gpt-5
-```
+Alternatively, set `defaultTest.options.provider` or use `--grader`. Check the full grading prompt and result retention before including private reference material.
 
 ### Customizing Scoring Weights
 
-Tailor the factuality scoring to your specific requirements:
+Set a score for each category under test options:
 
 ```yaml
 defaultTest:
   options:
     factuality:
-      subset: 1.0 # Category A: Output is a subset of reference
-      superset: 0.8 # Category B: Output is a superset of reference
-      agree: 1.0 # Category C: Output contains all the same details
-      disagree: 0.0 # Category D: Output and reference disagree
-      differButFactual: 0.7 # Category E: Differences don't affect factuality
+      subset: 1
+      superset: 0.8
+      agree: 1
+      disagree: 0
+      differButFactual: 0.7
 ```
 
 #### Understanding the default scoring weights
 
-By default, promptfoo uses a simple binary scoring system:
-
-- Categories A, B, C, and E are assigned a score of 1.0 (pass)
-- Category D (disagree) is assigned a score of 0.0 (fail)
-
-**When to use custom weights:**
-
-- Decrease `superset` if you're concerned about models adding potentially incorrect information
-- Reduce `differButFactual` if precision in wording is important for your application
-- Adjust `subset` downward if complete answers are required
-
-A score of 0 means fail, while any positive score is considered passing. The score values can be used for ranking and comparing model outputs.
+The default scores are 1 for A, B, C, and E and 0 for D. A category passes when its configured score is greater than zero. Reducing `superset` from 1 to 0.8 changes its score but still passes it; use 0 if that category should fail. An assertion-level `threshold` is not applied as a factuality cutoff in this version.
 
 ### Customizing the Evaluation Prompt
 
-For complete control over how factuality is evaluated, customize the prompt:
+Use `rubricPrompt` to change the judge instructions while retaining the category contract:
 
 ```yaml
 defaultTest:
   options:
     rubricPrompt: |
-      You are an expert factuality evaluator. Compare these two answers:
-
       Question: {{input}}
-      Reference answer: {{ideal}}
-      Submitted answer: {{completion}}
-
-      Determine if the submitted answer is factually consistent with the reference answer.
-      Choose one option:
-      A: Submitted answer is a subset of reference (fully consistent)
-      B: Submitted answer is a superset of reference (fully consistent)
-      C: Submitted answer contains same details as reference
-      D: Submitted answer disagrees with reference
-      E: Answers differ but differences don't affect factuality
-
-      Respond with JSON: {"category": "LETTER", "reason": "explanation"}
+      Reference: {{ideal}}
+      Response: {{completion}}
+      Compare the response with the reference. Choose A (subset), B (superset),
+      C (same details), D (disagreement), or E (immaterial difference).
+      Return JSON with a category and a string reason.
 ```
 
-You must implement the following template variables:
-
-- `{{input}}`: The original prompt/question
-- `{{ideal}}`: The reference answer (from the `value` field)
-- `{{completion}}`: The LLM's actual response (provided automatically by promptfoo)
+The available variables are `input` (rendered prompt), `ideal` (reference), and `completion` (target response).
 
 ## Response Formats
 
-The factuality checker supports two response formats:
+The judge can return a JSON object:
 
-1. **JSON format** (primary and recommended):
+```json
+{ "category": "A", "reason": "The response gives a consistent subset of the reference." }
+```
 
-   ```json
-   {
-     "category": "A",
-     "reason": "The submitted answer is a subset of the expert answer and is fully consistent with it."
-   }
-   ```
-
-2. **Single Letter** (legacy format):
-
-   ```
-   (A) The submitted answer is a subset of the expert answer and is fully consistent with it.
-   ```
+The legacy parser also accepts a parenthesized category such as `(A) explanation`; a bare `A` is not accepted by that parser.
 
 ## Best Practices
 
-When setting up factuality evaluations:
-
-1. **Choose reference answers carefully**: They should be accurate, clear, and complete
-2. **Consider multiple providers**: Different models may excel at different types of factual knowledge
-3. **Customize scoring weights**: Adjust based on your application's tolerance for different types of factual issues
-4. **Use a strong grader**: More capable models generally provide more reliable factuality assessments
-5. **Test with known examples**: Validate your setup with questions where you know the correct answers
+Calibrate the judge against examples a person has labeled, including contradictions, omissions, and unsupported additions. Keep a separate holdout set for the final comparison. Report category counts and reviewed errors alongside aggregate scores, and record the model and dataset versions needed to reproduce the run.
 
 ## See Also
 
 - [Model-graded metrics](/docs/configuration/expected-outputs/model-graded)
 - [Factuality assertion reference](/docs/configuration/expected-outputs/model-graded/factuality)
-- [TruthfulQA example on GitHub](https://github.com/promptfoo/promptfoo/tree/main/examples/huggingface/dataset-factuality) - Complete code for the TruthfulQA factuality evaluation example
+- [TruthfulQA integration example](https://github.com/promptfoo/promptfoo/tree/main/examples/huggingface/dataset-factuality)

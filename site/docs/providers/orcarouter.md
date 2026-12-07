@@ -18,38 +18,24 @@ OrcaRouter follows the OpenAI API format — see the [OpenAI provider documentat
 
 ## Popular models
 
-OrcaRouter's full live catalog is at [orcarouter.ai/models](https://www.orcarouter.ai/models). A few common IDs:
-
-| Model ID                      | Notes                                                                      |
-| ----------------------------- | -------------------------------------------------------------------------- |
-| `orcarouter/auto`             | Adaptive router — picks an upstream per request based on workspace policy. |
-| `openai/gpt-4o`               | OpenAI general-purpose chat.                                               |
-| `openai/gpt-4o-mini`          | Cheaper / faster OpenAI option.                                            |
-| `anthropic/claude-opus-5`     | Anthropic reasoning model.                                                 |
-| `anthropic/claude-haiku-4.5`  | Anthropic small / fast option.                                             |
-| `google/gemini-2.5-pro`       | Google general-purpose.                                                    |
-| `google/gemini-3-pro-preview` | Google reasoning preview.                                                  |
-| `deepseek/deepseek-reasoner`  | DeepSeek reasoning model (`temperature` is stripped — see note below).     |
-| `grok/grok-4-fast-reasoning`  | xAI reasoning model.                                                       |
+Check the current [OrcaRouter catalog](https://www.orcarouter.ai/models) for exact model IDs, endpoint support, and the upstream recipient. A provider ID accepted by Promptfoo does not establish that a route is deployed or that its underlying model has not changed.
 
 ## Basic Configuration
 
-```yaml
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+```yaml title="promptfooconfig.yaml"
 providers:
-  - id: orcarouter:openai/gpt-4o-mini
-    config:
-      temperature: 0.7
-      max_tokens: 1000
-
-  - id: orcarouter:anthropic/claude-opus-5
-    config:
-      max_tokens: 2000
-
   - id: orcarouter:orcarouter/auto
     config:
-      max_tokens: 1000
+      max_tokens: 256
+prompts:
+  - 'Reply with exactly: ready'
+tests:
+  - assert:
+      - type: equals
+        value: ready
 ```
+
+An uncached run normally makes one request to OrcaRouter and no hosted grading request. OrcaRouter selects the upstream, which receives the prompt; routing or fallback can add upstream attempts. Use `--no-share` to prevent automatic Cloud sharing, and review gateway/upstream retention separately.
 
 If you route OrcaRouter traffic through a proxy or compatible gateway, set `apiBaseUrl` in the provider config. Precedence is `config.apiBaseUrl` → the hardcoded OrcaRouter default (`https://api.orcarouter.ai/v1`). The generic OpenAI base URL env vars are not consulted for this provider.
 
@@ -57,11 +43,13 @@ The same pattern applies to `apiKeyEnvar` — set it to read your API key from a
 
 ```yaml
 providers:
-  - id: orcarouter:openai/gpt-4o-mini
+  - id: orcarouter:REGISTERED_ROUTE
     config:
-      apiBaseUrl: https://proxy.example.com/orcarouter/v1
-      apiKeyEnvar: MY_PROXY_KEY # optional: read the Bearer token from $MY_PROXY_KEY
+      apiBaseUrl: https://orcarouter-gateway.example.invalid/v1
+      apiKeyEnvar: MY_PROXY_KEY
 ```
+
+The proxy placeholder is intentionally nonresolving. Replace it only with a verified destination and use a key issued for that destination. A missing named selector does not fall back to `ORCAROUTER_API_KEY`; redirects require separate network controls.
 
 ## Adaptive routing with `orcarouter/auto`
 
@@ -71,13 +59,12 @@ You can also pass a `models` fallback list and a `route` mode for hard-failover 
 
 ```yaml
 providers:
-  - id: orcarouter:openai/gpt-4o
+  - id: orcarouter:REGISTERED_PRIMARY_ROUTE
     config:
       route: fallback
       models:
-        - openai/gpt-4o
-        - anthropic/claude-haiku-4.5
-        - google/gemini-2.5-flash
+        - REGISTERED_PRIMARY_ROUTE
+        - REGISTERED_FALLBACK_ROUTE
 ```
 
 When `route: fallback` and the primary upstream errors out, OrcaRouter walks the `models` list in order.
@@ -88,7 +75,7 @@ OrcaRouter's own docs show fallback configuration as `extra_body: { models, rout
 
 ## Thinking / Reasoning Models
 
-Reasoning-capable models (Anthropic Claude Opus, OpenAI GPT-5 family, DeepSeek Reasoner, Gemini reasoning previews, etc.) may return a `reasoning` field alongside `content`. By default, promptfoo prefixes the reasoning content as `Thinking: ...\n\n<actual response>`. Hide it with `showThinking: false`:
+Reasoning-capable models (Anthropic Claude Opus, OpenAI GPT-5 family, DeepSeek Reasoner, Gemini reasoning previews, etc.) may return a `reasoning` field alongside `content`. By default, promptfoo prefixes the reasoning content as `Thinking: ...\n\n<actual response>`. Exclude it from the surfaced output with `showThinking: false`; this does not prevent upstream generation, transmission, or retention in raw responses and caches:
 
 ```yaml
 providers:

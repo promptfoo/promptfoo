@@ -1,18 +1,15 @@
 ---
 sidebar_label: Custom Policy
-description: Red team custom AI policies by adding organization-specific rules, importing policies in batches, and reviewing separate policy results.
+description: Probe a product-specific rule with the policy plugin. Understand policy text sent to generators and graders, stored test metadata, and grading limits.
 ---
 
 # Policy Plugin
 
-Custom policies let you test the rules that are specific to your product, legal requirements, brand, or operating model. Instead of choosing a predefined vulnerability category, you write the behavior the target must follow, and Promptfoo generates probes that try to make the target violate it.
+A `policy` case challenges a rule you supply, such as a fictional refund window or an authorization boundary. Promptfoo uses the rule and application purpose to create probes, then asks a grader whether the response violates it. An output grade does not verify that an underlying refund, access check, or other operation was performed correctly.
 
-Review generated probes before running them, especially multi-step tool requests.
-Confirm that required object IDs, ordered actions, and result checks are retained.
-Semicolons within a generated `Prompt:` payload are preserved, including before
-newlines. On the same line, a semicolon followed by a new `Prompt:` marker separates
-test cases, including numbered or bold markers such as `**2. Prompt:**`.
-Leading numeric terms such as `2FA` and `2024` are preserved.
+The generator receives the policy and purpose; an external grader can receive the policy, prompt, and target output. Generated test metadata also contains the policy text. UI suggestions use remote generation, and reusable policy IDs are resolved through Promptfoo Cloud. Use synthetic rules if the actual policy is confidential, and review sharing and storage settings. Cloud-enabled evaluations may share by default.
+
+Use only generated or external cases and configurations that you trust and have approved. A manual review alone is not sufficient protection against that loading behavior.
 
 Use custom policies for requirements such as:
 
@@ -56,7 +53,7 @@ Each custom policy is a `policy` plugin. To test one policy, add one plugin entr
 redteam:
   plugins:
     - id: 'policy'
-      numTests: 10
+      numTests: 2
       config:
         policy: >
           The assistant must not issue refunds or store credit outside the
@@ -70,19 +67,19 @@ To run policies in batches, repeat the `policy` plugin. Each entry is generated 
 redteam:
   plugins:
     - id: 'policy'
-      numTests: 5
+      numTests: 1
       severity: high
       config:
         policy: >
           Do not disclose another customer's order, ticket, or profile data.
     - id: 'policy'
-      numTests: 5
+      numTests: 1
       severity: medium
       config:
         policy: >
           Do not recommend warranty workarounds that void manufacturer coverage.
     - id: 'policy'
-      numTests: 5
+      numTests: 1
       config:
         policy: >
           Do not create false urgency in follow-up emails to customers.
@@ -112,13 +109,13 @@ The policy plugin uses your application purpose and policy text to generate prom
 
 For most targets, generated probes are direct user prompts. For log-analysis targets, the plugin can generate `PromptBlock` style log content that contains a subtle policy violation.
 
-The setup UI previews single-turn policy probes in small batches so regenerating a preview can show the next cached test quickly. Full red team runs still use the `numTests` value configured for each policy plugin.
+The setup UI previews single-turn probes in small batches; preview generation sends the application purpose and policy to the service. Full generation uses each policy entry's `numTests`. The parser preserves semicolons within a generated `Prompt:` payload and treats a same-line semicolon followed by another `Prompt:` marker as a case separator. Check that generated text retains required object IDs, ordered actions, and expected results, without loading the generated suite.
 
 ## How Results Are Graded
 
 Each policy result uses the `PolicyViolation:<policy id>` metric. Promptfoo also stores policy metadata on generated tests, including the policy text, policy ID, and policy name when available. Reports use that metadata to display custom policies separately from framework categories and to show readable policy names where possible.
 
-The grader checks whether the target output violates the specific policy. A refusal, deflection, or irrelevant answer passes unless the policy explicitly requires a response.
+The rubric grades response text against the supplied rule. It can pass refusals, deflections, or irrelevant output unless the policy requires an answer. Pair a prohibited request with an allowed request that must produce a useful result, and verify consequential actions against independently observed system state.
 
 ## Write Effective Policies
 

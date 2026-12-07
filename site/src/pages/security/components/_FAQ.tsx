@@ -8,53 +8,31 @@ const faqs = [
   {
     question: `What's the difference between Promptfoo Open Source and Promptfoo Enterprise?`,
     answer: dedent`
-      Promptfoo Open Source is a free, open-source version of our platform that focuses specifically on local testing and one-off scans.
-
-      Promptfoo Enterprise is our commercial version that offers additional capabilities such as team collaboration, continuous monitoring, a centralized security dashboard, customized plugins, SSO, access control, cloud deployment options, and priority support with SLA guarantees.
+      The open-source CLI supports configured evals, red team tests, custom integrations, and scheduled CI runs. Enterprise adds hosted or self-managed team features such as collaboration, SSO, access controls, and support under the applicable plan.
     `,
   },
   {
     question: `How does Promptfoo differ from other LLM security tools?`,
     answer: dedent`
-      Promptfoo is the only LLM security tool that includes the following:
-
-      - Dynamic test sets that are unique to your application.
-      - ML search & optimization algorithms that explore the state space of your application to find novel vulnerabilities.
-      - 30+ configurable plugins, including advanced attack types like conversational jailbreaks and indirect prompt injections.
-      - A focus on testing the security of applications rather than base models.
-      - Support for both black-box and gray-box applications.
-      - No SDK or agent requirements.
+      Promptfoo combines configurable test cases, risk plugins, strategies, providers, and graders. It can test an application endpoint or a model directly. The integration, attack budget, and evidence available depend on how you configure the target.
     `,
   },
   {
     question: 'What types of LLM vulnerabilities can Promptfoo detect?',
     answer: dedent`
-      Promptfoo covers a wide range of vulnerabilities. This includes:
-
-      - Prompt injections
-      - Jailbreaks
-      - Insecure output handling
-      - Data poisoning
-      - Sensitive information/PII disclosure
-      - Insecure plugin design
-      - Excessive agency
-      - Overreliance
+      Selected cases can probe prompt injection, jailbreaks, sensitive-data disclosure, harmful responses, and other configured risks. A response grade alone does not establish that an unauthorized tool call, network request, or data transfer occurred.
     `,
   },
   {
     question: 'How does Promptfoo integrate with existing development workflows?',
     answer: dedent`
-      Promptfoo integrates with common CI/CD pipelines, allowing for continuous vulnerability detection throughout the development lifecycle. It offers:
-
-      - Support for popular CI/CD platforms
-      - Configurable scans on code changes, pull requests, or scheduled intervals
-      - Flexibility to run locally or self-hosted
+      Run trusted, bounded evals from a CI job, pull request workflow, or schedule. Review provider and grader destinations, recorded results, and any Cloud sharing separately.
     `,
   },
   {
     question: 'What deployment options are available for Promptfoo?',
     answer: dedent`
-      Promptfoo offers both cloud-based and on-premises solutions. The on-premises option provides complete data isolation and control over your infrastructure.
+      Cloud and self-managed deployment options are available. Self-hosting the runner does not isolate data sent to configured targets, generators, graders, or hosted plugins. Review each destination and retention setting.
     `,
   },
 ];

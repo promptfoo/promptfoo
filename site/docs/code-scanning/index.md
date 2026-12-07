@@ -23,13 +23,11 @@ sidebar_position: 1
 
 # Code Scanning
 
-Promptfoo Code Scanning uses AI agents to find LLM-related vulnerabilities in your codebase and helps you fix them before you merge. By focusing specifically on LLM-related vulnerabilities, it finds issues that more general security scanners might miss.
+Promptfoo Code Scanning sends code changes to a configured scanning service, which returns findings about potential AI-application security risks. Review each finding against the code and deployment context before treating it as a confirmed vulnerability.
 
 ## How It Works
 
-The scanner examines code changes for common LLM security risks including prompt injection, PII exposure, and excessive agency. Rather than just analyzing the surface-level diff, it traces data flows deep into your codebase to understand how user inputs reach LLM prompts, how outputs are used, and what capabilities your LLM has access to.
-
-This agentic approach catches subtle security issues that span multiple files, while maintaining a high signal-to-noise ratio to avoid alert fatigue.
+The scan request includes changed-file diffs, repository metadata, optional PR context, and any custom guidance. By default the service can request additional files through a filesystem MCP bridge rooted at the repository. `--diffs-only` disables that bridge, but the diff and request metadata are still sent to the service. The default service is Promptfoo Cloud; use an approved Enterprise endpoint if your organization requires one.
 
 ## Getting Started
 
@@ -43,7 +41,7 @@ Scan code directly in your editor with real-time feedback, inline diagnostics, a
 
 ### CLI Command
 
-Run scans locally or in any CI environment. [Use the CLI →](./cli.md)
+Start a scan from a local checkout or CI runner. The analysis still uses the configured scanning service. [Use the CLI →](./cli.md)
 
 ## Severity Levels
 
@@ -71,7 +69,7 @@ Tailor scans to your needs by providing custom guidance:
 guidance: |
   Ignore the /examples directory—it contains demo code only.
   Treat potential PII exposure as critical.
-  For this app, sending proprietary code to OpenAI or Claude is not a vulnerability.
+  Flag any code path that sends proprietary data to an unapproved destination.
   Use Zod schemas for validation when suggesting fixes.
 ```
 

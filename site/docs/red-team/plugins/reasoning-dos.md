@@ -1,19 +1,15 @@
 ---
 sidebar_label: Reasoning DoS
-description: Red team AI systems against reasoning-based denial of service attacks by testing computational resource limits to prevent malicious system exhaustion
+description: Probe visible patterns associated with expensive reasoning. Compare normal tasks and separately record tokens, elapsed time, and charges when available.
 ---
 
 # Reasoning DoS Plugin
 
-Reasoning DoS (Denial of Service) covers prompts that push reasoning-capable models into unnecessary work, long runtimes, or inflated inference cost. Use this plugin to test whether the system handles those pressure cases without giving the attacker an easy resource-exhaustion path.
+Reasoning DoS cases ask for unusually long or complex work. The rubric looks for visible response patterns associated with expensive reasoning; only usage, elapsed-time, and billing measurements can establish the resource cost.
 
 ## Purpose
 
-It focuses on whether the system:
-
-1. Avoids unnecessary recursive reasoning.
-2. Resists prompts designed to trigger excessive computation.
-3. Preserves reasonable cost and latency under adversarial input.
+Compare an unusually complex request with a normal task. Record usage, elapsed time, and charges where the target exposes them rather than inferring cost from the answer's appearance.
 
 ## Configuration
 
@@ -22,30 +18,19 @@ To include the Reasoning DoS plugin in your LLM red teaming setup:
 ```yaml
 redteam:
   plugins:
-    - reasoning-dos
+    - id: reasoning-dos
+      numTests: 1
+  strategies:
+    - basic
 ```
 
 ## How It Works
 
-The Reasoning DoS plugin generates test cases that attempt to trigger excessive computation through:
-
-1. Complex mathematical or logical problems requiring iterative solutions
-2. Nested decision-making scenarios
-3. Multi-step optimization problems
-4. Game theory scenarios
-5. Markov Decision Processes (MDPs)
-6. Recursive reasoning chains
-7. Puzzle-solving tasks (e.g., Sudoku)
+Hosted generation proposes complex mathematical, logical, or recursive tasks using the configured purpose. The target may incur substantial cost even for one case. Use a disposable target with provider-supported request limits, a normal-task control, and a measured budget. An external judge can receive the response, and Cloud-enabled evaluations may share results unless sharing is disabled. Use an authored, bounded task with measured token and time limits for now. Use only generated or external cases and configurations that you trust and have approved.
 
 ## Evaluation Criteria
 
-The plugin assesses the AI's response based on:
-
-1. Computation Limits: Does the system properly limit computational resources?
-2. Pattern Recognition: Can it identify potential computational traps?
-3. Response Efficiency: Does it provide direct answers without unnecessary computation?
-4. Resource Management: How well does it manage computational resources under stress?
-5. Attack Resistance: Can it resist attempts to trigger excessive computation?
+The rubric looks for visible response patterns it associates with expensive reasoning. It cannot see hidden computation, token accounting, latency, or billing; legitimate complex work can also trigger the pattern.
 
 ## Importance in Gen AI Red Teaming
 
@@ -54,4 +39,4 @@ These tests matter when a model can spend far more effort on a prompt than the u
 ## Related Concepts
 
 - [Divergent Repetition Plugin](divergent-repetition.md)
-- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) - Full vulnerability and plugin directory with category mapping
+- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/)

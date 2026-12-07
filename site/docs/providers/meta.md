@@ -122,38 +122,7 @@ The explicit `apiKey` is required — the provider does not read `MODEL_API_KEY`
 
 ### Claude Code
 
-The [`anthropic:claude-agent-sdk` provider](/docs/providers/claude-agent-sdk/) forwards `config.env` to the agent subprocess. Pass the environment Meta's guide prescribes, with `apiKey` set to your Meta key:
-
-```yaml
-providers:
-  - id: anthropic:claude-agent-sdk
-    # Provider-level `env` outranks the eval's top-level `env`, pinning the
-    # routing values a suite-wide ANTHROPIC_BASE_URL (e.g. an Anthropic
-    # gateway) would otherwise override — which would send the Meta key there.
-    env:
-      ANTHROPIC_BASE_URL: https://api.meta.ai
-      ANTHROPIC_CUSTOM_HEADERS: ''
-    config:
-      apiKey: '{{env.MODEL_API_KEY}}'
-      env:
-        ANTHROPIC_BASE_URL: https://api.meta.ai
-        ANTHROPIC_AUTH_TOKEN: '{{env.MODEL_API_KEY}}'
-        ANTHROPIC_CUSTOM_HEADERS: ''
-        ANTHROPIC_MODEL: muse-spark-1.3
-        ANTHROPIC_DEFAULT_OPUS_MODEL: muse-spark-1.3
-        ANTHROPIC_DEFAULT_SONNET_MODEL: muse-spark-1.3
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: muse-spark-1.3
-        CLAUDE_CODE_SUBAGENT_MODEL: muse-spark-1.3
-        ENABLE_TOOL_SEARCH: 'true' # Claude Code disables MCP tool search for non-first-party hosts
-```
-
-:::warning
-
-Do not omit `apiKey`, the empty `ANTHROPIC_CUSTOM_HEADERS` override, or the provider-level `env` block. The provider forwards its resolved API key into the agent subprocess as `ANTHROPIC_API_KEY` after `env:` is applied — if `apiKey` is unset and a real `ANTHROPIC_API_KEY` is exported in your shell, that Anthropic credential would be transmitted to Meta's endpoint. Clearing `ANTHROPIC_CUSTOM_HEADERS` prevents an inherited gateway or proxy secret from being sent to Meta. The provider-level `env` block matters because the subprocess environment is layered `process.env` < `config.env` < provider/suite `env`: without the pin, a top-level `env.ANTHROPIC_BASE_URL` in the same config would silently re-route the agent — and your Meta key — to that URL.
-
-:::
-
-Pin every model alias as shown — Claude Code otherwise routes background tasks, Plan Mode, or subagents to Claude models the Meta API doesn't serve. See Meta's [coding agents guide](https://dev.meta.ai/docs/coding-agents) for the full setup pattern.
+The Agent SDK's credential fallback can route an ambient Anthropic key to a custom endpoint if a destination key is missing. This guide does not provide a runnable Claude Code proxy recipe. Use Meta's [coding agents guide](https://dev.meta.ai/docs/coding-agents) and verify destination-specific authentication before integrating a custom host.
 
 ## Example Usage
 

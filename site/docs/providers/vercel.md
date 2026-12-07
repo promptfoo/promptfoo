@@ -8,15 +8,15 @@ description: Access language and embedding models through Vercel's unified AI Ga
 # Vercel AI Gateway
 
 [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) provides a unified interface to access
-models through a single API. This provider uses the official [Vercel AI SDK](https://ai-sdk.dev/).
+models through a single API. This provider uses the official [Vercel AI SDK](https://ai-sdk.dev/). Vercel receives the submitted content and routes it to the selected upstream provider; confirm both recipients and retention policies.
 
-When [tracing](/docs/tracing/) is enabled, Promptfoo automatically turns on the AI SDK's built-in tracing for text generation, streaming, structured output, and embeddings. SDK spans inherit the current evaluation trace, including direct provider calls that supply a `traceparent`. Prompt and response content are not recorded. If you call the SDK directly from a [`file://` custom provider](/docs/providers/custom-api/), enable `experimental_telemetry` yourself; Promptfoo's [trajectory assertions](/docs/configuration/expected-outputs/deterministic/#trajectorytool-used) can normalize its tool-call spans from `ai.toolCall.name` plus the matching `ai.toolCall.args`, `ai.toolCall.arguments`, or `ai.toolCall.input` attributes.
+When [tracing](/docs/tracing/) is enabled, Promptfoo automatically turns on the AI SDK's built-in tracing for text generation, streaming, structured output, and embeddings. SDK spans inherit the current evaluation trace, including direct provider calls that supply a `traceparent`. This AI SDK telemetry configuration disables prompt and response recording for those spans; it does not disable other traces, tool arguments, eval results, caches, exports, or gateway logging. If you call the SDK directly from a [`file://` custom provider](/docs/providers/custom-api/), enable `experimental_telemetry` yourself; Promptfoo's [trajectory assertions](/docs/configuration/expected-outputs/deterministic/#trajectorytool-used) can normalize its tool-call spans from `ai.toolCall.name` plus the matching `ai.toolCall.args`, `ai.toolCall.arguments`, or `ai.toolCall.input` attributes.
 
 ## Setup
 
 1. Enable AI Gateway in your [Vercel Dashboard](https://vercel.com/dashboard)
 2. Get your API key from the AI Gateway settings
-3. Set the `VERCEL_AI_GATEWAY_API_KEY` environment variable or specify `apiKey` in your config
+3. Set the dedicated `VERCEL_AI_GATEWAY_API_KEY` environment variable in a trusted local environment; avoid embedding the resolved key in stored config
 
 ```bash
 export VERCEL_AI_GATEWAY_API_KEY=your_api_key_here
@@ -30,9 +30,9 @@ The Vercel provider uses the format: `vercel:<provider>/<model>`
 
 ```yaml
 providers:
-  - vercel:openai/gpt-4o-mini
+  - vercel:openai/gpt-5.6-luna
   - vercel:anthropic/claude-sonnet-5
-  - vercel:google/gemini-2.5-flash
+  - vercel:google/gemini-3.8-flash
 ```
 
 ### Embedding Models
@@ -50,7 +50,7 @@ providers:
 
 ```yaml
 providers:
-  - id: vercel:openai/gpt-4o-mini
+  - id: vercel:openai/gpt-5.6-luna
     config:
       temperature: 0.7
       maxTokens: 1000
@@ -60,11 +60,9 @@ providers:
 
 ```yaml
 providers:
-  - id: vercel:openai/gpt-4o-mini
+  - id: vercel:openai/gpt-5.6-luna
     config:
-      # Authentication
-      apiKey: '{{env.VERCEL_AI_GATEWAY_API_KEY}}'
-      # Or omit apiKey and set apiKeyEnvar: CUSTOM_API_KEY_VAR
+      # Authentication uses VERCEL_AI_GATEWAY_API_KEY from the environment.
 
       # Model settings
       temperature: 0.7
@@ -117,24 +115,30 @@ The `vercel:` provider reports the gateway's USD charge from `providerMetadata.g
 
 ### Configuration Parameters
 
-| Parameter          | Type     | Description                                     |
-| ------------------ | -------- | ----------------------------------------------- |
-| `apiKey`           | string   | Vercel AI Gateway API key                       |
-| `apiKeyEnvar`      | string   | Custom environment variable name for API key    |
-| `temperature`      | number   | Controls randomness; range depends on the model |
-| `maxTokens`        | number   | Maximum number of tokens to generate            |
-| `maxRetries`       | number   | Retry attempts for a failed request             |
-| `providerOptions`  | object   | OpenAI `reasoningEffort` and `serviceTier`      |
-| `topP`             | number   | Nucleus sampling parameter                      |
-| `topK`             | number   | Top-k sampling parameter                        |
-| `frequencyPenalty` | number   | Penalizes frequent tokens                       |
-| `presencePenalty`  | number   | Penalizes tokens based on presence              |
-| `stopSequences`    | string[] | Sequences where generation stops                |
-| `timeout`          | number   | Request timeout in milliseconds                 |
-| `headers`          | object   | Additional HTTP headers                         |
-| `streaming`        | boolean  | Use the streaming API for text generation       |
-| `responseSchema`   | object   | JSON schema for structured output               |
-| `baseUrl`          | string   | Override the AI Gateway base URL                |
+| Parameter          | Type     | Description                                                            |
+| ------------------ | -------- | ---------------------------------------------------------------------- |
+| `apiKey`           | string   | Vercel AI Gateway API key                                              |
+| `apiKeyEnvar`      | string   | Preferred variable; if missing, `AI_GATEWAY_API_KEY` can still be used |
+| `temperature`      | number   | Controls randomness; range depends on the model                        |
+| `maxTokens`        | number   | Maximum number of tokens to generate                                   |
+| `maxRetries`       | number   | Retry attempts for a failed request                                    |
+| `providerOptions`  | object   | OpenAI `reasoningEffort` and `serviceTier`                             |
+| `topP`             | number   | Nucleus sampling parameter                                             |
+| `topK`             | number   | Top-k sampling parameter                                               |
+| `frequencyPenalty` | number   | Penalizes frequent tokens                                              |
+| `presencePenalty`  | number   | Penalizes tokens based on presence                                     |
+| `stopSequences`    | string[] | Sequences where generation stops                                       |
+| `timeout`          | number   | Request timeout in milliseconds                                        |
+| `headers`          | object   | Additional HTTP headers                                                |
+| `streaming`        | boolean  | Use the streaming API for text generation                              |
+| `responseSchema`   | object   | JSON schema for structured output                                      |
+| `baseUrl`          | string   | Changes the credential/content recipient; see warning below            |
+
+:::warning Credential and usage boundaries
+`apiKeyEnvar` is not an exclusive selector in this adapter: if the selected variable is absent, it can fall back to ambient `AI_GATEWAY_API_KEY`. The SDK may also use its own environment or deployment/OIDC identity when no key is supplied. Do not use an arbitrary `baseUrl` with ambient gateway credentials, deployment identifiers, or OIDC context. There is no verified destination or redirect guard for that custom-host boundary in this version.
+
+Use approved data and trusted gateway configurations. Disable caching when responses should not be reused, and review access controls for stored results.
+:::
 
 ## Structured Output
 
@@ -143,7 +147,7 @@ Generate structured JSON output by providing a JSON schema:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: vercel:openai/gpt-4o
+  - id: vercel:openai/gpt-5.6-luna
     config:
       responseSchema:
         type: object
@@ -227,7 +231,9 @@ tests:
         threshold: 0.8
 ```
 
-Supported embedding models:
+The example normally makes one target call and two embedding calls (response and reference), all through Vercel. The local similarity threshold measures vector similarity, not factual correctness. Confirm embedding route availability in the live catalog.
+
+Example embedding identifiers:
 
 | Provider | Example Models                                                   |
 | -------- | ---------------------------------------------------------------- |
@@ -240,36 +246,32 @@ Supported embedding models:
 
 ### Multi-Provider Comparison
 
+Check that both routes appear in your gateway catalog. This optional comparison normally makes two target requests for one synthetic prompt and uses no hosted judge:
+
 ```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: vercel:openai/gpt-4o-mini
-    config:
-      temperature: 0.7
-  - id: vercel:anthropic/claude-sonnet-5
-    config:
-      maxTokens: 1000
-  - id: vercel:google/gemini-2.5-flash
-    config:
-      temperature: 0.7
-
+  - vercel:openai/gpt-5.6-luna
+  - vercel:google/gemini-3.8-flash
 prompts:
-  - 'Explain {{concept}} in simple terms'
-
+  - 'Name one primary color.'
 tests:
-  - vars:
-      concept: 'quantum computing'
-    assert:
-      - type: llm-rubric
-        value: 'The response should be easy to understand'
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0
 ```
+
+```sh
+promptfoo eval --no-share --no-cache
+```
+
+`--no-share` prevents automatic Promptfoo Cloud sharing, while `--no-cache` makes fresh requests that can be billed. Local writes and explicit exports require separate controls.
 
 ### JSON Response with Validation
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: vercel:openai/gpt-4o
+  - id: vercel:openai/gpt-5.6-luna
     config:
       responseSchema:
         type: object
@@ -316,11 +318,7 @@ tests:
 
 ### Debug Mode
 
-Enable debug logging to see detailed request/response information:
-
-```bash
-LOG_LEVEL=debug promptfoo eval
-```
+Debug logging can retain request, response, or SDK error details. Use synthetic inputs and protect the logs; do not print or paste gateway credentials.
 
 ## Related Links
 

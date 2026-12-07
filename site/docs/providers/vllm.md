@@ -7,7 +7,7 @@ description: "Run vLLM's OpenAI-compatible server with promptfoo, including loca
 
 [vLLM's OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/openai_compatible_server/)
 implements `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, and `/v1/embeddings`.
-Promptfoo connects to it through the OpenAI provider by changing `apiBaseUrl`.
+Promptfoo connects through the OpenAI-compatible provider using an explicit `apiBaseUrl` and a dummy key for the loopback server. Starting vLLM may download model weights and tokenizer files; inference is local only when the selected server/model is local. Unset unrelated `OPENAI_ORGANIZATION` before using the shared adapter.
 
 Use this page when:
 
@@ -20,7 +20,7 @@ Use this page when:
 
 ```bash
 vllm serve Qwen/Qwen3-8B \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 8000 \
   --served-model-name qwen3-8b \
   --api-key token-abc123
@@ -29,7 +29,7 @@ vllm serve Qwen/Qwen3-8B \
 Then verify the server directly:
 
 ```bash
-curl http://localhost:8000/v1/chat/completions \
+curl http://127.0.0.1:8000/v1/chat/completions \
   -H 'Authorization: Bearer token-abc123' \
   -H 'Content-Type: application/json' \
   -d '{
@@ -48,7 +48,7 @@ judge; use it only to test the endpoint, parser, and config shape:
 
 ```bash
 vllm serve Qwen/Qwen3-0.6B \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 8000 \
   --served-model-name llm_judge \
   --reasoning-parser qwen3 \
@@ -69,7 +69,7 @@ host has enough memory:
 
 ```bash
 vllm serve openai/gpt-oss-20b \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 8000 \
   --served-model-name gpt-oss-20b \
   --api-key token-abc123
@@ -87,7 +87,7 @@ the install guidance for GLM releases:
 
 ```bash
 vllm serve zai-org/GLM-4.7-FP8 \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 8000 \
   --served-model-name glm-4.7 \
   --tensor-parallel-size 4 \
@@ -112,7 +112,7 @@ providers:
   - id: openai:chat:qwen3-8b
     label: vLLM qwen3-8b
     config:
-      apiBaseUrl: http://localhost:8000/v1
+      apiBaseUrl: http://127.0.0.1:8000/v1
       apiKey: token-abc123
       temperature: 0.2
       max_tokens: 512
@@ -128,12 +128,7 @@ tests:
 For completions models, use `openai:completion:<served-model-name>` instead of
 `openai:chat:<served-model-name>`.
 
-You can also put the endpoint in an environment variable:
-
-```bash
-export OPENAI_BASE_URL=http://localhost:8000/v1
-export OPENAI_API_KEY=token-abc123
-```
+Keep the loopback URL and dummy key scoped to this provider object. Setting global `OPENAI_BASE_URL` or `OPENAI_API_KEY` for a local server can reroute or misconfigure unrelated OpenAI providers in the same run.
 
 ## Use vLLM as an LLM judge
 
@@ -155,7 +150,7 @@ defaultTest:
       id: openai:chat:llm_judge
       label: 'Judge: llm_judge @ vLLM'
       config:
-        apiBaseUrl: http://localhost:8000/v1
+        apiBaseUrl: http://127.0.0.1:8000/v1
         apiKey: token-abc123
         temperature: 0
         max_tokens: 10000
@@ -184,7 +179,7 @@ assert:
     provider:
       id: openai:chat:llm_judge
       config:
-        apiBaseUrl: http://localhost:8000/v1
+        apiBaseUrl: http://127.0.0.1:8000/v1
         apiKey: token-abc123
         temperature: 0
         max_tokens: 10000
@@ -232,7 +227,7 @@ read a scratchpad number as the winning index.
 
 ### Disable thinking at the vLLM API level
 
-`showThinking: false` only changes what promptfoo reads from the response; the model may still spend
+`showThinking: false` changes surfaced output; the full response can still be retained in raw data, cache, traces, or evaluation records. It does not control model-side reasoning; the model may still spend
 tokens thinking. For small local judges and CI smoke tests, disabling thinking is often faster and
 avoids truncated `<think>` content. Qwen3 and GLM chat templates support disabling thinking per
 request through `chat_template_kwargs`:
@@ -243,7 +238,7 @@ defaultTest:
     provider:
       id: openai:chat:llm_judge
       config:
-        apiBaseUrl: http://localhost:8000/v1
+        apiBaseUrl: http://127.0.0.1:8000/v1
         apiKey: token-abc123
         showThinking: false
         passthrough:
@@ -259,7 +254,7 @@ defaultTest:
     provider:
       id: openai:chat:gpt-oss-20b
       config:
-        apiBaseUrl: http://localhost:8000/v1
+        apiBaseUrl: http://127.0.0.1:8000/v1
         apiKey: token-abc123
         showThinking: false
         passthrough:
@@ -283,14 +278,14 @@ defaultTest:
       text:
         id: openai:chat:llm_judge
         config:
-          apiBaseUrl: http://localhost:8000/v1
+          apiBaseUrl: http://127.0.0.1:8000/v1
           apiKey: token-abc123
           temperature: 0
           showThinking: false
       embedding:
         id: openai:embedding:intfloat/e5-large-v2
         config:
-          apiBaseUrl: http://localhost:8000/v1
+          apiBaseUrl: http://127.0.0.1:8000/v1
           apiKey: token-abc123
 ```
 
@@ -298,7 +293,7 @@ defaultTest:
 
 | Symptom                                                                                                  | Fix                                                                                                                                                                                                              |
 | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `API key is not set`                                                                                     | Set `apiKey` in provider config, or set `OPENAI_API_KEY`. If vLLM was started without `--api-key`, any placeholder such as `empty` is fine.                                                                      |
+| `API key is not set`                                                                                     | Set a loopback-only dummy `apiKey` in this provider config; avoid ambient OpenAI credentials. If vLLM was started without `--api-key`, any placeholder such as `empty` is fine.                                  |
 | `ECONNREFUSED`                                                                                           | Use `127.0.0.1` instead of `localhost`, verify the vLLM port, and confirm Docker or a remote host exposes the port.                                                                                              |
 | Promptfoo calls OpenAI instead of vLLM                                                                   | Put `apiBaseUrl: http://.../v1` on the provider object, or set `OPENAI_BASE_URL`. Do not set `apiBaseUrl` to `/v1/chat/completions`.                                                                             |
 | Judge returns `Could not extract JSON`, wrong categories, odd RAG scores, or wrong `select-best` winners | Set `showThinking: false` on the judge provider and keep the full provider object in `defaultTest.options.provider` or `assert.provider`.                                                                        |
@@ -309,7 +304,7 @@ defaultTest:
 Run with `--no-cache` while debugging:
 
 ```bash
-promptfoo eval -c promptfooconfig.yaml --no-cache -o results.json
+npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache --no-share -o results.json
 ```
 
 Then inspect the judge result:

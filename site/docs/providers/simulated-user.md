@@ -136,7 +136,7 @@ prompts:
   - You are a helpful customer service agent. Answer questions politely and try to resolve issues.
 
 providers:
-  - openai:gpt-5-mini
+  - openai:chat:gpt-6-luna
 
 defaultTest:
   provider:
@@ -155,8 +155,9 @@ For complex scenarios with function calling, you can define structured APIs with
 
 ```yaml
 providers:
-  - id: openai:gpt-5-mini
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       tools:
         - file://functions/search_flights.json
       functionToolCallbacks:

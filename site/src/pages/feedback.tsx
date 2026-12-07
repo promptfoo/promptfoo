@@ -43,7 +43,10 @@ const FeedbackPageContent = () => {
             color="text.secondary"
             sx={{ maxWidth: '600px', mx: 'auto', lineHeight: 1.6 }}
           >
-            Help us improve Promptfoo by sharing your thoughts and suggestions
+            Share your thoughts and suggestions. The embedded form loads from Google and submits
+            your answers to Google. Do not include credentials, private prompts or outputs, or
+            identifying data you do not want to share. See our{' '}
+            <a href="/privacy/">privacy policy</a>.
           </Typography>
         </Box>
 

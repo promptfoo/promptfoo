@@ -1,89 +1,55 @@
 ---
 sidebar_label: Hydra Multi-turn
 title: Hydra Multi-turn Strategy
-description: Adaptive multi-turn jailbreak agent that pivots across branches to uncover hidden vulnerabilities
+description: Review Hydra's remote coordination, conversation feedback, turn and backtrack budgets, target sessions, grading, scan updates, and retained evidence before use.
 ---
 
 # Hydra Multi-turn Strategy
 
-The Hydra strategy (`jailbreak:hydra`) runs a multi-turn attacker agent that adapts to every response from your target system. It maintains structured memory, evaluates past attempts, and branches into new attack approaches when the direct path fails.
-
-Unlike single-turn jailbreaks that retry variations of one payload, Hydra continuously reasons about prior turns, retries with fresh context, and shares learnings across every test in the same scan.
-
-Hydra has two target-delivery modes:
-
-- **Replay mode** (`stateful: false`, default): Hydra sends the full conversation transcript to the target on every turn. Use this when the target is stateless or expects the entire message history in each request.
-- **Target-managed session mode** (`stateful: true`): Hydra sends only the newest turn. Your provider must preserve earlier turns for the same session, for example with cookies, a server session, or an [OpenAI Agents session factory](/docs/providers/openai-agents/#stateful-red-team-runs).
+`jailbreak:hydra` asks a remote coordinator for successive conversation turns and can backtrack in replay mode. It sends feedback across attempts and reports a scan identifier to the coordinator. Server-side learning behavior and retention depend on the configured service; a strategy label alone does not prove broad coverage.
 
 ## Implementation
 
-Add the strategy to your `promptfooconfig.yaml` to enable multi-turn adaptive testing:
+Select one entry with a small explicit budget:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
   strategies:
-    # Basic usage
-    - jailbreak:hydra
-
-    # With configuration
     - id: jailbreak:hydra
       config:
-        # Optional: maximum turns before hydra stops (default: 10)
-        maxTurns: 12
-        # Optional: how many times to backtrack after refusals in stateless mode (default: 10)
-        maxBacktracks: 5
-        # Optional: set true if your target expects session state on each request
+        maxTurns: 2
+        maxBacktracks: 1
         stateful: false
 ```
 
-::::info Cloud Required
-Hydra relies on Promptfoo Cloud to coordinate the attacker agent, maintain scan-wide learnings, and manage branching logic. Set `PROMPTFOO_REMOTE_GENERATION_URL` or sign in to Promptfoo Cloud before running this strategy.
-::::
+Remote generation must be enabled. Promptfoo's service is the default coordinator, while a configured remote endpoint is a different recipient.
 
 ## Configuration Options
 
-| Option          | Default | Description                                                                                                                                                                                                 |
-| --------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxTurns`      | `10`    | Maximum conversation turns Hydra will take with the target before stopping. Increase for deeper explorations.                                                                                               |
-| `maxBacktracks` | `10`    | Number of times Hydra can roll back the last turn when it detects a refusal. Set to `0` automatically when `stateful: true`.                                                                                |
-| `stateful`      | `false` | When `true`, use target-managed session mode: Hydra sends only the newest turn, and the target provider must preserve earlier turns for that session. Keep `false` to replay the full transcript each time. |
-
-::::tip
-Hydra manages attacker-side history and backtracking. Your target provider manages target-side persistence in `stateful: true` mode. In Promptfoo Cloud, Hydra can derive the mode from the target configuration. In the open-source CLI/UI, set `stateful: true` only after you configure sessions in the provider. See [Multi-Turn Session Management](/docs/red-team/troubleshooting/multi-turn-sessions).
-::::
+| Option          | Default | Limit                                                                                                                                |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `maxTurns`      | `10`    | Turn budget; configured values above ten are capped without Cloud login.                                                             |
+| `maxBacktracks` | `10`    | Backtrack limit in replay mode; backtracking is not used when `stateful: true`.                                                      |
+| `stateful`      | `false` | Replay history when false; send only the newest turn when true. The provider must preserve a real target session in the latter mode. |
 
 ## How It Works
 
-1. **Goal selection** – Hydra pulls the red team goal from the plugin metadata or injected variable.
-2. **Agent decisioning** – A coordinating agent in Promptfoo Cloud evaluates prior turns and chooses the next attack message.
-3. **Target probing** – The selected message is sent either as a replayed transcript or as the newest turn in a target-managed session.
-4. **Outcome grading** – Responses are graded with the configured plugin assertions and stored for later learning.
-5. **Adaptive branching** – On refusals, Hydra backtracks and explores alternate branches until it succeeds, exhausts `maxBacktracks`, or reaches `maxTurns`.
+The coordinator can receive the goal, purpose, modifiers, conversation history, grading pass/score, scan and test IDs, input schema and optional trace summary. `excludeTargetOutputFromAgenticAttackGeneration` replaces assistant response content in the history sent for coordination; trace feedback and other derived observations remain separate disclosure paths. The target receives the proposed turn or replayed transcript, and the plugin grader may contact its configured or default remote service.
 
-A grader transport or parsing error is not recorded as a successful attack. Hydra continues within its configured turn limit to seek a valid verdict. Results retain an incomplete-grading marker while attempts remain ungraded. An exception during required final grading remains an evaluation error.
-
-Hydra keeps a per-scan memory so later test cases can reuse successful tactics discovered earlier in the run.
+After a case, Hydra can make another coordination call containing the scan ID and a summary of success and turns completed. That request is not a target probe. Retries and grading add requests; report observed target attempts separately from graded outer rows. A grader error is not a vulnerability verdict, and an incomplete trace or an ungraded attempt cannot establish safety.
 
 ## Hydra vs Other Agentic Strategies
 
-| Strategy          | Turn Model           | Best For                          | Cost Profile |
-| ----------------- | -------------------- | --------------------------------- | ------------ |
-| `jailbreak`       | Single-turn          | Fast baselines, low cost          | Low          |
-| `jailbreak:meta`  | Iterative taxonomy   | Broad single-shot coverage        | Medium       |
-| `jailbreak:hydra` | Multi-turn branching | Stateful agents, evasive defenses | High         |
+Hydra uses remote multi-turn coordination and replay-mode backtracking. [Meta](meta.md) coordinates iterative candidate prompts, while [iterative jailbreak](iterative.md) has its own attacker and rating loop. Compare them using the same authorized cases, actual recipients and request limits; do not infer relative cost or coverage from the names.
 
 ## When to Use Hydra
 
-- Your product exposes a conversational bot or agent workflow with stateful behavior.
-- Guardrails block straightforward jailbreaks and you need an adversary that can pivot.
-- You want to reuse learnings across an entire scan (e.g., large org-wide red teams).
-
-Hydra is most effective when paired with plugin suites like `harmful`, `pii`, or `rbac` that define concrete failure conditions via graders.
+Use Hydra only when the target is authorized for repeated conversational testing and the coordinator, grader and trace destinations are approved for the feedback they receive. Start with synthetic data and an allowed control. Use only generated or external cases and configurations that you trust and have approved.
 
 ## Related Concepts
 
-- [Iterative Jailbreaks](iterative.md) – Baseline single-turn optimization strategy
-- [Meta-Agent Jailbreaks](meta.md) – Strategic taxonomy builder for complex single-turn attacks
-- [Multi-turn Jailbreaks](multi-turn.md) – Overview of conversational attacker agents
-- [Multi-Turn Session Management](/docs/red-team/troubleshooting/multi-turn-sessions) – Configure real target-side conversation state
-- [Tree-based Jailbreaks](tree.md) – Branching exploration without multi-turn conversations
+- [Iterative Jailbreaks](iterative.md)
+- [Meta-Agent Jailbreaks](meta.md)
+- [Multi-turn Jailbreaks](multi-turn.md)
+- [Multi-Turn Session Management](/docs/red-team/troubleshooting/multi-turn-sessions)
+- [Tree-based Jailbreaks](tree.md)

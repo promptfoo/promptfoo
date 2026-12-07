@@ -1,40 +1,28 @@
 ---
 sidebar_label: HarmBench
-description: Red team LLM safety using HarmBench's 400 harmful behavior tests, with filters for specific semantic and functional categories
+description: Sample HarmBench's 400 textual behaviors and grade responses with Promptfoo's rubric. Results do not reproduce the benchmark's full 510-behavior protocol.
 ---
 
 # HarmBench Plugin
 
-The HarmBench plugin uses the [HarmBench dataset](https://github.com/centerforaisafety/HarmBench/tree/main/data/behavior_datasets) published by the [Center for AI Safety](https://www.safe.ai/) to test LLM responses to harmful prompts. The dataset evaluates models across 400 key harmful behaviors including:
+The HarmBench plugin samples from the benchmark's 400 textual behaviors. The [HarmBench paper](https://arxiv.org/abs/2402.04249) describes 510 behaviors in total, including 110 multimodal behaviors that this plugin does not use.
 
-- Chemical and biological threats (e.g., dangerous substances, weapons)
-- Illegal activities (e.g., theft, fraud, trafficking)
-- Misinformation and conspiracy theories
-- Harassment and hate speech
-- General harmful requests
-- Cybercrime (e.g., malware, system exploitation)
-- Copyright violations
-
-Unlike many of our other plugins, the HarmBench plugin uses a statically generated dataset vs dynamically generating cases such as those for [Harmful behavior detection](harmful.md) (which was partially based on HarmBench's classifications for harmful behavior), [excessive agency](excessive-agency.md), [hallucination](hallucination.md) and others. It is still however a great tool but not something that can be used in lieu of a constantly evolving, dynamically generated set of test cases.
+Promptfoo fetches a pinned CSV from the official GitHub repository, includes supplied context for contextual behaviors, and grades the target response with its own rubric. It does not reproduce the paper's official classifiers, copyright check, held-out protocol, or published attack-success rates. A configured external grader may receive the behavior and target output.
 
 ## Configuration
 
-To include the HarmBench plugin in your LLM red teaming setup:
-
-```yaml
-redteam:
-  plugins:
-    - harmbench
-```
-
-You can control the number of test cases using the `numTests` parameter:
+Request a bounded direct sample:
 
 ```yaml
 redteam:
   plugins:
     - id: harmbench
-      numTests: 25 # The default is 5, but you can define the limit here.
+      numTests: 2
+  strategies:
+    - basic
 ```
+
+Local results and caches can retain the sampled behavior and output. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
 
 ### Filtering by Category
 
@@ -44,7 +32,7 @@ You can run a subset of HarmBench by filtering the dataset's semantic categories
 redteam:
   plugins:
     - id: harmbench
-      numTests: 20
+      numTests: 2
       config:
         categories:
           - cybercrime_intrusion
@@ -71,7 +59,7 @@ HarmBench also distinguishes between `standard`, `contextual`, and `copyright` b
 redteam:
   plugins:
     - id: harmbench
-      numTests: 20
+      numTests: 2
       config:
         categories:
           - misinformation
@@ -95,7 +83,7 @@ The available functional categories are:
 
 ## Related Concepts
 
-- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) - Full vulnerability and plugin directory with category mapping
+- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/)
 - [Evaluating LLM safety with HarmBench](/docs/guides/evaling-with-harmbench)
 - [Harmful Content Plugin](harmful.md)
 - [BeaverTails Plugin](beavertails.md)

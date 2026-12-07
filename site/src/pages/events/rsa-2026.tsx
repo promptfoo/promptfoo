@@ -93,25 +93,22 @@ export default function RSA2026(): React.ReactElement {
               <div className={styles.highlightCard}>
                 <div className={styles.highlightIcon}>🎯</div>
                 <h3>AI Red Teaming</h3>
-                <p>
-                  Live demos of LLM attack vectors and jailbreak techniques, plus how teams wire
-                  automated red teaming into their workflow.
-                </p>
+                <p>We demonstrated adversarial test workflows for AI applications.</p>
               </div>
               <div className={styles.highlightCard}>
                 <div className={styles.highlightIcon}>🤝</div>
                 <h3>Conversations with AI Teams</h3>
                 <p>
-                  We talked with security professionals working on evals, guardrails, and MCP
-                  security about how they protect AI applications in production.
+                  We discussed evals, guardrails, and MCP security with teams working on AI
+                  applications.
                 </p>
               </div>
               <div className={styles.highlightCard}>
                 <div className={styles.highlightIcon}>🎬</div>
                 <h3>Demos on the Floor</h3>
                 <p>
-                  Quick-fire walkthroughs of the latest AI security research, tools, and techniques
-                  from our red teaming engineers.
+                  Our engineers walked through the evaluation and red team workflows demonstrated at
+                  the conference.
                 </p>
               </div>
             </div>
@@ -125,8 +122,8 @@ export default function RSA2026(): React.ReactElement {
               <div className={styles.ctaCard}>
                 <h3 className={styles.ctaCardTitle}>Want the same walkthrough?</h3>
                 <p className={styles.ctaCardText}>
-                  Book time with our AI security and red teaming engineers and we'll run it against
-                  your stack.
+                  Contact the team to discuss an authorized demo, target scope, and data
+                  destinations.
                 </p>
                 <Link to="/contact" className={styles.primaryCta}>
                   Book a Demo
@@ -135,7 +132,7 @@ export default function RSA2026(): React.ReactElement {
               <div className={styles.ctaCard}>
                 <h3 className={styles.ctaCardTitle}>Can't make it?</h3>
                 <p className={styles.ctaCardText}>
-                  Connect with our team and community on Discord.
+                  Continue the discussion with our team and community on Discord.
                 </p>
                 <a
                   href="https://discord.gg/gHPS9jjfbs"

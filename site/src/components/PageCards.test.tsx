@@ -70,7 +70,7 @@ describe('application cards and benefit rows', () => {
     });
     expect(deployment.parentElement?.previousElementSibling?.tagName.toLowerCase()).toBe('svg');
     expect(
-      within(deployment.parentElement!).getByText(/Run entirely within your infrastructure/),
+      within(deployment.parentElement!).getByText(/Self-host the CLI or runner/),
     ).toBeInTheDocument();
   });
 });

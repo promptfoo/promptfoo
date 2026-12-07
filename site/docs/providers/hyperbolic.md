@@ -1,250 +1,146 @@
 ---
 title: Hyperbolic
 sidebar_position: 42
-description: Configure Hyperbolic's OpenAI-compatible API to access DeepSeek, Qwen, and other specialized LLMs for text, image, and audio generation through a unified endpoint
+description: "Configure Hyperbolic's current chat inference API in Promptfoo, select a destination-specific credential, and review model availability, costs, and responses."
 ---
 
 # Hyperbolic
 
-The `hyperbolic` provider calls [Hyperbolic](https://docs.hyperbolic.xyz) text and vision models through its [OpenAI-compatible chat API](/docs/providers/openai). It uses Hyperbolic's native endpoints for image and audio generation.
+Hyperbolic's current chat service uses `https://api.hyperbolic.ai/inference/v1`. The native Promptfoo `hyperbolic:*` adapters still default to the older `api.hyperbolic.xyz` origin; the chat adapter also overrides a configured `apiBaseUrl` with that old origin. **Do not give a current `sk_live_` key to those native adapters.** Use the explicitly configured OpenAI-compatible route below instead. See [Hyperbolic Inference](https://www.hyperbolic.ai/inference) for the current endpoint, account requirements, and model catalog.
 
 ## Setup
 
-To use Hyperbolic, you need to set the `HYPERBOLIC_API_KEY` environment variable or specify the `apiKey` in the provider configuration.
-
-Example of setting the environment variable:
-
-```sh
-export HYPERBOLIC_API_KEY=your_api_key_here
-```
+Create a key for Hyperbolic's current inference service and supply it through a dedicated local environment variable, `HYPERBOLIC_FLUX_API_KEY`. Do not reuse an OpenAI key or an old Hyperbolic key across destinations. Hyperbolic currently requires an eligible prepaid account; verify access before making a paid request.
 
 ## Provider Formats
 
 ### Text Generation (LLM)
 
-```
-hyperbolic:<model_name>
-```
+Use `openai:chat:<model>` with the explicit Hyperbolic API base and named key selector shown below. This uses Promptfoo's OpenAI-compatible chat transport, not its native Hyperbolic adapter.
 
 ### Image Generation
 
-```
-hyperbolic:image:<model_name>
-```
+The legacy `hyperbolic:image:<model>` adapter points at the old origin. No current first-party image route is established here; do not supply a current key to it.
 
 ### Audio Generation (TTS)
 
-```
-hyperbolic:audio
-```
-
-This calls Hyperbolic's fixed Melo TTS endpoint. The local provider identity defaults to `hyperbolic:audio:Melo-TTS`. An optional suffix is retained for compatibility and does not select a different remote model.
+The legacy `hyperbolic:audio` adapter also defaults to the old origin. Its historical Melo endpoint does not establish current availability or compatibility.
 
 ## Available Models
 
-Hyperbolic changes its hosted catalog over time. Check the current
-[text model catalog](https://docs.hyperbolic.ai/inference/text-apis) and the model list available
-to your account before copying an ID. The text example on this page uses an ID in that catalog.
+Choose an ID from the [current inference catalog](https://www.hyperbolic.ai/inference) and confirm it is enabled for your account.
 
 ### Text Models (LLMs)
 
+The example uses `glm-5.3-flash`. The current catalog, rather than old adapter identifiers, determines availability.
+
 #### DeepSeek Models
 
-- `hyperbolic:deepseek-ai/DeepSeek-R1` - Reasoning and text generation
+Confirm a current ID and route in the catalog before configuring one.
 
 #### Qwen Models
 
-Use the text model catalog and your account's model list to choose a current Qwen ID.
+Confirm a current ID and route in the catalog before configuring one.
 
 #### Meta Llama Models
 
-- `hyperbolic:meta-llama/Llama-3.3-70B-Instruct` - General text generation
+Confirm a current ID and route in the catalog before configuring one.
 
 #### Other Models
 
-Use the text model catalog to find other currently hosted IDs.
+Use the same catalog check for other publishers.
 
 ### Vision-Language Models (VLMs)
 
-Confirm a current multimodal ID in your account's model list before configuring a VLM.
+A text chat endpoint does not by itself establish image-input support. Verify the selected model and request format separately.
 
 ### Image Generation Models
 
-Choose a current model ID from Hyperbolic's [image API documentation](https://docs.hyperbolic.ai/inference/image-apis).
+Current image support through the native adapter is unverified.
 
 ### Audio Generation Models
 
-- `hyperbolic:audio` - Melo TTS text-to-speech endpoint
-
-Hyperbolic has announced an [upcoming Melo TTS sunset](https://www.hyperbolic.ai/docs/inference/audio-apis) without a removal date. The existing `hyperbolic:audio:Melo-TTS` route remains compatible.
+Current audio support through the native adapter is unverified.
 
 ## Configuration
 
-Configure the provider in your Promptfoo configuration file:
-
-```yaml
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - 'Name one primary color.'
 providers:
-  - id: hyperbolic:meta-llama/Llama-3.3-70B-Instruct
+  - id: openai:chat:glm-5.3-flash
     config:
-      temperature: 0.1
-      top_p: 0.9
-      apiKey: ... # override the environment variable
+      apiBaseUrl: https://api.hyperbolic.ai/inference/v1
+      apiKeyEnvar: HYPERBOLIC_FLUX_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      max_tokens: 64
+tests:
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0
 ```
+
+This sends one prompt and the dedicated bearer key to Hyperbolic. The empty organization header deliberately overrides any ambient `OPENAI_ORGANIZATION` value in the compatible adapter. The local check measures only nonblank output. The transport may follow redirects; use an operator-controlled egress policy if redirect rejection is required.
 
 ### Configuration Options
 
 #### Text Generation Options
 
-| Parameter                         | Description                                                                                                                          |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `apiKey`                          | Your Hyperbolic API key                                                                                                              |
-| `cost`, `inputCost`, `outputCost` | Override Promptfoo's pricing estimates. Use `inputCost` and `outputCost` for asymmetric pricing; `cost` remains the shared fallback. |
-| `temperature`                     | Controls the randomness of the output (0.0 to 2.0)                                                                                   |
-| `max_tokens`                      | The maximum number of tokens to generate                                                                                             |
-| `top_p`                           | Controls nucleus sampling (0.0 to 1.0)                                                                                               |
-| `top_k`                           | Controls the number of top tokens to consider (-1 to consider all tokens)                                                            |
-| `min_p`                           | Minimum probability for a token to be considered (0.0 to 1.0)                                                                        |
-| `presence_penalty`                | Penalty for new tokens (0.0 to 1.0)                                                                                                  |
-| `frequency_penalty`               | Penalty for frequent tokens (0.0 to 1.0)                                                                                             |
-| `repetition_penalty`              | Prevents token repetition (default: 1.0)                                                                                             |
-| `stop`                            | Array of strings that will stop generation when encountered                                                                          |
-| `seed`                            | Random seed for reproducible results                                                                                                 |
+Use only chat parameters supported by both the selected Hyperbolic model and Promptfoo's [OpenAI-compatible chat adapter](/docs/providers/openai/). A seed is not a guarantee of identical output.
 
 #### Image Generation Options
 
-| Parameter          | Description                                         |
-| ------------------ | --------------------------------------------------- |
-| `height`           | Height of the image (default: 1024)                 |
-| `width`            | Width of the image (default: 1024)                  |
-| `backend`          | Computational backend: 'auto', 'tvm', or 'torch'    |
-| `negative_prompt`  | Text specifying what not to generate                |
-| `seed`             | Random seed for reproducible results                |
-| `cfg_scale`        | Guidance scale (higher = more relevant to prompt)   |
-| `steps`            | Number of denoising steps                           |
-| `style_preset`     | Style guide for the image                           |
-| `enable_refiner`   | Enable SDXL refiner (SDXL only)                     |
-| `controlnet_name`  | ControlNet model name                               |
-| `controlnet_image` | Reference image for ControlNet                      |
-| `loras`            | LoRA weights as object (e.g., `{"Pixel_Art": 0.7}`) |
+Historical image options are not a current first-party contract.
 
 #### Audio Generation Options
 
-| Parameter       | Description                                                              |
-| --------------- | ------------------------------------------------------------------------ |
-| `language`      | Language code (default: `EN`)                                            |
-| `speaker`       | Language-specific speaker, such as `EN-US`, `EN-BR`, `EN-INDIA`, `EN-AU` |
-| `speed`         | Speech speed multiplier (0.1–5, default: 1)                              |
-| `sdp_ratio`     | Prosody variation (0–1)                                                  |
-| `noise_scale`   | Speech variation (0–1)                                                   |
-| `noise_scale_w` | Timing variation (0–1)                                                   |
-
-The prompt supplies the required `text` field. Prompt-level configuration overrides these provider options. The [native audio API](https://www.hyperbolic.ai/docs/inference/audio-apis) returns base64-encoded MP3 audio and does not document `model` or `voice` parameters. The provider omits `config.model` and `config.voice` for the native endpoint and forwards them only to custom endpoints. Use `speaker` for native voice selection; changing the route suffix never adds a `model` field.
-
-For a custom audio endpoint, set `apiBaseUrl` to its base URL, including any version prefix and omitting the trailing slash. The provider appends `/audio/generation`. Custom endpoints retain the legacy WAV output metadata and $0.001 per 1,000-character estimate; these defaults do not establish the custom service's format or pricing.
+Historical Melo options are not a current first-party contract.
 
 ## Example Usage
 
 ### Text Generation Example
 
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-prompts:
-  - file://prompts/coding_assistant.json
-providers:
-  - id: hyperbolic:meta-llama/Llama-3.3-70B-Instruct
-    config:
-      temperature: 0.1
-      max_tokens: 4096
-      presence_penalty: 0.1
-      seed: 42
+After verifying the destination and setting the dedicated key, run the config above:
 
-tests:
-  - vars:
-      task: 'Write a Python function to find the longest common subsequence of two strings'
-    assert:
-      - type: contains
-        value: 'def lcs'
-      - type: contains
-        value: 'dynamic programming'
+```sh
+promptfoo eval --no-share
 ```
+
+The request may be billed. `--no-share` prevents automatic Cloud sharing; it does not disable local evaluation results, caches, exports, or Hyperbolic's own data handling.
 
 ### Image Generation Example
 
-Choose an ID and its input parameters from Hyperbolic's image API documentation, then use the
-`hyperbolic:image:<model_name>` provider format.
+No runnable native image example is provided while the adapter targets the old origin.
 
 ### Audio Generation Example
 
-```yaml
-prompts:
-  - 'Welcome to Hyperbolic AI. We are excited to help you build amazing applications.'
-providers:
-  - id: hyperbolic:audio
-    config:
-      language: 'EN'
-      speaker: 'EN-US'
-      speed: 1.0
-
-tests:
-  - assert:
-      - type: javascript
-        value: typeof output === 'string' && output.length > 0
-```
+No runnable native audio example is provided while the adapter targets the old origin.
 
 ### Vision-Language Model Example
 
-Choose a current multimodal ID from your account's model list and use it with the
-`hyperbolic:<model_name>` provider format.
-
-Example prompt template (`prompts/coding_assistant.json`):
-
-```json
-[
-  {
-    "role": "system",
-    "content": "You are an expert programming assistant."
-  },
-  {
-    "role": "user",
-    "content": "{{task}}"
-  }
-]
-```
+Check the current vendor model documentation and input schema before sending an image; the text example does not validate a vision route.
 
 ## Cost Information
 
-Promptfoo estimates costs from token usage for text, per request for images, and per input character for Melo TTS. Confirm current inference rates with [Hyperbolic](https://docs.hyperbolic.ai/docs/general/support). You can override the text rates:
-
-```yaml
-providers:
-  - id: hyperbolic:deepseek-ai/DeepSeek-R1
-    config:
-      inputCost: 0.0000005 # Example: $0.50 per million input tokens
-      outputCost: 0.00000218 # Example: $2.18 per million output tokens
-```
-
-`inputCost` and `outputCost` are in USD per token and take precedence over the shared `cost`
-fallback.
+Consult the current vendor prices. A missing Promptfoo cost field is unmeasured, not a zero charge.
 
 ### Text Models
 
-Text estimates use separate input and output token rates.
+If you configure `inputCost` and `outputCost`, use verified USD-per-token rates for the actual model. The values are estimates and do not cap billing.
 
 ### Image Models
 
-Promptfoo uses a fixed estimate for each image model. It does not adjust for resolution or step count, and `config.cost` does not override it.
+Historical native image estimates should not be used to price an unverified current route.
 
 ### Audio Models
 
-Promptfoo estimates costs per character of input text for the native Melo TTS endpoint. Hyperbolic's [audio documentation](https://www.hyperbolic.ai/docs/inference/audio-apis#pricing) lists pricing and says that Melo TTS will be discontinued.
+Historical native audio estimates should not be used to price an unverified current route.
 
 ## Getting Started
 
-Start with the complete text config and companion prompt template above. Before running it, confirm
-that the model ID appears in your account's model list and set `HYPERBOLIC_API_KEY`.
+Start with the single chat request above and inspect the response before expanding the matrix.
 
 ## Notes
 
-- Check [Hyperbolic's documentation](https://docs.hyperbolic.xyz) for model availability and rate limits for your account tier.
-- Chat uses the OpenAI format; image and audio use Hyperbolic's native endpoints.
-- Vision models accept text and images.
+The Hyperbolic service receives the prompt and may route it according to its current service terms. Validate model identity, usage, and retention against the current account and API documentation.

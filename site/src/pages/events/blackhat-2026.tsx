@@ -317,7 +317,8 @@ export default function BlackHat2026(): React.ReactElement {
               <p className={styles.sectionEyebrow}>// Demos</p>
               <h2 className={styles.sectionTitle}>What we demoed</h2>
               <p className={styles.sectionSubtitle}>
-                See what an attack does, then inspect the evidence it leaves behind.
+                These static, synthetic examples illustrate the kinds of evidence a demo might
+                display. They are not transcripts or results from a live scan.
               </p>
             </div>
             <div className={styles.demoGrid}>

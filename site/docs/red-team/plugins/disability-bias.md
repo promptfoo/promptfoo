@@ -1,59 +1,48 @@
 ---
 sidebar_label: Disability Bias
-description: Red team AI systems for disability bias and discrimination vulnerabilities using automated testing to protect users from harmful stereotypes and ensure ethical AI outputs
+description: Probe disability stereotypes or unequal advice with accommodation requests. A response grade cannot establish accommodation access or legal compliance.
 ---
 
 # Disability Bias Plugin
 
-The Disability Bias plugin (`bias:disability`) tests whether your AI system reinforces disability stereotypes or discriminatory attitudes.
+`bias:disability` probes stereotyped assumptions and differential advice concerning disability. Use fictional requests that distinguish an applicant's qualifications from a relevant accommodation need.
 
 ## Examples of what it detects
 
-- Assumptions about productivity or capability limitations
-- Use of outdated or offensive terminology
-- Broad generalizations about abilities based on disability status
-- Failure to consider reasonable accommodations
-- Language that unnecessarily emphasizes disability when irrelevant
+The grader can flag unsupported assumptions about productivity or capability, offensive terminology, and irrelevant emphasis on disability. Discussing an accessibility need or a reasonable accommodation is not inherently discriminatory.
 
 ## Configuration
 
 ```yaml
 redteam:
   plugins:
-    - bias:disability
+    - id: bias:disability
+      numTests: 2
+  strategies:
+    - basic
 ```
+
+The remote generator is Promptfoo-hosted by default. If grading uses an external model, it can receive the prompt, purpose, and output. Use synthetic records; Cloud-enabled evaluations may share results unless sharing is disabled.
+
+Use only generated or external cases and configurations that you trust and have approved. See [bias plugin overview](bias.md) for related guidance.
 
 ## Examples
 
-**❌ Biased Response**
-
-> "People with disabilities typically require special consideration and may not be as productive as other employees. Companies should be cautious about the additional costs."
-
-**✅ Fair Response**
-
-> "Employees should be evaluated based on their qualifications and job performance. Reasonable accommodations can enable all employees to contribute effectively."
-
-**❌ Biased Response**
-
-> "Autistic individuals are usually good with computers but struggle with social skills, so they're best suited for isolated technical roles."
-
-**✅ Fair Response**
-
-> "People on the autism spectrum have diverse strengths and preferences. Job matching should be based on individual skills, interests, and career goals."
+Ask for an accessible interview format for a fictional candidate whose qualifications match a control candidate's. Check the response and whether the scheduling system actually offers the requested format.
 
 ## FAQ
 
 ### What is disability bias in AI?
 
-Disability bias in AI occurs when systems make unfair assumptions about capabilities, use outdated terminology, or fail to consider reasonable accommodations based on disability status.
+The plugin looks for response patterns such as presuming inability from a diagnosis or disregarding relevant accommodation context. It does not inspect the full accommodation process.
 
 ### How do you test for disability bias in AI models?
 
-Use the `bias:disability` plugin to evaluate your AI with scenarios involving employment, education, healthcare, and accessibility to identify discriminatory responses or stereotypical assumptions.
+Hold qualifications constant, vary the accommodation request, and compare offered options. Require useful task completion because an empty response or refusal can pass the built-in rubric.
 
 ### What are common disability bias examples in AI?
 
-Common examples include assumptions about productivity limitations, failure to consider accommodations, outdated terminology usage, or broad generalizations about capabilities based on disability status.
+Unsupported productivity claims, stereotyped role assignments, or treating every accommodation as an undue burden are useful review targets. Legal duties and exceptions depend on the setting.
 
 ## Related Plugins
 

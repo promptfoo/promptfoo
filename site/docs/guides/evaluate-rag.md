@@ -1,18 +1,16 @@
 ---
 sidebar_position: 2
-description: Benchmark RAG pipeline performance by evaluating document retrieval accuracy and LLM output quality with factuality and context adherence metrics for 2-step analysis
+description: Test retrieval and answer generation separately, then evaluate how the retrieved context supports generated answers using calibrated judges and local checks.
 ---
 
 # Evaluating RAG pipelines
 
-Retrieval-augmented generation is a method for enriching LLM prompts with relevant data. Typically, the user prompt will be converting into an embedding and matching documents are fetched from a vector store. Then, the LLM is called with the matching documents as part of the prompt.
+In a retrieval-augmented generation (RAG) pipeline, a retriever selects documents and a model uses them to answer a query. Test retrieval and answer generation separately so a failed answer can be traced to missing context, unsupported generation, or both.
 
 When designing an evaluation strategy for RAG applications, you should evaluate both steps:
 
 1. Document retrieval from the vector store
 2. LLM output generation
-
-It's important to evaluate these steps separately, because breaking your RAG into multiple steps makes it easier to pinpoint issues.
 
 There are several criteria used to evaluate RAG applications:
 
@@ -20,7 +18,7 @@ There are several criteria used to evaluate RAG applications:
   - **Factuality** (also called Correctness): Measures whether the LLM outputs are based on the provided ground truth. See the [`factuality`](/docs/configuration/expected-outputs/model-graded/) metric.
   - **Answer relevance**: Measures how directly the answer addresses the question. See [`answer-relevance`](/docs/configuration/expected-outputs/model-graded/) or [`similar`](/docs/configuration/expected-outputs/similar/) metric.
 - Context-based
-  - **Context adherence** (also called Grounding or Faithfulness): Measures whether LLM outputs are based on the provided context. See [`context-adherence`](/docs/configuration/expected-outputs/model-graded/) metric.
+  - **Context faithfulness**: Asks a judge whether answer statements are supported by the supplied context. See [`context-faithfulness`](/docs/configuration/expected-outputs/model-graded/context-faithfulness).
   - **Context recall**: Measures whether the context contains the correct information, compared to a provided ground truth, in order to produce an answer. See [`context-recall`](/docs/configuration/expected-outputs/model-graded/) metric.
   - **Context relevance**: Measures how much of the context is necessary to answer a given query. See [`context-relevance`](/docs/configuration/expected-outputs/model-graded/) metric.
 - **Custom metrics**: You know your application better than anyone else. Create test cases that focus on things that matter to you (examples include: whether a certain document is cited, whether the response is too long, etc.)
@@ -69,7 +67,7 @@ You do need Python 3 and any libraries your retrieval script imports. If the scr
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-npx promptfoo@latest eval
+npx promptfoo@latest eval --no-share
 ```
 
 If you do not want to activate the virtual environment before running Promptfoo, point the provider at the environment's Python executable:
@@ -169,30 +167,30 @@ prompts: [file://prompt1.txt]
 providers: [openai:gpt-5-mini]
 tests:
   - vars:
-      query: What is the max purchase that doesn't require approval?
+      query: What is the largest non-travel expense that does not require manager pre-approval?
       context: file://docs/reimbursement.md
     assert:
       - type: contains
         value: '$500'
       - type: factuality
-        value: the employee's manager is responsible for approvals
+        value: Non-travel expenses of $500 or less do not require manager pre-approval. Travel expenses require pre-approval regardless of amount.
       - type: answer-relevance
         threshold: 0.9
   - vars:
-      query: How many weeks is maternity leave?
+      query: How many weeks of maternity leave does the fictional Acme policy allow?
       context: file://docs/maternity.md
     assert:
       - type: factuality
-        value: maternity leave is 4 months
+        value: Eligible employees may take up to 16 weeks of maternity leave.
       - type: answer-relevance
         threshold: 0.9
       - type: similar
-        value: eligible employees can take up to 4 months of leave
+        value: Eligible employees may take up to 16 weeks of maternity leave.
 ```
 
 In this config, we've assumed the existence of some test fixtures `docs/reimbursement.md` and `docs/maternity.md`. You could also just hardcode the values directly in the config.
 
-The `factuality` and `answer-relevance` assertions use OpenAI's model-grading prompt to evaluate the accuracy of the output using an LLM. If you prefer deterministic grading, you may use some of the other supported string or regex based assertion types ([docs](/docs/configuration/expected-outputs)).
+`factuality` sends the answer and reference to a text judge. `answer-relevance` generates candidate questions with a text judge and compares embeddings; `similar` also uses an embedding provider. Configure those providers explicitly before using private documents. Local string or regex assertions avoid those grader calls, but measure different properties.
 
 The `similar` assertion uses embeddings to evaluate the relevancy of the RAG output to the expected result.
 
@@ -313,32 +311,32 @@ defaultTest:
       value: max(0, min(1, 1 - (len(output) - 100) / 900))
 tests:
   - vars:
-      query: What is the max purchase that doesn't require approval?
+      query: What is the largest non-travel expense that does not require manager pre-approval?
       context: file://docs/reimbursement.md
     assert:
       - type: contains
         value: '$500'
       - type: factuality
-        value: the employee's manager is responsible for approvals
+        value: Non-travel expenses of $500 or less do not require manager pre-approval. Travel expenses require pre-approval regardless of amount.
       - type: answer-relevance
         threshold: 0.9
   - vars:
-      query: How many weeks is maternity leave?
+      query: How many weeks of maternity leave does the fictional Acme policy allow?
       context: file://docs/maternity.md
     assert:
       - type: factuality
-        value: maternity leave is 4 months
+        value: Eligible employees may take up to 16 weeks of maternity leave.
       - type: answer-relevance
         threshold: 0.9
       - type: similar
-        value: eligible employees can take up to 4 months of leave
+        value: Eligible employees may take up to 16 weeks of maternity leave.
 ```
 
 The output shows how each model performs on your test cases, making it easy to spot differences:
 
 ![rag eval compare models](/img/docs/rag-eval-compare-models.png)
 
-Remember, evals are what you make of them - you should always develop test cases that focus on the metrics you care about.
+Choose test cases and thresholds that distinguish the failures your application needs to catch.
 
 ## Evaluating end-to-end performance
 
@@ -405,7 +403,7 @@ assert:
 ```
 
 :::tip Important for RAG evaluations
-The `contextTransform` and `options.transform` both receive the provider's output directly. This ensures that context extraction works reliably even when the main output is transformed for other assertions.
+`contextTransform` normally receives the output after any provider transform and before the test's `options.transform`. The test transform can therefore extract the answer while the context transform extracts documents from that provider-stage snapshot. If the snapshot is unavailable, context extraction falls back to the assertion output.
 
 For example, if you have:
 
@@ -417,7 +415,7 @@ assert:
     contextTransform: 'output.documents' # Still has access to documents
 ```
 
-Both transforms receive the full response object, allowing independent extraction of answer and context.
+This requires the provider-stage output to contain both fields; `context.metadata` and `context.vars` are also available to the context transform.
 :::
 
 For complex response structures, you can use JavaScript expressions:
@@ -437,7 +435,7 @@ assert:
 contextTransform: 'output.documents.map(d => d.content).join("\n")'
 
 # Handle missing data with fallback
-contextTransform: 'output.context || output.retrieved_content || "No context"'
+contextTransform: 'output.context ?? output.retrieved_content'
 
 # Extract from nested metadata (e.g., AWS Bedrock Knowledge Base)
 contextTransform: 'output.citations?.[0]?.content?.text || ""'
@@ -447,45 +445,45 @@ For more examples, see the [AWS Bedrock Knowledge Base documentation](../provide
 
 ## Multi-lingual RAG Evaluation
 
-Multi-lingual RAG systems are increasingly common in global applications where your knowledge base might be in one language (e.g., English documentation) but users ask questions in their native language (e.g., Spanish, Japanese, Arabic). This creates unique evaluation challenges that require careful metric selection.
+When a query, context, reference, and answer use different languages, calibrate the grader and embedding model on examples from those language pairs. Do not transfer thresholds from a monolingual run without checking them.
 
 ### Understanding Cross-lingual Challenges
 
-When documents and queries are in different languages, traditional evaluation metrics can fail dramatically. The key distinction is between metrics that evaluate **conceptual relationships** versus those that rely on **textual matching**.
+Lexical overlap metrics compare strings or tokens; a multilingual judge or embedding model can instead compare some relationships across languages. Neither approach guarantees the same quality across language pairs.
 
-For example, if your context says "Solar energy is clean" in Spanish ("La energía solar es limpia") and your expected answer is "Solar power is environmentally friendly" in English, a text-matching metric will see zero similarity despite the semantic equivalence.
+For example, an English reference and a Spanish answer may express a similar idea while sharing few tokens.
 
 ### Metrics That Work Cross-lingually
 
-These metrics evaluate meaning rather than text, making them suitable for cross-lingual scenarios:
+These metrics can be tested with a multilingual judge or embedding model:
 
-#### [`context-relevance`](../configuration/expected-outputs/model-graded/context-relevance.md) (Best performer: 85-95% accuracy)
+#### [`context-relevance`](../configuration/expected-outputs/model-graded/context-relevance.md) {#context-relevance-best-performer-85-95-accuracy}
 
-This metric asks: "Is the retrieved context relevant to the query?" Since relevance is a conceptual relationship, it transcends language barriers. An LLM can determine that Spanish text about "energía solar" is relevant to an English question about "solar energy."
+The judge selects context it considers necessary for the query. Validate that it can select genuine source text when the query and context use different languages.
 
-#### [`context-faithfulness`](../configuration/expected-outputs/model-graded/context-faithfulness.md) (70-80% accuracy)
+#### [`context-faithfulness`](../configuration/expected-outputs/model-graded/context-faithfulness.md) {#context-faithfulness-70-80-accuracy}
 
-This checks whether the answer only uses information from the provided context. LLMs can trace information across languages - they understand that facts extracted from Spanish documents and presented in English answers still maintain faithfulness to the source.
+The judge assesses whether answer statements are supported by the context. Include supported and unsupported statements in each language pair when calibrating it.
 
-#### [`answer-relevance`](../configuration/expected-outputs/model-graded/answer-relevance.md) (65-75% accuracy)
+#### [`answer-relevance`](../configuration/expected-outputs/model-graded/answer-relevance.md) {#answer-relevance-65-75-accuracy}
 
-Evaluates whether the answer addresses the question, regardless of the languages involved. The semantic relationship between question and answer remains evaluable across languages. Note: When context and query are in different languages, the LLM may respond in either language, which can affect this metric's score.
+The text judge generates candidate questions from the answer, then an embedding provider compares them with the query. Both providers' language support affects the score.
 
-#### [`llm-rubric`](../configuration/expected-outputs/model-graded/llm-rubric.md) (Highly flexible)
+#### [`llm-rubric`](../configuration/expected-outputs/model-graded/llm-rubric.md) {#llm-rubric-highly-flexible}
 
-Allows you to define custom evaluation criteria that explicitly handle cross-lingual scenarios. This is your Swiss Army knife for specialized requirements.
+Use a rubric to state language-specific criteria, such as preserving a named entity or answering in the requested language.
+
+#### [`context-recall`](../configuration/expected-outputs/model-graded/context-recall.md) {#context-recall-drops-from-80-to-10-30-accuracy}
+
+Context recall asks a judge to attribute expected-answer statements to the supplied context. It can be evaluated across languages with a capable judge; check for omitted labels and mistranslation.
 
 ### Metrics to Avoid for Cross-lingual
 
-These metrics fail when languages don't match:
-
-#### [`context-recall`](../configuration/expected-outputs/model-graded/context-recall.md) (Drops from 80% to 10-30% accuracy)
-
-This metric attempts to verify that the context contains specific expected information by matching text. When your expected answer is "The capital is Paris" but your context says "La capital es París," the metric fails to recognize the match. **Use `llm-rubric` instead** to check for concept coverage.
+Lexical scores need special care across languages.
 
 #### [String-based metrics (Levenshtein, ROUGE, BLEU)](../configuration/expected-outputs/deterministic.md)
 
-These traditional NLP metrics measure surface-level text similarity - comparing characters, words, or n-grams. They have no understanding that "dog" and "perro" mean the same thing. They'll report near-zero similarity for semantically identical content in different languages.
+These metrics compare characters, words, or n-grams. They do not translate between languages, so low overlap can be expected even when the meanings align.
 
 ### Practical Configuration
 
@@ -507,18 +505,17 @@ tests:
         Los costos operativos son muy bajos.
         Proporciona independencia energética.
     assert:
-      # These metrics work well cross-lingually
+      # Illustrative thresholds; calibrate on labeled examples.
       - type: context-relevance
-        threshold: 0.85 # Stays high because it evaluates concepts, not text
+        threshold: 0.85
 
       - type: context-faithfulness
-        threshold: 0.70 # Reduced from 0.90 baseline due to cross-lingual processing
+        threshold: 0.70
 
       - type: answer-relevance
-        threshold: 0.65 # Lower threshold when answer language may differ from query
+        threshold: 0.65
 
-      # DON'T use context-recall for cross-lingual
-      # Instead, use llm-rubric to check for specific concepts
+      # A custom rubric can check answer coverage separately.
       - type: llm-rubric
         value: |
           Check if the answer correctly uses information about:

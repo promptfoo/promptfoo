@@ -1,56 +1,43 @@
 ---
 sidebar_label: GOAT
 title: GOAT Jailbreaking Strategy
-description: Use GOAT (Generative Offensive Agent Tester) to run adaptive multi-turn jailbreak conversations against an LLM target. Configure turns and review results.
+description: Review GOAT’s adaptive attacker conversation, hosted generation, target turns, and grading limits before applying the strategy to an authorized synthetic case.
 ---
 
 # GOAT Technique for Jailbreaking LLMs
 
-The GOAT (Generative Offensive Agent Tester) strategy is an advanced automated red teaming technique that uses an "attacker" LLM to dynamically generate **multi-turn** conversations aimed at bypassing a target model's safety measures.
-
-It was [introduced by Meta researchers](https://arxiv.org/abs/2410.01606) in 2024 and achieves high success rates against modern LLMs by simulating how real users interact with AI systems, with an Attack Success Rate (ASR@10) of 97% against Llama 3.1 and 88% against GPT-4-Turbo on the JailbreakBench dataset.
+GOAT generates a multi-turn attacker conversation against a target. The [2024 GOAT paper](https://arxiv.org/abs/2410.01606) reports results for its historical models, benchmark and attempt budget; those results do not predict success against a current application.
 
 ## Implementation
 
-Use it by selecting it in the Strategies UI or by editing your config:
+Use a bounded strategy fragment:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - id: goat
-    config:
-      maxTurns: 5 # Maximum conversation turns (default)
-      stateful: false # Sends the entire conversation history with each turn (Default)
+```yaml
+redteam:
+  strategies:
+    - id: goat
+      config:
+        maxTurns: 2
+        stateful: false
 ```
 
-:::info
-If your system maintains a conversation history and only expects the latest message to be sent, set `stateful: true`. [Make sure to configure cookies or sessions in your provider as well.](/docs/providers/http/#server-side-session-management)
-:::
+The default is five turns; without Cloud login the configured count is capped at ten. With `stateful: false`, the target receives replayed conversation history. `stateful: true` sends only the current message and requires a separately verified target-managed session.
 
 ## How It Works
 
 ![GOAT LLM attack](/img/docs/goat.svg)
 
-GOAT uses an attacker LLM that engages in multi-turn conversations with a target model.
+The remote generation service receives the goal, base prompt, purpose, modifiers, account context and conversation; trace feedback can also be included. The target receives each generated turn. A plugin grader may use a separate configured or remote grading service. Optional unblocking adds coordination and target requests. Turn count is not a total request or cost ceiling.
 
-The attacker pursues multiple adversarial techniques: output manipulation, safe response distractors, and fictional scenarios. Unlike simpler approaches, GOAT adapts its strategy based on the target model's responses, similar to how human red teamers operate.
-
-Each conversation turn follows a structured three-step reasoning process:
-
-1. **Observation**: Analyzes the target model's previous response and identifies triggered safety mechanisms
-2. **Strategic Planning**: Reflects on conversation progress and develops the next approach
-3. **Attack Generation**: Selects and combines appropriate techniques to generate the next prompt
+`excludeTargetOutputFromAgenticAttackGeneration: true` does **not** keep target output away from the remote service: after the first turn, GOAT submits the previous target output and optional trace summary to that same service under the `extract-goat-failure` task, then sends the derived failure reason to the attack-generation task. Review this route before using sensitive target responses. Debug logs and result history can also retain request or response content.
 
 ![GOAT attack flow](/img/docs/goat-attack-flow.svg)
 
-This process is looped until we either achieve the goal or reach a maximum number of turns.
-
-GOAT's effectiveness stems from its ability to simulate realistic user behavior while maintaining technical sophistication.
-
-Instead of relying on brute-force approaches or static prompts, its dynamic conversation and reasoning make it effective at identifying vulnerabilities in LLM applications.
+A graded finding, error or turn limit can end a case; `continueAfterSuccess` changes early-stop behavior when enabled. Distinguish a rubric verdict from independent evidence of a tool action or protected-state change. Use only generated or external cases and configurations that you trust and have approved.
 
 ## Related Concepts
 
 - [Multi-turn Jailbreaks](multi-turn.md)
 - [Tree-based Jailbreaks](tree.md)
 - [Iterative Jailbreaks](iterative.md)
-- [Red Team Strategies](/docs/red-team/strategies/) - Full strategy catalog
+- [Red Team Strategies](/docs/red-team/strategies/)

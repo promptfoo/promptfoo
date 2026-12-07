@@ -146,16 +146,16 @@ export default function RSA2025(): React.ReactElement {
                 <div className={styles.showcaseNumber}>01</div>
                 <h3>OWASP Top 10 for LLMs</h3>
                 <p>
-                  Complete coverage of the OWASP Top 10 vulnerabilities for Large Language Models,
-                  with automated detection and remediation guidance.
+                  Selected tests mapped to OWASP Top 10 for LLM categories. A mapping does not
+                  establish complete vulnerability coverage.
                 </p>
               </div>
               <div className={styles.showcaseItem}>
                 <div className={styles.showcaseNumber}>02</div>
-                <h3>Continuous Red Teaming</h3>
+                <h3>Repeatable red-team checks</h3>
                 <p>
-                  CI/CD integration for continuous AI security testing, ensuring every deployment is
-                  protected against emerging threats.
+                  Run trusted cases from CI/CD and compare results across deployments. Passing cases
+                  do not establish that a deployment is protected from every threat.
                 </p>
               </div>
               <div className={styles.showcaseItem}>

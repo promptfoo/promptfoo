@@ -9,18 +9,25 @@ Providers connect Promptfoo to language models and AI services. In your config, 
 
 ## Quick Start
 
-Here's a basic example of configuring providers in your promptfoo YAML config:
+This config sends the same synthetic prompt to OpenAI and the Gemini API and checks each response locally. An uncached run normally makes two target requests and no hosted grading requests; retries can add calls. Configure the separate `OPENAI_API_KEY` and `GOOGLE_API_KEY` credentials before running it.
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - 'Name one primary color.'
 providers:
-  - anthropic:messages:claude-opus-5
-  - openai:gpt-5
-  - openai:gpt-5-mini
-  - google:gemini-3.6-flash
-  - id: vertex:gemini-3.6-flash
-    config:
-      region: global
+  - openai:gpt-6-luna
+  - google:gemini-3.8-flash
+tests:
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0
 ```
+
+```sh
+promptfoo eval --no-share
+```
+
+Cloud-enabled evals can share results automatically unless sharing is disabled. `--no-share` prevents that upload; use `--no-write` to avoid local eval-record writes, `--no-cache` to bypass response caching, and omit `-o` when no export is wanted. These controls do not change provider-side processing or retention.
 
 ## Available Providers
 
@@ -43,10 +50,10 @@ providers:
 | [OpenAI Codex Security SDK](./openai-codex-security.md) | Security scans, finding validation, coverage, and cost evals     | `openai:codex-security`                                                                                               |
 | [OpenAI Decisions API](./openai-decisions.md)           | Structured predicates, classifications, and ordered scores       | `openai:decisions:gpt-6-luna`                                                                                         |
 | [OpenAI GPT-Live](./openai-live.md)                     | Full-duplex voice with backend delegation                        | `openai:live:gpt-live-1`                                                                                              |
-| [Open Interpreter](./openinterpreter.md)                | Open Interpreter coding agent with sandbox and approval controls | `openinterpreter:gpt-5.4`                                                                                             |
+| [Open Interpreter](./openinterpreter.md)                | Open Interpreter app-server with configurable runtime policies   | `openinterpreter:gpt-5.4`                                                                                             |
 | [Abliteration](./abliteration.md)                       | OpenAI-compatible chat and multimodal models                     | `abliteration:abliterated-model-large-v2`                                                                             |
 | [AI21 Labs](./ai21.md)                                  | Jamba models                                                     | `ai21:jamba-mini`                                                                                                     |
-| [AI/ML API](./aimlapi.md)                               | Access models through the AI/ML API                              | `aimlapi:chat:deepseek-r1`                                                                                            |
+| [AI/ML API](./aimlapi.md)                               | Gateway to registered upstream models                            | `aimlapi:chat:deepseek-r1`                                                                                            |
 | [Alibaba Cloud (Qwen)](./alibaba.md)                    | Alibaba Cloud's Qwen models                                      | `alibaba:qwen-max` or `qwen-plus`                                                                                     |
 | [Atlas Cloud](./atlascloud.md)                          | OpenAI-compatible AI model aggregation platform                  | `atlascloud:deepseek-v3`                                                                                              |
 | [AWS Bedrock](./aws-bedrock.md)                         | AWS-hosted models from various providers                         | `bedrock:us.anthropic.claude-opus-5`                                                                                  |
@@ -55,9 +62,9 @@ providers:
 | [Azure OpenAI](./azure.md)                              | Azure-hosted OpenAI models                                       | `azure:chat:my-deployment-name`                                                                                       |
 | [Cerebras](./cerebras.md)                               | High-performance inference API for Llama models                  | `cerebras:llama-4-scout-17b-16e-instruct`                                                                             |
 | [Cloudflare AI](./cloudflare-ai.md)                     | Cloudflare's OpenAI-compatible AI platform                       | `cloudflare-ai:@cf/deepseek-ai/deepseek-r1-distill-qwen-32b`                                                          |
-| [Cloudflare AI Gateway](./cloudflare-gateway.md)        | Route requests through Cloudflare AI Gateway                     | `cloudflare-gateway:openai:gpt-5.2`                                                                                   |
+| [Cloudflare AI Gateway](./cloudflare-gateway.md)        | Route requests through Cloudflare AI Gateway                     | `cloudflare-gateway:openai:<available-model>`                                                                         |
 | [Cloudera](./cloudera.md)                               | Cloudera AI Inference Service                                    | `cloudera:llama-2-13b-chat`                                                                                           |
-| [CometAPI](./cometapi.md)                               | 500+ AI models from multiple providers via unified API           | `cometapi:chat:gpt-5-mini` or `cometapi:image:dall-e-3`                                                               |
+| [CometAPI](./cometapi.md)                               | Gateway to registered upstream models                            | `cometapi:chat:<available-model>`                                                                                     |
 | [Cohere](./cohere.md)                                   | Cohere's language models                                         | `cohere:command-a-03-2025`                                                                                            |
 | [Databricks](./databricks.md)                           | Databricks Foundation Model APIs                                 | `databricks:databricks-meta-llama-3-3-70b-instruct`                                                                   |
 | [DeepSeek](./deepseek.md)                               | DeepSeek's language models                                       | `deepseek:deepseek-flash`                                                                                             |
@@ -72,15 +79,15 @@ providers:
 | [Gemini Decisions](./google.md#gemini-decisions-api)    | Yes/no probabilities, classifications, and ordered scores        | `google:decisions:gemini-decision-1`                                                                                  |
 | [Google Vertex AI](./vertex.md)                         | Google Cloud models, OpenAI Responses, Live API, and Veo video   | `vertex:gemini-3.8-flash`, `vertex:responses:gpt-6-luna`                                                              |
 | [Groq](./groq.md)                                       | High-performance inference API                                   | `groq:openai/gpt-oss-120b`                                                                                            |
-| [Helicone AI Gateway](./helicone.md)                    | Self-hosted AI gateway for unified provider access               | `helicone:openai/gpt-5`, `helicone:anthropic/claude-sonnet-5`                                                         |
+| [Helicone AI Gateway](./helicone.md)                    | Self-hosted AI gateway for unified provider access               | `helicone:<registered-route>`                                                                                         |
 | [Hyperbolic](./hyperbolic.md)                           | OpenAI-compatible Llama 3 provider                               | `hyperbolic:meta-llama/Llama-3.3-70B-Instruct`                                                                        |
 | [Hugging Face](./huggingface.md)                        | Access thousands of models                                       | `huggingface:chat:meta-llama/Llama-3.3-70B-Instruct`                                                                  |
 | [JFrog ML](./jfrog.md)                                  | JFrog's LLM Model Library                                        | `jfrog:llama_3_8b_instruct`                                                                                           |
-| [LiteLLM](./litellm.md)                                 | Unified interface for 400+ LLMs with embedding support           | `litellm:gpt-5`, `litellm:embedding:text-embedding-3-small`                                                           |
+| [LiteLLM](./litellm.md)                                 | Proxy for configured chat and embedding routes                   | `litellm:<registered-model>`                                                                                          |
 | [Llama API](./llamaApi.md)                              | Retired. Use the Meta Model API or a third-party Llama host      | -                                                                                                                     |
 | [Meta Model API](./meta.md)                             | Meta's Muse Spark reasoning models with multimodal input         | `meta:muse-spark-1.3`                                                                                                 |
 | [MiniMax](./minimax.md)                                 | OpenAI-compatible MiniMax M3 and M2.7 chat models                | `minimax:MiniMax-M3`, `minimax:MiniMax-M2.7`                                                                          |
-| [Mistral AI](./mistral.md)                              | Mistral's language models                                        | `mistral:magistral-medium-latest`                                                                                     |
+| [Mistral AI](./mistral.md)                              | Mistral's language models                                        | `mistral:mistral-small-latest`                                                                                        |
 | [MLflow Gateway](./mlflow-gateway.md)                   | Unified LLM proxy with secrets management and governance         | `mlflow-gateway:my-chat-endpoint`                                                                                     |
 | [ModelsLab](./modelslab.md)                             | Text-to-image generation with Flux, SDXL, and community models   | `modelslab:image:flux`                                                                                                |
 | [Moonshot (Kimi)](./moonshot.md)                        | OpenAI-compatible Kimi K3/K2 thinking, chat, and vision models   | `moonshot:kimi-k3`                                                                                                    |
@@ -94,14 +101,14 @@ providers:
 | [OrcaRouter](./orcarouter.md)                           | Adaptive multi-provider router with workload-aware routing       | `orcarouter:openai/gpt-5.5`, `orcarouter:orcarouter/auto`                                                             |
 | [Perplexity AI](./perplexity.md)                        | Search-augmented chat with citations                             | `perplexity:sonar-pro`                                                                                                |
 | [Portkey](../integrations/portkey.md)                   | OpenAI-compatible gateway with Portkey configuration headers     | `portkey:<model>`                                                                                                     |
-| [QuiverAI](./quiverai.md)                               | SVG vector graphics: text→SVG generation and image→SVG vectorize | `quiverai:arrow-1.1`, `quiverai:vectorize:arrow-1.1-max`                                                              |
+| [QuiverAI](./quiverai.md)                               | Legacy SVG adapter; current model compatibility unverified       | See the provider lifecycle warning                                                                                    |
 | [Replicate](./replicate.md)                             | Various hosted models                                            | `replicate:stability-ai/sdxl`                                                                                         |
-| [Slack](./slack.md)                                     | Human feedback via Slack channels/DMs                            | `slack:C0123ABCDEF` or `slack:channel:C0123ABCDEF`                                                                    |
+| [Slack](./slack.md)                                     | Independent replies collected from Slack conversation history    | `slack:C0123ABCDEF` or `slack:channel:C0123ABCDEF`                                                                    |
 | [Snowflake Cortex](./snowflake.md)                      | Snowflake's AI platform with Claude, GPT, and Llama models       | `snowflake:mistral-large2`                                                                                            |
 | [Together AI](./togetherai.md)                          | Various hosted models                                            | Compatible with OpenAI syntax                                                                                         |
-| [TrueFoundry](./truefoundry.md)                         | Enterprise AI Gateway (LLM, MCP, and Agent Gateway)              | `truefoundry:openai-main/gpt-5`, `truefoundry:anthropic-main/claude-sonnet-5`                                         |
-| [TypeSafe](./typesafe.md)                               | Jev System One model for fast grading and classification         | `typesafe:jev-latest`, `typesafe:jev-1.13.0`                                                                          |
-| [Vercel AI Gateway](./vercel.md)                        | Unified AI Gateway with 0% markup and built-in failover          | `vercel:openai/gpt-4o-mini`, `vercel:anthropic/claude-sonnet-5`                                                       |
+| [TrueFoundry](./truefoundry.md)                         | Enterprise AI Gateway (LLM, MCP, and Agent Gateway)              | `truefoundry:<registered-route>`                                                                                      |
+| [TypeSafe](./typesafe.md)                               | Hosted grading and classification                                | `typesafe:jev-latest`, `typesafe:jev-1.13.0`                                                                          |
+| [Vercel AI Gateway](./vercel.md)                        | Gateway to configured upstream models                            | `vercel:openai/gpt-5.6-luna`                                                                                          |
 | [Voyage AI](./voyage.md)                                | Specialized embedding models                                     | `voyage:voyage-3`                                                                                                     |
 | [vLLM](./vllm.md)                                       | Local OpenAI-compatible serving and self-hosted judges           | `openai:chat:<served-model-name>` with `apiBaseUrl`                                                                   |
 | [Ollama](./ollama.md)                                   | Local                                                            | `ollama:chat:llama3.3`                                                                                                |
@@ -110,10 +117,10 @@ providers:
 | [llama.cpp](./llama.cpp.md)                             | Local                                                            | `llama:7b`                                                                                                            |
 | [Transformers.js](./transformers.md)                    | Local ONNX inference via Transformers.js                         | `transformers:text-generation:Xenova/gpt2`                                                                            |
 | [MCP (Model Context Protocol)](./mcp.md)                | Direct MCP server integration for testing agentic systems        | `mcp` with server configuration                                                                                       |
-| [n8n](./n8n.md)                                         | Evaluate n8n AI agents and workflows via webhooks                | `n8n:https://your-n8n.com/webhook/workflow-id`                                                                        |
+| [n8n](./n8n.md)                                         | Evaluate n8n AI agents and workflows via webhooks                | `n8n:https://n8n.example.invalid/webhook/workflow-id`                                                                 |
 | [Text Generation WebUI](./text-generation-webui.md)     | Gradio WebUI                                                     | Compatible with OpenAI syntax                                                                                         |
 | [WebSocket](./websocket.md)                             | WebSocket-based providers                                        | `ws://example.com/ws`                                                                                                 |
-| [Webhook](./webhook.md)                                 | Custom - Webhook integration                                     | `webhook:http://example.com/webhook`                                                                                  |
+| [Webhook](./webhook.md)                                 | Custom - Webhook integration                                     | `webhook:http://127.0.0.1:8080/webhook`                                                                               |
 | [Echo](./echo.md)                                       | Custom - For testing purposes                                    | `echo`                                                                                                                |
 | [Manual Input](./manual-input.md)                       | Custom - CLI manual entry                                        | `promptfoo:manual-input`                                                                                              |
 | [Go](./go.md)                                           | Custom - Go file                                                 | `file://path/to/your/script.go`                                                                                       |
@@ -133,7 +140,7 @@ Providers are specified using various syntax options:
    provider_name:model_name
    ```
 
-   Example: `openai:gpt-5` or `anthropic:claude-opus-5`
+   Example: `openai:responses:gpt-6-luna` or `anthropic:messages:claude-sonnet-5-5`
 
 2. Object format with configuration:
 
