@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
@@ -11,6 +11,7 @@ import { callApi } from '@app/utils/api';
 import { useLocation, useNavigate } from 'react-router';
 import {
   countTests,
+  getTraceSetupIssue,
   normalizePrompts,
   normalizePromptsForJob,
   normalizeProviders,
@@ -61,16 +62,16 @@ const RunTestSuiteButton = () => {
     };
   }, [clearPollInterval]);
 
-  const normalizedProviders = normalizeProviders(providers);
-  const normalizedPrompts = normalizePrompts(prompts);
-  const jobPrompts = normalizePromptsForJob(prompts);
-  const testCount = countTests(tests);
-
+  const traceSetupIssue = useMemo(
+    () => getTraceSetupIssue({ tests, defaultTest }),
+    [tests, defaultTest],
+  );
   const isDisabled =
     isRunning ||
-    normalizedProviders.length === 0 ||
-    normalizedPrompts.length === 0 ||
-    testCount === 0;
+    Boolean(traceSetupIssue) ||
+    normalizeProviders(providers).length === 0 ||
+    normalizePrompts(prompts).length === 0 ||
+    countTests(tests) === 0;
 
   const runTestSuite = async () => {
     setIsRunning(true);
@@ -90,7 +91,7 @@ const RunTestSuiteButton = () => {
       description,
       env,
       evaluateOptions,
-      prompts: jobPrompts,
+      prompts: normalizePromptsForJob(prompts),
       providers: normalizeLocalProviders(providers, { forRuntime: true }),
       scenarios,
       tests, // Note: This is 'tests' in the API, not 'testCases'
@@ -208,10 +209,10 @@ const RunTestSuiteButton = () => {
           'Run Eval'
         )}
       </Button>
-      {runError && (
+      {(runError || traceSetupIssue) && (
         <Alert variant="destructive">
           <AlertContent>
-            <AlertDescription>{runError}</AlertDescription>
+            <AlertDescription>{runError || traceSetupIssue}</AlertDescription>
           </AlertContent>
         </Alert>
       )}
