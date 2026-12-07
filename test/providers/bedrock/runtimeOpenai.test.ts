@@ -940,6 +940,46 @@ describe('Runtime Chat streaming', () => {
   });
 
   it.each([
+    [
+      'an oversized prompt count',
+      { prompt_tokens: 1_000_000_001, completion_tokens: 1 },
+      { prompt: 0, completion: 1 },
+    ],
+    [
+      'a negative cache read count',
+      {
+        input_tokens: 4,
+        output_tokens: 1,
+        input_tokens_details: { cached_tokens: -1, cache_write_tokens: 2 },
+      },
+      { prompt: 4, completion: 1, completionDetails: { cacheCreationInputTokens: 2 } },
+    ],
+  ] as const)('keeps usable counts and omits the charge with %s', async (_, usage, expected) => {
+    serve({ error: { message: 'Service failed' }, usage });
+    const provider = new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
+      config: { apiKey: 'fixture', inputCost: 0.01, outputCost: 0.02 },
+    });
+    const result = await provider.callApi('hello');
+    expect(result.error).toContain('Service failed');
+    expect(result.tokenUsage).toEqual({ numRequests: 1, ...expected });
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('prices partial terminal usage with the tier reported by the stream', async () => {
+    const partial = { prompt_tokens: 100, prompt_tokens_details: usage.prompt_tokens_details };
+    serve(
+      sse([
+        { ...finish(), service_tier: 'default' },
+        { ...billedFailure, usage: partial, service_tier: 'priority' },
+      ]),
+    );
+    const result = await chat(vi.fn());
+    expect(result.error).toContain('Service failed');
+    expect(result.tokenUsage?.prompt).toBe(100);
+    expectCost(result.cost, 0.0002816);
+  });
+
+  it.each([
     ['JSON', { choices: [partial] }],
     ['SSE', sse([toolDelta(0), finish()], false)],
   ] as const)('rejects incomplete %s without inventing usage or cost', async (_, data) => {

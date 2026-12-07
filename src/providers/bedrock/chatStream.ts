@@ -10,13 +10,27 @@ export class BedrockChatStreamError extends Error {
   }
 }
 
-function preferErrorUsage(previous: unknown, terminal: unknown): boolean {
-  // A complete terminal report can revise the charge. Partial reports fill an absent snapshot.
-  const latest = getReportedChatUsage(terminal);
-  return (
-    (latest?.prompt_tokens !== undefined && latest?.completion_tokens !== undefined) ||
-    !getReportedChatUsage(previous)
-  );
+function collectErrorUsage(result: Record<string, any>, event: Record<string, any>) {
+  const latest = getReportedChatUsage(event.usage);
+  if (!latest) {
+    return;
+  }
+  // Complete billing can revise a previous snapshot. Partial reports fill gaps.
+  const { complete } = latest;
+  if (!complete && getReportedChatUsage(result.usage)) {
+    return;
+  }
+  result.usage = event.usage;
+  if (
+    (complete || result.service_tier == null) &&
+    typeof event.service_tier === 'string' &&
+    event.service_tier.trim()
+  ) {
+    result.service_tier = event.service_tier;
+  }
+  if (Number.isFinite(event.created) && (complete || result.created == null)) {
+    result.created = event.created;
+  }
 }
 
 /** Collect SSE before dispatching any client tools. A failed/truncated stream is never a completion. */
@@ -56,25 +70,16 @@ export function collectBedrockChatStream(body: string): Record<string, any> {
         break;
       }
       const chunk = JSON.parse(payload);
-      const failed = chunk.error || chunk.type === 'error' || /^event:\s*error$/m.test(event);
-      if (!failed || preferErrorUsage(result.usage, chunk.usage)) {
-        for (const key of [
-          'id',
-          'model',
-          'created',
-          'system_fingerprint',
-          'service_tier',
-          'usage',
-        ]) {
-          if (chunk[key] != null) {
-            result[key] = chunk[key];
-          }
-        }
-      }
-      if (failed) {
+      if (chunk.error || chunk.type === 'error' || /^event:\s*error$/m.test(event)) {
+        collectErrorUsage(result, chunk);
         throw new Error(
           `Bedrock chat stream error: ${chunk.error?.message ?? chunk.message ?? JSON.stringify(chunk.error ?? chunk)}`,
         );
+      }
+      for (const key of ['id', 'model', 'created', 'system_fingerprint', 'service_tier', 'usage']) {
+        if (chunk[key] != null) {
+          result[key] = chunk[key];
+        }
       }
       for (const part of chunk.choices ?? []) {
         if (!Number.isInteger(part.index) || part.index < 0) {

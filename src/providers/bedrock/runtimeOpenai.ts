@@ -277,13 +277,13 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
     response?: OpenAiChatCompletionCostData,
   ) {
     const data = error instanceof BedrockChatStreamError ? error.response : response;
-    const usage = getReportedChatUsage(data?.usage);
-    if (!data || !usage) {
+    const report = getReportedChatUsage(data?.usage);
+    if (!data || !report) {
       return undefined;
     }
-    const cost = this.calculateResponseCost(data, config, false);
+    const cost = report.valid ? this.calculateResponseCost(data, config, false) : undefined;
     return {
-      tokenUsage: getTokenUsage({ usage }, false),
+      tokenUsage: getTokenUsage(report, false),
       cached: false,
       ...(cost === undefined ? {} : { cost }),
     };
