@@ -85,6 +85,12 @@ it('allows construction without an alias and reports the missing ID on invocatio
   expect(send).not.toHaveBeenCalled();
 });
 
+it('sends the agent request to GovCloud when AWS_REGION selects it', async () => {
+  mockProcessEnv({ AWS_REGION: 'us-gov-east-1' });
+  await provider({ region: undefined }).callApi(question);
+  expect(send.mock.lastCall![0].hostname).toBe('bedrock-agent-runtime.us-gov-east-1.amazonaws.com');
+});
+
 it('addresses the configured agent, alias and session and transmits runtime controls', async () => {
   const foundationArn = 'arn:aws:bedrock:us-east-1::foundation-model/';
   const vectorSearchConfiguration: KnowledgeBaseVectorSearchConfiguration = {
