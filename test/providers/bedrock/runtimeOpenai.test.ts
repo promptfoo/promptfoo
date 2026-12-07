@@ -944,6 +944,37 @@ describe('Runtime Chat streaming', () => {
     expect(result.cost).toBeUndefined();
   });
 
+  it.each([
+    [1_000_000_000, 0, undefined],
+    [80, 40, undefined],
+    [80, 20, 0.0004389],
+  ] as const)(
+    'accounts for %i cache reads and %i writes on failure with 100 input tokens',
+    async (read, write, cost) => {
+      serve({
+        ...billedFailure,
+        usage: {
+          ...usage,
+          prompt_tokens_details: { cached_tokens: read, cache_write_tokens: write },
+          completion_tokens_details: { reasoning_tokens: 3 },
+        },
+      });
+      const result = await chat({ stream: false, passthrough: { model: 'us.moonshotai.kimi-k3' } });
+      expect(result.error).toContain('Service failed');
+      expectCost(result.cost, cost);
+      expect(result.tokenUsage).toEqual({
+        numRequests: 1,
+        prompt: 100,
+        completion: 20,
+        total: 120,
+        completionDetails:
+          cost === undefined
+            ? { reasoning: 3 }
+            : { reasoning: 3, cacheReadInputTokens: read, cacheCreationInputTokens: write },
+      });
+    },
+  );
+
   it('prices partial terminal usage with the tier reported by the stream', async () => {
     const partial = { prompt_tokens: 100, prompt_tokens_details: usage.prompt_tokens_details };
     serve(

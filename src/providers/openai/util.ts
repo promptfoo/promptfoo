@@ -1396,6 +1396,22 @@ function hasValidChatTokenCounts(usage: Record<string, unknown>): boolean {
   return true;
 }
 
+function cacheFitsReportedInput(usage: Record<string, unknown>) {
+  // Pricing and reporting prefer different input aliases when both are present.
+  const inputs = [usage.prompt_tokens, usage.input_tokens].filter(isSafeTokenCount);
+  const cached = (details: unknown) => (isRecord(details) ? details.cached_tokens : undefined);
+  const reads = [
+    usage.cached_tokens,
+    usage.cached_input_tokens,
+    cached(usage.prompt_tokens_details),
+    cached(usage.input_tokens_details),
+    cached(usage.input_token_details),
+  ];
+  const read = Math.max(0, ...reads.filter((value) => typeof value === 'number'));
+  const write = getOpenAICacheWriteInputTokens(usage) ?? 0;
+  return inputs.every((input) => read + write <= input);
+}
+
 export function getReportedChatUsage(usage: unknown) {
   if (!isRecord(usage)) {
     return undefined;
@@ -1406,9 +1422,20 @@ export function getReportedChatUsage(usage: unknown) {
   if (prompt === undefined && completion === undefined && !isSafeTokenCount(usage.total_tokens)) {
     return undefined;
   }
+  const cacheFits = cacheFitsReportedInput(usage);
+  const details = cacheFits
+    ? usage
+    : {
+        total_tokens: usage.total_tokens,
+        completion_tokens_details: usage.completion_tokens_details,
+        output_tokens_details: usage.output_tokens_details,
+      };
   return {
-    usage: { ...usage, prompt_tokens: prompt, completion_tokens: completion },
-    valid: hasValidChatTokenCounts(usage),
+    usage: { ...details, prompt_tokens: prompt, completion_tokens: completion },
+    valid:
+      cacheFits &&
+      (!isRecord(usage.usage) || cacheFitsReportedInput(usage.usage)) &&
+      hasValidChatTokenCounts(usage),
     complete: prompt !== undefined && completion !== undefined,
   };
 }
