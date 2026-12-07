@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { readAssertions } from '../../assertions/index';
 import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
+import { vertexResponsesId } from '../../contracts/providerConfig/vertexResponsesModel';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
 import logger from '../../logger';
@@ -41,9 +42,10 @@ import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
 import { filterPrompts } from '../eval/filterPrompts';
-import { filterProviderConfigs, getProviderIdAndLabel } from '../eval/filterProviders';
+import { filterProviderConfigs } from '../eval/filterProviders';
 import { filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
+import { normalizeProviderRef } from '../providerRef';
 import { preserveTracingCredentialReferences } from '../sanitizer';
 import {
   isRemoteTestsReference,
@@ -144,9 +146,10 @@ function firstTargetHasInputs(providers: UnifiedConfig['providers'] | undefined)
  * Matching priority per token:
  * 1. Exact match on provider id
  * 2. Exact match on provider label
- * 3. Provider-prefix match: config id ends with `:cliProvider` (e.g. CLI `llama3.1:8b`
+ * 3. Unique model-specific ID shown in results for a configured Vertex Responses provider
+ * 4. Provider-prefix match: config id ends with `:cliProvider` (e.g. CLI `llama3.1:8b`
  *    matches config `ollama:llama3.1:8b`). First match wins if multiple configs share a suffix.
- * 4. No match: keep raw CLI string for fresh provider creation
+ * 5. No match: keep raw CLI string for fresh provider creation
  */
 export function resolveCliProvidersWithConfig(
   cliProviders: string[],
@@ -156,12 +159,22 @@ export function resolveCliProvidersWithConfig(
     return cliProviders;
   }
 
-  // Pre-compute id/label for each config provider once, rather than
-  // re-calling getProviderIdAndLabel on every find() iteration.
-  const indexed = configProviders.map((cp, i) => ({
-    provider: cp,
-    ...getProviderIdAndLabel(cp, i),
-  }));
+  const indexed = configProviders.map((provider, index) => {
+    const ref = normalizeProviderRef(provider, { index });
+    const { id, label } = ref;
+    // A map can give the bare Vertex route an explicit ID instead of the model-specific one.
+    if (
+      'loadOptions' in ref &&
+      ref.loadProviderPath === 'vertex:responses' &&
+      id === ref.loadProviderPath
+    ) {
+      const model = ref.loadOptions.config?.model;
+      if (typeof model === 'string' && model) {
+        return { provider, id, label, runtimeId: vertexResponsesId(model) };
+      }
+    }
+    return { provider, id, label };
+  });
 
   return cliProviders.map((cliProvider) => {
     // Separate passes enforce documented priority so an exact id match
@@ -174,6 +187,16 @@ export function resolveCliProvidersWithConfig(
     const exactLabel = indexed.find((entry) => entry.label === cliProvider);
     if (exactLabel) {
       return exactLabel.provider;
+    }
+
+    const matches = indexed.filter((entry) => entry.runtimeId === cliProvider);
+    if (matches.length > 1) {
+      throw new ConfigResolutionError(
+        'Multiple configured Vertex Responses providers match this model. Give each a unique label and select by label.',
+      );
+    }
+    if (matches.length === 1) {
+      return matches[0].provider;
     }
 
     const prefixMatch = indexed.find((entry) => entry.id.endsWith(':' + cliProvider));

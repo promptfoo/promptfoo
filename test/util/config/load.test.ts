@@ -3604,6 +3604,37 @@ describe('resolveCliProvidersWithConfig', () => {
     expect(result).toEqual(['ollama:llama3.1:8b-instruct-fp16']);
   });
 
+  describe('Vertex Responses result IDs', () => {
+    const id = 'vertex:responses:example-model';
+    const config = { model: 'example-model', projectId: 'first', store: false };
+    const target = { id: 'vertex:responses', config };
+
+    it('preserves the configured target in both provider syntaxes', () => {
+      const map = { 'vertex:responses': { config, prompts: ['A'] } };
+      expect(resolveCliProvidersWithConfig([id], [target])).toEqual([target]);
+      expect(resolveCliProvidersWithConfig([id], [map])).toEqual([map]);
+    });
+
+    it('requires a label when the displayed ID matches multiple configured targets', () => {
+      const other = { ...target, label: 'second', config: { ...config, projectId: 'other' } };
+      expect(() => resolveCliProvidersWithConfig([id], [target, other])).toThrow(/unique label/i);
+      expect(resolveCliProvidersWithConfig(['second'], [target, other])).toEqual([other]);
+    });
+
+    it('prefers explicit IDs and labels over inferred matches', () => {
+      const labeled = { id: 'echo', label: id };
+      expect(resolveCliProvidersWithConfig([id], [target, labeled, id])).toEqual([id]);
+      expect(resolveCliProvidersWithConfig([id], [target, labeled])).toEqual([labeled]);
+    });
+
+    it('does not claim a different model or a target with an explicit ID override', () => {
+      const alias = { 'vertex:responses': { id: 'custom', config } };
+      const other = 'vertex:responses:other-model';
+      expect(resolveCliProvidersWithConfig([id], [alias])).toEqual([id]);
+      expect(resolveCliProvidersWithConfig([other], [target])).toEqual([other]);
+    });
+  });
+
   it('should match CLI provider by exact id and preserve config', () => {
     const configProviders = [
       ollamaProvider,

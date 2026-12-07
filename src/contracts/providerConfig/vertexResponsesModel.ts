@@ -1,3 +1,7 @@
+export function vertexResponsesId(model: string): string {
+  return `vertex:responses:${model}`;
+}
+
 // The ID, capability checks and outgoing request must all refer to the same model.
 export function vertexResponsesModelError(model: unknown, config?: object): string | null {
   if (typeof model !== 'string' || !model || /\s/.test(model)) {
