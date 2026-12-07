@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../src/cache';
 import { HuggingfaceTextGenerationProvider } from '../../src/providers/huggingface';
 
@@ -11,6 +11,10 @@ vi.mock('../../src/providers/openai/chat', () => ({
     callApi = callChat;
   },
 }));
+
+beforeEach(() => {
+  callChat.mockReset();
+});
 
 afterEach(() => vi.resetAllMocks());
 
