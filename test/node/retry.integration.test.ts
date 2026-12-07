@@ -20,6 +20,7 @@ import {
 } from '../../src/node/retry';
 import { ResultFailureReason } from '../../src/types/index';
 import { shouldShareResults } from '../../src/util/sharing';
+import { createEvaluateResult } from '../factories/eval';
 
 vi.mock('../../src/database/signal', async () => {
   const actual = await vi.importActual('../../src/database/signal');
@@ -645,7 +646,7 @@ describe('retry command', () => {
       await expect(deleteErrorResults([])).resolves.not.toThrow();
     });
 
-    it('should delete multiple results in a single batch operation', async () => {
+    it('deletes errors in batches while keeping rows whose replacements failed to save', async () => {
       const evalRecord = await Eval.create({}, [], { id: uniqueEvalId() });
       const db = await getDb();
       const mockProvider = { id: 'test-provider' };
@@ -670,16 +671,15 @@ describe('retry command', () => {
         });
       }
 
-      // Delete all at once
-      await deleteErrorResults(resultIds);
+      evalRecord.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 2, promptIdx: 0 }));
+      await deleteErrorResults(resultIds, evalRecord);
 
-      // Verify all deleted
       const remaining = await db
         .select()
         .from(evalResultsTable)
         .where(eq(evalResultsTable.evalId, evalRecord.id));
 
-      expect(remaining).toHaveLength(0);
+      expect(remaining.map((row) => row.id)).toEqual([resultIds[2]]);
     });
   });
 

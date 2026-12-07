@@ -191,6 +191,11 @@ vi.mock('@app/components/ui/tooltip', async () => {
   };
 });
 
+const loadRealRedteamConfig = () =>
+  vi.importActual<typeof import('@promptfoo/presentation/redteamConfig')>(
+    '@promptfoo/presentation/redteamConfig',
+  );
+
 const mockGetUnifiedConfig = vi.hoisted(() =>
   vi.fn().mockReturnValue({
     description: 'Test config',
@@ -327,9 +332,7 @@ describe('Review Component', () => {
 
       restoreTestTimers();
       const user = userEvent.setup();
-      const { getUnifiedConfig } = await vi.importActual<
-        typeof import('@promptfoo/presentation/redteamConfig')
-      >('@promptfoo/presentation/redteamConfig');
+      const { getUnifiedConfig } = await loadRealRedteamConfig();
       mockGetUnifiedConfig.mockImplementation(getUnifiedConfig);
       const config = { ...defaultConfig, target, prompts: ['Hello'] };
       const original = JSON.parse(JSON.stringify(config));
@@ -662,6 +665,31 @@ Application Details:
 
       const runButton = screen.getByRole('button', { name: /run now/i });
       expect(runButton).toBeEnabled();
+    });
+
+    it('submits a configured Vertex Responses model with its version suffix intact', async () => {
+      restoreTestTimers();
+      const user = userEvent.setup();
+      const target = { id: 'vertex:responses', config: { model: 'model:v1' } };
+      const { getUnifiedConfig } = await loadRealRedteamConfig();
+      mockGetUnifiedConfig.mockImplementation(getUnifiedConfig);
+      mockUseRedTeamConfig.mockReturnValue({
+        config: { ...defaultConfig, target },
+        updateConfig: mockUpdateConfig,
+      });
+      vi.mocked(checkEmailStatusApi, { partial: true }).mockResolvedValue({ canProceed: true });
+      renderWithProviders(
+        <Review
+          navigateToPlugins={vi.fn()}
+          navigateToStrategies={vi.fn()}
+          navigateToPurpose={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole('button', { name: 'Save YAML' })).toBeEnabled();
+      await user.click(screen.getByRole('button', { name: /run now/i }));
+      await waitFor(() => expect(callApi).toHaveBeenCalledWith('/redteam/run', expect.anything()));
+      const request = vi.mocked(callApi).mock.calls.find(([path]) => path === '/redteam/run')![1]!;
+      expect(JSON.parse(request.body as string).config.targets).toEqual([target]);
     });
 
     it('should disable Run Now when the target configuration has an invalid JSON edit', () => {
@@ -1434,9 +1462,7 @@ Application Details:
     });
 
     it('sends per-plugin settings through the real serializer when running', async () => {
-      const { getUnifiedConfig } = await vi.importActual<
-        typeof import('@promptfoo/presentation/redteamConfig')
-      >('@promptfoo/presentation/redteamConfig');
+      const { getUnifiedConfig } = await loadRealRedteamConfig();
       mockGetUnifiedConfig.mockImplementationOnce(getUnifiedConfig);
       const config = {
         ...defaultConfig,

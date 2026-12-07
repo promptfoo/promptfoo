@@ -49,7 +49,7 @@ import EstimationsDisplay from './EstimationsDisplay';
 import { LogViewer } from './LogViewer';
 import PageWrapper from './PageWrapper';
 import { RunOptionsContent } from './RunOptions';
-import { getVertexResponsesModelIdError } from './Targets/helpers';
+import { getVertexResponsesModelIdError } from './Targets/providerCatalog';
 import type { PluginConfig, Policy, PolicyObject, RedteamPlugin } from '@promptfoo/redteam/types';
 import type { Job, RedteamRunOptions } from '@promptfoo/types';
 
@@ -164,7 +164,7 @@ export default function Review({
 }: ReviewProps) {
   const { config, updateConfig } = useRedTeamConfig();
   const { targetConfigError: targetDraftError } = useRedTeamTargetConfigValidation();
-  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target?.id);
+  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
   const { recordEvent } = useTelemetry();
   const {
     data: { status: apiHealthStatus },
@@ -590,7 +590,7 @@ export default function Review({
     const { targetConfigError: latestTargetConfigError } =
       useRedTeamTargetConfigValidation.getState();
     const runTargetValidationError = getRunTargetValidationError(
-      latestTargetConfigError ?? getVertexResponsesModelIdError(latestConfig.target?.id),
+      latestTargetConfigError ?? getVertexResponsesModelIdError(latestConfig.target),
       confirmedTarget,
       latestConfig.target,
     );

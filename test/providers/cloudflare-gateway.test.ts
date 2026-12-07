@@ -1,5 +1,10 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache, enableCache } from '../../src/cache';
+import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import {
   CloudflareGatewayAnthropicProvider,
   type CloudflareGatewayConfig,
@@ -10,6 +15,7 @@ import { loadApiProviders } from '../../src/providers/index';
 import { createChatCompletion } from '../factories/literalFixtures';
 import { mockProcessEnv } from '../util/utils';
 
+import type { AnthropicMessageOptions } from '../../src/providers/anthropic/types';
 import type { ProviderOptionsMap } from '../../src/types/index';
 
 const createAnthropicResponse = () => ({
@@ -381,25 +387,64 @@ describe('CloudflareGateway Provider', () => {
       expect(json.model).toBe('claude-sonnet-4-20250514');
     });
 
-    it('should construct correct gateway URL for Anthropic', async () => {
-      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: minimumConfig,
-      });
-
-      const responsePayload = createAnthropicResponse();
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
+    it('sends the same Messages body as direct Claude, including native settings', async () => {
+      const schema = {
+        type: 'object' as const,
+        properties: { answer: { type: 'string' } },
+        required: ['answer'],
+        additionalProperties: false as const,
       };
-      mockFetch.mockResolvedValue(mockResponse);
+      const claudeConfig = {
+        apiKey: minimumConfig.apiKey,
+        tools: [{ name: 'lookup', input_schema: schema }],
+        thinking: { type: 'adaptive' },
+        effort: 'low',
+        stop_sequences: ['END'],
+        output_format: { type: 'json_schema', schema },
+      } satisfies AnthropicMessageOptions;
+      const direct = new AnthropicMessagesProvider('claude-sonnet-5', { config: claudeConfig });
+      const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
+        config: { ...minimumConfig, ...claudeConfig, cfAigToken: 'gateway-token' },
+      });
+      mockFetch.mockImplementation(async () => Response.json(createAnthropicResponse()));
 
-      await provider.callApi('Test prompt');
+      await direct.callApi('Test prompt');
+      await gateway.callApi('Test prompt');
 
-      expect(mockFetch).toHaveBeenCalledWith(
+      const [[, directRequest], [gatewayUrl, gatewayRequest]] = mockFetch.mock.calls;
+      expect(gatewayUrl).toBe(
         'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/anthropic/v1/messages',
-        expect.any(Object),
       );
+      const gatewayBody = JSON.parse(gatewayRequest.body);
+      expect(gatewayBody).toEqual(JSON.parse(directRequest.body));
+      expect(gatewayBody).toMatchObject({
+        tools: [{ name: 'lookup' }],
+        thinking: { type: 'adaptive' },
+        stop_sequences: ['END'],
+        output_config: { effort: 'low', format: { type: 'json_schema' } },
+      });
+      const headers = new Headers(gatewayRequest.headers);
+      expect(headers.get('cf-aig-authorization')).toBe('Bearer gateway-token');
+      expect(headers.get('x-api-key')).toBe('testApiKey');
+    });
+
+    it('does not send a Claude Code login through the gateway', () => {
+      const claudeConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-cf-claude-'));
+      try {
+        fs.writeFileSync(
+          path.join(claudeConfigDir, '.credentials.json'),
+          JSON.stringify({ claudeAiOauth: { accessToken: 'claude-code-token' } }),
+        );
+        const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
+          config: { ...minimumConfig, apiKey: undefined, apiKeyRequired: false },
+          env: { ANTHROPIC_API_KEY: '', CLAUDE_CONFIG_DIR: claudeConfigDir },
+        });
+
+        expect(provider.usingClaudeCodeOAuth).toBe(false);
+        expect(provider.requiresApiKey()).toBe(true);
+      } finally {
+        fs.rmSync(claudeConfigDir, { recursive: true, force: true });
+      }
     });
 
     it('does not forward scoped Anthropic gateway credentials to Cloudflare', async () => {
