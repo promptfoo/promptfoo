@@ -107,9 +107,8 @@ describe.each([false, true])(
         const provider = new AnthropicLlmRubricProvider(model, {
           config: { apiKey: 'test-key', showThinking, stream },
         });
-        const create = send.mockResolvedValueOnce(
-          stream ? streamed(graded) : Response.json(graded),
-        );
+        const response = stream ? streamed(graded) : Response.json(graded);
+        const create = send.mockResolvedValueOnce(response);
 
         const result = await provider.callApi('Grade this output');
         expect(result.output).toEqual(grade);
