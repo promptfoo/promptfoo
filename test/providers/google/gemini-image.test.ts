@@ -10,12 +10,12 @@ import { getProviderPromptOverride } from '../../../src/util/promptMatching';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
-import { claims, mockGoogleMedia, serviceAccount, stall } from './mediaFixtures';
+import { claims, mockGoogleMedia, serviceAccount } from './mediaFixtures';
 
 import type { EnvOverrides } from '../../../src/contracts/env';
 import type { GoogleProviderConfig } from '../../../src/providers/google/types';
 
-const { http, grant, file, body, request } = mockGoogleMedia();
+const { http, grant, file, body, request, expectRequestTimeout } = mockGoogleMedia();
 const model = 'gemini-3.1-flash-image';
 const classic = 'gemini-2.5-flash-image';
 const banana = 'gemini-nano-banana-2.1';
@@ -314,13 +314,12 @@ describe('Vertex OAuth', () => {
     expect((await body()).generationConfig.responseModalities).toEqual(['TEXT', 'IMAGE']);
   });
 
-  it('cancels a stalled authenticated image request at the configured timeout', async () => {
-    mockProcessEnv({ REQUEST_TIMEOUT_MS: '40' });
-    http.mockImplementationOnce(stall);
-    const result = await draw(model, { projectId: 'project' });
-    expect(http.mock.calls[0][0].signal.aborted).toBe(true);
-    expect(result.error).toMatch(/timeout|timed out/i);
-  });
+  it.each([40, 85])(
+    'cancels an authenticated image request at the configured timeout of %i ms',
+    async (ms) => {
+      await expectRequestTimeout(ms, () => draw(model, { projectId: 'project' }));
+    },
+  );
 
   it('reports malformed credentials before submitting the request', async () => {
     expect((await draw(model, { projectId: 'project', credentials: 'invalid' })).error).toMatch(
