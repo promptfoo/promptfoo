@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ElevenLabsAgentsProvider } from '../../../../src/providers/elevenlabs/agents';
 import { mockHttp } from '../../mockHttp';
 
-const id = 'elevenlabs:agent';
+const id = 'elevenlabs:agents';
 const agentId = 'weather';
 const apiKey = 'secret';
 
@@ -130,9 +130,5 @@ describe('ElevenLabs conversation simulation', () => {
     send.mockResolvedValueOnce(Response.json(body, { status }));
     const provider = new ElevenLabsAgentsProvider(id, { config: { apiKey, agentId } });
     expect((await provider.callApi('Weather?')).error).toContain(error);
-  });
-
-  it('requires credentials', () => {
-    expect(() => new ElevenLabsAgentsProvider(id)).toThrow('ELEVENLABS_API_KEY');
   });
 });

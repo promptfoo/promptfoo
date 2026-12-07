@@ -365,10 +365,10 @@ describe('external trace collection', () => {
     }
     const record = await pending;
     expect(local).toContain('test-provider');
-    const url =
-      'https://tempo.example/api/traces/' + (await record.toEvaluateSummary()).results[0].traceId;
+    const [row] = (await record.toEvaluateSummary()).results;
+    const url = 'https://tempo.example/api/traces/' + row.traceId;
     expect(http.mock.calls.map(([u]) => String(u))).toEqual(Array(6).fill(url));
-    expect((await record.toEvaluateSummary()).results[0].success).toBe(true);
+    expect(row.success).toBe(true);
   });
 
   it.each([{ error: 'target error' }, {}, { output: null }])(
@@ -473,12 +473,24 @@ describe('external trace collection', () => {
   });
 });
 describe('cancellation during trace collection', () => {
-  const options = { maxConcurrency: 1, timeoutMs: -1, maxEvalTimeMs: 0 };
+  function cancellable() {
+    const caller = new AbortController();
+    const pause = new AbortController();
+    const run = (testSuite: TestSuite) =>
+      evaluateSuite(testSuite, {
+        maxConcurrency: 1,
+        timeoutMs: -1,
+        maxEvalTimeMs: 0,
+        pauseSignal: pause.signal,
+        abortSignal: caller.signal,
+      });
+    return { caller, pause, run };
+  }
+
   it.each(['success', 'completed error'])(
     'keeps completed %s and accounting when CLI pause interrupts the default query delay',
     async (outcome) => {
-      const caller = new AbortController();
-      const pause = new AbortController();
+      const { pause, run } = cancellable();
       const response = {
         output: 'completed',
         ...(outcome === 'completed error' && {
@@ -490,29 +502,17 @@ describe('cancellation during trace collection', () => {
       };
       const http = network();
       const target = createMockProvider({ response });
-      const entered = createDeferred<void>();
       const fetch = traces.fetchTraceContext;
-      vi.spyOn(traces, 'fetchTraceContext').mockImplementationOnce((...args) => {
+      const collection = vi.spyOn(traces, 'fetchTraceContext').mockImplementationOnce((...args) => {
         const pending = fetch(...args);
-        entered.resolve();
+        pause.abort(new Error('CLI pause'));
         return pending;
       });
-      const pending = evaluateSuite(
-        { ...suite(target), tracing: { ...tracing, queryDelay: undefined } },
-        {
-          ...options,
-          pauseSignal: pause.signal,
-          abortSignal: caller.signal,
-        },
-      );
-      await Promise.race([
-        entered.promise,
-        pending.then(() => {
-          throw new Error('no trace request');
-        }),
-      ]);
-      pause.abort(new Error('CLI pause'));
-      const record = await pending;
+      const record = await run({
+        ...suite(target),
+        tracing: { ...tracing, queryDelay: undefined },
+      });
+      expect(collection).toHaveBeenCalledOnce();
       expect(http).not.toHaveBeenCalled();
       expect(target.callApi).toHaveBeenCalledOnce();
       const rows = (await record.toEvaluateSummary()).results;
@@ -526,19 +526,14 @@ describe('cancellation during trace collection', () => {
   it.each(['caller', 'pause'])(
     'handles %s cancellation of an in-flight Tempo request',
     async (kind) => {
-      const caller = new AbortController();
-      const pause = new AbortController();
+      const { caller, pause, run } = cancellable();
       const reason = new Error('cancelled by ' + kind);
       const http = network().mockImplementationOnce(async () => {
         (kind === 'caller' ? caller : pause).abort(reason);
         throw reason;
       });
       const target = createMockProvider({ response: { output: 'completed' } });
-      const record = await evaluateSuite(suite(target), {
-        ...options,
-        pauseSignal: pause.signal,
-        abortSignal: caller.signal,
-      });
+      const record = await run(suite(target));
       expect(http.mock.calls[0][1]?.signal?.reason).toBe(reason);
       const [row] = (await record.toEvaluateSummary()).results;
       expect(row.success).toBe(kind === 'pause');
@@ -556,8 +551,7 @@ describe('cancellation during trace collection', () => {
     'nested cause',
     'plain object',
   ])('distinguishes a CLI pause from independent cancellation (%s)', async (kind) => {
-    const caller = new AbortController();
-    const pause = new AbortController();
+    const { caller, pause, run } = cancellable();
     const reason = new Error('paused');
     const foreign = Object.assign(new Error('other'), {
       name: kind === 'deadline first' ? 'TimeoutError' : 'AbortError',
@@ -576,11 +570,7 @@ describe('cancellation during trace collection', () => {
       const cause = kind === 'nested cause' ? new Error('nested', { cause: reason }) : foreign;
       throw Object.assign(new Error('independent', { cause }), { name: 'AbortError' });
     });
-    const record = await evaluateSuite(suite(createMockProvider()), {
-      ...options,
-      pauseSignal: pause.signal,
-      abortSignal: caller.signal,
-    });
+    const record = await run(suite(createMockProvider()));
     expect(fetch).toHaveBeenCalledOnce();
     expect((await record.toEvaluateSummary()).results).toMatchObject([
       { success: kind === 'direct pause' },

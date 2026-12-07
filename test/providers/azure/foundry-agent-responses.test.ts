@@ -249,30 +249,28 @@ describe('Foundry Responses conversation and accounting', () => {
     },
   );
 
-  it('times out when a late response has an outstanding tool call without an item ID', async () => {
+  it.each([
+    {
+      name: 'an outstanding tool call without an item ID',
+      response: reply('late', [tool('call_two')]),
+      error: expect.stringContaining('tool-calling loop timed out after 100ms'),
+      output: undefined,
+    },
+    {
+      name: 'a final answer with a null item',
+      response: reply('last', [null, text('final answer')], { object: undefined }),
+      error: undefined,
+      output: 'final answer',
+    },
+  ])('handles $name after the tool-loop deadline', async ({ response, error, output }) => {
     vi.useFakeTimers();
     respond.mockResolvedValueOnce(toolTurn()).mockImplementationOnce(async () => {
       vi.advanceTimersByTime(101);
-      return reply('late', [tool('call_two')]);
+      return response;
     });
     const result = await provider({ maxPollTimeMs: 100 }).callApi('weather?');
-    expect(result.error).toContain('tool-calling loop timed out after 100ms');
-    expect(result.output).toBeUndefined();
-    expect(callback).toHaveBeenCalledOnce();
-    expect(respond).toHaveBeenCalledTimes(2);
-  });
-
-  it('retains a late final answer with a null item after a completed tool turn', async () => {
-    vi.useFakeTimers();
-    respond.mockResolvedValueOnce(toolTurn()).mockImplementationOnce(async () => {
-      vi.advanceTimersByTime(101);
-      return reply('last', [null, text('final answer')], { object: undefined });
-    });
-
-    const result = await provider({ maxPollTimeMs: 100 }).callApi('weather?');
-
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('final answer');
+    expect(result.error).toEqual(error);
+    expect(result.output).toBe(output);
     expect(result.tokenUsage).toMatchObject({ total: 30, numRequests: 2 });
     expect(callback).toHaveBeenCalledOnce();
     expect(respond).toHaveBeenCalledTimes(2);
@@ -457,6 +455,9 @@ describe('Foundry Responses conversation and accounting', () => {
     },
   );
 
+  const input = (details: Record<string, unknown>) => ({ input_tokens_details: details });
+  const output = (details: Record<string, unknown>) => ({ output_tokens_details: details });
+
   it.each([
     { total_tokens: '15' },
     { total_tokens: null },
@@ -500,67 +501,52 @@ describe('Foundry Responses conversation and accounting', () => {
     expect(result.cost).toBeUndefined();
   });
 
-  it('excludes contradictory prediction partitions without discarding reasoning or cost', async () => {
-    respond.mockResolvedValue(
-      answer({
-        usage: {
-          ...usage,
-          output_tokens_details: {
-            reasoning_tokens: 2,
-            accepted_prediction_tokens: 3,
-            rejected_prediction_tokens: 3,
-          },
-        },
+  it.each([
+    {
+      name: 'overlapping prediction partitions',
+      details: output({
+        reasoning_tokens: 2,
+        accepted_prediction_tokens: 3,
+        rejected_prediction_tokens: 3,
       }),
-    );
+      expected: { reasoning: 2, acceptedPrediction: 0, rejectedPrediction: 0 },
+      incomplete: true,
+      cost: turnCost,
+    },
+    {
+      name: 'overlapping cache reads and writes',
+      details: input({ cached_tokens: 6, cache_write_tokens: 5 }),
+      expected: { cacheReadInputTokens: 6, cacheCreationInputTokens: 0 },
+      incomplete: true,
+      cost: 51e-6,
+    },
+    {
+      name: 'exact cache and prediction partitions with reasoning',
+      details: {
+        ...input({ cached_tokens: 6, cache_write_tokens: 4 }),
+        ...output({
+          reasoning_tokens: 5,
+          accepted_prediction_tokens: 3,
+          rejected_prediction_tokens: 2,
+        }),
+      },
+      expected: {
+        cacheReadInputTokens: 6,
+        cacheCreationInputTokens: 4,
+        reasoning: 5,
+        acceptedPrediction: 3,
+        rejectedPrediction: 2,
+      },
+      incomplete: undefined,
+      cost: 51e-6,
+    },
+  ])('reports valid counts and cost for $name', async ({ details, expected, incomplete, cost }) => {
+    respondWith(answer({ usage: { ...usage, ...details } }));
     const result = await provider().callApi('weather?');
-    expect(result.tokenUsage?.completionDetails).toMatchObject({ reasoning: 2 });
-    expect(result.tokenUsage?.completionDetails?.acceptedPrediction).toBe(0);
-    expect(result.tokenUsage?.completionDetails?.rejectedPrediction).toBe(0);
-    expect(result.metadata?.usageIncomplete).toBe(true);
+    expect(result.tokenUsage?.completionDetails).toMatchObject(expected);
+    expect(result.metadata?.usageIncomplete).toBe(incomplete);
     expect(result.metadata?.costIncomplete).toBeUndefined();
-    expect(result.cost).toBeCloseTo(turnCost, 12);
-  });
-
-  it('excludes cache writes that overlap the reported cache-read partition', async () => {
-    respond.mockResolvedValue(
-      answer({
-        usage: { ...usage, input_tokens_details: { cached_tokens: 6, cache_write_tokens: 5 } },
-      }),
-    );
-    const result = await provider().callApi('weather?');
-    expect(result.tokenUsage?.completionDetails?.cacheReadInputTokens).toBe(6);
-    expect(result.tokenUsage?.completionDetails?.cacheCreationInputTokens).toBe(0);
-    expect(result.metadata?.usageIncomplete).toBe(true);
-    expect(result.metadata?.costIncomplete).toBeUndefined();
-    expect(result.cost).toBeCloseTo(51e-6, 12);
-  });
-
-  it('keeps valid reporting boundaries without assuming reasoning and prediction are disjoint', async () => {
-    respond.mockResolvedValue(
-      answer({
-        usage: {
-          ...usage,
-          input_tokens_details: { cached_tokens: 6, cache_write_tokens: 4 },
-          output_tokens_details: {
-            reasoning_tokens: 5,
-            accepted_prediction_tokens: 3,
-            rejected_prediction_tokens: 2,
-          },
-        },
-      }),
-    );
-    const result = await provider().callApi('weather?');
-    expect(result.tokenUsage?.completionDetails).toMatchObject({
-      cacheReadInputTokens: 6,
-      cacheCreationInputTokens: 4,
-      reasoning: 5,
-      acceptedPrediction: 3,
-      rejectedPrediction: 2,
-    });
-    expect(result.metadata?.usageIncomplete).toBeUndefined();
-    expect(result.metadata?.costIncomplete).toBeUndefined();
-    expect(result.cost).toBeCloseTo(51e-6, 12);
+    expect(result.cost).toBeCloseTo(cost, 12);
   });
 
   it('discards malformed detail counts before accumulating later valid details', async () => {
@@ -610,8 +596,6 @@ describe('Foundry Responses conversation and accounting', () => {
   // With only one input modality, pricing can infer an omitted cached breakdown.
   const mixedInput = { audio_tokens: 4, image_tokens: 4, cached_tokens: 5 }; // 2 text tokens
   const fullyCachedAudio = { audio_tokens: 8, cached_tokens: 10 };
-  const input = (details: Record<string, unknown>) => ({ input_tokens_details: details });
-  const output = (details: Record<string, unknown>) => ({ output_tokens_details: details });
 
   it.each([
     input({ cached_tokens: null }),
