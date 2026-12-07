@@ -193,6 +193,9 @@ describe('AI Studio chat requests', () => {
   };
   const supported = { maxOutputTokens: 200, thinkingConfig: { thinkingLevel: 'HIGH' } };
   it.each([
+    'gemini-4-argon',
+    'gemini-4-argon-cyber-permissive',
+    'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.7-flash',
     'gemini-3.6-flash',
@@ -246,11 +249,25 @@ describe('AI Studio chat requests', () => {
     expect(http).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { thinkingConfig: { thinkingLevel: 'XHIGH' } },
+    { thinking_config: { thinking_level: 'xhigh' } },
+  ])('sends Hydrogen thinking settings %j', async (generationConfig) => {
+    await chat(
+      { passthrough: { generationConfig: { temperature: 0.2, ...generationConfig } } },
+      'gemini-4-hydrogen',
+    ).callApi('hi');
+    expect((await body()).generationConfig).toEqual(generationConfig);
+  });
+
   const minimal = { thinkingConfig: { thinkingLevel: 'MINIMAL' } };
   const budget = { thinkingConfig: { thinkingBudget: 1024 } };
   const snakeMinimal = { thinking_config: { thinking_level: 'minimal' } };
   const snakeBudget = { thinking_config: { thinking_budget: 1024 } };
   it.each([
+    ['gemini-4-argon', minimal, budget],
+    ['gemini-4-argon-cyber-permissive', snakeMinimal, snakeBudget],
+    ['gemini-4-hydrogen', snakeMinimal, { thinkingConfig: { thinkingBudget: 0 } }],
     ['gemini-3.8-flash', minimal, budget],
     [
       'gemini-3.7-flash',
@@ -264,9 +281,13 @@ describe('AI Studio chat requests', () => {
       const provider = chat({}, model);
       const send = (generationConfig: object) =>
         provider.callApi('hi', context({ passthrough: { generationConfig } }));
-      await expect(send(levelConfig)).rejects.toThrow(model + ' does not support MINIMAL thinking');
+      const levels =
+        model === 'gemini-4-hydrogen' ? 'LOW, MEDIUM, HIGH, or XHIGH' : 'LOW, MEDIUM, or HIGH';
+      await expect(send(levelConfig)).rejects.toThrow(
+        `${model} does not support MINIMAL thinking. Use ${levels}.`,
+      );
       await expect(send(budgetConfig)).rejects.toThrow(
-        model + ' does not support thinkingBudget. Use thinkingLevel',
+        `${model} does not support thinkingBudget. Use thinkingLevel (${levels}).`,
       );
       expect(http).not.toHaveBeenCalled();
     },
