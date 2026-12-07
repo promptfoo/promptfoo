@@ -389,15 +389,8 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
       logger.error(msg);
     }
 
-    // Store exit code to be set after all output is flushed (in main.ts finally block)
-    cliState.postActionCallback = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 100)); // Wait for output to be flushed
-      if (error instanceof Error && error.message === 'cancelled by user') {
-        process.exitCode = 130; // Standard exit code for SIGINT
-      } else {
-        process.exitCode = 1; // Error exit code
-      }
-    };
+    const cancelled = error instanceof Error && error.message === 'cancelled by user';
+    cliState.postActionCallback = createFlushCallback(cancelled ? 130 : 1);
   } finally {
     // Cleanup: Stop MCP bridge and server, disconnect client
     mcpProcess?.off('exit', onMcpFailure);

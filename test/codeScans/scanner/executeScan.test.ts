@@ -459,14 +459,19 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
     await exit(1);
   });
 
-  it('skips submission if the server input fails during preparation', async () => {
-    hello.mockImplementationOnce(() => child!.stdin!.destroy(new Error('write EPIPE')));
+  async function expectLostRepository() {
     await scan({ diffsOnly: false });
-    expect(submit).not.toHaveBeenCalled();
     expect(console.error).toHaveBeenCalledWith(
       'Scan failed: Filesystem MCP server disconnected during scan',
     );
+    expect(console.log).not.toHaveBeenCalled();
     await exit(1);
+  }
+
+  it('skips submission if the server input fails during preparation', async () => {
+    hello.mockImplementationOnce(() => child!.stdin!.destroy(new Error('write EPIPE')));
+    await expectLostRepository();
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it.each(['exits', 'loses its input pipe'])(
@@ -483,13 +488,8 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
           pipe.destroy(new Error('write EPIPE'));
         }
       });
-      await scan({ diffsOnly: false });
+      await expectLostRepository();
       expect(cancel).toHaveBeenCalledOnce();
-      expect(console.error).toHaveBeenCalledWith(
-        'Scan failed: Filesystem MCP server disconnected during scan',
-      );
-      expect(console.log).not.toHaveBeenCalled();
-      await exit(1);
     },
   );
 

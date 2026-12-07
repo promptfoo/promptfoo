@@ -48,6 +48,7 @@ describe('read-only code scan transport', () => {
     expect(response).not.toHaveBeenCalled();
 
     await bridge.connect();
+    await bridge.connect();
     request({ id: 1, method: 'tools/list' });
     expect(write).toHaveBeenCalledTimes(2);
     const fresh = JSON.parse(write.mock.calls[1][0]).id;

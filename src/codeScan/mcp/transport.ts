@@ -73,26 +73,16 @@ export class SocketIoMcpBridge {
       return;
     }
 
-    // Only return responses to requests the scanner actually made.
-    let readBuffer = '';
+    let partial = '';
     const decoder = new StringDecoder('utf8');
     const onData = (chunk: Buffer) => {
-      readBuffer += decoder.write(chunk);
-
-      // Process complete lines (JSON-RPC messages are newline-delimited)
-      while (true) {
-        const newlineIndex = readBuffer.indexOf('\n');
-        if (newlineIndex === -1) {
-          break;
-        }
-
-        const line = readBuffer.slice(0, newlineIndex);
-        readBuffer = readBuffer.slice(newlineIndex + 1);
-
+      const lines = decoder.write(chunk).split('\n');
+      lines[0] = partial + lines[0];
+      partial = lines.pop()!;
+      for (const line of lines) {
         if (!line.trim()) {
-          continue; // Skip empty lines
+          continue;
         }
-
         try {
           this.handleServerMessage(line);
         } catch (_error) {
@@ -146,9 +136,7 @@ export class SocketIoMcpBridge {
           this.wireIdMap.set(wireId, { batchId, originalId: id, method });
           forwarded.id = wireId;
         }
-        // Write JSON-RPC message to MCP stdin with newline
-        const jsonLine = JSON.stringify(forwarded) + '\n';
-        this.mcpProcess.stdin?.write(jsonLine);
+        this.mcpProcess.stdin?.write(JSON.stringify(forwarded) + '\n');
       } catch {
         logger.error('Failed to forward filesystem MCP request');
       }
