@@ -2,7 +2,7 @@ import { getEnvInt } from '../../envars';
 import {
   calculateOpenAIUsageCost,
   getBedrockGptInferenceProfile,
-  hasValidOpenAICacheBreakdown,
+  hasValidOpenAITokenBreakdown,
 } from '../openai/billing';
 import { isGpt6Model } from '../openai/gpt6';
 import {
@@ -286,7 +286,7 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
       return undefined;
     }
     const cost =
-      report.valid && hasValidOpenAICacheBreakdown(data.usage)
+      report.valid && hasValidOpenAITokenBreakdown(data.usage)
         ? this.calculateResponseCost(data, config, false)
         : undefined;
     return {

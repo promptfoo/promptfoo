@@ -986,25 +986,38 @@ describe('Runtime Chat streaming', () => {
   );
 
   it.each([
-    [{ cached_tokens_details: { text_tokens: 40 } }, 0.0007216],
-    [{ cached_tokens_details: { text_tokens: 100 } }, undefined],
-    [{ cached_tokens_details: { text_tokens: 30, image_tokens: 11 } }, undefined],
-    [{ cache_write_tokens_details: { ttl_30m_tokens: 1 } }, undefined],
-  ] as const)('accounts for a failed call with cache details %j', async (details, cost) => {
-    serve({
-      ...billedFailure,
-      usage: { ...usage, prompt_tokens_details: { ...usage.prompt_tokens_details, ...details } },
-    });
-    const result = await chat();
-    expect(result.error).toContain('Service failed');
-    expect(result.tokenUsage).toMatchObject({
-      prompt: 100,
-      completion: 20,
-      total: 120,
-      completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 0 },
-    });
-    expectCost(result.cost, cost);
-  });
+    [
+      { text_tokens: 100, cached_tokens_details: { text_tokens: 40 } },
+      { text_tokens: 20 },
+      0.0007216,
+    ],
+    [{ cached_tokens_details: { text_tokens: 100 } }, {}, undefined],
+    [{ cached_tokens_details: { text_tokens: 30, image_tokens: 11 } }, {}, undefined],
+    [{ cache_write_tokens_details: { ttl_30m_tokens: 1 } }, {}, undefined],
+    [{ text_tokens: 80, image_tokens: 21 }, {}, undefined],
+    [{}, { text_tokens: 1_000_000_000 }, undefined],
+  ] as const)(
+    'checks input %j and output %j before pricing a failure',
+    async (input, output, cost) => {
+      serve({
+        ...billedFailure,
+        usage: {
+          ...usage,
+          prompt_tokens_details: { ...usage.prompt_tokens_details, ...input },
+          completion_tokens_details: output,
+        },
+      });
+      const result = await chat();
+      expect(result.error).toContain('Service failed');
+      expect(result.tokenUsage).toMatchObject({
+        prompt: 100,
+        completion: 20,
+        total: 120,
+        completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 0 },
+      });
+      expectCost(result.cost, cost);
+    },
+  );
 
   it('prices partial terminal usage with the tier reported by the stream', async () => {
     const partial = { prompt_tokens: 100, prompt_tokens_details: usage.prompt_tokens_details };

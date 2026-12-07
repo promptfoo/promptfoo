@@ -1424,11 +1424,15 @@ function cachedModalityTotal(usage: OpenAIBillingUsage) {
   return usage.cachedTextInputTokens + usage.cachedAudioInputTokens + usage.cachedImageInputTokens;
 }
 
-export function hasValidOpenAICacheBreakdown(rawUsage: unknown) {
+export function hasValidOpenAITokenBreakdown(rawUsage: unknown) {
   const usage = extractOpenAIBillingUsage(rawUsage);
   const { inputDetails } = getOpenAIUsageParts(rawUsage);
+  const input = usage.textInputTokens + usage.audioInputTokens + usage.imageInputTokens;
+  const output = usage.textOutputTokens + usage.audioOutputTokens + usage.imageOutputTokens;
   const writes30m = getNumericValue(inputDetails.cache_write_tokens_details?.ttl_30m_tokens);
   return (
+    input <= usage.totalInputTokens &&
+    output <= usage.totalOutputTokens &&
     cachedModalityTotal(usage) <= usage.cachedInputTokens &&
     writes30m + usage.cacheWrite12hInputTokens <= usage.cacheWriteInputTokens
   );
