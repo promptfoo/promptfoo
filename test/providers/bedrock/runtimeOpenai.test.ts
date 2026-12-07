@@ -590,6 +590,7 @@ describe.each([
     ['global.moonshotai.kimi-k3', 'flex', { inputCost: 0.01 }, 10.0075],
     ['global.moonshotai.kimi-k3', 'flex', { outputCost: 0.02 }, 20.0012675],
     ['us.moonshotai.kimi-k3', 'priority', { inputCost: 0.01, outputCost: 0.02 }, 30],
+    ['us.moonshotai.kimi-k3', 'ultrafast', { inputCost: 0.01, outputCost: 0.02 }, 30],
     ['us.moonshotai.kimi-k3', 'priority', { cost: 0 }, 0],
     ['in.moonshotai.kimi-k3', 'priority', { inputCost: 0.01, outputCost: 0.02 }, 30],
     ['in.moonshotai.kimi-k3', 'priority', { cost: 0 }, 0],
@@ -887,6 +888,17 @@ describe('Runtime Chat streaming', () => {
       sse([...initial, { error: { message: 'Service failed' } }]),
       'Service failed',
     ],
+    [
+      'error payload after finish',
+      sse([...initial, finish(), { type: 'error', message: 'Late failure' }]),
+      'Late failure',
+    ],
+    [
+      'error event after finish',
+      sse([...initial, finish()], false) +
+        'event: error\ndata: {"message":"Late failure"}\n\ndata: [DONE]\n\n',
+      'Late failure',
+    ],
     ['malformed JSON', sse(initial, false) + 'data: {broken}\n\n', 'SyntaxError'],
   ] as const)('rejects %s before executing tools and preserves charges', async (_, data, error) => {
     const callback = vi.fn();
@@ -1116,23 +1128,6 @@ it('preserves streamed log probabilities for perplexity assertions', async () =>
   expect(result.output).toBe('READY');
   expect(result.logProbs).toEqual([-0.2, -0.1]);
 });
-
-it.each(['event: error\n', ''])(
-  'rejects late typed SSE errors even after a finish reason',
-  async (event) => {
-    const data =
-      'data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"stop"}]}\n\n' +
-      event +
-      'data: {"type":"error","message":"late failure"}\n\ndata: [DONE]\n\n';
-    serve(data);
-    const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
-      config: { apiKey: 'fixture', stream: true },
-    });
-    const result = await provider.callApi('hello');
-    expect(result.error).toContain('late failure');
-    expect(result.output).toBeUndefined();
-  },
-);
 
 it('preserves environment sampling defaults for Runtime reasoning models', async () => {
   const restore = mockProcessEnv({ OPENAI_TOP_P: '0.7' });
