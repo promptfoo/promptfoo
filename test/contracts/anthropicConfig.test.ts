@@ -27,6 +27,10 @@ const shared = {
   cost: 1,
   inputCost: 2,
   outputCost: 3,
+  openTelemetry: {
+    propagation: false,
+    traces: { contentMode: 'metadata_only', maxContentBytes: 100 },
+  },
 };
 const commonInvalid: unknown[] = [
   null,
@@ -36,10 +40,20 @@ const commonInvalid: unknown[] = [
   { apiKeyRequired: 'false' },
   { headers: { Authorization: 1 } },
   { inputCost: '1' },
+  { openTelemetry: { traces: { contentMode: 'all' } } },
+  { openTelemetry: { tracerProvider: {} } },
+  { openTelemetry: 'false' },
   { unknown: true },
   { model: 'ignored-model' },
 ];
 const validMessages = [
+  { openTelemetry: false },
+  { openTelemetry: { traces: true } },
+  { openTelemetry: { traces: null } },
+  {
+    output_config: { format: { type: 'json_schema', schema: { type: 'object' } }, effort: 'high' },
+  },
+  { output_config: { format: 'file://format.yaml' } },
   { max_tool_calls: 1 },
   { max_tool_calls: 8 },
   { tools: [{ type: 'web_search_20260209' }, { type: 'web_fetch_20260209' }] },
@@ -75,7 +89,9 @@ const validMessages = [
     tools: 'file://tools.py:get_tools',
   },
   { thinking: { type: 'enabled', budget_tokens: 1024, display: 'summarized' } },
+  { thinking: { type: 'enabled', budget_tokens: 1024, display: null } },
   { thinking: { type: 'adaptive', display: 'omitted' } },
+  { thinking: { type: 'adaptive', display: null } },
   { thinking: { type: 'disabled' } },
   { thinking: { type: 'between_tools' } },
   {
@@ -117,6 +133,8 @@ const validMessages = [
   { tool_choice: { type: 'none' } },
 ];
 const invalidMessages: unknown[] = [
+  { output_config: { effort: 'extreme' } },
+  { output_config: { output_format: 'file://format.yaml' } },
   { max_tool_calls: -1 },
   { max_tool_calls: 1.5 },
   { tools: [{ type: 'function', function: { name: 'lookup', strict: true } }] },
@@ -144,6 +162,8 @@ const invalidMessages: unknown[] = [
   { effort: 'unknown' },
   { thinking: { type: 'enabled' } },
   { thinking: { type: 'enabled', budget_tokens: '1024' } },
+  { thinking: { type: 'enabled', budget_tokens: 1024, display: 'unknown' } },
+  { thinking: { type: 'adaptive', display: false } },
   ...[-1, 0, 512, 1023, 1024.5].map((budget_tokens) => ({
     thinking: { type: 'enabled', budget_tokens },
   })),

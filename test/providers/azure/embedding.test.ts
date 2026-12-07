@@ -72,53 +72,50 @@ describe('Azure embeddings', () => {
     expect(http).toHaveBeenCalledTimes(cached ? 1 : 2);
   });
 
-  it('bills a missing vector on the miss and evicts the malformed reply on replay', async () => {
-    const missing = {
-      data: [],
-      usage: { prompt_tokens: 8, completion_tokens: 2, total_tokens: 10 },
-    };
-    http
-      .mockResolvedValueOnce(Response.json(missing))
-      .mockResolvedValueOnce(Response.json(missing))
-      .mockResolvedValueOnce(Response.json({ data: [{ embedding: [0.9] }] }));
-    const error = expect.stringContaining('No embedding returned');
-    const p = provider();
-    expect(await p.callEmbeddingApi('sample')).toEqual({
-      error,
-      tokenUsage: { prompt: 8, completion: 2, total: 10, numRequests: 1 },
-    });
+  it.each([
+    {
+      name: 'with usage',
+      missing: { data: [], usage: { prompt_tokens: 8, completion_tokens: 2, total_tokens: 10 } },
+      freshUsage: { prompt: 8, completion: 2, total: 10 },
+      cachedUsage: { cached: 10, total: 10 },
+    },
+    { name: 'without usage', missing: { data: [{}] }, freshUsage: {}, cachedUsage: {} },
+  ])(
+    'reports a missing vector $name and evicts the malformed reply on replay',
+    async ({ missing, freshUsage, cachedUsage }) => {
+      http
+        .mockResolvedValueOnce(Response.json(missing))
+        .mockResolvedValueOnce(Response.json(missing))
+        .mockResolvedValueOnce(Response.json({ data: [{ embedding: [0.9] }] }));
+      const error = expect.stringContaining('No embedding returned');
+      const p = provider();
+      expect(await p.callEmbeddingApi('sample')).toEqual({
+        error,
+        tokenUsage: { ...freshUsage, numRequests: 1 },
+      });
 
-    // Reissue the same HTTP exchange without the provider's vector validation
-    // to populate the cache with a malformed success, as an older client could.
-    const [request] = http.mock.calls[0];
-    const stale = await fetchWithCache(
-      request.url,
-      {
-        method: request.method,
-        headers: request.headers,
-        body: await request.text(),
-      },
-      5000,
-    );
-    expect(stale).toMatchObject({ data: missing, cached: false });
-    expect(await p.callEmbeddingApi('sample')).toEqual({
-      error,
-      tokenUsage: { cached: 10, total: 10, numRequests: 1 },
-    });
-    expect(await p.callEmbeddingApi('sample')).toMatchObject({ cached: false, embedding: [0.9] });
-    expect(http).toHaveBeenCalledTimes(3);
-  });
-
-  it('reports missing data on repeated requests without usage', async () => {
-    http.mockImplementation(async () => Response.json({ data: [{}] }));
-    const p = provider();
-    const error = {
-      error: expect.stringContaining('No embedding returned'),
-      tokenUsage: { numRequests: 1 },
-    };
-    expect(await p.callEmbeddingApi('sample')).toEqual(error);
-    expect(await p.callEmbeddingApi('sample')).toEqual(error);
-  });
+      // Reissue the same HTTP exchange without the provider's vector validation
+      // to populate the cache with a malformed success, as an older client could.
+      const [request] = http.mock.calls[0];
+      const stale = await fetchWithCache(
+        request.url,
+        {
+          method: request.method,
+          headers: request.headers,
+          body: await request.text(),
+        },
+        5000,
+      );
+      expect(stale).toMatchObject({ data: missing, cached: false });
+      expect(await p.callEmbeddingApi('sample')).toEqual({
+        error,
+        tokenUsage: { ...cachedUsage, numRequests: 1 },
+      });
+      expect(http).toHaveBeenCalledTimes(2);
+      expect(await p.callEmbeddingApi('sample')).toMatchObject({ cached: false, embedding: [0.9] });
+      expect(http).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('reports a failed HTTP exchange with zero tokens', async () => {
     http.mockResolvedValueOnce(new Response('broken gateway', { status: 400 }));

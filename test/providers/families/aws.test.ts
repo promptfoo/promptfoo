@@ -1,3 +1,5 @@
+import { devNull } from 'node:os';
+
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
@@ -33,6 +35,8 @@ beforeEach(() => {
       AWS_ACCESS_KEY_ID: 'key',
       AWS_SECRET_ACCESS_KEY: 'secret',
       AWS_EC2_METADATA_DISABLED: 'true',
+      AWS_CONFIG_FILE: devNull,
+      AWS_SHARED_CREDENTIALS_FILE: devNull,
     },
     { clearPrefixes: ['AWS_'] },
   );
