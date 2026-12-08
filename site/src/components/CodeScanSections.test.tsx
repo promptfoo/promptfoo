@@ -16,7 +16,6 @@ describe('shared code-scanning sections', () => {
     {
       name: 'code-scanning landing page',
       Page: CodeScanningPage,
-      eyebrow: 'LLM-SPECIFIC DETECTION',
       title: 'Find what other scanners miss',
       description: 'Purpose-built for AI security risks that general SAST tools overlook',
       otherTitle: 'Catch issues that other review tools miss',
@@ -24,7 +23,6 @@ describe('shared code-scanning sections', () => {
     {
       name: 'GitHub Action landing page',
       Page: GitHubActionPage,
-      eyebrow: 'LLM-specific vulnerabilities',
       title: 'Catch issues that other review tools miss',
       description:
         'Our scanner is laser-focused on the kinds of vulnerabilities that apps built on LLMs and agents are uniquely susceptible to.',
@@ -35,7 +33,6 @@ describe('shared code-scanning sections', () => {
 
     const title = screen.getByRole('heading', { level: 2, name: copy.title });
     const section = within(title.closest('section')!);
-    expect(section.getByText(copy.eyebrow)).toBeInTheDocument();
     expect(section.getByText(copy.description)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: copy.otherTitle })).not.toBeInTheDocument();
     expect(section.getAllByRole('heading', { level: 3 })).toHaveLength(6);
