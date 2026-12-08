@@ -51,10 +51,10 @@ function placeholder(runId: string) {
   return result('', runId, { num_turns: 0, terminal_reason: undefined });
 }
 
-async function run(notifications: unknown[], parent: string | null = null) {
+async function run(notifications: unknown[], parent: string | null = null, bashIds: string[] = []) {
   using _sdk = vi.spyOn(esm, 'importModule').mockResolvedValueOnce({
     async *query() {
-      for (const id of ['earlier', 'sh', 'sh2', 'later']) {
+      for (const id of bashIds) {
         yield* startTask('local_bash', id);
       }
       yield* startTask('local_workflow', 'wf', parent);
@@ -69,8 +69,17 @@ async function run(notifications: unknown[], parent: string | null = null) {
   return await withCacheEnabled(false, () => provider.callApi('Verify the sums'));
 }
 
+function runWithBashTasks(notifications: unknown[]) {
+  return run(notifications, null, ['earlier', 'sh', 'sh2', 'later']);
+}
+
+it('returns the answer and cost of a workflow launched on its own', async () => {
+  const response = await run([result('Verified', 'wf', { total_cost_usd: 0.03 })]);
+  expect(response).toMatchObject({ output: 'Verified', cost: 0.03 });
+});
+
 it('keeps the workflow answer and cost when a later batch completes', async () => {
-  const response = await run([
+  const response = await runWithBashTasks([
     result('Earlier build', 'earlier'),
     result('Verified', 'wf', { total_cost_usd: 0.03 }),
     placeholder('sh'),
@@ -81,7 +90,7 @@ it('keeps the workflow answer and cost when a later batch completes', async () =
 });
 
 it('takes the batch answer when the workflow finishes last', async () => {
-  const response = await run([
+  const response = await runWithBashTasks([
     placeholder('sh'),
     result('Verified', 'wf'),
     result('Later build', 'later'),
@@ -90,7 +99,7 @@ it('takes the batch answer when the workflow finishes last', async () => {
 });
 
 it('carries the workflow answer across placeholders in its own session', async () => {
-  const response = await run([
+  const response = await runWithBashTasks([
     placeholder('wf'),
     placeholder('sh'),
     result('Sub-agent summary', 'agent', { session_id: 'sub' }),
