@@ -348,6 +348,27 @@ describe('saved configs', () => {
     expect(result.targets).toBeUndefined();
     expect(result.commandLineOptions?.delay).toBeUndefined();
   });
+
+  it('fetches a saved eval and normalizes its nested legacy config', async () => {
+    const raw = 'Hello {{name}}';
+    const tests = [{ vars: { name: 'World' } }];
+    reply({
+      config: {
+        id: 'saved',
+        name: 'Greeting',
+        config: { providerIds: [providerId], prompts: [{ content: raw }], testCases: tests },
+      },
+    });
+    expect(await getEvalConfigFromCloud('saved')).toEqual({
+      description: 'Greeting',
+      metadata: { configId: 'saved' },
+      providers: [providerUrl],
+      prompts: [{ raw, label: raw }],
+      tests,
+    });
+    expect(sent()).toMatchObject({ method: 'GET', url: base + 'eval/configs/saved' });
+  });
+
   it('normalizes a flat config with a scalar provider and external sources', async () => {
     const options = { delay: 100, maxConcurrency: 2, verbose: true };
     reply({
