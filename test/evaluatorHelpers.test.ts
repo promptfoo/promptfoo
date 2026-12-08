@@ -593,7 +593,7 @@ describe('evaluatorHelpers', () => {
     it('should walk a sparse array without throwing on holes', () => {
       // A hole in a sparse array has no element; the walker must skip it instead
       // of destructuring `undefined` as a child tuple.
-      const sparse: VarValue[] = [undefined, '{{ name }}'];
+      const sparse: (VarValue | undefined)[] = [undefined, '{{ name }}'];
       delete sparse[2];
       sparse.push(undefined);
       const variables: Record<string, VarValue> = { name: 'John', sparse };
