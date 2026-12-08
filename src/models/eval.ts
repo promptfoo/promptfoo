@@ -864,7 +864,8 @@ export default class Eval {
 
   async getResultsCount(): Promise<number> {
     // Returns distinct test count (unique test cases) - used for UI display
-    return getCachedResultsCount(this.id);
+    const rows = this.oldResults?.table?.body;
+    return Array.isArray(rows) ? rows.length : getCachedResultsCount(this.id);
   }
 
   /**
@@ -1674,7 +1675,10 @@ export default class Eval {
         author,
         description: copyDescription,
         config: sanitizeTracingConfigForPersistence(newConfig),
-        results: {},
+        // The parent row stores the entire legacy summary, or duration metadata for newer runs.
+        results: this.persisted
+          ? sql`(SELECT ${evalsTable.results} FROM ${evalsTable} WHERE ${evalsTable.id} = ${this.id})`
+          : (this.oldResults ?? {}),
         prompts: newPrompts,
         vars: newVars,
         runtimeOptions: sanitizeRuntimeOptions(this.runtimeOptions),
