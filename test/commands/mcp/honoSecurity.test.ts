@@ -1,11 +1,65 @@
 import { Hono } from 'hono';
+import { except } from 'hono/combine';
 import { cors } from 'hono/cors';
+import { TrieRouter } from 'hono/router/trie-router';
 import { NONCE, secureHeaders } from 'hono/secure-headers';
 import { serveStatic } from 'hono/serve-static';
 import { ssgParams, toSSG } from 'hono/ssg';
+import { getPath } from 'hono/utils/url';
 import { describe, expect, it, vi } from 'vitest';
 
 describe('MCP Hono dependency security', () => {
+  it('does not mutate Object.prototype for an inherited method name', () => {
+    const router = new TrieRouter<string>();
+    router.add('GET', '/users/me', 'me');
+    router.add('GET', '/users/:id', 'id');
+    const originalParams = Object.getOwnPropertyDescriptor(Object.prototype, 'params');
+
+    try {
+      expect(router.match('__proto__', '/users/me')).toEqual([[]]);
+      expect(Object.getOwnPropertyDescriptor(Object.prototype, 'params')).toEqual(originalParams);
+      expect(router.match('GET', '/users/me')[0].map(([handler]) => handler)).toEqual(['me', 'id']);
+    } finally {
+      // Keep a failing regression probe from contaminating other tests.
+      if (originalParams) {
+        Object.defineProperty(Object.prototype, 'params', originalParams);
+      } else {
+        delete (Object.prototype as { params?: unknown }).params;
+      }
+    }
+  });
+
+  it.each([
+    ['/api/login', 200],
+    ['/api/health', 200],
+    ['/api/loginX', 401],
+    ['/api/xhealth', 401],
+    ['/api/admin', 401],
+  ])('only exempts a complete constrained-path alternative: %s', async (path, expectedStatus) => {
+    const app = new Hono();
+    app.use(
+      '/api/*',
+      except('/api/:name{login|health}', (context) => context.text('Unauthorized', 401)),
+    );
+    app.get('/api/:name', (context) => context.text('Public endpoint'));
+
+    const response = await app.request(path);
+
+    expect(response.status).toBe(expectedStatus);
+  });
+
+  it.each([
+    ['/public/admin/secret', '/public/admin/secret'],
+    ['/a:b/admin/secret', '/a:b/admin/secret'],
+    ['/public/admin?name=reader#section', '/public/admin'],
+    ['/public/%61dmin', '/public/admin'],
+    ['/', '/'],
+    ['https://example.com/public/admin', '/public/admin'],
+  ])('preserves the first path segment in request URL %s', (url, expectedPath) => {
+    // Bun can provide a path-only request URL when the Host header is unusable.
+    expect(getPath({ url } as Request)).toBe(expectedPath);
+  });
+
   it('does not bypass static-path authorization through a second URI decode', async () => {
     const app = new Hono();
     const getContent = vi.fn(async () => 'static file contents');
