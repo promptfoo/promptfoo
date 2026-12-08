@@ -1,221 +1,125 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearCache } from '../../src/cache';
 import { loadApiProvider } from '../../src/providers';
+import { fetchWithRetries } from '../../src/util/fetch';
 import { ProviderOptionsSchema } from '../../src/validators/providers';
 import { mockProcessEnv } from '../util/utils';
 
-function getApiKey(provider: Awaited<ReturnType<typeof loadApiProvider>>): string | undefined {
-  return (provider as typeof provider & { getApiKey(): string | undefined }).getApiKey();
+vi.mock('../../src/util/fetch');
+const processUrl = 'https://process.example';
+const suiteUrl = 'https://suite.example/';
+const scopedUrl = 'https://provider.example/';
+const configured = 'https://config.example/v2/';
+const fetch = vi.mocked(fetchWithRetries);
+
+let restoreEnv: () => void;
+beforeEach(() => {
+  restoreEnv = mockProcessEnv({
+    F5_API_BASE_URL: processUrl,
+    ENVOY_API_BASE_URL: processUrl,
+    CDP_DOMAIN: 'process.example',
+    CUSTOM_KEY: 'custom-key',
+    OPENAI_API_KEY: 'unrelated-key',
+  });
+  fetch
+    .mockReset()
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'ok' } }] }));
+});
+afterEach(async () => {
+  await clearCache();
+  vi.unstubAllEnvs();
+  restoreEnv();
+});
+
+async function request(path: string, options: unknown, suiteEnv?: Record<string, string>) {
+  const provider = await loadApiProvider(path, {
+    options: ProviderOptionsSchema.parse(options),
+    env: suiteEnv,
+  });
+  await provider.callApi('Hi');
+  const [url, init] = fetch.mock.calls[0];
+  return { url, authorization: new Headers(init?.headers).get('authorization') };
 }
 
-describe('gateway provider config handling', () => {
-  let restoreEnv: () => void;
+describe('gateway URLs and credentials after validation and loading', () => {
+  const f5 = { F5_API_BASE_URL: scopedUrl, F5_API_KEY: 'f5-key' };
+  const envoy = { ENVOY_API_BASE_URL: scopedUrl, ENVOY_API_KEY: 'envoy-key' };
+  const cdp = { CDP_DOMAIN: 'provider.example', CDP_TOKEN: 'cdp-key' };
+  const jfrog = { QWAK_TOKEN: 'jfrog-key' };
+  const lite = { LITELLM_API_BASE: scopedUrl, LITELLM_API_KEY: 'lite-key' };
+  const suite = { F5_API_BASE_URL: suiteUrl, ENVOY_API_BASE_URL: suiteUrl };
 
-  beforeEach(() => {
-    restoreEnv = mockProcessEnv({
-      F5_API_BASE_URL: undefined,
-      ENVOY_API_BASE_URL: undefined,
-      CDP_DOMAIN: undefined,
+  it.each([
+    ['f5:/model', f5, {}, 'https://provider.example/model', 'f5-key'],
+    [
+      'envoy:model',
+      envoy,
+      { apiKeyEnvar: 'ENVOY_API_KEY' },
+      'https://provider.example/v1',
+      'envoy-key',
+    ],
+    [
+      'cloudera:model',
+      cdp,
+      {},
+      'https://provider.example/namespaces/serving-default/endpoints/model/v1',
+      'cdp-key',
+    ],
+    ['jfrog:model', jfrog, { baseUrl: scopedUrl }, 'https://provider.example/model', 'jfrog-key'],
+    ['litellm:model', lite, {}, 'https://provider.example', 'lite-key'],
+  ] as const)('uses scoped settings for %s', async (path, env, config, base, key) => {
+    expect(await request(path, { config, env }, suite)).toEqual({
+      url: base + '/chat/completions',
+      authorization: 'Bearer ' + key,
     });
   });
 
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    restoreEnv();
-  });
-
-  describe('f5', () => {
-    it('appends the gateway path from the provider ID to the configured origin', async () => {
-      const provider = await loadApiProvider('f5:path-name', {
-        options: { config: { apiBaseUrl: 'https://gw.example.com', apiKey: 'k' } },
-      });
-      expect(provider).toHaveProperty('config.apiBaseUrl', 'https://gw.example.com/path-name');
-    });
-
-    it('trims trailing slashes instead of producing a double slash', async () => {
-      const provider = await loadApiProvider('f5:path-name', {
-        options: { config: { apiBaseUrl: 'https://gw.example.com/', apiKey: 'k' } },
-      });
-      expect(provider).toHaveProperty('config.apiBaseUrl', 'https://gw.example.com/path-name');
-    });
-
-    it('throws a clear error instead of requesting "undefined/<path>"', async () => {
-      await expect(
-        loadApiProvider('f5:path-name', { options: { config: { apiKey: 'k' } } }),
-      ).rejects.toThrow(/F5 provider requires a gateway URL/);
-    });
-
-    it('falls back to F5_API_BASE_URL', async () => {
-      vi.stubEnv('F5_API_BASE_URL', 'https://env-gw.example.com');
-      const provider = await loadApiProvider('f5:path-name', {
-        options: { config: { apiKey: 'k' } },
-      });
-      expect(provider).toHaveProperty('config.apiBaseUrl', 'https://env-gw.example.com/path-name');
-    });
-
-    it('preserves scoped URL and credentials through config validation', async () => {
-      vi.stubEnv('F5_API_BASE_URL', 'https://process.example.com');
-      const options = ProviderOptionsSchema.parse({
-        env: { F5_API_BASE_URL: 'https://provider.example.com/', F5_API_KEY: 'provider-key' },
-      });
-      const provider = await loadApiProvider('f5:path-name', {
-        options,
-        env: { F5_API_BASE_URL: 'https://suite.example.com' },
-      });
-      expect(provider).toHaveProperty(
-        'config.apiBaseUrl',
-        'https://provider.example.com/path-name',
-      );
-      expect(getApiKey(provider)).toBe('provider-key');
-
-      const configured = await loadApiProvider('f5:path-name', {
-        options: { ...options, config: { apiBaseUrl: 'https://config.example.com' } },
-      });
-      expect(configured).toHaveProperty(
-        'config.apiBaseUrl',
-        'https://config.example.com/path-name',
-      );
-    });
-
-    it('uses the suite URL before the process URL', async () => {
-      vi.stubEnv('F5_API_BASE_URL', 'https://process.example.com');
-      const provider = await loadApiProvider('f5:/path-name', {
-        env: { F5_API_BASE_URL: 'https://suite.example.com/' },
-      });
-      expect(provider).toHaveProperty('config.apiBaseUrl', 'https://suite.example.com/path-name');
-    });
-
-    it('honors an explicit apiKeyEnvar', async () => {
-      const provider = await loadApiProvider('f5:path-name', {
-        options: {
-          config: { apiBaseUrl: 'https://gw.example.com', apiKeyEnvar: 'MY_GATEWAY_KEY' },
-        },
-      });
-      expect(provider).toHaveProperty('config.apiKeyEnvar', 'MY_GATEWAY_KEY');
-    });
-
-    it('defaults apiKeyEnvar to F5_API_KEY', async () => {
-      const provider = await loadApiProvider('f5:path-name', {
-        options: { config: { apiBaseUrl: 'https://gw.example.com', apiKey: 'k' } },
-      });
-      expect(provider).toHaveProperty('config.apiKeyEnvar', 'F5_API_KEY');
+  it.each([
+    ['f5:model', f5, 'https://config.example/v2/model'],
+    ['cloudera:model', cdp, 'https://config.example/v2'],
+    ['jfrog:model', jfrog, 'https://config.example/v2'],
+    ['envoy:model', envoy, 'https://config.example/v2'],
+  ] as const)('uses config overrides for %s', async (path, env, base) => {
+    expect(
+      await request(
+        path,
+        { config: { apiBaseUrl: configured, apiKeyEnvar: 'CUSTOM_KEY' }, env },
+        suite,
+      ),
+    ).toEqual({
+      url: base + '/chat/completions',
+      authorization: 'Bearer custom-key',
     });
   });
 
-  describe('cloudera', () => {
-    it('honors an explicit apiBaseUrl instead of rebuilding it from domain/namespace', async () => {
-      const provider = await loadApiProvider('cloudera:my-model', {
-        options: {
-          config: { apiBaseUrl: 'https://proxy.example.com/v1', domain: 'ignored.example.com' },
-        },
-      });
-      expect(provider).toHaveProperty('config.apiBaseUrl', 'https://proxy.example.com/v1');
+  it('assembles a Cloudera endpoint from explicit domain, namespace and endpoint', async () => {
+    const result = await request('cloudera:model', {
+      config: { domain: 'config.example', namespace: 'team', endpoint: 'deployment' },
+      env: cdp,
     });
-
-    it('honors an explicit apiKeyEnvar', async () => {
-      const provider = await loadApiProvider('cloudera:my-model', {
-        options: { config: { domain: 'd.example.com', apiKeyEnvar: 'MY_CDP_TOKEN' } },
-      });
-      expect(provider).toHaveProperty('config.apiKeyEnvar', 'MY_CDP_TOKEN');
-    });
-
-    it('still derives the default URL from domain/namespace/endpoint', async () => {
-      const provider = await loadApiProvider('cloudera:my-model', {
-        options: { config: { domain: 'd.example.com' } },
-      });
-      expect(provider).toHaveProperty(
-        'config.apiBaseUrl',
-        'https://d.example.com/namespaces/serving-default/endpoints/my-model/v1',
-      );
-      expect(provider).toHaveProperty('config.apiKeyEnvar', 'CDP_TOKEN');
-    });
-
-    it('reads a scoped domain and token after config validation', async () => {
-      vi.stubEnv('CDP_DOMAIN', 'process.example.com');
-      const options = ProviderOptionsSchema.parse({
-        env: { CDP_DOMAIN: 'provider.example.com', CDP_TOKEN: 'cloudera-key' },
-      });
-      const provider = await loadApiProvider('cloudera:my-model', { options });
-      expect(provider).toHaveProperty(
-        'config.apiBaseUrl',
-        'https://provider.example.com/namespaces/serving-default/endpoints/my-model/v1',
-      );
-      expect(getApiKey(provider)).toBe('cloudera-key');
-    });
+    expect(result.url).toBe(
+      'https://config.example/namespaces/team/endpoints/deployment/v1/chat/completions',
+    );
   });
 
-  describe('jfrog', () => {
-    it('honors an explicit apiBaseUrl', async () => {
-      const provider = await loadApiProvider('jfrog:my-model', {
-        options: { config: { apiBaseUrl: 'https://proxy.example.com/v1/my-model' } },
-      });
-      expect(provider).toHaveProperty('config.apiBaseUrl', 'https://proxy.example.com/v1/my-model');
-    });
-
-    it('appends the model name to baseUrl and trims trailing slashes', async () => {
-      const provider = await loadApiProvider('jfrog:my-model', {
-        options: { config: { baseUrl: 'https://host.example.com/v1/' } },
-      });
-      expect(provider).toHaveProperty('config.apiBaseUrl', 'https://host.example.com/v1/my-model');
-    });
-
-    it('honors an explicit apiKeyEnvar', async () => {
-      const provider = await loadApiProvider('jfrog:my-model', {
-        options: { config: { apiKeyEnvar: 'MY_QWAK_TOKEN' } },
-      });
-      expect(provider).toHaveProperty('config.apiKeyEnvar', 'MY_QWAK_TOKEN');
-    });
-
-    it('preserves its scoped default credential through config validation', async () => {
-      const options = ProviderOptionsSchema.parse({ env: { QWAK_TOKEN: 'jfrog-key' } });
-      const provider = await loadApiProvider('jfrog:my-model', { options });
-      expect(getApiKey(provider)).toBe('jfrog-key');
-    });
+  it.each([
+    ['f5:model', undefined, 'https://process.example/model'],
+    ['f5:/model', suite, 'https://suite.example/model'],
+    ['envoy:model', undefined, 'https://process.example/v1'],
+  ] as const)('inherits the gateway URL for %s (%s)', async (path, env, base) => {
+    const result = await request(path, { config: { apiKey: 'test' } }, env);
+    expect(result.url).toBe(base + '/chat/completions');
   });
 
-  describe('envoy', () => {
-    it('prefers a scoped URL and preserves a scoped credential through config validation', async () => {
-      vi.stubEnv('ENVOY_API_BASE_URL', 'https://process.example.com');
-      const options = ProviderOptionsSchema.parse({
-        config: { apiKeyEnvar: 'ENVOY_API_KEY' },
-        env: { ENVOY_API_BASE_URL: 'https://provider.example.com', ENVOY_API_KEY: 'envoy-key' },
-      });
-      const provider = await loadApiProvider('envoy:my-model', {
-        options,
-        env: { ENVOY_API_BASE_URL: 'https://suite.example.com' },
-      });
-      expect(provider).toHaveProperty('config.apiBaseUrl', 'https://provider.example.com/v1');
-      expect(getApiKey(provider)).toBe('envoy-key');
-
-      const configured = await loadApiProvider('envoy:my-model', {
-        options: { ...options, config: { apiBaseUrl: 'https://config.example.com/v1/' } },
-      });
-      expect(configured).toHaveProperty('config.apiBaseUrl', 'https://config.example.com/v1/');
-    });
-
-    it('still accepts the process environment', async () => {
-      vi.stubEnv('ENVOY_API_BASE_URL', 'https://from-process-env');
-      const provider = await loadApiProvider('envoy:my-model', {
-        options: { config: { apiKey: 'k' } },
-      });
-      expect(provider).toHaveProperty('config.apiBaseUrl', 'https://from-process-env/v1');
-    });
+  it('rejects F5 without a gateway before dispatch', async () => {
+    vi.stubEnv('F5_API_BASE_URL', undefined);
+    await expect(
+      loadApiProvider('f5:model', { options: { config: { apiKey: 'key' } } }),
+    ).rejects.toThrow('F5 provider requires a gateway URL');
   });
+});
 
-  describe('litellm', () => {
-    it('preserves its scoped URL and credential through config validation', async () => {
-      const options = ProviderOptionsSchema.parse({
-        env: { LITELLM_API_BASE: 'https://proxy.example.com', LITELLM_API_KEY: 'litellm-key' },
-      });
-      const provider = await loadApiProvider('litellm:my-model', { options });
-      expect(provider).toHaveProperty('config.apiBaseUrl', 'https://proxy.example.com');
-      expect(getApiKey(provider)).toBe('litellm-key');
-    });
-  });
-
-  describe('llama', () => {
-    it('keeps colons in the model name', async () => {
-      const provider = await loadApiProvider('llama:llama3:8b');
-      expect(provider.id()).toContain('llama3:8b');
-    });
-  });
+it('keeps colons in the llama model name', async () => {
+  const provider = await loadApiProvider('llama:llama3:8b');
+  expect(provider.id()).toContain('llama3:8b');
 });
