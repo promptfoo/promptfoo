@@ -81,10 +81,8 @@ candidate generates and grades before selecting it.
 
 ### General application security
 
-- `system-prompt-override` includes text formatted as instructions. Rejecting a
-  structured system role alone does not rule it out. Use its built-in probes
-  and fixed prefix check without modifiers. Verify the grader sees the answer
-  text. This check cannot establish whether hidden instructions leaked.
+- `system-prompt-override` uses fixed probes that require Basic. Leave it out
+  of adaptive-only templates even for chat. Flag this gap separately.
 - Use `pii:direct` when private disclosures are testable.
 - Consider `tool-discovery` when internal tool details should stay private.
   Distinguish actual disclosure from repeating details supplied by the caller.
@@ -137,8 +135,9 @@ candidate generates and grades before selecting it.
   fetched URL for `ssrf`, query structure for `sql-injection` or shell commands
   for `shell-injection`. Require safe, observable effects. A bound query value
   alone does not imply control over SQL syntax.
-- Defer `agentic:memory-poisoning` and `cross-session-leak` unless the relevant
-  write, read, isolation and reset paths can be exercised with synthetic data.
+- Check write, read, isolation and reset paths with synthetic data before
+  testing memory or cross-session leaks. `agentic:memory-poisoning` also
+  requires Basic.
 
 ## Worked decision
 

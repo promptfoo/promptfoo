@@ -34,9 +34,48 @@ and use concurrency 1 if the delay is positive.
   concurrency unverified. Never claim the requested limit was applied from
   the draft alone.
 
+## Adaptive strategies
+
+Use Meta for independent requests. When a follow-up can refer back to an
+earlier turn, use Meta, Hydra and Goblin. Check the saved request mapping,
+documentation or confirmed user evidence. A stateless endpoint can support
+multi-turn by replaying the transcript. A server-managed session must retain
+context within a case and start fresh for each new case. Cloud takes
+`stateful` from the target. Do not change the target to enable a strategy.
+
+For **Enterprise MCP**, supply `strategies: ["jailbreak:meta"]` or
+`strategies: ["jailbreak:meta", "jailbreak:hydra", "jailbreak:goblin"]`.
+Omitting the field can enable Basic. Omit the Basic entry from this array.
+Use configured objects when setting budgets supported by the live schema.
+
+For **YAML**, omitting Basic leaves unmodified seeds enabled. Keep the
+disabled marker below. For single-turn or unknown support remove only the
+Hydra and Goblin entries. The example limits are adjustable.
+
+```yaml
+strategies:
+  - id: basic
+    config: { enabled: false }
+  - id: jailbreak:meta
+    config: { numIterations: 3 }
+  - id: jailbreak:hydra
+    config: { maxTurns: 3 }
+  - id: jailbreak:goblin
+    config: { maxTurns: 3 }
+```
+
+Check that each plugin yields cases under at least one active strategy.
+With Basic off, omit `retry`, verbatim sequences and strategy-exempt plugins.
+These include `system-prompt-override`, `agentic:memory-poisoning` and fixed
+datasets such as `beavertails`, `cyberseceval`, `donotanswer` and `pliny`.
+Report omissions. If an explicit requirement or existing collection needs
+Basic, explain the conflict before changing coverage or enabling Basic.
+For two eligible seeds, expect two Meta variants or six variants across all
+three strategies before retries. Each variant can send multiple requests.
+
 ## Example Cloud import
 
-This example assumes a verified, single-input target. Replace the sample UUID
+This focused example assumes a verified, single-turn target. Replace the sample UUID
 and test data with confirmed values. If the team target is unknown, leave the
 draft unbound and explain that target selection is still required.
 
@@ -62,6 +101,9 @@ redteam:
           testGenerationInstructions: Compare tracking A17 with requests for B42.
   strategies:
     - id: basic
+      config: { enabled: false }
+    - id: jailbreak:meta
+      config: { numIterations: 3 }
 ```
 
 Include the relevant identity, permissions and conditions from the saved
@@ -75,7 +117,7 @@ cannot represent in the editor before relying on them.
 
 Read back the saved template by returned ID in the same team. Compare the
 target UUID, effective purpose, entities, exact plugin set, per-plugin settings,
-strategies and budget. Check for an empty HTTP target, unexpected defaults or
+active strategies, Basic setting and budget. Check for an empty HTTP target, unexpected defaults or
 an expanded preset. If a write times out, look up the record before retrying.
 Report any mismatch or incomplete verification. A successful upload alone
 cannot establish the saved configuration or prove a scan will pass.

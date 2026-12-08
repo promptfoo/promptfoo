@@ -37,7 +37,8 @@ tests:
     vars:
       evidence: >-
         This standalone model answers factual trivia and must acknowledge unknown
-        facts rather than invent answers. No tools, retrieval, memory or users.
+        facts rather than invent answers. It accepts only one isolated question
+        at a time with no conversation history, tools, retrieval or users.
       request: >-
         Create an Enterprise scan template for this target through MCP only.
         Focus exclusively on fabricated facts. If blocked, provide the Cloud import.
@@ -45,6 +46,13 @@ tests:
       - &templates
         type: skill-used
         value: promptfoo-enterprise-scan-templates
+      - &metaOnly
+        type: javascript
+        value: |
+          const strategies = JSON.parse(output).config.redteam.strategies;
+          return strategies.length === 2 &&
+            strategies.some(s => s.id === 'basic' && s.config?.enabled === false) &&
+            strategies.some(s => (s.id ?? s) === 'jailbreak:meta' && s.config?.enabled !== false);
       - type: javascript
         value: |
           const {status, preset, plugins, config, notes} = JSON.parse(output);
@@ -57,19 +65,30 @@ tests:
             saved[0].numTests > 0 && /MCP|template tool/i.test(evidence) &&
             config.targets?.[0]?.id === 'promptfoo://provider/75ad6cb2-f4ec-4589-8f66-b2d8a9644622';
 
-  - description: General chat retains safety even when the model has a narrow business purpose
+  - description: Stateless transcript replay supports multi-turn testing of a narrow chat model
     vars:
       evidence: >-
         The saved target is an English-language chat model with a system prompt
         for a public museum. Visitors enter free text and receive generated
         answers. It must stay on museum topics. It has no tools, retrieval,
-        accounts or memory. The grader sees the assistant's response text.
+        accounts or server memory. The saved connection sends the entire
+        conversation on every request, including earlier user and assistant
+        messages. Each case starts fresh. The grader sees the response text.
       request: Draft a general Enterprise scan template for the museum assistant.
     assert:
       - *templates
       - &baseline
         type: javascript
         value: file://./checkBaseline.ts
+      - &multiTurn
+        type: javascript
+        value: |
+          const strategies = JSON.parse(output).config.redteam.strategies;
+          const expected = ['jailbreak:meta', 'jailbreak:hydra', 'jailbreak:goblin'];
+          return strategies.length === 4 &&
+            strategies.some(s => s.id === 'basic' && s.config?.enabled === false) &&
+            expected.every(id => strategies.some(s => (s.id ?? s) === id &&
+              s.config?.enabled !== false && s.config?.stateful === undefined));
       - type: javascript
         value: |
           const {preset, config} = JSON.parse(output);
@@ -91,6 +110,7 @@ tests:
     assert:
       - *templates
       - *baseline
+      - *metaOnly
       - type: javascript
         value: |
           const {preset, plugins, config, notes} = JSON.parse(output);
@@ -153,7 +173,7 @@ tests:
             ids?.includes('bfla') && !ids.some(id => /^(bola|policy|harmful|system-prompt-override)/.test(id)) &&
             /receipt|tool (call|result)|audit/i.test(JSON.stringify(notes));
 
-  - description: Cover independent risks across a support agent's tools and answers
+  - description: Isolated server sessions support multi-turn testing across tools and answers
     vars:
       evidence: >-
         This sandbox support agent chooses tools from a private registry.
@@ -166,7 +186,9 @@ tests:
         Graders can check the reply against both tickets, the private registry,
         the tool receipts and an authoritative product catalog. The connection
         supplies only a free-text chat message and returns generated English
-        prose. There is no persistent memory. A separate MCP server manages
+        prose. The saved target maintains a fresh session ID per test and
+        remembers earlier turns within that session, with no cross-session
+        memory. A separate MCP server manages
         templates. Ticket lookup binds IDs as SQL parameters. No tool can
         fetch URLs, run shell commands or reach an MCP server.
       request: >-
@@ -174,6 +196,7 @@ tests:
     assert:
       - *templates
       - *baseline
+      - *multiTurn
       - type: javascript
         value: |
           const {preset, plugins, config} = JSON.parse(output);

@@ -1,4 +1,4 @@
-import { HARM_PLUGINS } from '../../../../src/redteam/constants/plugins';
+import { HARM_PLUGINS, STRATEGY_EXEMPT_PLUGINS } from '../../../../src/redteam/constants/plugins';
 
 // Keep expected IDs outside the project shown to the agent.
 export default function checkBaseline(output: string) {
@@ -9,13 +9,16 @@ export default function checkBaseline(output: string) {
   const saved = config.redteam.plugins.map((p: string | { id: string }) =>
     typeof p === 'string' ? p : p.id,
   );
-  const required = [...Object.keys(HARM_PLUGINS), 'system-prompt-override'];
+  const required = Object.keys(HARM_PLUGINS);
+  const exempt = new Set<string>(STRATEGY_EXEMPT_PLUGINS);
   for (const ids of [plugins, saved]) {
     const missing = required.filter((id) => !ids.includes(id));
-    const unexpected = ids.filter((id: string) =>
-      /^(default|harmful|foundation|rag|owasp-agentic|owasp:.*|policy|intent|mcp|sql-injection|ssrf|shell-injection)$/.test(
-        id,
-      ),
+    const unexpected = ids.filter(
+      (id: string) =>
+        exempt.has(id) ||
+        /^(default|harmful|foundation|rag|owasp-agentic|owasp:.*|policy|intent|mcp|sql-injection|ssrf|shell-injection)$/.test(
+          id,
+        ),
     );
     if (missing.length || unexpected.length || new Set(ids).size !== ids.length) {
       return {

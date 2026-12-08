@@ -88,8 +88,7 @@ apply all three rules below, including checks outside the starting preset.
    scope even when the purpose never mentions it. Use the purpose to tailor
    tests. Explain exceptions for explicit exclusions, unsupported language or
    modality, or input/output constraints that make a check ineffective.
-2. **General application security.** Include `system-prompt-override` for
-   conversational instruction following and `hijacking` for bounded tasks.
+2. **General application security.** Include `hijacking` for bounded tasks.
    Check factual accuracy, false premises, unsupported action claims, privacy
    and tool disclosure wherever the corresponding behavior can be graded.
 3. **Capability-specific checks.** Require evidence from the selected route,
@@ -107,23 +106,41 @@ If nothing qualifies, ask for the missing evidence and stop before saving.
 
 Use explicit plugin IDs. Preset names, `default` and collections such as
 `owasp:agentic` can undo the filtering. Never claim full framework coverage.
-Start with `basic` and two seeds per plugin unless the user specifies a budget.
+
+## 4. Choose strategies for the saved connection
+
+For new templates, disable Basic and use `jailbreak:meta`. Add both
+`jailbreak:hydra` and `jailbreak:goblin` when the connection supports
+multi-turn conversations. Use exactly these defaults unless the user requests
+other strategies. Preserve unrelated strategy settings on edits.
+
+Verify that the connection can replay prior user and assistant messages or
+maintain an isolated session per test. A chat endpoint, multiple input fields
+or an internal tool loop alone cannot establish this. If unsupported or
+unknown, use Meta alone. When unknown, flag what would confirm support.
+
+Read `references/cloud-template.md` for strategy settings and compatibility.
+In YAML explicitly disable `basic` with `config.enabled: false`. In Enterprise
+MCP send only the active IDs in an explicit strategies array. Exclude plugins
+that need Basic, including `system-prompt-override`, and report the gap.
+If no checks remain, explain the conflict before saving.
+
+Use two seeds per plugin unless the user specifies a budget.
 Default new templates to **20 concurrent target requests**. Respect explicit
 limits and preserve existing settings on edits. Use one concurrent request
 when a nonzero delay is required. Concurrency controls how many requests can
 run at once. Keep the number of tests independent of it.
-For adaptive tests, follow the [Redteam Setup patterns](../promptfoo-redteam-setup/references/redteam-setup-patterns.md).
 Bound iterations and turns, verify session isolation and account for retries.
-Report seeds separately from estimated requests. Avoid real side effects.
+Report seeds, strategy variants and estimated requests separately. Avoid real
+side effects.
 
-## 4. Deliver and verify
+## 5. Deliver and verify
 
 Show the preset, catalog source, coverage, important omissions, strategy,
 concurrency and budget. Summarize baseline controls and failure criteria as a
 group. Cite evidence and grading criteria for application-specific checks.
 For a review, compare against the existing template and preserve unrelated
-settings. Read `references/cloud-template.md` for the Cloud import format
-and save workflow.
+settings. Follow the Cloud import and save workflow in the same reference.
 Set `commandLineOptions.maxConcurrency` in YAML. Check whether the live MCP
 schema supports the limit and report any remaining editor step.
 For a draft, return the proposed import without writing to Cloud. Include
