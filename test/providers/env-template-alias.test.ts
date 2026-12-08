@@ -1,236 +1,219 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { InvokeEndpointCommand, SageMakerRuntimeClient } from '@aws-sdk/client-sagemaker-runtime';
+import { aroundEach, expect, it, onTestFinished, vi } from 'vitest';
+import cliState from '../../src/cliState';
 import { getEnvOverridesProvider, setEnvOverridesProvider } from '../../src/envOverrides';
 import { loadApiProvider } from '../../src/providers/index';
-import { getProviderFromCloud } from '../../src/util/cloud';
-import { mockProcessEnv } from '../util/utils';
+import { withCloudProviderResolver } from '../../src/util/cloud';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
 
-vi.mock('../../src/util/cloud', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/util/cloud')>()),
-  getProviderFromCloud: vi.fn(),
-}));
-let restore: () => void;
-beforeEach(() => {
-  restore = mockProcessEnv({ HF_TOKEN: undefined, HF_API_TOKEN: undefined });
-  vi.mocked(getProviderFromCloud).mockReset();
-});
-afterEach(() => {
-  restore();
-  vi.restoreAllMocks();
-});
+import type { ApiProvider, ProviderOptions } from '../../src/types/providers';
 
-const config = {
-  id: 'huggingface:chat:fixture-model',
-  env: { HF_TOKEN: 'named-template-token' },
-  config: { apiKey: '{{env.HF_TOKEN}}' },
-};
-const explicit = (provider: object) => Reflect.get(provider, 'getApiKey').call(provider);
+vi.mock('../../src/telemetry', () => ({ default: { record: vi.fn() } }));
 
-describe('explicit environment templates across credential aliases', () => {
-  it('retains named suite values for inline explicit config and labels', async () => {
-    const provider = await loadApiProvider(config.id, {
-      env: config.env,
-      options: {
-        config: config.config,
-        label: '{{env.HF_TOKEN}}',
-        env: { HF_API_TOKEN: 'implicit-provider-token' },
-      },
-    });
-    expect(explicit(provider)).toBe('named-template-token');
-    expect(provider.label).toBe('named-template-token');
+const send = mockHttp('HF_');
+aroundEach(withoutCache);
+const cloud = 'promptfoo://provider/00000000-0000-0000-0000-000000000001';
+const sources = ['file', 'cloud'] as const;
+type Saved = ProviderOptions & { id: string };
+
+function file(config: Saved) {
+  const directory = createTempDir();
+  onTestFinished(() => removeTempDir(directory));
+  const name = path.join(directory, 'provider.json');
+  fs.writeFileSync(name, JSON.stringify(config));
+  return 'file://' + name;
+}
+
+function load(
+  source: 'file' | 'cloud',
+  config: Saved,
+  context?: Parameters<typeof loadApiProvider>[1],
+) {
+  return source === 'cloud'
+    ? withCloudProviderResolver(
+        () => config,
+        () => loadApiProvider(cloud, context),
+      )
+    : loadApiProvider(file(config), context);
+}
+
+async function request(provider: ApiProvider) {
+  send.mockClear();
+  await provider.callApi('hello');
+  expect(send).toHaveBeenCalledOnce();
+  return send.mock.calls[0][0];
+}
+async function bearer(provider: ApiProvider) {
+  return (await request(provider)).headers.get('authorization');
+}
+
+const id = 'huggingface:chat:fixture-model';
+const saved = { id, env: { HF_TOKEN: 'named-token' } };
+const template = { apiKey: '{{env.HF_TOKEN}}' };
+const local = { env: { HF_API_TOKEN: 'implicit-token' } };
+
+it('renders inline labels and credentials from the named suite value despite the provider alias', async () => {
+  const provider = await loadApiProvider(id, {
+    env: saved.env,
+    options: { config: template, label: template.apiKey, ...local },
   });
-  it('retains named file values for explicit config before implicit alias precedence', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-env-template-'));
-    const file = path.join(dir, 'provider.json');
-    fs.writeFileSync(file, JSON.stringify(config));
-    try {
-      const provider = await loadApiProvider(`file://${file}`, {
-        options: { env: { HF_API_TOKEN: 'implicit-provider-token' } },
-      });
-      expect(explicit(provider)).toBe('named-template-token');
-      const implicitConfig = { ...config, config: {} };
-      fs.writeFileSync(file, JSON.stringify(implicitConfig));
-      const implicit = await loadApiProvider(`file://${file}`, {
-        options: { env: { HF_API_TOKEN: 'implicit-provider-token' } },
-      });
-      expect(explicit(implicit)).toBe('implicit-provider-token');
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-  it('retains named cloud values for explicit config before implicit alias precedence', async () => {
-    vi.mocked(getProviderFromCloud).mockResolvedValue(config);
-    const provider = await loadApiProvider(
-      'promptfoo://provider/00000000-0000-0000-0000-000000000001',
-      { options: { env: { HF_API_TOKEN: 'implicit-provider-token' } } },
+  expect(provider.label).toBe('named-token');
+  expect(await bearer(provider)).toBe('Bearer named-token');
+});
+
+it.each(sources)(
+  'uses the caller alias unless %s config names a credential in a template',
+  async (source) => {
+    const context = { options: local };
+    expect(await bearer(await load(source, saved, context))).toBe('Bearer implicit-token');
+    expect(await bearer(await load(source, { ...saved, config: template }, context))).toBe(
+      'Bearer named-token',
     );
-    expect(explicit(provider)).toBe('named-template-token');
+  },
+);
+
+it.each([
+  ['replicate:owner/model', 'REPLICATE_API_KEY', 'REPLICATE_API_TOKEN'],
+  ['nscale:image:model', 'NSCALE_SERVICE_TOKEN', 'NSCALE_API_KEY'],
+])(
+  'prefers the native alias in a %s file to the inherited suite credential',
+  async (id, first, second) => {
+    const route = file({ id, env: { [second]: 'file-key' } });
+    const provider = await cliState.withEnv({ [first]: 'suite-key' }, () => loadApiProvider(route));
+    expect(await bearer(provider)).toBe('Bearer file-key');
+  },
+);
+
+it.each(sources)('uses the caller alias for Vertex Express with a %s key', async (source) => {
+  const provider = await load(
+    source,
+    {
+      id: 'google:gemini-2.5-flash-image',
+      config: { vertexai: true },
+      env: { VERTEX_API_KEY: 'referenced-key' },
+    },
+    { options: { env: { GOOGLE_API_KEY: 'caller-key' } } },
+  );
+  const req = await request(provider);
+  expect(new URL(req.url).host).toBe('aiplatform.googleapis.com');
+  expect(req.headers.get('x-goog-api-key')).toBe('caller-key');
+});
+
+const named = {
+  config: { apiKeyEnvar: '{{env.OPENAI_ORGANIZATION}}' },
+  env: { NSCALE_SERVICE_TOKEN: 'implicit-token', OPENAI_ORGANIZATION: 'NSCALE_API_KEY' },
+};
+const suite = { env: { NSCALE_API_KEY: 'suite-key' } };
+
+it.each(sources)(
+  'selects a suite credential by templated name in a %s image provider',
+  async (source) => {
+    mockProcessEnv({ NSCALE_API_KEY: 'host-key' });
+    const provider = await load(source, { id: 'nscale:image:model', ...named }, suite);
+    expect(await bearer(provider)).toBe('Bearer suite-key');
+  },
+);
+
+it('retains the same selected credential inline and through a templated nested file', async () => {
+  const id = 'nscale:chat:model';
+  const inner = file({ id, ...named });
+  const outer = file({ id: '{{ env.OPENAI_API_BASE_URL }}' });
+  mockProcessEnv({ NSCALE_API_KEY: 'host-key', OPENAI_API_BASE_URL: inner });
+  expect(await bearer(await loadApiProvider(id, { ...suite, options: named }))).toBe(
+    'Bearer suite-key',
+  );
+  expect(await bearer(await loadApiProvider(outer, suite))).toBe('Bearer suite-key');
+});
+
+it.each(['PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS', 'PROMPTFOO_DISABLE_TEMPLATING'])(
+  'applies the caller %s flag before rendering the cloud credential',
+  async (flag) => {
+    mockProcessEnv({ FIXTURE_MARKER: 'shell-fixture' });
+    const config = { apiKey: '{{env.FIXTURE_MARKER}}' };
+    const provider = await load('cloud', { id, config }, { options: { env: { [flag]: 'true' } } });
+    expect(await bearer(provider)).toBe('Bearer {{env.FIXTURE_MARKER}}');
+  },
+);
+
+it.each(sources)('renders %s credentials and labels once', async (source) => {
+  const provider = await load(source, {
+    id,
+    label: '{{env.FIXTURE_MARKER}}',
+    config: { apiKey: '{{env.FIXTURE_MARKER}}' },
+    env: { FIXTURE_MARKER: '{{env.OTHER_FIXTURE}}', OTHER_FIXTURE: 'second-pass' },
   });
+  expect(provider.label).toBe('{{env.OTHER_FIXTURE}}');
+  expect(await bearer(provider)).toBe('Bearer {{env.OTHER_FIXTURE}}');
 });
 
-describe('referenced Vertex Express credentials', () => {
-  it.each(['file', 'cloud'])(
-    'keeps the explicit provider alias above %s defaults',
-    async (source) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-vertex-alias-'));
-      try {
-        const referenced = {
-          id: 'google:gemini-2.5-flash-image',
-          config: { vertexai: true },
-          env: { VERTEX_API_KEY: 'referenced-key' },
-        };
-        const file = path.join(dir, 'provider.json');
-        fs.writeFileSync(file, JSON.stringify(referenced));
-        vi.mocked(getProviderFromCloud).mockResolvedValue(referenced);
-        const provider = await loadApiProvider(
-          source === 'file'
-            ? `file://${file}`
-            : 'promptfoo://provider/00000000-0000-0000-0000-000000000001',
-          {
-            options: { env: { GOOGLE_API_KEY: 'explicit-provider-key' } },
-          },
-        );
-        expect(Reflect.get(provider, 'getVertexApiKey').call(provider)).toBe(
-          'explicit-provider-key',
-        );
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    },
-  );
-});
+it.each(sources)(
+  'invokes the %s endpoint named by its saved region in the caller region',
+  async (source) => {
+    const provider = await load(
+      source,
+      {
+        id: 'sagemaker:llama:{{env.AWS_REGION}}-fixture',
+        env: { AWS_REGION: 'us-east-1' },
+        config: { accessKeyId: 'fixture', secretAccessKey: 'fixture' },
+      },
+      { options: { env: { AWS_DEFAULT_REGION: 'us-west-2' } } },
+    );
+    const invoke = vi
+      .spyOn(SageMakerRuntimeClient.prototype, 'send')
+      .mockImplementation(async () => ({ Body: Buffer.from('{}') }));
+    onTestFinished(() => invoke.mockRestore());
+    expect(provider.id()).toBe('sagemaker:llama:us-east-1-fixture');
+    await provider.callApi('hello');
+    const client = invoke.mock.contexts[0] as SageMakerRuntimeClient;
+    expect(await client.config.region()).toBe('us-west-2');
+    const command = invoke.mock.calls[0][0] as InvokeEndpointCommand;
+    expect(command.input.EndpointName).toBe('us-east-1-fixture');
+  },
+);
 
-describe('referenced provider template boundaries', () => {
-  const cloudPath = 'promptfoo://provider/00000000-0000-0000-0000-000000000001';
-  it.each(['PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS', 'PROMPTFOO_DISABLE_TEMPLATING'])(
-    'applies %s from both cloud and local env before rendering',
-    async (flag) => {
-      mockProcessEnv({ FIXTURE_MARKER: 'shell-fixture' });
-      for (const source of ['cloud', 'local']) {
-        vi.mocked(getProviderFromCloud).mockResolvedValue({
-          id: config.id,
-          config: { apiKey: '{{env.FIXTURE_MARKER}}' },
-          ...(source === 'cloud' ? { env: { [flag]: 'true' } } : {}),
-        });
-        const provider = await loadApiProvider(cloudPath, {
-          options: source === 'local' ? { env: { [flag]: 'true' } } : {},
-        });
-        expect(explicit(provider)).toBe('{{env.FIXTURE_MARKER}}');
-      }
-    },
-  );
-  it.each(['file', 'cloud'])('renders %s configuration and labels once', async (source) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-template-once-'));
-    try {
-      const referenced = {
-        id: config.id,
-        label: '{{env.FIXTURE_MARKER}}',
-        env: { FIXTURE_MARKER: '{{env.OTHER_FIXTURE}}', OTHER_FIXTURE: 'second-pass-fixture' },
-        config: { apiKey: '{{env.FIXTURE_MARKER}}' },
-      };
-      const file = path.join(dir, 'provider.json');
-      fs.writeFileSync(file, JSON.stringify(referenced));
-      vi.mocked(getProviderFromCloud).mockResolvedValue(referenced);
-      const provider = await loadApiProvider(source === 'file' ? `file://${file}` : cloudPath);
-      expect(explicit(provider)).toBe('{{env.OTHER_FIXTURE}}');
-      expect(provider.label).toBe('{{env.OTHER_FIXTURE}}');
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+function register(env: Record<string, string>) {
+  const previous = getEnvOverridesProvider();
+  setEnvOverridesProvider((layer) => (layer === 'provider' ? env : previous?.(layer)), {
+    providerLayer: true,
   });
-  it.each(['file', 'cloud'])(
-    'keeps the resolved %s provider id when aliases select a different implicit region',
-    async (source) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-template-id-'));
-      try {
-        const referenced = {
-          id: 'sagemaker:llama:{{env.AWS_REGION}}-fixture',
-          env: { AWS_REGION: 'us-east-1' },
-        };
-        const file = path.join(dir, 'provider.json');
-        fs.writeFileSync(file, JSON.stringify(referenced));
-        vi.mocked(getProviderFromCloud).mockResolvedValue(referenced);
-        const provider = await loadApiProvider(source === 'file' ? `file://${file}` : cloudPath, {
-          options: { env: { AWS_DEFAULT_REGION: 'us-west-2' } },
-        });
-        expect(provider.id()).toBe('sagemaker:llama:us-east-1-fixture');
-        expect(Reflect.get(provider, 'getEndpointName').call(provider)).toBe('us-east-1-fixture');
-        expect(Reflect.get(provider, 'getRegion').call(provider)).toBe('us-west-2');
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    },
-  );
-});
+  onTestFinished(() => setEnvOverridesProvider(previous));
+}
 
-describe('registered credentials through referenced providers', () => {
-  it.each([
-    ['file', undefined],
-    ['file', 'referenced-key'],
-    ['cloud', undefined],
-    ['cloud', 'referenced-key'],
-  ] as const)(
-    'keeps suite values below registered credentials through %s (reference key: %s)',
-    async (source, referenceKey) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-loader-env-'));
-      const previousProvider = getEnvOverridesProvider();
-      setEnvOverridesProvider(
-        (layer) =>
-          layer === 'provider' ? { OPENAI_API_KEY: 'provider-key' } : previousProvider?.(layer),
-        { providerLayer: true },
-      );
-      try {
-        const referenced = { id: 'openai:chat:fixture', env: { OPENAI_API_KEY: referenceKey } };
-        const file = path.join(dir, 'provider.json');
-        fs.writeFileSync(file, JSON.stringify(referenced));
-        vi.mocked(getProviderFromCloud).mockResolvedValue(referenced);
-        const route =
-          source === 'file'
-            ? `file://${file}`
-            : 'promptfoo://provider/00000000-0000-0000-0000-000000000001';
-        const provider = await loadApiProvider(route, { env: { OPENAI_API_KEY: 'suite-key' } });
-        // File callers override file defaults; cloud target credentials are provider overrides.
-        expect(explicit(provider)).toBe(
-          source === 'cloud' && referenceKey ? referenceKey : 'provider-key',
-        );
-        const overridden = await loadApiProvider(route, {
-          env: { OPENAI_API_KEY: 'suite-key' },
-          options: { env: { OPENAI_API_KEY: 'explicit-key' } },
-        });
-        expect(explicit(overridden)).toBe('explicit-key');
-      } finally {
-        setEnvOverridesProvider(previousProvider);
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    },
-  );
-});
+it.each([
+  ['file', undefined, 'registered-key'],
+  ['file', 'saved-key', 'registered-key'],
+  ['cloud', undefined, 'registered-key'],
+  ['cloud', 'saved-key', 'saved-key'],
+] as const)(
+  'resolves the registered credential against %s value %s',
+  async (source, key, expected) => {
+    register({ OPENAI_API_KEY: 'registered-key' });
+    const saved = { id: 'openai:chat:fixture', env: { OPENAI_API_KEY: key } };
+    const env = { OPENAI_API_KEY: 'suite-key' };
+    expect(await bearer(await load(source, saved, { env }))).toBe('Bearer ' + expected);
+    const options = { env: { OPENAI_API_KEY: 'explicit-key' } };
+    expect(await bearer(await load(source, saved, { env, options }))).toBe('Bearer explicit-key');
+  },
+);
 
-it('retains explicit named credentials when an alias prunes their implicit lookup', async () => {
-  const previousProvider = getEnvOverridesProvider();
-  setEnvOverridesProvider(
-    (layer) =>
-      layer === 'provider' ? { AZURE_API_KEY: 'provider-key' } : previousProvider?.(layer),
-    { providerLayer: true },
-  );
-  try {
-    vi.mocked(getProviderFromCloud).mockResolvedValue({
+it('retains the selected cloud Azure credential when a local alias prunes implicit lookup', async () => {
+  register({ AZURE_API_KEY: 'registered-key' });
+  const provider = await load(
+    'cloud',
+    {
       id: 'azure:chat:fixture',
       env: { AZURE_API_KEY: 'cloud-key' },
-      config: { apiKeyEnvar: 'AZURE_API_KEY' },
-    });
-    const provider = await loadApiProvider(
-      'promptfoo://provider/00000000-0000-0000-0000-000000000001',
-      {
-        env: { AZURE_API_KEY: 'suite-key' },
-        options: { env: { AZURE_OPENAI_API_KEY: 'local-alias' } },
-      },
-    );
-    expect(explicit(provider)).toBe('cloud-key');
-  } finally {
-    setEnvOverridesProvider(previousProvider);
-  }
+      config: { apiKeyEnvar: 'AZURE_API_KEY', apiHost: 'azure.example' },
+    },
+    {
+      env: { AZURE_API_KEY: 'suite-key' },
+      options: { env: { AZURE_OPENAI_API_KEY: 'local-alias' } },
+    },
+  );
+  expect((await request(provider)).headers.get('api-key')).toBe('cloud-key');
 });
