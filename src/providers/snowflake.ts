@@ -205,7 +205,17 @@ export class SnowflakeCortexProvider extends OpenAiChatCompletionProvider {
             { ...preparedResponse, deleteFromCache: undefined },
             config,
           );
-          if (!completed.error) {
+          const usage = completed.tokenUsage;
+          // A request count alone does not make an empty retry completed work.
+          const hasCompletedAccounting = [
+            completed.cost,
+            usage?.total,
+            usage?.prompt,
+            usage?.completion,
+            usage?.cached,
+            ...Object.values(usage?.completionDetails ?? {}),
+          ].some((value) => (value ?? 0) > 0);
+          if (!completed.error || hasCompletedAccounting) {
             onTargetResponse(prompt, completed);
           }
         }

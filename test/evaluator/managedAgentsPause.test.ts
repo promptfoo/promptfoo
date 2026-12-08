@@ -32,6 +32,7 @@ function setup(
       sessionId: string,
       stage: 'archive' | 'usage',
     ) => Response | Promise<Response> | undefined;
+    events?: (sessionId: string) => Array<{ type: string } & Record<string, unknown>>;
     timeoutMs?: number;
   } = {},
 ) {
@@ -54,7 +55,7 @@ function setup(
     }
     const [, id, resource] = match;
     if (method === 'GET' && resource === '/events/stream') {
-      const events = [
+      const events = options.events?.(id) ?? [
         {
           id: `${id}_answer`,
           type: 'agent.message',
@@ -267,6 +268,92 @@ describeCancellationEvaluator('Managed Agents pause boundaries', () => {
         expect((await record.getResults())[0].response).toEqual(rows[0].response);
       } finally {
         release.resolve(json({ id: 'sesn_pause_1', status: 'idle', usage }));
+        await pending;
+        await Promise.resolve(call.mock.results[0]?.value).catch(() => {});
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'preserves a billed terminal workflow error after usage delivery (pause=%s)',
+    async (pause) => {
+      const controller = new AbortController();
+      let usageReads = 0;
+      const fixture = setup({
+        events: (id) => [
+          {
+            id: `${id}_run_created`,
+            type: 'workflow_run.created',
+            workflow_run_id: 'wrun_failed',
+            name: 'failing workflow',
+          },
+          {
+            id: `${id}_run_ended`,
+            type: 'workflow_run.status_ended',
+            workflow_run_id: 'wrun_failed',
+            result: {
+              type: 'error',
+              error: { type: 'tool_error', message: 'terminal workflow failure' },
+            },
+          },
+          {
+            id: `${id}_answer`,
+            type: 'agent.message',
+            content: [{ type: 'text', text: 'The workflow failed.' }],
+          },
+          { id: `${id}_idle`, type: 'session.status_idle', stop_reason: { type: 'end_turn' } },
+        ],
+        cleanup: (id, stage) => {
+          if (stage !== 'usage') {
+            return undefined;
+          }
+          const response = json({ id, status: 'idle', usage });
+          const read = response.json.bind(response);
+          vi.spyOn(response, 'json').mockImplementation(async () => {
+            const body = await read();
+            usageReads++;
+            if (pause) {
+              controller.abort(new Error('Pause after the failed session usage body is received'));
+            }
+            return body;
+          });
+          return response;
+        },
+      });
+      const call = vi.spyOn(fixture.provider, 'callApi');
+      const suite = suiteFor(fixture.provider, false);
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      const pending = evaluate(suite, record, {
+        maxConcurrency: 1,
+        pauseSignal: controller.signal,
+      });
+      try {
+        await pending;
+        expect(usageReads).toBe(1);
+        expect(controller.signal.aborted).toBe(pause);
+        const rows = await record.getResults();
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          success: false,
+          cost: 1.23,
+          response: {
+            error: expect.stringContaining('workflow wrun_failed ended with error'),
+            cost: 1.23,
+            cached: false,
+            tokenUsage: { prompt: 10, completion: 20, total: 30, numRequests: 1 },
+            metadata: { sessionArchived: true, rateLimitRetryable: false },
+          },
+        });
+        expect(rows[0].response?.output).toBeUndefined();
+        expect(fixture.sessions()).toBe(1);
+        expect(fixture.prompts()).toHaveLength(1);
+
+        cliState.resume = true;
+        await evaluate(suite, record, { maxConcurrency: 1 });
+        expect(await record.getResults()).toEqual(rows);
+        expect(fixture.sessions()).toBe(1);
+        expect(fixture.prompts()).toHaveLength(1);
+      } finally {
         await pending;
         await Promise.resolve(call.mock.results[0]?.value).catch(() => {});
       }

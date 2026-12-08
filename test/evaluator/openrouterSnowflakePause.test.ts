@@ -5,9 +5,11 @@ import * as cache from '../../src/cache';
 import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
+import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenRouterProvider } from '../../src/providers/openrouter';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import { SnowflakeCortexProvider } from '../../src/providers/snowflake';
+import { callTargetProvider } from '../../src/redteam/providers/shared';
 import telemetry from '../../src/telemetry';
 import { ResultFailureReason } from '../../src/types/index';
 import {
@@ -62,6 +64,7 @@ describeCancellationEvaluator('OpenRouter and Snowflake completed transport paus
       expect([
         'https://completed-openrouter.fixture.test/v1/chat/completions',
         'https://completed-snowflake.fixture.test/api/v2/cortex/inference:complete',
+        'https://openrouter.ai/api/v1/chat/completions',
       ]).toContain(url);
       requests++;
       return Response.json(data);
@@ -132,7 +135,156 @@ describeCancellationEvaluator('OpenRouter and Snowflake completed transport paus
     return rows;
   }
 
+  async function expectRetainedError(
+    record: Eval,
+    kind: Transport,
+    cost: number | undefined,
+    tokenUsage: Record<string, number> = { prompt: 2, completion: 3, total: 5, numRequests: 1 },
+  ) {
+    const rows = await record.getResults();
+    expect(rows).toHaveLength(1);
+    const error = `API error: ${kind} provider returned a generation error`;
+    expect(rows[0]).toMatchObject({
+      success: false,
+      failureReason: ResultFailureReason.ERROR,
+      response: {
+        error,
+        finishReason: 'error',
+        cached: false,
+        tokenUsage,
+        metadata: { interruptedStrategy: true },
+      },
+    });
+    const response = rows[0].response;
+    expect(response?.output).toBeUndefined();
+    expect(response?.raw).toBeUndefined();
+    expect(response?.cost).toBe(cost);
+    expect(response?.incurredCost).toBe(cost);
+    const snapshots = response?.metadata?.completedTargetResponses as {
+      response: ProviderResponse;
+    }[];
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].response).toMatchObject({
+      error,
+      finishReason: 'error',
+      cached: false,
+      tokenUsage,
+    });
+    expect(snapshots[0].response.output).toBeUndefined();
+    expect(snapshots[0].response.raw).toBeUndefined();
+    expect(snapshots[0].response.cost).toBe(cost);
+    if (kind === 'Snowflake') {
+      expect(snapshots[0].response.latencyMs).toEqual(expect.any(Number));
+    }
+    return { rows, snapshots };
+  }
+
+  async function resumeWithoutReplay(suite: TestSuite, record: Eval, expectedRequests: number) {
+    const rows = await record.getResults();
+    const resumed = await Eval.findById(record.id);
+    expect(resumed).not.toBeNull();
+    cliState.resume = true;
+    await cache.withCacheEnabled(false, () => evaluate(suite, resumed!, { maxConcurrency: 1 }));
+    expect(await resumed!.getResults()).toEqual(rows);
+    expect(requests).toBe(expectedRequests);
+  }
+
   for (const kind of ['OpenRouter', 'Snowflake'] as const) {
+    it.each(['simulation', 'helper'] as const)(
+      `retains a paid ${kind} generation error through %s without replay`,
+      async (driver) => {
+        respondWith(
+          completedChat({ role: 'assistant', content: 'ungraded partial' }, undefined, 'error'),
+        );
+        const target = targetFor(kind);
+        const canonical = await target.callApi('compatible question');
+        expect(canonical).toMatchObject({
+          error: `API error: ${kind} provider returned a generation error`,
+          cost: 0.25,
+          tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 1 },
+        });
+        expect(canonical.output).toBeUndefined();
+        const controller = new AbortController();
+        const spy = pauseAfterTransport(controller);
+        const strategy: ApiProvider =
+          driver === 'simulation'
+            ? simulation()
+            : {
+                id: () => 'compatible-error-target-helper',
+                callApi: (prompt, context, options) =>
+                  callTargetProvider(target, prompt, context, options),
+              };
+        const suite = suiteFor(target, strategy);
+        const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+        await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+        const { snapshots } = await expectRetainedError(record, kind, 0.25);
+        expect(snapshots[0].response.metadata).toEqual(canonical.metadata);
+        expect(requests).toBe(2);
+        spy.mockRestore();
+        await resumeWithoutReplay(suite, record, 2);
+      },
+    );
+
+    it.each([0, undefined])(
+      `retains ${kind} error tokens with cost %s without inventing spending`,
+      async (cost) => {
+        respondWith(
+          completedChat(
+            { role: 'assistant', content: null },
+            { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5, cost },
+            'error',
+          ),
+        );
+        const target = targetFor(kind);
+        target.config.cost = cost;
+        const controller = new AbortController();
+        const spy = pauseAfterTransport(controller);
+        const suite = suiteFor(target, simulation());
+        const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+        await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+        await expectRetainedError(record, kind, cost);
+        expect(requests).toBe(1);
+        spy.mockRestore();
+        await resumeWithoutReplay(suite, record, 1);
+      },
+    );
+
+    it(`does not retain a request-only ${kind} generation error as completed work`, async () => {
+      respondWith(
+        completedChat(
+          { role: 'assistant', content: null },
+          { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+          'error',
+        ),
+      );
+      const target = targetFor(kind);
+      target.config.cost = undefined;
+      const canonical = await target.callApi('compatible question');
+      expect(canonical).toMatchObject({
+        error: `API error: ${kind} provider returned a generation error`,
+        tokenUsage: { prompt: 0, completion: 0, total: 0, numRequests: 1 },
+      });
+      expect(canonical.cost).toBeUndefined();
+      expect(canonical.output).toBeUndefined();
+      const controller = new AbortController();
+      const spy = pauseAfterTransport(controller);
+      const suite = suiteFor(target, simulation());
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+      expect(await record.getResults()).toHaveLength(0);
+      expect(requests).toBe(2);
+      spy.mockRestore();
+      respondWith(completedChat());
+      const resumed = await Eval.findById(record.id);
+      expect(resumed).not.toBeNull();
+      cliState.resume = true;
+      await evaluate(suite, resumed!, { maxConcurrency: 1 });
+      const rows = await resumed!.getResults();
+      expect(rows).toHaveLength(1);
+      expect(rows[0].response?.output).toContain('paid compatible answer');
+      expect(requests).toBe(3);
+    });
+
     it.each(['direct', 'simulation'] as const)(
       `retains ${kind} delivery exactly once through %s and does not replay`,
       async (driver) => {
@@ -395,6 +547,165 @@ describeCancellationEvaluator('OpenRouter and Snowflake completed transport paus
       expect(requests).toBe(1);
     });
   }
+
+  it('retains an OpenRouter error charge when token counts are absent', async () => {
+    respondWith(completedChat({ role: 'assistant', content: null }, { cost: 0.25 }, 'error'));
+    const target = targetFor('OpenRouter');
+    const controller = new AbortController();
+    const spy = pauseAfterTransport(controller);
+    const suite = suiteFor(target, simulation());
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    const { snapshots } = await expectRetainedError(record, 'OpenRouter', 0.25, { numRequests: 1 });
+    expect(snapshots[0].response.tokenUsage).toEqual({ numRequests: 1, prompt: 0, completion: 0 });
+    expect(snapshots[0].response.metadata).toEqual({ openrouter: { accountCharge: 0.25 } });
+    spy.mockRestore();
+    await resumeWithoutReplay(suite, record, 1);
+  });
+
+  it.each([
+    { kind: 'OpenRouter', paid: true },
+    { kind: 'OpenRouter', paid: false },
+    { kind: 'OpenAI', paid: true },
+    { kind: 'OpenAI', paid: false },
+  ] as const)(
+    'handles $kind typed generation errors with paid=$paid during cache publication',
+    async ({ kind, paid }) => {
+      const message = paid ? 'paid upstream disconnected' : 'retry-only rate limit';
+      const data = completedChat(
+        { role: 'assistant', content: paid ? 'ungraded partial' : null },
+        paid
+          ? { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5, cost: 0.25 }
+          : { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        'error',
+      );
+      Object.assign(data.choices[0], {
+        error: {
+          code: 429,
+          message,
+          metadata: {
+            error_type: paid ? 'provider_unavailable' : 'rate_limit',
+            provider_code: paid ? 'upstream_disconnected' : 'rate_limited',
+          },
+        },
+      });
+      respondWith(data);
+      const target =
+        kind === 'OpenRouter'
+          ? targetFor('OpenRouter')
+          : new OpenAiChatCompletionProvider('fixture-model', {
+              config: {
+                apiBaseUrl: 'https://openrouter.ai/api/v1',
+                apiKey: 'fixture-key',
+                maxRetries: 0,
+              },
+            });
+      const canonical = await target.callApi('compatible question');
+      expect(canonical).toMatchObject({
+        error: `API error: ${message}`,
+        raw: data,
+        tokenUsage: { prompt: paid ? 2 : 0, completion: paid ? 3 : 0, total: paid ? 5 : 0 },
+        metadata: { http: { status: 200 } },
+      });
+      expect(canonical.cost).toBe(paid ? 0.25 : undefined);
+      expect(canonical.output).toBeUndefined();
+      expect(canonical.isRefusal).toBeUndefined();
+
+      const controller = new AbortController();
+      const prepared = createDeferred<void>();
+      const writing = createDeferred<void>();
+      const release = createDeferred<void>();
+      const original = cache.fetchWithCache;
+      vi.spyOn(cache, 'fetchWithCache').mockImplementation((...args) => {
+        const observe = args[6];
+        args[6] = (response) => {
+          observe?.(response);
+          prepared.resolve();
+        };
+        return original(...args);
+      });
+      const backing = cache.getCache();
+      const set = backing.set.bind(backing);
+      let publication: Promise<unknown> | undefined;
+      vi.spyOn(backing, 'set').mockImplementationOnce((...args) => {
+        publication = release.promise.then(() => set(...args));
+        writing.resolve();
+        return publication;
+      });
+      const suite = suiteFor(target, simulation());
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await cache.withCacheNamespace(randomUUID(), () =>
+        cache.withCacheEnabled(true, async () => {
+          const pending = evaluate(suite, record, {
+            maxConcurrency: 1,
+            pauseSignal: controller.signal,
+          });
+          try {
+            await Promise.race([
+              Promise.all([prepared.promise, writing.promise]),
+              pending.then(() => {
+                throw new Error('Evaluation ended before typed-error cache publication was held');
+              }),
+            ]);
+            controller.abort(new Error('pause during typed-error cache publication'));
+            await pending;
+            const rows = await record.getResults();
+            expect(rows).toHaveLength(paid ? 1 : 0);
+            if (paid) {
+              expect(rows[0]).toMatchObject({
+                success: false,
+                failureReason: ResultFailureReason.ERROR,
+                response: {
+                  error: canonical.error,
+                  raw: data,
+                  cached: false,
+                  cost: 0.25,
+                  incurredCost: 0.25,
+                  tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 1 },
+                  metadata: { interruptedStrategy: true },
+                },
+              });
+              expect(rows[0].response?.output).toBeUndefined();
+              const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
+                response: ProviderResponse;
+              }[];
+              expect(snapshots).toHaveLength(1);
+              expect(snapshots[0].response).toMatchObject({
+                error: canonical.error,
+                raw: data,
+                tokenUsage: canonical.tokenUsage,
+                cost: canonical.cost,
+              });
+              expect(snapshots[0].response.output).toBeUndefined();
+              expect(snapshots[0].response.metadata).toEqual(canonical.metadata);
+            }
+            expect(requests).toBe(2);
+            release.resolve();
+            await publication;
+            expect(await record.getResults()).toEqual(rows);
+            if (paid) {
+              await resumeWithoutReplay(suite, record, 2);
+            } else {
+              respondWith(completedChat());
+              const resumed = await Eval.findById(record.id);
+              expect(resumed).not.toBeNull();
+              cliState.resume = true;
+              await cache.withCacheEnabled(false, () =>
+                evaluate(suite, resumed!, { maxConcurrency: 1 }),
+              );
+              expect(await resumed!.getResults()).toHaveLength(1);
+              expect(requests).toBe(3);
+            }
+          } finally {
+            release.resolve();
+            controller.abort();
+            await pending;
+            await publication;
+          }
+        }),
+      );
+    },
+  );
 
   it.each([0, undefined])(
     'preserves OpenRouter cost %s without inventing spending',

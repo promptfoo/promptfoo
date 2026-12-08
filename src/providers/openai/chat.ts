@@ -925,6 +925,35 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     let preparedCompletion:
       | { data: OpenAIChatCompletionResponse; refusal?: ProviderResponse }
       | undefined;
+    const getChoiceError = (
+      data: OpenAIChatCompletionResponse,
+      gatewayErrorFormat = this.usesGatewayErrorFormat(),
+    ) =>
+      (this.usesOpenRouter() ||
+        (gatewayErrorFormat && getOpenAiGatewayErrorType(data) !== undefined)) &&
+      !data?.error
+        ? getOpenAiChatChoiceError(data)
+        : undefined;
+    const getChoiceErrorResponse = (
+      data: OpenAIChatCompletionResponse,
+      choiceError: NonNullable<ReturnType<typeof getOpenAiChatChoiceError>>,
+    ): ProviderResponse => {
+      const cost = this.calculateResponseCostWithHeaders(data, config, cached, responseHeaders);
+      const rateLimitKind = getOpenAiGatewayRateLimitKind(data);
+      return {
+        error: `API error: ${choiceError.error.message}`,
+        tokenUsage: data?.usage ? getTokenUsage(data, cached) : undefined,
+        cached,
+        latencyMs,
+        ...(cost === undefined ? {} : { cost }),
+        raw: data,
+        metadata: {
+          ...this.getProviderResponseMetadata(data),
+          ...(rateLimitKind ? { rateLimitKind } : {}),
+          http: { status, statusText, headers: responseHeaders ?? {} },
+        },
+      };
+    };
     const getRefusalResponse = (
       data: OpenAIChatCompletionResponse,
       cached: boolean,
@@ -1085,29 +1114,10 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           },
         };
       }
-      const choiceError =
-        (this.usesOpenRouter() ||
-          (gatewayErrorFormat && getOpenAiGatewayErrorType(data) !== undefined)) &&
-        !data?.error
-          ? getOpenAiChatChoiceError(data)
-          : undefined;
+      const choiceError = getChoiceError(data, gatewayErrorFormat);
       if (choiceError) {
         await deleteFromCache?.();
-        const cost = this.calculateResponseCostWithHeaders(data, config, cached, responseHeaders);
-        const rateLimitKind = getOpenAiGatewayRateLimitKind(data);
-        return {
-          error: `API error: ${choiceError.error.message}`,
-          tokenUsage: data?.usage ? getTokenUsage(data, cached) : undefined,
-          cached,
-          latencyMs,
-          ...(cost === undefined ? {} : { cost }),
-          raw: data,
-          metadata: {
-            ...this.getProviderResponseMetadata(data),
-            ...(rateLimitKind ? { rateLimitKind } : {}),
-            http: { status, statusText, headers: responseHeaders ?? {} },
-          },
-        };
+        return getChoiceErrorResponse(data, choiceError);
       }
 
       if (status < 200 || status >= 300) {
@@ -1167,6 +1177,32 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         // that provider diagnostic while its owned cache write settles later.
         if (preparedCompletion?.refusal) {
           return preparedCompletion.refusal;
+        }
+        if (
+          onCompletedTarget &&
+          isCallerAbortError(err, signal, { requireReasonMatch: true }) &&
+          status >= 200 &&
+          status < 300 &&
+          preparedCompletion
+        ) {
+          const choiceError = getChoiceError(preparedCompletion.data);
+          if (choiceError) {
+            const completed = getChoiceErrorResponse(preparedCompletion.data, choiceError);
+            const usage = completed.tokenUsage;
+            // An empty retry must not become a completed target from its request count.
+            const hasCompletedAccounting = [
+              completed.cost,
+              usage?.total,
+              usage?.prompt,
+              usage?.completion,
+              usage?.cached,
+              ...Object.values(usage?.completionDetails ?? {}),
+            ].some((value) => (value ?? 0) > 0);
+            if (hasCompletedAccounting) {
+              onCompletedTarget(completed);
+            }
+            throwIfAborted(signal);
+          }
         }
       }
       if (

@@ -528,7 +528,7 @@ export class MCPClient {
         return response;
       } catch (error) {
         if (isCallerAbortError(error, signal, { requireReasonMatch: true })) {
-          if (completed && !completed.isError) {
+          if (completed) {
             onCompleted?.(normalizeToolResult(completed));
           }
           throw signal!.reason;

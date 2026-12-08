@@ -135,6 +135,50 @@ describeCancellationEvaluator('Direct MCP pause accounting', () => {
     return rows;
   }
 
+  it('retains a fulfilled MCP tool error racing with pause without replay', async () => {
+    const controller = new AbortController();
+    const result = {
+      content: [{ type: 'text', text: 'The tool completed with a domain error' }],
+      isError: true,
+    };
+    sdk.callTool.mockImplementation(async () => {
+      controller.abort(new Error('Pause as the tool error result is delivered'));
+      return result;
+    });
+    const suite = suiteFor(targetWithMcp());
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    const rows = await record.getResults();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      success: false,
+      failureReason: ResultFailureReason.ERROR,
+      response: {
+        output: JSON.stringify(result.content),
+        raw: result,
+        metadata: { toolName: 'write_record', interruptedStrategy: true },
+      },
+    });
+    const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
+      response: ProviderResponse;
+    }[];
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].response).toMatchObject({
+      output: JSON.stringify(result.content),
+      raw: result,
+    });
+    // A fulfilled tool-level error is visible output, not a rejected transport call.
+    expect(snapshots[0].response.error).toBeUndefined();
+    expect(snapshots[0].response.cost).toBeUndefined();
+    const restored = await Eval.findById(record.id);
+    expect(restored).toBeDefined();
+    expect(await restored!.getResults()).toEqual(rows);
+    cliState.resume = true;
+    await evaluate(suite, restored!, { maxConcurrency: 1 });
+    expect(await restored!.getResults()).toEqual(rows);
+    expect(sdk.callTool).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
     'retains an SDK fulfillment racing with pause without replay (simulated: %s)',
     async (simulated) => {
