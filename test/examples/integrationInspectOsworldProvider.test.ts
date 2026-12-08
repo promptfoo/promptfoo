@@ -24,6 +24,7 @@ let dir: string;
 
 // Inspect eval writes an artifact. Only dumping that artifact yields the supplied log.
 const inspect = `
+import gzip
 import json
 import os
 import sys
@@ -33,9 +34,9 @@ args = sys.argv[1:]
 if args[0] == "eval":
     log_dir = Path(args[args.index("--log-dir") + 1])
     Path("request.json").write_text(json.dumps({"cwd": os.getcwd(), "args": args}))
-    (log_dir / "run.eval").write_bytes(Path("response.json").read_bytes())
+    (log_dir / "run.eval").write_bytes(gzip.compress(Path("response.json").read_bytes()))
 elif args[:2] == ["log", "dump"]:
-    print(Path(args[2]).read_text())
+    sys.stdout.buffer.write(gzip.decompress(Path(args[2]).read_bytes()))
 else:
     sys.exit(4)
 `;
