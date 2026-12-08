@@ -2,8 +2,10 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Command } from 'commander';
+import { sql } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { importCommand } from '../../src/commands/import';
+import { getDb } from '../../src/database/index';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { generateIdFromPrompt } from '../../src/models/prompt';
@@ -82,6 +84,26 @@ it('retries a generated ID collision on import --new-id for a legacy table', asy
     { createdAt: next.getTime(), config: newConfig },
     { id: original.id, createdAt: first.getTime(), config: originalConfig },
   ]);
+});
+
+it('copies only the 17,000 prompt links belonging to the source evaluation', async () => {
+  const source = await Eval.create({}, [], { id: 'source' });
+  await Eval.create({}, [createCompletedPrompt()], { id: 'sibling' });
+
+  // Binding both IDs per link in one INSERT would exceed SQLite's 32,766-variable limit.
+  const promptIds = Array.from({ length: 17_000 }, (_, i) => `prompt-${i}`);
+  const rows = sql`json_each(${JSON.stringify(promptIds)})`;
+  const db = await getDb();
+  await db.run(sql`INSERT OR IGNORE INTO prompts (id, prompt) SELECT value, value FROM ${rows}`);
+  await db.run(
+    sql`INSERT INTO evals_to_prompts (eval_id, prompt_id) SELECT ${source.id}, value FROM ${rows}`,
+  );
+
+  const copy = await source.copy();
+  const links = await db.all<{ id: string }>(
+    sql`SELECT prompt_id AS id FROM evals_to_prompts WHERE eval_id = ${copy.id} ORDER BY prompt_id`,
+  );
+  expect(links.map((link) => link.id)).toEqual(promptIds.sort());
 });
 
 it('links a copy to the original prompt, dataset and tag after a generated ID collision', async () => {
