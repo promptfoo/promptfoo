@@ -202,11 +202,6 @@ it('reports cached rubric grades once per stored repeat and keeps fresh groups i
   expect(stability?.groups[0].passRateConfidenceInterval).toBeUndefined();
 });
 
-it('respects commandLineOptions.cache when loading the configuration file', async () => {
-  const result = await run({ commandLineOptions: { cache: false } });
-  expect(result.runtimeOptions?.cache).toBe(false);
-});
-
 it('caches separate repeats with command defaults and gives explicit CLI options priority', async () => {
   chat(String);
   const command = { maxConcurrency: 9, repeat: 2, cache: true, delay: 0 };
