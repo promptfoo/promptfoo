@@ -186,7 +186,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'assertions/runAssertions.test.ts',
   'assertions/similar.test.ts',
   'cache.test.ts',
-  'codeScans/scanner/request.test.ts',
   'commands/eval/evaluateOptions.test.ts',
   'commands/export.test.ts',
   'commands/mcp/server.test.ts',
