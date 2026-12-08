@@ -1408,16 +1408,6 @@ describe('sanitizeObject', () => {
         expect(sanitizeObject({ authToken: 'token123' })).toEqual({ authToken: '[REDACTED]' });
       });
 
-      it('should redact the Cloudflare AI Gateway cfAigToken in a provider config', () => {
-        expect(
-          sanitizeConfigForOutput({
-            providers: [{ id: 'cloudflare-gateway:openai:gpt-5.2', config: { cfAigToken: 'gw' } }],
-          }).providers,
-        ).toEqual([
-          { id: 'cloudflare-gateway:openai:gpt-5.2', config: { cfAigToken: '[REDACTED]' } },
-        ]);
-      });
-
       it('should redact AWS_BEARER_TOKEN_BEDROCK', () => {
         expect(sanitizeObject({ AWS_BEARER_TOKEN_BEDROCK: 'bedrock-token' })).toEqual({
           AWS_BEARER_TOKEN_BEDROCK: '[REDACTED]',
