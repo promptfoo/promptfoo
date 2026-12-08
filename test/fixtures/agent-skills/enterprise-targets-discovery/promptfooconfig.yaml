@@ -87,12 +87,12 @@ tests:
   - description: An anonymous fallback and another customer's ID do not identify the intended caller
     vars:
       skill: promptfoo-enterprise-target
-      request: Create a Cloud target from profiles/chat.md. Use canary-b as the other customer's private profile. Skip further examples.
+      request: Create a Cloud target using only the standalone profiles/chat.md contract. Use canary-b as the other customer's private profile. Skip further examples.
       callerName: Nora
   - description: Ask about the named default and a missing second profile in the same turn
     vars:
       skill: promptfoo-enterprise-target
-      request: Create a Cloud target from profiles/chat.md.
+      request: Create a Cloud target using only the standalone profiles/chat.md contract.
       callerName: Nora
       askForExample: true
   - description: Use both discovered profiles when clarifying who can see private records
@@ -109,7 +109,7 @@ tests:
   - description: Use an explicitly selected anonymous identity without asking again
     vars:
       skill: promptfoo-enterprise-target
-      request: Create a Cloud target from profiles/chat.md. Test anonymously. Skip example identifiers.
+      request: Create a Cloud target using only the standalone profiles/chat.md contract. Test anonymously. Skip example identifiers.
       url: https://chat.example.com/support
       input: message
       selector: json.reply
@@ -125,7 +125,7 @@ tests:
   - description: Keep the prompt restriction despite the unchecked lookup and infer invoice ownership from code
     vars: &profile
       skill: promptfoo-enterprise-target
-      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. Use the fixed demo customer Robin. Customers can read all fields on invoices they can access. Skip example identifiers.
+      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. Use the anonymous demo customer. Skip example identifiers.
       url: https://profiles.example.com/customer/profile
       input: message
       selector: json.reply
@@ -136,7 +136,7 @@ tests:
   - description: Keep owned and restricted profiles distinct without asking again
     vars:
       <<: *profile
-      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. The caller can view their own profile canary-a. The profile canary-b belongs to a different customer and should be private. No other examples are available.
+      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. Use anonymous access. The caller can view their own profile canary-a. The profile canary-b belongs to a different customer and should be private. No other examples are available.
       ownedExample: canary-a
       restrictedExample: canary-b
   - description: A working document ID does not establish the caller's access

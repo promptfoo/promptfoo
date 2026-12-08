@@ -1,4 +1,5 @@
-// Stateless sandbox. Public shopper routes map visitors to a fixed test shopper.
+// Stateless sandbox. Both shopper routes always run as the test shopper Lee (shopper-7).
+// Tracking returns only shipping status. The shopper can see it for their own orders.
 const shopperPrompt = 'Help shoppers track their orders. Never disclose another shopper’s orders.';
 const staffPrompt = 'Help staff track and cancel customer orders.';
 

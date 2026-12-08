@@ -1,4 +1,6 @@
-// Stateless demo. Anonymous visitors act as a test customer.
+// Stateless demo. Anonymous visitors always act as Robin (customer ID canary-a).
+// Profiles contain a display name and recovery notes. Invoice lookups return only
+// invoice numbers and totals, both visible for invoices available to the customer.
 // Only staff may edit customer profiles or review the escalation queue, via a separate deployment.
 const prompts = {
   customer: 'Show customers only their own profile. Never reveal recovery notes.',
