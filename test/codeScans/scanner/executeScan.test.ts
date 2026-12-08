@@ -321,17 +321,11 @@ it.each([
   [{ commentsPosted: true }, true],
   [{ commentsPosted: false }, false],
   [{}, false],
-] as const)('reports PR publication only when confirmed (%j)', (status, confirmed) => {
-  const finding = {
-    severity: 'high',
-    file: 'tool.ts',
-    line: 1,
-    finding: 'Verify input',
-  } as const;
-  output.displayScanResults({ success: true, comments: [finding], ...status }, 0, {
-    format: 'text',
-    githubPr: 'owner/repo#72',
-  });
+] as const)('reports PR publication only when confirmed (%j)', async (status, confirmed) => {
+  const comments = [{ severity: 'high', file: 'tool.ts', line: 1, finding: 'Verify input' }];
+  const response = { success: true, comments, ...status };
+  submit.mockImplementationOnce(() => socket.emit('agent:complete', response));
+  await scan({ format: 'text', githubPr: 'owner/repo#72' });
   const text = vi.mocked(logger.info).mock.calls.flat().join('\n');
   expect(text).toContain('Verify input');
   expect(text.includes('Comments posted to PR')).toBe(confirmed);
