@@ -8,6 +8,11 @@ vi.mock('cli-progress');
 
 describe('image generation', () => {
   beforeEach(() => {
+    const level = logger.level;
+    onTestFinished(() => {
+      logger.level = level;
+    });
+    logger.level = 'info';
     // Exercise the renderer instead of the one-pixel image returned in test mode.
     onTestFinished(
       mockProcessEnv({
@@ -77,10 +82,6 @@ describe('image generation', () => {
   it('falls back to the original bytes and reports debug progress when rendering fails', async () => {
     const sharp = (await import('sharp')).default;
     vi.spyOn(sharp.prototype, 'toBuffer').mockRejectedValue(new Error('renderer unavailable'));
-    const level = logger.level;
-    onTestFinished(() => {
-      logger.level = level;
-    });
     logger.level = 'debug';
     const debug = vi.spyOn(logger, 'debug');
     const [result] = await addImageToBase64([{ vars: { query: 'hello' } }], 'query');
@@ -89,7 +90,10 @@ describe('image generation', () => {
     expect(SingleBar).not.toHaveBeenCalled();
   });
 
-  it('rejects a missing vars object', async () => {
-    await expect(addImageToBase64([{}], 'query')).rejects.toThrow('testCase.vars is required');
+  it('stops the progress bar when a test case is missing vars', async () => {
+    await expect(addImageToBase64([{ vars: { query: 'first' } }, {}], 'query')).rejects.toThrow(
+      'testCase.vars is required',
+    );
+    expect(SingleBar.prototype.stop).toHaveBeenCalledOnce();
   });
 });

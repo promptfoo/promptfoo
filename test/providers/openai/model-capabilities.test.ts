@@ -200,6 +200,7 @@ describe('Azure deployment capabilities on the Responses endpoint', () => {
     temperature: 0.7,
   };
   const reasoning = { ...verbosity, reasoning: { effort: 'high', summary: 'concise' } };
+  const nestedEffort = { reasoning: { effort: 'medium' } };
   const sampling = { temperature: 0.7, max_output_tokens: 1024 };
   const defaults = { ...verbosity, temperature: 0, max_output_tokens: 1024 };
 
@@ -218,6 +219,7 @@ describe('Azure deployment capabilities on the Responses endpoint', () => {
     [deployment, undefined, hints, reasoning],
     [undefined, deployment, hints, reasoning],
     [alternate, undefined, hints, reasoning],
+    [alternate, undefined, { ...nestedEffort, temperature: 0.7 }, nestedEffort],
     [undefined, alternate, hints, reasoning],
     [known, alternate, hints, reasoning],
     ['gpt-5', undefined, hints, reasoning],

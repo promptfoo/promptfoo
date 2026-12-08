@@ -152,6 +152,14 @@ it('returns no external context if its evaluation trace is missing from the stor
   expect(await persisted()).toEqual([]);
 });
 
+it('withholds the local trace when the external spans could not be stored', async () => {
+  await store.addSpans(traceId, [{ spanId: 'local', name: 'request', startTime: 100 }]);
+  vi.spyOn(store, 'addSpans').mockResolvedValueOnce({ stored: false });
+  network(turn);
+  expect(await query()).toBeNull();
+  expect(await persisted()).toMatchObject([{ spanId: 'local' }]);
+});
+
 it('waits the configured initial delay and retries a missing trace after the retry delay', async () => {
   vi.useFakeTimers();
   const http = network(turn).mockResolvedValueOnce(Response.json({ data: [] }));
@@ -164,6 +172,18 @@ it('waits the configured initial delay and retries a missing trace after the ret
   expect(http).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(1);
   expect((await pending)?.spans).toHaveLength(4);
+});
+
+it.each([0, 1])('cancels the wait after %i requests without fetching again', async (sent) => {
+  vi.useFakeTimers();
+  const http = network([]);
+  const controller = new AbortController();
+  const pending = query({ queryDelay: 1, maxRetries: 1, abortSignal: controller.signal });
+  await vi.advanceTimersByTimeAsync(sent);
+  controller.abort();
+  expect(vi.getTimerCount()).toBe(0);
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(http).toHaveBeenCalledTimes(sent);
 });
 
 it('stops retrying invalid credentials', async () => {
