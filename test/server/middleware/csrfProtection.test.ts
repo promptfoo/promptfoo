@@ -44,6 +44,7 @@ it.each([
 
 it.each([
   ['SDK', host, {}],
+  ['user-initiated', host, { 'Sec-Fetch-Site': 'none' }],
   ['same-origin metadata', host, { 'Sec-Fetch-Site': 'same-origin', Origin: `https://${host}` }],
   [
     'same-site metadata',
