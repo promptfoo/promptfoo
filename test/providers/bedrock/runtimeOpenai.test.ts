@@ -801,6 +801,7 @@ describe('Runtime Chat streaming', () => {
   const toolChoice = { index: 0, message: { role: 'assistant', tool_calls: [lookup] } };
   const finished = { ...toolChoice, finish_reason: 'tool_calls' };
   const partial = { ...toolChoice, finish_reason: null };
+  const unfinishedText = { index: 1, message: { content: 'partial' }, finish_reason: null };
   const usage = chatReply.usage;
   const accounting = { choices: [], usage, service_tier: 'default' };
   const incomplete = 'before a complete response';
@@ -845,11 +846,7 @@ describe('Runtime Chat streaming', () => {
       'Service failed',
     ],
     ['JSON missing finish reason', { choices: [toolChoice], usage }, incomplete],
-    [
-      'unfinished second choice',
-      { choices: [finished, { ...partial, index: 1 }], usage },
-      incomplete,
-    ],
+    ['unfinished second text choice', { choices: [finished, unfinishedText], usage }, incomplete],
     ['empty choices', { choices: [], usage }, incomplete],
     ['missing choices', { usage }, incomplete],
     ['error type on unfinished choice', { choices: [partial], type: 'error', usage }, incomplete],
@@ -867,6 +864,7 @@ describe('Runtime Chat streaming', () => {
       incomplete,
     ],
     ['negative tool index', sse([...initial, toolDelta(-1), finish()]), 'invalid tool index'],
+    ['small tool gap', sse([...initial, toolDelta(2), finish()]), 'non-contiguous tool indexes'],
     ['sparse tools', sse([...initial, toolDelta(10_000), finish()]), 'non-contiguous tool indexes'],
     [
       'missing choice zero',
