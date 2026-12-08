@@ -1,12 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { beforeEach, expect, it, onTestFinished } from 'vitest';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
-const script = fileURLToPath(new URL('../../scripts/styleChangedFiles.ts', import.meta.url));
+const root = path.resolve(import.meta.dirname, '../..');
+const script = 'scripts/styleChangedFiles.ts';
 const source = 'export function get(){let value=1;return value}\n';
 const yaml = 'values: [1,2]\n';
 const base = 'refs/remotes/origin/main';
@@ -39,11 +39,19 @@ beforeEach(() => {
   git('update-ref', base, 'HEAD');
 });
 
-function run(mode: 'format' | 'lint', expectedStatus = 0) {
-  const { status, stderr, error } = spawnSync(process.execPath, [script, mode], {
-    cwd,
-    encoding: 'utf8',
-  });
+function run(command: 'format' | 'lint' | 'npm run f' | 'npm run l', expectedStatus = 0) {
+  const options = { cwd, encoding: 'utf8' } as const;
+  let result;
+  if (command === 'format' || command === 'lint') {
+    result = spawnSync(process.execPath, [path.join(root, script), command], options);
+  } else {
+    for (const file of ['package.json', script]) {
+      cpSync(path.join(root, file), path.join(cwd, file));
+    }
+    symlinkSync(path.join(root, 'node_modules'), path.join(cwd, 'node_modules'), 'junction');
+    result = spawnSync(command, { ...options, shell: true });
+  }
+  const { status, stderr, error } = result;
   if (error) {
     throw error;
   }
@@ -57,10 +65,10 @@ it.each(['format', 'lint'] as const)('leaves files alone when the %s diff is emp
   run(mode);
 });
 
-it('preserves a leading BOM in the first changed filename', () => {
+it('npm run f formats a TypeScript file with a leading BOM in its name', () => {
   const file = '\uFEFF' + untouchedTs;
   stage({ [file]: source });
-  run('format');
+  run('npm run f');
   expect(read(file)).toContain('const value = 1');
 });
 
@@ -95,13 +103,13 @@ it('formats only the changed YAML file present in a sparse checkout', () => {
   expect(read(file).trim()).toBe('values: [1, 2]');
 });
 
-it('lints only the TypeScript file in a mixed diff', () => {
+it('npm run l lints only the TypeScript file in a mixed diff', () => {
   const file = "-Ada's notes λ.ts";
   stage({ [file]: source, 'changed.jsx': source, 'changed.yml': yaml });
-  run('lint');
+  run('npm run l');
   expect(read(file)).toContain('const value');
-  expect(read('changed.jsx')).toBe(source);
   expect(read('changed.yml')).toBe(yaml);
+  expect(read('changed.jsx')).toBe(source);
 });
 
 it('stops on a failed batch and formats the entire diff on retry', () => {
