@@ -132,6 +132,16 @@ describe('virtualized rows', () => {
   });
 });
 
+it('loads a scan by its timestamped ID and returns null when it has been removed', async () => {
+  const saved = scan('scan-2025-12-06T10:30:45');
+  api
+    .mockResolvedValueOnce(Response.json(saved))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(state().fetchScanById(saved.id)).resolves.toEqual(saved);
+  expect(api.mock.calls[0][0]).toBe('/model-audit/scans/' + saved.id);
+  await expect(state().fetchScanById(saved.id)).resolves.toBeNull();
+});
+
 it('propagates cancellation of a scan lookup', async () => {
   api.mockRejectedValueOnce(abort);
   await expect(state().fetchScanById('cancelled')).rejects.toBe(abort);

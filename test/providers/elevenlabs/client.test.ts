@@ -7,6 +7,7 @@ import {
   ElevenLabsRateLimitError,
 } from '../../../src/providers/elevenlabs/errors';
 import { mockHttp } from '../mockHttp';
+import { audioFile, blockNext, context } from './fixtures';
 
 const send = mockHttp('ELEVENLABS_');
 
@@ -26,6 +27,24 @@ describe('ElevenLabs HTTP client', () => {
     timeout: 5000,
   });
   afterEach(() => vi.useRealTimers());
+
+  it.each(['alignment', 'isolation'])(
+    'aborts a stalled %s upload at its configured deadline',
+    async (capability) => {
+      const provider = await loadApiProvider('elevenlabs:' + capability, {
+        options: { config: { apiKey: 'key', timeout: 250 } },
+      });
+      vi.useFakeTimers();
+      const started = blockNext(send);
+      const pending = provider.callApi('hi', context({ audioFile: audioFile() }));
+      const { signal } = await started;
+      vi.advanceTimersByTime(249);
+      expect(signal.aborted).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(signal.aborted).toBe(true);
+      expect((await pending).error).toContain('aborted');
+    },
+  );
 
   it.each(['get', 'delete'] as const)(
     '%s preserves caller headers and authenticates with the client key',
