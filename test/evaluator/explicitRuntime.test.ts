@@ -39,7 +39,10 @@ function fixture(id: string, waitForBoth: () => Promise<void>) {
     finalResults: [],
     failedResults: [],
   };
-  const writer = { write: vi.fn(), close: vi.fn() };
+  const writer = {
+    write: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn().mockResolvedValue(undefined),
+  };
   const runtime: EvaluatorRuntime<InMemoryEvaluation, EvaluateResult> = {
     createEvaluationStore: (record) => new InMemoryEvaluationStore(record),
     createResultWriters: () => [writer],
