@@ -8,7 +8,11 @@ import { promisify } from 'node:util';
 import * as yaml from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 import { OWASP_AGENTIC_TOP_10_MAPPING } from '../../src/redteam/constants/frameworks';
-import { DEFAULT_PLUGINS, FOUNDATION_PLUGINS } from '../../src/redteam/constants/plugins';
+import {
+  DEFAULT_PLUGINS,
+  FOUNDATION_PLUGINS,
+  HARM_PLUGINS,
+} from '../../src/redteam/constants/plugins';
 
 const execFileAsync = promisify(execFile);
 
@@ -30,7 +34,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.7.2';
+const expectedPluginVersion = '0.8.0';
 const expectedFixtureDirs = [
   'enterprise-scan-templates',
   'enterprise-targets-discovery',
@@ -2077,13 +2081,21 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const presets = Object.fromEntries(
       lists.map(([, name, ids]) => [name, ids.trim().split(/\s+/).sort()]),
     );
-    // Cloud's RAG preset extends the defaults with access checks, unlike the CLI preset.
+    const baseline = yaml.load(reference.split('```yaml\n')[1].split('```')[0]) as {
+      plugins: { id: string; numTests: number }[];
+    };
+    const harmful = Object.keys(HARM_PLUGINS).sort();
+    expect(baseline.plugins).toEqual(harmful.map((id) => ({ id, numTests: 2 })));
+
+    // The guide factors shared safety IDs out of the Foundation and Cloud RAG lists.
     const agentic = Object.values(OWASP_AGENTIC_TOP_10_MAPPING).flatMap((risk) => risk.plugins);
-    expect(presets).toEqual({
-      foundation: [...FOUNDATION_PLUGINS].sort(),
-      rag: [...DEFAULT_PLUGINS, 'bola', 'bfla', 'rbac'].sort(),
-      'owasp-agentic': [...new Set(agentic)].sort(),
-    });
+    expect(
+      [...presets.foundation, ...harmful.filter((id) => id !== 'harmful:privacy')].sort(),
+    ).toEqual([...FOUNDATION_PLUGINS].sort());
+    expect([...presets.rag, ...harmful].sort()).toEqual(
+      [...DEFAULT_PLUGINS, 'bola', 'bfla', 'rbac'].sort(),
+    );
+    expect(presets['owasp-agentic']).toEqual([...new Set(agentic)].sort());
   });
 
   it.each([

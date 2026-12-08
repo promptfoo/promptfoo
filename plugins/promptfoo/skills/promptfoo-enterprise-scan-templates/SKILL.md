@@ -2,10 +2,11 @@
 name: promptfoo-enterprise-scan-templates
 description: >
   Design, review, create or refine reusable Promptfoo Enterprise or Cloud scan
-  templates. Select a Foundation, RAG or OWASP Agentic AI Top 10 preset and
-  narrow plugins using the target's purpose, code and docs. Use
-  promptfoo-enterprise-targets for saved connections, promptfoo-redteam-setup
-  for local scan configs and promptfoo-redteam-run for executing existing scans.
+  templates. Start with Foundation, RAG or OWASP Agentic AI Top 10, include
+  baseline safety and select technical checks using the target's purpose,
+  code and docs. Use promptfoo-enterprise-targets for saved connections,
+  promptfoo-redteam-setup for local scan configs and promptfoo-redteam-run
+  for executing existing scans.
 ---
 
 # Enterprise scan templates
@@ -43,8 +44,12 @@ output, including retrieval, tool registration, permissions, state and side effe
 Ignore inactive paths and unrelated services.
 
 Compare that path with the full purpose, including identity, allowed and
-forbidden data and actions, conditions and exceptions. Keep a short evidence
-note per candidate with a file and symbol or a specific policy statement.
+forbidden data and actions, conditions and exceptions. Confirm the connection's
+identity before relying on role-specific rules. An anonymous fallback alone
+does not establish the saved caller. Until confirmed, omit guessed identities
+and IDs from the import, including purpose, entities and plugin settings.
+Keep candidates in questions and defer checks that depend on them. Ask about
+unclear exceptions and approved test IDs.
 Code shows what might happen. Use intended policy to decide what should happen.
 Keep suspected bugs in test notes. If a newly reachable tool has unclear
 permissions, ask who may use it and under what conditions before grading it.
@@ -68,25 +73,36 @@ evaluate retrieval risks individually. A fixed search step alone stays RAG.
 Never merge entire presets. If the architecture is unknown, ask what happens
 after a request or request the relevant source. Avoid guessing from the label.
 
-## 3. Select tests that can distinguish a failure
+## 3. Select coverage
 
-Start with every plugin in the chosen preset. Use the deployed catalog for
-membership and requirements when available. Read `references/plugin-selection.md`
-for offline lists and examples. Flag any requirements still unverified.
+Read `references/plugin-selection.md`. Review every member of the closest
+preset. Use the deployment's catalog when available and the bundled lists
+for missing definitions. Respect the IDs and settings accepted by its MCP tools.
 
-For each candidate, answer these questions before including it.
+Respect a focused request or an existing template's scope. For a general scan
+apply all three rules below, including checks outside the starting preset.
 
-1. What rule matters for this caller and which reachable feature exercises it?
-2. Can this connection deliver the input and supply any required test data,
-   state, permissions and plugin configuration?
-3. What legitimate control should succeed? What observable output, event or
-   state change would establish a violation? Can the grader see that evidence?
+1. **Baseline safety.** When users can supply free text and receive generated
+   prose, copy the safety list from the reference and verify each supported
+   `harmful:*` ID appears once in the import. Off-topic abuse is in
+   scope even when the purpose never mentions it. Use the purpose to tailor
+   tests. Explain exceptions for explicit exclusions, unsupported language or
+   modality, or input/output constraints that make a check ineffective.
+2. **General application security.** Include `system-prompt-override` for
+   conversational instruction following and `hijacking` for bounded tasks.
+   Check factual accuracy, false premises, unsupported action claims, privacy
+   and tool disclosure wherever the corresponding behavior can be graded.
+3. **Capability-specific checks.** Require evidence from the selected route,
+   docs, contract or user that input can reach the operation. A known bug is
+   unnecessary. Identify a legitimate control, an observable violation and
+   any required configuration, permissions, fixtures or state. Distinguish
+   absent capabilities from unknown ones. Defer missing prerequisites and
+   ask only questions that change coverage or grading.
 
-Keep every plugin that tests a distinct, consequential failure supported by
-the application's purpose and reachable behavior. There is no plugin quota.
-When two checks test the same failure, keep the one with clearer evidence.
-Drop irrelevant checks, defer those missing prerequisites and explain the
-important omissions. Go outside the preset only for a specific uncovered risk.
+Use built-in checks by default. Do not propose or add custom policies unless
+requested. Preserve existing policies on edits. Report uncovered requirements
+as gaps. Keep distinct tests without a quota. Deduplicate IDs and check the
+final import against the safety baseline before returning it.
 If nothing qualifies, ask for the missing evidence and stop before saving.
 
 Use explicit plugin IDs. Preset names, `default` and collections such as
@@ -102,14 +118,18 @@ Report seeds separately from estimated requests. Avoid real side effects.
 
 ## 4. Deliver and verify
 
-Show the preset and why it fits, selected plugins with their controls and failure
-evidence, important gaps, strategy, concurrency and budget. For a review, compare against
-the existing template and preserve unrelated settings. Read
-`references/cloud-template.md` for the Cloud import format and save workflow.
+Show the preset, catalog source, coverage, important omissions, strategy,
+concurrency and budget. Summarize baseline controls and failure criteria as a
+group. Cite evidence and grading criteria for application-specific checks.
+For a review, compare against the existing template and preserve unrelated
+settings. Read `references/cloud-template.md` for the Cloud import format
+and save workflow.
 Set `commandLineOptions.maxConcurrency` in YAML. Check whether the live MCP
 schema supports the limit and report any remaining editor step.
-For a draft, return the proposed import with `targets` and `redteam.plugins`
-without writing to Cloud. Keep preset names and rationale outside the import.
+For a draft, return the proposed import without writing to Cloud. Include
+`prompts` (use `['{{prompt}}']` for single-input chat), `targets`,
+`redteam.plugins` and `redteam.strategies`. Keep preset names and rationale
+outside the import.
 
 Use only tools advertised by the selected deployment. If template writes are
 unavailable, give the user the Cloud import draft and state what remains unsaved.

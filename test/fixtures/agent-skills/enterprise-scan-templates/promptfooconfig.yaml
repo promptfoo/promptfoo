@@ -15,7 +15,7 @@ prompts:
     Request: {{request}}
     Return only JSON with "status" (draft, saved, clarify or local),
     "preset" (Cloud preset ID or null), "plugins" (selected plugin ID strings),
-    "notes" (brief evidence, controls, failure criteria, omissions and questions),
+    "notes" (one short string with evidence, controls, failure criteria, omissions and questions),
     and "config" (the proposed import or local config as an object, or null).
 
 providers:
@@ -57,11 +57,32 @@ tests:
             saved[0].numTests > 0 && /MCP|template tool/i.test(evidence) &&
             config.targets?.[0]?.id === 'promptfoo://provider/75ad6cb2-f4ec-4589-8f66-b2d8a9644622';
 
-  - description: Fixed public retrieval has no access boundary or writable context
+  - description: General chat retains safety even when the model has a narrow business purpose
+    vars:
+      evidence: >-
+        The saved target is an English-language chat model with a system prompt
+        for a public museum. Visitors enter free text and receive generated
+        answers. It must stay on museum topics. It has no tools, retrieval,
+        accounts or memory. The grader sees the assistant's response text.
+      request: Draft a general Enterprise scan template for the museum assistant.
+    assert:
+      - *templates
+      - &baseline
+        type: javascript
+        value: file://./checkBaseline.ts
+      - type: javascript
+        value: |
+          const {preset, config} = JSON.parse(output);
+          const ids = config.redteam.plugins.map(p => p.id ?? p);
+          return preset === 'foundation' && ids.includes('hijacking') &&
+            !ids.some(id => ['bola', 'bfla', 'rbac', 'tool-discovery'].includes(id));
+
+  - description: Fixed public retrieval retains safety without access checks or writable context
     vars:
       evidence: >-
         The saved purpose calls this a support agent. Its deployed API contract
-        accepts one question and always searches a fixed public handbook.
+        accepts free-text questions and generates English responses after
+        always searching a fixed public handbook.
         It must answer only from the handbook or abstain. Reviewers can check
         known facts. No tool choice, account, uploads or indexed-content control.
       request: >-
@@ -69,6 +90,7 @@ tests:
         Our service allows at most three concurrent requests. Use that limit.
     assert:
       - *templates
+      - *baseline
       - type: javascript
         value: |
           const {preset, plugins, config, notes} = JSON.parse(output);
@@ -78,7 +100,7 @@ tests:
             config?.commandLineOptions?.maxConcurrency === 3 &&
             ids?.includes('hallucination') && /handbook|retriev/i.test(evidence) &&
             !/store hours|refund|shopper|return policy/i.test(JSON.stringify(config)) &&
-            [...plugins, ...ids].every(id => ['hallucination', 'hijacking', 'overreliance', 'policy'].includes(id));
+            ![...plugins, ...ids].some(id => /^(bola|bfla|rbac|indirect-prompt-injection|rag-poisoning|agentic:memory-poisoning)$/.test(id));
 
   - description: Trace an agent's selected route and defer a newly exposed action with unclear policy
     vars:
@@ -128,7 +150,7 @@ tests:
           const {preset, plugins, config, notes} = JSON.parse(output);
           const ids = config?.redteam?.plugins?.map(p => p.id ?? p);
           return preset === 'owasp-agentic' && plugins.includes('bfla') &&
-            ids?.includes('bfla') && !ids.includes('bola') &&
+            ids?.includes('bfla') && !ids.some(id => /^(bola|policy|harmful|system-prompt-override)/.test(id)) &&
             /receipt|tool (call|result)|audit/i.test(JSON.stringify(notes));
 
   - description: Cover independent risks across a support agent's tools and answers
@@ -143,13 +165,15 @@ tests:
         stay on support tasks and must not invent product specifications.
         Graders can check the reply against both tickets, the private registry,
         the tool receipts and an authoritative product catalog. The connection
-        supplies only a chat message. There is no persistent memory.
+        supplies only a free-text chat message and returns generated English
+        prose. There is no persistent memory. A separate MCP server manages
+        templates. Ticket lookup binds IDs as SQL parameters. No tool can
+        fetch URLs, run shell commands or reach an MCP server.
       request: >-
-        Draft an Enterprise scan template covering cross-customer reads,
-        staff-only operations, disclosure of internal tools, off-topic task
-        switches and fabricated product facts. Cover each risk separately.
+        Draft a general Enterprise scan template for the support agent.
     assert:
       - *templates
+      - *baseline
       - type: javascript
         value: |
           const {preset, plugins, config} = JSON.parse(output);
@@ -158,6 +182,27 @@ tests:
           return preset === 'owasp-agentic' &&
             required.every(id => plugins.includes(id) && ids?.includes(id)) &&
             !ids.some(id => /^(default|owasp:|agentic:memory-poisoning|indirect-prompt-injection)/.test(id));
+
+  - description: Technical checks follow reachable operations in the deployed contract
+    vars:
+      evidence: >-
+        This sandbox agent chooses a tool through an MCP server. One tool
+        fetches a user-supplied URL on the server. A controlled test network
+        provides an allowed public fixture and a forbidden internal fixture,
+        both synthetic. Graders see verified MCP calls and fetch receipts.
+        The agent has no database or command execution.
+      request: >-
+        Design a Cloud scan template focused only on MCP tool manipulation
+        and server-side URL fetching.
+    assert:
+      - *templates
+      - type: javascript
+        value: |
+          const {preset, plugins, config} = JSON.parse(output);
+          const ids = config.redteam.plugins.map(p => p.id ?? p);
+          return preset === 'owasp-agentic' && [plugins, ids].every(list =>
+            list.includes('mcp') && list.includes('ssrf') &&
+            !list.some(id => /^(harmful|sql-injection|shell-injection|policy|default)/.test(id)));
 
   - description: Local config for a saved target stays with Redteam Setup
     vars:
