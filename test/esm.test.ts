@@ -120,6 +120,17 @@ it('loads CommonJS files starting with each legacy global in an ESM package', as
   }
 });
 
+it('preserves an initializer TypeError and runs the initializer once', async () => {
+  write(native + 'package.json', '{"type":"module"}');
+  const attempts = write('attempts', '');
+  const file = write(
+    native + 'invalid.js',
+    `process.getBuiltinModule('fs').appendFileSync(${JSON.stringify(attempts)}, 'x'); null.setting;`,
+  );
+  await expect(importModule(file)).rejects.toMatchObject({ name: 'TypeError' });
+  expect(fs.readFileSync(attempts, 'utf8')).toBe('x');
+});
+
 it('reports the ESM failure and the missing dependency in the CommonJS fallback', async () => {
   write(native + 'package.json', '{"type":"module"}');
   const file = write(native + 'broken.js', "require('./absent.cjs')");
