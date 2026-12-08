@@ -1,18 +1,12 @@
-import { context, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
-import {
-  InMemorySpanExporter,
-  SimpleSpanProcessor,
-  TracerProvider,
-} from '@opentelemetry/sdk-trace';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SpanStatusCode } from '@opentelemetry/api';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CohereChatCompletionProvider } from '../../src/providers/cohere';
 import { VertexChatProvider } from '../../src/providers/google/vertex';
 import { MistralChatCompletionProvider } from '../../src/providers/mistral';
 import { OllamaChatProvider, OllamaCompletionProvider } from '../../src/providers/ollama';
 import { ReplicateProvider } from '../../src/providers/replicate';
 import { WatsonXProvider } from '../../src/providers/watsonx';
-import { GenAIAttributes, PromptfooAttributes } from '../../src/tracing/genaiTracer';
-import { registerTracerProvider } from '../../src/tracing/tracerProvider';
+import { installTracerSpy } from '../providers/openai/tracing';
 
 import type { CallApiContextParams, ProviderResponse } from '../../src/types';
 
@@ -64,103 +58,85 @@ const cases = [
   },
 ];
 
-let exporter: InMemorySpanExporter;
-let tracerProvider: TracerProvider;
-beforeAll(() => {
-  exporter = new InMemorySpanExporter();
-  tracerProvider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
-  registerTracerProvider(tracerProvider);
-});
-beforeEach(() => {
-  exporter.reset();
-});
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-afterAll(async () => {
-  await tracerProvider.shutdown();
-  trace.disable();
-  context.disable();
-  propagation.disable();
-});
-
 const callContext: CallApiContextParams = {
   prompt: { raw: 'private request canary', label: 'fixture' },
   vars: {},
   testIdx: 7,
   traceparent: '00-1234567890abcdef1234567890abcdef-1234567890abcdef-01',
 };
-const richUsage = Object.freeze({
-  prompt: 11,
-  completion: 7,
-  total: 18,
-  cached: 4,
-  completionDetails: { reasoning: 3, acceptedPrediction: 2, rejectedPrediction: 1 },
-});
-for (const testCase of cases) {
-  describe(testCase.name, () => {
-    for (const cached of [false, true]) {
-      it.each([undefined, {}, richUsage])(
-        'preserves tracing projection for usage %j and cache ' + cached,
-        async (tokenUsage) => {
-          const provider = testCase.create();
-          const response: ProviderResponse = Object.freeze({
-            output: 'private response canary',
-            tokenUsage,
-            cached,
-            finishReason: 'stop',
-          });
-          vi.spyOn(
-            provider as unknown as { callApiInternal: () => Promise<ProviderResponse> },
-            'callApiInternal',
-          ).mockResolvedValue(response);
-          expect(await provider.callApi('private request canary', callContext)).toBe(response);
-          const spans = exporter.getFinishedSpans();
-          expect(spans).toHaveLength(1);
-          const span = spans[0];
-          expect(span.spanContext().traceId).toBe('1234567890abcdef1234567890abcdef');
-          expect(span.parentSpanContext?.spanId).toBe('1234567890abcdef');
-          expect(span.attributes).toEqual({
-            [GenAIAttributes.PROVIDER_NAME]: testCase.system,
-            [GenAIAttributes.OPERATION_NAME]: testCase.completion ? 'text_completion' : 'chat',
-            [GenAIAttributes.REQUEST_MODEL]: testCase.model,
-            [PromptfooAttributes.PROVIDER_ID]: provider.id(),
-            [PromptfooAttributes.TEST_INDEX]: 7,
-            [PromptfooAttributes.PROMPT_LABEL]: 'fixture',
-            [PromptfooAttributes.CACHE_HIT]: cached,
-            ...(tokenUsage === richUsage
-              ? {
-                  [GenAIAttributes.USAGE_INPUT_TOKENS]: 11,
-                  [GenAIAttributes.USAGE_OUTPUT_TOKENS]: 7,
-                  [PromptfooAttributes.USAGE_TOTAL_TOKENS]: 18,
-                  [cached
-                    ? PromptfooAttributes.USAGE_CACHED_RESPONSE_TOKENS
-                    : GenAIAttributes.USAGE_CACHE_READ_INPUT_TOKENS]: 4,
-                  [GenAIAttributes.USAGE_REASONING_OUTPUT_TOKENS]: 3,
-                  [PromptfooAttributes.USAGE_ACCEPTED_PREDICTION_TOKENS]: 2,
-                  [PromptfooAttributes.USAGE_REJECTED_PREDICTION_TOKENS]: 1,
-                }
-              : {}),
-            ...(testCase.finishReason
-              ? { [GenAIAttributes.RESPONSE_FINISH_REASONS]: ['stop'] }
-              : {}),
-          });
-          expect(JSON.stringify(span.attributes)).not.toContain('private');
-        },
-      );
-    }
-    it('preserves error response status', async () => {
-      const provider = testCase.create();
-      const response = { error: 'controlled response failure' };
-      vi.spyOn(
-        provider as unknown as { callApiInternal: () => Promise<ProviderResponse> },
-        'callApiInternal',
-      ).mockResolvedValue(response);
-      expect(await provider.callApi('private request canary', callContext)).toBe(response);
-      expect(exporter.getFinishedSpans()[0].status).toEqual({
-        code: SpanStatusCode.ERROR,
-        message: response.error,
-      });
+afterEach(() => vi.restoreAllMocks());
+
+describe.each(cases)('$name', ({ create, model, system, completion, finishReason }) => {
+  async function checkSpan(response: ProviderResponse, usage: Record<string, number> = {}) {
+    const spans = installTracerSpy();
+    const provider = create();
+    vi.spyOn(
+      provider as unknown as { callApiInternal: () => Promise<ProviderResponse> },
+      'callApiInternal',
+    ).mockResolvedValue(Object.freeze(response));
+    expect(await provider.callApi(callContext.prompt.raw, callContext)).toBe(response);
+    expect(spans).toHaveLength(1);
+    const [span] = spans;
+    expect(span.spanContext().traceId).toBe('1234567890abcdef1234567890abcdef');
+    expect(span.parentSpanContext?.spanId).toBe('1234567890abcdef');
+    // The complete attribute set excludes private request and response bodies.
+    expect(span.attributes).toEqual({
+      'gen_ai.provider.name': system,
+      'gen_ai.operation.name': completion ? 'text_completion' : 'chat',
+      'gen_ai.request.model': model,
+      'promptfoo.provider.id': provider.id(),
+      'promptfoo.test.index': 7,
+      'promptfoo.prompt.label': 'fixture',
+      ...(response.cached !== undefined && { 'promptfoo.cache_hit': response.cached }),
+      ...(finishReason && response.finishReason && { 'gen_ai.response.finish_reasons': ['stop'] }),
+      ...(response.error && { 'error.type': 'provider_error' }),
+      ...usage,
     });
+    return span.status;
+  }
+
+  const success = { output: 'private response canary', finishReason: 'stop' };
+  it.each([false, true])('exports token counts for cached=%s', async (cached) => {
+    const tokenUsage = Object.freeze({
+      prompt: 11,
+      completion: 7,
+      total: 18,
+      cached: 4,
+      completionDetails: Object.freeze({
+        reasoning: 3,
+        acceptedPrediction: 2,
+        rejectedPrediction: 1,
+        ...(!cached && { cacheCreationInputTokens: 0 }),
+      }),
+    });
+    await checkSpan(
+      { ...success, cached, tokenUsage },
+      {
+        'gen_ai.usage.input_tokens': 11,
+        'gen_ai.usage.output_tokens': 7,
+        'promptfoo.usage.total_tokens': 18,
+        'gen_ai.usage.reasoning.output_tokens': 3,
+        'promptfoo.usage.accepted_prediction_tokens': 2,
+        'promptfoo.usage.rejected_prediction_tokens': 1,
+        ...(cached
+          ? { 'promptfoo.usage.cached_response_tokens': 4 }
+          : {
+              'gen_ai.usage.cache_read.input_tokens': 4,
+              'gen_ai.usage.cache_creation.input_tokens': 0,
+            }),
+      },
+    );
   });
-}
+
+  it.each([{ cached: true }, { cached: false, tokenUsage: {} }])(
+    'omits unreported token counts for %j',
+    async (response) => {
+      expect((await checkSpan({ ...success, ...response })).code).toBe(SpanStatusCode.OK);
+    },
+  );
+
+  it('exports the provider error without inventing a cache hit or token counts', async () => {
+    const error = 'controlled response failure';
+    expect(await checkSpan({ error })).toEqual({ code: SpanStatusCode.ERROR, message: error });
+  });
+});
