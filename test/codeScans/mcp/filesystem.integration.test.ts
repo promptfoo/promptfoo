@@ -146,7 +146,7 @@ it
     const serverTransport = new StdioServerTransport(stdin, stdout);
     const socket = Object.assign(new EventEmitter(), { connected: true });
     const bridge = new SocketIoMcpBridge(
-      { stdin, stdout } as ChildProcess,
+      { stdin, stdout } as unknown as ChildProcess,
       socket as unknown as Socket,
       'listing-regression',
     );
