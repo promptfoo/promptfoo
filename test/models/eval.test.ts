@@ -190,6 +190,27 @@ describe('evaluator', () => {
       expect(await EvalResult.findManyByEvalId(evaluation.id)).toHaveLength(2);
     });
 
+    it('exports recovered rows in the calibration summary on a persisted eval', async () => {
+      // One saved correct row plus one row that failed to persist: the
+      // accessor merges the recovery map and reports 1 / 2 accurate, so
+      // the exported summary must agree instead of reporting the saved
+      // row alone at accuracy 1.
+      const evaluation = await Eval.create({}, [], { id: 'calibration-recovered' });
+      await evaluation.addResult(classifierEvaluateResult(0, 'cat', { cat: 0.8, dog: 0.2 }));
+      evaluation.recordResultPersistenceFailure(
+        classifierEvaluateResult(1, 'dog', { cat: 0.6, dog: 0.4 }),
+      );
+
+      const accessor = await evaluation.getGraderCalibration();
+      expect(accessor?.scoredAssertions).toBe(2);
+      expect(accessor?.accuracy).toBeCloseTo(0.5);
+
+      const exported = (await evaluation.toEvaluateSummary()) as EvaluateSummaryV3;
+      expect(exported.graderCalibration?.scoredAssertions).toBe(2);
+      expect(exported.graderCalibration?.accuracy).toBeCloseTo(0.5);
+      expect(exported.graderCalibration?.brierScore).toBeCloseTo(0.4);
+    });
+
     it('scores a classifier nested in an assert-set once after a database round-trip', async () => {
       // The flattened copy AssertionsResult.testResult() emits next to the
       // assert-set node is a separate JSON object after persistence, so the

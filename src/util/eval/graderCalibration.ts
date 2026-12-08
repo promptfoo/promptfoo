@@ -152,7 +152,10 @@ interface ScoredAssertion {
   brier: number;
 }
 
-function getExpectedLabel(component: GraderCalibrationGradingResult): string | undefined {
+function getExpectedLabel(
+  component: GraderCalibrationGradingResult,
+  assertion?: GraderCalibrationGradingResult['assertion'],
+): string | undefined {
   // runAssertions records the rendered value in metadata when it differs from
   // the configured template; otherwise the configured value is the rendered
   // one. Anything else (no value, a value that is not a string, or an
@@ -165,14 +168,17 @@ function getExpectedLabel(component: GraderCalibrationGradingResult): string | u
     // whose literal text (e.g. '{{label}}') is not a class.
     return rendered.length > 0 ? rendered : undefined;
   }
-  const value = component.assertion?.value;
+  const value = assertion?.value;
   if (typeof value === 'string' && value.length > 0) {
     return value;
   }
   return undefined;
 }
 
-function scoreComponent(component: GraderCalibrationGradingResult): ScoredAssertion | undefined {
+function scoreComponent(
+  component: GraderCalibrationGradingResult,
+  assertion?: GraderCalibrationGradingResult['assertion'],
+): ScoredAssertion | undefined {
   const distribution = component.metadata?.classification;
   if (!distribution || typeof distribution !== 'object') {
     return undefined;
@@ -198,7 +204,7 @@ function scoreComponent(component: GraderCalibrationGradingResult): ScoredAssert
   if (Math.abs(scoreSum - 1) > DISTRIBUTION_SUM_TOLERANCE) {
     return undefined;
   }
-  const expected = getExpectedLabel(component);
+  const expected = getExpectedLabel(component, assertion);
   if (expected === undefined) {
     return undefined;
   }
@@ -259,15 +265,23 @@ export class GraderCalibrationCalculator {
   // Scores one genuine occurrence of an assertion: classifier assertions
   // are scored, and classifier assertions that cannot be scored, along
   // with inverse assertions, are counted as excluded.
-  private scoreComponentResult(node: GraderCalibrationGradingResult): void {
-    const type = node.assertion?.type;
+  private scoreComponentResult(
+    node: GraderCalibrationGradingResult,
+    inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
+  ): void {
+    // A child without its own assertion inherits its parent's, exactly as
+    // AssertionsResult.testResult() annotates the flattened copy: without
+    // this the copy is skipped as a duplicate while the original is
+    // visited unannotated and its valid distribution is ignored.
+    const assertion = node.assertion ?? inheritedAssertion;
+    const type = assertion?.type;
     if (type !== 'classifier' && type !== 'not-classifier') {
       return;
     }
     // Inverse assertions are excluded: their retained distribution is
     // over the original expected class, so neither the predicted class
     // nor the outcome has the meaning the aggregates assume.
-    const scoredAssertion = type === 'classifier' ? scoreComponent(node) : undefined;
+    const scoredAssertion = type === 'classifier' ? scoreComponent(node, assertion) : undefined;
     if (scoredAssertion) {
       this.scored.push(scoredAssertion);
     } else {
@@ -278,21 +292,23 @@ export class GraderCalibrationCalculator {
   private visitComponent(
     node: GraderCalibrationGradingResult,
     visited: Set<GraderCalibrationGradingResult>,
+    inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
   ): void {
     if (!node || typeof node !== 'object' || visited.has(node)) {
       return;
     }
     visited.add(node);
-    this.scoreComponentResult(node);
+    this.scoreComponentResult(node, inheritedAssertion);
     const components = node.componentResults;
     if (Array.isArray(components)) {
-      this.visitComponentList(components, visited);
+      this.visitComponentList(components, visited, node.assertion ?? inheritedAssertion);
     }
   }
 
   private visitComponentList(
     components: GraderCalibrationGradingResult[],
     visited: Set<GraderCalibrationGradingResult>,
+    inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
   ): void {
     // AssertionsResult.testResult() flattens each nested result into the
     // list that holds it: the nested result is followed by a shallow copy
@@ -314,13 +330,16 @@ export class GraderCalibrationCalculator {
       if (!Array.isArray(children)) {
         continue;
       }
+      // A copy is keyed with the assertion the child is scored with:
+      // the parent's own, or the one the parent itself inherited.
+      const parentAssertion = component?.assertion ?? inheritedAssertion;
       for (const child of children) {
         if (!child || typeof child !== 'object') {
           continue;
         }
         const copy: GraderCalibrationGradingResult = {
           ...child,
-          assertion: child.assertion || component.assertion,
+          assertion: child.assertion || parentAssertion,
         };
         const key = componentOccurrenceKey(copy);
         flattenedCopies.set(key, (flattenedCopies.get(key) ?? 0) + 1);
@@ -330,14 +349,21 @@ export class GraderCalibrationCalculator {
       if (!component || typeof component !== 'object' || visited.has(component)) {
         continue;
       }
-      const key = componentOccurrenceKey(component);
+      // The key must use the assertion the node is scored with, so an
+      // unannotated child matches the flattened copy testResult()
+      // emitted for it and is skipped exactly once, instead of being
+      // skipped as a copy and then visited unannotated and ignored.
+      const key = componentOccurrenceKey({
+        ...component,
+        assertion: component.assertion ?? inheritedAssertion,
+      });
       const copies = flattenedCopies.get(key) ?? 0;
       if (copies > 0) {
         flattenedCopies.set(key, copies - 1);
         visited.add(component);
         continue;
       }
-      this.visitComponent(component, visited);
+      this.visitComponent(component, visited, inheritedAssertion);
     }
   }
 

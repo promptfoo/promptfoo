@@ -615,4 +615,41 @@ describe('calculateGraderCalibration', () => {
       expect(summary!.excludedAssertions).toBe(1);
     }
   });
+
+  it('scores a distribution carried by an unannotated child of a classifier parent', async () => {
+    // A custom grader can return a classifier-typed parent whose child
+    // carries the valid distribution but no assertion of its own.
+    // testResult() puts the parent assertion only on the flattened
+    // child copy, so when the calculator skips that copy it must still
+    // score the distribution: the original child, visited through the
+    // parent, inherits the parent assertion. Otherwise the only
+    // classifier in the eval vanishes and the summary disappears.
+    const graderResult: GradingResult = {
+      pass: true,
+      score: 1,
+      reason: 'grader ok',
+      assertion: { type: 'classifier', value: 'cat' },
+      componentResults: [
+        {
+          pass: true,
+          score: 1,
+          reason: 'child ok',
+          metadata: { classification: { cat: 0.8, dog: 0.2 } },
+        },
+      ],
+    };
+
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: graderResult });
+    const parentResult = await parent.testResult();
+
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(1);
+      expect(summary!.excludedAssertions).toBe(1);
+      expect(summary!.accuracy).toBeCloseTo(1);
+      expect(summary!.brierScore).toBeCloseTo(0.08);
+    }
+  });
 });
