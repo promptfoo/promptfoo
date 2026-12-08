@@ -14,6 +14,13 @@ def beforeEach(context, metadata):
     return context
 
 
+def identity_before_each(hook_name, context):
+    # Returns the context unchanged. The extension runtime still serializes the
+    # test through JSON and back, so identity-based register tags are lost —
+    # this is the boundary the engine re-applies them across.
+    return context
+
+
 def edit_test(hook_name, context):
     test = context["test"]
     test["provider"]["id"] = "other"

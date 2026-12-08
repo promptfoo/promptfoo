@@ -2451,10 +2451,18 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
+    // The hook serializes the test context through the extension runtime (a
+    // Python hook round-trips JSON), so the identity-based register tag is lost
+    // on the returned test. Read the register names before the hook and re-apply
+    // them afterwards, the same way applyInputTransform does: a restored
+    // structured sessionId carrying a `file://` leaf must stay opaque across
+    // the hook boundary, or the next render loads it as a source.
+    const registerKeys = runtimeVarKeys(evalStep.test.vars);
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
     evalStep.test = beforeEachOut.test;
+    carryRuntimeVars(registerKeys, evalStep.test.vars);
 
     const rows = await runEvalInternal(
       {

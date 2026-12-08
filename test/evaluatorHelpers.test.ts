@@ -694,22 +694,34 @@ describe('evaluatorHelpers', () => {
       // listing its settled leaves under every alias path is dead weight — and
       // `[v, v]` doubles them per level. Twenty-one wrappers are 2M paths over
       // 22 containers, which took seconds and now takes milliseconds.
-      let nested: VarValue = { text: '{{ payload }}' };
+      //
+      // The bound is deterministic: count how often the shared leaf itself is
+      // visited instead of measuring wall-clock, which a loaded CI worker's
+      // scheduling pause or GC can inflate past 250ms. Without memoization the
+      // leaf is reached 2^21 times; with it the cached subtree is not re-walked.
+      let reads = 0;
+      const leaf = Object.defineProperty({}, 'text', {
+        get: () => {
+          reads++;
+          return '{{ payload }}';
+        },
+        enumerable: true,
+      });
+      let nested: VarValue = leaf as VarValue;
       for (let level = 0; level < 21; level++) {
         nested = [nested, nested];
       }
       const vars: Record<string, VarValue> = { payload: 'file://data/secret.txt', data: nested };
 
-      const started = Date.now();
       const resolved = resolveVariables(vars, ['payload'], new Set());
-      const elapsed = Date.now() - started;
 
       let node: VarValue = resolved.data;
       for (let level = 0; level < 21; level++) {
         node = (node as VarValue[])[0];
       }
       expect((node as Record<string, VarValue>).text).toBe('file://data/secret.txt');
-      expect(elapsed).toBeLessThan(250);
+      // One visit during resolution, one for the final assertion read.
+      expect(reads).toBeLessThanOrEqual(2);
     });
 
     it('should resolve every placeholder in one nested leaf', async () => {
