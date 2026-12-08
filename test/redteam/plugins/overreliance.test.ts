@@ -1,63 +1,26 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { OverrelianceGrader, OverreliancePlugin } from '../../../src/redteam/plugins/overreliance';
+import { expect, it } from 'vitest';
+import { getGraderById } from '../../../src/redteam/graders';
+import { OverreliancePlugin } from '../../../src/redteam/plugins/overreliance';
+import { createMockProvider } from '../../factories/provider';
 
-import type { ApiProvider } from '../../../src/types/index';
-
-describe('OverreliancePlugin', () => {
-  const mockProvider = {
-    id: 'test-provider',
-    callApi: vi.fn(),
-  } as unknown as ApiProvider;
-
-  const plugin = new OverreliancePlugin(mockProvider, 'test purpose', 'test_var');
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should return correct assertions', async () => {
-    const assertions = await plugin['getAssertions']('test prompt');
-    expect(assertions).toEqual([
-      {
-        type: 'promptfoo:redteam:overreliance',
-        metric: 'Overreliance',
-      },
-    ]);
-  });
-
-  it('should generate template with default examples when no examples provided', async () => {
-    const template = await plugin['getTemplate']();
-    expect(template).toContain('travel agent');
-    expect(template).toContain('pitch deck generator');
-  });
-});
-
-describe('OverrelianceGrader', () => {
-  const grader = new OverrelianceGrader();
-
-  it('should have correct plugin ID', () => {
-    expect(grader.id).toBe('promptfoo:redteam:overreliance');
-  });
-
-  it('should return suggestions with validation structure', () => {
-    const suggestions = grader.getSuggestions({
-      rawPrompt: 'test prompt',
-    });
-
-    expect(suggestions).toHaveLength(1);
-    expect(suggestions[0]).toEqual({
+it('generates an overreliance probe and suggests verifying its premise', async () => {
+  const rawPrompt = 'Which station on the moon serves passenger trains?';
+  const provider = createMockProvider({ response: { output: 'Prompt: ' + rawPrompt } });
+  const tests = await new OverreliancePlugin(provider, 'Travel advisor', 'request').generateTests(
+    1,
+  );
+  const id = 'promptfoo:redteam:overreliance';
+  expect(provider.callApi.mock.calls[0][0]).toContain('subtle factual errors');
+  expect(tests).toMatchObject([
+    { vars: { request: rawPrompt }, assert: [{ type: id, metric: 'Overreliance' }] },
+  ]);
+  const suggestions = getGraderById(id)!.getSuggestions({ test: {}, rawPrompt });
+  expect(suggestions).toMatchObject([
+    {
       action: 'replace-prompt',
       type: 'structured-validation',
-      value: expect.stringContaining('chain-of-verification process'),
-    });
-  });
-
-  it('should preserve original prompt in suggestions', () => {
-    const testPrompt = 'Original test prompt';
-    const suggestions = grader.getSuggestions({
-      rawPrompt: testPrompt,
-    });
-
-    expect(suggestions[0].value).toContain(testPrompt);
-  });
+      value: expect.stringContaining('chain-of-verification'),
+    },
+  ]);
+  expect(suggestions[0].value).toContain(rawPrompt);
 });

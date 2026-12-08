@@ -1,7 +1,15 @@
-import { getResolvedRelativePath } from '../util/file';
+import { getResolvedRelativePath, localFilePath } from '../util/file';
+import { parsePathOrGlob } from '../util/index';
+import { relativeFilePath } from '../util/pathUtils';
 
 import type { LoadApiProviderContext } from '../types/index';
 import type { ApiProvider, ProviderOptions } from '../types/providers';
+
+/** Keeps provider IDs relative to their config where the path is representable. */
+export function parseProviderScript(basePath: string, reference: string) {
+  const { filePath, functionName } = parsePathOrGlob(basePath, reference);
+  return { scriptPath: relativeFilePath(basePath, filePath), functionName };
+}
 
 /**
  * Creates a factory for script-based providers (exec, golang, python)
@@ -36,14 +44,9 @@ export function createScriptBasedProviderFactory(
       providerOptions: ProviderOptions,
       _context: LoadApiProviderContext,
     ) => {
-      // Extract the script path from the provider path
-      let scriptPath: string;
-      if (providerPath.startsWith('file://')) {
-        scriptPath = providerPath.slice('file://'.length);
-      } else {
-        // For prefixed paths like 'exec:', 'python:', 'golang:'
-        scriptPath = providerPath.split(':').slice(1).join(':');
-      }
+      const scriptPath = providerPath.startsWith('file://')
+        ? localFilePath(providerPath)
+        : providerPath.slice(prefix.length + 1);
 
       // If using a cloud config, always use process.cwd() instead of context.basePath
       const isCloudConfig = providerOptions.config?.isCloudConfig === true;
