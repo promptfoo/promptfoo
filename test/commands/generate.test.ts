@@ -11,6 +11,7 @@ import { generateDatasetCommand } from '../../src/commands/generate/dataset';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, removeTempDir } from '../util/utils';
 
+vi.mock('../../src/telemetry');
 vi.mock('../../src/providers/defaults', () => ({
   getDefaultProviders: async () => ({ synthesizeProvider: model }),
 }));

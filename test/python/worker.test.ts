@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -161,17 +161,18 @@ def call_api():
   it('waits for a timed-out worker ignoring interrupts to die before shutdown resolves', async () => {
     const worker = await start(
       `import signal, os, time
+from pathlib import Path
 signal.signal(signal.SIGINT, signal.SIG_IGN)
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-def call_api(slow):
-    if slow:
-        time.sleep(60)
-    return os.getpid()
+Path(__file__).with_name("worker.pid").write_text(str(os.getpid()))
+def call_api():
+    time.sleep(60)
 `,
       1000,
     );
-    const pid = (await worker.call('call_api', [false])) as number;
-    await expect(worker.call('call_api', [true])).rejects.toThrow(/timed out/);
+    const pid = Number(readFileSync(path.join(directory, 'worker.pid'), 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    await expect(worker.call('call_api', [])).rejects.toThrow(/timed out/);
     await worker.shutdown();
     expect(() => process.kill(pid, 0)).toThrow();
   });

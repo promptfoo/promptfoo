@@ -15,6 +15,7 @@ import { stripAnsi } from '../../util/utils';
 
 import type { UnifiedConfig } from '../../../src/types/index';
 
+vi.mock('../../../src/telemetry');
 vi.mock('../../../src/util/envFile', async (importOriginal) => importOriginal());
 
 type Flags = Parameters<typeof doEval>[0];
@@ -199,11 +200,6 @@ it('reports cached rubric grades once per stored repeat and keeps fresh groups i
     ],
   });
   expect(stability?.groups[0].passRateConfidenceInterval).toBeUndefined();
-});
-
-it('respects commandLineOptions.cache when loading the configuration file', async () => {
-  const result = await run({ commandLineOptions: { cache: false } });
-  expect(result.runtimeOptions?.cache).toBe(false);
 });
 
 it('caches separate repeats with command defaults and gives explicit CLI options priority', async () => {

@@ -20,30 +20,6 @@ export const createAccuracyFilter = () => ({
   value: 'accuracy',
 });
 
-export const createApiKeyOptions = (apiKey = 'test-key') => ({
-  config: { apiKey },
-});
-
-export const createJsonPromptContext = () => ({
-  prompt: {
-    config: {
-      response_format: { type: 'json_object' as const },
-    },
-    label: 'test prompt',
-    raw: 'test prompt',
-  },
-  vars: {},
-});
-
-export const createRequiredTestSchema = () => ({
-  type: 'object' as const,
-  properties: {
-    test: { type: 'string' as const },
-  },
-  required: ['test'],
-  additionalProperties: false as const,
-});
-
 export const createMcpServerOptions = (command = 'npm', args = 'start') => ({
   enabled: true,
   server: createMcpServerConfig(command, args),
@@ -63,68 +39,14 @@ export const createChatCompletion = (
   },
 });
 
-export const createAzureApiOptions = () => ({
-  config: {
-    apiHost: 'test.azure.com',
-    apiKey: 'test-key',
-  },
-});
-
-export const createHttpResponse = (data = 'response', status = 200, statusText = 'OK') => ({
-  data,
-  status,
-  statusText,
-  cached: false,
-});
-
 export const createOtlpOptions = () => ({
   host: '127.0.0.1',
   port: 4318,
   acceptFormats: ['json' as const],
 });
 
-export const createChatUsage = (prompt_tokens = 10, completion_tokens = 20, total_tokens = 30) => ({
-  prompt_tokens,
-  completion_tokens,
-  total_tokens,
-});
-
-export const createGetOptions = () => ({
-  config: {
-    method: 'GET',
-  },
-});
-
-export const createPassingGrade = (score = 0.8, reason = 'test reason') => ({
-  pass: true,
-  score,
-  reason,
-});
-
 export const createAnthropicEnvOptions = () => ({
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-export const createTemperatureOptions = () => ({
-  config: { temperature: 0.7 },
-});
-
-export const createLocationProperties = () => ({
-  location: { type: 'string' },
-});
-
-export const createTestOutput = (output = 'Test output') => ({
-  output,
-});
-
-export const createStringAssertion = <TType extends string>(type: TType, value: string) => ({
-  type,
-  value,
-});
-
-export const createThresholdAssertion = <TType extends string>(type: TType, threshold: number) => ({
-  type,
-  threshold,
 });
 
 export const createResponseMessage = (text: string) => ({
@@ -138,63 +60,10 @@ export const createResponseMessage = (text: string) => ({
   ],
 });
 
-export const createQueryContext = (query: string, context: string) => ({
-  vars: {
-    query,
-    context,
-  },
-  options: {},
-});
-
-export const createSingleAssertionTest = <TType extends string>(type: TType, value: string) => ({
-  assert: [createStringAssertion(type, value)],
-});
-
-export const createVideoRequest = (
-  provider = 'azure',
-  prompt = 'A cat playing piano',
-  model = 'sora',
-  seconds = 5,
-) => ({
-  provider,
-  prompt,
-  model,
-  size: '1280x720',
-  seconds,
-});
-
-export const createToolCall = (
-  name = 'getCurrentTemperature',
-  argumentsValue = '{"location": "San Francisco, CA"}',
-) => ({
-  id: 'call_123',
-  type: 'function' as const,
-  function: {
-    name,
-    arguments: argumentsValue,
-  },
-});
-
-export const createTypeConfig = <TType extends string>(type: TType) => ({
-  type,
-});
-
-export const createScriptAssertionParams = <TType extends string>(type: TType) => ({
-  prompt: 'Test',
-  assertion: { type, value: 'unused' },
-  test: {},
-  providerResponse: { output: 'Test output' },
-});
-
 export const createDebugContextFixture = (raw: string, label: string) => ({
   debug: true,
   prompt: { raw, label },
   vars: {},
-});
-
-export const createContentTypeResponse = (Content_Type = 'application/json') => ({
-  status: 200,
-  headers: { 'Content-Type': Content_Type },
 });
 
 export const createOAuthToken = (access_token: string) => ({
@@ -202,26 +71,7 @@ export const createOAuthToken = (access_token: string) => ({
   expires_in: 3600,
 });
 
-export const createTextParts = (text: string, role: string) => ({
-  parts: [{ text }],
-  role,
-});
-
-export const createChatMessage = (role: string, content: string) => ({
-  role,
-  content,
-});
-
-export const createInputOutputUsage = (input_tokens: number, output_tokens: number) => ({
-  input_tokens,
-  output_tokens,
-});
-
 export const createMcpServerConfig = (command = 'npm', arg = 'start') => ({
   command,
   args: [arg],
-});
-
-export const createEnabledSetting = () => ({
-  enabled: true,
 });
