@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react';
 
 import { deferred } from '@app/tests/apiMocks';
 import { mockClipboard } from '@app/tests/browserMocks';
+import { useTestTimers } from '@app/tests/timers';
 import { fetchTraces, replayEvaluation } from '@app/utils/evalOperations';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, within } from '@testing-library/react';
@@ -60,12 +61,53 @@ it('shows and copies the red-team fallback when the provider prompt is absent', 
   const user = userEvent.setup();
   const writeText = vi.fn().mockResolvedValue(undefined);
   mockClipboard({ writeText });
-  renderWithProviders(drawer({ metadata: { redteamFinalPrompt: 'legacy input' } }));
+  const { unmount } = renderWithProviders(
+    drawer({ metadata: { redteamFinalPrompt: 'legacy input' } }),
+  );
   expect(screen.queryByRole('heading', { name: 'Actual Prompt Sent' })).not.toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Original Output' })).not.toBeInTheDocument();
   await user.hover(screen.getByText('legacy input'));
-  await userEvent.click(button('Copy modified user input (red team)'));
+  const copy = button('Copy modified user input (red team)');
+  const timers = useTestTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await act(async () => copy.click());
   expect(writeText).toHaveBeenCalledWith('legacy input');
+  expect(copy.querySelector('.lucide-check')).toBeInTheDocument();
+  unmount();
+  // Let the closing sheet restore focus on the next frame.
+  await timers.advanceByAsync(16);
+  expect(timers.getTimerCount()).toBe(0);
+});
+
+it('restarts copy feedback only for the repeated field and ignores late writes after unmount', async () => {
+  const user = userEvent.setup();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  mockClipboard({ writeText });
+  const { unmount } = renderWithProviders(drawer({ metadata: { city: 'Lima', country: 'Peru' } }));
+  await user.click(tab('Metadata'));
+  const city = button('Copy metadata value for city');
+  const country = button('Copy metadata value for country');
+  const timers = useTestTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await act(async () => {
+    city.click();
+    country.click();
+  });
+  expect(country.querySelector('.lucide-check')).toBeInTheDocument();
+  act(() => timers.advanceBy(1000));
+  await act(async () => city.click());
+  act(() => timers.advanceBy(1000));
+  expect(city.querySelector('.lucide-check')).toBeInTheDocument();
+  expect(country.querySelector('.lucide-copy')).toBeInTheDocument();
+  act(() => timers.advanceBy(1000));
+  expect(city.querySelector('.lucide-copy')).toBeInTheDocument();
+
+  const pending = deferred<void>();
+  writeText.mockReturnValueOnce(pending.promise);
+  act(() => country.click());
+  expect(writeText).toHaveBeenLastCalledWith('Peru');
+  unmount();
+  pending.resolve();
+  await timers.advanceByAsync(16);
+  expect(timers.getTimerCount()).toBe(0);
 });
 
 it('shows citations as output even without an answer and omits them from metadata', async () => {

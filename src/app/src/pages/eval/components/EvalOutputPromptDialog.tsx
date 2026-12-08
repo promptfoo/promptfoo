@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@app/components/ui/button';
 import {
@@ -180,6 +180,7 @@ export default function EvalOutputPromptDialog({
   const [activeTab, setActiveTab] = useState('prompt-output');
   const [copied, setCopied] = useState(false);
   const [copiedFields, setCopiedFields] = useState<{ [key: string]: boolean }>({});
+  const copyTimers = useRef<Map<string, ReturnType<typeof setTimeout>> | null>(null);
   const [expandedMetadata, setExpandedMetadata] = useState<ExpandedMetadataState>({});
   const [hoveredElement, setHoveredElement] = useState<string | null>(null);
   const [editMode, setEditMode] = useState(false);
@@ -190,6 +191,8 @@ export default function EvalOutputPromptDialog({
   const [traces, setTraces] = useState<Trace[]>([]);
 
   useEffect(() => {
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    copyTimers.current = timers;
     setCopied(false);
     setCopiedFields({});
     setEditMode(false);
@@ -197,6 +200,10 @@ export default function EvalOutputPromptDialog({
     setReplayOutput(null);
     setReplayError(null);
     setActiveTab('prompt-output'); // Reset to first tab when dialog opens
+    return () => {
+      timers.forEach(clearTimeout);
+      copyTimers.current = null;
+    };
   }, [prompt]);
 
   // Fetch traces once when evaluationId changes
@@ -230,18 +237,25 @@ export default function EvalOutputPromptDialog({
     };
   }, [evaluationId, fetchTraces]);
 
-  const copyToClipboard = async (text: string) => {
+  const copyFieldToClipboard = async (key: string | null, text: string) => {
+    const timers = copyTimers.current;
     await navigator.clipboard.writeText(text);
-    setCopied(true);
-  };
+    // A write can finish after unmount or after a different prompt replaces this one.
+    if (!timers || timers !== copyTimers.current) {
+      return;
+    }
+    if (key === null) {
+      setCopied(true);
+      return;
+    }
 
-  const copyFieldToClipboard = async (key: string, text: string) => {
-    await navigator.clipboard.writeText(text);
+    clearTimeout(timers.get(key));
     setCopiedFields((prev) => ({ ...prev, [key]: true }));
-
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      timers.delete(key);
       setCopiedFields((prev) => ({ ...prev, [key]: false }));
     }, 2000);
+    timers.set(key, timer);
   };
 
   const handleReplay = async () => {
@@ -442,7 +456,7 @@ export default function EvalOutputPromptDialog({
                 onPromptChange={setEditedPrompt}
                 onReplay={handleReplay}
                 onCancel={handleCancel}
-                onCopy={() => copyToClipboard(prompt)}
+                onCopy={() => copyFieldToClipboard(null, prompt)}
                 copied={copied}
                 hoveredElement={hoveredElement}
                 onMouseEnter={setHoveredElement}
