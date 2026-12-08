@@ -174,6 +174,18 @@ it('waits the configured initial delay and retries a missing trace after the ret
   expect((await pending)?.spans).toHaveLength(4);
 });
 
+it.each([0, 1])('cancels the wait after %i requests without fetching again', async (sent) => {
+  vi.useFakeTimers();
+  const http = network([]);
+  const controller = new AbortController();
+  const pending = query({ queryDelay: 1, maxRetries: 1, abortSignal: controller.signal });
+  await vi.advanceTimersByTimeAsync(sent);
+  controller.abort();
+  expect(vi.getTimerCount()).toBe(0);
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(http).toHaveBeenCalledTimes(sent);
+});
+
 it('stops retrying invalid credentials', async () => {
   const http = network(turn).mockResolvedValueOnce(new Response(null, { status: 401 }));
   expect(await query({ maxRetries: 1, retryDelayMs: 0 })).toBeNull();
