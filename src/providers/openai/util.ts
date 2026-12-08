@@ -1420,21 +1420,31 @@ export function getReportedChatUsage(usage: unknown) {
     'output_tokens_details',
     'output_token_details',
   );
-  const reads = [
-    ...inputs.map((row) => row.cached_tokens),
-    ...fields('cached_input_tokens', 'cached_tokens'),
-  ].filter(isSafeTokenCount);
-  const writes = [
-    ...inputs.map((row) => row.cache_write_tokens),
-    ...fields('cache_write_input_tokens'),
-  ].filter(isSafeTokenCount);
+  const detailCounts = (rows: Record<string, unknown>[], key: string, ...aliases: string[]) =>
+    [...rows.map((row) => row[key]), ...fields(...aliases)].filter(isSafeTokenCount);
+  const reads = detailCounts(inputs, 'cached_tokens', 'cached_input_tokens', 'cached_tokens');
+  const writes = detailCounts(inputs, 'cache_write_tokens', 'cache_write_input_tokens');
+  const audioInputs = detailCounts(
+    inputs,
+    'audio_tokens',
+    'audio_prompt_tokens',
+    'audio_input_tokens',
+  );
+  const audioOutputs = detailCounts(
+    outputs,
+    'audio_tokens',
+    'audio_completion_tokens',
+    'audio_output_tokens',
+  );
   const limit = prompts.length ? Math.min(...prompts) : (total ?? Infinity) - (completion ?? 0);
   const cacheFits = Math.max(0, ...reads) + Math.max(0, ...writes) <= limit;
   const complete = prompt !== undefined && completion !== undefined;
   const valid =
     cacheFits &&
     (total === undefined || (complete && prompt + completion === total)) &&
-    [prompts, completions, totals, reads, writes].every((counts) => new Set(counts).size <= 1) &&
+    [prompts, completions, totals, reads, writes, audioInputs, audioOutputs].every(
+      (counts) => new Set(counts).size <= 1,
+    ) &&
     hasValidChatTokenCounts(usage);
 
   const merge = (rows: Record<string, unknown>[]) =>
@@ -1451,8 +1461,8 @@ export function getReportedChatUsage(usage: unknown) {
       cache_write_tokens: cacheFits ? writes[0] : undefined,
     },
     completion_tokens_details: merge(outputs),
-    audio_prompt_tokens: counts('audio_prompt_tokens', 'audio_input_tokens')[0],
-    audio_completion_tokens: counts('audio_completion_tokens', 'audio_output_tokens')[0],
+    audio_prompt_tokens: audioInputs[0],
+    audio_completion_tokens: audioOutputs[0],
   };
   return {
     billingUsage,

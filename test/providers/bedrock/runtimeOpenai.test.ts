@@ -912,6 +912,33 @@ describe('Runtime Chat streaming', () => {
   });
 
   it.each([
+    ['SSE', {}, 1.4],
+    ['JSON', { audio_prompt_tokens: 50, audio_input_tokens: 50 }, 2.4],
+    ['JSON', { audio_prompt_tokens: 0, audio_input_tokens: 50 }, undefined],
+    ['SSE', { audio_completion_tokens: 0, audio_output_tokens: 10 }, undefined],
+    ['JSON', { audio_input_tokens: 0, input_tokens_details: { audio_tokens: 50 } }, undefined],
+  ] as const)(
+    'checks audio counts %s %j before applying manual rates to failures',
+    async (format, audio, cost) => {
+      const stream = format === 'SSE';
+      const data = {
+        ...failure,
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, ...audio },
+      };
+      serve(stream ? sse([data]) : data);
+      const result = await chat({ stream, inputCost: 0.01, outputCost: 0.02, audioCost: 0.03 });
+      expect(result.error).toContain('Service failed');
+      expect(result.tokenUsage).toEqual({
+        numRequests: 1,
+        prompt: 100,
+        completion: 20,
+        total: 120,
+      });
+      expectCost(result.cost, cost);
+    },
+  );
+
+  it.each([
     [
       'an oversized prompt count in JSON',
       {
