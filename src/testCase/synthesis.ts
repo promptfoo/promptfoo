@@ -308,6 +308,15 @@ export async function synthesize({
   return testCaseVars;
 }
 
+export function prepareTestCaseGeneration(prompt: string) {
+  const testSuite: TestSuite = {
+    prompts: [{ label: 'test-case-generation', raw: prompt }],
+    providers: [],
+    tests: [],
+  };
+  return { testSuite, variables: extractVariablesFromTemplates([prompt]) };
+}
+
 export async function synthesizeFromTestSuite(
   testSuite: TestSuite,
   options: Partial<SynthesizeOptions>,
