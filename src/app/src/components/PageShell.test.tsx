@@ -1,3 +1,4 @@
+import TruncatedText from '@app/pages/eval/components/TruncatedText';
 import { mockWindowLocation } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, waitFor } from '@testing-library/react';
@@ -65,6 +66,14 @@ it.each(['build', 'server'])(
     expect(sdk.identify).not.toHaveBeenCalled();
   },
 );
+
+it('masks plain evaluation output in session recordings', async () => {
+  await visitMissingPage(false);
+  renderWithProviders(<TruncatedText text="Blue jay" maxLength={100} />);
+  const output = screen.getByText('Blue jay');
+  const { maskTextFn } = sdk.init.mock.calls[0][1].session_recording;
+  expect(maskTextFn(output.textContent, output)).toBe('********');
+});
 
 it('reports one pageview per visit when the SDK is ready and routes missing pages to the eval list', async () => {
   await visitMissingPage(false);
