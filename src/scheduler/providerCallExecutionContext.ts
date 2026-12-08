@@ -12,6 +12,8 @@ import type { ProviderCallQueue } from './providerCallQueue';
 export interface TargetResponseMetadata {
   scopes?: readonly object[];
   replaces?: object;
+  /** This returned aggregate is already represented by the detailed target snapshots. */
+  aggregateOnly?: boolean;
   /** Paid scopes omitted by a partial error return remain separate snapshots. */
   retains?: readonly object[];
 }

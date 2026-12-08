@@ -82,7 +82,11 @@ function createComposite(leaf: ApiProvider, onCompleted?: () => void): ApiProvid
 
 function observeSimulation(
   simulation: SimulatedUser,
-  onTargetResponse: (prompt: string, response: ProviderResponse) => void,
+  onTargetResponse: (
+    prompt: string,
+    response: ProviderResponse,
+    metadata?: TargetResponseMetadata,
+  ) => void,
 ): ApiProvider {
   return {
     id: () => 'observed-simulated-conversation',
@@ -96,9 +100,9 @@ function observeSimulation(
         return withProviderCallExecutionContext(
           {
             ...executionContext,
-            onTargetResponse: (targetPrompt, response) => {
-              onTargetResponse(targetPrompt, response);
-              executionContext.onTargetResponse?.(targetPrompt, response);
+            onTargetResponse: (targetPrompt, response, metadata) => {
+              onTargetResponse(targetPrompt, response, metadata);
+              executionContext.onTargetResponse?.(targetPrompt, response, metadata);
             },
           },
           () => simulation.callApi(prompt, context, options),
@@ -184,14 +188,16 @@ describeEvaluator('simulated-user composite target accounting', () => {
     },
   );
 
-  it('publishes only the aggregate when the simulated conversation completes normally', async () => {
+  it('reconciles the target aggregate when the simulated conversation completes normally', async () => {
     const leaf = createLeaf();
     const composite = createComposite(leaf);
     const simulation = createSimulation();
     const snapshots: TargetSnapshot[] = [];
     const suite = createSuite(
       composite,
-      observeSimulation(simulation, (prompt, response) => snapshots.push({ prompt, response })),
+      observeSimulation(simulation, (prompt, response, metadata) =>
+        snapshots.push({ prompt, response, metadata }),
+      ),
     );
     const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
 
@@ -203,13 +209,21 @@ describeEvaluator('simulated-user composite target accounting', () => {
       response: { tokenUsage: { prompt: 4, completion: 6, total: 10, numRequests: 2 } },
     });
     expect(rows[0].response?.output).toContain('Assistant: fragment 1 / fragment 2');
-    expect(snapshots).toHaveLength(1);
+    expect(snapshots).toHaveLength(2);
     expect(snapshots[0].response).toMatchObject({
       output: 'fragment 1 / fragment 2',
       cost: 0.5,
       incurredCost: 0.5,
       tokenUsage: { total: 10 },
     });
+    expect(snapshots[0].metadata?.scopes).toHaveLength(1);
+    expect(snapshots[1].response).toMatchObject({
+      output: expect.stringContaining('Assistant: fragment 1 / fragment 2'),
+      tokenUsage: { total: 10, numRequests: 2 },
+    });
+    expect(snapshots[1].response.cost).toBeUndefined();
+    expect(snapshots[1].metadata?.replaces).toBe(snapshots[0].metadata?.scopes?.[0]);
+    expect(snapshots[1].metadata?.scopes).toEqual(snapshots[0].metadata?.scopes);
     expect(composite.callApi).toHaveBeenCalledOnce();
     expect(leaf.callApi).toHaveBeenCalledTimes(2);
   });

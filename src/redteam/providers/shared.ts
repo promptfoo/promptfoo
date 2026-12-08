@@ -554,7 +554,7 @@ export function callTargetProvider(
             {
               ...getProviderCallExecutionContext(),
               onTargetResponse: (prompt, response, metadata) => {
-                if (metadata?.replaces) {
+                if (metadata?.replaces || metadata?.aggregateOnly) {
                   reportedAggregates.add(response);
                 }
                 if (metadata) {

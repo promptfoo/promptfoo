@@ -442,12 +442,16 @@ export class SimulatedUser implements ApiProvider {
           retainedScopes = reportedResponseScopes.get(targetResponse);
         }),
     );
-    if (abortSignal?.aborted && published) {
-      // The serialized conversation is a new object. Reconcile its completed
-      // targets before an enclosing strategy can propagate the same cancellation.
+    if (published) {
+      // Reconcile every returned conversation with its observed turns. An enclosing
+      // strategy can be cancelled after this call has already completed.
       onTargetResponse(prompt, response, {
         scopes: [responseScope],
-        replaces: responseScope,
+        // Normal errors keep per-turn evidence so a retry can retire only an empty
+        // rate-limit response without discarding completed output or paid work.
+        ...(response.error && !abortSignal?.aborted
+          ? { aggregateOnly: true }
+          : { replaces: responseScope }),
         ...(retainedScopes && { retains: retainedScopes }),
       });
     }

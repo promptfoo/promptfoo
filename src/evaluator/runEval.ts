@@ -678,6 +678,9 @@ function createTargetResponseRecorder(
 ) {
   const scopes = new WeakMap<(typeof completedTargets)[number], readonly object[]>();
   return (prompt: string, response: ProviderResponse, metadata?: TargetResponseMetadata) => {
+    if (metadata?.aggregateOnly) {
+      return;
+    }
     const replacement = metadata?.replaces;
     const retained = metadata?.retains ?? [];
     const replaced = replacement
@@ -771,7 +774,10 @@ async function callActiveProvider({
     attemptTargets = currentTargets;
     const onTargetResponse = (...args: Parameters<typeof recordTargetResponse>) => {
       if (collectingTargets && attemptTargets === currentTargets) {
-        currentTargets.add(recordTargetResponse(...args));
+        const target = recordTargetResponse(...args);
+        if (target) {
+          currentTargets.add(target);
+        }
       }
     };
     const callApiOptions =
