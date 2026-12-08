@@ -306,6 +306,9 @@ async function runRedteamConversation({
   // and an iteration that snapshots again would find nothing to carry.
   const registerKeys = runtimeVarKeys(originalVars);
   for (let i = 0; i < numIterations; i++) {
+    // Standings are keyed by container identity. Snapshot before the transform
+    // so an in-place replacement keeps its standings on the next iteration.
+    const settledSnapshot: Record<string, VarValue> = { ...originalVars };
     try {
       // Use the shared utility function to create iteration context
       const iterationContext = await createIterationContext({
@@ -323,9 +326,9 @@ async function runRedteamConversation({
         // The transform also replaces the entry in `originalVars`, which the
         // next iteration reads; without this it stays untagged from here on.
         carryRuntimeVars(registerKeys, originalVars);
-        // Standings are keyed by container identity, so a JSON copy of the same
-        // variables carries none of them.
-        copySettledLeaves(originalVars, iterationContext.vars);
+        // Re-apply standings from the pre-transform snapshot: a JSON copy or an
+        // in-place replacement loses identity-keyed metadata.
+        copySettledLeaves(settledSnapshot, iterationContext.vars);
       }
 
       const iterationVars = iterationContext?.vars || {};
