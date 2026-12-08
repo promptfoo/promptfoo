@@ -484,7 +484,10 @@ class LaunchTests(unittest.TestCase):
 class GateTests(unittest.TestCase):
     def test_failed_examples_exit_nonzero(self):
         result = cli(
-            "gate", SELECTION_RESULT="success", ANY_SELECTED="true", TEST_RESULT="failure"
+            "gate",
+            SELECTION_RESULT="success",
+            ANY_SELECTED="true",
+            TEST_RESULT="failure",
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Examples failed", result.stderr)
