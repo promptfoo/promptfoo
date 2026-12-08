@@ -51,9 +51,10 @@ it('prefers the provider method ID to the response ID in an online connectivity 
 it('returns the server session ID and transformed request locally without sending analysis', async () => {
   offline();
   const provider = createMockProvider({ response, config: { sessionParser: 'data.body.id' } });
-  const result = await testProviderConnectivity({ provider });
+  const result = await testProviderConnectivity({ provider, inputs: { name: 'User name' } });
   const [prompt, context] = provider.callApi.mock.calls[0];
   expect(prompt).toBe('Hello World!');
+  expect(context?.vars.name).toBe('test_name');
   expect(context?.vars.sessionId).toBeUndefined();
   expect(result).toMatchObject({
     success: true,

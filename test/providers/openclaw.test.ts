@@ -151,13 +151,16 @@ describe('gateway discovery', () => {
     ]);
   });
 
-  it('refreshes configuration when the active file or its mtime changes', async () => {
+  it('reuses configuration until the active file or its mtime changes', async () => {
     const other = path.join(directory, 'other.json');
     configureGateway({ auth: { token: 'first' } });
     configureGateway({ auth: { token: 'second' } }, other);
     fs.utimesSync(configPath, 100, 100);
     fs.utimesSync(other, 100, 100);
+    const read = vi.spyOn(fs, 'readFileSync');
     expect((await destination())[1]).toBe('Bearer first');
+    expect((await destination())[1]).toBe('Bearer first');
+    expect(read.mock.calls.filter(([file]) => file === configPath)).toHaveLength(1);
     expect((await destination({}, { OPENCLAW_CONFIG_PATH: other }))[1]).toBe('Bearer second');
     expect((await destination())[1]).toBe('Bearer first');
     configureGateway({ auth: { token: 'rotated' } });
