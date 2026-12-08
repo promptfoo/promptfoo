@@ -329,6 +329,65 @@ describe('Anthropic Messages SDK transport', () => {
     return spans.find((span) => span.name === 'anthropic.messages.create');
   }
 
+  it.each([
+    ['Chat Completions', { type: 'function', function: { name: 'weather' } }, 'weather'],
+    ['Responses', { type: 'function', name: 'search' }, 'search'],
+  ] as const)(
+    'sends a named %s choice with strict and native tools',
+    async (api, toolChoice, name) => {
+      const schema = (field: string) => ({
+        type: 'object' as const,
+        properties: { [field]: { type: 'string' } },
+        required: [field],
+        additionalProperties: false,
+      });
+      const location = schema('city');
+      const query = schema('term');
+      const native = { name: 'lookup', input_schema: location };
+      const server = { type: 'web_search_20250305', name: 'web_search' } as const;
+      const firstPair = <const T>(weather: T) =>
+        api === 'Chat Completions' ? [weather, native] : [native, weather];
+      const tools: AnthropicMessageOptions['tools'] = [
+        ...firstPair({
+          type: 'function',
+          function: {
+            name: 'weather',
+            description: 'Forecast',
+            parameters: location,
+            strict: true,
+          },
+        }),
+        { type: 'function', name: 'search', description: 'Find', parameters: query, strict: true },
+        server,
+        { type: 'function', function: { name: 'clock', strict: true } },
+        { type: 'function', name: 'suggest', parameters: query },
+      ];
+      const { requests, result } = await callProvider({
+        tools: structuredClone(tools),
+        tool_choice: toolChoice,
+      });
+      expect(result.output).toBe('pong');
+      expect(requests).toHaveLength(1);
+      expect(requests[0].body.tool_choice).toEqual({ type: 'tool', name });
+      expect(requests[0].body.tools).toEqual([
+        ...firstPair({
+          name: 'weather',
+          description: 'Forecast',
+          input_schema: location,
+          strict: true,
+        }),
+        { name: 'search', description: 'Find', input_schema: query, strict: true },
+        server,
+        {
+          name: 'clock',
+          input_schema: { type: 'object', properties: {}, additionalProperties: false },
+          strict: true,
+        },
+        { name: 'suggest', input_schema: query },
+      ]);
+    },
+  );
+
   it('sends a request and parses a response through the installed SDK', async () => {
     const { chatSpan, provider, requests, result, spans } = await callProvider();
 
