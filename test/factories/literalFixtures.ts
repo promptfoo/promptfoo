@@ -201,16 +201,6 @@ export const createToolCall = (
   },
 });
 
-export const createGeminiUsageCounts = (
-  totalTokenCount: number,
-  promptTokenCount: number,
-  candidatesTokenCount: number,
-) => ({
-  totalTokenCount,
-  promptTokenCount,
-  candidatesTokenCount,
-});
-
 export const createTypeConfig = <TType extends string>(type: TType) => ({
   type,
 });
@@ -230,12 +220,6 @@ export const createScriptAssertionParams = <TType extends string>(type: TType) =
   assertion: { type, value: 'unused' },
   test: {},
   providerResponse: { output: 'Test output' },
-});
-
-export const createImageUsageCounts = (candidatesTokenCount: number, totalTokenCount: number) => ({
-  promptTokenCount: 10,
-  candidatesTokenCount,
-  totalTokenCount,
 });
 
 export const createDebugContextFixture = (raw: string, label: string) => ({
@@ -272,10 +256,6 @@ export const createInputOutputUsage = (input_tokens: number, output_tokens: numb
 export const createMcpServerConfig = (command = 'npm', arg = 'start') => ({
   command,
   args: [arg],
-});
-
-export const createGoogleSearchTool = () => ({
-  googleSearch: {},
 });
 
 export const createEnabledSetting = () => ({
