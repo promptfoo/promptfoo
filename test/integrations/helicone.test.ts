@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { renderPrompt } from '../../src/evaluatorHelpers';
+import { getPrompt } from '../../src/integrations/helicone';
 
 const fetch = vi.fn<typeof globalThis.fetch>();
 const major = { prompts_versions: { major_version: { equals: 5 } } };
-const minor = { prompts_versions: { minor_version: { equals: 0 } } };
+const minor = (version: number) => ({ prompts_versions: { minor_version: { equals: version } } });
 const render = (suffix: string) =>
   renderPrompt({ label: 'prompt', raw: 'helicone://summary' + suffix }, { name: 'Ada' });
 
@@ -22,7 +23,7 @@ const suite = { HELICONE_API_KEY: 'suite' };
 it.each([
   ['', {}, undefined, undefined, 'Bearer shell'],
   [':5', { left: major, operator: 'and', right: 'all' }, file, undefined, 'Bearer file'],
-  [':5.0', { left: major, operator: 'and', right: minor }, file, suite, 'Bearer suite'],
+  [':5.0', { left: major, operator: 'and', right: minor(0) }, file, suite, 'Bearer suite'],
 ] as const)(
   'compiles helicone://summary%s with the selected version and key',
   async (suffix, filter, envFile, env, authorization) => {
@@ -40,6 +41,13 @@ it.each([
     expect(JSON.parse(String(opts?.body))).toEqual({ filter, inputs: { name: 'Ada' } });
   },
 );
+
+it('filters by minor version when the caller omits the major version', async () => {
+  fetch.mockResolvedValueOnce(Response.json({ data: { prompt_compiled: 'compiled' } }));
+  await getPrompt('summary', {}, undefined, 2);
+  const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+  expect(body.filter).toEqual({ left: minor(2), operator: 'and', right: 'all' });
+});
 
 it('surfaces the compile error', async () => {
   fetch.mockResolvedValueOnce(Response.json({ error: 'missing prompt' }, { status: 404 }));

@@ -58,6 +58,19 @@ it('resolves concurrent names, versions and labels to separate templates', async
     'team:k@domain@user?label=Blue-stage_2',
   ]);
 });
+
+it('isolates a concurrent chat render from a failed text lookup of the same version', async () => {
+  fetch
+    .mockResolvedValueOnce(Response.json({ message: 'not found' }, { status: 404 }))
+    .mockResolvedValueOnce(prompt('Hi {{name}}', 'chat'));
+  await Promise.all([
+    expect(render('typed:7:text')).rejects.toThrow('not found'),
+    expect(render('typed:7:chat')).resolves.toBe(
+      JSON.stringify([{ role: 'user', content: 'Hi Ada' }]),
+    ),
+  ]);
+});
+
 it('rejects an unrecognized prompt type before making a request', async () => {
   await expect(render('prompt@staging:video')).rejects.toThrow('Invalid Langfuse prompt type');
   expect(fetch).not.toHaveBeenCalled();
