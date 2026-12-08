@@ -1250,9 +1250,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         output = `Thinking: ${reasoning}\n\n${output}`;
       }
 
-      // Executed MCP tool calls, published as `metadata.toolCalls` so assertions can
+      // Executed MCP and function callbacks, published as `metadata.toolCalls` so assertions can
       // check tool routing and arguments without wrapping the provider.
-      const mcpToolCalls: McpToolCallEntry[] = [];
+      const executedToolCalls: McpToolCallEntry[] = [];
 
       // Handle function tool callbacks
       const functionCalls: any = message.function_call
@@ -1292,7 +1292,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                 if (isMcpErrorResult(mcpResult)) {
                   const errorMessage = getMcpErrorMessage(mcpResult);
                   results.push(`MCP Tool Error (${functionName}): ${errorMessage}`);
-                  mcpToolCalls.push({
+                  executedToolCalls.push({
                     id: toolCallId,
                     name: functionName,
                     input: parsedArgs,
@@ -1317,7 +1317,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                           statusText,
                           headers: responseHeaders ?? {},
                         },
-                        toolCalls: mcpToolCalls,
+                        toolCalls: executedToolCalls,
                       },
                     };
                   }
@@ -1325,7 +1325,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                   throwIfAborted(callApiOptions?.abortSignal);
                   const content = normalizeMcpToolContent(mcpResult?.content);
                   results.push(`MCP Tool Result (${functionName}): ${content}`);
-                  mcpToolCalls.push({
+                  executedToolCalls.push({
                     id: toolCallId,
                     name: functionName,
                     input: parsedArgs,
@@ -1349,7 +1349,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                 }
                 logger.debug(`MCP tool execution failed for ${functionName}: ${error}`);
                 results.push(`MCP Tool Error (${functionName}): ${error}`);
-                mcpToolCalls.push({
+                executedToolCalls.push({
                   id: toolCallId,
                   name: functionName,
                   // `parsedArgs` is undefined when the argument JSON itself failed to
@@ -1366,17 +1366,33 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
           // Fall back to regular function callbacks
           if (config.functionToolCallbacks && config.functionToolCallbacks[functionName]) {
+            const rawArgs = functionCall.arguments || functionCall.function?.arguments;
+            const toolCallId = functionCall.call_id ?? functionCall.id;
+            // Metadata parsing must not change the callback's arguments.
+            let input: unknown = rawArgs;
+            try {
+              input = JSON.parse(rawArgs);
+            } catch {
+              // Callbacks may accept non-JSON arguments too.
+            }
             try {
               throwIfAborted(callApiOptions?.abortSignal);
               const functionResult = await this.executeFunctionCallback(
                 functionName,
-                functionCall.arguments || functionCall.function?.arguments,
+                rawArgs,
                 config,
-                functionCall.call_id ?? functionCall.id,
+                toolCallId,
                 callApiOptions?.abortSignal,
               );
               throwIfAborted(callApiOptions?.abortSignal);
               results.push(functionResult);
+              executedToolCalls.push({
+                id: toolCallId,
+                name: functionName,
+                input,
+                output: functionResult,
+                is_error: false,
+              });
               hasSuccessfulCallback = true;
             } catch (error) {
               if (
@@ -1390,6 +1406,13 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                 errorOrigin = 'tool';
                 throw error;
               }
+              executedToolCalls.push({
+                id: toolCallId,
+                name: functionName,
+                input,
+                output: String(error),
+                is_error: true,
+              });
               // If callback fails, fall back to original behavior (return the function call)
               logger.debug(
                 `Function callback failed for ${functionName} with error ${error}, falling back to original output`,
@@ -1417,7 +1440,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                 statusText,
                 headers: responseHeaders ?? {},
               },
-              ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
+              ...(executedToolCalls.length > 0 && { toolCalls: executedToolCalls }),
             },
           };
         }
@@ -1456,7 +1479,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
               statusText,
               headers: responseHeaders ?? {},
             },
-            ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
+            ...(executedToolCalls.length > 0 && { toolCalls: executedToolCalls }),
           },
         };
       }
@@ -1484,7 +1507,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           ...(Array.isArray(message.annotations) &&
             message.annotations.length > 0 && { annotations: message.annotations }),
           ...(citations.length > 0 && { citations }),
-          ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
+          ...(executedToolCalls.length > 0 && { toolCalls: executedToolCalls }),
         },
       };
     } catch (err) {
