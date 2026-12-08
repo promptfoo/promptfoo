@@ -1,7 +1,9 @@
-"""Check the workspace and local shell exposed by the example's SDK agents."""
+"""Check the example's persistent session, workspace, and local shell."""
 
 import sys
+import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 EXAMPLE_DIR = Path(__file__).resolve().parents[1]
@@ -15,6 +17,17 @@ from agents import (
     ShellCommandRequest,
     ShellTool,
 )
+
+
+class SessionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reopening_session_restores_history(self):
+        history = [{"role": "user", "content": "What is my seat?"}]
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "session.sqlite3"
+            with closing(provider.SQLiteSession("trip", db_path=database)) as session:
+                await session.add_items(history)
+            with closing(provider.SQLiteSession("trip", db_path=database)) as reopened:
+                self.assertEqual(await reopened.get_items(), history)
 
 
 class SandboxTests(unittest.TestCase):

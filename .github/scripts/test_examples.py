@@ -482,6 +482,13 @@ class LaunchTests(unittest.TestCase):
 
 
 class GateTests(unittest.TestCase):
+    def test_failed_examples_exit_nonzero(self):
+        result = cli(
+            "gate", SELECTION_RESULT="success", ANY_SELECTED="true", TEST_RESULT="failure"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Examples failed", result.stderr)
+
     def test_only_success_and_explicit_empty_selection_pass(self):
         accepted = {("success", "true", "success"), ("success", "false", "skipped")}
         results = ("success", "failure", "cancelled", "skipped", "")
