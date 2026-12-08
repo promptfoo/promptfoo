@@ -235,8 +235,10 @@ it.each(['assertion', 'options'])(
     expect(before).toHaveBeenCalledTimes(2);
     expect(target.callApi).toHaveBeenCalledTimes(2);
     expect(seenKeys).toEqual([secret, 'new key']);
-    for (const [input] of grader.callApi.mock.calls) {
+    for (const [input, context] of grader.callApi.mock.calls) {
       expect(input).toBe('hook criteria: hook value');
+      expect(context?.originalProvider).toBe(target);
+      expect(context?.vars).toMatchObject({ choice: 'hook value', criteria: 'hook criteria' });
     }
   },
 );
@@ -760,6 +762,23 @@ it.each(['runtime', 'declarative', 'string', 'typed'])(
     expect(target.callApi).toHaveBeenCalledTimes(2);
   },
 );
+
+it('compares outputs with the test variables even without a target provider', async () => {
+  const provider = createMockProvider({ response: { output: '1' } });
+  const results = await runCompareAssertion(
+    { vars: { topic: 'books' }, options: { provider } },
+    { type: 'select-best', value: 'clearer' },
+    ['first', 'second'],
+  );
+  const [, context] = provider.callApi.mock.calls[0];
+  expect(context?.originalProvider).toBeUndefined();
+  expect(context?.vars).toMatchObject({
+    topic: 'books',
+    criteria: 'clearer',
+    outputs: ['first', 'second'],
+  });
+  expect(results.map((grade) => grade.pass)).toEqual([false, true]);
+});
 
 it('can grade with a cyclic client and return a serializable assertion', async () => {
   const { assertion, test, grader, seenKeys } = comparison();

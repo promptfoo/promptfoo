@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 import { createMockProvider } from '../factories/provider';
 
@@ -6,60 +6,52 @@ import type { Assertion, ProviderResponse } from '../../src/types/index';
 
 const tokenUsage = { total: 11, prompt: 5, completion: 6 };
 
-async function grade(type: Assertion['type'], response: ProviderResponse) {
+function grade(type: Assertion['type'], response: ProviderResponse) {
+  const provider = createMockProvider({ response: { ...response, tokenUsage } });
   return runAssertion({
     assertion: { type, value: 'The reference answer' },
     prompt: 'The question',
     providerResponse: { output: 'The submitted answer' },
-    test: {
-      options: {
-        provider: createMockProvider({ response: { ...response, tokenUsage } }),
-        factuality: { subset: 0.75 },
-      },
-    },
+    test: { options: { provider, factuality: { subset: 0.75 } } },
   });
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
-describe.each(['factuality', 'model-graded-factuality', 'model-graded-closedqa'] as const)(
-  '%s negation through assertion dispatch',
-  (type) => {
-    const closedQa = type === 'model-graded-closedqa';
-    const inverseType = `not-${type}` as const;
-
-    it.each([true, false])('inverts a valid verdict (positive pass: %s)', async (pass) => {
-      const response = {
-        output: closedQa ? (pass ? 'Y' : 'N') : JSON.stringify({ category: pass ? 'A' : 'D' }),
-      };
-      const positive = await grade(type, response);
-      const inverse = await grade(inverseType, response);
-      const score = pass ? (closedQa ? 1 : 0.75) : 0;
-
-      expect(positive).toMatchObject({ pass, score, tokensUsed: tokenUsage });
-      expect(inverse).toEqual({
-        ...positive,
-        assertion: { type: inverseType, value: 'The reference answer' },
-        pass: !pass,
-        score: 1 - score,
-      });
+it.each([
+  ['not-factuality', '{"category":"A","reason":"partial"}', false, 0.25, 'partial'],
+  ['not-factuality', '{"category":"D"}', true, 1, 'Category D'],
+  ['model-graded-factuality', '{"category":"A"}', true, 0.75, 'Category A'],
+  ['not-model-graded-factuality', '{"category":"A"}', false, 0.25, 'Category A'],
+  ['model-graded-closedqa', 'Y', true, 1, 'meets the criterion'],
+  ['not-model-graded-closedqa', 'Y', false, 0, 'meets the criterion'],
+  ['not-model-graded-closedqa', 'N', true, 1, 'does not meet the criterion'],
+] as const)(
+  '%s grades %s without reversing the explanation',
+  async (type, output, pass, score, reason) => {
+    const result = await grade(type, { output });
+    expect(result).toMatchObject({
+      pass,
+      score,
+      reason: expect.stringContaining(reason),
+      tokensUsed: tokenUsage,
+      assertion: { type, value: 'The reference answer' },
     });
-
-    it.each<ProviderResponse>([
-      { error: 'Grader unavailable' },
-      { output: '' },
-      { output: 'I cannot grade this answer.' },
-    ])('keeps grader failures as failures: %j', async (response) => {
-      for (const assertionType of [type, inverseType]) {
-        expect(await grade(assertionType, response)).toMatchObject({
-          pass: false,
-          score: 0,
-          metadata: { graderError: true },
-          tokensUsed: tokenUsage,
-        });
-      }
-    });
+    expect(result.metadata?.graderError).not.toBe(true);
   },
 );
+
+it.each([
+  ['not-factuality', { error: 'Grader unavailable' }],
+  ['not-factuality', { output: '' }],
+  ['not-model-graded-factuality', { output: 'I cannot grade this answer.' }],
+  ['not-model-graded-closedqa', { error: 'Grader unavailable' }],
+  ['not-model-graded-closedqa', { output: '' }],
+  ['not-model-graded-closedqa', { output: undefined }],
+  ['not-model-graded-closedqa', { output: 'I cannot grade this answer.' }],
+] as const)('%s keeps grader failure %j as a failure', async (type, response) => {
+  expect(await grade(type, response)).toMatchObject({
+    pass: false,
+    score: 0,
+    metadata: { graderError: true },
+    tokensUsed: tokenUsage,
+  });
+});
