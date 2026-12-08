@@ -1,2066 +1,794 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { GoogleAuth, JWT } from 'google-auth-library';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { withCacheEnabled } from '../../../src/cache';
+import { loadApiProvider } from '../../../src/providers';
 import { GeminiImageProvider } from '../../../src/providers/google/gemini-image';
-import * as googleUtil from '../../../src/providers/google/util';
+import { getProviderPromptOverride } from '../../../src/util/promptMatching';
 import { checkProviderApiKeys } from '../../../src/util/provider';
-import { createGoogleSearchTool, createImageUsageCounts } from '../../factories/literalFixtures';
-import { createGoogleImageEnvCleanup, mockProcessEnv } from '../../util/utils';
-import { createMockFetchResponse as createMockProviderResponse } from '../mockProviderResponses';
+import { ProviderOptionsSchema } from '../../../src/validators/providers';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { claims, mockGoogleMedia, serviceAccount } from './mediaFixtures';
 
-const createInlineImageCandidate = () => ({
-  content: {
-    parts: [
-      {
-        inlineData: {
-          mimeType: 'image/png',
-          data: 'base64data',
-        },
-      },
-    ],
+import type { EnvOverrides } from '../../../src/contracts/env';
+import type { GoogleProviderConfig } from '../../../src/providers/google/types';
+
+const { http, grant, file, body, request, expectRequestTimeout } = mockGoogleMedia();
+const model = 'gemini-3.1-flash-image';
+const classic = 'gemini-2.5-flash-image';
+const banana = 'gemini-nano-banana-2.1';
+const lite = 'gemini-3.1-flash-lite-image';
+const nativeUrl = 'https://generativelanguage.googleapis.com/v1beta/models/';
+const expressUrl = 'https://aiplatform.googleapis.com/v1/publishers/google/models/';
+const first = { inlineData: { mimeType: 'image/png', data: 'YQ==' } };
+const candidates = [{ content: { parts: [first] }, finishReason: 'STOP' }];
+
+type Source = { prefix?: string; id?: string; env?: EnvOverrides; evalEnv?: EnvOverrides };
+function load(config: GoogleProviderConfig = {}, name = banana, source: Source = {}) {
+  const { prefix = 'google', id, env, evalEnv } = source;
+  return loadApiProvider(prefix + ':' + name, {
+    env: evalEnv,
+    options: ProviderOptionsSchema.parse({ id, env, config }),
+  });
+}
+const context = (config: GoogleProviderConfig = {}) => ({
+  prompt: { raw: 'Draw', label: 'Draw', config },
+  vars: {},
+});
+async function draw(name = model, config: GoogleProviderConfig = {}) {
+  const provider = await load(config, name);
+  return provider.callApi('Draw');
+}
+
+beforeEach(() => {
+  mockProcessEnv({ GOOGLE_API_KEY: 'process-key' });
+  http.mockImplementation(async () => Response.json({ candidates }));
+});
+afterEach(() => vi.restoreAllMocks());
+
+it('reports only the two Studio providers that need a key during eval preflight', () => {
+  mockProcessEnv({ GOOGLE_API_KEY: undefined });
+  const providers = [
+    new GeminiImageProvider(model),
+    new GeminiImageProvider(banana, {
+      config: { vertexai: false, projectId: 'project' },
+      env: { GOOGLE_PROJECT_ID: 'project' },
+    }),
+    new GeminiImageProvider(classic, { config: { projectId: 'project' } }),
+    new GeminiImageProvider(classic, { env: { GOOGLE_PROJECT_ID: 'project' } }),
+    new GeminiImageProvider(classic, { env: { GOOGLE_CLOUD_PROJECT: 'project' } }),
+    new GeminiImageProvider(classic, { config: { vertexai: true } }),
+    new GeminiImageProvider(classic, { config: { vertexai: false, apiKeyRequired: false } }),
+  ];
+  expect(checkProviderApiKeys(providers)).toEqual(
+    new Map([['GOOGLE_API_KEY', ['google:' + model, 'google:' + banana]]]),
+  );
+  expect(grant).not.toHaveBeenCalled();
+  expect(http).not.toHaveBeenCalled();
+});
+
+it.each(['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])(
+  'switches a keyless image request to Studio preflight when %s is masked',
+  (name) => {
+    mockProcessEnv({ [name]: 'ambient-project', GOOGLE_API_KEY: undefined });
+    const owner = new GeminiImageProvider(model, { env: { [name]: 'project' } });
+    const masked = new GeminiImageProvider(classic, { env: { [name]: '' } });
+    expect(checkProviderApiKeys([owner, masked])).toEqual(
+      new Map([['GOOGLE_API_KEY', ['google:' + classic]]]),
+    );
   },
-  finishReason: 'STOP',
-});
+);
 
-import type { GoogleAuthOptions } from 'google-auth-library';
-
-vi.mock('../../../src/cache', () => ({
-  fetchWithCache: vi.fn(),
-}));
-
-vi.mock('../../../src/providers/google/util', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../src/providers/google/util')>();
-  return {
-    ...actual,
-    getGoogleClient: vi.fn(),
-    loadCredentials: vi.fn(),
-    resolveProjectId: vi.fn(),
-    geminiFormatAndSystemInstructions: vi.fn().mockImplementation((prompt) => ({
-      contents: [{ parts: [{ text: prompt }], role: 'user' }],
-      systemInstruction: undefined,
-    })),
-    createAuthCacheDiscriminator: vi.fn().mockReturnValue(''),
-    normalizeTools: actual.normalizeTools,
-  };
-});
-
-const createMockFetchResponse = () => ({
-  status: 200,
-  data: createMockImageData(),
-  cached: false,
-  statusText: 'OK',
-});
-
-const createMockImageData = () => ({
-  candidates: [createInlineImageCandidate()],
-});
-
-const createMockVertexClient = () => ({
-  request: vi.fn().mockResolvedValue({
-    data: createMockImageData(),
-  }),
-});
-
-describe('GeminiImageProvider', () => {
-  const mockFetchWithCache = vi.mocked(fetchWithCache);
-  const mockGetGoogleClient = vi.mocked(googleUtil.getGoogleClient);
-  const mockLoadCredentials = vi.mocked(googleUtil.loadCredentials);
-  const mockResolveProjectId = vi.mocked(googleUtil.resolveProjectId);
-  const mockSuccessfulImageResponse = () =>
-    mockFetchWithCache.mockResolvedValueOnce({
-      status: 200,
-      data: {
-        candidates: [
-          {
-            content: {
-              parts: [{ inlineData: { mimeType: 'image/png', data: 'base64imagedata' } }],
-            },
-            finishReason: 'STOP',
-          },
-        ],
-      },
-      cached: false,
-      statusText: 'OK',
-    });
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockProcessEnv({ GOOGLE_API_KEY: 'test-api-key' });
-    mockProcessEnv({ GOOGLE_GENERATIVE_AI_API_KEY: undefined });
-    mockProcessEnv({ GEMINI_API_KEY: undefined });
-    mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-    mockProcessEnv({ GOOGLE_CLOUD_PROJECT: undefined });
-    mockProcessEnv({ VERTEX_PROJECT_ID: undefined });
-    mockProcessEnv({ VERTEX_API_KEY: undefined });
-    mockProcessEnv({ VERTEX_REGION: undefined });
-    mockProcessEnv({ GOOGLE_CLOUD_LOCATION: undefined });
-    mockProcessEnv({ GOOGLE_LOCATION: undefined });
-
-    mockLoadCredentials.mockImplementation((creds) => {
-      if (typeof creds === 'object') {
-        return JSON.stringify(creds);
-      }
-      return creds;
-    });
-    mockResolveProjectId.mockResolvedValue('test-project');
-  });
-
-  afterEach(createGoogleImageEnvCleanup());
-
-  describe('API key preflight', () => {
-    let restoreEnv: () => void;
-
-    beforeEach(() => {
-      restoreEnv = mockProcessEnv({
-        GOOGLE_API_KEY: undefined,
-        GOOGLE_GENERATIVE_AI_API_KEY: undefined,
-        GEMINI_API_KEY: undefined,
-        GOOGLE_GENAI_USE_VERTEXAI: undefined,
-        VERTEX_PROJECT_ID: undefined,
-        GOOGLE_PROJECT_ID: undefined,
-        GOOGLE_CLOUD_PROJECT: undefined,
-      });
-    });
-
-    afterEach(() => restoreEnv());
-
-    it.each([
-      { config: { projectId: 'vertex-project' } },
-      { env: { GOOGLE_PROJECT_ID: 'scoped-vertex-project' } },
-      { env: { GOOGLE_CLOUD_PROJECT: 'scoped-cloud-project' } },
-      { config: { vertexai: true } },
-    ])('allows Vertex OAuth without a native API key: %j', (options) => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image', options);
-
-      expect(checkProviderApiKeys([provider])).toEqual(new Map());
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-      expect(mockGetGoogleClient).not.toHaveBeenCalled();
-    });
-
-    it('reports the missing key for native image generation', () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image');
-
-      expect(checkProviderApiKeys([provider])).toEqual(
-        new Map([['GOOGLE_API_KEY', [provider.id()]]]),
-      );
-    });
-
-    it('honors an explicit native route even when a cloud project is present', () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-        config: { vertexai: false, projectId: 'vertex-project' },
-        env: { GOOGLE_PROJECT_ID: 'scoped-vertex-project' },
-      });
-
-      expect(checkProviderApiKeys([provider])).toEqual(
-        new Map([['GOOGLE_API_KEY', [provider.id()]]]),
-      );
-    });
-
-    it('preserves an explicit API-key preflight opt-out', () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-        config: { vertexai: false, apiKeyRequired: false },
-      });
-
-      expect(checkProviderApiKeys([provider])).toEqual(new Map());
-    });
-  });
-
-  describe('Nano Banana 2.1', () => {
-    it.each([
-      ['1K', 0.0336],
-      ['2K', 0.0504],
-      ['4K', 0.1134],
-    ])(
-      'sends %s output resolution and bills image plus text/thinking tokens',
-      async (imageSize, imageCost) => {
-        const provider = new GeminiImageProvider('gemini-nano-banana-2.1', {
-          config: {
-            vertexai: false,
-            imageSize: imageSize as '1K' | '2K' | '4K',
-            imageAspectRatio: '8:1',
-          },
-        });
-        mockFetchWithCache.mockResolvedValueOnce({
-          ...createMockFetchResponse(),
-          data: {
-            candidates: [createInlineImageCandidate()],
-            usageMetadata: {
-              promptTokenCount: 100,
-              thoughtsTokenCount: 20,
-              candidatesTokensDetails: [
-                { modality: 'TEXT', tokenCount: 10 },
-                { modality: 'IMAGE', tokenCount: 1120 },
-              ],
-            },
-          },
-        });
-        const result = await provider.callApi('Draw a panorama');
-        expect(result.error).toBeUndefined();
-        expect(result.images).toHaveLength(1);
-        expect(result.cost).toBeCloseTo(
-          Number(imageCost) + (100 * 1.5) / 1e6 + (30 * 7.5) / 1e6,
-          10,
-        );
-        const body = JSON.parse(mockFetchWithCache.mock.calls[0][1]?.body as string);
-        expect(body.generationConfig.imageConfig).toEqual({ imageSize, aspectRatio: '8:1' });
-      },
-    );
-
-    it.each([
-      'IMAGE_SAFETY',
-      'IMAGE_PROHIBITED_CONTENT',
-      'IMAGE_RECITATION',
-      'NO_IMAGE',
-      'IMAGE_OTHER',
-    ])('preserves the %s refusal and message', async (finishReason) => {
-      mockFetchWithCache.mockResolvedValueOnce({
-        ...createMockFetchResponse(),
-        data: {
-          candidates: [
-            { content: {}, finishReason, finishMessage: 'Unable to show the generated image.' },
-          ],
-        },
-      });
-      const provider = new GeminiImageProvider('gemini-nano-banana-2.1', {
-        config: { vertexai: false },
-      });
-      expect((await provider.callApi('Draw')).error).toContain(
-        `${finishReason}: Unable to show the generated image.`,
-      );
-    });
-
-    it.each([false, true])(
-      'prices implicit cached input only on Vertex (Vertex: %s)',
-      async (vertexai) => {
-        const data = {
-          candidates: [createInlineImageCandidate()],
-          usageMetadata: {
-            promptTokenCount: 1000,
-            cachedContentTokenCount: 800,
-            candidatesTokenCount: 1120,
-            totalTokenCount: 2120,
-          },
-        };
-        mockFetchWithCache.mockResolvedValueOnce({ ...createMockFetchResponse(), data });
-        const provider = new GeminiImageProvider('gemini-nano-banana-2.1', {
-          config: { vertexai, apiKey: 'test-key', expressMode: true },
-        });
-        const result = await provider.callApi('Draw');
-        expect(result.error).toBeUndefined();
-        expect(result.cached).toBe(false);
-        expect(result.tokenUsage).toMatchObject({ prompt: 1000, cached: 800 });
-        expect(result.cost).toBeCloseTo(
-          0.0336 + (vertexai ? (200 * 1.5 + 800 * 0.15) / 1e6 : (1000 * 1.5) / 1e6),
-          12,
-        );
-      },
-    );
-
-    it.each(['NO_IMAGE', 'IMAGE_OTHER'])(
-      'does not treat explanatory text after %s as success',
-      async (finishReason) => {
-        mockFetchWithCache.mockResolvedValueOnce({
-          ...createMockFetchResponse(),
-          data: {
-            candidates: [
-              {
-                content: { parts: [{ text: 'Could not generate an image.' }] },
-                finishReason,
-                finishMessage: 'Try another prompt.',
-              },
-            ],
-          },
-        });
-        const provider = new GeminiImageProvider('gemini-nano-banana-2.1', {
-          config: { vertexai: false },
-        });
-        const result = await provider.callApi('Draw');
-        expect(result.error).toContain(`${finishReason}: Try another prompt.`);
-        expect(result.output).toBeUndefined();
-      },
-    );
-
-    it('resolves prompt-owned instruction files against their own base path', async () => {
-      mockSuccessfulImageResponse();
-      const provider = new GeminiImageProvider('gemini-nano-banana-2.1', {
-        config: {
+describe('image endpoints and credentials', () => {
+  it.each([
+    [
+      'google',
+      { apiBaseUrl: 'http://config.test/custom' },
+      { GOOGLE_API_KEY: 'scoped' },
+      'http://config.test/custom',
+    ],
+    [
+      'google',
+      {},
+      { GOOGLE_API_HOST: 'google.test/custom', GEMINI_API_KEY: 'scoped' },
+      'https://google.test/custom',
+    ],
+    [
+      'palm',
+      {},
+      { PALM_API_HOST: 'palm.test/custom', PALM_API_KEY: 'scoped' },
+      'https://palm.test/custom',
+    ],
+    [
+      'google',
+      {},
+      { GOOGLE_API_BASE_URL: 'http://env.test/custom', GOOGLE_GENERATIVE_AI_API_KEY: 'scoped' },
+      'http://env.test/custom',
+    ],
+    [
+      'palm',
+      { apiHost: 'explicit.test', apiBaseUrl: 'http://ignored.test' },
+      { GOOGLE_API_HOST: 'host.test', GOOGLE_API_KEY: 'scoped' },
+      'https://explicit.test',
+    ],
+  ] as const)(
+    'selects the %s gateway and key from %j and %j ahead of the eval defaults',
+    async (prefix, config, env, base) => {
+      const provider = await load(
+        {
           vertexai: false,
-          basePath: '/provider',
-          systemInstruction: 'provider instruction',
+          apiVersion: 'v1',
+          headers: { 'x-gateway-auth': 'synthetic' },
+          ...config,
         },
-      });
-      await provider.callApi('Draw', {
-        vars: {},
-        prompt: {
-          raw: 'Draw',
-          label: 'Draw',
-          config: {
-            systemInstruction: 'file://instruction.txt',
-            basePath: '/prompt',
-            useAssistantRole: true,
-          },
+        banana,
+        {
+          prefix,
+          env: { GOOGLE_CLOUD_PROJECT: 'scoped-project', ...env },
+          evalEnv: { GOOGLE_API_HOST: 'eval.test', GOOGLE_GENERATIVE_AI_API_KEY: 'eval-key' },
         },
-      });
-      expect(googleUtil.geminiFormatAndSystemInstructions).toHaveBeenCalledWith(
-        'Draw',
-        {},
-        'file://instruction.txt',
-        { basePath: '/prompt', useAssistantRole: true },
       );
-      mockSuccessfulImageResponse();
-      await provider.callApi('Draw', {
-        vars: {},
-        prompt: { raw: 'Draw', label: 'Draw', config: { basePath: '/prompt' } },
-      });
-      expect(googleUtil.geminiFormatAndSystemInstructions).toHaveBeenLastCalledWith(
-        'Draw',
-        {},
-        'provider instruction',
-        { basePath: '/provider', useAssistantRole: undefined },
-      );
-    });
-
-    it('uses the global Vertex endpoint', async () => {
-      const client = createMockVertexClient();
-      mockGetGoogleClient.mockResolvedValueOnce({
-        client: client as any,
-        projectId: 'test-project',
-      });
-      const provider = new GeminiImageProvider('gemini-nano-banana-2.1', {
-        config: { projectId: 'test-project', region: 'global', imageSize: '2K' },
-      });
-      expect((await provider.callApi('Draw a panorama')).error).toBeUndefined();
-      expect(client.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: 'https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google/models/gemini-nano-banana-2.1:generateContent',
-        }),
-      );
-    });
-
-    it.each([
-      { imageSize: '512px' as const },
-      { generationConfig: { imageConfig: { imageSize: '512px' } } },
-      { temperature: 0 },
-      { generationConfig: { topK: 1 } },
-      { seed: 0 },
-    ])('rejects unsupported settings before a request: %j', async (config) => {
-      const provider = new GeminiImageProvider('gemini-nano-banana-2.1', { config });
-      expect((await provider.callApi('Draw')).error).toBeDefined();
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-      expect(mockGetGoogleClient).not.toHaveBeenCalled();
-    });
-  });
-
-  it('should construct with model name', () => {
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-    expect(provider.id()).toBe('google:gemini-3-pro-image-preview');
-    expect(provider.toString()).toBe(
-      '[Google Gemini Image Generation Provider gemini-3-pro-image-preview]',
-    );
-  });
-
-  it('should use Google AI Studio when API key is available', async () => {
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-    mockFetchWithCache.mockResolvedValueOnce({
-      status: 200,
-      data: {
-        candidates: [
-          {
-            content: {
-              parts: [
-                { text: 'Here is your image:' },
-                {
-                  inlineData: {
-                    mimeType: 'image/png',
-                    data: 'base64imagedata',
-                  },
-                },
-              ],
-            },
-            finishReason: 'STOP',
-          },
-        ],
-        usageMetadata: createImageUsageCounts(1290, 1300),
-      },
-      cached: false,
-      statusText: 'OK',
-    });
-
-    const result = await provider.callApi('Generate a picture of a cat');
-
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent',
-      ),
-      expect.objectContaining({
+      const result = await provider.callApi('Draw');
+      expect(result.output).toBe('data:image/png;base64,YQ==');
+      expect(request()).toMatchObject({
         method: 'POST',
-        headers: expect.objectContaining({
-          'Content-Type': 'application/json',
-        }),
-        body: expect.stringContaining('"responseModalities":["TEXT","IMAGE"]'),
-      }),
-      expect.any(Number),
-      'json',
-      false,
-    );
-
-    // Text + image: text as output, images in structured field
-    expect(result.output).toBe('Here is your image:');
-    expect(result.images).toEqual([
-      { data: 'data:image/png;base64,base64imagedata', mimeType: 'image/png' },
-    ]);
-  });
-
-  it('should prefer a provider-scoped Google API key over process scope', async () => {
-    mockProcessEnv({ GOOGLE_API_KEY: 'process-api-key' });
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-      env: { GOOGLE_API_KEY: 'provider-api-key' },
-    });
-    mockFetchWithCache.mockResolvedValueOnce({
-      status: 200,
-      data: {
-        candidates: [
-          {
-            content: {
-              parts: [{ inlineData: { mimeType: 'image/png', data: 'base64imagedata' } }],
-            },
-            finishReason: 'STOP',
-          },
-        ],
-      },
-      cached: false,
-      statusText: 'OK',
-    });
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toBeUndefined();
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        headers: expect.objectContaining({ 'x-goog-api-key': 'provider-api-key' }),
-      }),
-      expect.any(Number),
-      'json',
-      false,
-    );
-  });
-
-  it('should honor vertexai: false with an AI Studio key over provider and process Vertex projects', async () => {
-    mockProcessEnv({ GOOGLE_PROJECT_ID: 'process-project' });
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-      config: { vertexai: false, apiKey: 'studio-api-key' },
-      env: { VERTEX_PROJECT_ID: 'provider-project' },
-    });
-    mockFetchWithCache.mockResolvedValueOnce({
-      status: 200,
-      data: {
-        candidates: [
-          {
-            content: {
-              parts: [{ inlineData: { mimeType: 'image/png', data: 'base64imagedata' } }],
-            },
-            finishReason: 'STOP',
-          },
-        ],
-      },
-      cached: false,
-      statusText: 'OK',
-    });
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toBeUndefined();
-    expect(mockGetGoogleClient).not.toHaveBeenCalled();
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent',
-      ),
-      expect.objectContaining({
-        headers: expect.objectContaining({ 'x-goog-api-key': 'studio-api-key' }),
-      }),
-      expect.any(Number),
-      'json',
-      false,
-    );
-  });
-
-  it.each(['provider', 'process'])(
-    'should keep regional %s GOOGLE_LOCATION on Vertex OAuth',
-    async (scope) => {
-      if (scope === 'provider') {
-        mockProcessEnv({ GOOGLE_CLOUD_PROJECT: 'ambient-project' });
-      } else {
-        mockProcessEnv({ GOOGLE_LOCATION: 'europe-west1' });
-      }
-      const request = vi.fn().mockResolvedValue({
-        data: {
-          candidates: [
-            { content: { parts: [{ inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } }] } },
-          ],
+        url: base + '/v1/models/' + banana + ':generateContent',
+        headers: {
+          'content-type': 'application/json',
+          'x-gateway-auth': 'synthetic',
+          'x-goog-api-key': 'scoped',
         },
       });
-      mockGetGoogleClient.mockResolvedValue({
-        client: { request },
-        projectId: 'test-project',
-      });
-      const provider = new GeminiImageProvider('gemini-2.5-flash-image', {
-        config: { vertexai: true },
-        env:
-          scope === 'provider'
-            ? { GOOGLE_API_KEY: 'scoped-key', GOOGLE_LOCATION: 'europe-west1' }
-            : undefined,
-      });
-
-      const result = await provider.callApi('Draw a circle');
-
-      expect(result.error).toBeUndefined();
-      expect(result.images).toHaveLength(1);
-      expect(mockGetGoogleClient).toHaveBeenCalledTimes(1);
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-      expect(request).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          url: 'https://europe-west1-aiplatform.googleapis.com/v1/projects/test-project/locations/europe-west1/publishers/google/models/gemini-2.5-flash-image:generateContent',
-        }),
-      );
+      expect((await body()).generationConfig.responseModalities).toEqual(['TEXT', 'IMAGE']);
     },
   );
 
-  it.each(['provider', 'process'])(
-    'should reject regional %s GOOGLE_LOCATION for explicit Vertex Express',
-    async (scope) => {
-      if (scope === 'process') {
-        mockProcessEnv({ GOOGLE_LOCATION: 'europe-west1' });
-      }
-      const provider = new GeminiImageProvider('gemini-2.5-flash-image', {
-        config: { vertexai: true, expressMode: true },
-        env: scope === 'provider' ? { GOOGLE_LOCATION: 'europe-west1' } : undefined,
-      });
-
-      const result = await provider.callApi('Draw a circle');
-
-      expect(result.error).toContain('region europe-west1 was configured');
-      expect(mockGetGoogleClient).not.toHaveBeenCalled();
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-    },
-  );
-
-  it('should use Vertex Express when vertexai is true with an API key and no project', async () => {
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-      config: { vertexai: true, apiKey: 'vertex-express-key' },
-    });
-    mockSuccessfulImageResponse();
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toBeUndefined();
-    expect(mockGetGoogleClient).not.toHaveBeenCalled();
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      'https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3-pro-image-preview:generateContent',
-      expect.objectContaining({
-        headers: expect.objectContaining({ 'x-goog-api-key': 'vertex-express-key' }),
-      }),
-      expect.any(Number),
-      'json',
-      true,
+  it('keeps the custom ID and an explicit Studio key despite projects and OAuth credentials', async () => {
+    mockProcessEnv({ GOOGLE_PROJECT_ID: 'ambient' });
+    const provider = await load(
+      {
+        apiKey: 'explicit',
+        vertexai: false,
+        projectId: 'project',
+        imageSize: '4K',
+        strictMutualExclusivity: false,
+        googleAuthOptions: { projectId: 'nested', keyFile: 'missing.json', authClient: new JWT() },
+      },
+      banana,
+      {
+        prefix: 'palm',
+        id: 'custom-target',
+        env: {
+          GOOGLE_GENAI_USE_VERTEXAI: 'true',
+          VERTEX_PROJECT_ID: 'scoped',
+          GOOGLE_API_KEY: 'other',
+          GOOGLE_GENERATIVE_AI_API_KEY: 'other',
+          GEMINI_API_KEY: 'other',
+        },
+      },
     );
+    expect(getProviderPromptOverride(provider, { 'custom-target': ['selected'] })).toEqual([
+      'selected',
+    ]);
+    expect((await provider.callApi('Draw')).cost).toBe(0.1134);
+    expect((await body()).generationConfig.imageConfig).toEqual({ imageSize: '4K' });
+    expect(request()).toMatchObject({
+      url: nativeUrl + banana + ':generateContent',
+      headers: { 'x-goog-api-key': 'explicit' },
+    });
+    expect(grant).not.toHaveBeenCalled();
+  });
+  it('rejects conflicting credentials under strict validation', async () => {
+    await expect(
+      load({ apiKey: 'explicit', projectId: 'project', strictMutualExclusivity: true }),
+    ).rejects.toThrow('mutually exclusive');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  const nested = { googleAuthOptions: { projectId: 'nested' } };
+  const enabled = { GOOGLE_GENAI_USE_VERTEXAI: 'true' };
+  const disabled = { GOOGLE_GENAI_USE_VERTEXAI: 'false' };
+  it.each([
+    {
+      prefix: 'palm',
+      config: { vertexai: true, ...nested, apiKey: 'explicit' },
+      env: disabled,
+      key: 'explicit',
+    },
+    { env: enabled, config: { apiKey: 'explicit' }, key: 'explicit' },
+    { env: { GOOGLE_GENAI_USE_VERTEXAI: '1' } },
+    { config: { expressMode: true, projectId: 'owner' } },
+    { config: { expressMode: true }, env: { GOOGLE_PROJECT_ID: 'owner' } },
+    {
+      config: { expressMode: true, vertexai: true, ...nested },
+      env: { GOOGLE_CLOUD_PROJECT: 'owner' },
+    },
+    { config: { projectId: 'owner' }, env: disabled, ambient: enabled, base: nativeUrl },
+    {
+      env: { GOOGLE_GENAI_USE_VERTEXAI: '0', GOOGLE_CLOUD_PROJECT: 'owner' },
+      ambient: enabled,
+      base: nativeUrl,
+    },
+    { env: { GOOGLE_GENAI_USE_VERTEXAI: '' }, ambient: enabled, base: nativeUrl },
+    { env: { GOOGLE_CLOUD_PROJECT: 'owner' }, ambient: disabled, base: nativeUrl },
+    { env: { GOOGLE_GENAI_USE_VERTEXAI: undefined }, evalMode: 'true' },
+    { prefix: 'palm', ambient: enabled, config: { apiKey: 'explicit' }, key: 'explicit' },
+  ])(
+    'uses the selected endpoint and provider key with %j',
+    async ({ prefix, config, env, ambient, evalMode, base = expressUrl, key = 'scoped' }) => {
+      mockProcessEnv(ambient);
+      const provider = await load(config, banana, {
+        prefix,
+        env: { GOOGLE_API_KEY: 'scoped', ...env },
+        evalEnv: { VERTEX_API_KEY: 'eval-key', GOOGLE_GENAI_USE_VERTEXAI: evalMode },
+      });
+      await provider.callApi('Draw');
+      expect(request()).toMatchObject({
+        url: base + banana + ':generateContent',
+        headers: { 'x-goog-api-key': key },
+      });
+    },
+  );
+
+  it.each(['VERTEX_API_KEY', 'GOOGLE_API_KEY'])(
+    'selects the scoped %s and Express gateway ahead of ambient keys and project',
+    async (key) => {
+      mockProcessEnv({ GOOGLE_PROJECT_ID: 'ambient', VERTEX_API_KEY: 'ambient-key' });
+      const provider = await load(
+        { vertexai: true, apiBaseUrl: 'https://gateway.test/vertex/' },
+        model,
+        {
+          env: { [key]: 'scoped', GOOGLE_CLOUD_LOCATION: 'global' },
+        },
+      );
+      await provider.callApi('Draw');
+      expect(request()).toMatchObject({
+        url:
+          'https://gateway.test/vertex/v1/publishers/google/models/' + model + ':generateContent',
+        headers: { 'x-goog-api-key': 'scoped' },
+      });
+    },
+  );
+
+  it('accepts a legacy Gemini key in the header', async () => {
+    mockProcessEnv({ GOOGLE_API_KEY: undefined, GEMINI_API_KEY: 'legacy-key' });
+    const preview = 'gemini-3-pro-image-preview';
+    expect((await draw(preview)).cost).toBe(0.134);
+    const { url, headers } = request();
+    expect(url).toBe(`${nativeUrl}${preview}:generateContent`);
+    expect(headers).toMatchObject({ 'x-goog-api-key': 'legacy-key' });
   });
 
   it.each([
-    { scope: 'provider', expressMode: undefined },
-    { scope: 'provider', expressMode: true },
-    { scope: 'process', expressMode: undefined },
-    { scope: 'process', expressMode: true },
+    { config: { apiKey: 'explicit', region: 'europe-west1' } },
+    { config: { expressMode: true }, env: { GOOGLE_LOCATION: 'europe-west1' } },
+    { config: { expressMode: true }, ambient: { GOOGLE_LOCATION: 'europe-west1' } },
+  ])('rejects a regional Express target %j', async ({ config, env, ambient }) => {
+    mockProcessEnv(ambient);
+    const provider = new GeminiImageProvider(classic, {
+      config: { ...config, vertexai: true },
+      env,
+    });
+    expect((await provider.callApi('Draw')).error).toMatch(
+      /only the global endpoint.*region europe-west1/,
+    );
+    expect(http).not.toHaveBeenCalled();
+    expect(grant).not.toHaveBeenCalled();
+  });
+
+  it('does not send a native-only key to Vertex', async () => {
+    mockProcessEnv({ GOOGLE_API_KEY: undefined });
+    vi.spyOn(GoogleAuth.prototype, 'getProjectId').mockImplementation(async () => '');
+    const provider = new GeminiImageProvider(model, {
+      config: { vertexai: true },
+      env: { GEMINI_API_KEY: 'native-only' },
+    });
+    expect((await provider.callApi('Draw')).error).toContain(
+      'Google project ID is required for Vertex AI',
+    );
+    expect(http).not.toHaveBeenCalled();
+    const scoped = await load({}, model, { env: { GOOGLE_CLOUD_PROJECT: 'scoped' } });
+    expect((await scoped.callApi('Draw')).images).toHaveLength(1);
+    expect(request().url).toContain('/projects/scoped/locations/global/');
+  });
+});
+
+describe('Vertex OAuth', () => {
+  it('uses the configured account, scopes and universe for a signed image request', async () => {
+    const result = await draw(model, {
+      projectId: 'project',
+      keyFilename: file('owner'),
+      scopes: ['first', 'second'],
+      googleAuthOptions: { universeDomain: 'provider.example' },
+    });
+    expect(result.output).toBe('data:image/png;base64,YQ==');
+    const { method, headers } = request();
+    expect(method).toBe('POST');
+    expect(headers['content-type']).toBe('application/json');
+    expect(claims(headers.authorization)).toMatchObject({
+      iss: 'owner@fixture.invalid',
+      scope: 'first second',
+    });
+    expect((await body()).generationConfig.responseModalities).toEqual(['TEXT', 'IMAGE']);
+  });
+
+  it.each([40, 85])('cancels at the configured timeout of %i ms', async (ms) => {
+    await expectRequestTimeout(ms, () => draw(model, { projectId: 'project' }));
+  });
+
+  it('reports malformed credentials before submitting the request', async () => {
+    expect((await draw(model, { projectId: 'project', credentials: 'invalid' })).error).toMatch(
+      /Failed to call Vertex AI.*credentials JSON/,
+    );
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      config: { vertexai: true, region: 'europe-west2' },
+      env: { GOOGLE_API_KEY: 'key', GOOGLE_PROJECT_ID: 'scoped', GOOGLE_LOCATION: 'us-west1' },
+      evalEnv: { VERTEX_PROJECT_ID: 'eval-project' },
+      endpoint:
+        'https://europe-west2-aiplatform.googleapis.com/v1/projects/scoped/locations/europe-west2',
+    },
+    {
+      env: { GOOGLE_CLOUD_PROJECT: 'scoped', GOOGLE_CLOUD_LOCATION: 'europe-west4' },
+      ambient: { GOOGLE_CLOUD_PROJECT: 'ambient', VERTEX_REGION: 'us-central1' },
+      endpoint:
+        'https://europe-west4-aiplatform.googleapis.com/v1/projects/scoped/locations/europe-west4',
+    },
+    {
+      env: { VERTEX_PROJECT_ID: 'scoped', GOOGLE_CLOUD_LOCATION: 'global' },
+      ambient: { VERTEX_PROJECT_ID: 'ambient', VERTEX_REGION: 'ambient' },
+      endpoint: 'https://aiplatform.googleapis.com/v1/projects/scoped/locations/global',
+    },
+    {
+      env: {
+        GOOGLE_CLOUD_PROJECT: 'scoped',
+        GOOGLE_API_KEY: 'scoped-key',
+        VERTEX_REGION: 'europe-west1',
+      },
+      ambient: { VERTEX_REGION: 'ambient' },
+      endpoint:
+        'https://europe-west1-aiplatform.googleapis.com/v1/projects/scoped/locations/europe-west1',
+    },
+    {
+      config: { vertexai: true },
+      env: { GOOGLE_API_KEY: 'scoped-key', GOOGLE_LOCATION: 'asia-south1' },
+      ambient: { GOOGLE_CLOUD_PROJECT: 'ambient' },
+      endpoint:
+        'https://asia-south1-aiplatform.googleapis.com/v1/projects/ambient/locations/asia-south1',
+    },
+    {
+      config: { vertexai: true },
+      ambient: { GOOGLE_LOCATION: 'asia-south1' },
+      endpoint:
+        'https://asia-south1-aiplatform.googleapis.com/v1/projects/detected/locations/asia-south1',
+    },
   ])(
-    'routes environment-selected Vertex Express for $scope with expressMode=$expressMode',
-    async ({ scope, expressMode }) => {
-      const restore =
-        scope === 'process' ? mockProcessEnv({ GOOGLE_GENAI_USE_VERTEXAI: 'true' }) : () => {};
-      try {
-        const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-          config: { apiKey: 'explicit-vertex-key', expressMode },
-          env: scope === 'provider' ? { GOOGLE_GENAI_USE_VERTEXAI: 'true' } : undefined,
-        });
-        mockSuccessfulImageResponse();
-
-        const result = await provider.callApi('Draw a circle');
-
-        expect(result.error).toBeUndefined();
-        expect(mockGetGoogleClient).not.toHaveBeenCalled();
-        expect(mockResolveProjectId).not.toHaveBeenCalled();
-        expect(mockFetchWithCache).toHaveBeenCalledWith(
-          'https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.1-flash-image:generateContent',
-          expect.objectContaining({
-            headers: expect.objectContaining({ 'x-goog-api-key': 'explicit-vertex-key' }),
-          }),
-          expect.any(Number),
-          'json',
-          true,
-        );
-      } finally {
-        restore();
-      }
+    'uses the project and region selected by %j',
+    async ({ ambient, env, evalEnv, config, endpoint }) => {
+      mockProcessEnv(ambient);
+      const provider = await load(config, classic, { prefix: 'palm', env, evalEnv });
+      const result = await provider.callApi('Draw');
+      expect(result.error).toBeUndefined();
+      expect(request().url).toBe(`${endpoint}/publishers/google/models/${classic}:generateContent`);
+      expect(request().headers.authorization).toBe('Bearer detected@fixture.invalid');
     },
   );
 
-  it('should honor a custom base URL for Vertex Express image requests', async () => {
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-      config: {
-        vertexai: true,
-        apiKey: 'vertex-express-key',
-        apiBaseUrl: 'https://gateway.example.com/vertex/',
-      },
-    });
-    mockSuccessfulImageResponse();
-
-    await provider.callApi('Test prompt');
-
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      'https://gateway.example.com/vertex/v1/publishers/google/models/gemini-3-pro-image-preview:generateContent',
-      expect.any(Object),
-      expect.any(Number),
-      'json',
-      true,
-    );
-  });
-
-  it('should reject a non-global region for Vertex Express image requests', async () => {
-    const provider = new GeminiImageProvider('gemini-2.5-flash-image', {
-      config: { vertexai: true, apiKey: 'vertex-express-key', region: 'europe-west1' },
-    });
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-    expect(result.error).toContain('Vertex Express image generation supports only the global');
-  });
-
-  it('should honor explicit Express mode over an ambient project', async () => {
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-      config: { vertexai: true, expressMode: true, apiKey: 'vertex-express-key' },
-      env: { GOOGLE_CLOUD_PROJECT: 'ambient-project' },
-    });
-    mockSuccessfulImageResponse();
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toBeUndefined();
-    expect(mockGetGoogleClient).not.toHaveBeenCalled();
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      expect.stringContaining('aiplatform.googleapis.com/v1/publishers/google/models/'),
-      expect.any(Object),
-      expect.any(Number),
-      'json',
-      true,
-    );
-  });
-
-  it('should resolve a provider-scoped VERTEX_API_KEY for Vertex Express', async () => {
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-      config: { vertexai: true },
-      env: { VERTEX_API_KEY: 'provider-vertex-key' },
-    });
-    mockSuccessfulImageResponse();
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toBeUndefined();
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      expect.stringContaining('aiplatform.googleapis.com/v1/publishers/google/models/'),
-      expect.objectContaining({
-        headers: expect.objectContaining({ 'x-goog-api-key': 'provider-vertex-key' }),
-      }),
-      expect.any(Number),
-      'json',
-      true,
-    );
-  });
-
-  it('should use provider-scoped global with VERTEX_API_KEY for Vertex Express', async () => {
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-      config: { vertexai: true },
-      env: {
-        VERTEX_API_KEY: 'provider-vertex-key',
-        GOOGLE_CLOUD_LOCATION: 'global',
-      },
-    });
-    mockSuccessfulImageResponse();
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toBeUndefined();
-    expect(mockGetGoogleClient).not.toHaveBeenCalled();
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      expect.stringContaining('aiplatform.googleapis.com/v1/publishers/google/models/'),
-      expect.objectContaining({
-        headers: expect.objectContaining({ 'x-goog-api-key': 'provider-vertex-key' }),
-      }),
-      expect.any(Number),
-      'json',
-      true,
-    );
-  });
-
-  it('should prefer a provider-scoped GOOGLE_API_KEY over a process VERTEX_API_KEY for Vertex Express', async () => {
-    mockProcessEnv({ VERTEX_API_KEY: 'ambient-vertex-key' });
-    mockProcessEnv({ GOOGLE_PROJECT_ID: 'ambient-project' });
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-      config: { vertexai: true },
-      env: { GOOGLE_API_KEY: 'provider-google-key' },
-    });
-    mockSuccessfulImageResponse();
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toBeUndefined();
-    expect(mockGetGoogleClient).not.toHaveBeenCalled();
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      expect.stringContaining('aiplatform.googleapis.com/v1/publishers/google/models/'),
-      expect.objectContaining({
-        headers: expect.objectContaining({ 'x-goog-api-key': 'provider-google-key' }),
-      }),
-      expect.any(Number),
-      'json',
-      true,
-    );
-  });
-
-  it('should not use an AI Studio-only GEMINI_API_KEY for Vertex Express', async () => {
-    mockProcessEnv({ GOOGLE_API_KEY: undefined });
-    mockResolveProjectId.mockResolvedValue(undefined as any);
-    mockGetGoogleClient.mockResolvedValue({ client: { request: vi.fn() } } as any);
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-      config: { vertexai: true },
-      env: { GEMINI_API_KEY: 'studio-only-key' },
-    });
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-    expect(result.error).toContain('Google project ID is required for Vertex AI');
-  });
-
-  it('should return error when both project ID and API key are missing', async () => {
-    mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-    mockProcessEnv({ GOOGLE_API_KEY: undefined });
-    mockProcessEnv({ GOOGLE_GENERATIVE_AI_API_KEY: undefined });
-    mockProcessEnv({ GEMINI_API_KEY: undefined });
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toContain('Gemini image models require either:');
-    expect(result.error).toContain('Google AI Studio');
-    expect(result.error).toContain('Vertex AI');
-  });
-
-  it('should return error for empty prompt', async () => {
-    const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-    const result = await provider.callApi('');
-
-    expect(result.error).toBe('Prompt is required for image generation');
-  });
-
-  describe('nested GoogleAuthOptions routing', () => {
-    afterEach(() => {
-      // Successful OAuth calls leave the fallback HTTP response unused.
-      mockFetchWithCache.mockReset();
-    });
-
-    class OpaqueAuthClient {
-      #marker = 'original-client';
-      request = vi.fn().mockResolvedValue({
-        data: {
-          candidates: [
-            { content: { parts: [{ inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } }] } },
-          ],
-        },
+  it.each([
+    ['gemini-3-pro-image-preview', '2K', 0.134],
+    ['gemini-3.1-flash-image-preview', '512px', 0.04482],
+    [lite, '1K', 0.0336],
+    [banana, '2K', 0.0504],
+  ] as const)(
+    'uses the global endpoint and sends image controls for %s',
+    async (name, imageSize, cost) => {
+      mockProcessEnv({ GOOGLE_CLOUD_LOCATION: 'us-central1' });
+      const result = await draw(name, {
+        projectId: 'project',
+        imageAspectRatio: '16:9',
+        imageSize,
       });
+      expect(result.cost).toBe(cost);
+      const { url } = request();
+      const data = await body();
+      expect(url).toBe(
+        `https://aiplatform.googleapis.com/v1/projects/project/locations/global/publishers/google/models/${name}:generateContent`,
+      );
+      expect(data.generationConfig.imageConfig).toEqual({ aspectRatio: '16:9', imageSize });
+    },
+  );
 
-      getMarker() {
-        return this.#marker;
-      }
-    }
-
-    const nestedOptions = {
-      projectId: () => ({ projectId: 'nested-project' }),
-      keyFile: () => ({ keyFile: '/mock/service-account.json' }),
-      authClient: () => ({
-        authClient: new OpaqueAuthClient() as unknown as GoogleAuthOptions['authClient'],
-      }),
-      keyFilename: () => ({ keyFilename: '/mock/service-account.json' }),
-      credentials: () => ({
-        credentials: { client_email: 'mock@example.com', private_key: 'mock' },
-      }),
-    } satisfies Record<string, () => Partial<GoogleAuthOptions>>;
-
-    it.each(Object.keys(nestedOptions) as (keyof typeof nestedOptions)[])(
-      'uses nested %s OAuth despite ambient and provider-scoped API keys',
-      async (option) => {
-        const googleAuthOptions: Partial<GoogleAuthOptions> = nestedOptions[option]();
-        const client =
-          (googleAuthOptions.authClient as unknown as OpaqueAuthClient) || new OpaqueAuthClient();
-        mockGetGoogleClient.mockResolvedValue({
-          client: client as any,
-          projectId: 'nested-project',
-        });
-        mockResolveProjectId.mockResolvedValue(googleAuthOptions.projectId || 'adc-project');
-
-        for (const env of [undefined, { GOOGLE_API_KEY: 'scoped-key' }]) {
-          vi.clearAllMocks();
-          mockSuccessfulImageResponse();
-          const config = { vertexai: true, googleAuthOptions };
-          const provider = new GeminiImageProvider('gemini-3.1-flash-image', { config, env });
-
-          const result = await provider.callApi('Draw a circle');
-
-          expect(result.error).toBeUndefined();
-          expect(result.images).toHaveLength(1);
-          expect(mockFetchWithCache).not.toHaveBeenCalled();
-          expect(mockGetGoogleClient).toHaveBeenCalledWith(
-            expect.objectContaining({ googleAuthOptions }),
-          );
-          const passedOptions = mockGetGoogleClient.mock.calls[0][0];
-          if (typeof passedOptions !== 'object' || passedOptions === null) {
-            throw new Error('Expected structured OAuth options');
-          }
-          expect(passedOptions.googleAuthOptions).toBe(googleAuthOptions);
-          expect(client.request).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-              url: `https://aiplatform.googleapis.com/v1/projects/${googleAuthOptions.projectId || 'adc-project'}/locations/global/publishers/google/models/gemini-3.1-flash-image:generateContent`,
-            }),
-          );
-          expect(provider.config).toBe(config);
-          if (googleAuthOptions.authClient) {
-            const passedClient = passedOptions.googleAuthOptions?.authClient;
-            expect(passedClient).toBe(client);
-            expect((passedClient as unknown as OpaqueAuthClient).getMarker()).toBe(
-              'original-client',
-            );
-          }
-        }
-      },
-    );
-
-    it.each(['projectId', 'keyFile', 'authClient'] as const)(
-      'keeps explicit native mode with nested %s',
-      async (option) => {
-        mockSuccessfulImageResponse();
-        const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-          config: { vertexai: false, googleAuthOptions: nestedOptions[option]() },
-        });
-
-        const result = await provider.callApi('Draw a circle');
-
-        expect(result.error).toBeUndefined();
-        expect(mockGetGoogleClient).not.toHaveBeenCalled();
-        expect(mockFetchWithCache.mock.calls[0][0]).toBe(
-          'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent',
-        );
-      },
-    );
-
-    it.each([{ apiKey: 'explicit-key' }, { expressMode: true }])(
-      'allows explicit Express with only a nested project: %j',
-      async (explicitOptions) => {
-        mockSuccessfulImageResponse();
-        const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-          config: {
-            vertexai: true,
-            googleAuthOptions: nestedOptions.projectId(),
-            ...explicitOptions,
-          },
-        });
-
-        const result = await provider.callApi('Draw a circle');
-
-        expect(result.error).toBeUndefined();
-        expect(mockGetGoogleClient).not.toHaveBeenCalled();
-        expect(mockFetchWithCache.mock.calls[0][0]).toBe(
-          'https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.1-flash-image:generateContent',
-        );
-      },
-    );
-
-    it.each(['keyFile', 'authClient'] as const)(
-      'keeps nested %s credentials ahead of explicit Express',
-      async (option) => {
-        const googleAuthOptions = nestedOptions[option]();
-        const client = new OpaqueAuthClient();
-        mockGetGoogleClient.mockResolvedValue({ client: client as any, projectId: 'adc-project' });
-        mockSuccessfulImageResponse();
-        const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-          config: { vertexai: true, googleAuthOptions, apiKey: 'explicit-key', expressMode: true },
-        });
-
-        const result = await provider.callApi('Draw a circle');
-
-        expect(result.error).toBeUndefined();
-        expect(mockFetchWithCache).not.toHaveBeenCalled();
-        expect(mockGetGoogleClient).toHaveBeenCalledWith(
-          expect.objectContaining({ googleAuthOptions }),
-        );
-        expect(client.request).toHaveBeenCalledOnce();
-      },
-    );
+  it('picks the nested project and ADC ahead of scoped and ambient keys', async () => {
+    const provider = new GeminiImageProvider(model, {
+      config: { vertexai: true, googleAuthOptions: { projectId: 'nested' } },
+      env: { GOOGLE_API_KEY: 'scoped' },
+    });
+    await provider.callApi('Draw');
+    expect(request().url).toContain('/projects/nested/');
+    expect(request().headers.authorization).toBe('Bearer detected@fixture.invalid');
   });
 
-  describe('Vertex AI', () => {
-    beforeEach(() => {
-      mockProcessEnv({ GOOGLE_PROJECT_ID: 'test-project' });
-    });
-
-    it('should use OAuth authentication for Vertex AI', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-        config: {
-          projectId: 'test-project',
-        },
-      });
-
-      const mockClient = createMockVertexClient();
-
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient as any,
-        projectId: 'test-project',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockGetGoogleClient).toHaveBeenCalled();
-
-      expect(mockClient.request).toHaveBeenCalledWith({
-        url: expect.stringContaining('aiplatform.googleapis.com'),
-        method: 'POST',
-        headers: expect.objectContaining({
-          'Content-Type': 'application/json',
-        }),
-        data: expect.objectContaining({
-          generationConfig: expect.objectContaining({
-            responseModalities: ['TEXT', 'IMAGE'],
-          }),
-        }),
-        timeout: 300000,
-      });
-
-      expect(result.output).toBe('data:image/png;base64,base64data');
-    });
-
-    it('should forward all configured OAuth options for Vertex AI', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-        config: {
-          projectId: 'test-project',
-          keyFilename: '/keys/provider.json',
-          scopes: ['scope-a', 'scope-b'],
-          googleAuthOptions: { universeDomain: 'provider.example' },
-        },
-      });
-      const mockClient = {
-        request: vi.fn().mockResolvedValue({
-          data: {
-            candidates: [
-              {
-                content: {
-                  parts: [{ inlineData: { mimeType: 'image/png', data: 'base64data' } }],
-                },
-                finishReason: 'STOP',
-              },
-            ],
-          },
-        }),
+  it.each(['keyFile', 'keyFilename', 'credentials', 'authClient'] as const)(
+    'authenticates with the nested %s ahead of explicit Express and other keys',
+    async (key) => {
+      const authClient = new JWT({ scopes: ['custom'] });
+      authClient.fromJSON(serviceAccount('owner'));
+      const options = {
+        keyFile: file('owner'),
+        keyFilename: file('owner'),
+        credentials: serviceAccount('owner'),
+        authClient,
       };
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient as any,
-        projectId: 'test-project',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(mockGetGoogleClient).toHaveBeenCalledWith({
-        credentials: undefined,
-        googleAuthOptions: { universeDomain: 'provider.example' },
-        scopes: ['scope-a', 'scope-b'],
-        keyFilename: '/keys/provider.json',
-      });
-    });
-
-    it('should handle OAuth errors', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
+      const provider = new GeminiImageProvider(model, {
         config: {
-          projectId: 'test-project',
+          vertexai: true,
+          apiKey: 'explicit',
+          expressMode: true,
+          googleAuthOptions: { [key]: options[key] },
         },
+        env: { GOOGLE_API_KEY: 'scoped' },
       });
+      expect((await provider.callApi('Draw')).output).toBe('data:image/png;base64,YQ==');
+      expect(request().url).toContain('/projects/owner/');
+      expect(request().headers.authorization).toBe('Bearer owner@fixture.invalid');
+      expect(request().headers).not.toHaveProperty('x-goog-api-key');
+    },
+  );
+});
 
-      mockGetGoogleClient.mockRejectedValue(new Error('Google auth library not found'));
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Failed to call Vertex AI');
-      expect(result.error).toContain('Google auth library not found');
-    });
-
-    it('should select Vertex with a provider-scoped VERTEX_PROJECT_ID over process scope and an API key', async () => {
-      mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-      mockProcessEnv({ VERTEX_PROJECT_ID: 'process-project' });
-      mockResolveProjectId.mockImplementation(async (config, env) => {
-        return (
-          config.projectId ||
-          env?.VERTEX_PROJECT_ID ||
-          process.env.VERTEX_PROJECT_ID ||
-          'adc-project'
-        );
-      });
-      const provider = new GeminiImageProvider('gemini-2.5-flash-image', {
-        env: { VERTEX_PROJECT_ID: 'provider-project' },
-      });
-      const mockClient = {
-        request: vi.fn().mockResolvedValue({
-          data: {
-            candidates: [
-              {
-                content: {
-                  parts: [{ inlineData: { mimeType: 'image/png', data: 'base64data' } }],
-                },
-                finishReason: 'STOP',
-              },
-            ],
-          },
-        }),
-      };
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient as any,
-        projectId: 'adc-project',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining('/projects/provider-project/'),
-        }),
-      );
-    });
-
-    it('should honor a scoped Vertex project and region over an unrelated Google API key', async () => {
-      mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-      mockResolveProjectId.mockImplementation(async (config, env) =>
-        Promise.resolve(config.projectId || env?.GOOGLE_CLOUD_PROJECT || ''),
-      );
-      const provider = new GeminiImageProvider('gemini-2.5-flash-image', {
-        config: { vertexai: true, region: 'europe-west1' },
-        env: {
-          GOOGLE_API_KEY: 'unrelated-studio-key',
-          GOOGLE_CLOUD_PROJECT: 'provider-project',
-        },
-      });
-      const mockClient = {
-        request: vi.fn().mockResolvedValue({
-          data: {
-            candidates: [
-              {
-                content: {
-                  parts: [{ inlineData: { mimeType: 'image/png', data: 'base64data' } }],
-                },
-                finishReason: 'STOP',
-              },
-            ],
-          },
-        }),
-      };
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient as any,
-        projectId: 'provider-project',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(mockGetGoogleClient).toHaveBeenCalled();
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining(
-            'europe-west1-aiplatform.googleapis.com/v1/projects/provider-project/locations/europe-west1',
-          ),
-        }),
-      );
-    });
-
-    it.each([
-      {
-        description: 'GOOGLE_CLOUD_LOCATION',
-        env: { GOOGLE_CLOUD_LOCATION: 'europe-west1' },
-        expectedLocation: 'europe-west1',
-        expectedHost: 'europe-west1-aiplatform.googleapis.com',
-      },
-      {
-        description: 'VERTEX_REGION',
-        env: { VERTEX_REGION: 'asia-south1' },
-        expectedLocation: 'asia-south1',
-        expectedHost: 'asia-south1-aiplatform.googleapis.com',
-      },
-      {
-        description: 'global location',
-        env: { GOOGLE_CLOUD_LOCATION: 'global' },
-        expectedLocation: 'global',
-        expectedHost: 'aiplatform.googleapis.com',
-      },
-    ])(
-      'should use provider-scoped $description over process VERTEX_REGION for regional image models',
-      async ({ env, expectedLocation, expectedHost }) => {
-        mockProcessEnv({ VERTEX_REGION: 'process-location' });
-        const provider = new GeminiImageProvider('gemini-2.5-flash-image', {
-          config: { projectId: 'test-project' },
-          env,
-        });
-        const mockClient = {
-          request: vi.fn().mockResolvedValue({
-            data: {
-              candidates: [
-                {
-                  content: {
-                    parts: [{ inlineData: { mimeType: 'image/png', data: 'base64data' } }],
-                  },
-                  finishReason: 'STOP',
-                },
-              ],
-            },
-          }),
-        };
-        mockGetGoogleClient.mockResolvedValue({
-          client: mockClient as any,
-          projectId: 'test-project',
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(mockClient.request).toHaveBeenCalledWith(
-          expect.objectContaining({
-            url: `https://${expectedHost}/v1/projects/test-project/locations/${expectedLocation}/publishers/google/models/gemini-2.5-flash-image:generateContent`,
-          }),
-        );
-      },
+describe('image configuration and pricing', () => {
+  it('rejects an empty prompt', async () => {
+    expect((await new GeminiImageProvider(model).callApi('')).error).toContain(
+      'Prompt is required',
     );
+  });
+  it.each([
+    ['gemini-3.1-flash-image-preview', undefined, 0.0672],
+    [lite, undefined, 0.0336],
+    [model, '512px', 0.04482],
+    [model, undefined, 0.0672],
+    [model, '2K', 0.1008],
+    [model, '1K', 0.0672],
+    [model, '4K', 0.1512],
+    ['gemini-3-pro-image', '2K', 0.134],
+    ['gemini-3-pro-image', '4K', 0.24],
+  ] as const)('bills the requested resolution for %s (%s)', async (name, imageSize, price) => {
+    expect((await draw(name, { imageSize, imageAspectRatio: '8:1' })).cost).toBe(price);
+    expect((await body()).generationConfig.imageConfig).toEqual({ imageSize, aspectRatio: '8:1' });
+  });
 
-    it('should use global endpoint with v1 for gemini-3-pro-image-preview', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-        config: {
-          projectId: 'test-project',
-        },
-      });
-
-      const mockClient = createMockVertexClient();
-
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient as any,
-        projectId: 'test-project',
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining('https://aiplatform.googleapis.com/v1/'),
-        }),
-      );
-      // Global endpoint uses location=global
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining('/locations/global/'),
-        }),
-      );
+  it('preserves nested resolution when overriding the aspect ratio', async () => {
+    const result = await draw(model, {
+      imageAspectRatio: '16:9',
+      generationConfig: { imageConfig: { aspectRatio: '1:1', imageSize: '2K' } },
     });
-
-    it.each([
-      { region: 'us', env: undefined, location: 'us' },
-      { region: undefined, env: { GOOGLE_CLOUD_LOCATION: 'eu' }, location: 'eu' },
-      { region: 'global', env: { VERTEX_REGION: 'us' }, location: 'global' },
-    ])(
-      'routes and prices Flash Image at the effective $location location',
-      async ({ region, env, location }) => {
-        const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-          config: { projectId: 'test-project', region, imageSize: '2K' },
-          env,
-        });
-        const client = {
-          request: vi.fn().mockResolvedValue({
-            data: {
-              ...createMockImageData(),
-              usageMetadata: {
-                promptTokenCount: 100,
-                cachedContentTokenCount: 10,
-                candidatesTokensDetails: [{ modality: 'TEXT', tokenCount: 10 }],
-                thoughtsTokenCount: 5,
-              },
-            },
-          }),
-        };
-        mockGetGoogleClient.mockResolvedValue({ client: client as any, projectId: 'test-project' });
-        const result = await provider.callApi('Draw a sunrise');
-        const host =
-          location === 'global'
-            ? 'aiplatform.googleapis.com'
-            : `aiplatform.${location}.rep.googleapis.com`;
-        expect(client.request).toHaveBeenCalledWith(
-          expect.objectContaining({
-            url: `https://${host}/v1/projects/test-project/locations/${location}/publishers/google/models/gemini-3.1-flash-image:generateContent`,
-          }),
-        );
-        expect(result.cost).toBeCloseTo(
-          ((1680 * 60 + 90 * 0.5 + 10 * 0.05 + 15 * 3) * (location === 'global' ? 1 : 1.1)) / 1e6,
-          12,
-        );
-      },
-    );
-
-    it('rejects an unsupported Flash Image location before requesting credentials', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-        config: { projectId: 'test-project', region: 'us-central1' },
-      });
-      await expect(provider.callApi('Draw a sunrise')).resolves.toEqual({
-        error:
-          'Unsupported Vertex location "us-central1" for gemini-3.1-flash-image. Use global, us, or eu.',
-      });
-      expect(mockGetGoogleClient).not.toHaveBeenCalled();
-    });
-
-    it('should use global endpoint with v1 for gemini-3.1-flash-image-preview', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image-preview', {
-        config: {
-          projectId: 'test-project',
-          region: 'us-central1',
-        },
-      });
-
-      const mockClient = createMockVertexClient();
-
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient as any,
-        projectId: 'test-project',
-      });
-
-      await provider.callApi('Test prompt');
-
-      // Gemini 3.1 should use global endpoint, same as Gemini 3.0
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining('https://aiplatform.googleapis.com/v1/'),
-        }),
-      );
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining('/locations/global/'),
-        }),
-      );
-    });
-
-    it.each(['gemini-nano-banana-2.1', 'gemini-3-pro-image', 'gemini-3.1-flash-lite-image'])(
-      'rejects an explicit EU location for global-only %s before requesting credentials',
-      async (model) => {
-        const provider = new GeminiImageProvider(model, {
-          config: { projectId: 'test-project', region: 'eu' },
-        });
-        await expect(provider.callApi('Draw a sunrise')).resolves.toEqual({
-          error: `Unsupported Vertex location "eu" for ${model}. Use global.`,
-        });
-        expect(mockGetGoogleClient).not.toHaveBeenCalled();
-        expect(mockFetchWithCache).not.toHaveBeenCalled();
-      },
-    );
-
-    it('uses global for Flash-Lite Image with a regional environment default', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-lite-image', {
-        config: { projectId: 'test-project' },
-        env: { GOOGLE_CLOUD_LOCATION: 'us-central1' },
-      });
-
-      const mockClient = createMockVertexClient();
-
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient as any,
-        projectId: 'test-project',
-      });
-
-      await provider.callApi('Test prompt');
-
-      // Nano Banana 2 Lite is a Gemini 3.x model and uses the global endpoint
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining('https://aiplatform.googleapis.com/v1/'),
-        }),
-      );
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining(
-            '/publishers/google/models/gemini-3.1-flash-lite-image:generateContent',
-          ),
-        }),
-      );
+    expect(result.cost).toBe(0.1008);
+    expect((await body()).generationConfig.imageConfig).toEqual({
+      imageSize: '2K',
+      aspectRatio: '16:9',
     });
   });
 
-  describe('Image configuration', () => {
-    it('should pass imageAspectRatio and imageSize config for Gemini 3 models', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-        config: {
-          imageAspectRatio: '16:9',
-          imageSize: '2K',
-        },
-      });
+  it('omits unsupported imageSize for Gemini 2.5', async () => {
+    expect((await draw(classic, { imageSize: '1K', imageAspectRatio: '16:9' })).cost).toBe(0.039);
+    expect((await body()).generationConfig.imageConfig).toEqual({ aspectRatio: '16:9' });
+  });
 
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
+  it.each([
+    [lite, { imageSize: '4K' }, 'only supports imageSize 1K'],
+    [
+      lite,
+      { generationConfig: { imageConfig: { imageSize: '2K' } } },
+      'only supports imageSize 1K',
+    ],
+    [banana, { imageSize: '512px' }, 'only supports imageSize'],
+    [banana, { temperature: 0 }, 'does not support temperature'],
+    [banana, { generationConfig: { topK: 1 } }, 'does not support topK'],
+    [banana, { seed: 0 }, 'does not support seed'],
+  ] as const)('rejects unsupported settings on %s: %j', async (name, config, message) => {
+    expect((await draw(name, config)).error).toContain(message);
+    expect(http).not.toHaveBeenCalled();
+    expect(grant).not.toHaveBeenCalled();
+  });
+});
 
-      await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining('"imageConfig"'),
-        }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-
-      const callArgs = mockFetchWithCache.mock.calls[0];
-      const body = JSON.parse(callArgs[1]!.body as string);
-      expect(body.generationConfig.imageConfig).toEqual({
-        aspectRatio: '16:9',
-        imageSize: '2K',
-      });
+describe('instructions and tools', () => {
+  it('sends the instruction file and role from the owning config on each call', async () => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const basePath = path.join(dir, 'prompt');
+    const systemInstruction = 'file://instruction.txt';
+    fs.mkdirSync(basePath);
+    fs.writeFileSync(path.join(dir, 'instruction.txt'), 'Provider {{name}}');
+    fs.writeFileSync(path.join(basePath, 'instruction.txt'), 'Prompt {{name}}');
+    const provider = new GeminiImageProvider(banana, {
+      config: { basePath: dir, systemInstruction },
     });
-
-    it('should merge top-level options with a pass-through generationConfig.imageConfig', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-        config: {
-          imageAspectRatio: '16:9',
-          generationConfig: { imageConfig: { imageSize: '2K' } },
-        },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      const callArgs = mockFetchWithCache.mock.calls[0];
-      const body = JSON.parse(callArgs[1]!.body as string);
-      // The nested imageSize must survive the top-level aspectRatio override
-      // and be billed at its tier.
-      expect(body.generationConfig.imageConfig).toEqual({
-        aspectRatio: '16:9',
-        imageSize: '2K',
-      });
-      expect(result.cost).toBe(0.1008);
+    const raw = JSON.stringify([{ role: 'assistant', content: 'Hello' }]);
+    const prompt = { label: 'Draw', raw };
+    await provider.callApi(raw, {
+      prompt: { ...prompt, config: { basePath, systemInstruction, useAssistantRole: true } },
+      vars: { name: 'one' },
     });
-
-    it('should pass imageSize config for gemini-3.1-flash-image-preview', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image-preview', {
-        config: {
-          imageAspectRatio: '1:1',
-          imageSize: '512px',
-        },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      await provider.callApi('Test prompt');
-
-      const callArgs = mockFetchWithCache.mock.calls[0];
-      const body = JSON.parse(callArgs[1]!.body as string);
-      expect(body.generationConfig.imageConfig).toEqual({
-        aspectRatio: '1:1',
-        imageSize: '512px',
-      });
+    await provider.callApi(raw, {
+      prompt: { ...prompt, config: { basePath } },
+      vars: { name: 'two' },
     });
+    expect(await body(0)).toMatchObject({
+      systemInstruction: { parts: [{ text: 'Prompt one' }] },
+      contents: [{ role: 'assistant' }],
+    });
+    expect(await body(1)).toMatchObject({
+      systemInstruction: { parts: [{ text: 'Provider two' }] },
+      contents: [{ role: 'model' }],
+    });
+  });
 
-    it('should pass imageSize config for gemini-3.1-flash-lite-image', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-lite-image', {
-        config: {
-          imageAspectRatio: '16:9',
-          imageSize: '1K',
+  it.each([true, false])(
+    'preserves the canonical declaration regardless of order (canonical first: %s)',
+    async (canonicalFirst) => {
+      const canonical = {
+        name: 'lookup',
+        parameters: {
+          type: 'OBJECT' as const,
+          properties: { code: { type: 'STRING' as const } },
+          required: ['code'],
         },
-      });
+      };
+      const camel = { functionDeclarations: [canonical] };
+      const snake = { function_declarations: [{ name: 'lookup' }] };
+      await draw(model, { tools: canonicalFirst ? [camel, snake] : [snake, camel] });
+      expect((await body()).tools).toEqual([{ functionDeclarations: [canonical] }]);
+    },
+  );
+});
 
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
+describe.each([
+  ['native', { vertexai: false, apiKey: 'key' }],
+  ['vertex-express', { vertexai: true, apiKey: 'key' }],
+  ['vertex-oauth', { vertexai: true, projectId: 'project', expressMode: false }],
+] as const)('%s image request', (_mode, auth) => {
+  it('prices the prompt controls and restores the provider defaults on its next call', async () => {
+    const provider = await load({
+      ...auth,
+      imageSize: '1K',
+      imageAspectRatio: '1:1',
+      systemInstruction: 'Provider',
+    });
+    const search = { searchTypes: { webSearch: {}, imageSearch: {} } };
+    const result = await provider.callApi(
+      'Draw',
+      context({
+        maxOutputTokens: 128,
+        generationConfig: {
+          responseModalities: ['IMAGE'],
+          imageConfig: { imageSize: '4K', aspectRatio: '16:9' },
+        },
+        tools: [
+          { google_search: search } as never,
+          { functionDeclarations: [{ name: 'disabled' }] },
+        ],
+        tool_choice: 'none',
+        passthrough: {
+          system_instruction: { parts: [{ text: 'Override' }] },
+          tools: { codeExecution: {} },
+        },
+      }),
+    );
+    const sent = await body();
+    expect(sent.generationConfig).toMatchObject({
+      maxOutputTokens: 128,
+      responseModalities: ['IMAGE'],
+      imageConfig: { imageSize: '4K', aspectRatio: '16:9' },
+    });
+    expect(sent.systemInstruction).toEqual({ parts: [{ text: 'Override' }] });
+    expect(sent).not.toHaveProperty('system_instruction');
+    expect(sent.tools).toEqual([{ googleSearch: search }, { codeExecution: {} }]);
+    expect(sent.toolConfig.functionCallingConfig.mode).toBe('NONE');
+    expect(result.cost).toBe(0.1134);
+    expect((await provider.callApi('Draw again')).cost).toBe(0.0336);
+    const next = await body(1);
+    expect(next.generationConfig).toEqual({
+      responseModalities: ['TEXT', 'IMAGE'],
+      imageConfig: { imageSize: '1K', aspectRatio: '1:1' },
+    });
+    expect(next.systemInstruction).toEqual({ parts: [{ text: 'Provider' }] });
+    expect(next.tools).toBeUndefined();
+  });
+});
 
-      await provider.callApi('Test prompt');
+describe('raw image overrides', () => {
+  it.each(['systemInstruction', 'system_instruction'])(
+    'clears provider instructions with null %s',
+    async (key) => {
+      const provider = await load({ systemInstruction: 'Provider', passthrough: { [key]: null } });
+      await provider.callApi('Draw');
+      const sent = await body();
+      expect(sent.systemInstruction).toBeUndefined();
+      expect(sent.system_instruction).toBeUndefined();
+    },
+  );
 
-      const callArgs = mockFetchWithCache.mock.calls[0];
-      const body = JSON.parse(callArgs[1]!.body as string);
-      expect(body.generationConfig.imageConfig).toEqual({
-        aspectRatio: '16:9',
+  it('sends and prices the raw generation config, replacing unsupported defaults', async () => {
+    const generationConfig = { responseModalities: ['IMAGE'], imageConfig: { imageSize: '4K' } };
+    const provider = await load({
+      temperature: 0,
+      imageSize: '1K',
+      passthrough: { generationConfig },
+    });
+    expect((await provider.callApi('Draw')).cost).toBe(0.1134);
+    expect((await body()).generationConfig).toEqual(generationConfig);
+  });
+
+  it.each([
+    [{ temperature: 0 }, 'does not support temperature'],
+    [{ generationConfig: { imageConfig: { imageSize: '512px' } } }, 'only supports imageSize'],
+    [{ passthrough: { generationConfig: { temperature: 0 } } }, 'does not support temperature'],
+    [
+      { passthrough: { generationConfig: { imageConfig: { imageSize: '512px' } } } },
+      'only supports imageSize',
+    ],
+  ] as const)(
+    'validates the effective prompt config %j before sending',
+    async (config, message) => {
+      const provider = await load({
         imageSize: '1K',
+        ...('passthrough' in config
+          ? { passthrough: { generationConfig: { imageConfig: { imageSize: '4K' } } } }
+          : {}),
       });
-    });
-
-    it('should NOT include imageSize for non-Gemini 3 models', async () => {
-      const provider = new GeminiImageProvider('gemini-2.5-flash-image', {
-        config: {
-          imageAspectRatio: '16:9',
-          imageSize: '1K', // This should be ignored for Gemini 2.5 models
-        },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      await provider.callApi('Test prompt');
-
-      const callArgs = mockFetchWithCache.mock.calls[0];
-      const body = JSON.parse(callArgs[1]!.body as string);
-      // Should only have aspectRatio, not imageSize
-      expect(body.generationConfig.imageConfig).toEqual({
-        aspectRatio: '16:9',
-      });
-      expect(body.generationConfig.imageConfig.imageSize).toBeUndefined();
-    });
-  });
-
-  describe('Response handling', () => {
-    it('should handle blocked response', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          candidates: [
-            {
-              content: { parts: [] },
-              finishReason: 'SAFETY',
-            },
-          ],
-        },
-        cached: false,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Response was blocked with finish reason: SAFETY');
-    });
-
-    it('should handle prompt blocked response', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          candidates: [],
-          promptFeedback: {
-            blockReason: 'PROHIBITED_CONTENT',
-          },
-        },
-        cached: false,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Response blocked: PROHIBITED_CONTENT');
-    });
-
-    it('should handle API error response', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 400,
-        statusText: 'Bad Request',
-        cached: false,
-        data: {
-          error: {
-            message: 'Invalid request',
-          },
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBe('Invalid request');
-    });
-
-    it('should return token usage', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          candidates: [createInlineImageCandidate()],
-          usageMetadata: createImageUsageCounts(1290, 1300),
-        },
-        cached: false,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.tokenUsage).toEqual({
-        prompt: 10,
-        completion: 1290,
-        total: 1300,
-        numRequests: 1,
-      });
-    });
-
-    it('preserves cached token counts without reporting an incurred request', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [{ text: 'cached response' }],
-              },
-              finishReason: 'STOP',
-            },
-          ],
-          usageMetadata: {
-            promptTokenCount: 4,
-            candidatesTokenCount: 6,
-            totalTokenCount: 10,
-          },
-        },
-        cached: true,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Generate a picture of a cat');
-
-      expect(result.tokenUsage).toEqual({
-        prompt: 4,
-        completion: 6,
-        cached: 10,
-        total: 10,
-        numRequests: 0,
-        incurredTokenUsage: {},
-      });
-    });
-  });
-
-  describe('Multi-image responses', () => {
-    it('should return all images in structured field for image-only response', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [
-                  { inlineData: { mimeType: 'image/png', data: 'img1data' } },
-                  { inlineData: { mimeType: 'image/jpeg', data: 'img2data' } },
-                ],
-              },
-              finishReason: 'STOP',
-            },
-          ],
-        },
-        cached: false,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Generate two images');
-
-      // First image used as output for blob externalization
-      expect(result.output).toBe('data:image/png;base64,img1data');
-      // All images in structured field
-      expect(result.images).toEqual([
-        { data: 'data:image/png;base64,img1data', mimeType: 'image/png' },
-        { data: 'data:image/jpeg;base64,img2data', mimeType: 'image/jpeg' },
-      ]);
-    });
-
-    it('should return text + multiple images with structured field', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [
-                  { text: 'Here are your images:' },
-                  { inlineData: { mimeType: 'image/png', data: 'img1data' } },
-                  { inlineData: { mimeType: 'image/png', data: 'img2data' } },
-                ],
-              },
-              finishReason: 'STOP',
-            },
-          ],
-        },
-        cached: false,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Generate two images with description');
-
-      // Text as output
-      expect(result.output).toBe('Here are your images:');
-      // All images in structured field
-      expect(result.images).toEqual([
-        { data: 'data:image/png;base64,img1data', mimeType: 'image/png' },
-        { data: 'data:image/png;base64,img2data', mimeType: 'image/png' },
-      ]);
-    });
-
-    it('should not set images field for text-only response', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [{ text: 'Just text, no images.' }],
-              },
-              finishReason: 'STOP',
-            },
-          ],
-        },
-        cached: false,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Tell me something');
-
-      expect(result.output).toBe('Just text, no images.');
-      expect(result.images).toBeUndefined();
-    });
-  });
-
-  describe('Cost calculation', () => {
-    it('should return correct cost for gemini-3-pro-image-preview', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.cost).toBe(0.134);
-    });
-
-    it('should return correct cost for gemini-2.5-flash-image', async () => {
-      const provider = new GeminiImageProvider('gemini-2.5-flash-image');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.cost).toBe(0.039);
-    });
-
-    it('should return correct cost for gemini-3.1-flash-image-preview', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.cost).toBe(0.0672);
-    });
-
-    it('should return correct cost for gemini-3.1-flash-lite-image (Nano Banana 2 Lite)', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-lite-image');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.cost).toBe(0.0336);
-    });
-
-    it('should return correct cost for gemini-3.1-flash-image (GA Nano Banana 2)', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.cost).toBe(0.0672);
-    });
-
-    it('should return correct cost for gemini-3-pro-image (GA Nano Banana Pro)', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.cost).toBe(0.134);
-    });
-
-    it.each([
-      { model: 'gemini-3.1-flash-image', imageSize: '512px', expected: 0.04482 },
-      { model: 'gemini-3.1-flash-image', imageSize: '1K', expected: 0.0672 },
-      { model: 'gemini-3.1-flash-image', imageSize: '2K', expected: 0.1008 },
-      { model: 'gemini-3.1-flash-image', imageSize: '4K', expected: 0.1512 },
-      { model: 'gemini-3-pro-image', imageSize: '2K', expected: 0.134 },
-      { model: 'gemini-3-pro-image', imageSize: '4K', expected: 0.24 },
-    ] as const)(
-      'should scale per-image cost by imageSize ($model @ $imageSize)',
-      async ({ model, imageSize, expected }) => {
-        const provider = new GeminiImageProvider(model, { config: { imageSize } });
-
-        mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.cost).toBe(expected);
-      },
+      expect((await provider.callApi('Draw', context(config))).error).toContain(message);
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('tool file execution', () => {
+  let dir: string;
+  let executable: string;
+  let marker: string;
+  beforeEach(() => {
+    dir = createTempDir();
+    marker = path.join(dir, 'executed');
+    const filename = path.join(dir, 'tools.mjs');
+    fs.writeFileSync(
+      filename,
+      "import fs from 'node:fs'; export function getTools() { fs.writeFileSync(new URL('./executed', import.meta.url), 'ran'); return []; }",
     );
+    executable = `file://${filename}:getTools`;
+  });
+  afterEach(() => removeTempDir(dir));
 
-    it('should default resolution-tiered cost to the 1K price when imageSize is unset', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.cost).toBe(0.0672);
+  it('checks native credentials before running a tool file', async () => {
+    mockProcessEnv({ GOOGLE_API_KEY: undefined });
+    const config = {
+      vertexai: false,
+      tools: executable as never,
+      apiHost: 'fixture-proxy.invalid',
+      headers: { 'X-Proxy-Auth': 'proxy-key' },
+    };
+    const missing = await load(config);
+    expect((await missing.callApi('Draw')).error).toMatch(/require either:.*AI Studio.*Vertex AI/s);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(http).not.toHaveBeenCalled();
+    const authorized = await load({ ...config, apiKeyRequired: false });
+    expect((await authorized.callApi('Draw')).error).toBeUndefined();
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(request()).toMatchObject({
+      url: 'https://fixture-proxy.invalid/v1beta/models/' + banana + ':generateContent',
+      headers: { 'x-proxy-auth': 'proxy-key' },
     });
-
-    it('preserves the reported estimate on cached responses', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          candidates: [createInlineImageCandidate()],
-          usageMetadata: { totalTokenCount: 1200 },
-        },
-        cached: true,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.cached).toBe(true);
-      expect(result.cost).toBe(0.0672);
-      expect(result.tokenUsage?.numRequests).toBe(0);
-    });
-
-    it('should bill prompt and text/thinking tokens on top of the per-image price', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [
-                  { text: 'Here is your image.' },
-                  { inlineData: { mimeType: 'image/png', data: 'base64data' } },
-                ],
-              },
-              finishReason: 'STOP',
-            },
-          ],
-          usageMetadata: {
-            promptTokenCount: 1000,
-            candidatesTokenCount: 1130,
-            totalTokenCount: 2630,
-            thoughtsTokenCount: 500,
-            candidatesTokensDetails: [
-              { modality: 'IMAGE', tokenCount: 1120 },
-              { modality: 'TEXT', tokenCount: 10 },
-            ],
-          },
-        },
-        cached: false,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      // $0.134 per image + 1000 input tokens * $2/1M + (10 text + 500 thinking) * $12/1M
-      expect(result.cost).toBeCloseTo(0.134 + 0.002 + 0.00612, 10);
-    });
-
-    it('should price by generationConfig.imageConfig.imageSize when the top-level option is unset', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-        config: { generationConfig: { imageConfig: { imageSize: '4K' } } },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.cost).toBe(0.1512);
-    });
-
-    it('should not bill thought images as final images', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [
-                  { thought: true, inlineData: { mimeType: 'image/png', data: 'draftimage' } },
-                  { inlineData: { mimeType: 'image/png', data: 'finalimage' } },
-                ],
-              },
-              finishReason: 'STOP',
-            },
-          ],
-        },
-        cached: false,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.images).toHaveLength(1);
-      expect(result.images![0].data).toBe('data:image/png;base64,finalimage');
-      expect(result.cost).toBe(0.0672);
-    });
+    expect(request().headers).not.toHaveProperty('x-goog-api-key');
   });
 
-  describe('Image size validation', () => {
-    it('should reject unsupported image sizes for gemini-3.1-flash-lite-image', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-lite-image', {
-        config: { imageSize: '4K' },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('only supports imageSize 1K');
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-    });
-
-    it('should reject unsupported nested imageConfig sizes for gemini-3.1-flash-lite-image', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-lite-image', {
-        config: { generationConfig: { imageConfig: { imageSize: '2K' } } },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('only supports imageSize 1K');
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-    });
-
-    it('should accept 1K for gemini-3.1-flash-lite-image', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-lite-image', {
-        config: { imageSize: '1K' },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(result.cost).toBe(0.0336);
-    });
-  });
-
-  describe('API key handling', () => {
-    it('should support GEMINI_API_KEY environment variable', async () => {
-      mockProcessEnv({ GOOGLE_API_KEY: undefined });
-      mockProcessEnv({ GEMINI_API_KEY: 'gemini-key' });
-
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.not.stringContaining('key='), // API key should NOT be in URL
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            'x-goog-api-key': 'gemini-key',
-          }),
+  it.each([
+    { tool_choice: 'none' },
+    { toolConfig: { functionCallingConfig: { mode: 'NONE' } } },
+  ] as const)(
+    'rejects a deferred executable without re-evaluating it with %j',
+    async (toolConfig) => {
+      const provider = await load({ ...toolConfig, tools: '{{toolRef}}' as never });
+      await expect(
+        provider.callApi('Draw', {
+          ...context(),
+          vars: { toolRef: `{{ "${executable}" }}` },
         }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-      expect(result.output).toContain('data:image/png;base64,');
+      ).rejects.toThrow('expected an array or object, but got a string');
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
+
+  it('loads variable-backed data and skips an executable when functions are disabled', async () => {
+    const toolsPath = path.join(dir, 'tools.json');
+    fs.writeFileSync(toolsPath, JSON.stringify([{ googleSearch: {} }]));
+    const provider = await load({
+      tool_choice: 'none',
+      tools: ['file://{{toolfile}}', executable] as never,
     });
-
-    it('should use apiKey from config', async () => {
-      mockProcessEnv({ GOOGLE_API_KEY: undefined });
-
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview', {
-        config: {
-          apiKey: 'config-api-key',
-        },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.not.stringContaining('key='), // API key should NOT be in URL
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            'x-goog-api-key': 'config-api-key',
-          }),
-        }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
+    const result = await provider.callApi('Draw', { ...context(), vars: { toolfile: toolsPath } });
+    expect(result.error).toBeUndefined();
+    expect((await body()).tools).toEqual([{ googleSearch: {} }]);
+    expect(fs.existsSync(marker)).toBe(false);
   });
+});
 
-  describe('API version selection', () => {
-    it('should use v1beta for gemini-3 models', async () => {
-      const provider = new GeminiImageProvider('gemini-3-pro-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('/v1beta/'),
-        expect.any(Object),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-
-    it('should use v1beta for non-gemini-3 models', async () => {
-      const provider = new GeminiImageProvider('gemini-2.5-flash-image');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('/v1beta/'),
-        expect.any(Object),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-
-    it('should use v1beta for gemini-3.1 image models', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image-preview');
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('/v1beta/'),
-        expect.any(Object),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-  });
-
-  describe('Grounding tools', () => {
-    it.each([true, false])(
-      'deduplicates declarations across image tools (canonical first: %s)',
-      async (canonicalFirst) => {
-        const canonical = {
-          name: 'lookup',
-          parameters: {
-            type: 'OBJECT' as const,
-            properties: { code: { type: 'STRING' as const } },
-            required: ['code'],
-          },
-        };
-        const camelTool = { functionDeclarations: [canonical] };
-        const snakeTool = { function_declarations: [{ name: 'lookup' }] };
-        const provider = new GeminiImageProvider('gemini-3.1-flash-image', {
-          config: {
-            tools: canonicalFirst ? [camelTool, snakeTool] : [snakeTool, camelTool],
-          },
-        });
-        mockFetchWithCache.mockResolvedValueOnce(createMockProviderResponse(createMockImageData()));
-
-        expect((await provider.callApi('Generate an image')).error).toBeUndefined();
-        const body = JSON.parse(mockFetchWithCache.mock.calls[0][1]?.body as string);
-        expect(body.tools).toEqual([{ functionDeclarations: [canonical] }]);
+it.each([
+  { region: 'us', env: undefined, location: 'us' },
+  { region: undefined, env: { GOOGLE_CLOUD_LOCATION: 'eu' }, location: 'eu' },
+  { region: 'global', env: { VERTEX_REGION: 'us' }, location: 'global' },
+])(
+  'routes and prices Flash Image at the effective $location location',
+  async ({ region, env, location }) => {
+    const data = {
+      candidates,
+      usageMetadata: {
+        promptTokenCount: 100,
+        cachedContentTokenCount: 10,
+        candidatesTokensDetails: [{ modality: 'TEXT', tokenCount: 10 }],
+        thoughtsTokenCount: 5,
       },
+    };
+    http.mockImplementation(async () => Response.json(data));
+    const p = await load({ projectId: 'project', region, imageSize: '2K' }, model, { env });
+    const result = await p.callApi('Draw');
+    const host =
+      location === 'global'
+        ? 'aiplatform.googleapis.com'
+        : 'aiplatform.' + location + '.rep.googleapis.com';
+    expect(request().url).toBe(
+      'https://' +
+        host +
+        '/v1/projects/project/locations/' +
+        location +
+        '/publishers/google/models/' +
+        model +
+        ':generateContent',
     );
+    expect(result.cost).toBeCloseTo(
+      ((1680 * 60 + 90 * 0.5 + 10 * 0.05 + 15 * 3) * (location === 'global' ? 1 : 1.1)) / 1e6,
+      12,
+    );
+  },
+);
 
-    it('should include googleSearch tool in request body', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image-preview', {
-        config: {
-          tools: [createGoogleSearchTool()],
-        },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      await provider.callApi('Generate a grounded image');
-
-      const callArgs = mockFetchWithCache.mock.calls[0];
-      const body = JSON.parse(callArgs[1]!.body as string);
-      expect(body.tools).toEqual([{ googleSearch: {} }]);
-    });
-
-    it('should preserve googleSearch when function calling is disabled', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image-preview', {
-        config: {
-          tools: [createGoogleSearchTool()],
-          toolConfig: {
-            functionCallingConfig: {
-              mode: 'NONE',
-            },
-          },
-        },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      await provider.callApi('Generate a grounded image');
-
-      const callArgs = mockFetchWithCache.mock.calls[0];
-      const body = JSON.parse(callArgs[1]!.body as string);
-      expect(body.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
-      expect(body.tools).toEqual([{ googleSearch: {} }]);
-    });
-
-    it('should normalize google_search tool format to googleSearch', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-image-preview', {
-        config: {
-          tools: [
-            {
-              google_search: {
-                searchTypes: {
-                  webSearch: {},
-                  imageSearch: {},
-                },
-              },
-            } as any,
-          ],
-        },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse());
-
-      await provider.callApi('Generate a grounded image');
-
-      const callArgs = mockFetchWithCache.mock.calls[0];
-      const body = JSON.parse(callArgs[1]!.body as string);
-      expect(body.tools).toMatchObject([
-        {
-          googleSearch: {
-            searchTypes: {
-              webSearch: {},
-              imageSearch: {},
-            },
-          },
-        },
-      ]);
-    });
+it.each([
+  [model, 'us-central1', 'global, us, or eu'],
+  [banana, 'eu', 'global'],
+  ['gemini-3-pro-image', 'eu', 'global'],
+  [lite, 'eu', 'global'],
+])('rejects unsupported %s location %s before authentication', async (name, region, allowed) => {
+  const credentials = vi.spyOn(GoogleAuth.prototype, 'getClient');
+  expect(await draw(name, { projectId: 'project', region })).toEqual({
+    error: 'Unsupported Vertex location "' + region + '" for ' + name + '. Use ' + allowed + '.',
   });
+  expect(credentials).not.toHaveBeenCalled();
+  expect(grant).not.toHaveBeenCalled();
+  expect(http).not.toHaveBeenCalled();
+});
+
+it('preserves a Flash Image estimate on replay and excludes thought images', async () => {
+  const draft = { thought: true, inlineData: { mimeType: 'image/png', data: 'Yg==' } };
+  http.mockImplementation(async () =>
+    Response.json({
+      candidates: [{ content: { parts: [draft, first] }, finishReason: 'STOP' }],
+      usageMetadata: { totalTokenCount: 1200 },
+    }),
+  );
+  for (const cached of [false, true]) {
+    const result = await withCacheEnabled(true, () => draw(model));
+    expect(result.images).toHaveLength(1);
+    expect(result.images![0].data).toBe('data:image/png;base64,YQ==');
+    expect(result).toMatchObject({
+      cost: 0.0672,
+      cached,
+      tokenUsage: { numRequests: cached ? 0 : 1 },
+    });
+  }
+  expect(http).toHaveBeenCalledOnce();
 });

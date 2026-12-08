@@ -1,6 +1,3 @@
-import fs from 'fs/promises';
-import path from 'path';
-
 import async from 'async';
 import cliState from '../cliState';
 import { getEnvInt } from '../envars';
@@ -42,7 +39,6 @@ import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
-import { loadYaml } from '../util/yamlLoad';
 import { handleAgentRubric } from './agentRubric';
 import { handleAnswerRelevance } from './answerRelevance';
 import { AssertionsResult } from './assertionsResult';
@@ -104,6 +100,7 @@ import {
   coerceString,
   getFinalTest,
   processFileReference,
+  resolveAssertionFileUrl,
   resolveJavaScriptFileFunction,
 } from './utils';
 import { handleWebhook } from './webhook';
@@ -287,7 +284,7 @@ const ASSERTION_HANDLERS: Record<
           pass: false,
           score: 0,
           reason:
-            'METEOR assertion requires the natural package. Please install it using: npm install natural@^8.2.3',
+            'METEOR assertion requires the natural package. Please install it using: npm install natural@^8.2.6',
           assertion: params.assertion,
         };
       }
@@ -376,6 +373,11 @@ export function getAssertionBaseType(assertion: Assertion): AssertionType {
   return inverse ? (assertion.type.slice(4) as AssertionType) : (assertion.type as AssertionType);
 }
 
+// Zero-weight assertions record their scores without failing the test.
+function applyAssertionWeight(result: GradingResult, weight: number | undefined): GradingResult {
+  return weight === 0 ? { ...result, pass: true } : result;
+}
+
 /**
  * Execute a single assertion against provider output.
  *
@@ -444,7 +446,7 @@ async function runAssertionInternal({
   const { cost, logProbs, output: originalOutput } = providerResponse;
   let output = originalOutput;
 
-  invariant(assertion.type, `Assertion must have a type: ${JSON.stringify(assertion)}`);
+  invariant(assertion.type, 'Assertion must have a type');
 
   if (assertion.transform) {
     output = await transform(assertion.transform, output, {
@@ -487,23 +489,11 @@ async function runAssertionInternal({
   type ValueFromScriptType = string | boolean | number | GradingResult | object | undefined;
   let renderedValue = assertion.value;
   let valueFromScript: ValueFromScriptType;
-  // A JavaScript file or package function that throws becomes a failed result. It still goes
-  // through the common post-processing below, so overrides such as weight: 0 apply.
-  let scriptFailure: GradingResult | undefined;
+  const scriptFailure = (reason: string): GradingResult =>
+    applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion.weight);
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
-      const basePath = cliState.basePath || '';
-      const fileRef = renderedValue.slice('file://'.length);
-      let filePath = fileRef;
-      let functionName: string | undefined;
-
-      if (fileRef.includes(':')) {
-        const colonIndex = fileRef.indexOf(':');
-        filePath = fileRef.slice(0, colonIndex);
-        functionName = fileRef.slice(colonIndex + 1);
-      }
-
-      filePath = path.resolve(basePath, filePath);
+      const { filePath, functionName } = resolveAssertionFileUrl(renderedValue);
 
       if (isJavascriptFile(filePath)) {
         // Load errors (missing file or export) are config mistakes and still throw.
@@ -511,48 +501,24 @@ async function runAssertionInternal({
         try {
           valueFromScript = await assertionFunction(output, context);
         } catch (error) {
-          scriptFailure = {
-            pass: false,
-            score: 0,
-            reason: `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
-            assertion,
-          };
+          return scriptFailure(
+            `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
+          );
         }
         logger.debug(`Javascript script ${filePath} output: ${valueFromScript}`);
-      } else if (filePath.endsWith('.py')) {
+      } else if (filePath.endsWith('.py') || filePath.endsWith('.rb')) {
         try {
-          const pythonScriptOutput = await runPython<ValueFromScriptType>(
+          const runScript = filePath.endsWith('.py')
+            ? runPython
+            : (await import('../ruby/rubyUtils.js')).runRuby;
+          valueFromScript = await runScript<ValueFromScriptType>(
             filePath,
             functionName || 'get_assert',
             [output, context],
           );
-          valueFromScript = pythonScriptOutput;
-          logger.debug(`Python script ${filePath} output: ${valueFromScript}`);
+          logger.debug(`Script ${filePath} output: ${valueFromScript}`);
         } catch (error) {
-          return {
-            pass: false,
-            score: 0,
-            reason: (error as Error).message,
-            assertion,
-          };
-        }
-      } else if (filePath.endsWith('.rb')) {
-        try {
-          const { runRuby } = await import('../ruby/rubyUtils.js');
-          const rubyScriptOutput = await runRuby<ValueFromScriptType>(
-            filePath,
-            functionName || 'get_assert',
-            [output, context],
-          );
-          valueFromScript = rubyScriptOutput;
-          logger.debug(`Ruby script ${filePath} output: ${valueFromScript}`);
-        } catch (error) {
-          return {
-            pass: false,
-            score: 0,
-            reason: (error as Error).message,
-            assertion,
-          };
+          return scriptFailure((error as Error).message);
         }
       } else {
         renderedValue = processFileReference(renderedValue);
@@ -569,12 +535,9 @@ async function runAssertionInternal({
       try {
         valueFromScript = await Promise.resolve(requiredModule(output, context));
       } catch (error) {
-        scriptFailure = {
-          pass: false,
-          score: 0,
-          reason: `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
-          assertion,
-        };
+        return scriptFailure(
+          `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
+        );
       }
     } else {
       // It's a normal string value
@@ -680,13 +643,13 @@ async function runAssertionInternal({
   };
 
   // Check for redteam assertions first
-  if (!scriptFailure && assertionParams.baseType.startsWith('promptfoo:redteam:')) {
+  if (assertionParams.baseType.startsWith('promptfoo:redteam:')) {
     return handleRedteam(assertionParams, claimStoredGradingUsage);
   }
 
   const handler = ASSERTION_HANDLERS[assertionParams.baseType as keyof typeof ASSERTION_HANDLERS];
-  if (scriptFailure || handler) {
-    const result = scriptFailure ?? (await handler(assertionParams));
+  if (handler) {
+    const result = await handler(assertionParams);
 
     // Store rendered assertion value in metadata if it differs from the original template
     // This allows the UI to display substituted variable values instead of raw templates
@@ -699,15 +662,7 @@ async function runAssertionInternal({
       result.metadata.renderedAssertionValue = renderedValue;
     }
 
-    // If weight is 0, treat this as a metric-only assertion that can't fail
-    if (assertion.weight === 0) {
-      return {
-        ...result,
-        pass: true, // Force pass for weight=0 assertions
-      };
-    }
-
-    return result;
+    return applyAssertionWeight(result, assertion.weight);
   }
 
   throw new Error(`Unknown assertion type: ${assertion.type}`);
@@ -968,18 +923,6 @@ export async function runCompareAssertion(
     ...result,
     assertion: safeAssertion,
   }));
-}
-
-export async function readAssertions(filePath: string): Promise<Assertion[]> {
-  try {
-    const assertions = loadYaml(await fs.readFile(filePath, 'utf-8')) as Assertion[];
-    if (!Array.isArray(assertions) || assertions[0]?.type === undefined) {
-      throw new Error('Assertions file must be an array of assertion objects');
-    }
-    return assertions;
-  } catch (err) {
-    throw new Error(`Failed to read assertions from ${filePath}:\n${err}`);
-  }
 }
 
 // These exports are used by the node.js package (index.ts)

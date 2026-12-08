@@ -542,6 +542,13 @@ export const AZURE_MODELS: AzureModelCost[] = [
   // =============================================================================
   // Anthropic Claude Models (via Azure AI Foundry)
   // =============================================================================
+  // Foundry hosts Fable/Mythos 5.2 on Anthropic infrastructure at first-party rates. Fast mode
+  // is a separate `claude-fable-5-2-fast` deployment, not priced here.
+  ...modelsWithCost(['claude-fable-5-2', 'claude-mythos-5-2'], {
+    input: 8 / 1000000,
+    output: 40 / 1000000,
+    cacheRead: 0.2 / 1000000,
+  }),
   ...modelsWithCost(['claude-fable-5-1'], {
     input: 10 / 1000000,
     output: 50 / 1000000,
@@ -565,7 +572,7 @@ export const AZURE_MODELS: AzureModelCost[] = [
   ...modelsWithCost(['claude-sonnet-5-5'], {
     input: 2 / 1000000,
     output: 10 / 1000000,
-    cacheRead: 0.2 / 1000000,
+    cacheRead: 0.1 / 1000000,
   }),
   ...modelsWithCost(['claude-opus-5'], { input: 5 / 1000000, output: 25 / 1000000 }),
   ...modelsWithCost(['claude-opus-4-8'], { input: 5 / 1000000, output: 25 / 1000000 }),
@@ -581,6 +588,18 @@ export const AZURE_MODELS: AzureModelCost[] = [
   ...modelsWithCost(['claude-opus-4-1-20250805'], { input: 15 / 1000000, output: 75 / 1000000 }),
   ...modelsWithCost(['claude-sonnet-4-5'], { input: 3 / 1000000, output: 15 / 1000000 }),
   ...modelsWithCost(['claude-sonnet-4-5-20250929'], { input: 3 / 1000000, output: 15 / 1000000 }),
+  // A prompt over 100K tokens, cache reads included, bills the whole request at the higher rates.
+  ...modelsWithCost(['claude-haiku-5-5'], {
+    input: 0.1 / 1000000,
+    output: 0.5 / 1000000,
+    cacheRead: 0.01 / 1000000,
+    longContext: {
+      threshold: 100_000,
+      input: 0.5 / 1000000,
+      output: 2.5 / 1000000,
+      cacheRead: 0.05 / 1000000,
+    },
+  }),
   ...modelsWithCost(['claude-haiku-4-5'], { input: 1 / 1000000, output: 5 / 1000000 }),
   ...modelsWithCost(['claude-haiku-4-5-20251001'], { input: 1 / 1000000, output: 5 / 1000000 }),
 

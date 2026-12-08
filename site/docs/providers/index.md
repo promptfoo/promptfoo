@@ -1,6 +1,6 @@
 ---
 sidebar_label: LLM Providers
-description: Configure multiple LLM providers including Claude, GPT, and Gemini models with standardized testing interfaces for comprehensive AI evaluation
+description: Configure model providers and custom targets in Promptfoo to compare APIs, local models, agents, and application endpoints. Find provider IDs and setup guides.
 ---
 
 # LLM Providers
@@ -29,6 +29,7 @@ providers:
 | [OpenAI](./openai.md)                                   | GPT-6 Luna, Sol, Astra, and other OpenAI models                  | `openai:gpt-6-luna` or `openai:gpt-6-sol`                                                                             |
 | [Anthropic](./anthropic.md)                             | Claude models                                                    | `anthropic:messages:claude-opus-5-5`                                                                                  |
 | [Claude Agent SDK](./claude-agent-sdk.md)               | Claude Agent SDK                                                 | `anthropic:claude-agent-sdk`                                                                                          |
+| [Claude Managed Agents](./claude-managed-agents.md)     | Hosted Claude agents and dynamic workflows                       | `anthropic:managed-agents`                                                                                            |
 | [HTTP](./http.md)                                       | Generic HTTP-based providers                                     | `https://api.example.com/v1/chat/completions`                                                                         |
 | [A2A](./a2a.md)                                         | Agent2Agent HTTP+JSON agents                                     | `a2a:https://agent.example.com/a2a/v1`                                                                                |
 | [Javascript](./custom-api.md)                           | Custom - JavaScript file                                         | `file://path/to/custom_provider.js`                                                                                   |
@@ -45,7 +46,7 @@ providers:
 | [Open Interpreter](./openinterpreter.md)                | Open Interpreter coding agent with sandbox and approval controls | `openinterpreter:gpt-5.4`                                                                                             |
 | [Abliteration](./abliteration.md)                       | OpenAI-compatible chat and multimodal models                     | `abliteration:abliterated-model-large-v2`                                                                             |
 | [AI21 Labs](./ai21.md)                                  | Jamba models                                                     | `ai21:jamba-mini`                                                                                                     |
-| [AI/ML API](./aimlapi.md)                               | Tap into 300+ cutting-edge AI models with a single API           | `aimlapi:chat:deepseek-r1`                                                                                            |
+| [AI/ML API](./aimlapi.md)                               | Access models through the AI/ML API                              | `aimlapi:chat:deepseek-r1`                                                                                            |
 | [Alibaba Cloud (Qwen)](./alibaba.md)                    | Alibaba Cloud's Qwen models                                      | `alibaba:qwen-max` or `qwen-plus`                                                                                     |
 | [Atlas Cloud](./atlascloud.md)                          | OpenAI-compatible AI model aggregation platform                  | `atlascloud:deepseek-v3`                                                                                              |
 | [AWS Bedrock](./aws-bedrock.md)                         | AWS-hosted models from various providers                         | `bedrock:us.anthropic.claude-opus-5`                                                                                  |
@@ -68,7 +69,8 @@ providers:
 | [Fireworks AI](./fireworks.md)                          | Various hosted models                                            | `fireworks:accounts/fireworks/models/gpt-oss-120b`                                                                    |
 | [FlexAI](./flexai.md)                                   | OpenAI-compatible chat and embedding models                      | `openai:chat:DeepSeek-V4-Flash-0731`                                                                                  |
 | [Google AI Studio](./google.md)                         | Gemini, Gemma, Live API, image and video generation              | `google:gemini-3.8-flash`, `google:gemini-nano-banana-2.1`, `google:interactions:gemini-omni-1.1-flash`               |
-| [Google Vertex AI](./vertex.md)                         | Google Cloud models, Live API, and Veo video                     | `vertex:gemini-3.8-flash`, `vertex:live:gemini-3.8-live`, `vertex:video:veo-3.1-generate-001`                         |
+| [Gemini Decisions](./google.md#gemini-decisions-api)    | Yes/no probabilities, classifications, and ordered scores        | `google:decisions:gemini-decision-1`                                                                                  |
+| [Google Vertex AI](./vertex.md)                         | Google Cloud models, OpenAI Responses, Live API, and Veo video   | `vertex:gemini-3.8-flash`, `vertex:responses:gpt-6-luna`                                                              |
 | [Groq](./groq.md)                                       | High-performance inference API                                   | `groq:openai/gpt-oss-120b`                                                                                            |
 | [Helicone AI Gateway](./helicone.md)                    | Self-hosted AI gateway for unified provider access               | `helicone:openai/gpt-5`, `helicone:anthropic/claude-sonnet-5`                                                         |
 | [Hyperbolic](./hyperbolic.md)                           | OpenAI-compatible Llama 3 provider                               | `hyperbolic:meta-llama/Llama-3.3-70B-Instruct`                                                                        |
@@ -341,7 +343,7 @@ For detailed MCP documentation and advanced configurations, see the [MCP Integra
 This feature is available in [Promptfoo Cloud](/docs/enterprise) deployments.
 :::
 
-Link custom providers ([Python](/docs/providers/python/), [JavaScript](/docs/providers/custom-api/), [HTTP](/docs/providers/http/)) to cloud targets using `linkedTargetId`. This consolidates findings from multiple eval runs into one dashboard, allowing you to track performance over time and view comprehensive reporting.
+Link custom providers ([Python](/docs/providers/python/), [JavaScript](/docs/providers/custom-api/), [HTTP](/docs/providers/http/)) to cloud targets using `linkedTargetId`. This groups findings from multiple eval runs under the same target in the dashboard.
 
 ```yaml
 providers:

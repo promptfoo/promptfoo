@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { Stats } from 'node:fs';
 
 import { trace as otelTrace, SpanStatusCode } from '@opentelemetry/api';
+import { parseTraceParent } from '@opentelemetry/core';
 import dedent from 'dedent';
 import semverSatisfies from 'semver/functions/satisfies.js';
 import cliState from '../cliState';
@@ -112,6 +113,8 @@ const MODEL_USAGE_COUNTERS = [
   'thinkingTokens',
   'cacheReadInputTokens',
   'cacheCreationInputTokens',
+  'cacheCreationEphemeral5mInputTokens',
+  'cacheCreationEphemeral1hInputTokens',
   'webSearchRequests',
   'costUSD',
 ] as const;
@@ -429,7 +432,7 @@ async function loadClaudeCodeSDK() {
       dedent`Failed to load @anthropic-ai/claude-agent-sdk.
 
       The package was found but could not be loaded. This may be due to:
-      - Incompatible Node.js version (requires Node.js >=22.22.0)
+      - Incompatible Node.js version (requires Node.js ^22.22.2 || ^24.15.0 || >=26)
       - Corrupted installation
 
       Try reinstalling:
@@ -2036,33 +2039,25 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           requestBody: prompt,
         },
         async () => {
-          // Propagate trace context to the SDK subprocess so its OTEL spans attach
-          // under our span. Prefer the active span's traceparent; fall back to the
-          // evaluator-supplied one. `getTraceparent()` can return an all-zero trace
-          // id when no OTEL SDK is registered (NonRecordingSpan / INVALID_TRACEID),
-          // which would poison propagation — skip it in that case.
-          const ZERO_TRACE_ID = '00000000000000000000000000000000';
-          const active = getTraceparent();
-          const activeValid = active && !active.includes(ZERO_TRACE_ID) ? active : undefined;
-          const traceparent = activeValid ?? context?.traceparent;
-          // Runtime environment is intentionally excluded from persistent key material and
-          // replaced by the provider-instance scope, so trace propagation cannot affect the key.
-          if (traceparent && !env.TRACEPARENT) {
-            env.TRACEPARENT = traceparent;
+          // Prefer the active span; fall back to the evaluator's parent if the active
+          // context is missing or invalid (including a non-recording span's zero IDs).
+          let traceparent = getTraceparent();
+          let traceContext = traceparent ? parseTraceParent(traceparent) : null;
+          if (!traceContext && context?.traceparent) {
+            traceparent = context.traceparent;
+            traceContext = parseTraceParent(traceparent);
           }
-          // Some SDK telemetry signals (logs in particular) do not inherit
-          // TRACEPARENT into their OTEL context. Encode the trace + parent span
-          // IDs as resource attributes too — promptfoo's OTLP /v1/logs receiver
-          // reads these to link log-derived spans to the evaluation trace.
-          // traceparent format: "version-traceId-spanId-flags".
-          const [, tpTraceId, tpSpanId] = traceparent ? traceparent.split('-') : [];
-          if (tpTraceId && tpSpanId) {
+          if (traceContext && traceparent) {
+            env.TRACEPARENT ||= traceparent;
+            // The OTLP logs receiver uses these attributes for signals that do not
+            // inherit TRACEPARENT in the subprocess.
             env.OTEL_RESOURCE_ATTRIBUTES = appendPromptfooResourceAttrs(
               env.OTEL_RESOURCE_ATTRIBUTES,
-              tpTraceId,
-              tpSpanId,
+              traceContext.traceId,
+              traceContext.spanId,
             );
           }
+          const nativeTraceContext = sdkExportsNativeSpans ? traceContext : null;
 
           // Dynamically import the ESM module once and cache it
           const { sdk, version } = (this.loadedSdk ??= await loadClaudeCodeSDK());
@@ -2102,7 +2097,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           const toolTurnIndex = new Map<string, number>();
           const deferredSyntheticSpans: Array<() => void> = [];
           const emitOrDeferSyntheticSpan = (emit: () => void): void => {
-            if (sdkExportsNativeSpans) {
+            if (nativeTraceContext) {
               deferredSyntheticSpans.push(emit);
             } else {
               emit();
@@ -2194,6 +2189,15 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           let lastResultMsg: SDKResultMessage | undefined;
           let lastMainResultMsg: SDKResultMessage | undefined;
           let resultMsgCount = 0;
+          // A `Workflow` runs in the background. When it finishes after the turn that
+          // launched it, its completion wakes the main agent for another turn, whose
+          // result is the answer. That result is a task notification like any other
+          // background follow-up, but its `origin.runId` names the workflow's run.
+          const mainWorkflowRunIds = new Set<string>();
+          // Completions queued together share one model call. Each gets a result, and all
+          // but the last are empty, so a workflow's empty result hands its answer on to
+          // the next result in the same session.
+          let workflowBatchSessionId: string | undefined;
 
           for await (const msg of res) {
             if (msg.type === 'assistant') {
@@ -2252,6 +2256,16 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
                   }
                 }
               }
+            } else if (msg.type === 'system' && msg.subtype === 'task_started') {
+              const launcher = msg.tool_use_id ? toolCallsMap.get(msg.tool_use_id) : undefined;
+              if (
+                msg.task_type === 'local_workflow' &&
+                msg.run_id &&
+                launcher &&
+                !launcher.parentToolUseId
+              ) {
+                mainWorkflowRunIds.add(msg.run_id);
+              }
             } else if (msg.type === 'result') {
               lastResultMsg = msg;
               resultMsgCount++;
@@ -2265,8 +2279,22 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               const isBackgroundTaskResult =
                 msg.origin?.kind === 'task-notification' &&
                 !('subkind' in msg.origin && msg.origin.subkind === 'scheduled-trigger');
-              if (!isBackgroundTaskResult) {
+              const runId = msg.origin?.kind === 'task-notification' ? msg.origin.runId : undefined;
+              const answersWorkflow =
+                workflowBatchSessionId === msg.session_id ||
+                (runId !== undefined && mainWorkflowRunIds.has(runId));
+              if (
+                isBackgroundTaskResult &&
+                msg.subtype === 'success' &&
+                msg.num_turns === 0 &&
+                !msg.result
+              ) {
+                if (answersWorkflow) {
+                  workflowBatchSessionId = msg.session_id;
+                }
+              } else if (!isBackgroundTaskResult || answersWorkflow) {
                 lastMainResultMsg = msg;
+                workflowBatchSessionId = undefined;
               }
             }
           }
@@ -2281,16 +2309,12 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // the main agent's result never arrived).
           const finalMsg = lastMainResultMsg ?? lastResultMsg;
 
-          if (!finalMsg) {
-            return { error: "Claude Agent SDK call didn't return a result" };
-          }
-
-          if (sdkExportsNativeSpans && tpTraceId && tpSpanId) {
+          if (nativeTraceContext) {
             let nativeSpansArrived = false;
             try {
               nativeSpansArrived = await waitForNativeTraceExport(
-                tpTraceId,
-                tpSpanId,
+                nativeTraceContext.traceId,
+                nativeTraceContext.spanId,
                 env,
                 callOptions?.abortSignal,
               );
@@ -2308,6 +2332,10 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
                 emit();
               }
             }
+          }
+
+          if (!finalMsg) {
+            return { error: "Claude Agent SDK call didn't return a result" };
           }
 
           // Truncation guard. With SDK >= 0.2.126 the `origin` field gives a
