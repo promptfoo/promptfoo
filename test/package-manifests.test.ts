@@ -237,7 +237,9 @@ const KNOWN_BAD_RELEASES = new Map([
   ['@hono/node-server', '<2.1.11'],
   ['@modelcontextprotocol/sdk', '<1.32.0'], // GHSA-6prh-2h8m-c8cw
   // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh, GHSA-rq2p-q7c4-6g27.
-  ['@modelcontextprotocol/server-filesystem', '<2.4.0 || >=2025.1.14 <=2026.8.31'],
+  // GHSA-rq2p-q7c4-6g27 marks 2.4.0 fixed; upstream release v2.6.0 adds Windows
+  // listing checks in filesystem 2.4.1. Transient swap-and-restore races remain.
+  ['@modelcontextprotocol/server-filesystem', '<2.4.1 || >=2025.1.14 <=2026.8.31'],
   ['@simple-git/argv-parser', '<2.0.1'], // GHSA-v5rq-49vh-5v5c; upstream fixes VISUAL in 2.0.1
   ['basic-ftp', '<=6.2.3'], // GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr
   ['body-parser', '<1.20.9 || >=2.0.0 <2.4.0'], // GHSA-27r3-jxmh-p828
