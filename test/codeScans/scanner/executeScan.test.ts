@@ -322,12 +322,16 @@ it.each([
   [{ commentsPosted: false }, false],
   [{}, false],
 ] as const)('reports PR publication only when confirmed (%j)', async (status, confirmed) => {
-  const comments = [{ severity: 'high', file: 'tool.ts', line: 1, finding: 'Verify input' }];
+  const comments = [
+    { severity: 'low', file: 'tool.ts', line: null, finding: 'Dead code', fix: 'Remove it' },
+    { severity: 'high', file: 'tool.ts', line: 1, finding: 'Bad input', aiAgentPrompt: 'Validate' },
+    { severity: 'none', file: null, line: null, finding: 'Legacy review' },
+  ];
   const response = { success: true, comments, ...status };
   submit.mockImplementationOnce(() => socket.emit('agent:complete', response));
   await scan({ format: 'text', githubPr: 'owner/repo#72' });
   const text = vi.mocked(logger.info).mock.calls.flat().join('\n');
-  expect(text).toContain('Verify input');
+  expect(text).toMatch(/Found 2 issues.*Legacy review.*Bad input.*Validate.*Dead code.*Remove it/s);
   expect(text.includes('Comments posted to PR')).toBe(confirmed);
 });
 
@@ -338,7 +342,8 @@ it('permits diff scans on Node 22 and rejects a full scan before connecting', as
     await scan({ diffsOnly: false });
     expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/Node.js 24.*--diffs-only/));
     expect(io).not.toHaveBeenCalled();
-    await scan({ diffsOnly: true });
+    await scan({ diffsOnly: true, format: 'text' });
+    expect(logger.info).toHaveBeenCalledWith(clear.review);
     expect(io).toHaveBeenCalledOnce();
     expect(submit).toHaveBeenCalledOnce();
   } finally {
