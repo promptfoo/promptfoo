@@ -8,6 +8,7 @@ import { evaluate } from '../../src/evaluator';
 import * as evaluatorHelpers from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import EvalResult from '../../src/models/evalResult';
 import { ResultFailureReason, type TestSuite } from '../../src/types/index';
 import { createMockProvider } from '../factories/provider';
 import { createDeferred } from '../util/utils';
@@ -296,6 +297,55 @@ describe('evaluator metrics and scoring', () => {
     expect(await savedMetrics(record)).toMatchObject([winner, loser]);
     expect(stats).toMatchObject({ successes: 1, failures: 1, errors: 0 });
   });
+
+  it.each(['select-best', 'max-score'] as const)(
+    'keeps %s candidates in column order after an interrupted comparison',
+    async (type) => {
+      const providers = ['A', 'B', 'C'].map((id) =>
+        createMockProvider({ id, response: { output: id } }),
+      );
+      const judge = createMockProvider({ response: { output: '0' } });
+      const compare =
+        type === 'select-best' ? { type, provider: judge, value: 'Pick the first tie' } : { type };
+      const suite: TestSuite = {
+        providers,
+        prompts: [toPrompt('question')],
+        tests: [{ assert: [{ type: 'regex', value: '[ABC]' }, compare] }],
+      };
+      const record = await Eval.create({}, suite.prompts);
+      const run = () => evaluate(suite, record, { maxConcurrency: 1 });
+
+      // A has won and B has lost when the save of C's comparison fails.
+      const save = EvalResult.prototype.save;
+      const writes = vi.spyOn(EvalResult.prototype, 'save').mockImplementation(function (
+        this: EvalResult,
+      ) {
+        if (
+          this.promptIdx === 2 &&
+          this.gradingResult?.componentResults?.some((c) => c.assertion?.type === type)
+        ) {
+          throw new Error('write interrupted');
+        }
+        return save.call(this);
+      });
+      await expect(run()).rejects.toThrow('write interrupted');
+      writes.mockRestore();
+
+      cliState.resume = true;
+      await run();
+      const rows = await record.fetchResultsByTestIdx(0);
+      expect(providers.map((provider) => provider.callApi.mock.calls.length)).toEqual([1, 1, 1]);
+      expect(rows).toHaveLength(3);
+      expect(rows.filter((row) => row.success).map((row) => row.provider.id)).toEqual(['A']);
+      if (type === 'select-best') {
+        expect(judge.callApi).toHaveBeenCalledTimes(2);
+        for (const [, context] of judge.callApi.mock.calls) {
+          expect(context?.vars.outputs).toEqual(['A', 'B', 'C']);
+          expect(context?.originalProvider).toBe(providers[0]);
+        }
+      }
+    },
+  );
 
   it('applies a fresh comparison to cached rubric grades and updates both verdicts and usage', async () => {
     const target = createMockProvider({

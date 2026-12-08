@@ -3469,20 +3469,17 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           ),
       );
     }
-    if (!this.store.resultPersistenceFailed) {
-      return base;
+    // Include unsaved rows so they can still win and receive final grades.
+    let failed = this.store.resultPersistenceFailed
+      ? await this.store.readFailedResultsByTestIdx(testIdx)
+      : [];
+    if (failed.length > 0) {
+      const seen = new Set(base.map(getResultIndexKey));
+      failed = failed.filter((r) => !seen.has(getResultIndexKey(r)));
     }
-    // A row that failed to persist is absent from the database (and from `results`), so it
-    // would otherwise be excluded from the comparison — skewing the winner for its siblings
-    // and leaving the failed row with stale, pre-comparison grading. Merge it back in.
-    const failed = await this.store.readFailedResultsByTestIdx(testIdx);
-    if (failed.length === 0) {
-      return base;
-    }
-    const seen = new Set(base.map(getResultIndexKey));
-    return [...base, ...failed.filter((r) => !seen.has(getResultIndexKey(r)))].sort(
-      (a, b) => a.promptIdx - b.promptIdx,
-    );
+    // Partially saved verdicts can change database row order on resume.
+    // Keep the grader's target, candidate indices and tie breaks in column order.
+    return [...base, ...failed].sort((a, b) => a.promptIdx - b.promptIdx);
   }
 
   private getComparisonCallApiContext(
