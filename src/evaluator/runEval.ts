@@ -48,6 +48,7 @@ import { TokenUsageTracker } from '../util/tokenUsage';
 import {
   accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
+  accumulateTokenUsage,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { transform } from '../util/transform';
@@ -631,14 +632,17 @@ async function collectExternalTraceAfterProviderCall({
 
 function preserveKnownTargetCosts(
   response: ProviderResponse,
-  previous: { response: ProviderResponse }[],
+  previous: CompletedTargetResponse[],
 ): ProviderResponse {
   if (response.cost !== undefined) {
     return response;
   }
   let cost: number | undefined;
   let incurredCost: number | undefined;
-  for (const { response: child } of previous) {
+  for (const { response: child, accountingOnly } of previous) {
+    if (accountingOnly) {
+      continue;
+    }
     if (child.cost !== undefined) {
       cost = (cost ?? 0) + child.cost;
     }
@@ -673,16 +677,21 @@ function isRetryOnlyTargetResponse(response: ProviderResponse): boolean {
   );
 }
 
-function createTargetResponseRecorder(
-  completedTargets: { prompt: string; response: ProviderResponse }[],
-) {
+interface CompletedTargetResponse {
+  prompt: string;
+  response: ProviderResponse;
+  accountingOnly?: true;
+}
+
+function createTargetResponseRecorder(completedTargets: CompletedTargetResponse[]) {
   const scopes = new WeakMap<(typeof completedTargets)[number], readonly object[]>();
   return (prompt: string, response: ProviderResponse, metadata?: TargetResponseMetadata) => {
-    if (metadata?.aggregateOnly) {
+    const additionalUsage = metadata?.aggregateOnly ? metadata.additionalUsage : undefined;
+    if (metadata?.aggregateOnly && !additionalUsage) {
       return;
     }
-    const replacement = metadata?.replaces;
-    const retained = metadata?.retains ?? [];
+    const replacement = additionalUsage?.scope ?? metadata?.replaces;
+    const retained = additionalUsage ? [] : (metadata?.retains ?? []);
     const replaced = replacement
       ? completedTargets.filter((target) => {
           const targetScopes = scopes.get(target);
@@ -694,15 +703,25 @@ function createTargetResponseRecorder(
       : [];
     // Keep known child costs when the aggregate only reports token usage.
     // The provider's actual successful response remains unchanged.
-    const accountedResponse =
-      replaced.length > 0 ? preserveKnownTargetCosts(response, replaced) : response;
+    const accountedResponse = additionalUsage
+      ? { tokenUsage: additionalUsage.tokenUsage, cached: additionalUsage.cached }
+      : replaced.length > 0
+        ? preserveKnownTargetCosts(response, replaced)
+        : response;
     for (const target of replaced) {
       completedTargets.splice(completedTargets.indexOf(target), 1);
     }
-    const target = { prompt, response: accountedResponse };
+    const target: CompletedTargetResponse = {
+      prompt,
+      response: accountedResponse,
+      ...(additionalUsage && { accountingOnly: true }),
+    };
     completedTargets.push(target);
-    if (metadata?.scopes) {
-      scopes.set(target, metadata.scopes);
+    if (metadata?.scopes || additionalUsage) {
+      scopes.set(target, [
+        ...(metadata?.scopes ?? []),
+        ...(additionalUsage ? [additionalUsage.scope] : []),
+      ]);
     }
     return target;
   };
@@ -757,7 +776,7 @@ async function callActiveProvider({
     vars,
   });
   let completedResponse: ProviderResponse | undefined;
-  const completedTargets: { prompt: string; response: ProviderResponse }[] = [];
+  const completedTargets: CompletedTargetResponse[] = [];
   const recordTargetResponse = createTargetResponseRecorder(completedTargets);
   let collectingTargets = true;
   let attemptTargets = new Set<(typeof completedTargets)[number]>();
@@ -843,11 +862,17 @@ async function callActiveProvider({
       // A strategy may still be tracing/grading after a billable or stateful
       // target call completes. Persist its partial work as an error, so resume
       // cannot silently replay it. Explicit retry-errors remains available.
-      const last = completedTargets[completedTargets.length - 1].response;
+      let last: ProviderResponse = {};
       const tokenUsage = createEmptyTokenUsage();
       let cost: number | undefined;
       let incurredCost: number | undefined;
-      for (const { response: target } of completedTargets) {
+      for (const { response: target, accountingOnly } of completedTargets) {
+        if (accountingOnly) {
+          // This contribution already passed through its provider's accounting hook.
+          accumulateTokenUsage(tokenUsage, target.tokenUsage);
+          continue;
+        }
+        last = target;
         accumulateResponseTokenUsage(tokenUsage, target);
         if (target.cost !== undefined) {
           cost = (cost ?? 0) + target.cost;
@@ -867,7 +892,9 @@ async function callActiveProvider({
         tokenUsage,
         cost,
         incurredCost,
-        cached: completedTargets.every(({ response: target }) => target.cached === true),
+        cached:
+          completedTargets.some((target) => !target.accountingOnly) &&
+          completedTargets.every(({ response: target }) => target.cached === true),
         metadata: {
           ...last.metadata,
           interruptedStrategy: true,

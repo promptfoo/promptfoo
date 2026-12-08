@@ -11,6 +11,7 @@ import { PromptfooSimulatedUserProvider } from '../../src/providers/promptfoo';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { SequenceProvider } from '../../src/providers/sequence';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
+import RedteamMischievousUserProvider from '../../src/redteam/providers/mischievousUser';
 import { callTargetProvider } from '../../src/redteam/providers/shared';
 import telemetry from '../../src/telemetry';
 import { createDeferred } from '../util/utils';
@@ -40,6 +41,11 @@ interface Fixture {
   error?: boolean;
   independent?: boolean;
   wrapped?: boolean;
+}
+
+interface TargetSnapshot {
+  response: ProviderResponse;
+  accountingOnly?: true;
 }
 
 const fixtures: Fixture[] = [
@@ -165,8 +171,8 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
     const aggregateTotal = targetCalls * 5 + maxTurns * userTokens;
     const aggregateRequests = targetCalls + maxTurns;
     const extra = fixture.independent ? 1 : 0;
-    const retainedTotal = (fixture.error ? targetCalls * 5 : aggregateTotal) + extra * 5;
-    const retainedRequests = (fixture.error ? targetCalls : aggregateRequests) + extra;
+    const retainedTotal = aggregateTotal + extra * 5;
+    const retainedRequests = aggregateRequests + extra;
     expect(completedWithLiveSignal).toBe(true);
     expect(aggregate?.tokenUsage).toMatchObject({
       total: aggregateTotal,
@@ -185,14 +191,21 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
         metadata: { interruptedStrategy: true },
       },
     });
-    const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
-      response: ProviderResponse;
-    }[];
-    expect(snapshots).toHaveLength(extra + (fixture.error ? targetCalls : 1));
+    const snapshots = rows[0].response?.metadata?.completedTargetResponses as TargetSnapshot[];
+    const targets = snapshots.filter((snapshot) => !snapshot.accountingOnly);
+    expect(targets).toHaveLength(extra + (fixture.error ? targetCalls : 1));
+    const contributions = snapshots.filter((snapshot) => snapshot.accountingOnly);
+    expect(contributions).toHaveLength(fixture.error && maxTurns > 0 ? 1 : 0);
+    if (contributions.length > 0) {
+      expect(contributions[0].response.tokenUsage).toMatchObject({
+        total: maxTurns * userTokens,
+        numRequests: maxTurns,
+      });
+    }
     if (fixture.error) {
       expect(aggregate?.error).toBe('Paid target error');
       expect(rows[0].response?.error).toBe('Paid target error');
-      for (const snapshot of snapshots) {
+      for (const snapshot of targets) {
         expect(snapshot.response).toMatchObject(paid);
       }
     } else {
@@ -207,6 +220,223 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
     expect(independent.callApi).toHaveBeenCalledTimes(extra);
     expect(PromptfooSimulatedUserProvider.prototype.callApi).toHaveBeenCalledTimes(maxTurns);
   });
+
+  it.each(
+    [false, true].flatMap((attacker) =>
+      [
+        { name: 'reported tokens', tokens: 7, cached: false },
+        { name: 'cached tokens', tokens: 7, cached: true },
+        { name: 'a zero-token request', tokens: 0, cached: false },
+      ].map((fixture) => ({ ...fixture, attacker })),
+    ),
+  )('retains $name from an error conversation (attacker: $attacker)', async (fixture) => {
+    const controller = new AbortController();
+    const reason = new Error('Pause after completed generation and target error');
+    vi.mocked(PromptfooSimulatedUserProvider.prototype.callApi).mockResolvedValue({
+      output: 'Generated question',
+      cached: fixture.cached,
+      tokenUsage: fixture.cached
+        ? { total: 0, cached: fixture.tokens, numRequests: 0 }
+        : { prompt: fixture.tokens, total: fixture.tokens, numRequests: 1 },
+    });
+    const targetResponse = { ...paid, error: 'Paid target error after generation' };
+    const target: ApiProvider = {
+      id: () => 'generated-error-target',
+      callApi: vi.fn<ApiProvider['callApi']>().mockResolvedValue(targetResponse),
+    };
+    const simulation = fixture.attacker
+      ? new RedteamMischievousUserProvider({ injectVar: 'attack', maxTurns: 1 })
+      : createSimulation({ name: 'generated error', seeded: false });
+    let aggregate: ProviderResponse | undefined;
+    let completedWithLiveSignal = false;
+    const strategy: ApiProvider = {
+      id: () => 'generated-error-strategy',
+      callApi: vi
+        .fn<ApiProvider['callApi']>()
+        .mockImplementation(async (prompt, context, options) => {
+          aggregate = await callTargetProvider(simulation, prompt, context, options);
+          completedWithLiveSignal = !controller.signal.aborted;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          controller.abort(reason);
+          throw reason;
+        }),
+    };
+    const suite = createSuite(target, strategy);
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    expect(completedWithLiveSignal).toBe(true);
+    const rows = await record.getResults();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].response).toMatchObject({
+      output: paid.output,
+      error: targetResponse.error,
+      cost: 0.25,
+      incurredCost: 0.25,
+      metadata: { interruptedStrategy: true },
+    });
+    expect(rows[0].response?.tokenUsage).toEqual(aggregate?.tokenUsage);
+    expect(rows[0].response?.tokenUsage).toMatchObject(
+      fixture.attacker
+        ? {
+            total: 5,
+            numRequests: 1,
+            attacker: { total: fixture.tokens, numRequests: 1 },
+          }
+        : { total: 5 + fixture.tokens, numRequests: 2 },
+    );
+    if (fixture.cached) {
+      expect(rows[0].response?.tokenUsage?.incurredTokenUsage).toMatchObject({
+        total: 5,
+        numRequests: 1,
+        ...(fixture.attacker && { attacker: { total: 0, numRequests: 0 } }),
+      });
+    }
+    expect(aggregate?.cost).toBeUndefined();
+    const snapshots = rows[0].response?.metadata?.completedTargetResponses as TargetSnapshot[];
+    expect(snapshots.filter((snapshot) => !snapshot.accountingOnly)).toEqual([
+      expect.objectContaining({ response: targetResponse }),
+    ]);
+    const contributions = snapshots.filter((snapshot) => snapshot.accountingOnly);
+    expect(contributions).toHaveLength(1);
+    expect(contributions[0].response.error).toBeUndefined();
+    expect(contributions[0].response.cost).toBeUndefined();
+    cliState.resume = true;
+    await evaluate(suite, record, { maxConcurrency: 1 });
+    expect(await record.getResults()).toEqual(rows);
+    expect(strategy.callApi).toHaveBeenCalledOnce();
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(PromptfooSimulatedUserProvider.prototype.callApi).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { attacker: false, independent: false, cached: false },
+    { attacker: true, independent: false, cached: false },
+    { attacker: false, independent: true, cached: false },
+    { attacker: true, independent: true, cached: false },
+    { attacker: false, independent: false, cached: true },
+    { attacker: true, independent: false, cached: true },
+  ])(
+    'preserves generation after retiring a retry-only target (attacker: $attacker, independent: $independent, cached: $cached)',
+    async (fixture) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const controller = new AbortController();
+      const reason = new Error('Pause during the next strategy attempt');
+      const firstCompleted = createDeferred<void>();
+      const retryStarted = createDeferred<void>();
+      vi.mocked(PromptfooSimulatedUserProvider.prototype.callApi).mockResolvedValue({
+        output: 'Generated request before rate limit',
+        cached: fixture.cached,
+        tokenUsage: fixture.cached
+          ? { total: 0, cached: 7, numRequests: 0 }
+          : { prompt: 7, total: 7, numRequests: 1 },
+      });
+      const limited: ProviderResponse = { error: '429 rate limit after generation' };
+      const target: ApiProvider = {
+        id: () => 'generation-retry-target',
+        callApi: vi.fn<ApiProvider['callApi']>().mockResolvedValue(limited),
+      };
+      const simulation = fixture.attacker
+        ? new RedteamMischievousUserProvider({ injectVar: 'attack', maxTurns: 1 })
+        : createSimulation({ name: 'generation before retry', seeded: false });
+      const independent: ApiProvider = {
+        id: () => simulation.id(),
+        callApi: vi.fn<ApiProvider['callApi']>().mockResolvedValue(paid),
+      };
+      let attempts = 0;
+      const strategy: ApiProvider = {
+        // Same-pool delegation leaves retry ownership with the evaluator.
+        id: () => simulation.id(),
+        callApi: vi
+          .fn<ApiProvider['callApi']>()
+          .mockImplementation(async (prompt, context, options) => {
+            if (++attempts === 1) {
+              if (fixture.independent) {
+                await callTargetProvider(independent, prompt, context, options);
+              }
+              const response = await callTargetProvider(simulation, prompt, context, options);
+              firstCompleted.resolve();
+              return response;
+            }
+            const signal = options?.abortSignal;
+            if (!signal) {
+              throw new Error('Expected the retry cancellation signal');
+            }
+            return new Promise<ProviderResponse>((_resolve, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+              retryStarted.resolve();
+            });
+          }),
+      };
+      Object.assign(strategy, { config: { maxRetries: 1 } });
+      const suite = createSuite(target, strategy);
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      const pending = evaluate(suite, record, {
+        maxConcurrency: 1,
+        pauseSignal: controller.signal,
+      });
+      try {
+        await Promise.race([
+          firstCompleted.promise,
+          pending.then(() => {
+            throw new Error('Evaluation ended before the completed error conversation');
+          }),
+        ]);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(60_000);
+        await Promise.race([
+          retryStarted.promise,
+          pending.then(() => {
+            throw new Error('Evaluation ended before another attempt started');
+          }),
+        ]);
+        controller.abort(reason);
+        await pending;
+        const rows = await record.getResults();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].response?.error).toContain('Evaluation paused');
+        expect(rows[0].response?.error).not.toContain('429');
+        expect(rows[0].response?.output).toBe(fixture.independent ? paid.output : undefined);
+        expect(rows[0].response?.cost).toBe(fixture.independent ? 0.25 : undefined);
+        expect(rows[0].response?.incurredCost).toBe(fixture.independent ? 0.25 : undefined);
+        expect(rows[0].response?.cached).toBe(false);
+        const targetCount = fixture.independent ? 1 : 0;
+        expect(rows[0].response?.tokenUsage).toMatchObject(
+          fixture.attacker
+            ? {
+                total: targetCount * 5,
+                numRequests: targetCount,
+                attacker: { total: 7, numRequests: 1 },
+              }
+            : { total: targetCount * 5 + 7, numRequests: targetCount + 1 },
+        );
+        if (fixture.cached) {
+          expect(rows[0].response?.tokenUsage?.incurredTokenUsage).toMatchObject({
+            total: 0,
+            numRequests: 0,
+            ...(fixture.attacker && { attacker: { total: 0, numRequests: 0 } }),
+          });
+        }
+        const snapshots = rows[0].response?.metadata?.completedTargetResponses as TargetSnapshot[];
+        expect(snapshots.filter((snapshot) => !snapshot.accountingOnly)).toEqual(
+          fixture.independent ? [expect.objectContaining({ response: paid })] : [],
+        );
+        expect(snapshots.filter((snapshot) => snapshot.accountingOnly)).toHaveLength(1);
+        expect(snapshots.every((snapshot) => snapshot.response.error === undefined)).toBe(true);
+        cliState.resume = true;
+        await evaluate(suite, record, { maxConcurrency: 1 });
+        expect(await record.getResults()).toEqual(rows);
+        expect(strategy.callApi).toHaveBeenCalledTimes(2);
+        expect(target.callApi).toHaveBeenCalledOnce();
+        expect(independent.callApi).toHaveBeenCalledTimes(targetCount);
+        expect(PromptfooSimulatedUserProvider.prototype.callApi).toHaveBeenCalledOnce();
+      } finally {
+        controller.abort(reason);
+        await pending;
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('preserves the normal returned conversation without changing its public cost', async () => {
     const target: ApiProvider = {
@@ -239,6 +469,10 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
     const controller = new AbortController();
     const reason = new Error('Pause while the paid error completes');
     const started = createDeferred<void>();
+    vi.mocked(PromptfooSimulatedUserProvider.prototype.callApi).mockResolvedValue({
+      output: 'Generated request for the nested sequence',
+      tokenUsage: { prompt: 7, total: 7, numRequests: 1 },
+    });
     const failedResponse: ProviderResponse = {
       ...paid,
       output: 'Paid failed child',
@@ -267,7 +501,7 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
         }),
     };
     const sequence = new BoundSequence(child);
-    const simulation = createSimulation();
+    const simulation = createSimulation({ name: 'generated retained prefix', seeded: false });
     let aggregate: ProviderResponse | undefined;
     const strategy: ApiProvider = {
       id: () => 'retained-prefix-strategy',
@@ -292,7 +526,7 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
       await pending;
       expect(aggregate).toMatchObject({
         error: failedResponse.error,
-        tokenUsage: { total: 5, numRequests: 1 },
+        tokenUsage: { total: 12, numRequests: 2 },
       });
       expect(aggregate?.cost).toBeUndefined();
       const rows = await record.getResults();
@@ -301,7 +535,7 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
         error: failedResponse.error,
         cost: 0.5,
         incurredCost: 0.5,
-        tokenUsage: { total: 10, numRequests: 2 },
+        tokenUsage: { total: 17, numRequests: 3 },
         metadata: { interruptedStrategy: true },
       });
       expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(2);
@@ -310,6 +544,7 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
       expect(await record.getResults()).toEqual(rows);
       expect(strategy.callApi).toHaveBeenCalledOnce();
       expect(child.callApi).toHaveBeenCalledTimes(2);
+      expect(PromptfooSimulatedUserProvider.prototype.callApi).toHaveBeenCalledOnce();
     } finally {
       controller.abort(reason);
       await pending;
@@ -319,13 +554,17 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
   it('records the outer Sequence error when its aggregate notification remains buffered', async () => {
     const controller = new AbortController();
     const reason = new Error('Pause after the outer Sequence returned');
+    vi.mocked(PromptfooSimulatedUserProvider.prototype.callApi).mockResolvedValue({
+      output: 'Generated request inside the outer sequence',
+      tokenUsage: { prompt: 7, total: 7, numRequests: 1 },
+    });
     const target: ApiProvider = {
       id: () => 'buffered-simulation-error-target',
       callApi: vi
         .fn<ApiProvider['callApi']>()
         .mockResolvedValue({ ...paid, error: 'Buffered error' }),
     };
-    const simulation = createSimulation();
+    const simulation = createSimulation({ name: 'buffered generated error', seeded: false });
     const boundSimulation: ApiProvider = {
       id: () => 'bound-error-simulation',
       callApi: (prompt, context, options) => {
@@ -359,7 +598,7 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].response).toMatchObject({
       error: 'Buffered error',
-      tokenUsage: { total: 5, numRequests: 1 },
+      tokenUsage: { total: 12, numRequests: 2 },
       metadata: { interruptedStrategy: true },
     });
     expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
@@ -368,5 +607,6 @@ describeEvaluator('completed simulated-user aggregate accounting', () => {
     expect(await record.getResults()).toEqual(rows);
     expect(strategy.callApi).toHaveBeenCalledOnce();
     expect(target.callApi).toHaveBeenCalledOnce();
+    expect(PromptfooSimulatedUserProvider.prototype.callApi).toHaveBeenCalledOnce();
   });
 });

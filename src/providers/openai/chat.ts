@@ -1010,17 +1010,16 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             statusText = response.statusText;
             responseHeaders = response.headers;
             if (response.status >= 200 && response.status < 300) {
+              cached = response.cached;
+              latencyMs =
+                streamStartTime !== undefined && !response.cached
+                  ? Date.now() - streamStartTime
+                  : response.latencyMs;
               if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
                 callApiOptions?.onResponseHeaders?.(response.headers);
               }
               const completion = prepareCompletion(response.data);
-              completion.refusal = getRefusalResponse(
-                completion.data,
-                response.cached,
-                streamStartTime !== undefined && !response.cached
-                  ? Date.now() - streamStartTime
-                  : response.latencyMs,
-              );
+              completion.refusal = getRefusalResponse(completion.data, cached, latencyMs);
             }
           },
           callApiOptions?.onResponseHeaders
@@ -1149,50 +1148,74 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
     } catch (err) {
       const signal = callApiOptions?.abortSignal;
-      if (
+      const callerCancelled =
         !isResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err) &&
-        isCallerAbortError(err, signal)
-      ) {
+        isCallerAbortError(err, signal);
+      if (callerCancelled) {
         // Publication can still be pending after a complete refusal. Preserve
         // that provider diagnostic while its owned cache write settles later.
         if (preparedCompletion?.refusal) {
           return preparedCompletion.refusal;
         }
-        throwIfAborted(signal);
       }
-      logger.error(`API call error: ${String(err)}`);
-      await deleteFromCache?.();
-      // Preserve the structured rate-limit signal so the scheduler honors
-      // the transport-layer fail-fast contract (no retry on hard quotas)
-      // and so the user-facing message stays the canonical
-      // "Rate limit exceeded:" / "Quota exceeded:" form rather than being
-      // wrapped in "API call error: HttpRateLimitError: ...".
-      const rateLimitResponse = getOpenAiRateLimitResponse(err, responseHeaders);
-      if (rateLimitResponse) {
-        return preserveResponseHeadersObserverError(
-          callApiOptions?.onResponseHeaders,
-          err,
-          rateLimitResponse,
-        );
-      }
-      return preserveResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err, {
-        error: `API call error: ${String(err)}`,
-        ...this.getChatResponseErrorAccounting(err, config),
-        metadata: {
-          http: {
-            status,
-            statusText,
-            headers: responseHeaders ?? {},
+      if (
+        callerCancelled &&
+        onCompletedTarget &&
+        isCallerAbortError(err, signal, { requireReasonMatch: true }) &&
+        status >= 200 &&
+        status < 300 &&
+        preparedCompletion?.data?.choices?.[0]?.message &&
+        !preparedCompletion.data.error &&
+        !getOpenAiChatChoiceError(preparedCompletion.data)
+      ) {
+        // The model response is complete even if its cache write is still pending.
+        // Normalize it below; tool dispatch still checks the cancelled signal.
+        data = preparedCompletion.data;
+      } else {
+        if (callerCancelled) {
+          throwIfAborted(signal);
+        }
+        logger.error(`API call error: ${String(err)}`);
+        await deleteFromCache?.();
+        // Preserve the structured rate-limit signal so the scheduler honors
+        // the transport-layer fail-fast contract (no retry on hard quotas)
+        // and so the user-facing message stays the canonical
+        // "Rate limit exceeded:" / "Quota exceeded:" form rather than being
+        // wrapped in "API call error: HttpRateLimitError: ...".
+        const rateLimitResponse = getOpenAiRateLimitResponse(err, responseHeaders);
+        if (rateLimitResponse) {
+          return preserveResponseHeadersObserverError(
+            callApiOptions?.onResponseHeaders,
+            err,
+            rateLimitResponse,
+          );
+        }
+        return preserveResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err, {
+          error: `API call error: ${String(err)}`,
+          ...this.getChatResponseErrorAccounting(err, config),
+          metadata: {
+            http: {
+              status,
+              statusText,
+              headers: responseHeaders ?? {},
+            },
           },
-        },
-      });
+        });
+      }
     }
 
     let errorOrigin: 'tool' | undefined;
-    let completedCallbackResponse: (() => ProviderResponse) | undefined;
+    let completedTargetResponse: (() => ProviderResponse) | undefined;
     let completedModelAccounting:
       | Pick<ProviderResponse, 'tokenUsage' | 'cost' | 'cached' | 'latencyMs'>
       | undefined;
+    const completeResponse = (response: ProviderResponse): ProviderResponse => {
+      if (callApiOptions?.abortSignal?.aborted) {
+        completedTargetResponse = () => response;
+        throwIfAborted(callApiOptions.abortSignal);
+      }
+      return response;
+    };
     try {
       const refusal = preparedCompletion
         ? preparedCompletion.refusal
@@ -1213,7 +1236,11 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           },
         };
       }
-      throwIfAborted(callApiOptions?.abortSignal);
+      // An observed target can retain a fully received plain response before
+      // propagating cancellation. Tool execution keeps its own abort checks.
+      if (!onCompletedTarget || !data?.choices?.[0]?.message) {
+        throwIfAborted(callApiOptions?.abortSignal);
+      }
       const message = data.choices[0].message;
       const finishReason = normalizeFinishReason(data.choices[0].finish_reason);
       const cost = this.calculateResponseCost(data, config, cached);
@@ -1329,7 +1356,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                           const content = isError
                             ? getMcpErrorMessage(result)
                             : normalizeMcpToolContent(result.content);
-                          completedCallbackResponse = () =>
+                          completedTargetResponse = () =>
                             callbackResponse(
                               [
                                 ...results.slice(0, completedCount),
@@ -1439,7 +1466,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                 onCompletedTarget
                   ? (result) => {
                       const completedCount = results.length;
-                      completedCallbackResponse = () =>
+                      completedTargetResponse = () =>
                         callbackResponse([...results.slice(0, completedCount), result]);
                     }
                   : undefined,
@@ -1484,7 +1511,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         output = `Thinking: ${message.reasoning_content}\n\n${output}`;
       }
       if (message.audio) {
-        return {
+        return completeResponse({
           output: message.audio.transcript || '',
           audio: {
             id: message.audio.id,
@@ -1509,12 +1536,12 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             },
             ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
           },
-        };
+        });
       }
 
       const citations = getChatSearchCitations(message.annotations, output);
 
-      return {
+      return completeResponse({
         output,
         tokenUsage: getTokenUsage(data, cached),
         cached,
@@ -1537,11 +1564,11 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           ...(citations.length > 0 && { citations }),
           ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
         },
-      };
+      });
     } catch (err) {
       if (isCallerAbortError(err, callApiOptions?.abortSignal, { requireReasonMatch: true })) {
-        if (completedCallbackResponse) {
-          onCompletedTarget?.(completedCallbackResponse());
+        if (completedTargetResponse) {
+          onCompletedTarget?.(completedTargetResponse());
         }
         throwIfAborted(callApiOptions?.abortSignal);
       }

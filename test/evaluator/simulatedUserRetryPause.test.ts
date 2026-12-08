@@ -177,12 +177,20 @@ describeEvaluator('simulated-user retry pause accounting', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].response).toMatchObject({
       ...paid,
+      tokenUsage: { ...paid.tokenUsage, numRequests: 2 },
       incurredCost: 0.25,
       metadata: { interruptedStrategy: true },
     });
     expect(rows[0].response?.metadata?.completedTargetResponses).toEqual([
       expect.objectContaining({ response: paid }),
+      expect.objectContaining({
+        accountingOnly: true,
+        response: expect.objectContaining({
+          tokenUsage: expect.objectContaining({ numRequests: 1 }),
+        }),
+      }),
     ]);
+    expect(rows[0].response?.error).not.toContain('429');
     cliState.resume = true;
     await evaluate(suite, record, { maxConcurrency: 1 });
     expect(await record.getResults()).toEqual(rows);

@@ -5,6 +5,7 @@ import type {
   CallApiContextParams,
   ProviderResponse,
   RateLimitRegistryRef,
+  TokenUsage,
 } from '../types/index';
 import type { ProviderCallQueue } from './providerCallQueue';
 
@@ -14,6 +15,8 @@ export interface TargetResponseMetadata {
   replaces?: object;
   /** This returned aggregate is already represented by the detailed target snapshots. */
   aggregateOnly?: boolean;
+  /** Completed generation usage omitted by those detailed target snapshots. */
+  additionalUsage?: { scope: object; tokenUsage: TokenUsage; cached: boolean };
   /** Paid scopes omitted by a partial error return remain separate snapshots. */
   retains?: readonly object[];
 }

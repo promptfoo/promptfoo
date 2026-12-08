@@ -12,7 +12,11 @@ import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep, sleepWithAbort } from '../util/time';
-import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../util/tokenUsageUtils';
+import {
+  accumulateResponseTokenUsage,
+  accumulateTokenUsage,
+  createEmptyTokenUsage,
+} from '../util/tokenUsageUtils';
 import { PromptfooSimulatedUserProvider } from './promptfoo';
 
 import type {
@@ -418,6 +422,9 @@ export class SimulatedUser implements ApiProvider {
       return this.callConversation(prompt, context, callApiOptions);
     }
     const responseScope = {};
+    const userUsageScope = {};
+    let userTokenUsage: TokenUsage | undefined;
+    let allUserResponsesCached = true;
     const reportedResponseScopes = new WeakMap<ProviderResponse, readonly object[]>();
     let retainedScopes: readonly object[] | undefined;
     let published = false;
@@ -438,9 +445,19 @@ export class SimulatedUser implements ApiProvider {
         },
       },
       () =>
-        this.callConversation(prompt, context, callApiOptions, (targetResponse) => {
-          retainedScopes = reportedResponseScopes.get(targetResponse);
-        }),
+        this.callConversation(
+          prompt,
+          context,
+          callApiOptions,
+          (targetResponse) => {
+            retainedScopes = reportedResponseScopes.get(targetResponse);
+          },
+          (usage, cached) => {
+            userTokenUsage ??= createEmptyTokenUsage();
+            accumulateTokenUsage(userTokenUsage, usage);
+            allUserResponsesCached &&= cached;
+          },
+        ),
     );
     if (published) {
       // Reconcile every returned conversation with its observed turns. An enclosing
@@ -450,7 +467,16 @@ export class SimulatedUser implements ApiProvider {
         // Normal errors keep per-turn evidence so a retry can retire only an empty
         // rate-limit response without discarding completed output or paid work.
         ...(response.error && !abortSignal?.aborted
-          ? { aggregateOnly: true }
+          ? {
+              aggregateOnly: true,
+              ...(userTokenUsage && {
+                additionalUsage: {
+                  scope: userUsageScope,
+                  tokenUsage: userTokenUsage,
+                  cached: allUserResponsesCached,
+                },
+              }),
+            }
           : { replaces: responseScope }),
         ...(retainedScopes && { retains: retainedScopes }),
       });
@@ -463,6 +489,7 @@ export class SimulatedUser implements ApiProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
     onTargetError?: (response: ProviderResponse) => void,
+    onSimulatedUserUsage?: (usage: TokenUsage, cached: boolean) => void,
   ): Promise<ProviderResponse> {
     const abortSignal = callApiOptions?.abortSignal;
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
@@ -536,7 +563,10 @@ export class SimulatedUser implements ApiProvider {
       // The simulated-user provider generates the next attack turn and may signal completion.
       const userResult = await this.sendMessageToUser(messages, userProvider, abortSignal);
 
-      this.accumulateSimulatedUserTokenUsage(tokenUsage, userResult.response);
+      const userTokenUsage = createEmptyTokenUsage();
+      this.accumulateSimulatedUserTokenUsage(userTokenUsage, userResult.response);
+      accumulateTokenUsage(tokenUsage, userTokenUsage);
+      onSimulatedUserUsage?.(userTokenUsage, userResult.response.cached === true);
 
       // Check for errors from remote generation disable
       if (userResult.response.error) {
