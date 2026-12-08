@@ -131,7 +131,7 @@ it
     const { createServer } = await import(
       pathToFileURL(require.resolve('@modelcontextprotocol/server-filesystem/dist/server.js')).href
     );
-    const fixture = realpathSync(createTempDir('promptfoo-filesystem-listing-'));
+    const fixture = realpathSync.native(createTempDir('promptfoo-filesystem-listing-'));
     const root = join(fixture, 'root');
     const listed = join(root, 'listed');
     const outside = join(fixture, 'outside');
