@@ -151,7 +151,7 @@ export function displayScanResults(
       printBorder();
 
       // 5. Next steps (only if there are issues)
-      if (options.githubPr) {
+      if (options.githubPr && response.commentsPosted === true) {
         logger.info(`» Comments posted to PR: ${chalk.cyan(options.githubPr)}`);
         printBorder();
       }
