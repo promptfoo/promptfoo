@@ -4,7 +4,9 @@ import { z } from 'zod';
 import { getCache, isCacheEnabled } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
+import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
 import invariant from '../util/invariant';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
 import { getRequestTimeoutMs, parseChatPrompt } from './shared';
@@ -239,41 +241,74 @@ function createWatsonXAuthCacheHash(authSelection: WatsonXAuthSelection): string
   });
 }
 
-function createAbortError(): Error {
-  const error = new Error('Request aborted');
+function createAbortError(signal: AbortSignal): Error {
+  const error = new Error('Request aborted', { cause: signal.reason });
   error.name = 'AbortError';
   return error;
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
-    throw createAbortError();
+    throw createAbortError(signal);
   }
 }
 
-async function waitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) {
-    return promise;
-  }
-
+async function waitWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+  onFulfilled?: (value: T) => void,
+): Promise<T> {
+  let observing = true;
+  const observed = onFulfilled
+    ? promise.then((value) => {
+        if (observing) {
+          onFulfilled(value);
+        }
+        return value;
+      })
+    : promise;
   let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => reject(createAbortError());
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) {
-      onAbort();
-    }
-  });
   try {
-    return await Promise.race([promise, aborted]);
-  } catch (error) {
-    throwIfAborted(signal);
-    throw error;
+    if (!signal) {
+      return await observed;
+    }
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(createAbortError(signal));
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) {
+        onAbort();
+      }
+    });
+    return await Promise.race([observed, aborted]);
   } finally {
-    if (onAbort) {
+    observing = false;
+    if (signal && onAbort) {
       signal.removeEventListener('abort', onAbort);
     }
   }
+}
+
+type RetainCompletedResponse = (snapshot: () => ProviderResponse) => void;
+
+function normalizeTextResponse(result: unknown) {
+  const parsedResponse = TextGenResponseSchema.safeParse(result);
+  if (!parsedResponse.success) {
+    const resultKeys = result && typeof result === 'object' ? Object.keys(result) : undefined;
+    logger.error('Watsonx: Invalid response structure from API', {
+      issues: parsedResponse.error.issues,
+      resultKeys,
+    });
+    throw new Error(
+      `Invalid API response structure: ${parsedResponse.error.issues.map((i) => i.message).join(', ')}`,
+    );
+  }
+  const response = convertResponse(parsedResponse.data);
+  const first = parsedResponse.data.results[0];
+  return {
+    response,
+    promptTokens: first.input_token_count,
+    completionTokens: first.generated_token_count,
+  };
 }
 
 // A client binds the service URL, API version and authenticator. Keep metadata
@@ -375,6 +410,29 @@ async function fetchModelCost(
   }
 }
 
+function validCostValue(value: number | undefined): value is number {
+  return value != null && Number.isFinite(value) && value >= 0;
+}
+
+function costFromPrices(
+  config: z.infer<typeof ConfigSchema>,
+  promptTokens?: number,
+  completionTokens?: number,
+  modelCost?: WatsonXModelCost,
+): number | undefined {
+  if (!validCostValue(promptTokens) || !validCostValue(completionTokens)) {
+    return undefined;
+  }
+  const inputOverride = config.inputCost ?? config.cost;
+  const outputOverride = config.outputCost ?? config.cost;
+  const inputCost = promptTokens === 0 ? 0 : (inputOverride ?? modelCost?.input);
+  const outputCost = completionTokens === 0 ? 0 : (outputOverride ?? modelCost?.output);
+  if (!validCostValue(inputCost) || !validCostValue(outputCost)) {
+    return undefined;
+  }
+  return inputCost * promptTokens + outputCost * completionTokens;
+}
+
 async function calculateWatsonXCost(
   client: WatsonXAIClient,
   modelId: string,
@@ -383,36 +441,38 @@ async function calculateWatsonXCost(
   completionTokens?: number,
   signal?: AbortSignal,
 ): Promise<number | undefined> {
-  if (
-    promptTokens == null ||
-    completionTokens == null ||
-    !Number.isFinite(promptTokens) ||
-    !Number.isFinite(completionTokens) ||
-    promptTokens < 0 ||
-    completionTokens < 0
-  ) {
+  if (!validCostValue(promptTokens) || !validCostValue(completionTokens)) {
     return undefined;
   }
-
   const inputOverride = config.inputCost ?? config.cost;
   const outputOverride = config.outputCost ?? config.cost;
   const modelCost =
     (promptTokens > 0 && inputOverride == null) || (completionTokens > 0 && outputOverride == null)
       ? await waitWithAbort(getModelCost(client, modelId), signal)
       : undefined;
-  const inputCost = promptTokens === 0 ? 0 : (inputOverride ?? modelCost?.input);
-  const outputCost = completionTokens === 0 ? 0 : (outputOverride ?? modelCost?.output);
-  if (
-    inputCost == null ||
-    outputCost == null ||
-    !Number.isFinite(inputCost) ||
-    !Number.isFinite(outputCost) ||
-    inputCost < 0 ||
-    outputCost < 0
-  ) {
-    return undefined;
-  }
-  return inputCost * promptTokens + outputCost * completionTokens;
+  return costFromPrices(config, promptTokens, completionTokens, modelCost);
+}
+
+function retainWatsonXCompletion(
+  retain: RetainCompletedResponse | undefined,
+  client: WatsonXAIClient,
+  modelId: string,
+  config: z.infer<typeof ConfigSchema>,
+  response: ProviderResponse,
+  promptTokens?: number,
+  completionTokens?: number,
+) {
+  retain?.(() => {
+    const cached = modelSpecsCache.get(client)?.get(modelId);
+    const modelCost =
+      cached && 'cost' in cached && cached.expiresAt > Date.now() ? cached.cost : undefined;
+    // Metadata may still be pending. Preserve known prices without starting a
+    // new lookup or turning missing token counts/prices into a zero charge.
+    return {
+      ...response,
+      cost: response.cost ?? costFromPrices(config, promptTokens, completionTokens, modelCost),
+    };
+  });
 }
 
 export class WatsonXProvider implements ApiProvider {
@@ -627,9 +687,37 @@ export class WatsonXProvider implements ApiProvider {
       traceparent: context?.traceparent,
     };
 
+    const executionContext = getProviderCallExecutionContext();
+    const onCompletedTarget =
+      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    let completed: (() => ProviderResponse) | undefined;
+    const retain = onCompletedTarget
+      ? (snapshot: () => ProviderResponse) => {
+          completed = snapshot;
+        }
+      : undefined;
+
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, context, options),
+      async () => {
+        try {
+          return await this.callApiInternal(prompt, context, options, retain);
+        } catch (error) {
+          if (
+            onCompletedTarget &&
+            completed &&
+            isCallerAbortError(error, options?.abortSignal, { requireReasonMatch: true })
+          ) {
+            const response = completed();
+            if (!response.error) {
+              onCompletedTarget(prompt, structuredClone(response));
+            }
+          }
+          throw error;
+        } finally {
+          completed = undefined;
+        }
+      },
       extractGenAIResponse,
     );
   }
@@ -638,6 +726,7 @@ export class WatsonXProvider implements ApiProvider {
     prompt: string,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
+    retain?: RetainCompletedResponse,
   ): Promise<ProviderResponse> {
     const signal = options?.abortSignal;
     throwIfAborted(signal);
@@ -659,7 +748,21 @@ export class WatsonXProvider implements ApiProvider {
     const cacheKey = `watsonx:${WATSONX_RESPONSE_CACHE_VERSION}:${this.modelName}:${configHash}:${authHash}:${generatePromptHash(prompt)}`;
     const cacheEnabled = isCacheEnabled();
     if (cacheEnabled) {
-      const cachedResponse = await waitWithAbort(cache.get(cacheKey), signal);
+      const cachedResponse = await waitWithAbort(
+        cache.get(cacheKey),
+        signal,
+        retain
+          ? (value) => {
+              if (value) {
+                const response = {
+                  ...(JSON.parse(value as string) as ProviderResponse),
+                  cached: true,
+                };
+                retain(() => response);
+              }
+            }
+          : undefined,
+      );
       throwIfAborted(signal);
       if (cachedResponse) {
         logger.debug('Watsonx: Returning cached response', {
@@ -712,36 +815,35 @@ export class WatsonXProvider implements ApiProvider {
         ...(signal && { signal }),
       };
 
-      const apiResponse = await waitWithAbort(client.generateText(params), signal);
+      let prepared: ReturnType<typeof normalizeTextResponse> | undefined;
+      const apiResponse = await waitWithAbort(
+        client.generateText(params),
+        signal,
+        retain
+          ? (value) => {
+              prepared = normalizeTextResponse(value.result);
+              retainWatsonXCompletion(
+                retain,
+                client,
+                modelId,
+                config,
+                prepared.response,
+                prepared.promptTokens,
+                prepared.completionTokens,
+              );
+            }
+          : undefined,
+      );
       throwIfAborted(signal);
-      const parsedResponse = TextGenResponseSchema.safeParse(apiResponse.result);
-
-      if (!parsedResponse.success) {
-        const resultKeys =
-          apiResponse?.result && typeof apiResponse.result === 'object'
-            ? Object.keys(apiResponse.result as unknown as Record<string, unknown>)
-            : undefined;
-        logger.error('Watsonx: Invalid response structure from API', {
-          issues: parsedResponse.error.issues,
-          resultKeys,
-        });
-        throw new Error(
-          `Invalid API response structure: ${parsedResponse.error.issues.map((i) => i.message).join(', ')}`,
-        );
-      }
-
-      const textGenResponse = parsedResponse.data;
-      // convertResponse throws if results is empty, so textGenResult is guaranteed
-      // to be defined below.
-      const providerResponse = convertResponse(textGenResponse);
-      const textGenResult = textGenResponse.results[0];
+      const normalized = prepared ?? normalizeTextResponse(apiResponse.result);
+      const providerResponse = normalized.response;
 
       providerResponse.cost = await calculateWatsonXCost(
         client,
         modelId,
         config,
-        textGenResult.input_token_count,
-        textGenResult.generated_token_count,
+        normalized.promptTokens,
+        normalized.completionTokens,
         signal,
       );
 
@@ -753,7 +855,9 @@ export class WatsonXProvider implements ApiProvider {
 
       return providerResponse;
     } catch (err) {
-      throwIfAborted(signal);
+      if (isCallerAbortError(err, signal, { requireReasonMatch: true })) {
+        throw err;
+      }
       logger.error(`Watsonx: API call error: ${String(err)}`);
 
       return {
@@ -773,6 +877,7 @@ export class WatsonXChatProvider extends WatsonXProvider {
     prompt: string,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
+    retain?: RetainCompletedResponse,
   ): Promise<ProviderResponse> {
     const signal = options?.abortSignal;
     throwIfAborted(signal);
@@ -794,7 +899,21 @@ export class WatsonXChatProvider extends WatsonXProvider {
     const cacheKey = `watsonx:chat:${WATSONX_RESPONSE_CACHE_VERSION}:${this.modelName}:${configHash}:${authHash}:${generatePromptHash(prompt)}`;
     const cacheEnabled = isCacheEnabled();
     if (cacheEnabled) {
-      const cachedResponse = await waitWithAbort(cache.get(cacheKey), signal);
+      const cachedResponse = await waitWithAbort(
+        cache.get(cacheKey),
+        signal,
+        retain
+          ? (value) => {
+              if (value) {
+                const response = {
+                  ...(JSON.parse(value as string) as ProviderResponse),
+                  cached: true,
+                };
+                retain(() => response);
+              }
+            }
+          : undefined,
+      );
       throwIfAborted(signal);
       if (cachedResponse) {
         logger.debug(
@@ -823,11 +942,29 @@ export class WatsonXChatProvider extends WatsonXProvider {
       };
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const response: any = await waitWithAbort((client as any).textChat(params), signal);
+      let prepared: ProviderResponse | undefined;
+      const response: any = await waitWithAbort(
+        (client as any).textChat(params),
+        signal,
+        retain
+          ? (value: any) => {
+              prepared = this.convertChatResponse(value.result);
+              retainWatsonXCompletion(
+                retain,
+                client,
+                modelId,
+                config,
+                prepared,
+                prepared.tokenUsage?.prompt,
+                prepared.tokenUsage?.completion,
+              );
+            }
+          : undefined,
+      );
       throwIfAborted(signal);
       const result = response.result as any;
 
-      const providerResponse = this.convertChatResponse(result);
+      const providerResponse = prepared ?? this.convertChatResponse(result);
 
       providerResponse.cost = await calculateWatsonXCost(
         client,
@@ -846,7 +983,9 @@ export class WatsonXChatProvider extends WatsonXProvider {
 
       return providerResponse;
     } catch (err) {
-      throwIfAborted(signal);
+      if (isCallerAbortError(err, signal, { requireReasonMatch: true })) {
+        throw err;
+      }
       logger.error(`Watsonx Chat: API call error: ${String(err)}`);
 
       return {

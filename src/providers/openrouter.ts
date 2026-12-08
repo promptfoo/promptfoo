@@ -1,5 +1,6 @@
-import { fetchWithCache } from '../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import logger from '../logger';
+import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
@@ -37,6 +38,13 @@ import type {
 } from '../types/providers';
 import type { OpenAiChatCompletionCostData } from './openai/chat';
 import type { OpenAiBillingConfig } from './openai/config';
+
+type OpenRouterChatCompletionResponse = OpenAI.ChatCompletion & {
+  error?: {
+    code?: string;
+    message?: string;
+  };
+};
 
 // OpenRouter's canonical error_type vocabulary (see
 // https://openrouter.ai/docs/api_reference/errors-and-debugging). The
@@ -200,9 +208,18 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         (response) => extractGenAIResponse(response, true),
       );
     }
+    const executionContext = getProviderCallExecutionContext();
+    const onTargetResponse =
+      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
     return withGenAISpan(
       { ...spanContext, ...this.getChatTracingRequest(prepared.body) },
-      () => this.executeOpenRouterCall(prepared, context, callApiOptions),
+      () =>
+        this.executeOpenRouterCall(
+          prepared,
+          context,
+          callApiOptions,
+          onTargetResponse ? (response) => onTargetResponse(prompt, response) : undefined,
+        ),
       (response) => extractGenAIResponse(response, true),
     );
   }
@@ -211,6 +228,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     prepared: Awaited<ReturnType<OpenAiChatCompletionProvider['getOpenAiBody']>>,
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
+    onCompletedTarget?: (response: ProviderResponse) => void,
   ): Promise<ProviderResponse> {
     const { body, config } = prepared;
     throwIfAborted(callApiOptions?.abortSignal);
@@ -218,40 +236,12 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     // Make the API call directly
     logger.debug(`Calling OpenRouter API: model=${this.modelName}`);
 
-    // OpenAI SDK has APIError class for exceptions, but not a type for error responses
-    // in the JSON body. This interface represents the structure when the API returns
-    // an error object in the response body (not as an exception).
-    interface OpenAIErrorResponse {
-      error: {
-        message: string;
-        type?: string;
-        code?: string;
-      };
-    }
-
-    type OpenRouterChatCompletionResponse = OpenAI.ChatCompletion & {
-      error?: {
-        code?: string;
-        message?: string;
-      };
-    };
-
-    let data: OpenRouterChatCompletionResponse;
-    let status: number;
-    let statusText: string;
-    let cached = false;
-    let deleteFromCache: (() => Promise<void>) | undefined;
+    let response: FetchWithCacheResult<OpenRouterChatCompletionResponse>;
+    let preparedResponse: FetchWithCacheResult<OpenRouterChatCompletionResponse> | undefined;
     let responseHeaders: Record<string, string> | undefined;
 
     try {
-      ({
-        data,
-        cached,
-        status,
-        statusText,
-        deleteFromCache,
-        headers: responseHeaders,
-      } = await fetchWithCache<OpenRouterChatCompletionResponse>(
+      response = await fetchWithCache<OpenRouterChatCompletionResponse>(
         appendOpenAiApiPath(this.getApiUrl(), 'chat/completions'),
         {
           method: 'POST',
@@ -277,82 +267,24 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           ) {
             callApiOptions?.onResponseHeaders?.(response.headers);
           }
+          preparedResponse = response;
         },
         callApiOptions?.onResponseHeaders
           ? (backoff) => callApiOptions.onResponseHeaders?.(backoff.headers, backoff)
           : undefined,
-      ));
-
-      const policy = getOpenAiPolicyRefusal(data, true);
-      if (policy) {
-        return {
-          output:
-            policy.partialOutput === undefined
-              ? policy.message
-              : getOpenAiPartialOutput(
-                  policy.partialOutput,
-                  isOpenAiJsonSchemaFormat(body.response_format),
-                ),
-          ...(data.usage ? { tokenUsage: getTokenUsageWithRequestCount(data, cached) } : {}),
-          cached,
-          cost: this.calculateResponseCost(data, config),
-          isRefusal: true,
-          guardrails: {
-            flagged: true,
-            ...(policy.flaggedInput ? { flaggedInput: true } : {}),
-            reason: policy.message,
-          },
-          raw: data,
-          metadata: {
-            ...getOpenRouterBillingMetadata(data),
-            ...(policy.code ? { providerPolicy: { code: policy.code } } : {}),
-            http: { status, statusText, headers: responseHeaders ?? {} },
-          },
-        };
-      }
-      const choiceError = data?.error ? undefined : getOpenAiChatChoiceError(data);
-      if (choiceError) {
-        await deleteFromCache?.();
-        const rateLimitKind = getOpenAiGatewayRateLimitKind(data);
-        // The gateway classifier (provider_code/error_type aware) wins over
-        // the bare-code fallback: a billing-coded 429 must stay 'quota', not
-        // be flattened to 'rate_limit'.
-        const choiceKind = rateLimitKind ? undefined : getChoiceErrorKind(choiceError.error);
-        return {
-          error: `API error: ${choiceError.error.message}`,
-          ...(data.usage ? { tokenUsage: getTokenUsageWithRequestCount(data, cached) } : {}),
-          cached,
-          cost: this.calculateResponseCost(data, config),
-          raw: data,
-          finishReason: 'error',
-          metadata: {
-            ...getOpenRouterBillingMetadata(data),
-            ...(rateLimitKind
-              ? { rateLimitKind }
-              : choiceKind?.rateLimitKind
-                ? { rateLimitKind: choiceKind.rateLimitKind }
-                : {}),
-            ...(choiceKind?.retryableErrorKind
-              ? { retryableErrorKind: choiceKind.retryableErrorKind }
-              : {}),
-            http: { status, statusText, headers: responseHeaders ?? {} },
-          },
-        };
-      }
-      if (status < 200 || status >= 300) {
-        const rateLimitKind = getOpenAiGatewayRateLimitKind(data);
-        return {
-          error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
-          metadata: {
-            ...(rateLimitKind ? { rateLimitKind } : {}),
-            http: { status, statusText, headers: responseHeaders ?? {} },
-          },
-        };
-      }
-      // Cache coalescing can complete this diagnostic before a shared caller aborts.
-      // Usable choices and all other processing retain their cancellation checks.
-      if (isOpenAiErrorOnlyResponse(data)) {
-        return { error: formatOpenAiError(data) };
+      );
+      preparedResponse = response;
+      responseHeaders = response.headers;
+      const { data, status } = response;
+      // These completed diagnostics precede cancellation in the existing contract.
+      if (
+        getOpenAiPolicyRefusal(data, true) ||
+        (!data?.error && getOpenAiChatChoiceError(data)) ||
+        status < 200 ||
+        status >= 300 ||
+        isOpenAiErrorOnlyResponse(data)
+      ) {
+        return await this.normalizeOpenRouterResponse(response, prepared);
       }
       throwIfAborted(callApiOptions?.abortSignal);
     } catch (err) {
@@ -360,6 +292,19 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         !isResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err) &&
         isCallerAbortError(err, callApiOptions?.abortSignal)
       ) {
+        if (
+          onCompletedTarget &&
+          preparedResponse &&
+          isCallerAbortError(err, callApiOptions?.abortSignal, { requireReasonMatch: true })
+        ) {
+          const completed = await this.normalizeOpenRouterResponse(
+            { ...preparedResponse, deleteFromCache: undefined },
+            prepared,
+          );
+          if (!completed.error) {
+            onCompletedTarget(completed);
+          }
+        }
         throwIfAborted(callApiOptions?.abortSignal);
       }
       logger.error(`API call error: ${String(err)}`);
@@ -374,6 +319,105 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       return preserveResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err, {
         error: `API call error: ${String(err)}`,
       });
+    }
+
+    return this.normalizeOpenRouterResponse(response, prepared);
+  }
+
+  private async normalizeOpenRouterResponse(
+    response: FetchWithCacheResult<OpenRouterChatCompletionResponse>,
+    { body, config }: Awaited<ReturnType<OpenAiChatCompletionProvider['getOpenAiBody']>>,
+  ): Promise<ProviderResponse> {
+    const {
+      data,
+      cached,
+      status,
+      statusText,
+      deleteFromCache,
+      headers: responseHeaders,
+    } = response;
+
+    // OpenAI SDK has APIError class for exceptions, but not a type for error responses
+    // in the JSON body. This interface represents the structure when the API returns
+    // an error object in the response body (not as an exception).
+    interface OpenAIErrorResponse {
+      error: {
+        message: string;
+        type?: string;
+        code?: string;
+      };
+    }
+
+    const policy = getOpenAiPolicyRefusal(data, true);
+    if (policy) {
+      return {
+        output:
+          policy.partialOutput === undefined
+            ? policy.message
+            : getOpenAiPartialOutput(
+                policy.partialOutput,
+                isOpenAiJsonSchemaFormat(body.response_format),
+              ),
+        ...(data.usage ? { tokenUsage: getTokenUsageWithRequestCount(data, cached) } : {}),
+        cached,
+        cost: this.calculateResponseCost(data, config),
+        isRefusal: true,
+        guardrails: {
+          flagged: true,
+          ...(policy.flaggedInput ? { flaggedInput: true } : {}),
+          reason: policy.message,
+        },
+        raw: data,
+        metadata: {
+          ...getOpenRouterBillingMetadata(data),
+          ...(policy.code ? { providerPolicy: { code: policy.code } } : {}),
+          http: { status, statusText, headers: responseHeaders ?? {} },
+        },
+      };
+    }
+    const choiceError = data?.error ? undefined : getOpenAiChatChoiceError(data);
+    if (choiceError) {
+      await deleteFromCache?.();
+      const rateLimitKind = getOpenAiGatewayRateLimitKind(data);
+      // The gateway classifier (provider_code/error_type aware) wins over
+      // the bare-code fallback: a billing-coded 429 must stay 'quota', not
+      // be flattened to 'rate_limit'.
+      const choiceKind = rateLimitKind ? undefined : getChoiceErrorKind(choiceError.error);
+      return {
+        error: `API error: ${choiceError.error.message}`,
+        ...(data.usage ? { tokenUsage: getTokenUsageWithRequestCount(data, cached) } : {}),
+        cached,
+        cost: this.calculateResponseCost(data, config),
+        raw: data,
+        finishReason: 'error',
+        metadata: {
+          ...getOpenRouterBillingMetadata(data),
+          ...(rateLimitKind
+            ? { rateLimitKind }
+            : choiceKind?.rateLimitKind
+              ? { rateLimitKind: choiceKind.rateLimitKind }
+              : {}),
+          ...(choiceKind?.retryableErrorKind
+            ? { retryableErrorKind: choiceKind.retryableErrorKind }
+            : {}),
+          http: { status, statusText, headers: responseHeaders ?? {} },
+        },
+      };
+    }
+    if (status < 200 || status >= 300) {
+      const rateLimitKind = getOpenAiGatewayRateLimitKind(data);
+      return {
+        error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
+        metadata: {
+          ...(rateLimitKind ? { rateLimitKind } : {}),
+          http: { status, statusText, headers: responseHeaders ?? {} },
+        },
+      };
+    }
+    // Cache coalescing can complete this diagnostic before a shared caller aborts.
+    // Usable choices and all other processing retain their cancellation checks.
+    if (isOpenAiErrorOnlyResponse(data)) {
+      return { error: formatOpenAiError(data) };
     }
 
     if (data?.error) {

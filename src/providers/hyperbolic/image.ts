@@ -1,5 +1,5 @@
 import { getEnvString, getProviderEnvString } from '../../envars';
-import { requestHyperbolicJson } from './transport';
+import { type HyperbolicJsonResponse, requestHyperbolicJson } from './transport';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -230,41 +230,45 @@ export class HyperbolicImageProvider implements ApiProvider {
       body.loras = config.loras;
     }
 
-    const result = await requestHyperbolicJson<{ images?: { image: string }[] }>(
+    const toResponse = ({
+      data,
+      cached,
+      latencyMs,
+    }: HyperbolicJsonResponse<{ images?: { image: string }[] }>): ProviderResponse => {
+      try {
+        const imageData = Array.isArray(data?.images) ? data.images[0]?.image : undefined;
+        if (typeof imageData !== 'string' || !imageData.trim()) {
+          return { error: NO_IMAGES_ERROR };
+        }
+        const cost = cached ? 0 : this.calculateImageCost();
+
+        // Format the output for proper rendering
+        const formattedOutput = formatHyperbolicImageOutput(imageData, prompt, responseFormat);
+
+        return {
+          output: formattedOutput,
+          cached,
+          latencyMs,
+          cost,
+          ...(responseFormat === 'b64_json' ? { isBase64: true, format: 'json' } : {}),
+        };
+      } catch (err) {
+        return {
+          error: `API error: ${String(err)}: ${JSON.stringify(data)}`,
+        };
+      }
+    };
+
+    const result = await requestHyperbolicJson(
       `${this.getApiUrl()}${endpoint}`,
       apiKey,
       body,
       context,
       callApiOptions?.abortSignal,
       NO_IMAGES_ERROR,
+      { provider: this, prompt, toResponse },
     );
-    if (!result.ok) {
-      return { error: result.error };
-    }
-    const { data, cached, latencyMs } = result;
-
-    try {
-      const imageData = Array.isArray(data?.images) ? data.images[0]?.image : undefined;
-      if (typeof imageData !== 'string' || !imageData.trim()) {
-        return { error: NO_IMAGES_ERROR };
-      }
-      const cost = cached ? 0 : this.calculateImageCost();
-
-      // Format the output for proper rendering
-      const formattedOutput = formatHyperbolicImageOutput(imageData, prompt, responseFormat);
-
-      return {
-        output: formattedOutput,
-        cached,
-        latencyMs,
-        cost,
-        ...(responseFormat === 'b64_json' ? { isBase64: true, format: 'json' } : {}),
-      };
-    } catch (err) {
-      return {
-        error: `API error: ${String(err)}: ${JSON.stringify(data)}`,
-      };
-    }
+    return result.ok ? toResponse(result) : { error: result.error };
   }
 }
 

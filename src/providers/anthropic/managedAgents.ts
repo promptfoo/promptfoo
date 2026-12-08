@@ -1,11 +1,13 @@
 import Anthropic from '@anthropic-ai/sdk';
 import logger from '../../logger';
+import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import {
   buildChatSpanContext,
   extractProviderResponseAttributes,
   sanitizeBody,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
+import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import { sleepWithAbort } from '../../util/time';
 import { AnthropicGenericProvider } from './generic';
 import type { AgentCreateParams } from '@anthropic-ai/sdk/resources/beta/agents/agents';
@@ -318,6 +320,9 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
   private async runSession(prompt: string, callerSignal?: AbortSignal): Promise<ProviderResponse> {
     const { config } = this;
     const { beta } = this.anthropic;
+    const executionContext = getProviderCallExecutionContext();
+    const onCompletedTarget =
+      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
     const timeoutMs = config.timeoutMs ?? 600_000;
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), timeoutMs);
@@ -340,6 +345,23 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
     const { headers } = this;
     const createOptions = { maxRetries: 0, timeout: CREATE_TIMEOUT_MS, headers };
     let promptSent = false;
+    let cancelledBeforePrompt = false;
+    let completed = false;
+    let published = false;
+    const preserveCompleted = () => {
+      if (
+        onCompletedTarget &&
+        completed &&
+        !published &&
+        callerSignal?.aborted &&
+        signal.reason === callerSignal.reason
+      ) {
+        published = true;
+        // Cleanup can outlive the caller. Later usage and archival updates must
+        // not mutate the completed response already retained by the evaluator.
+        onCompletedTarget(prompt, structuredClone(response));
+      }
+    };
 
     try {
       signal.throwIfAborted();
@@ -389,7 +411,16 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
         });
       await this.followSession(session.id, stream, state, signal, streamSignal);
       response.output = state.result();
+      completed = true;
     } catch (error) {
+      cancelledBeforePrompt = Boolean(
+        onCompletedTarget &&
+          !promptSent &&
+          callerSignal?.aborted &&
+          signal.reason === callerSignal.reason &&
+          (isCallerAbortError(error, callerSignal, { requireReasonMatch: true }) ||
+            error instanceof Anthropic.APIUserAbortError),
+      );
       // Once the prompt may have reached the session, retrying the call could repeat
       // paid hosted work and tool side effects.
       if (promptSent) {
@@ -417,7 +448,18 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
         toolCalls: state.toolCalls,
         stopReason: state.stopReason,
       });
-      await this.archiveResources(resources, response);
+      if (onCompletedTarget && completed) {
+        callerSignal?.addEventListener('abort', preserveCompleted, { once: true });
+        preserveCompleted();
+      }
+      try {
+        await this.archiveResources(resources, response);
+      } finally {
+        callerSignal?.removeEventListener('abort', preserveCompleted);
+      }
+    }
+    if (callerSignal && (cancelledBeforePrompt || published)) {
+      throw getCallerAbortError(callerSignal);
     }
     return response;
   }

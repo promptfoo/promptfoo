@@ -1,6 +1,7 @@
-import { fetchWithCache } from '../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
+import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
   isResponseHeadersObserverError,
@@ -29,6 +30,17 @@ import type {
   ProviderOptions,
   ProviderResponse,
 } from '../types/providers';
+
+type SnowflakeCortexResponse = OpenAI.ChatCompletion & {
+  code?: number | string;
+  error?: {
+    code?: string;
+    message?: string;
+  };
+  error_code?: number | string;
+  message?: string;
+  request_id?: string;
+};
 
 function getSnowflakeErrorCode(
   data: { code?: unknown; error_code?: unknown } | null | undefined,
@@ -137,6 +149,83 @@ export class SnowflakeCortexProvider extends OpenAiChatCompletionProvider {
       apiBaseUrl: this.getApiUrl(),
     });
 
+    const executionContext = getProviderCallExecutionContext();
+    const onTargetResponse =
+      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    let response: FetchWithCacheResult<SnowflakeCortexResponse>;
+    let preparedResponse: FetchWithCacheResult<SnowflakeCortexResponse> | undefined;
+
+    try {
+      response = await fetchWithCache<SnowflakeCortexResponse>(
+        `${this.getApiUrl()}/api/v2/cortex/inference:complete`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.getApiKey()}`,
+            ...config.headers,
+          },
+          body: JSON.stringify(body),
+          ...(callApiOptions?.abortSignal ? { signal: callApiOptions.abortSignal } : {}),
+        },
+        getRequestTimeoutMs(),
+        'json',
+        context?.bustCache ?? context?.debug,
+        undefined,
+        (response) => {
+          if (response.status >= 200 && response.status < 300 && response.headers) {
+            callApiOptions?.onResponseHeaders?.(response.headers);
+          }
+          preparedResponse = response;
+        },
+        callApiOptions?.onResponseHeaders
+          ? (backoff) => callApiOptions.onResponseHeaders?.(backoff.headers, backoff)
+          : undefined,
+      );
+      preparedResponse = response;
+      if (
+        response.status < 200 ||
+        response.status >= 300 ||
+        isOpenAiErrorOnlyResponse(response.data)
+      ) {
+        return await this.normalizeSnowflakeResponse(response, config);
+      }
+      throwIfAborted(callApiOptions?.abortSignal);
+    } catch (err) {
+      if (
+        !isResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err) &&
+        isCallerAbortError(err, callApiOptions?.abortSignal)
+      ) {
+        if (
+          onTargetResponse &&
+          preparedResponse &&
+          isCallerAbortError(err, callApiOptions?.abortSignal, { requireReasonMatch: true })
+        ) {
+          const completed = await this.normalizeSnowflakeResponse(
+            { ...preparedResponse, deleteFromCache: undefined },
+            config,
+          );
+          if (!completed.error) {
+            onTargetResponse(prompt, completed);
+          }
+        }
+        throwIfAborted(callApiOptions?.abortSignal);
+      }
+      logger.error(`[Snowflake Cortex] API call error: ${String(err)}`);
+      return preserveResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err, {
+        error: `API call error: ${String(err)}`,
+      });
+    }
+
+    return this.normalizeSnowflakeResponse(response, config);
+  }
+
+  private async normalizeSnowflakeResponse(
+    response: FetchWithCacheResult<SnowflakeCortexResponse>,
+    config: Awaited<ReturnType<OpenAiChatCompletionProvider['getOpenAiBody']>>['config'],
+  ): Promise<ProviderResponse> {
+    const { data, cached, status, statusText, latencyMs, deleteFromCache } = response;
+
     interface OpenAIErrorResponse {
       error: {
         message: string;
@@ -145,71 +234,13 @@ export class SnowflakeCortexProvider extends OpenAiChatCompletionProvider {
       };
     }
 
-    type SnowflakeCortexResponse = OpenAI.ChatCompletion & {
-      code?: number | string;
-      error?: {
-        code?: string;
-        message?: string;
+    if (status < 200 || status >= 300) {
+      return {
+        error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
       };
-      error_code?: number | string;
-      message?: string;
-      request_id?: string;
-    };
-
-    let data: SnowflakeCortexResponse;
-    let status: number;
-    let statusText: string;
-    let latencyMs: number | undefined;
-    let cached = false;
-    let deleteFromCache: (() => Promise<void>) | undefined;
-
-    try {
-      ({ data, cached, status, statusText, latencyMs, deleteFromCache } =
-        await fetchWithCache<SnowflakeCortexResponse>(
-          `${this.getApiUrl()}/api/v2/cortex/inference:complete`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${this.getApiKey()}`,
-              ...config.headers,
-            },
-            body: JSON.stringify(body),
-            ...(callApiOptions?.abortSignal ? { signal: callApiOptions.abortSignal } : {}),
-          },
-          getRequestTimeoutMs(),
-          'json',
-          context?.bustCache ?? context?.debug,
-          undefined,
-          (response) => {
-            if (response.status >= 200 && response.status < 300 && response.headers) {
-              callApiOptions?.onResponseHeaders?.(response.headers);
-            }
-          },
-          callApiOptions?.onResponseHeaders
-            ? (backoff) => callApiOptions.onResponseHeaders?.(backoff.headers, backoff)
-            : undefined,
-        ));
-      if (status < 200 || status >= 300) {
-        return {
-          error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
-        };
-      }
-      if (isOpenAiErrorOnlyResponse(data)) {
-        return { error: formatOpenAiError(data) };
-      }
-      throwIfAborted(callApiOptions?.abortSignal);
-    } catch (err) {
-      if (
-        !isResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err) &&
-        isCallerAbortError(err, callApiOptions?.abortSignal)
-      ) {
-        throwIfAborted(callApiOptions?.abortSignal);
-      }
-      logger.error(`[Snowflake Cortex] API call error: ${String(err)}`);
-      return preserveResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err, {
-        error: `API call error: ${String(err)}`,
-      });
+    }
+    if (isOpenAiErrorOnlyResponse(data)) {
+      return { error: formatOpenAiError(data) };
     }
 
     if (data?.error) {

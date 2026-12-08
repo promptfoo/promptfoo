@@ -1,12 +1,36 @@
-import { fetchWithCache } from '../../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import logger from '../../logger';
+import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
+import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { getRequestTimeoutMs } from '../shared';
 
-import type { CallApiContextParams } from '../../types/providers';
+import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../types/providers';
 
-type JsonResult<T> =
-  | { ok: true; data: T; cached: boolean; latencyMs?: number }
-  | { ok: false; error: string };
+export type HyperbolicJsonResponse<T> = { data: T; cached: boolean; latencyMs?: number };
+
+type JsonResult<T> = ({ ok: true } & HyperbolicJsonResponse<T>) | { ok: false; error: string };
+
+function readJsonResult<T>(
+  { data, cached, status, statusText, latencyMs }: FetchWithCacheResult<unknown>,
+  invalidPayloadError: string,
+): JsonResult<T> {
+  if (status < 200 || status >= 300) {
+    return {
+      ok: false,
+      error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
+    };
+  }
+  if (!data || typeof data !== 'object') {
+    return { ok: false, error: invalidPayloadError };
+  }
+  if ('error' in data && data.error) {
+    return {
+      ok: false,
+      error: typeof data.error === 'string' ? data.error : JSON.stringify(data.error),
+    };
+  }
+  return { ok: true, data: data as T, cached, latencyMs };
+}
 
 // Model validation, media parsing, and pricing remain in the provider classes.
 export async function requestHyperbolicJson<T>(
@@ -16,10 +40,22 @@ export async function requestHyperbolicJson<T>(
   context?: CallApiContextParams,
   signal?: AbortSignal,
   invalidPayloadError = 'Invalid JSON response from API',
+  completion?: {
+    provider: ApiProvider;
+    prompt: string;
+    toResponse: (result: HyperbolicJsonResponse<T>) => ProviderResponse;
+  },
 ): Promise<JsonResult<T>> {
   signal?.throwIfAborted();
+  const executionContext = getProviderCallExecutionContext();
+  const onCompletedTarget =
+    completion && executionContext?.targetProvider === completion.provider
+      ? executionContext.onTargetResponse
+      : undefined;
+  let completedResponse: FetchWithCacheResult<unknown> | undefined;
+  let observing = true;
   try {
-    const { data, cached, status, statusText, latencyMs } = await fetchWithCache<unknown>(
+    const response = await fetchWithCache<unknown>(
       url,
       {
         method: 'POST',
@@ -30,27 +66,37 @@ export async function requestHyperbolicJson<T>(
       getRequestTimeoutMs(),
       'json',
       context?.bustCache ?? context?.debug ?? false,
+      undefined,
+      onCompletedTarget
+        ? (prepared) => {
+            if (observing) {
+              completedResponse = prepared;
+            }
+          }
+        : undefined,
     );
+    completedResponse = response;
     signal?.throwIfAborted();
-    if (status < 200 || status >= 300) {
-      return {
-        ok: false,
-        error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
-      };
-    }
-    if (!data || typeof data !== 'object') {
-      return { ok: false, error: invalidPayloadError };
-    }
-    if ('error' in data && data.error) {
-      return {
-        ok: false,
-        error: typeof data.error === 'string' ? data.error : JSON.stringify(data.error),
-      };
-    }
-    return { ok: true, data: data as T, cached, latencyMs };
+    return readJsonResult<T>(response, invalidPayloadError);
   } catch (error) {
+    if (
+      onCompletedTarget &&
+      completion &&
+      completedResponse &&
+      isCallerAbortError(error, signal, { requireReasonMatch: true })
+    ) {
+      const result = readJsonResult<T>(completedResponse, invalidPayloadError);
+      if (result.ok) {
+        const response = completion.toResponse(result);
+        if (!response.error) {
+          onCompletedTarget(completion.prompt, response);
+        }
+      }
+    }
     signal?.throwIfAborted();
     logger.error(`API call error: ${String(error)}`);
     return { ok: false, error: `API call error: ${String(error)}` };
+  } finally {
+    observing = false;
   }
 }
