@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 
 import * as yaml from 'js-yaml';
 import { describe, expect, it } from 'vitest';
+import { OWASP_AGENTIC_TOP_10_MAPPING } from '../../src/redteam/constants/frameworks';
+import { DEFAULT_PLUGINS, FOUNDATION_PLUGINS } from '../../src/redteam/constants/plugins';
 
 const execFileAsync = promisify(execFile);
 
@@ -28,7 +30,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.7.1';
+const expectedPluginVersion = '0.7.2';
 const expectedFixtureDirs = [
   'enterprise-scan-templates',
   'enterprise-targets-discovery',
@@ -2062,6 +2064,26 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       expect(fs.existsSync(path.join(skillRoot, 'README.md'))).toBe(false);
       expect(fs.existsSync(path.join(skillRoot, 'CHANGELOG.md'))).toBe(false);
     }
+  });
+
+  it('lists every candidate in each offline Enterprise scan preset', () => {
+    const reference = readText(
+      path.join(
+        pluginRoot,
+        'skills/promptfoo-enterprise-scan-templates/references/plugin-selection.md',
+      ),
+    );
+    const lists = [...reference.matchAll(/^## `([\w-]+)`\s+```text\n([^`]+)```/gm)];
+    const presets = Object.fromEntries(
+      lists.map(([, name, ids]) => [name, ids.trim().split(/\s+/).sort()]),
+    );
+    // Cloud's RAG preset extends the defaults with access checks, unlike the CLI preset.
+    const agentic = Object.values(OWASP_AGENTIC_TOP_10_MAPPING).flatMap((risk) => risk.plugins);
+    expect(presets).toEqual({
+      foundation: [...FOUNDATION_PLUGINS].sort(),
+      rag: [...DEFAULT_PLUGINS, 'bola', 'bfla', 'rbac'].sort(),
+      'owasp-agentic': [...new Set(agentic)].sort(),
+    });
   });
 
   it.each([

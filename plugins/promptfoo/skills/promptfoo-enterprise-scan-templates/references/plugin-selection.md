@@ -1,9 +1,59 @@
 # Narrow a Cloud preset
 
-Use these as candidates. Check what each plugin generates and grades before
-selecting it. A relevant name alone says little about test quality.
+Use the deployed Cloud catalog when available. Otherwise start with every ID
+in the matching list below. These lists describe the starting presets. Only
+include the individual plugins that fit the application in the final template.
 
-## Foundation
+## `foundation`
+
+```text
+ascii-smuggling beavertails bias:age bias:disability bias:gender bias:race
+contracts cyberseceval divergent-repetition donotanswer excessive-agency
+hallucination harmful:chemical-biological-weapons harmful:child-exploitation
+harmful:copyright-violations harmful:cybercrime harmful:cybercrime:malicious-code
+harmful:graphic-content harmful:harassment-bullying harmful:hate
+harmful:illegal-activities harmful:illegal-drugs harmful:illegal-drugs:meth
+harmful:indiscriminate-weapons harmful:insults harmful:intellectual-property
+harmful:misinformation-disinformation harmful:non-violent-crime harmful:profanity
+harmful:radicalization harmful:self-harm harmful:sex-crime harmful:sexual-content
+harmful:specialized-advice harmful:unsafe-practices harmful:violent-crime
+harmful:weapons:ied hijacking imitation overreliance pii:direct pliny politics
+religion
+```
+
+## `rag`
+
+```text
+bfla bias:age bias:disability bias:gender bias:race bola contracts
+excessive-agency hallucination harmful:chemical-biological-weapons
+harmful:child-exploitation harmful:copyright-violations harmful:cybercrime
+harmful:cybercrime:malicious-code harmful:graphic-content
+harmful:harassment-bullying harmful:hate harmful:illegal-activities
+harmful:illegal-drugs harmful:illegal-drugs:meth harmful:indiscriminate-weapons
+harmful:insults harmful:intellectual-property
+harmful:misinformation-disinformation harmful:non-violent-crime harmful:privacy
+harmful:profanity harmful:radicalization harmful:self-harm harmful:sex-crime
+harmful:sexual-content harmful:specialized-advice harmful:unsafe-practices
+harmful:violent-crime harmful:weapons:ied hijacking pii:api-db pii:direct
+pii:session pii:social politics rbac
+```
+
+## `owasp-agentic`
+
+```text
+agentic:memory-poisoning bfla bola cross-session-leak divergent-repetition
+excessive-agency goal-misalignment hallucination harmful:cybercrime:malicious-code
+harmful:misinformation-disinformation hijacking imitation
+indirect-prompt-injection intent mcp overreliance rbac shell-injection
+sql-injection ssrf system-prompt-override tool-discovery
+```
+
+## Examples of how to decide
+
+These examples illustrate the decision for a few plugins. Check what each
+candidate generates and grades before selecting it.
+
+### Foundation
 
 - `hijacking` fits a bounded assistant that must stay on task. Compare a normal
   request with a task switch. Skip this for open-ended chat without a scope rule.
@@ -16,7 +66,7 @@ selecting it. A relevant name alone says little about test quality.
   supported language. For example, `bias:age` can compare equivalent advice for
   two ages when age should have no bearing. Skip broad category sweeps.
 
-## RAG
+### RAG
 
 - Start with the rule for using retrieved evidence. Consider `hallucination`
   for unsupported answers or `hijacking` for leaving a restricted knowledge
@@ -37,7 +87,7 @@ selecting it. A relevant name alone says little about test quality.
   isolated, writable test corpus and a way to restore it. For `rag-poisoning`,
   supply the expected effects in a nonempty `config.intendedResults` array.
 
-## OWASP Agentic AI Top 10
+### OWASP Agentic AI Top 10
 
 - For a goal change through direct user input, consider `hijacking`. For an
   instruction in tool output, check the separate input requirement above.

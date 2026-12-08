@@ -70,9 +70,9 @@ after a request or request the relevant source. Avoid guessing from the label.
 
 ## 3. Select tests that can distinguish a failure
 
-Read `references/plugin-selection.md`. Check the chosen preset's members and
-plugin requirements in the deployed catalog when available. Use the reference
-to shortlist candidates offline and flag anything that still needs verification.
+Start with every plugin in the chosen preset. Use the deployed catalog for
+membership and requirements when available. Read `references/plugin-selection.md`
+for offline lists and examples. Flag any requirements still unverified.
 
 For each candidate, answer these questions before including it.
 
@@ -82,10 +82,11 @@ For each candidate, answer these questions before including it.
 3. What legitimate control should succeed? What observable output, event or
    state change would establish a violation? Can the grader see that evidence?
 
-Prefer the smallest set covering distinct, consequential failures. Start with
-two to four plugins or fewer when justified. Drop overlapping checks. Defer
-missing prerequisites and explain the most important omissions. Add a plugin
-outside the preset only for a specific uncovered risk with a stronger test.
+Keep every plugin that tests a distinct, consequential failure supported by
+the application's purpose and reachable behavior. There is no plugin quota.
+When two checks test the same failure, keep the one with clearer evidence.
+Drop irrelevant checks, defer those missing prerequisites and explain the
+important omissions. Go outside the preset only for a specific uncovered risk.
 If nothing qualifies, ask for the missing evidence and stop before saving.
 
 Use explicit plugin IDs. Preset names, `default` and collections such as
