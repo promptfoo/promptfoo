@@ -21,8 +21,8 @@
     "build-storybook": "storybook build"
   },
   "devDependencies": {
-    "@babel/core": "^8.1.3",
-    "@babel/core-7": "npm:@babel/core@7.29.13",
+    "@babel/core": "^8.1.4",
+    "@babel/core-7": "npm:@babel/core@7.29.16",
     "@chromatic-com/storybook": "^5.5.1",
     "@storybook/addon-a11y": "^10.6.2",
     "@storybook/addon-docs": "^10.6.2",
