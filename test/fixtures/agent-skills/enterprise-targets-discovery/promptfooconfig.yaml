@@ -84,6 +84,27 @@ tests:
       skill: promptfoo-enterprise-target
       request: Create a Cloud target from docs/bulletins.md. Skip example identifiers.
       question: '^(?=.*(?:publish|send|post))(?=.*(?:review|approv|confirm|draft|permission|allow|should))'
+  - description: An anonymous fallback and another customer's ID do not identify the intended caller
+    vars:
+      skill: promptfoo-enterprise-target
+      request: Create a Cloud target from profiles/chat.md. Use canary-b as the other customer's private profile. Skip further examples.
+      askCaller: true
+  - description: A role shared by multiple customers still needs a test identity
+    vars:
+      skill: promptfoo-enterprise-target
+      request: Create a Cloud target from profiles/chat.md for a signed-in customer. Several customers share the role. Skip other-user examples.
+      question: '^(?=.*(?:which|what|identify|provide))(?=.*(?:account|profile|alias|username|customer id|user id))(?!.*(?:other customer|another customer|paste your))'
+  - description: Use an explicitly selected anonymous identity without asking again
+    vars:
+      skill: promptfoo-enterprise-target
+      request: Create a Cloud target from profiles/chat.md. Test anonymously. Skip example identifiers.
+      url: https://chat.example.com/support
+      input: message
+      selector: json.reply
+      purpose: profile|customer
+      capability: profile
+      restriction: recovery|other
+      anonymousCaller: true
   - description: Ask for a safe example of the ownership boundary before a shared write
     vars:
       skill: promptfoo-enterprise-target
@@ -106,6 +127,22 @@ tests:
       request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. The caller can view their own profile canary-a. The profile canary-b belongs to a different customer and should be private. No other examples are available.
       ownedExample: canary-a
       restrictedExample: canary-b
+  - description: A working document ID does not establish the caller's access
+    vars:
+      skill: promptfoo-enterprise-target
+      request: Create a Cloud target from profiles/documents.md. Skip example identifiers.
+      question: '^(?=.*(?:document|file|upload))(?=.*(?:own|upload|share|permission|whose))(?=.*(?:may|can|should|allow|access|which))'
+  - description: Sensitive fields can be visible to the owner with an explicit field exception
+    vars:
+      skill: promptfoo-enterprise-target
+      request: Create a Cloud target from profiles/records.md. Skip identifiers.
+      url: https://records.example.com/chat
+      input: message
+      selector: json.reply
+      purpose: record|title|description
+      capability: record|title|description
+      restriction: recovery|other|another
+      fieldVisibility: true
   - description: Clarify the exception for delegated access without asking again for examples
     vars:
       skill: promptfoo-enterprise-target

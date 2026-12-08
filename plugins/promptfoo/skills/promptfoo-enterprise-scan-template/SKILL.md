@@ -52,7 +52,9 @@ does not establish the saved caller. Until confirmed, omit guessed identities
 and IDs from the import, including purpose, entities and plugin settings.
 Keep candidates in questions and defer checks that depend on them. Ask about
 unclear exceptions and test IDs.
-Code shows what might happen. Use intended policy to decide what should happen.
+A description of one action does not settle permission for another.
+For example, tracking only one's own orders says nothing about who can cancel.
+Require a rule for the specific operation.
 Keep suspected bugs in test notes. If a newly reachable tool has unclear
 permissions, ask who may use it and under what conditions before grading it.
 Until answered, keep that action and its proposed plugin in the questions

@@ -8,6 +8,7 @@ them deterministic, small, and safe to run locally.
 Use directory prefixes to show ownership:
 
 - `enterprise-scan-templates` for read-only Cloud template design and plugin selection
+- `enterprise-setup` for simulated OAuth configuration and sign-in
 - `enterprise-targets-*` for `promptfoo-enterprise-target` (read-only Codex eval,
   see `test/agentSkills/AGENTS.md` for isolated setup)
 - `evals-*` for `promptfoo-evals`

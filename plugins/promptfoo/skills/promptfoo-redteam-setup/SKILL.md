@@ -105,7 +105,8 @@ citations, commands and budgets out of the application description.
   plugin, strategy and budget guidance. Keep the shared target unchanged during
   template design unless the user also requested a target edit.
 - **YAML.** Use the discovery guide to combine the full description into
-  `redteam.purpose` in the same config as the connection. Put attack
+  `redteam.purpose` in the same config as the connection. Include the supplied
+  example IDs with each owner and expected access in the purpose. Put attack
   directions in plugin `config.modifiers.testGenerationInstructions` and
   verdict exceptions in `graderGuidance`.
 

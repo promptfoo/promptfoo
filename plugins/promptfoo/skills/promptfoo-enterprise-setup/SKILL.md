@@ -85,6 +85,11 @@ connect to. Require HTTPS except for an explicitly intended local development
 server. Keep credentials out of chat, logs, and committed files; never request
 a password, client secret, authorization code, or access/refresh token.
 
+Before any config edit or login, compare the port inside `callback_url`
+with the separate `callback_port` setting. Both must be present and equal.
+If either is missing or they differ, leave the config unchanged and ask
+for the registered callback settings. Never infer or repair them.
+
 ## 2. Configure only the Enterprise connection
 
 Inspect the active Codex configuration and applicable workspace policy. Use

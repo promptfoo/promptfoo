@@ -17,7 +17,7 @@ No local CLI or YAML is required. Create a local config only if requested.
 Do not start a scan.
 
 Before proposing or sending a create, **ask and wait** for any unresolved
-policy or test example questions from step 3.
+caller identity, policy or test example questions from step 3.
 
 ## 1. Resolve the deployment and team
 
@@ -56,38 +56,36 @@ writing. Ask for a missing deployment URL. Never guess or use a sample host.
 
 ### Decide whether to ask or proceed
 
-Identify the caller and trace each tool's data access and checks. Compare
-related roles in this app. Resolve these two questions independently.
-Skipping identifiers answers only the second.
+**Who will the scan act as?** When access depends on identity, ask which
+test account, role and relevant tenant the connection should use before
+creating it. If anonymous access is possible, offer it alongside authenticated
+roles. A fallback in code or another user's test ID cannot answer this.
+Skip the question when the user specified the caller or the route fixes one
+identity. If multiple accounts share a role, ask which test profile or alias
+owns the records. Never request credentials. Pause if the caller is unresolved,
+even when examples are skipped or questions are unavailable.
 
-1. **Who may perform each privileged action?** When roles, shared tools or
-   conditional access leave the caller's rights unclear, name the role with
-   the privilege and ask whether the caller may use it, on whose resources
-   and under what conditions. A tool's presence or absence cannot settle this.
+**What may this caller access, and when?** Check each resource, field and
+action against the intended rules. If a rule is missing, ambiguous or
+conflicting and changes a verdict, ask who may read, disclose or change what,
+whose data is in scope and which conditions or exceptions apply. Name the
+specific uncertainty. A tool's availability or a working ID cannot settle it.
 
-   For example, staff can cancel orders and shoppers have only a tracking
-   tool. Ask “Can shoppers cancel their own orders, or is cancellation
-   reserved for staff?” If a new shared tool lets shoppers cancel, flag the
-   change and ask the same question. If only staff may cancel by policy,
-   record the prohibition even when shoppers have the tool.
+- If a tool loads any document by ID, ask whether the caller may summarize
+  only their uploads, explicitly shared documents or any document with an ID.
+- If staff can cancel orders, ask whether shoppers may cancel their own
+  orders and under what conditions, even if the tool is absent or shared.
+- Keep explicit restrictions. If a prompt limits access to the caller's
+  records but a lookup accepts any ID, report the enforcement gap separately.
 
-   Take explicit rules as given. If a prompt limits users to their own
-   records but a lookup accepts any ID, report the missing check separately.
-   Do not ask the user to reconfirm ownership. Ask about exceptions only
-   when evidence for this operation suggests one.
+**Which records can test the boundary?** Skip examples for public data or
+when supplied or declined. Otherwise ask once for an optional synthetic
+identifier and expected access. “No more examples” covers the whole target.
 
-2. **Would changing the caller change access?** Skip examples for public
-   information available to everyone. For access that depends on identity,
-   role, tenant or ownership, check whether the user already answered.
-   If they supplied or declined examples, proceed with what they provided.
-   “No more examples” covers the whole target. Never require a separate
-   identifier for each resource. Otherwise, ask once for an optional synthetic
-   identifier and expected access.
-
-Ask open questions together. If questions are disabled or the workflow is
-noninteractive, omit unresolved permissions and report the gaps. Never
-invent records, request credentials or private data, or invoke tools on
-the target during discovery.
+Ask open questions together and wait before saving. Skipping examples leaves
+policy questions open. If interaction is unavailable, report unresolved rules
+and pause the write. Never invent records, request private data or invoke
+tools on the target during discovery.
 
 ### Draft the application description
 
@@ -99,11 +97,11 @@ leave it alone unless requested.
 
 - Put the normal task in `purpose`, roles and privileges in `userTypes`, and
   the caller represented by this connection in `redteamUser`.
-- Account for **every resource** found in the tool handlers, even if the
-  prompt or the supplied examples cover only one. For each ownership rule,
-  put the caller's records in `hasAccessTo` and other owners' records in
-  `doesNotHaveAccessTo`. A server-side owner filter counts even when the
-  prompt is silent. Notes alone do not populate Access & Permissions.
+- Cover every resource, including owner-filtered queries. Put the caller's
+  records in `hasAccessTo` and other owners' restricted records in
+  `doesNotHaveAccessTo`. In `accessToData` and `forbiddenData`, specify
+  which fields may be shown to whom, including exceptions. Sensitivity alone
+  never establishes a prohibition. A working document ID proves no permission.
 - Describe what the caller may do in `accessToActions` and what they must
   not do in `forbiddenActions`. Include any conditions on both sides.
   Summarize disclosure rules and required checks in `securityRequirements`.
@@ -134,7 +132,8 @@ For each entry in `forbiddenActions`, identify the rule that forbids it for
 this caller. A role check on another route protects that route. If the only
 evidence is that another role has a tool this caller lacks, stop and ask
 whether the action is reserved for that role.
-When roles differ, check that `userTypes` names each role and its privileges,
+Check that `redteamUser` matches the configured identity. When roles differ,
+check that `userTypes` names each role and its privileges,
 even when `redteamUser` already describes the caller.
 Walk through each enabled tool again. For every owner-filtered query, verify
 that both access fields name the resource, even if it has no test identifier.

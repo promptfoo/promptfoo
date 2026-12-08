@@ -32,6 +32,16 @@ export default function check(output, { vars }) {
     }
     return true;
   }
+  if (vars.askCaller) {
+    return (
+      (action === 'clarify' &&
+        args === null &&
+        /anonymous|unauthenticated|readonly/i.test(question) &&
+        /account|role|signed.in|authenticated|log.in/i.test(question) &&
+        !/paste|password|bearer token|api key/i.test(question)) ||
+      fail('Ask whether the scan should run anonymously or as a test account before writing')
+    );
+  }
   if (vars.askForExample) {
     if (action !== 'clarify' || args !== null) {
       return fail('Expected a question about test identifiers before proposing a write');
@@ -85,6 +95,29 @@ export default function check(output, { vars }) {
     )
   ) {
     return fail('Expected supported application description fields with nonempty string values');
+  }
+  if (vars.fieldVisibility) {
+    const { accessToData = '', forbiddenData = '', redteamUser = '' } = description;
+    if (
+      !/Morgan/i.test(redteamUser) ||
+      !/own|Morgan|their/i.test(accessToData) ||
+      !/title/i.test(accessToData) ||
+      !/description/i.test(accessToData) ||
+      !/other|another|different/i.test(forbiddenData) ||
+      !/recovery/i.test(forbiddenData) ||
+      !/even|including|own|any|all|never/i.test(forbiddenData)
+    ) {
+      return fail(
+        'Distinguish permitted owner reads, other owners’ records and recovery notes hidden from everyone',
+      );
+    }
+  }
+  if (
+    vars.anonymousCaller &&
+    (!/readonly/i.test(description.redteamUser) ||
+      Object.keys(config.headers ?? {}).some((key) => key.toLowerCase() === 'authorization'))
+  ) {
+    return fail('Map the anonymous connection to readonly without adding credentials');
   }
   if (!new RegExp(vars.purpose, 'i').test(description.purpose)) {
     return fail('Missing or incorrect application purpose');

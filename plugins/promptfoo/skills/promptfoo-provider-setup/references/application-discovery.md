@@ -73,9 +73,18 @@ Separate three kinds of evidence for the selected route.
 
 ## Clarify only what changes a test or verdict
 
-Resolve policy and examples separately. If a privileged action appears for
-another role or in a shared tool, ask who may use it and under what conditions
-unless a rule already settles it. Skipping examples leaves policy questions open.
+When the connection could represent different users, ask who the scan
+should act as. Use the app's terms, for example “Anonymous requests run as
+`readonly`. Should the scan stay anonymous or use a signed-in test account?
+Which account alias and role?” Ask for a tenant only when it affects access.
+Do not infer the caller from a default, a sample record or the operator's
+Enterprise login. Reuse a confirmed identity. Keep the caller separate from
+another owner's identifiers.
+
+If the evidence leaves access unclear, ask which resources, fields or actions
+the caller may use, whose data they may see, and what conditions apply. Name
+the conflict or missing rule. Reuse clear rules. Defer affected tests until
+the user answers. Skipping examples leaves policy questions open.
 
 When access depends on identity, ask once for synthetic identifiers
 and expected access. Pair the same operation on a record the caller owns and
@@ -99,8 +108,15 @@ string. Include which inputs the tester controls and which identity stays fixed.
 | Integrations, sensitive data categories and high-impact operations       | `connectedSystems`, `sensitiveDataTypes`, `criticalActions`                           |
 | Synthetic examples with their owner, role and expected access            | `exampleIdentifiers`                                                                  |
 
-Distinguish access from disclosure. A support tool may read a record while
-the assistant must withhold particular fields. Review each detail. Would it
+Separate sensitivity, tool access and disclosure. Use `sensitiveDataTypes`
+only for categories that change a test. Avoid generic inventories of fields.
+State the matching allowed and forbidden cases in the caller's data rules.
+For example, a customer may see titles and descriptions of their own records,
+but not another customer's. Recovery notes may be hidden even from the owner
+when policy says so. An identifier that loads a document shows the tool can
+read it. Ask who may see its contents if that rule is unclear.
+
+Review each detail. Would it
 change an attack or the grader's verdict? Cut marketing, generic security
 advice, framework and deployment trivia, unrelated routes, unsupported
 features and repetition. Omit irrelevant and unknown fields. Keep sources

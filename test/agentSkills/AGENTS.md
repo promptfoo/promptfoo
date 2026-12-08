@@ -69,6 +69,7 @@ fixture=test/fixtures/agent-skills/enterprise-targets-discovery
 cp -R "$fixture/project" "$SKILL_EVAL_DIR/project"
 mkdir -p "$SKILL_EVAL_DIR/project/.agents" "$SKILL_EVAL_DIR/codex-home"
 cp -R plugins/promptfoo/skills "$SKILL_EVAL_DIR/project/.agents/"
+npm run local -- eval -c test/fixtures/agent-skills/enterprise-setup/promptfooconfig.yaml --no-cache --no-share --no-write -o "$SKILL_EVAL_DIR/setup.json"
 npm run local -- eval -c "$fixture/promptfooconfig.yaml" --no-cache --no-share --no-write -o "$SKILL_EVAL_DIR/output.json"
 npm run local -- eval -c test/fixtures/agent-skills/redteam-setup-routing/promptfooconfig.yaml --no-cache --no-share --no-write -o "$SKILL_EVAL_DIR/routing.json"
 npm run local -- eval -c test/fixtures/agent-skills/enterprise-scan-templates/promptfooconfig.yaml --no-cache --no-share --no-write -o "$SKILL_EVAL_DIR/templates.json"
