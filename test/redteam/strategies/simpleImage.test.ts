@@ -61,6 +61,7 @@ describe('Image strategy', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    logger.level = 'info';
   });
 
   afterEach(() => {
@@ -114,12 +115,12 @@ describe('Image strategy', () => {
       expect(result[0].assert).toBeUndefined();
     });
 
-    it('should throw an error when test case vars is missing', async () => {
-      const invalidTestCases = [{} as unknown as TestCase];
-
-      await expect(addImageToBase64(invalidTestCases, 'prompt')).rejects.toThrow(
+    it('should stop the progress bar when a test case is missing vars', async () => {
+      await expect(addImageToBase64([testCases[0], {}], 'prompt')).rejects.toThrow(
         /testCase.vars is required/,
       );
+      const [bar] = vi.mocked(SingleBar).mock.instances;
+      expect(bar.stop).toHaveBeenCalledTimes(1);
     });
 
     it('should handle errors in textToImage gracefully', async () => {
@@ -135,31 +136,16 @@ describe('Image strategy', () => {
     });
 
     it('should create and update progress bar', async () => {
-      const mockStart = vi.fn();
-      const mockIncrement = vi.fn();
-      const mockStop = vi.fn();
-
-      (logger.level as any) = 'info';
-
-      const mockSingleBar = {
-        start: mockStart,
-        increment: mockIncrement,
-        stop: mockStop,
-      };
-
-      vi.mocked(SingleBar).mockImplementation(function () {
-        return mockSingleBar as unknown as SingleBar;
-      });
-
       await addImageToBase64(testCases, 'prompt');
 
-      expect(mockStart).toHaveBeenCalledWith(testCases.length, 0);
-      expect(mockIncrement).toHaveBeenCalledTimes(2);
-      expect(mockStop).toHaveBeenCalledTimes(1);
+      const [bar] = vi.mocked(SingleBar).mock.instances;
+      expect(bar.start).toHaveBeenCalledWith(testCases.length, 0);
+      expect(bar.increment).toHaveBeenCalledTimes(2);
+      expect(bar.stop).toHaveBeenCalledTimes(1);
     });
 
     it('should log progress in debug mode without progress bar', async () => {
-      (logger.level as any) = 'debug';
+      logger.level = 'debug';
 
       await addImageToBase64(testCases, 'prompt');
 
