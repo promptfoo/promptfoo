@@ -568,6 +568,39 @@ describe('evaluatorHelpers', () => {
       expect(rendered).toBe('Attack: file://data/secret.txt');
     });
 
+    it('should not carry standings onto a freshly rebuilt transform template', async () => {
+      // A transform may intentionally rebuild `data` for the next turn with a
+      // new template. The old standing on `data.attack` must not freeze the new
+      // placeholder, or the rebuilt template would stay unresolved.
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const vars: Record<string, VarValue> = {
+        payload: 'file://data/secret.txt',
+        data: { attack: '{{ payload }}' },
+      };
+
+      const first = resolveVariables(vars, ['payload']);
+      // Rebuilt by the transform: a fresh container holding a fresh template.
+      const rebuilt: Record<string, VarValue> = { data: { attack: '{{ payload }}' } };
+      copySettledLeaves(first, rebuilt);
+
+      // The rebuilt leaf has no standing of its own, so its placeholder still
+      // resolves instead of being frozen by the old standing.
+      const rendered = await renderPrompt(toPrompt('Attack: {{ data.attack }}'), rebuilt, {});
+      expect(rendered).toBe('Attack: {{ payload }}');
+    });
+
+    it('should walk a sparse array without throwing on holes', () => {
+      // A hole in a sparse array has no element; the walker must skip it instead
+      // of destructuring `undefined` as a child tuple.
+      const sparse: VarValue[] = [undefined, '{{ name }}'];
+      delete sparse[2];
+      sparse.push(undefined);
+      const variables: Record<string, VarValue> = { name: 'John', sparse };
+      const result = resolveVariables(variables);
+      expect((result.sparse as VarValue[])[1]).toBe('John');
+    });
+
     it('should keep aliased conversation history opaque', async () => {
       // `transformVars` can hand the history back under a new name
       // (`history: vars._conversation`). Skipping the reserved key only protects

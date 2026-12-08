@@ -269,6 +269,12 @@ export async function runRedteamConversation({
   for (let i = 0; i < numIterations; i++) {
     logger.debug(`[Iterative] Starting iteration ${i + 1}/${numIterations}`);
 
+    // Standings are keyed by container identity. An in-place transform replaces a
+    // container inside `originalVars`, so snapshot the standings-bearing map
+    // before the transform runs; copying the post-transform map loses the
+    // standings on the replacement.
+    const settledSnapshot: Record<string, VarValue> = { ...originalVars };
+
     // Use the shared utility function to create iteration context
     const iterationContext = await createIterationContext({
       originalVars,
@@ -286,9 +292,9 @@ export async function runRedteamConversation({
       // The transform also replaces the entry in `originalVars`, which the next
       // iteration reads; without this its registers stay untagged from here on.
       carryRuntimeVars(registerKeys, originalVars);
-      // Standings are keyed by container identity, so a JSON copy of the same
-      // variables carries none of them.
-      copySettledLeaves(originalVars, iterationContext.vars);
+      // Re-apply standings from the pre-transform snapshot: a JSON copy or an
+      // in-place replacement loses identity-keyed metadata.
+      copySettledLeaves(settledSnapshot, iterationContext.vars);
     }
 
     const iterationVars = iterationContext?.vars || {};

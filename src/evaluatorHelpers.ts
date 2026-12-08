@@ -252,10 +252,11 @@ export function resolveVariables(
     const cached = resolvedSubtrees.get(container);
     if (cached) {
       // A subtree shared by several positions resolves the same way in each, and
-      // a hit means nothing descends into it again this pass — so its leaves need
-      // no entries of their own. Re-listing them under every alias path is what
-      // made the standings exponential in the nesting depth: `[v, v]` repeated
-      // twenty-one times holds 22 containers but two million paths.
+      // a hit means nothing descends into it again this pass. The cached
+      // standings are kept on the container itself (`settledLeaves`), so the
+      // reused subtree stays opaque through an alias without re-listing every
+      // settled leaf under each alias path — which is what made the standings
+      // exponential in the nesting depth.
       return { ...cached, settled: [] };
     }
     active.add(container);
@@ -772,9 +773,22 @@ function copySettledLeavesFrom(
   }
   targets.add(target);
 
-  const settled = settledLeaves.get(source);
-  if (settled && settled.size > 0) {
-    settledLeaves.set(target, new Set(settled));
+  // A transform may intentionally recreate the container for the next turn.
+  // Only carry the standing when the destination leaf still holds the original
+  // value: a fresh template must stay resolvable instead of being frozen by an
+  // older settled path.
+  const unchanged = Array.isArray(from)
+    ? from.every((item, index) => item === (to as VarValue[])[index])
+    : Object.keys(from as Record<string, VarValue>).every(
+        (key) =>
+          Object.prototype.hasOwnProperty.call(to, key) &&
+          (from as Record<string, VarValue>)[key] === (to as Record<string, VarValue>)[key],
+      );
+  if (unchanged) {
+    const settled = settledLeaves.get(source);
+    if (settled && settled.size > 0) {
+      settledLeaves.set(target, new Set(settled));
+    }
   }
 
   if (Array.isArray(from) || Array.isArray(to)) {
@@ -865,7 +879,14 @@ function scanNestedReferences(
   // A container reused under a new parent carries its own standings with it.
   const view = settledBelow(settled, value, relPath);
   const children: [string | number, VarValue][] = Array.isArray(value)
-    ? (value as VarValue[]).map((item, index) => [index, item])
+    ? (value as VarValue[]).reduce<[number, VarValue][]>((entries, item, index) => {
+        // A sparse array has a hole where `item` is `undefined`; skipping the
+        // hole keeps the child tuple from being destructured as `undefined`.
+        if (item !== undefined) {
+          entries.push([index, item]);
+        }
+        return entries;
+      }, [])
     : Object.entries(value as Record<string, VarValue>)
         .filter(([key]) => key !== '_conversation')
         .map(([key, item]) => [key, item]);
