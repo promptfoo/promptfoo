@@ -13,20 +13,6 @@ export const createProxyAgentFactory = (): MockModuleFactory => async (importOri
   };
 };
 
-export const createFsModuleFactory =
-  (fsMocks: Record<string, unknown>): MockModuleFactory =>
-  async (importOriginal) => {
-    const actual = await importOriginal<typeof import('fs')>();
-    return {
-      ...actual,
-      default: {
-        ...actual,
-        ...fsMocks,
-      },
-      ...fsMocks,
-    };
-  };
-
 export const createFileUtilitiesFactory = (): MockModuleFactory => async (importOriginal) => {
   return {
     ...(await importOriginal()),
@@ -75,20 +61,6 @@ export const createBedrockCacheFactory =
     };
   };
 
-export const createFsPromiseOverlayFactory =
-  (fsPromiseMocks: Record<string, unknown>): MockModuleFactory =>
-  async (importOriginal) => {
-    const actual = await importOriginal<typeof import('fs/promises')>();
-    return {
-      ...actual,
-      default: {
-        ...actual,
-        ...fsPromiseMocks,
-      },
-      ...fsPromiseMocks,
-    };
-  };
-
 export const createExecFileFactory =
   (mockExecFile: Mock): MockModuleFactory =>
   async (importOriginal) => {
@@ -103,30 +75,11 @@ export const createExecFileFactory =
     };
   };
 
-export const createRequestLoggerFactory = (): MockModuleFactory => () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-  logRequestResponse: vi.fn(),
-});
-
 export const createLocalGenerationFactory = (): MockModuleFactory => async (importOriginal) => {
   return {
     ...(await importOriginal()),
     shouldGenerateRemote: vi.fn().mockReturnValue(false),
     neverGenerateRemote: vi.fn().mockReturnValue(false),
     getRemoteGenerationUrl: vi.fn().mockReturnValue('http://test-url'),
-  };
-};
-
-export const createOpenAiCacheFactory = (): MockModuleFactory => async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-    enableCache: vi.fn(),
-    disableCache: vi.fn(),
   };
 };

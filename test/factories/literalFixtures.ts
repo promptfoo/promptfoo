@@ -24,26 +24,6 @@ export const createApiKeyOptions = (apiKey = 'test-key') => ({
   config: { apiKey },
 });
 
-export const createJsonPromptContext = () => ({
-  prompt: {
-    config: {
-      response_format: { type: 'json_object' as const },
-    },
-    label: 'test prompt',
-    raw: 'test prompt',
-  },
-  vars: {},
-});
-
-export const createRequiredTestSchema = () => ({
-  type: 'object' as const,
-  properties: {
-    test: { type: 'string' as const },
-  },
-  required: ['test'],
-  additionalProperties: false as const,
-});
-
 export const createMcpServerOptions = (command = 'npm', args = 'start') => ({
   enabled: true,
   server: createMcpServerConfig(command, args),
@@ -60,13 +40,6 @@ export const createChatCompletion = (
     total_tokens,
     prompt_tokens,
     completion_tokens,
-  },
-});
-
-export const createAzureApiOptions = () => ({
-  config: {
-    apiHost: 'test.azure.com',
-    apiKey: 'test-key',
   },
 });
 
@@ -95,31 +68,12 @@ export const createGetOptions = () => ({
   },
 });
 
-export const createPassingGrade = (score = 0.8, reason = 'test reason') => ({
-  pass: true,
-  score,
-  reason,
-});
-
 export const createAnthropicEnvOptions = () => ({
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
 });
 
-export const createTemperatureOptions = () => ({
-  config: { temperature: 0.7 },
-});
-
-export const createLocationProperties = () => ({
-  location: { type: 'string' },
-});
-
 export const createTestOutput = (output = 'Test output') => ({
   output,
-});
-
-export const createStringAssertion = <TType extends string>(type: TType, value: string) => ({
-  type,
-  value,
 });
 
 export const createResponseMessage = (text: string) => ({
@@ -131,39 +85,6 @@ export const createResponseMessage = (text: string) => ({
       text,
     },
   ],
-});
-
-export const createSingleAssertionTest = <TType extends string>(type: TType, value: string) => ({
-  assert: [createStringAssertion(type, value)],
-});
-
-export const createVideoRequest = (
-  provider = 'azure',
-  prompt = 'A cat playing piano',
-  model = 'sora',
-  seconds = 5,
-) => ({
-  provider,
-  prompt,
-  model,
-  size: '1280x720',
-  seconds,
-});
-
-export const createToolCall = (
-  name = 'getCurrentTemperature',
-  argumentsValue = '{"location": "San Francisco, CA"}',
-) => ({
-  id: 'call_123',
-  type: 'function' as const,
-  function: {
-    name,
-    arguments: argumentsValue,
-  },
-});
-
-export const createTypeConfig = <TType extends string>(type: TType) => ({
-  type,
 });
 
 export const createDebugContextFixture = (raw: string, label: string) => ({
@@ -185,11 +106,6 @@ export const createTextParts = (text: string, role: string) => ({
 export const createChatMessage = (role: string, content: string) => ({
   role,
   content,
-});
-
-export const createInputOutputUsage = (input_tokens: number, output_tokens: number) => ({
-  input_tokens,
-  output_tokens,
 });
 
 export const createMcpServerConfig = (command = 'npm', arg = 'start') => ({

@@ -535,7 +535,8 @@ it('commits the winning comparison through the supplied store', async () => {
   ]);
 });
 
-it('streams the saved row through the runtime before closing its writer', async () => {
+it.each([false, true])('streams the row before closing its writer (resume: %s)', async (resume) => {
+  cliState.resume = resume;
   const { writer, record, run, createResultWriters } = streaming();
   writer.write.mockImplementation(async () => {
     expect(record.results).toMatchObject([{ response: { output: 'original' } }]);
@@ -543,7 +544,7 @@ it('streams the saved row through the runtime before closing its writer', async 
   });
 
   await run();
-  expect(createResultWriters).toHaveBeenCalledWith('results.jsonl', { append: false });
+  expect(createResultWriters).toHaveBeenCalledWith('results.jsonl', { append: resume });
   expect(writer.write).toHaveBeenCalledOnce();
   expect(writer.write.mock.calls[0][0].response.output).toBe('original');
   expect(writer.close).toHaveBeenCalledOnce();

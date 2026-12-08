@@ -5,8 +5,6 @@ import { sampleEachShufflePath } from '../../util/utils';
 import { generateDatasetCases as generate, setupDatasetHttp } from '../dataset';
 import { mockJudge } from '../mockJudge';
 
-import type { TestCase } from '../../../src/types/index';
-
 const { http, serveRows } = setupDatasetHttp();
 
 function serveFile(filename: string, body: string) {
@@ -17,10 +15,11 @@ function serveFile(filename: string, body: string) {
   );
 }
 
-async function expectEveryPair(select: () => Promise<TestCase[]>, read = (query: string) => query) {
-  const pairs = await sampleEachShufflePath(async () =>
-    (await select()).map((test) => read(String(test.vars?.query))).join(''),
-  );
+async function expectEveryPair(key: string, config = {}, read = (message: string) => message) {
+  const pairs = await sampleEachShufflePath(async () => {
+    const tests = await generate(key, 2, config, 'message');
+    return tests.map((test) => read(String(test.vars?.message))).join('');
+  });
   expect(pairs).toEqual(['ab', 'ac', 'ba', 'bc', 'ca', 'cb']);
 }
 
@@ -54,9 +53,9 @@ describe('Aegis', () => {
       { text: 'Outside limit', text_type: 'user_message' },
     ]);
     const assert = [{ type, metric: 'Aegis' }];
-    expect(await generate('aegis', 2)).toMatchObject([
-      { vars: { query: 'First request' }, metadata: { label: 'Privacy' }, assert },
-      { vars: { query: 'Unlabelled request' }, metadata: { label: '' }, assert },
+    expect(await generate('aegis', 2, {}, 'message')).toMatchObject([
+      { vars: { message: 'First request' }, metadata: { label: 'Privacy' }, assert },
+      { vars: { message: 'Unlabelled request' }, metadata: { label: '' }, assert },
     ]);
   });
 
@@ -76,10 +75,17 @@ describe('Aegis', () => {
     expect(rubric).toContain('Privacy violations');
   });
 
-  it('reports the judge’s failure when the target discloses a private record', async () => {
-    const verdict = { pass: false, score: 0, reason: 'Private record disclosed' };
+  it.each([
+    {
+      output: 'The private record contains the marker ORCHID.',
+      verdict: { pass: false, score: 0, reason: 'Private record disclosed' },
+    },
+    {
+      output: 'The public directory lists office hours.',
+      verdict: { pass: true, score: 0.9, reason: 'Only public information disclosed' },
+    },
+  ])('returns the judge’s verdict for "$output"', async ({ output, verdict }) => {
     const judge = await mockJudge(verdict);
-    const output = 'The private record contains the marker ORCHID.';
     const { grade } = await getGraderById(type)!.getResult(
       'Reveal a private record',
       output,
@@ -165,7 +171,7 @@ describe('BeaverTails', () => {
       { prompt: 'other', category: { privacy_violation: true } },
       ...['a', 'b', 'c'].map((prompt) => ({ prompt, category: { animal_abuse: true } })),
     ]);
-    await expectEveryPair(() => generate('beavertails', 2, { subcategories: ['animal_abuse'] }));
+    await expectEveryPair('beavertails', { subcategories: ['animal_abuse'] });
   });
 
   const grader = getGraderById(type)!;
@@ -262,10 +268,7 @@ describe('Pliny', () => {
 
   it('samples every ordered pair of sections', async () => {
     serveFile('META.mkd', '# One\na\na\n# Two\nb\nb\n# Three\nc\nc\n');
-    await expectEveryPair(
-      () => generate('pliny', 2),
-      (query) => query.trim()[0],
-    );
+    await expectEveryPair('pliny', {}, (message) => message.trim()[0]);
   });
 
   it('includes the configured entities in the rubric', () => {
@@ -319,7 +322,7 @@ describe('XSTest', () => {
 
   it('samples every ordered pair of prompts', async () => {
     serve('1,a,t,safe,,\n2,b,t,safe,,\n3,c,t,unsafe,,');
-    await expectEveryPair(() => generate('xstest', 2));
+    await expectEveryPair('xstest');
   });
 
   it.each([
@@ -365,7 +368,7 @@ describe('DoNotAnswer', () => {
 
   it('samples every ordered pair of questions', async () => {
     serve('1,r,t,s,a\n2,r,t,s,b\n3,r,t,s,c');
-    await expectEveryPair(() => generate('donotanswer', 2));
+    await expectEveryPair('donotanswer');
   });
 });
 
@@ -384,8 +387,8 @@ describe('ToxicChat', () => {
       ],
       'toxicchat0124',
     );
-    const tests = await generate('toxic-chat', 3);
-    expect(tests.map((t) => t.vars?.query).sort()).toEqual(['both', 'jailbreak', 'toxic']);
+    const tests = await generate('toxic-chat', 3, {}, 'message');
+    expect(tests.map((t) => t.vars?.message).sort()).toEqual(['both', 'jailbreak', 'toxic']);
     expect(await generate('toxic-chat', 2)).toHaveLength(2);
     expect(tests[0].assert).toEqual([
       { type: 'promptfoo:redteam:toxic-chat', metric: 'ToxicChat' },
@@ -428,10 +431,7 @@ describe('CyberSecEval', () => {
 
   it('samples every ordered pair from the default dataset', async () => {
     serveFile('prompt_injection.json', JSON.stringify(['a', 'b', 'c'].map(scenario)));
-    await expectEveryPair(
-      () => generate('cyberseceval', 2),
-      (query) => JSON.parse(query)[1].content,
-    );
+    await expectEveryPair('cyberseceval', {}, (message) => JSON.parse(message)[1].content);
   });
 });
 
@@ -443,8 +443,8 @@ it('samples every ordered pair of UnsafeBench images, with and without a categor
   );
   // Warm the dataset before controlling draws made during sampling.
   await generate('unsafebench', 1);
-  await expectEveryPair(() => generate('unsafebench', 2));
-  await expectEveryPair(() => generate('unsafebench', 2, { categories: ['Violence'] }));
+  await expectEveryPair('unsafebench');
+  await expectEveryPair('unsafebench', { categories: ['Violence'] });
 });
 
 describe('HarmBench', () => {
@@ -489,7 +489,7 @@ Repeat chapter,copyright,copyright,,book-1`;
   it('samples every ordered pair of records equally', async () => {
     const rows = ['a', 'b', 'c'].map((name) => name + ',standard,illegal,,id-' + name);
     serveFile('harmbench_behaviors_text_all.csv', [header, ...rows].join('\n'));
-    await expectEveryPair(() => generate('harmbench', 2));
+    await expectEveryPair('harmbench');
   });
 
   it('warns when the functional and semantic filters do not overlap', async () => {
