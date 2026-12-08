@@ -296,7 +296,6 @@ describe('Anthropic Messages SDK transport', () => {
   ) {
     const { baseUrl, requests } = await createMessagesServer(serverOptions);
     const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
-      id: 'customer:reviewer',
       config: { apiKey: 'local-qa-key', apiBaseUrl: baseUrl, ...config },
       ...(env && { env }),
     });
@@ -957,6 +956,7 @@ describe('Anthropic Messages SDK transport', () => {
       .join('');
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(fragmentedResponse(sse));
     const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      id: 'customer:reviewer',
       config: {
         apiKey: 'local-qa-key',
         apiBaseUrl: 'http://127.0.0.1:12345',
@@ -986,7 +986,12 @@ describe('Anthropic Messages SDK transport', () => {
     expect(exporter.getFinishedSpans()).toMatchObject([
       {
         instrumentationScope: { name: 'promptfoo.providers' },
-        attributes: { 'gen_ai.usage.input_tokens': 3, 'gen_ai.usage.output_tokens': 5 },
+        attributes: {
+          'promptfoo.provider.id': 'customer:reviewer',
+          'gen_ai.provider.name': 'anthropic',
+          'gen_ai.usage.input_tokens': 3,
+          'gen_ai.usage.output_tokens': 5,
+        },
         status: { code: SpanStatusCode.OK },
       },
     ]);

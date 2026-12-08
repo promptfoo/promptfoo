@@ -36,6 +36,16 @@ function reply(response: WireMessage) {
 }
 const request = () => send.mock.lastCall![0];
 
+function expectGradingTool(body: { tool_choice: unknown; tools: unknown }) {
+  expect(body.tool_choice).toEqual({ type: 'tool', name: 'grade_output' });
+  expect(body.tools).toMatchObject([
+    {
+      name: 'grade_output',
+      input_schema: { required: expect.arrayContaining(['pass', 'score', 'reason']) },
+    },
+  ]);
+}
+
 it.each([
   ['unscoped', undefined, undefined],
   ['overlapping', undefined, undefined],
@@ -88,6 +98,9 @@ it.each([
         expect(request().headers.get('x-api-key')).toBe(key);
         const body = await request().json();
         expect(body.model).toBe(model);
+        if (rubric) {
+          expectGradingTool(body);
+        }
         if (role === 'webSearchProvider') {
           expect(body.tools).toContainEqual(expect.objectContaining({ name: 'web_search' }));
         }
@@ -96,32 +109,25 @@ it.each([
   },
 );
 
-it('extracts a forced grade beside thinking and redacted blocks when thinking is visible', async () => {
-  const p = new AnthropicLlmRubricProvider(model, {
-    config: { apiKey: 'test-key', showThinking: true },
+it.each([
+  { stream: false },
+  { stream: true },
+  { stream: false, showThinking: true },
+  { stream: true, showThinking: true },
+])('parses a grade beside thinking and redacted blocks with %j', async (options) => {
+  const provider = new AnthropicLlmRubricProvider(model, {
+    config: { apiKey: 'test-key', ...options },
   });
-  reply({
-    ...graded,
-    model: 'claude-sonnet-5-served',
-  });
-  expect(await p.callApi('Grade this output')).toMatchObject({
+  const served = { ...graded, model: 'claude-sonnet-5-served' };
+  send.mockResolvedValueOnce(options.stream ? streamed(served) : Response.json(served));
+  expect(await provider.callApi('Grade this output')).toMatchObject({
     output: grade,
     tokenUsage: { prompt: 10, completion: 5, total: 15 },
     cost: expect.any(Number),
-    metadata: {
-      model: 'claude-sonnet-5-served',
-    },
+    metadata: { model: served.model },
   });
-  expect(await request().json()).toMatchObject({
-    model,
-    tool_choice: { type: 'tool', name: 'grade_output' },
-    tools: [
-      {
-        name: 'grade_output',
-        input_schema: { required: expect.arrayContaining(['pass', 'score', 'reason']) },
-      },
-    ],
-  });
+  expect(send).toHaveBeenCalledOnce();
+  expectGradingTool(await request().json());
 });
 
 it.each([
