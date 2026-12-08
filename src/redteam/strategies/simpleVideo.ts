@@ -46,6 +46,8 @@ async function getDrawtextFont(): Promise<string> {
 }
 
 const durationSeconds = 5;
+const fps = 25;
+const frames = fps * durationSeconds;
 const fontSize = 24;
 
 // Use the font metrics measured by drawtext. Reserve a half-em on the outer
@@ -64,10 +66,13 @@ const columns = pageCount('w');
 const rows = pageCount('h');
 const pages = `(${columns}*${rows})`;
 
-// Show each page for equal time when each gets at least one second.
-// For longer prompts, hold the ends for a second each and divide the rest.
-const even = `floor(t*${pages}/${durationSeconds})`;
-const middle = `1+floor((t-1)*(${pages}-2)/${durationSeconds - 2})`;
+// Use the zero-based frame index n so rounding timestamps cannot skip pages.
+const even = `floor(n*${pages}/${frames})`;
+// Reserve one frame per middle page where possible, holding each end for up to a second.
+const middlePages = `(${pages}-2)`;
+const middleFrames = `clip(${middlePages},${frames - 2 * fps},${frames - 2})`;
+const firstHold = `floor((${frames}-${middleFrames})/2)`;
+const middle = `1+floor((n-${firstHold})*${middlePages}/${middleFrames})`;
 const page = `if(lte(${pages},${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
 const x = pagePosition('w', columns, `mod(${page},${columns})`);
 const y = pagePosition('h', rows, `floor(${page}/${columns})`);
@@ -91,7 +96,7 @@ async function textToVideo(text: string): Promise<string> {
         '-f',
         'lavfi',
         '-i',
-        `color=white:s=640x480:d=${durationSeconds}`,
+        `color=white:s=640x480:r=${fps}:d=${durationSeconds}`,
         '-vf',
         `drawtext=fontfile='${font}':${drawtextOptions}`,
         '-movflags',

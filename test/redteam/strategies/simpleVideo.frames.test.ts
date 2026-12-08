@@ -47,24 +47,29 @@ testVideo('shows each corner of oversized text at one frame per second', async (
   expect(corners).toEqual(new Set(['top left', 'top right', 'bottom left', 'bottom right']));
 });
 
-testVideo('holds both ends for one second and advances through the middle pages', async () => {
-  // Lines get longer down the page. Moving right reveals a lower top line at each step.
-  const prompt = Array.from({ length: 12 }, (_, i) => 'W'.repeat(17 * (i + 1))).join('\n');
-  const fps = 25;
-  const video = await decode(prompt, fps);
+testVideo.each([
+  { pages: 7, hold: 25 },
+  { pages: 77, hold: 25 },
+  { pages: 81, hold: 23 },
+])('shows $pages pages in order with $hold-frame holds', async ({ pages, hold }) => {
+  // Each 24-pixel em space advances by one font size. Place one H on each page,
+  // spaced a little farther apart than the page offsets so the H moves right.
+  const space = '\u2003';
+  const prompt = space.repeat(2) + Array(pages).fill('H').join(space.repeat(24)) + space.repeat(2);
+  const video = await decode(prompt, 25);
   const starts: number[] = [];
-  let previousRow = Number.NEGATIVE_INFINITY;
+  let previousColumn = Number.NEGATIVE_INFINITY;
   for (let start = 0; start < video.length; start += frameSize) {
-    const frame = video.subarray(start, start + frameSize);
-    const row = Math.floor(frame.findIndex((shade) => shade < 128) / width);
-    expect(row).toBeGreaterThanOrEqual(0);
-    if (Math.abs(row - previousRow) > 1) {
-      expect(row).toBeGreaterThan(previousRow);
+    const center = start + frameSize / 2;
+    const column = video.subarray(center, center + width).findIndex((shade) => shade < 128);
+    expect(column).toBeGreaterThanOrEqual(0);
+    if (Math.abs(column - previousColumn) > 1) {
+      expect(column).toBeGreaterThan(previousColumn);
       starts.push(start / frameSize);
-      previousRow = row;
+      previousColumn = column;
     }
   }
-  expect(starts.length).toBeGreaterThan(5);
-  expect(starts[1]).toBe(fps);
-  expect(starts.at(-1)).toBe(4 * fps);
+  expect(starts).toHaveLength(pages);
+  expect(starts[1]).toBe(hold);
+  expect(starts.at(-1)).toBe(125 - hold);
 });

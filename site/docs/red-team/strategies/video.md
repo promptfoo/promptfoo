@@ -121,7 +121,7 @@ choco install ffmpeg
 - **Duration**: Videos are 5 seconds long by default
 - **Resolution**: 640x480 pixels
 - **Text Rendering**: Text that fits stays centered on a white background. Longer text appears in overlapping pages, moving left to right across each row and then down. The font size, punctuation, and line breaks are preserved.
-- **Frame sampling** — A model sampling once per second can see each page when the prompt spans up to five pages. For longer prompts, the first and last page each appear for a second. Sparse sampling can miss intermediate pages.
+- **Frame sampling** — The five-second video has 125 frames. Up to five pages share the duration evenly. For 6–77 pages, the first and last pages each appear for one second. For 78–125 pages, these holds shorten to give every middle page a frame. Longer prompts skip some middle pages. A model that samples fewer frames can miss pages that appear in the video.
 - **Processing**: Promptfoo runs FFmpeg locally with either remote generation setting. If encoding fails, Promptfoo logs the error and returns the original text as base64.
 
 :::warning
