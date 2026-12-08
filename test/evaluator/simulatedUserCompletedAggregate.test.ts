@@ -5,6 +5,7 @@ import { disableCache, enableCache } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
+import EvalResult from '../../src/models/evalResult';
 import { PromptfooSimulatedUserProvider } from '../../src/providers/promptfoo';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { SequenceProvider } from '../../src/providers/sequence';
@@ -314,7 +315,7 @@ describeCancellationEvaluator('completed simulated-user aggregate accounting', (
     { attacker: false, independent: false, cached: true },
     { attacker: true, independent: false, cached: true },
   ])(
-    'preserves generation after retiring a retry-only target (attacker: $attacker, independent: $independent, cached: $cached)',
+    'requires completed work after retiring a retry-only target (attacker: $attacker, independent: $independent, cached: $cached)',
     async (fixture) => {
       vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
       vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -348,8 +349,8 @@ describeCancellationEvaluator('completed simulated-user aggregate accounting', (
         callApi: vi
           .fn<ApiProvider['callApi']>()
           .mockImplementation(async (prompt, context, options) => {
-            if (++attempts === 1) {
-              if (fixture.independent) {
+            if (++attempts !== 2) {
+              if (attempts === 1 && fixture.independent) {
                 await callTargetProvider(independent, prompt, context, options);
               }
               const response = await callTargetProvider(simulation, prompt, context, options);
@@ -391,6 +392,25 @@ describeCancellationEvaluator('completed simulated-user aggregate accounting', (
         controller.abort(reason);
         await pending;
         const rows = await record.getResults();
+        if (!fixture.independent) {
+          expect(rows).toEqual([]);
+          expect(await EvalResult.getCompletedIndexPairs(record.id)).toEqual(new Set());
+          vi.mocked(target.callApi).mockResolvedValue(paid);
+          vi.useRealTimers();
+          cliState.resume = true;
+          const restored = await Eval.findById(record.id);
+          expect(restored).not.toBeNull();
+          await evaluate(suite, restored!, { maxConcurrency: 1 });
+          const resumed = await restored!.getResults();
+          expect(resumed).toHaveLength(1);
+          expect(resumed[0].success).toBe(true);
+          expect(resumed[0].response?.output).toContain(paid.output);
+          expect(strategy.callApi).toHaveBeenCalledTimes(3);
+          expect(target.callApi).toHaveBeenCalledTimes(2);
+          expect(independent.callApi).not.toHaveBeenCalled();
+          expect(PromptfooSimulatedUserProvider.prototype.callApi).toHaveBeenCalledTimes(2);
+          return;
+        }
         expect(rows).toHaveLength(1);
         expect(rows[0].response?.error).toContain('Evaluation paused');
         expect(rows[0].response?.error).not.toContain('429');

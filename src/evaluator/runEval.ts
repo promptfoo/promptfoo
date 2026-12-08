@@ -850,15 +850,16 @@ async function callActiveProvider({
       : await callApi();
   } catch (error) {
     const paused = isCliPauseCancellation(error, abortSignal, pauseSignal);
+    // Usage supplements alone do not complete an evaluation case.
+    const hasCompletedTarget = completedTargets.some(({ accountingOnly }) => !accountingOnly);
     const cancelledWithTargets =
-      completedTargets.length > 0 &&
-      isCallerAbortError(error, abortSignal, { requireReasonMatch: true });
+      hasCompletedTarget && isCallerAbortError(error, abortSignal, { requireReasonMatch: true });
     if (!paused && !cancelledWithTargets) {
       throw error;
     }
     if (completedResponse) {
       response = completedResponse;
-    } else if (completedTargets.length > 0) {
+    } else if (hasCompletedTarget) {
       // A strategy may still be tracing/grading after a billable or stateful
       // target call completes. Persist its partial work as an error, so resume
       // cannot silently replay it. Explicit retry-errors remains available.
