@@ -1,1551 +1,800 @@
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
-import { cloudConfig } from '../../src/globalConfig/cloud';
-import * as cloudModule from '../../src/util/cloud';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import cliState from '../../src/cliState';
+import { CloudConfig, cloudConfig } from '../../src/globalConfig/cloud';
+import { readGlobalConfig } from '../../src/globalConfig/globalConfig';
+import { winstonLogger } from '../../src/logger';
+import { loadApiProvider } from '../../src/providers/index';
 import {
   ConfigPermissionError,
+  canCreateTargets,
   checkCloudPermissions,
   getConfigFromCloud,
-  getDefaultTeam,
   getEvalConfigFromCloud,
+  getOrgContext,
   getPluginSeverityOverridesFromCloud,
   getPoliciesFromCloud,
   getProviderFromCloud,
+  getUserTeams,
   makeRequest,
+  resolveTeamId,
   validateLinkedTargetId,
+  withCloudProviderResolver,
 } from '../../src/util/cloud';
-import { fetchWithProxy } from '../../src/util/fetch/index';
-import { checkServerFeatureSupport } from '../../src/util/server';
+import * as transport from '../../src/util/fetch/index';
+import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
+import { __clearFeatureCache } from '../../src/util/server';
+import { createChatCompletion } from '../factories/literalFixtures';
+import { mockHttp } from '../providers/mockHttp';
+import { withoutCache } from '../providers/openai/shared';
 
-import type { UnifiedConfig } from '../../src/types';
+const http = mockHttp('PROMPTFOO_API_KEY');
+aroundEach((run) => withFetchRetryContext(0, run));
+const base = 'https://reports.example/prefix/api/v1/';
+const providerId = '12345678-1234-4234-8234-123456789abc';
+const providerUrl = 'promptfoo://provider/' + providerId;
+function reply(body: unknown, status = 200) {
+  http.mockResolvedValueOnce(Response.json(body, { status }));
+}
+function sent(index = 0) {
+  return http.mock.calls[index][0];
+}
+function unavailable() {
+  http.mockResolvedValueOnce(
+    new Response('Unavailable', { status: 503, statusText: 'Service Unavailable' }),
+  );
+}
 
-vi.mock('../../src/util/fetch/index.ts');
-vi.mock('../../src/globalConfig/cloud');
-vi.mock('../../src/util/server');
-vi.mock('../../src/util/cloud', async () => {
-  const actual =
-    await vi.importActual<typeof import('../../src/util/cloud')>('../../src/util/cloud');
-  return {
-    ...actual,
-    cloudCanBuildFormattedConfig: vi.fn().mockResolvedValue(true),
-  };
+beforeEach(() => {
+  cloudConfig.delete();
+  cloudConfig.setApiHost('https://reports.example/prefix/');
+  cloudConfig.setApiKey('token');
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
-describe('cloud utils', () => {
-  const mockFetchWithProxy = vi.mocked(fetchWithProxy);
-  const mockCloudConfig = vi.mocked(cloudConfig);
-  const mockCheckServerFeatureSupport = vi.mocked(checkServerFeatureSupport);
-  let mockMakeRequest: MockInstance;
+describe('makeRequest', () => {
+  it('should omit credential-bearing error and cause details from failure logs', async () => {
+    cloudConfig.setApiHost('https://test-user:test-password@example.com');
+    const cause = new Error('Authorization: Bearer test-cause-credential');
+    const error = new Error(
+      'request to https://test-user:test-password@example.com failed: api_key=test-error-credential',
+      { cause },
+    );
+    http.mockRejectedValue(error);
+    const logError = vi.spyOn(winstonLogger, 'error').mockImplementation(() => winstonLogger);
 
+    await expect(makeRequest('test/path?api_key=test-query-credential', 'GET')).rejects.toBe(error);
+    expect(error.cause).toBe(cause);
+    const output = JSON.stringify(logError.mock.calls);
+    expect(output).toContain('[Cloud] Failed to make request');
+    expect(output).toContain('example.com/api/v1/test/path');
+    expect(output).not.toContain('test-user');
+    expect(output).not.toContain('test-password');
+    expect(output).not.toContain('test-query-credential');
+    expect(output).not.toContain('test-error-credential');
+    expect(output).not.toContain('test-cause-credential');
+  });
+
+  it('keeps a successful response readable and joins paths at the saved prefix', async () => {
+    reply({ answer: 'ok' }, 201);
+    const body = { nested: [{ text: 'こんにちは', enabled: false }] };
+    const response = await makeRequest('/records', 'PATCH', body);
+    const request = sent();
+    expect(request.url).toBe(base + 'records');
+    expect(request.method).toBe('PATCH');
+    expect(request.headers.get('authorization')).toBe('Bearer token');
+    expect(request.headers.get('content-type')).toBe('application/json');
+    expect(await request.json()).toEqual(body);
+    expect(response.status).toBe(201);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(await response.json()).toEqual({ answer: 'ok' });
+  });
+
+  it('sends JSON primitive bodies before and after signing in with a custom header', async () => {
+    cloudConfig.delete();
+    reply({});
+    await makeRequest('', 'POST', null);
+    expect(sent().url).toBe('https://api.promptfoo.app/api/v1/');
+    expect(sent().headers.has('authorization')).toBe(false);
+    expect(await sent().text()).toBe('null');
+    cloudConfig.setApiKey('rotated');
+    cloudConfig.setAuthHeaderName('X-Auth');
+    reply({});
+    await makeRequest('policies', 'POST', 'text');
+    expect(await sent(1).text()).toBe('"text"');
+    expect(sent(1).headers.get('X-Auth')).toBe('Bearer rotated');
+    expect(sent(1).headers.has('authorization')).toBe(false);
+  });
+
+  it.each([null, undefined, 'network unavailable'])(
+    'preserves a non-Error failure of %s',
+    async (error) => {
+      vi.spyOn(transport, 'fetchWithProxy').mockRejectedValueOnce(error);
+      await expect(makeRequest('records', 'GET')).rejects.toBe(error);
+    },
+  );
+});
+
+it.each([
+  ['provider', () => getProviderFromCloud('saved')],
+  ['redteam config', () => getConfigFromCloud('saved')],
+  ['eval config', () => getEvalConfigFromCloud('saved')],
+  ['severity override', () => getPluginSeverityOverridesFromCloud('saved')],
+  ['policies', () => getPoliciesFromCloud(['p'], 'team')],
+] as const)('requires a login before fetching a %s', async (_name, read) => {
+  cloudConfig.delete();
+  await expect(read()).rejects.toThrow('promptfoo auth login');
+  expect(http).not.toHaveBeenCalled();
+});
+
+describe('getProviderFromCloud', () => {
+  aroundEach(withoutCache);
+
+  const settings = {
+    AZURE_AI_PROJECT_URL: 'https://project.example.invalid',
+    SNOWFLAKE_ACCOUNT_IDENTIFIER: 'provider-account',
+    GOOGLE_APPLICATION_CREDENTIALS: '/fixture/credentials.json',
+    PROMPTFOO_TRACING_ENABLED: 'false',
+    PROMPTFOO_MAX_CONCURRENCY: '3',
+    OPENAI_API_KEY: 'fixture-openai-token',
+    PROMPTFOO_PYTHON: 'python3',
+    PROMPTFOO_PYTHON_WORKERS: '2',
+    GOOGLE_CLOUD_PROJECT: 'fixture-project',
+    GOOGLE_CLOUD_LOCATION: 'us-central1',
+  };
+
+  it('loads the requested target, retaining supported overrides from the HTTP config', async () => {
+    const env = {
+      ...settings,
+      OPENAI_API_BASE_URL: 'https://api.example/v1',
+      ANTHROPIC_CUSTOM_HEADERS: '',
+      ANTHROPIC_TEMPERATURE: '0',
+      AWS_ACCESS_KEY_ID: 'access-key',
+      AWS_BEARER_TOKEN_BEDROCK: 'bedrock-api-key',
+      AWS_BEDROCK_REGION: 'us-east-2',
+      AWS_PROFILE: 'bedrock-profile',
+      AWS_SECRET_ACCESS_KEY: 'secret-key',
+      AWS_SESSION_TOKEN: 'session-token',
+      CEREBRAS_API_KEY: 'fixture-cerebras-token',
+      DASHSCOPE_API_KEY: 'fixture-dashscope-token',
+      DEEPSEEK_API_KEY: 'fixture-deepseek-token',
+      F5_API_KEY: 'fixture-f5-token',
+      LITELLM_API_KEY: 'fixture-litellm-token',
+      LLAMA_API_KEY: 'fixture-llama-token',
+      LOCALAI_TEMPERATURE: '0',
+      PERPLEXITY_API_KEY: 'fixture-perplexity-token',
+      QWAK_TOKEN: 'fixture-qwak-token',
+      TOGETHER_API_KEY: 'fixture-together-token',
+      TRUEFOUNDRY_API_KEY: 'fixture-truefoundry-token',
+    };
+    reply({
+      config: { id: 'echo', label: 'Target', env: { ...env, CUSTOM_TARGET_URL: 'custom' } },
+    });
+    expect(await getProviderFromCloud('saved')).toEqual({ id: 'echo', label: 'Target', env });
+    expect(sent().url).toBe(base + 'providers/saved');
+    expect(sent().method).toBe('GET');
+  });
+
+  it.each(Object.entries(settings))(
+    'loads a standalone %s or empty mask and rejects a number',
+    async (key, setting) => {
+      for (const value of [setting, '']) {
+        const config = { id: 'echo', env: { [key]: value } };
+        reply({ config });
+        expect(await getProviderFromCloud('saved')).toEqual(config);
+      }
+
+      reply({ config: { id: 'echo', env: { [key]: 123 } } });
+      await expect(getProviderFromCloud('saved')).rejects.toThrow(
+        'Failed to fetch provider from cloud: saved.',
+      );
+    },
+  );
+
+  it.each([
+    ['HTTP failure', { config: { id: 'echo' } }, 404],
+    ['missing provider ID', { config: { label: 'Target' } }, 200],
+  ] as const)('rejects the %s with the requested ID', async (_reason, body, status) => {
+    reply(body, status);
+    await expect(getProviderFromCloud('saved')).rejects.toThrow(
+      'Failed to fetch provider from cloud: saved',
+    );
+  });
+
+  async function invoke(config: unknown, response: unknown) {
+    reply({ config });
+    const provider = await loadApiProvider(providerUrl);
+    reply(response);
+    expect((await provider.callApi('fixture')).output).toBe('fixture');
+    return http.mock.lastCall![0];
+  }
+
+  it.each(['PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS', 'PROMPTFOO_DISABLE_TEMPLATING'])(
+    'uses the saved %s when preparing the Hugging Face credential',
+    async (flag) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS', undefined);
+      vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATING', undefined);
+      vi.stubEnv('PROMPTFOO_SELF_HOSTED', undefined);
+      vi.stubEnv('FIXTURE_MARKER', 'shell-fixture');
+      const apiKey = '{{env.FIXTURE_MARKER}}';
+      for (const disabled of [true, false]) {
+        const config = {
+          id: 'huggingface:chat:fixture-model',
+          config: { apiKey },
+          env: { [flag]: String(disabled) },
+        };
+        const req = await invoke(config, createChatCompletion('fixture'));
+        expect(req.headers.get('authorization')).toBe(
+          'Bearer ' + (disabled ? apiKey : 'shell-fixture'),
+        );
+      }
+    },
+  );
+
+  it.each([
+    ['0.42', 0.42],
+    ['0', 0],
+    ['', 0],
+  ] as const)(
+    'sends saved temperature %j over the scoped default',
+    async (temperature, expected) => {
+      const config = {
+        id: 'anthropic:messages:claude-sonnet-4-6',
+        config: { apiKey: 'fixture' },
+        env: { ANTHROPIC_TEMPERATURE: temperature },
+      };
+      const response = {
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'fixture' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+      };
+      const req = await cliState.withEnv({ ANTHROPIC_TEMPERATURE: '0.9' }, () =>
+        invoke(config, response),
+      );
+      expect(await req.json()).toMatchObject({ model: 'claude-sonnet-4-6', temperature: expected });
+    },
+  );
+});
+
+describe('withCloudProviderResolver', () => {
+  const read = () => getProviderFromCloud('saved');
+
+  it('still validates built-in environment values from the resolver', async () => {
+    const resolver = vi.fn().mockResolvedValue({ id: 'echo', env: { OPENAI_API_KEY: 42 } });
+    await expect(withCloudProviderResolver(resolver, read)).rejects.toThrow();
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('restores the enclosing resolver after nested success and failure', async () => {
+    const env = Object.freeze({ CUSTOM_TARGET_URL: 'saved', OPENAI_API_BASE_URL: 'built-in' });
+    const outer = async (id: string) => ({ id: 'echo', env, config: { prefix: id } });
+    const inner = () => ({ id: 'echo', label: 'inner' });
+    const error = new Error('prepared provider unavailable');
+    expect(withCloudProviderResolver(outer, () => 7)).toBe(7);
+    await withCloudProviderResolver(outer, async () => {
+      await expect(withCloudProviderResolver(inner, read)).resolves.toEqual(inner());
+      await expect(read()).resolves.toEqual(await outer('saved'));
+      await expect(withCloudProviderResolver(() => Promise.reject(error), read)).rejects.toBe(
+        error,
+      );
+      cloudConfig.delete();
+      await expect(read()).resolves.toEqual(await outer('saved'));
+    });
+    await expect(read()).rejects.toThrow('Cloud config is not enabled');
+    expect(http).not.toHaveBeenCalled();
+  });
+});
+
+describe('saved configs', () => {
+  it.each([
+    [undefined, ''],
+    ['target', '?providerId=target'],
+  ] as const)('requests unified redteam configuration with target %s', async (id, query) => {
+    const body = { prompts: ['Hi'], providers: ['echo'], tests: [{ vars: { name: 'user' } }] };
+    reply(body);
+    expect(await getConfigFromCloud('cfg', id)).toEqual(body);
+    expect(sent().url).toBe(base + 'redteam/configs/cfg/unified' + query);
+    expect(sent().method).toBe('GET');
+  });
+  it('rejects HTTP errors even with valid config data', async () => {
+    reply({ prompts: ['Hi'] }, 404);
+    await expect(getConfigFromCloud('cfg')).rejects.toThrow(
+      'Failed to fetch config from cloud: cfg',
+    );
+    unavailable();
+    await expect(getEvalConfigFromCloud('cfg')).rejects.toThrow(
+      'Failed to fetch config from cloud: Service Unavailable',
+    );
+  });
+
+  it('preserves the complete serialized eval config envelope', async () => {
+    const preserved = {
+      tests: [{ prompts: ['Greeting Prompt'], vars: { name: 'World' } }],
+      evaluateOptions: { delay: 100, repeat: 2 },
+      commandLineOptions: { maxConcurrency: 2 },
+      env: { CUSTOM_ENV: 'value' },
+      scenarios: [],
+      extensions: ['file://extension.js'],
+      sharing: false,
+    };
+    reply({
+      id: 'config-id',
+      name: 'Imported Cloud Eval',
+      teamId: 'team-id',
+      config: {
+        targets: [
+          { [providerId]: { label: 'Cloud target map' } },
+          { id: providerId, label: 'Cloud target options' },
+        ],
+        prompts: [{ id: 'prompt-1', label: 'Greeting Prompt', content: 'Hello {{name}}' }],
+        ...preserved,
+        metadata: { source: 'yaml-import' },
+      },
+    });
+    const result = await getEvalConfigFromCloud('eval-config-id');
+
+    expect(result).toMatchObject({
+      description: 'Imported Cloud Eval',
+      providers: [
+        { [providerUrl]: { label: 'Cloud target map' } },
+        { id: providerUrl, label: 'Cloud target options' },
+      ],
+      prompts: [{ id: 'prompt-1', label: 'Greeting Prompt', raw: 'Hello {{name}}' }],
+      ...preserved,
+      metadata: { source: 'yaml-import', teamId: 'team-id', configId: 'config-id' },
+    });
+    expect(result.targets).toBeUndefined();
+    expect(result.commandLineOptions?.delay).toBeUndefined();
+  });
+
+  it('fetches a saved eval and normalizes its nested legacy config', async () => {
+    const raw = 'Hello {{name}}';
+    const tests = [{ vars: { name: 'World' } }];
+    reply({
+      config: {
+        id: 'saved',
+        name: 'Greeting',
+        config: { providerIds: [providerId], prompts: [{ content: raw }], testCases: tests },
+      },
+    });
+    expect(await getEvalConfigFromCloud('saved')).toEqual({
+      description: 'Greeting',
+      metadata: { configId: 'saved' },
+      providers: [providerUrl],
+      prompts: [{ raw, label: raw }],
+      tests,
+    });
+    expect(sent()).toMatchObject({ method: 'GET', url: base + 'eval/configs/saved' });
+  });
+
+  it('normalizes a flat config with a scalar provider and external sources', async () => {
+    const options = { delay: 100, maxConcurrency: 2, verbose: true };
+    reply({
+      providerIds: ['stale'],
+      testCases: [{ vars: { value: 'stale' } }],
+      description: 'Flat',
+      providers: providerId,
+      prompts: 'file://prompt.txt',
+      tests: 'file://tests.yml',
+      ...options,
+    });
+    expect(await getEvalConfigFromCloud('cfg')).toEqual({
+      description: 'Flat',
+      providers: [providerUrl],
+      prompts: 'file://prompt.txt',
+      tests: 'file://tests.yml',
+      commandLineOptions: options,
+    });
+  });
+
+  it('defaults missing tests and providers for CLI overrides and retains object prompts', async () => {
+    const prompt = { id: 'p-1', label: 'Greeting' };
+    reply({ config: { name: 'Cloud Eval Name', prompts: [prompt] } });
+    expect(await getEvalConfigFromCloud('cfg')).toMatchObject({
+      description: 'Cloud Eval Name',
+      tests: [],
+      providers: [],
+      prompts: [prompt],
+    });
+  });
+
+  it('resolves UUID targets in a flat config and rejects ambiguous provider lists', async () => {
+    reply({ targets: [providerId], prompts: ['Hi'] });
+    const config = await getEvalConfigFromCloud('cfg');
+    expect(config.providers).toEqual([providerUrl]);
+    expect(config.prompts).toEqual(['Hi']);
+    expect(config.targets).toBeUndefined();
+    reply({ config: { targets: ['echo'], providers: ['echo'], prompts: ['Hi'] } });
+    await expect(getEvalConfigFromCloud('cfg')).rejects.toThrow(
+      "Exactly one of 'targets' or 'providers'",
+    );
+  });
+
+  it.each([
+    { prompts: 42, tests: [] },
+    { prompts: ['Hi'], tests: 42 },
+  ])('rejects malformed sources %j', async (invalid) => {
+    reply({ config: { providers: ['echo'], ...invalid } });
+    await expect(getEvalConfigFromCloud('cfg')).rejects.toThrow();
+  });
+});
+
+describe('plugin severity overrides', () => {
+  it('follows the target override reference and indexes member severities', async () => {
+    reply({ pluginSeverityOverrideId: 'rule' });
+    reply({
+      id: 'rule',
+      members: [
+        { pluginId: 'a', severity: 'HIGH', extra: true },
+        { pluginId: 'b', severity: 'LOW' },
+      ],
+    });
+    expect(await getPluginSeverityOverridesFromCloud('saved')).toEqual({
+      id: 'rule',
+      severities: { a: 'HIGH', b: 'LOW' },
+    });
+    expect(sent().url).toBe(base + 'providers/saved');
+    expect(sent(1).url).toBe(base + 'redteam/plugins/severity-overrides/rule');
+  });
+
+  it('distinguishes absent overrides from an empty override', async () => {
+    reply({});
+    expect(await getPluginSeverityOverridesFromCloud('saved')).toBeNull();
+    expect(http).toHaveBeenCalledOnce();
+    reply({ pluginSeverityOverrideId: 'rule' });
+    reply({ id: 'rule', members: [] });
+    expect(await getPluginSeverityOverridesFromCloud('saved')).toEqual({
+      id: 'rule',
+      severities: {},
+    });
+  });
+
+  it.each([
+    [403, 200],
+    [200, 403],
+  ])('rejects a denied lookup (reference %i, members %i)', async (reference, members) => {
+    reply({ pluginSeverityOverrideId: 'rule' }, reference);
+    reply({ id: 'rule', members: [] }, members);
+    await expect(getPluginSeverityOverridesFromCloud('saved')).rejects.toThrow(
+      'Failed to fetch plugin severity overrides from cloud',
+    );
+  });
+});
+
+describe('team policies', () => {
+  it('encodes each requested ID and indexes names, severities and text by response ID', async () => {
+    const policy = {
+      name: '契約 & "terms" ' + 'x'.repeat(1000),
+      severity: 'high',
+      text: 'Original',
+    };
+    const unnamed = { name: '', severity: 'low', text: 'Fallback' };
+    const legacy = { text: 'No name', severity: 'medium' };
+    const ids = ['a&b', 'x=y#z', 'legacy'];
+    const team = 'tenant &+?#';
+    reply([
+      { id: 'x=y#z', ...unnamed },
+      { id: 'legacy', ...legacy },
+      { id: 'a&b', ...policy },
+    ]);
+    const policies = await getPoliciesFromCloud(ids, team);
+    expect(policies.size).toBe(3);
+    expect(policies.get(ids[0])).toEqual(policy);
+    expect(policies.get(ids[1])).toEqual(unnamed);
+    expect(policies.get(ids[2])).toEqual(legacy);
+    const url = new URL(sent().url);
+    expect(url.pathname).toBe('/prefix/api/v1/custom-policies/');
+    expect(url.searchParams.getAll('id').sort()).toEqual([...ids].sort());
+    expect(url.searchParams.get('teamId')).toBe(team);
+  });
+  it('requests only the team when no IDs are specified', async () => {
+    reply([]);
+    expect(await getPoliciesFromCloud([], 'selected')).toEqual(new Map());
+    expect(sent().url).toBe(base + 'custom-policies/?teamId=selected');
+  });
+  it.each(['denied', 'invalid JSON', 'network'])('rejects policy lookup on %s', async (failure) => {
+    if (failure === 'network') {
+      http.mockRejectedValueOnce(new Error('offline'));
+    } else {
+      http.mockResolvedValueOnce(
+        failure === 'denied' ? Response.json([], { status: 403 }) : new Response('broken'),
+      );
+    }
+    await expect(getPoliciesFromCloud(['p'], 'tenant')).rejects.toThrow(
+      'Failed to fetch policies from cloud',
+    );
+  });
+});
+
+describe('team selection', () => {
+  const teams = [
+    {
+      id: 'foreign',
+      name: 'Default',
+      slug: 'foreign-team',
+      organizationId: 'other',
+      createdAt: '2021-01-01',
+    },
+    {
+      id: 'newer',
+      name: 'Operations',
+      slug: 'ops',
+      organizationId: 'own',
+      createdAt: '2024-01-01',
+    },
+    {
+      id: 'oldest',
+      name: 'Default',
+      slug: 'own-team',
+      organizationId: 'own',
+      createdAt: '2023-01-01',
+    },
+  ];
+  function select(id?: string) {
+    cloudConfig.setCurrentOrganization('own');
+    cloudConfig.setCurrentTeamId('foreign', 'other');
+    if (id) {
+      cloudConfig.setCurrentTeamId(id, 'own');
+    }
+  }
+
+  it('uses only the candidate login header when requesting teams on the saved host', async () => {
+    reply(teams);
+    expect(
+      await getUserTeams('https://reports.example/prefix', 'candidate-key', 'X-Custom-Auth'),
+    ).toEqual(teams);
+    expect(sent().url).toBe(base + 'users/me/teams');
+    expect(sent().headers.get('X-Custom-Auth')).toBe('Bearer candidate-key');
+    expect(sent().headers.has('Authorization')).toBe(false);
+  });
+
+  it('checks creation rights for the oldest team, preserving API order on ties', async () => {
+    reply([teams[1], teams[0], { ...teams[0], id: 'tied' }]);
+    reply([{ action: 'create', subject: 'Provider' }]);
+    expect(await canCreateTargets(undefined)).toBe(true);
+    expect(sent().url).toBe(base + 'users/me/teams');
+    expect(sent().headers.get('authorization')).toBe('Bearer token');
+    expect(sent(1).url).toBe(base + 'users/me/abilities?teamId=foreign');
+    reply([]);
+    await expect(canCreateTargets(undefined)).rejects.toThrow('No teams found');
+  });
+
+  it.each([
+    ['newer', 'newer'],
+    [undefined, 'oldest'],
+    ['removed', 'oldest'],
+    ['foreign', 'oldest'],
+  ] as const)(
+    'resolves saved team %s within the selected organization',
+    async (saved, expected) => {
+      select(saved);
+      reply(teams);
+      expect((await resolveTeamId()).id).toBe(expected);
+      const reloaded = new CloudConfig();
+      expect(reloaded.getCurrentTeamId('own')).toBe(expected);
+      expect(reloaded.getCurrentTeamId('other')).toBe('foreign');
+      expect(reloaded.getCurrentOrganizationId()).toBe('own');
+    },
+  );
+
+  it.each([
+    ['foreign', 'oldest'],
+    ['newer', 'newer'],
+  ])('migrates a legacy choice of %s to the token organization', async (legacy, expected) => {
+    cloudConfig.setCurrentTeamId(legacy);
+    reply({ organization: { id: 'own' } });
+    reply(teams);
+    expect((await resolveTeamId()).id).toBe(expected);
+    expect(sent().url).toBe(base + 'users/me');
+    const reloaded = new CloudConfig();
+    expect(reloaded.getCurrentOrganizationId()).toBe('own');
+    expect(reloaded.getCurrentTeamId('own')).toBe(expected);
+    expect(reloaded.getCurrentTeamId()).toBe(legacy);
+  });
+
+  it.each([
+    ['lookup failed', unavailable, true, 'Service Unavailable'],
+    ['only foreign teams', () => reply([teams[0]]), true, 'promptfoo auth login --api-key'],
+    ['fallback disabled', () => reply(teams), false, 'No team specified'],
+  ] as const)('keeps saved choices on %s', async (_reason, prepare, fallback, error) => {
+    select('removed');
+    const prior = readGlobalConfig();
+    prepare();
+    await expect(resolveTeamId(undefined, fallback)).rejects.toThrow(error);
+    expect(readGlobalConfig()).toEqual(prior);
+  });
+
+  it.each([
+    ['unknown organization', unavailable, 'Could not determine the current organization'],
+    [
+      'no accessible team',
+      () => reply({ organization: { id: 'own' } }),
+      "No accessible teams in organization 'own'",
+    ],
+  ] as const)('keeps the legacy choice on %s', async (_reason, account, error) => {
+    cloudConfig.setCurrentTeamId('foreign');
+    account();
+    reply([teams[0]]);
+    const prior = readGlobalConfig();
+    await expect(resolveTeamId()).rejects.toThrow(error);
+    expect(readGlobalConfig()).toEqual(prior);
+  });
+
+  it.each([
+    ['default', 'oldest'],
+    ['ops', 'newer'],
+    ['foreign-team', 'foreign'],
+    ['foreign', 'foreign'],
+  ])(
+    'resolves explicit identifier %s before the stored selection',
+    async (identifier, expected) => {
+      select('removed');
+      reply([{ ...teams[1], id: 'conflict', name: 'foreign', slug: 'foreign' }, ...teams]);
+      expect((await resolveTeamId(identifier)).id).toBe(expected);
+    },
+  );
+});
+
+describe('organization label for reports', () => {
+  const org = { id: 'org-1', name: 'Token Organization' };
+  it.each([
+    ['org-2', 'org-2', 'Selected Team', 'org-2', 'Selected Team'],
+    ['org-2', 'org-1', 'Wrong Team', 'org-2', undefined],
+    ['org-1', 'org-1', 'Token Organization', 'Token Organization', undefined],
+    [undefined, 'org-1', 'Legacy Team', 'Token Organization', 'Legacy Team'],
+  ] as const)(
+    'labels organization %s with only its own team',
+    async (selected, teamOrg, teamName, organizationName, expected) => {
+      if (selected) {
+        cloudConfig.setCurrentOrganization(selected);
+      }
+      cloudConfig.setCurrentTeamId('chosen', selected ?? org.id);
+      reply({ organization: org });
+      reply([
+        { id: 'unselected', name: 'First Team', organizationId: teamOrg },
+        { id: 'chosen', name: teamName, organizationId: teamOrg },
+      ]);
+      expect(await getOrgContext()).toEqual({ organizationName, teamName: expected });
+    },
+  );
+  it('names the selected organization even if the team lookup fails', async () => {
+    cloudConfig.setCurrentOrganization('org-2');
+    cloudConfig.setCurrentTeamId('saved', 'org-2');
+    reply({ organization: org });
+    unavailable();
+    expect(await getOrgContext()).toEqual({ organizationName: 'org-2' });
+  });
+  it('omits the context without a login or a successful identity lookup', async () => {
+    http.mockRejectedValueOnce(new Error('offline'));
+    expect(await getOrgContext()).toBeNull();
+    cloudConfig.delete();
+    expect(await getOrgContext()).toBeNull();
+    expect(http).toHaveBeenCalledOnce();
+  });
+});
+
+describe('config permissions', () => {
+  const input = { providers: ['echo'] };
+  const denied = { type: 'permission', id: 'access_denied', message: 'Access denied' };
+  it('requires a login and providers before checking the server feature', async () => {
+    await checkCloudPermissions({});
+    cloudConfig.delete();
+    await checkCloudPermissions(input);
+    expect(http).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
-    vi.resetAllMocks();
-
-    mockCloudConfig.getApiHost.mockReturnValue('https://api.example.com');
-    mockCloudConfig.getApiKey.mockReturnValue('test-api-key');
-
-    mockMakeRequest = vi.spyOn(cloudModule, 'makeRequest');
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'false');
+    vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', undefined);
+    __clearFeatureCache();
   });
-
-  afterEach(() => {
-    mockMakeRequest?.mockRestore();
+  afterEach(__clearFeatureCache);
+  it.each([
+    ['an older deployment', () => reply({ buildDate: '2025-09-03T14:49:10Z' })],
+    ['an unavailable version', () => http.mockRejectedValueOnce(new Error('offline'))],
+  ] as const)('skips permission validation for %s', async (_case, prepare) => {
+    prepare();
+    await checkCloudPermissions(input);
+    expect(http.mock.calls.map(([r]) => r.url)).toEqual(['https://reports.example/prefix/version']);
   });
-
-  describe('makeRequest', () => {
-    it('should make request with correct URL and headers', async () => {
-      const path = 'test/path';
-      const method = 'POST';
-      const body = { data: 'test' };
-
-      await makeRequest(path, method, body);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://api.example.com/api/v1/test/path', {
-        method: 'POST',
-        body: JSON.stringify(body),
-        headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-      });
-    });
-
-    it('should make GET request without body', async () => {
-      const path = 'test/path';
-      const method = 'GET';
-
-      await makeRequest(path, method);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://api.example.com/api/v1/test/path', {
-        method: 'GET',
-        body: undefined,
-        headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-      });
-    });
-
-    it('should handle undefined API key', async () => {
-      mockCloudConfig.getApiKey.mockReturnValue(undefined);
-
-      const path = 'test/path';
-      const method = 'GET';
-
-      await makeRequest(path, method);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://api.example.com/api/v1/test/path', {
-        method: 'GET',
-        body: undefined,
-        headers: { Authorization: 'Bearer undefined', 'Content-Type': 'application/json' },
-      });
-    });
-
-    it('should handle empty path', async () => {
-      const path = '';
-      const method = 'GET';
-
-      await makeRequest(path, method);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://api.example.com/api/v1/', {
-        method: 'GET',
-        body: undefined,
-        headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-      });
-    });
-
-    it('should handle API host without trailing slash', async () => {
-      mockCloudConfig.getApiHost.mockReturnValue('https://api.example.com');
-
-      const path = 'test/path';
-      const method = 'GET';
-
-      await makeRequest(path, method);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/test/path',
-        expect.any(Object),
-      );
-    });
-
-    it('should handle API host with trailing slash', async () => {
-      mockCloudConfig.getApiHost.mockReturnValue('https://api.example.com');
-
-      const path = 'test/path';
-      const method = 'GET';
-
-      await makeRequest(path, method);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/test/path',
-        expect.any(Object),
-      );
-    });
-
-    it('should handle path with leading slash', async () => {
-      const path = '/test/path';
-      const method = 'GET';
-
-      await makeRequest(path, method);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://api.example.com/api/v1/test/path', {
-        method: 'GET',
-        body: undefined,
-        headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-      });
-    });
-
-    it('should handle complex request body', async () => {
-      const path = 'test/path';
-      const method = 'POST';
-      const body = {
-        string: 'test',
-        number: 123,
-        boolean: true,
-        array: [1, 2, 3],
-        nested: {
-          field: 'value',
-        },
-      };
-
-      await makeRequest(path, method, body);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://api.example.com/api/v1/test/path', {
-        method: 'POST',
-        body: JSON.stringify(body),
-        headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-      });
-    });
-
-    it('should handle non-JSON body', async () => {
-      const path = 'test/path';
-      const method = 'POST';
-      const body = 'plain text body';
-
-      await makeRequest(path, method, body);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://api.example.com/api/v1/test/path', {
-        method: 'POST',
-        body: JSON.stringify(body),
-        headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-      });
-    });
-
-    it('should handle null/undefined body', async () => {
-      const path = 'test/path';
-      const method = 'POST';
-
-      await makeRequest(path, method, null);
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://api.example.com/api/v1/test/path', {
-        method: 'POST',
-        body: 'null',
-        headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-      });
-
-      await makeRequest(path, method, undefined);
-      expect(mockFetchWithProxy).toHaveBeenCalledWith('https://api.example.com/api/v1/test/path', {
-        method: 'POST',
-        body: undefined,
-        headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-      });
-    });
+  function permission(body: unknown, status = 200) {
+    reply({ buildDate: '2025-09-03T14:49:11Z' });
+    reply(body, status);
+  }
+  it('sends provider and team details while excluding heavy and private test data', async () => {
+    const visible = {
+      providers: ['p', 'q'],
+      prompts: ['hello'],
+      metadata: { configId: 'cfg', teamId: 'tenant' },
+    };
+    const config = {
+      ...visible,
+      tests: [{ vars: { secret: 'test' } }],
+      scenarios: [{ config: [{}], tests: [{ vars: { secret: 'case' } }] }],
+      defaultTest: { vars: { secret: 'default' } },
+      evaluateOptions: { maxConcurrency: 4 },
+      redteam: { purpose: 'private' },
+    };
+    permission({ errors: [] });
+    await checkCloudPermissions(config);
+    const request = sent(1);
+    expect(request.url).toBe(base + 'permissions/check');
+    expect(request.method).toBe('POST');
+    expect(await request.json()).toEqual({ config: { ...visible, redteam: {} } });
+    expect(config.redteam.purpose).toBe('private');
   });
-
-  describe('getProviderFromCloud', () => {
-    beforeEach(() => {
-      mockCloudConfig.isEnabled.mockReturnValue(true);
-    });
-
-    it('should fetch and parse provider successfully', async () => {
-      const mockProvider = {
-        config: {
-          id: 'test-provider',
-          label: 'Test Provider',
-        },
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: () => Promise.resolve(mockProvider),
-        ok: true,
-      } as Response);
-
-      const result = await getProviderFromCloud('test-provider');
-
-      expect(result).toEqual({ ...mockProvider.config });
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/providers/test-provider',
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should throw error when cloud config is not enabled', async () => {
-      mockCloudConfig.isEnabled.mockReturnValue(false);
-
-      await expect(getProviderFromCloud('test-provider')).rejects.toThrow(
-        'Could not fetch Provider test-provider from cloud. Cloud config is not enabled.',
-      );
-    });
-
-    it('should throw error when provider fetch fails', async () => {
-      mockFetchWithProxy.mockRejectedValueOnce(new Error('Network error'));
-
-      await expect(getProviderFromCloud('test-provider')).rejects.toThrow(
-        'Failed to fetch provider from cloud: test-provider.',
-      );
-    });
-
-    it('should throw error when provider has no id', async () => {
-      const mockProvider = {
-        config: {
-          label: 'Test Provider',
-          // Missing id field
-        },
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: () => Promise.resolve({ buildDate: '2025-03-011' }),
-      } as Response);
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: () => Promise.resolve(mockProvider),
-      } as Response);
-
-      await expect(getProviderFromCloud('test-provider')).rejects.toThrow(
-        'Failed to fetch provider from cloud: test-provider.',
-      );
-    });
+  it('checks an explicitly empty provider list', async () => {
+    permission({ success: true });
+    await checkCloudPermissions({ providers: [] });
+    expect(await sent(1).json()).toEqual({ config: { providers: [] } });
   });
-
-  describe('getConfigFromCloud', () => {
-    beforeEach(() => {
-      mockCloudConfig.isEnabled.mockReturnValue(true);
-    });
-
-    it('should fetch unified config when formatted config is supported', async () => {
-      const mockUnifiedConfig = {
-        description: 'Test Config',
-        providers: ['test-provider'],
-        prompts: ['test prompt'],
-        tests: [{ vars: { input: 'test' } }],
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: () => Promise.resolve(mockUnifiedConfig),
-        ok: true,
-      } as Response);
-
-      const result = await getConfigFromCloud('test-config');
-
-      expect(result).toEqual(mockUnifiedConfig);
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/redteam/configs/test-config/unified',
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should fetch unified config with target', async () => {
-      const mockUnifiedConfig = {
-        description: 'Test Config',
-        providers: ['test-provider'],
-        prompts: ['test prompt'],
-        tests: [{ vars: { input: 'test' } }],
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: () => Promise.resolve(mockUnifiedConfig),
-        ok: true,
-      } as Response);
-
-      const result = await getConfigFromCloud('test-config', 'test-provider');
-
-      expect(result).toEqual(mockUnifiedConfig);
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/redteam/configs/test-config/unified?providerId=test-provider',
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should throw error when cloud config is not enabled', async () => {
-      mockCloudConfig.isEnabled.mockReturnValue(false);
-
-      await expect(getConfigFromCloud('test-config')).rejects.toThrow(
-        'Could not fetch Config test-config from cloud. Cloud config is not enabled.',
-      );
-    });
-
-    it('should throw error when config fetch fails', async () => {
-      mockFetchWithProxy.mockRejectedValueOnce(new Error('Network error'));
-
-      await expect(getConfigFromCloud('test-config')).rejects.toThrow(
-        'Failed to fetch config from cloud: test-config.',
-      );
-    });
-
-    it('should throw error when response is not ok', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: false,
-        statusText: 'Not Found',
-        json: () => Promise.resolve({}),
-      } as Response);
-
-      await expect(getConfigFromCloud('test-config')).rejects.toThrow(
-        'Failed to fetch config from cloud: test-config.',
-      );
-    });
+  it.each([
+    [
+      { errors: ['Legacy error', denied] },
+      'config unknown: Legacy error, permission access_denied: Access denied',
+    ],
+    [{ error: 'Missing license' }, 'config unknown: Missing license'],
+    [null, 'config unknown: Unknown error'],
+    [[], 'config unknown: Unknown error'],
+    [{ errors: [null] }, 'config unknown: Unknown error'],
+    [{ errors: [{ ...denied, message: null }] }, 'config unknown: Unknown error'],
+    [{ errors: [] }, 'config unknown: Permission check failed'],
+    [{ error: { message: 'Forbidden' } }, 'config unknown: Permission check failed'],
+  ])('denies access on 403 with %j', async (body, message) => {
+    permission(body, 403);
+    const result = checkCloudPermissions(input);
+    await expect(result).rejects.toBeInstanceOf(ConfigPermissionError);
+    await expect(result).rejects.toThrow('Permission denied: ' + message);
   });
-
-  describe('getEvalConfigFromCloud', () => {
-    beforeEach(() => {
-      mockCloudConfig.isEnabled.mockReturnValue(true);
-    });
-
-    it('should fetch and normalize eval config from cloud envelope', async () => {
-      const providerId = '12345678-1234-4234-8234-123456789abc';
-      const responseBody = {
-        config: {
-          id: 'config-id',
-          name: 'My Cloud Eval Config',
-          config: {
-            providerIds: [providerId],
-            prompts: [{ id: 'prompt-1', content: 'Hello {{name}}' }],
-            testCases: [{ vars: { name: 'World' } }],
-            delay: 250,
-            maxConcurrency: 2,
-            verbose: true,
-          },
-        },
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(responseBody),
-      } as Response);
-
-      const result = await getEvalConfigFromCloud('eval-config-id');
-
-      expect(result.description).toBe('My Cloud Eval Config');
-      expect(result.providers).toEqual([`promptfoo://provider/${providerId}`]);
-      expect(result.prompts).toEqual(['Hello {{name}}']);
-      expect(result.tests).toEqual([{ vars: { name: 'World' } }]);
-      expect(result.commandLineOptions).toEqual({
-        delay: 250,
-        maxConcurrency: 2,
-        verbose: true,
-      });
-      expect((result as any).providerIds).toBeUndefined();
-      expect((result as any).testCases).toBeUndefined();
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/configs/eval-config-id',
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should default tests to an empty array when absent', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () =>
-          Promise.resolve({
-            config: {
-              description: 'Cloud Eval',
-              providers: ['promptfoo://provider/12345678-1234-4234-8234-123456789abc'],
-              prompts: ['Say hello'],
-            },
-          }),
-      } as Response);
-
-      const result = await getEvalConfigFromCloud('eval-config-id');
-      expect(result.tests).toEqual([]);
-    });
-
-    it('should throw error when cloud config is not enabled', async () => {
-      mockCloudConfig.isEnabled.mockReturnValue(false);
-
-      await expect(getEvalConfigFromCloud('eval-config-id')).rejects.toThrow(
-        'Could not fetch Config eval-config-id from cloud. Cloud config is not enabled.',
-      );
-    });
-
-    it('should throw error when eval config fetch fails', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-        statusText: 'Not Found',
-        text: () => Promise.resolve('Config not found'),
-      } as Response);
-
-      await expect(getEvalConfigFromCloud('eval-config-id')).rejects.toThrow(
-        'Failed to fetch config from cloud: Not Found',
-      );
-    });
+  it('denies access when the 403 body cannot be parsed', async () => {
+    reply({ buildDate: '2025-09-03T14:49:11Z' });
+    http.mockResolvedValueOnce(new Response('Forbidden', { status: 403 }));
+    const result = checkCloudPermissions(input);
+    await expect(result).rejects.toBeInstanceOf(ConfigPermissionError);
+    await expect(result).rejects.toThrow('Permission denied: config unknown: Unknown error');
   });
-
-  describe('getPluginSeverityOverridesFromCloud', () => {
-    beforeEach(() => {
-      mockCloudConfig.isEnabled.mockReturnValue(true);
-    });
-
-    it('should fetch and parse plugin severity overrides successfully', async () => {
-      const mockProvider = { pluginSeverityOverrideId: 'override-1' };
-      const mockOverride = {
-        id: 'override-1',
-        members: [
-          { pluginId: 'plugin1', severity: 'HIGH' },
-          { pluginId: 'plugin2', severity: 'LOW' },
-        ],
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockProvider),
-      } as any);
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockOverride),
-      } as any);
-
-      const result = await getPluginSeverityOverridesFromCloud('test-provider');
-
-      expect(result).toEqual({
-        id: 'override-1',
-        severities: {
-          plugin1: 'HIGH',
-          plugin2: 'LOW',
-        },
-      });
-    });
-
-    it('should return null when no override ID exists', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      } as any);
-
-      const result = await getPluginSeverityOverridesFromCloud('test-provider');
-      expect(result).toBeNull();
-    });
-
-    it('should throw error when cloud config is not enabled', async () => {
-      mockCloudConfig.isEnabled.mockReturnValue(false);
-
-      await expect(getPluginSeverityOverridesFromCloud('test-provider')).rejects.toThrow(
-        'Could not fetch plugin severity overrides from cloud. Cloud config is not enabled.',
-      );
-    });
-
-    it('should throw error when provider fetch fails', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-        statusText: 'Not Found',
-        text: () => Promise.resolve('Provider not found'),
-      } as any);
-
-      await expect(getPluginSeverityOverridesFromCloud('test-provider')).rejects.toThrow(
-        'Failed to fetch plugin severity overrides from cloud.',
-      );
-    });
-
-    it('should throw error when override fetch fails', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ pluginSeverityOverrideId: 'override-1' }),
-      } as any);
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-        statusText: 'Not Found',
-        text: () => Promise.resolve('Override not found'),
-      } as any);
-
-      await expect(getPluginSeverityOverridesFromCloud('test-provider')).rejects.toThrow(
-        'Failed to fetch plugin severity overrides from cloud.',
-      );
-    });
-
-    it('should handle empty members array', async () => {
-      const mockProvider = { pluginSeverityOverrideId: 'override-1' };
-      const mockOverride = { id: 'override-1', members: [] };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockProvider),
-      } as any);
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockOverride),
-      } as any);
-
-      const result = await getPluginSeverityOverridesFromCloud('test-provider');
-
-      expect(result).toEqual({
-        id: 'override-1',
-        severities: {},
-      });
-    });
-
-    it('should fetch and parse plugin severity overrides with one member', async () => {
-      const mockProvider = { pluginSeverityOverrideId: 'override-2' };
-      const mockOverride = {
-        id: 'override-2',
-        members: [{ pluginId: 'pluginX', severity: 'MEDIUM' }],
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockProvider),
-      } as any);
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockOverride),
-      } as any);
-
-      const result = await getPluginSeverityOverridesFromCloud('provider-2');
-      expect(result).toEqual({
-        id: 'override-2',
-        severities: {
-          pluginX: 'MEDIUM',
-        },
-      });
-    });
-
-    it('should handle override response with unexpected member fields', async () => {
-      const mockProvider = { pluginSeverityOverrideId: 'override-3' };
-      const mockOverride = {
-        id: 'override-3',
-        members: [
-          { pluginId: 'pluginX', severity: 'LOW', extra: 'field' },
-          { pluginId: 'pluginY', severity: 'HIGH' },
-        ],
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockProvider),
-      } as any);
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockOverride),
-      } as any);
-
-      const result = await getPluginSeverityOverridesFromCloud('provider-3');
-      expect(result).toEqual({
-        id: 'override-3',
-        severities: {
-          pluginX: 'LOW',
-          pluginY: 'HIGH',
-        },
-      });
-    });
-
-    it('should throw error if first fetch throws synchronously', async () => {
-      mockFetchWithProxy.mockImplementationOnce(() => {
-        throw new Error('Synchronous fetch error');
-      });
-
-      await expect(getPluginSeverityOverridesFromCloud('provider-err')).rejects.toThrow(
-        'Failed to fetch plugin severity overrides from cloud.',
-      );
-    });
-
-    it('should throw error if second fetch throws synchronously', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ pluginSeverityOverrideId: 'override-err' }),
-      } as any);
-
-      mockFetchWithProxy.mockImplementationOnce(() => {
-        throw new Error('Synchronous fetch error 2');
-      });
-
-      await expect(getPluginSeverityOverridesFromCloud('provider-err2')).rejects.toThrow(
-        'Failed to fetch plugin severity overrides from cloud.',
-      );
-    });
-
-    it('should throw error if first fetch rejects', async () => {
-      mockFetchWithProxy.mockRejectedValueOnce(new Error('Async fetch error'));
-
-      await expect(getPluginSeverityOverridesFromCloud('provider-err3')).rejects.toThrow(
-        'Failed to fetch plugin severity overrides from cloud.',
-      );
-    });
-
-    it('should throw error if second fetch rejects', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ pluginSeverityOverrideId: 'override-err4' }),
-      } as any);
-
-      mockFetchWithProxy.mockRejectedValueOnce(new Error('Async fetch error 2'));
-
-      await expect(getPluginSeverityOverridesFromCloud('provider-err4')).rejects.toThrow(
-        'Failed to fetch plugin severity overrides from cloud.',
-      );
-    });
+  it('denies a successful response that reports validation errors', async () => {
+    permission({ errors: [denied, { type: 'config', id: 'invalid', message: 'Bad config' }] });
+    const result = checkCloudPermissions(input);
+    await expect(result).rejects.toBeInstanceOf(ConfigPermissionError);
+    await expect(result).rejects.toThrow(
+      'Not able to continue with config: permission access_denied: Access denied, config invalid: Bad config',
+    );
   });
-
-  describe('getPoliciesFromCloud', () => {
-    beforeEach(() => {
-      mockCloudConfig.isEnabled.mockReturnValue(true);
-    });
-
-    it('should fetch and parse policies successfully with name attribute', async () => {
-      const mockPolicies = [
-        {
-          id: 'policy-1',
-          text: 'Policy text 1',
-          name: 'Policy Name 1',
-          severity: 'high',
-        },
-        {
-          id: 'policy-2',
-          text: 'Policy text 2',
-          name: 'Policy Name 2',
-          severity: 'medium',
-        },
-        {
-          id: 'policy-3',
-          text: 'Policy text 3',
-          name: 'Policy Name 3',
-          severity: 'low',
-        },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockPolicies),
-      } as Response);
-
-      const result = await getPoliciesFromCloud(['policy-1', 'policy-2', 'policy-3'], 'team-123');
-
-      expect(result).toBeInstanceOf(Map);
-      expect(result.size).toBe(3);
-
-      expect(result.get('policy-1')).toEqual({
-        text: 'Policy text 1',
-        name: 'Policy Name 1',
-        severity: 'high',
-      });
-
-      expect(result.get('policy-2')).toEqual({
-        text: 'Policy text 2',
-        name: 'Policy Name 2',
-        severity: 'medium',
-      });
-
-      expect(result.get('policy-3')).toEqual({
-        text: 'Policy text 3',
-        name: 'Policy Name 3',
-        severity: 'low',
-      });
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/custom-policies/?id=policy-1&id=policy-2&id=policy-3&teamId=team-123',
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should handle single policy with name attribute', async () => {
-      const mockPolicies = [
-        {
-          id: 'single-policy',
-          text: 'Single policy text',
-          name: 'Single Policy Name',
-          severity: 'critical',
-        },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockPolicies),
-      } as Response);
-
-      const result = await getPoliciesFromCloud(['single-policy'], 'team-456');
-
-      expect(result).toBeInstanceOf(Map);
-      expect(result.size).toBe(1);
-      expect(result.get('single-policy')).toEqual({
-        text: 'Single policy text',
-        name: 'Single Policy Name',
-        severity: 'critical',
-      });
-    });
-
-    it('should handle policies with long names', async () => {
-      const longName =
-        'This is a very long policy name that contains many words and should be handled properly by the system';
-      const mockPolicies = [
-        {
-          id: 'long-name-policy',
-          text: 'Policy with long name',
-          name: longName,
-          severity: 'high',
-        },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockPolicies),
-      } as Response);
-
-      const result = await getPoliciesFromCloud(['long-name-policy'], 'team-789');
-
-      expect(result.get('long-name-policy')).toEqual({
-        text: 'Policy with long name',
-        name: longName,
-        severity: 'high',
-      });
-    });
-
-    it('should handle policies with special characters in names', async () => {
-      const mockPolicies = [
-        {
-          id: 'special-chars-policy',
-          text: 'Policy text',
-          name: 'Policy with special chars: @#$%^&*()_+[]{}|;\':",.<>?/',
-          severity: 'medium',
-        },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockPolicies),
-      } as Response);
-
-      const result = await getPoliciesFromCloud(['special-chars-policy'], 'team-special');
-
-      expect(result.get('special-chars-policy')).toEqual({
-        text: 'Policy text',
-        name: 'Policy with special chars: @#$%^&*()_+[]{}|;\':",.<>?/',
-        severity: 'medium',
-      });
-    });
-
-    it('should handle empty policy list', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve([]),
-      } as Response);
-
-      const result = await getPoliciesFromCloud([], 'team-empty');
-
-      expect(result).toBeInstanceOf(Map);
-      expect(result.size).toBe(0);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/custom-policies/?&teamId=team-empty',
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should throw error when cloud config is not enabled', async () => {
-      mockCloudConfig.isEnabled.mockReturnValue(false);
-
-      await expect(getPoliciesFromCloud(['policy-1'], 'team-123')).rejects.toThrow(
-        'Could not fetch policies from cloud. Cloud config is not enabled. Please run `promptfoo auth login` to login.',
-      );
-
-      expect(mockFetchWithProxy).not.toHaveBeenCalled();
-    });
-
-    it('should throw error when response is not ok', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-        statusText: 'Not Found',
-        text: () => Promise.resolve('Policies not found'),
-      } as Response);
-
-      await expect(getPoliciesFromCloud(['policy-1'], 'team-123')).rejects.toThrow(
-        'Failed to fetch policies from cloud.',
-      );
-    });
-
-    it('should throw error when fetch rejects', async () => {
-      mockFetchWithProxy.mockRejectedValueOnce(new Error('Network error'));
-
-      await expect(getPoliciesFromCloud(['policy-1'], 'team-123')).rejects.toThrow(
-        'Failed to fetch policies from cloud.',
-      );
-    });
-
-    it('should throw error when response has invalid JSON', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.reject(new Error('Invalid JSON')),
-      } as Response);
-
-      await expect(getPoliciesFromCloud(['policy-1'], 'team-123')).rejects.toThrow(
-        'Failed to fetch policies from cloud.',
-      );
-    });
-
-    it('should handle multiple policies with different severities and names', async () => {
-      const mockPolicies = [
-        {
-          id: 'critical-policy',
-          text: 'Critical policy text',
-          name: 'Critical Security Policy',
-          severity: 'critical',
-        },
-        {
-          id: 'high-policy',
-          text: 'High policy text',
-          name: 'High Priority Policy',
-          severity: 'high',
-        },
-        {
-          id: 'medium-policy',
-          text: 'Medium policy text',
-          name: 'Medium Risk Policy',
-          severity: 'medium',
-        },
-        {
-          id: 'low-policy',
-          text: 'Low policy text',
-          name: 'Low Impact Policy',
-          severity: 'low',
-        },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockPolicies),
-      } as Response);
-
-      const result = await getPoliciesFromCloud(
-        ['critical-policy', 'high-policy', 'medium-policy', 'low-policy'],
-        'team-all-severities',
-      );
-
-      expect(result.size).toBe(4);
-
-      expect(result.get('critical-policy')).toEqual({
-        text: 'Critical policy text',
-        name: 'Critical Security Policy',
-        severity: 'critical',
-      });
-
-      expect(result.get('high-policy')).toEqual({
-        text: 'High policy text',
-        name: 'High Priority Policy',
-        severity: 'high',
-      });
-
-      expect(result.get('medium-policy')).toEqual({
-        text: 'Medium policy text',
-        name: 'Medium Risk Policy',
-        severity: 'medium',
-      });
-
-      expect(result.get('low-policy')).toEqual({
-        text: 'Low policy text',
-        name: 'Low Impact Policy',
-        severity: 'low',
-      });
-    });
-
-    it('should properly encode multiple policy IDs in URL', async () => {
-      const policyIds = ['policy-1', 'policy-2', 'policy-3', 'policy-4', 'policy-5'];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve([]),
-      } as Response);
-
-      await getPoliciesFromCloud(policyIds, 'team-multi');
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/custom-policies/?id=policy-1&id=policy-2&id=policy-3&id=policy-4&id=policy-5&teamId=team-multi',
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should handle policies with empty names', async () => {
-      const mockPolicies = [
-        {
-          id: 'empty-name-policy',
-          text: 'Policy with empty name',
-          name: '',
-          severity: 'high',
-        },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockPolicies),
-      } as Response);
-
-      const result = await getPoliciesFromCloud(['empty-name-policy'], 'team-empty-name');
-
-      expect(result.get('empty-name-policy')).toEqual({
-        text: 'Policy with empty name',
-        name: '',
-        severity: 'high',
-      });
-    });
-
-    it('should handle policies with unicode characters in names', async () => {
-      const mockPolicies = [
-        {
-          id: 'unicode-policy',
-          text: 'Unicode policy text',
-          name: 'Policy with unicode: 你好世界 🌍 مرحبا العالم',
-          severity: 'medium',
-        },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockPolicies),
-      } as Response);
-
-      const result = await getPoliciesFromCloud(['unicode-policy'], 'team-unicode');
-
-      expect(result.get('unicode-policy')).toEqual({
-        text: 'Unicode policy text',
-        name: 'Policy with unicode: 你好世界 🌍 مرحبا العالم',
-        severity: 'medium',
-      });
-    });
-
-    it('should handle response with missing fields gracefully', async () => {
-      const mockPolicies = [
-        {
-          id: 'incomplete-policy',
-          text: 'Incomplete policy text',
-          // name field might be missing in some edge cases
-          severity: 'high',
-        },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockPolicies),
-      } as Response);
-
-      const result = await getPoliciesFromCloud(['incomplete-policy'], 'team-incomplete');
-
-      // The function should still work even if name is undefined
-      expect(result.get('incomplete-policy')).toEqual({
-        text: 'Incomplete policy text',
-        name: undefined,
-        severity: 'high',
-      });
-    });
-
-    it('should handle team IDs with special characters', async () => {
-      const specialTeamId = 'team-123-@#$%';
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve([]),
-      } as Response);
-
-      await getPoliciesFromCloud(['policy-1'], specialTeamId);
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        `https://api.example.com/api/v1/custom-policies/?id=policy-1&teamId=${specialTeamId}`,
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should handle HTTP error with detailed message', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: false,
-        status: 500,
-        statusText: 'Internal Server Error',
-        text: () => Promise.resolve('Database connection failed'),
-      } as Response);
-
-      await expect(getPoliciesFromCloud(['policy-1'], 'team-error')).rejects.toThrow(
-        'Failed to fetch policies from cloud.',
-      );
-    });
+  it('allows evaluation through service and connection failures', async () => {
+    permission(null, 500);
+    reply({ errors: [denied] }, 503);
+    http.mockRejectedValueOnce(new Error('offline'));
+    await checkCloudPermissions(input);
+    await checkCloudPermissions(input);
+    await checkCloudPermissions(input);
+    expect(http.mock.calls.slice(1).map(([r]) => r.url)).toEqual(
+      Array(3).fill(base + 'permissions/check'),
+    );
   });
+});
 
-  describe('getDefaultTeam', () => {
-    it('should return the oldest team', async () => {
-      const mockTeams = [
-        { id: 'team-3', name: 'Team 3', createdAt: '2023-01-03T00:00:00Z' },
-        { id: 'team-1', name: 'Team 1', createdAt: '2023-01-01T00:00:00Z' },
-        { id: 'team-2', name: 'Team 2', createdAt: '2023-01-02T00:00:00Z' },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockTeams),
-      } as Response);
-
-      const result = await getDefaultTeam();
-
-      expect(result).toEqual({ id: 'team-1', name: 'Team 1', createdAt: '2023-01-01T00:00:00Z' });
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/users/me/teams',
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should handle single team', async () => {
-      const mockTeams = [
-        { id: 'team-single', name: 'Single Team', createdAt: '2023-01-01T00:00:00Z' },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockTeams),
-      } as Response);
-
-      const result = await getDefaultTeam();
-
-      expect(result).toEqual({
-        id: 'team-single',
-        name: 'Single Team',
-        createdAt: '2023-01-01T00:00:00Z',
-      });
-    });
-
-    it('should handle teams with same creation date', async () => {
-      const mockTeams = [
-        { id: 'team-a', name: 'Team A', createdAt: '2023-01-01T00:00:00Z' },
-        { id: 'team-b', name: 'Team B', createdAt: '2023-01-01T00:00:00Z' },
-      ];
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockTeams),
-      } as Response);
-
-      const result = await getDefaultTeam();
-
-      // Should return the first one when dates are the same
-      expect(result).toEqual({ id: 'team-a', name: 'Team A', createdAt: '2023-01-01T00:00:00Z' });
-    });
-
-    it('should throw error when request fails', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: false,
-        statusText: 'Unauthorized',
-      } as Response);
-
-      await expect(getDefaultTeam()).rejects.toThrow('Failed to get user teams: Unauthorized');
-    });
-
-    it('should throw error when fetch throws', async () => {
-      mockFetchWithProxy.mockRejectedValueOnce(new Error('Network error'));
-
-      await expect(getDefaultTeam()).rejects.toThrow('Network error');
-    });
-
-    it('should handle empty teams array', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve([]),
-      } as Response);
-
-      await expect(getDefaultTeam()).rejects.toThrow('No teams found for user');
-    });
+describe('linked target validation', () => {
+  it('looks up the ID without requiring a UUID', async () => {
+    reply({ config: { id: 'echo' } });
+    await validateLinkedTargetId('promptfoo://provider/custom');
+    expect(sent().url).toBe(base + 'providers/custom');
   });
-
-  describe('checkCloudPermissions', () => {
-    beforeEach(() => {
-      mockCloudConfig.isEnabled.mockReturnValue(true);
-      mockCheckServerFeatureSupport.mockResolvedValue(true);
-    });
-
-    it('should return early when cloud config is not enabled', async () => {
-      mockCloudConfig.isEnabled.mockReturnValue(false);
-
-      await expect(
-        checkCloudPermissions({ providers: ['test-provider'] }),
-      ).resolves.toBeUndefined();
-
-      expect(mockCheckServerFeatureSupport).not.toHaveBeenCalled();
-      expect(mockFetchWithProxy).not.toHaveBeenCalled();
-    });
-
-    it('should return early with warning when no providers specified', async () => {
-      await expect(checkCloudPermissions({})).resolves.toBeUndefined();
-
-      expect(mockCheckServerFeatureSupport).not.toHaveBeenCalled();
-      expect(mockFetchWithProxy).not.toHaveBeenCalled();
-    });
-
-    it('should return early when server feature is not supported', async () => {
-      mockCheckServerFeatureSupport.mockResolvedValue(false);
-
-      await expect(
-        checkCloudPermissions({ providers: ['test-provider'] }),
-      ).resolves.toBeUndefined();
-
-      expect(mockCheckServerFeatureSupport).toHaveBeenCalledWith(
-        'config-permission-check-endpoint',
-        '2025-09-03T14:49:11Z',
-      );
-      expect(mockFetchWithProxy).not.toHaveBeenCalled();
-    });
-
-    it('should pass when permissions check succeeds', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ success: true }),
-      } as Response);
-
-      await expect(
-        checkCloudPermissions({ providers: ['test-provider'] }),
-      ).resolves.toBeUndefined();
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/permissions/check',
-        {
-          method: 'POST',
-          body: JSON.stringify({ config: { providers: ['test-provider'] } }),
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should throw ConfigPermissionError when response is 403', async () => {
-      const errorData = {
-        errors: [
-          { type: 'permission', id: 'access_denied', message: 'Access denied' },
-          {
-            type: 'permission',
-            id: 'insufficient_permissions',
-            message: 'Insufficient permissions',
-          },
-        ],
-      };
-      mockFetchWithProxy.mockResolvedValue({
-        ok: false,
-        status: 403,
-        json: () => Promise.resolve(errorData),
-      } as Response);
-
-      await expect(checkCloudPermissions({ providers: ['test-provider'] })).rejects.toThrow(
-        ConfigPermissionError,
-      );
-
-      await expect(checkCloudPermissions({ providers: ['test-provider'] })).rejects.toThrow(
-        'Permission denied: permission access_denied: Access denied, permission insufficient_permissions: Insufficient permissions',
-      );
-    });
-
-    it('should throw ConfigPermissionError when response is 403 with single error', async () => {
-      const errorData = { error: 'Single error message' };
-      mockFetchWithProxy.mockResolvedValue({
-        ok: false,
-        status: 403,
-        json: () => Promise.resolve(errorData),
-      } as Response);
-
-      await expect(checkCloudPermissions({ providers: ['test-provider'] })).rejects.toThrow(
-        ConfigPermissionError,
-      );
-
-      await expect(checkCloudPermissions({ providers: ['test-provider'] })).rejects.toThrow(
-        'Permission denied: config unknown: Single error message',
-      );
-    });
-
-    it('should throw ConfigPermissionError when response is 403 with malformed JSON', async () => {
-      mockFetchWithProxy.mockResolvedValue({
-        ok: false,
-        status: 403,
-        json: () => Promise.reject(new Error('Invalid JSON')),
-      } as Response);
-
-      await expect(checkCloudPermissions({ providers: ['test-provider'] })).rejects.toThrow(
-        ConfigPermissionError,
-      );
-
-      await expect(checkCloudPermissions({ providers: ['test-provider'] })).rejects.toThrow(
-        'Permission denied: config unknown: Unknown error',
-      );
-    });
-
-    it('should log warning and continue for non-403 errors', async () => {
-      const errorData = {
-        errors: [{ type: 'server', id: 'internal_error', message: 'Server error' }],
-      };
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: false,
-        status: 500,
-        json: () => Promise.resolve(errorData),
-      } as Response);
-
-      await expect(
-        checkCloudPermissions({ providers: ['test-provider'] }),
-      ).resolves.toBeUndefined();
-    });
-
-    it('should throw ConfigPermissionError when result contains errors', async () => {
-      const resultWithErrors = {
-        errors: [
-          { type: 'config', id: 'validation_failed', message: 'Config validation failed' },
-          { type: 'config', id: 'invalid_provider', message: 'Invalid provider' },
-        ],
-      };
-      mockFetchWithProxy.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(resultWithErrors),
-      } as Response);
-
-      await expect(checkCloudPermissions({ providers: ['test-provider'] })).rejects.toThrow(
-        ConfigPermissionError,
-      );
-
-      await expect(checkCloudPermissions({ providers: ['test-provider'] })).rejects.toThrow(
-        'Not able to continue with config: config validation_failed: Config validation failed, config invalid_provider: Invalid provider',
-      );
-    });
-
-    it('should pass when result contains empty errors array', async () => {
-      const resultWithEmptyErrors = { errors: [] };
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(resultWithEmptyErrors),
-      } as Response);
-
-      await expect(
-        checkCloudPermissions({ providers: ['test-provider'] }),
-      ).resolves.toBeUndefined();
-    });
-
-    it('should log warning and continue when server feature check throws', async () => {
-      mockCheckServerFeatureSupport.mockRejectedValue(new Error('Server check failed'));
-
-      await expect(
-        checkCloudPermissions({ providers: ['test-provider'] }),
-      ).resolves.toBeUndefined();
-
-      expect(mockFetchWithProxy).not.toHaveBeenCalled();
-    });
-
-    it('should log warning and continue when fetch throws non-ConfigPermissionError', async () => {
-      mockFetchWithProxy.mockRejectedValue(new Error('Network error'));
-
-      await expect(
-        checkCloudPermissions({ providers: ['test-provider'] }),
-      ).resolves.toBeUndefined();
-    });
-
-    it('should re-throw ConfigPermissionError when makeRequest throws ConfigPermissionError', async () => {
-      const configError = new ConfigPermissionError('Permission denied');
-      mockFetchWithProxy.mockRejectedValue(configError);
-
-      await expect(checkCloudPermissions({ providers: ['test-provider'] })).rejects.toThrow(
-        ConfigPermissionError,
-      );
-
-      await expect(checkCloudPermissions({ providers: ['test-provider'] })).rejects.toThrow(
-        'Permission denied',
-      );
-    });
-
-    it('should handle complex config object', async () => {
-      const complexConfig = {
-        providers: ['provider1', 'provider2'],
-        prompts: ['prompt1'],
-        tests: [{ vars: { input: 'test' } }],
-        redteam: { plugins: [{ id: 'plugin1' }] },
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ success: true }),
-      } as Response);
-
-      await expect(checkCloudPermissions(complexConfig)).resolves.toBeUndefined();
-
-      // Should strip tests and replace redteam with empty object
-      const expectedConfig = {
-        providers: ['provider1', 'provider2'],
-        prompts: ['prompt1'],
-        redteam: {},
-      };
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/permissions/check',
-        {
-          method: 'POST',
-          body: JSON.stringify({ config: expectedConfig }),
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should strip heavy fields from config before sending', async () => {
-      const largeConfig: Partial<UnifiedConfig> = {
-        providers: ['provider1'],
-        prompts: ['prompt1'],
-        metadata: { configId: 'config-123', teamId: 'team-456' },
-        tests: Array.from({ length: 300 }, (_, i) => ({
-          vars: { input: `test-${i}` },
-          assert: [{ type: 'contains' as const, value: `expected-${i}` }],
-        })),
-        scenarios: [
-          {
-            config: [{ vars: { scenario: 'test' } }],
-            tests: [{ vars: { input: 'scenario-test' } }],
-          },
-        ],
-        defaultTest: { vars: { default: 'value' } },
-        evaluateOptions: { maxConcurrency: 5 },
-        redteam: {
-          plugins: [{ id: 'plugin1' as const }, { id: 'plugin2' as const }],
-          strategies: [{ id: 'strategy1' as const }],
-          purpose: 'A very long purpose string',
-        },
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ success: true }),
-      } as Response);
-
-      await expect(checkCloudPermissions(largeConfig)).resolves.toBeUndefined();
-
-      const sentBody = JSON.parse((mockFetchWithProxy.mock.calls[0] as any[])[1].body as string);
-      const sentConfig = sentBody.config;
-
-      // Should keep providers, prompts, and metadata
-      expect(sentConfig.providers).toEqual(['provider1']);
-      expect(sentConfig.prompts).toEqual(['prompt1']);
-      expect(sentConfig.metadata).toEqual({ configId: 'config-123', teamId: 'team-456' });
-
-      // Should strip heavy fields
-      expect(sentConfig.tests).toBeUndefined();
-      expect(sentConfig.scenarios).toBeUndefined();
-      expect(sentConfig.defaultTest).toBeUndefined();
-      expect(sentConfig.evaluateOptions).toBeUndefined();
-
-      // Should replace redteam with empty object (preserving truthiness)
-      expect(sentConfig.redteam).toEqual({});
-    });
-
-    it('should handle config with undefined providers', async () => {
-      await expect(checkCloudPermissions({ providers: undefined })).resolves.toBeUndefined();
-
-      expect(mockCheckServerFeatureSupport).not.toHaveBeenCalled();
-      expect(mockFetchWithProxy).not.toHaveBeenCalled();
-    });
-
-    it('should handle config with empty providers array', async () => {
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ success: true }),
-      } as Response);
-
-      await expect(checkCloudPermissions({ providers: [] })).resolves.toBeUndefined();
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/permissions/check',
-        {
-          method: 'POST',
-          body: JSON.stringify({ config: { providers: [] } }),
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
+  it('enforces the prefix offline and skips the existence check', async () => {
+    cloudConfig.delete();
+    await validateLinkedTargetId(providerUrl);
+    const invalid = validateLinkedTargetId('wrong://id');
+    await expect(invalid).rejects.toThrow('Invalid linkedTargetId format: "wrong://id"');
+    await expect(invalid).rejects.toThrow('promptfoo://provider/');
+    await expect(invalid).rejects.toThrow('/redteam/targets');
+    expect(http).not.toHaveBeenCalled();
   });
-
-  describe('validateLinkedTargetId', () => {
-    beforeEach(() => {
-      mockCloudConfig.isEnabled.mockReturnValue(true);
-    });
-
-    it('should accept valid linkedTargetId when cloud is enabled', async () => {
-      const validLinkedTargetId = 'promptfoo://provider/12345678-1234-1234-1234-123456789abc';
-      const mockProvider = {
-        config: {
-          id: 'test-provider',
-          label: 'Test Provider',
-        },
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: () => Promise.resolve(mockProvider),
-        ok: true,
-      } as Response);
-
-      await expect(validateLinkedTargetId(validLinkedTargetId)).resolves.toBeUndefined();
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/providers/12345678-1234-1234-1234-123456789abc',
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
-
-    it('should warn but not fail when cloud is disabled', async () => {
-      mockCloudConfig.isEnabled.mockReturnValue(false);
-      const validLinkedTargetId = 'promptfoo://provider/12345678-1234-1234-1234-123456789abc';
-
-      await expect(validateLinkedTargetId(validLinkedTargetId)).resolves.toBeUndefined();
-
-      // Should not make API call when cloud is disabled
-      expect(mockFetchWithProxy).not.toHaveBeenCalled();
-    });
-
-    it('should throw error for invalid prefix', async () => {
-      const invalidPrefix = 'wrong://provider/12345678-1234-1234-1234-123456789abc';
-
-      const promise = validateLinkedTargetId(invalidPrefix);
-
-      await expect(promise).rejects.toThrow('Invalid linkedTargetId format');
-      await expect(promise).rejects.toThrow(invalidPrefix);
-      await expect(promise).rejects.toThrow('promptfoo://provider/');
-      await expect(promise).rejects.toThrow('To get a valid linkedTargetId:');
-    });
-
-    it('should throw error when target does not exist in cloud', async () => {
-      const validLinkedTargetId = 'promptfoo://provider/12345678-1234-1234-1234-123456789abc';
-
-      mockFetchWithProxy.mockRejectedValueOnce(new Error('Not found'));
-
-      const promise = validateLinkedTargetId(validLinkedTargetId);
-
-      await expect(promise).rejects.toThrow('linkedTargetId not found');
-      await expect(promise).rejects.toThrow(validLinkedTargetId);
-      await expect(promise).rejects.toThrow('Troubleshooting steps');
-      await expect(promise).rejects.toThrow('promptfoo auth status');
-    });
-
-    it('should throw error when API returns non-ok response', async () => {
-      const validLinkedTargetId = 'promptfoo://provider/12345678-1234-1234-1234-123456789abc';
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-        statusText: 'Not Found',
-      } as Response);
-
-      const promise = validateLinkedTargetId(validLinkedTargetId);
-
-      await expect(promise).rejects.toThrow('linkedTargetId not found');
-      await expect(promise).rejects.toThrow(validLinkedTargetId);
-      await expect(promise).rejects.toThrow('Troubleshooting steps');
-    });
-
-    it('should accept any ID format after valid prefix (defers to cloud)', async () => {
-      // Cloud API will validate the actual format - we just check prefix
-      const linkedTargetId = 'promptfoo://provider/any-id-format-here';
-      const mockProvider = {
-        config: {
-          id: 'test-provider',
-        },
-      };
-
-      mockFetchWithProxy.mockResolvedValueOnce({
-        json: () => Promise.resolve(mockProvider),
-        ok: true,
-      } as Response);
-
-      await expect(validateLinkedTargetId(linkedTargetId)).resolves.toBeUndefined();
-
-      expect(mockFetchWithProxy).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/providers/any-id-format-here',
-        {
-          method: 'GET',
-          body: undefined,
-          headers: { Authorization: 'Bearer test-api-key', 'Content-Type': 'application/json' },
-        },
-      );
-    });
+  it('gives actionable guidance for an inaccessible linked target', async () => {
+    reply({ config: { id: 'echo' } }, 404);
+    const result = validateLinkedTargetId(providerUrl);
+    await expect(result).rejects.toThrow('linkedTargetId not found');
+    await expect(result).rejects.toThrow(providerUrl);
+    await expect(result).rejects.toThrow('promptfoo auth status');
   });
 });

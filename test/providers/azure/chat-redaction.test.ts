@@ -7,6 +7,19 @@ import logger from '../../../src/logger';
 import { AzureChatCompletionProvider } from '../../../src/providers/azure/chat';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 
+const invalidCount = 'media-usage-body-secret-sentinel';
+const untrustedMediaUsage: Record<string, object> = {
+  'untrusted-prompt-image': { prompt_tokens_details: { image_tokens: invalidCount } },
+  'untrusted-cached-audio-count': {
+    prompt_tokens_details: { cached_tokens_details: { audio_tokens: invalidCount } },
+  },
+  'untrusted-cached-image': {
+    prompt_tokens_details: { cached_tokens_details: { image_tokens: invalidCount } },
+  },
+  'untrusted-cache-write': { prompt_tokens_details: { cache_write_tokens: invalidCount } },
+  'untrusted-completion-image': { completion_tokens_details: { image_tokens: invalidCount } },
+};
+
 describe('Azure chat redaction integration', () => {
   let apiBaseUrl: string;
   let server: http.Server;
@@ -52,9 +65,12 @@ describe('Azure chat redaction integration', () => {
         'untrusted-completion-rejected',
         'untrusted-prompt-details',
         'untrusted-prompt-input-detail',
+        ...Object.keys(untrustedMediaUsage),
         'untrusted-logprobs',
         'untrusted-finish-reason',
         'untrusted-metadata',
+        'tool-only',
+        'invalid-tool-usage',
         'content-filter',
         'prompt-filter-error',
         'soft-rate-limit',
@@ -66,6 +82,21 @@ describe('Azure chat redaction integration', () => {
         return;
       }
       requestCounts.set(mode, (requestCounts.get(mode) ?? 0) + 1);
+
+      if (mode === 'tool-only' || mode === 'invalid-tool-usage') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(
+          JSON.stringify({
+            choices: [{ message: { role: 'tool', content: 'tool-body-secret-sentinel' } }],
+            usage: {
+              prompt_tokens: mode === 'tool-only' ? 10 : invalidCount,
+              completion_tokens: 0,
+              total_tokens: 10,
+            },
+          }),
+        );
+        return;
+      }
 
       if (mode.startsWith('malformed-alternate-')) {
         const alternate = mode.slice('malformed-alternate-'.length);
@@ -256,6 +287,8 @@ describe('Azure chat redaction integration', () => {
             audio_tokens: 'audio-prompt-usage-body-secret-sentinel',
             cached_tokens: null,
           };
+        } else if (Object.hasOwn(untrustedMediaUsage, mode)) {
+          Object.assign(usage, untrustedMediaUsage[mode]);
         } else if (mode === 'untrusted-logprobs') {
           choice.logprobs = {
             content: [{ token: 'safe', logprob: 'logprob-body-secret-sentinel' }],
@@ -611,6 +644,7 @@ describe('Azure chat redaction integration', () => {
   it('omits malformed numeric metadata and never publishes it to cache', async () => {
     const getLogs = captureLogs();
     const provider = createProvider();
+    provider.config.modelName = 'gpt-5.4';
     const modes = [
       'untrusted-total-token',
       'untrusted-prompt-token',
@@ -621,6 +655,7 @@ describe('Azure chat redaction integration', () => {
       'untrusted-completion-rejected',
       'untrusted-prompt-details',
       'untrusted-prompt-input-detail',
+      ...Object.keys(untrustedMediaUsage),
       'untrusted-logprobs',
     ];
 
@@ -637,6 +672,10 @@ describe('Azure chat redaction integration', () => {
         expect(result).toMatchObject({ output: 'safe metadata output', cached: false });
         expect(result.logProbs).toBeUndefined();
         expect(JSON.stringify(result)).not.toContain('secret-sentinel');
+        if (Object.hasOwn(untrustedMediaUsage, mode)) {
+          expect(result.tokenUsage).toEqual({ total: 3, prompt: 2, completion: 1 });
+          expect(result.cost).toBeCloseTo(0.00002, 12);
+        }
       }
       if (mode === 'untrusted-total-token') {
         expect(results.map((result) => result.tokenUsage)).toEqual([
@@ -658,6 +697,39 @@ describe('Azure chat redaction integration', () => {
     }
     expect(getLogs()).not.toContain('secret-sentinel');
   });
+
+  it.each(['tool-only', 'invalid-tool-usage'])(
+    'does not expose or cache a search response without an assistant (%s)',
+    async (mode) => {
+      const getLogs = captureLogs();
+      const provider = createProvider();
+      provider.config.modelName = 'gpt-5.4';
+      provider.config.dataSources = [{ type: 'azure_search' }];
+      const before = requestCounts.get(mode) ?? 0;
+      const prompt = `${mode}-prompt-secret-sentinel`;
+      const results = await withCacheEnabled(true, () =>
+        withCacheNamespace(`azure-redaction-${mode}`, async () => [
+          await provider.callApi(prompt),
+          await provider.callApi(prompt),
+        ]),
+      );
+
+      expect(requestCounts.get(mode)).toBe(before + 2);
+      for (const result of results) {
+        expect(result.output).toBeUndefined();
+        expect(JSON.stringify(result)).not.toContain('secret-sentinel');
+        if (mode === 'tool-only') {
+          expect(result.error).toBeUndefined();
+          expect(result.cached).toBe(false);
+          expect(result.cost).toBeCloseTo(0.000025, 12);
+        } else {
+          expect(result.error).toContain('API response error');
+          expect(result.cost).toBeUndefined();
+        }
+      }
+      expect(getLogs()).not.toContain('secret-sentinel');
+    },
+  );
 
   it('omits untrusted finish reasons and malformed alternate payloads from cache', async () => {
     const getLogs = captureLogs();
@@ -798,7 +870,7 @@ describe('Azure chat redaction integration', () => {
 
     for (const result of [...audioResults, ...refusalResults]) {
       expect(result).toMatchObject({
-        output: 'Azure content filtering blocked the response.',
+        output: '',
         cached: false,
         finishReason: 'content_filter',
         guardrails: { flagged: true, flaggedInput: false, flaggedOutput: true },

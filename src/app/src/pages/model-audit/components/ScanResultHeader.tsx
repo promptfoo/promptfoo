@@ -16,7 +16,7 @@ interface ScanResultHeaderProps {
   createdAt: string;
   author?: string;
   severityCounts: SeverityCounts;
-  hasFindings?: boolean;
+  isClean: boolean;
   /** Content rendered above the main header (e.g., back button, actions dropdown) */
   topBar?: ReactNode;
   /** Size variant for the scorecard */
@@ -29,12 +29,10 @@ export default function ScanResultHeader({
   createdAt,
   author,
   severityCounts,
-  hasFindings = severityCounts.critical > 0 || severityCounts.warning > 0,
+  isClean,
   topBar,
   size = 'default',
 }: ScanResultHeaderProps) {
-  const isClean = !hasFindings;
-
   return (
     <div
       className={cn(

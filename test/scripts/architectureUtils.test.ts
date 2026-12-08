@@ -1,225 +1,543 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, expect, it, onTestFinished } from 'vitest';
 import {
+  buildArchitectureReport,
+  buildEdgeBaseline,
+  computeCrossLayerEdges,
+  extractModuleReferences,
   extractModuleSpecifiers,
+  findBackEdges,
   findViolations,
+  getLayerForFile,
   type LayerConfig,
-  resolveInternalModule,
+  readEdgeBaseline,
+  readLayerConfig,
+  scanArchitectureSources,
 } from '../../scripts/architectureUtils';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-describe('extractModuleSpecifiers', () => {
-  it('collects static ESM and CommonJS module specifiers', () => {
-    const source = `
-      import imported from 'esm-import';
-      export { exported } from 'esm-export';
-      import('dynamic-import');
-      const required = require('cjs-require');
-      const resolved = require.resolve('cjs-resolve');
-      require(nonLiteral);
-    `;
-
-    expect(extractModuleSpecifiers(source, 'fixture.ts')).toEqual([
-      'esm-import',
-      'esm-export',
-      'dynamic-import',
-      'cjs-require',
-      'cjs-resolve',
-    ]);
-  });
+it('reports literal dependencies, reference kinds and locations while excluding text and comments', () => {
+  const lines = [
+    ["import type { A } from 'a'", 'a', 'type'],
+    ["import { type B } from 'b'", 'b', 'type'],
+    ["import { type C, D } from 'c'", 'c', 'value'],
+    ["import 'side'", 'side', 'value'],
+    ["export type * from 'types'", 'types', 'type'],
+    ["export { type E } from 'e'", 'e', 'type'],
+    ["export { type F, G } from 'f'", 'f', 'value'],
+    ["import type H = require('h')", 'h', 'type'],
+    ["type I = import('i').I", 'i', 'type'],
+    ["import('later')", 'later', 'deferred'],
+    ["require('now')", 'now', 'value'],
+    ["require.resolve('path')", 'path', 'resolution'],
+    ["import Default from 'default'", 'default', 'value'],
+    ["import legacy = require('legacy-module')", 'legacy-module', 'value'],
+    ["export * from 'exported-module'", 'exported-module', 'value'],
+    ['import(`./dynamic-template.js`)', './dynamic-template.js', 'deferred'],
+    ['require(`template-package`)', 'template-package', 'value'],
+    ['require.resolve(`resolved-template-package`)', 'resolved-template-package', 'resolution'],
+    ['import(`./${name}.js`)', undefined, 'deferred'],
+    ['import(target)', undefined, 'deferred'],
+    ['require(target)', undefined, 'value'],
+    ['require.resolve(target)', undefined, 'resolution'],
+  ] as const;
+  const source =
+    lines.map(([text]) => text).join(';\n') +
+    `;\nconst text = "require('ignored-module')"; // import('ignored-comment')`;
+  expect(extractModuleReferences(source, 'fixture.ts')).toMatchObject(
+    lines.map(([, specifier, kind], i) => ({ specifier, kind, line: i + 1 })),
+  );
+  expect(extractModuleSpecifiers(source, 'fixture.ts')).toEqual(
+    lines.map(([, specifier]) => specifier).filter((value) => value !== undefined),
+  );
 });
 
-describe('resolveInternalModule', () => {
-  it('maps runtime .js specifiers back to TypeScript source files', () => {
-    expect(
-      resolveInternalModule(process.cwd(), 'src/server/routes/eval.ts', '../../index.js'),
-    ).toBe('src/index.ts');
-  });
+it('uses UTF-16 offsets after long Unicode prefixes and across every line terminator', () => {
+  const prefix = `/* ${'é漢😀'.repeat(1000)} */`;
+  const source =
+    `${prefix} import 'same-line';\r\nimport 'crlf';\rimport 'cr';` +
+    "\u2028import 'line-separator';\u2029import 'paragraph-separator';\nimport 'lf';";
+  expect(extractModuleReferences(source, 'fixture.ts').map(({ line }) => line)).toEqual([
+    1, 2, 3, 4, 5, 6,
+  ]);
+});
 
-  it('resolves baseUrl-style src imports so they cannot bypass layer checks', () => {
-    expect(resolveInternalModule(process.cwd(), 'src/contracts/index.ts', 'src/index.js')).toBe(
-      'src/index.ts',
-    );
-  });
+const index = 'src/index.ts';
+const layersFile = 'architecture/layers.json';
+const baselineFile = 'architecture/edge-baseline.json';
+const core = { name: 'core', roots: ['src/core'], allowedDependencies: [] };
+const facade = { name: 'facade', roots: [index], allowedDependencies: [] };
+const base = { publicFacade: index, layers: [core, facade] };
+let root: string;
 
-  describe('edge cases (against synthesized fixture trees)', () => {
-    let repoRoot: string;
+beforeEach(() => {
+  root = fs.realpathSync(createTempDir('architecture-'));
+  onTestFinished(() => removeTempDir(root));
+  write(index);
+});
 
-    beforeEach(() => {
-      repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'archutils-'));
-    });
+function write(file: string, text = '') {
+  const dest = path.join(root, file);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, text);
+}
 
-    afterEach(() => {
-      fs.rmSync(repoRoot, { recursive: true, force: true });
-    });
-
-    function write(relativePath: string, contents = ''): void {
-      const absolute = path.join(repoRoot, relativePath);
-      fs.mkdirSync(path.dirname(absolute), { recursive: true });
-      fs.writeFileSync(absolute, contents);
+it('resolves imports to implementation files ahead of declarations and directory indexes', () => {
+  const cases: [string, string | undefined, ...string[]][] = [
+    ['../feature.js', 'src/feature.ts'],
+    ['../component.js', 'src/component.tsx'],
+    ['../esm.mjs', 'src/esm.mts'],
+    ['../legacy.cjs', 'src/legacy.cts'],
+    ['../types.js', 'src/types.d.ts'],
+    ['../declaration', 'src/declaration.d.mts'],
+    ['../ui', 'src/ui/index.tsx'],
+    ['src', 'src/index.ts'],
+    ['src/core/util.js', 'src/core/util.ts'],
+    ['../primary', 'src/primary.ts', 'src/primary.d.ts', 'src/primary/index.ts'],
+    ['../component', 'src/component.tsx', 'src/component.d.ts'],
+    ['../esm', 'src/esm.mts', 'src/esm.d.mts'],
+    ['../legacy', 'src/legacy.cts', 'src/legacy.d.cts'],
+    ['../directory', 'src/directory/index.ts', 'src/directory/index.d.ts'],
+    ['../ts', 'src/ts/index.d.ts'],
+    ['../mts', 'src/mts/index.d.mts'],
+    ['../cts', 'src/cts/index.d.cts'],
+    ['@pkg', index],
+    ['@pkg/app/foo', 'src/app/src/foo.ts'],
+    ['@pkg/application/foo', 'src/application/foo.ts'],
+    ['../app/foo.js', 'src/app/foo.ts'],
+    ['zod', undefined, 'src/zod.ts'],
+    ['../absent', undefined],
+    ['../config.json', undefined, 'src/config.json'],
+    ['../../scripts/setup.ts', undefined, 'scripts/setup.ts'],
+  ];
+  for (const [, file, ...others] of cases) {
+    if (file) {
+      write(file);
     }
+    for (const other of others) {
+      write(other);
+    }
+  }
+  const aliases = { '@pkg': 'src', '@pkg/app': 'src/app/src' };
+  write('src/nested/caller.ts', cases.map(([specifier]) => `import '${specifier}';`).join('\n'));
+  const scan = scanArchitectureSources(root, { ...base, aliases });
+  expect(
+    scan.references.map(({ specifier, resolvedImport }) => [specifier, resolvedImport]),
+  ).toEqual(cases.map(([specifier, file]) => [specifier, file]));
+});
 
-    it('resolves bare "src" specifier to src/index.ts', () => {
-      write('src/index.ts');
-      expect(resolveInternalModule(repoRoot, 'scripts/check.ts', 'src')).toBe('src/index.ts');
-    });
+it('rejects a partial graph after a syntax error, an incomplete facade scan or a missing entrypoint', () => {
+  write('src/broken.ts', 'import {');
+  expect(() => scanArchitectureSources(root, base)).toThrow('Could not parse src/broken.ts');
+  write('src/broken.ts');
+  const ordinary = scanArchitectureSources(root, base);
+  expect(() => buildArchitectureReport(root, base, ordinary)).toThrow('includeFacade: true');
+  const full = scanArchitectureSources(root, base, { includeFacade: true });
+  for (const missing of ['src/missing.ts', '../outside.ts']) {
+    expect(() => buildArchitectureReport(root, base, full, [missing])).toThrow(
+      'not in the checked source tree',
+    );
+  }
+});
 
-    it('resolves directory imports to index.ts', () => {
-      write('src/contracts/index.ts');
-      expect(resolveInternalModule(repoRoot, 'src/foo.ts', './contracts')).toBe(
-        'src/contracts/index.ts',
-      );
-    });
+it.each([
+  [{ layers: undefined }, 'must define a layers array'],
+  [{ tierOrder: ['core', 'ghost'] }, 'tierOrder contains unknown layer "ghost"'],
+  [{ tierOrder: ['core'] }, 'tierOrder must list every layer'],
+  [{ maxStronglyConnectedComponentSize: 0 }, 'must be a positive integer'],
+  [
+    {
+      layers: [
+        facade,
+        { ...core, allowedDependencies: ['facade'], forbiddenDependencies: ['facade'] },
+      ],
+    },
+    'both allows and forbids',
+  ],
+  [
+    { layers: [{ ...core, forbiddenDependencies: 'core' }] },
+    'forbiddenDependencies must be an array',
+  ],
+  [{ publicFacade: undefined }, 'existing publicFacade file'],
+  [{ publicFacade: 'src' }, 'existing publicFacade file'],
+  [{ leafLayers: ['core', 'core'] }, 'must be unique, known layer names'],
+  [{ leafLayers: ['missing'] }, 'must be unique, known layer names'],
+  [{ leafLayers: 'core' }, 'leafLayers must be an array'],
+  [{ layers: [core, core] }, 'duplicate layer "core"'],
+  [{ layers: [{ ...core, name: undefined }] }, 'layer without a name'],
+  [{ layers: [{ ...core, roots: [] }] }, 'must declare roots'],
+  [{ layers: [{ ...core, roots: ['src/missing'] }] }, 'root "src/missing" does not exist'],
+  [{ layers: [{ ...core, allowedExternal: ['zod', ''] }] }, 'invalid allowedExternal entry'],
+  [{ layers: [{ ...core, allowedImportPaths: ['src/core'] }] }, 'invalid allowedImportPaths entry'],
+  [{ layers: [{ ...core, allowedDependencies: undefined }] }, 'must declare allowedDependencies'],
+  [{ layers: [{ ...core, allowedDependencies: ['missing'] }] }, 'unknown dependency "missing"'],
+  [{ aliases: { '@missing': 'src/missing' } }, 'points to missing path "src/missing"'],
+  [{ layers: [core, { ...core, name: 'nested', roots: ['src/core/nested'] }] }, 'overlap'],
+] as const)('rejects invalid layer config %j', (override, message) => {
+  write('src/core/nested/file.ts');
+  write(layersFile, JSON.stringify({ ...base, ...override }));
+  expect(() => readLayerConfig(root)).toThrow(message);
+});
 
-    it('resolves directory index for .tsx', () => {
-      write('src/components/index.tsx');
-      expect(resolveInternalModule(repoRoot, 'src/foo.ts', './components')).toBe(
-        'src/components/index.tsx',
-      );
-    });
+it('locks the public contracts leaf and classifies the evaluator port and Node adapter', () => {
+  const config = readLayerConfig(process.cwd());
+  expect(config.leafLayers).toContain('contracts');
+  expect(getLayerForFile('src/contracts.ts', config)).toBe('contracts');
+  const contracts = config.layers.find((layer) => layer.name === 'contracts');
+  expect(contracts?.allowedExternal).toEqual(['zod']);
+  for (const name of ['core', 'legacy-runtime']) {
+    expect(config.layers.find((layer) => layer.name === name)?.allowedDependencies).toContain(
+      'contracts',
+    );
+  }
+  expect(getLayerForFile('src/evaluator/runtime.ts', config)).toBe('legacy-runtime');
+  expect(getLayerForFile('src/node/evaluatorRuntime.ts', config)).toBe('node');
+});
 
-    it('maps .mjs specifiers to .mts source files', () => {
-      write('src/foo.mts');
-      expect(resolveInternalModule(repoRoot, 'src/bar.ts', './foo.mjs')).toBe('src/foo.mts');
-    });
+it('checks external package roots, builtin subpaths, internal imports and facade access from a leaf', () => {
+  const policy = {
+    ...base,
+    leafLayers: ['leaf'],
+    layers: [
+      ...base.layers,
+      {
+        name: 'leaf',
+        roots: ['src/leaf'],
+        allowedDependencies: [],
+        allowedExternal: ['zod', 'fs', '@scoped/pkg'],
+      },
+    ],
+  };
+  write(index, "export * from './core/a';");
+  const importer = 'src/leaf/a.ts';
+  write('src/leaf/peer.ts');
+  write('src/core/a.ts', "import 'node:crypto'; import 'lodash'; import '../index';");
+  write(
+    importer,
+    `
+    import './peer'; import 'zod/v4'; import '@scoped/pkg/sub'; import 'node:fs'; import 'node:fs/promises';
+    import './shared.js'; import '/abs/path'; import '#internal';
+    import 'node:crypto'; import 'lodash'; import '@scoped/other/sub';
+    import '../index'; import 'src/core/a';`,
+  );
+  const violations = findViolations(root, policy);
+  const descriptions = violations.map(
+    ({ kind, importer, importerLayer, imported, importedLayer }) =>
+      [kind, `${importerLayer} ${importer}`, `${importedLayer} ${imported}`].join(': '),
+  );
+  expect(descriptions.sort()).toEqual([
+    'facade: core src/core/a.ts: facade src/index.ts',
+    'facade: leaf src/leaf/a.ts: facade src/index.ts',
+    'leaf-external: leaf src/leaf/a.ts: external @scoped/other/sub',
+    'leaf-external: leaf src/leaf/a.ts: external lodash',
+    'leaf-external: leaf src/leaf/a.ts: external node:crypto',
+    'leaf: leaf src/leaf/a.ts: core src/core/a.ts',
+    'leaf: leaf src/leaf/a.ts: facade src/index.ts',
+  ]);
+});
 
-    it('maps .cjs specifiers to .cts source files', () => {
-      write('src/foo.cts');
-      expect(resolveInternalModule(repoRoot, 'src/bar.ts', './foo.cjs')).toBe('src/foo.cts');
-    });
+it('checks exact allowed paths for imports, types, re-exports and deferred loads without edge growth', () => {
+  write(types);
+  write(types + 'x');
+  write('src/b/private.ts');
+  write(
+    entry,
+    `import '@pkg/b/types';
+    import '@pkg/b/types.tsx';
+    export type X = import('@pkg/b/private').X;
+    export { x } from '@pkg/b/private';
+    import('src/b/private');`,
+  );
+  const policy = { ...graph, aliases: { '@pkg': 'src' } };
+  const restricted = { ...a, allowedImportPaths: [types] };
+  project({ ...policy, layers: [facade, restricted, b] }, { 'a -> b': 5 });
+  const { stderr } = run(checker, 1);
+  expect(stderr).toContain('src/a/entry.ts (a) imports src/b/types.tsx (b)');
+  const violations = (caller: LayerConfig['layers'][number]) =>
+    findViolations(root, { ...policy, layers: [facade, caller, b] })
+      .map((v) => `${v.kind}: ${v.specifier} -> ${v.imported}`)
+      .sort();
+  const paths = [
+    '@pkg/b/private -> src/b/private.ts',
+    '@pkg/b/private -> src/b/private.ts',
+    '@pkg/b/types.tsx -> src/b/types.tsx',
+    'src/b/private -> src/b/private.ts',
+  ];
+  expect(violations(a)).toEqual([]);
+  expect(violations(restricted)).toEqual(paths.map((path) => 'path: ' + path));
+  const all = [...paths, '@pkg/b/types -> src/b/types.ts'].sort();
+  expect(violations({ ...restricted, allowedDependencies: [] })).toEqual(
+    all.map((path) => 'layer: ' + path),
+  );
+});
 
-    it('resolves .tsx source for runtime .js when both .ts and .tsx are absent', () => {
-      write('src/component.tsx');
-      expect(resolveInternalModule(repoRoot, 'src/index.ts', './component.js')).toBe(
-        'src/component.tsx',
-      );
-    });
+const a = { name: 'a', roots: ['src/a'], allowedDependencies: ['b'] };
+const b = { name: 'b', roots: ['src/b'], allowedDependencies: ['a'] };
+const graph = { publicFacade: index, layers: [facade, a, b] };
+const entry = 'src/a/entry.ts';
+const types = 'src/b/types.ts';
+const checker = 'checkArchitectureBoundaries';
+const generate = 'regenerateEdgeBaseline';
 
-    it('returns undefined for non-existent internal paths', () => {
-      expect(resolveInternalModule(repoRoot, 'src/foo.ts', './missing')).toBeUndefined();
-    });
+function project(config: LayerConfig, baseline?: Record<string, number>) {
+  write(layersFile, JSON.stringify(config));
+  if (baseline) {
+    write(baselineFile, JSON.stringify(baseline));
+  }
+  fs.mkdirSync(path.join(root, 'scripts'));
+  for (const name of [checker, generate, 'architectureUtils']) {
+    const file = `scripts/${name}.ts`;
+    fs.copyFileSync(file, path.join(root, file));
+  }
+  write('package.json', '{"type":"module"}');
+  fs.symlinkSync(path.resolve('node_modules'), path.join(root, 'node_modules'), 'junction');
+}
 
-    it('returns undefined for external (non-relative, non-src) specifiers', () => {
-      expect(resolveInternalModule(repoRoot, 'src/foo.ts', 'zod')).toBeUndefined();
-      expect(resolveInternalModule(repoRoot, 'src/foo.ts', '@scoped/pkg')).toBeUndefined();
-      expect(resolveInternalModule(repoRoot, 'src/foo.ts', 'node:fs')).toBeUndefined();
-    });
+function run(script: string, expectedStatus: number, ...args: string[]) {
+  const result = spawnSync(
+    process.execPath,
+    ['--import', import.meta.resolve('tsx'), `scripts/${script}.ts`, ...args],
+    { cwd: root, encoding: 'utf8' },
+  );
+  expect(result.status, result.stderr || result.stdout).toBe(expectedStatus);
+  return result;
+}
 
-    it('prefers a file over a directory when both could match', () => {
-      write('src/index.ts', '// file');
-      write('src/index/index.ts', '// directory');
-      expect(resolveInternalModule(repoRoot, 'src/foo.ts', '../src/index')).toBe('src/index.ts');
-    });
+it('reports type and value cycles, normalized entrypoint reach and the limits of the scan as JSON', () => {
+  const shared = { name: 'shared', roots: ['internal/shared'], allowedDependencies: [] };
+  const config = {
+    ...graph,
+    layers: [...graph.layers, shared],
+    ignoredRoots: ['src/a/ignored'],
+    maxStronglyConnectedComponentSize: 2,
+  };
+  const ignored = 'src/a/ignored/load.ts';
+  const declaration = 'src/a/types.d.ts';
+  const later = 'src/a/later.ts';
+  const resolved = 'src/a/resolved.ts';
+  write('internal/shared/index.ts');
+  write(index, "export * from './a/entry';");
+  write(
+    entry,
+    `import type { B } from '../b/types';
+import('./later'); require.resolve('./resolved');
+import './missing'; import 'packages/missing'; import 'internal/shared/missing';
+import(target); import 'external'; import './ignored/load'; import type { A } from './types.d.ts';`,
+  );
+  write(types, "import type { A } from '../a/entry';");
+  write(later, "import './later';");
+  write(resolved);
+  write(ignored, "import 'hidden';");
+  write(declaration);
+  project(config, { 'a -> b': 1, 'b -> a': 1 });
+  const names = [
+    './src/index.ts',
+    'src\\index.ts',
+    'src/nested/../index.ts',
+    path.join(root, index),
+    later,
+  ];
+  const { stdout, stderr } = run(checker, 0, '--json', ...names.map((p) => '--entrypoint=' + p));
+  expect(stderr).toContain('Architecture boundaries passed.');
+  const { views, entrypoints, unresolvedInternal, unscannedInternal, computedReferences } =
+    JSON.parse(stdout);
+  expect(views.type.fileCycles).toEqual([[entry, types]]);
+  expect(views.value.fileCycles).toEqual([[later]]);
+  expect(views.combined.edges).toEqual([
+    { from: 'a', to: 'b', count: 1, files: [entry] },
+    { from: 'b', to: 'a', count: 1, files: [types] },
+  ]);
+  expect(views.combined.layerCycles).toEqual([['a', 'b']]);
+  expect(Object.keys(entrypoints).sort()).toEqual([later, index]);
+  expect(entrypoints[later].value.files).toEqual([later]);
+  const { combined, value, valueAndDeferred } = entrypoints[index];
+  expect(value.files).toEqual([entry, ignored, index]);
+  expect(value.externalSpecifiers).toEqual(['external']);
+  expect(valueAndDeferred.files).toEqual([entry, ignored, later, index]);
+  expect(combined.files).toEqual([entry, ignored, later, resolved, declaration, types, index]);
+  const missing = ['./missing', 'packages/missing', 'internal/shared/missing'].map((specifier) => ({
+    importer: entry,
+    specifier,
+    line: 3,
+  }));
+  expect(unresolvedInternal).toMatchObject(missing);
+  expect(value.unresolvedReferences).toMatchObject(missing);
+  expect(unscannedInternal).toMatchObject([
+    { resolvedImport: ignored },
+    { resolvedImport: declaration },
+  ]);
+  expect(value.unscannedInternal).toMatchObject([{ resolvedImport: ignored }]);
+  expect(computedReferences).toMatchObject([{ importer: entry, kind: 'deferred', line: 4 }]);
+  expect(value.computedReferences).toEqual([]);
+  expect(valueAndDeferred.computedReferences).toEqual(computedReferences);
+});
+
+it('writes the live counts, reports improvements and fails the checker when one edge grows', () => {
+  const c = { name: 'c', roots: ['src/c'], allowedDependencies: ['b', 'a'] };
+  project({
+    ...graph,
+    layers: [facade, { ...a, allowedDependencies: ['b', 'c'] }, b, c],
+    tierOrder: ['facade', 'c', 'a', 'b'],
+  });
+  const next = 'src/a/second.ts';
+  const third = 'src/c/main.ts';
+  write(index, "export * from './a/entry';");
+  write(entry, "import '../b/types.js'; export * from '../b/types.js';");
+  write(next, "import '../b/types.js';");
+  write(types, "import '../a/entry'; import '../a/second';");
+  write(third, "import '../a/entry'; import '../b/types';");
+  run(generate, 0);
+  expect(JSON.parse(fs.readFileSync(path.join(root, baselineFile), 'utf8'))).toEqual({
+    'a -> b': 3,
+    'b -> a': 2,
+    'c -> a': 1,
+    'c -> b': 1,
+  });
+  write(types, "import '../a/entry';");
+  write(third, "import '../a/entry';");
+  const passing = run(checker, 0);
+  expect(passing.stdout).toContain('2 cross-layer edge(s) shrank');
+  expect(passing.stdout).toContain('2 edges / 4 references');
+  expect(passing.stdout).toContain('a -> b: 3');
+  expect(passing.stdout).toContain('c -> a: 1');
+  write(next, "import '../b/types.js'; import('../b/types.js');");
+  const { stderr, stdout } = run(checker, 1, '--json');
+  expect(stderr).toContain('a -> b: 4 imports (was 3)');
+  expect(JSON.parse(stdout).views.combined).toMatchObject({
+    crossLayerReferences: 6,
+    edges: expect.arrayContaining([{ from: 'a', to: 'b', count: 4, files: [entry, next] }]),
   });
 });
 
-describe('findViolations', () => {
-  let repoRoot: string;
+it('fails on a layer cycle even when each import fits its baseline', () => {
+  project({ ...graph, maxStronglyConnectedComponentSize: 1 }, { 'a -> b': 1, 'b -> a': 1 });
+  write(entry, "import '../b/types';");
+  write(types, "import '../a/entry';");
+  expect(run(checker, 1).stderr).toContain('cycle: {a, b}');
+});
 
-  beforeEach(() => {
-    repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'findviolations-'));
-  });
-
-  afterEach(() => {
-    fs.rmSync(repoRoot, { recursive: true, force: true });
-  });
-
-  function write(relativePath: string, contents = ''): void {
-    const absolute = path.join(repoRoot, relativePath);
-    fs.mkdirSync(path.dirname(absolute), { recursive: true });
-    fs.writeFileSync(absolute, contents);
-  }
-
-  function configWithLeaf(leafLayers: string[] = ['leaf']): LayerConfig {
-    return {
-      publicFacade: 'src/index.ts',
-      leafLayers,
+it('fails for a transitive dependency lock and identifies a direct route when one appears', () => {
+  project(
+    {
+      ...graph,
       layers: [
-        { name: 'facade', roots: ['src/index.ts'] },
-        { name: 'leaf', roots: ['src/leaf'] },
-        { name: 'core', roots: ['src/core'] },
+        facade,
+        { ...a, allowedDependencies: ['core'], forbiddenDependencies: ['b'] },
+        { ...core, allowedDependencies: ['b'] },
+        b,
       ],
-    };
+    },
+    { 'a -> core': 1, 'core -> b': 1 },
+  );
+  write(entry, "import '../core/intermediate';");
+  write('src/core/intermediate.ts', "import '../b/types';");
+  write(types);
+  const transitive = run(checker, 1).stderr;
+  expect(transitive).toContain('a -> core -> b (forbidden)');
+  expect(transitive).toContain(entry);
+  expect(transitive).toContain('src/core/intermediate.ts');
+  write(entry, "import '../b/types'; import '../core/intermediate';");
+  const direct = run(checker, 1).stderr;
+  expect(direct).toContain('a -> b (forbidden)');
+  expect(direct).toContain('a -> b: 1 imports (new edge)');
+});
+
+it('rejects unclassified source while excluding nested dependencies, declarations and ignored roots', () => {
+  project({ ...base, ignoredRoots: ['src/__mocks__'] });
+  write('src/core/a.ts');
+  write('src/missing/a.ts');
+  for (const file of [
+    'src/core/types.d.ts',
+    'src/core/module.d.mts',
+    'src/core/common.d.cts',
+    'src/app/node_modules/pkg/index.ts',
+    'src/__mocks__/database.ts',
+  ]) {
+    write(file, 'import {');
   }
+  const { stderr, stdout } = run(checker, 1, '--json');
+  expect(stderr).toContain('- src/missing/a.ts');
+  expect(JSON.parse(stdout).scope.sourceFiles).toBe(3);
+});
 
-  it('returns empty when nothing imports anything internal', () => {
-    write('src/index.ts', '// barrel');
-    write('src/leaf/a.ts', "import { z } from 'zod';");
+it.each([
+  ['a -> ghost', 2, 'invalid edge'],
+  ['a -> b', 0, 'invalid import count'],
+  ['a -> b', 1.5, 'invalid import count'],
+] as const)('rejects %s = %s in the baseline', (key, count, error) => {
+  write(baselineFile, JSON.stringify({ [key]: count }));
+  expect(() => readEdgeBaseline(root, graph)).toThrow(error);
+});
 
-    expect(findViolations(repoRoot, configWithLeaf())).toEqual([]);
-  });
+it.each(['a -> unclassified', 'unclassified -> a'])(
+  'refuses to record %s in a baseline',
+  (direction) => {
+    write(entry, direction.startsWith('a ') ? "import '../other';" : '');
+    write('src/other.ts', direction.startsWith('a ') ? '' : "import './a/entry';");
+    const edges = computeCrossLayerEdges(root, graph);
+    expect(findBackEdges(edges, ['a', 'b', 'facade'])).toEqual([]);
+    expect(() => buildEdgeBaseline(edges, graph)).toThrow(
+      `"${direction}" references an unknown layer`,
+    );
+  },
+);
 
-  it('flags a leaf-layer file importing from another product layer', () => {
-    write('src/index.ts');
-    write('src/core/util.ts', 'export const x = 1;');
-    write('src/leaf/a.ts', "import { x } from '../core/util';");
+it('refuses to record an edge whose destination layer was deleted after the scan', () => {
+  const ghost = { name: 'ghost', roots: ['src/ghost'], allowedDependencies: [] };
+  write(entry, "import '../ghost/adapter';");
+  write('src/ghost/adapter.ts');
+  const edges = computeCrossLayerEdges(root, { ...graph, layers: [...graph.layers, ghost] });
+  expect(() => buildEdgeBaseline(edges, graph)).toThrow('"a -> ghost" references an unknown layer');
+});
 
-    const violations = findViolations(repoRoot, configWithLeaf());
-    expect(violations).toHaveLength(1);
-    expect(violations[0]).toMatchObject({
-      kind: 'leaf',
-      importer: 'src/leaf/a.ts',
-      importerLayer: 'leaf',
-      imported: 'src/core/util.ts',
-      importedLayer: 'core',
-    });
-  });
+it.each(['1 as N', '1 satisfies N', '1 as typeof value'])(
+  'finds a dependency inside a relational expression after %s',
+  (expression) => {
+    const source = `type N = number;
+const value = 1;
+const comparison = ${expression} <= require('threshold');`;
 
-  it('does not flag intra-leaf imports', () => {
-    write('src/index.ts');
-    write('src/leaf/a.ts', "import { y } from './b';");
-    write('src/leaf/b.ts', 'export const y = 2;');
+    expect(extractModuleReferences(source, 'fixture.ts')).toEqual([
+      { specifier: 'threshold', kind: 'value', syntax: 'require', line: 3 },
+    ]);
+  },
+);
 
-    expect(findViolations(repoRoot, configWithLeaf())).toEqual([]);
-  });
+it('finds dependencies in TSX generic arrows and extends attributes', () => {
+  const source = `const load = <T extends U>(value: T) => import('generic-target');
+const element = <div extends={require('jsx-attribute')} />;`;
 
-  it('flags a non-facade file importing the public facade', () => {
-    write('src/index.ts', "export const facade = 'me';");
-    write('src/core/util.ts', "import { facade } from '../index';");
+  expect(
+    extractModuleReferences(source, 'fixture.tsx').map(({ specifier, kind }) => [specifier, kind]),
+  ).toEqual([
+    ['generic-target', 'deferred'],
+    ['jsx-attribute', 'value'],
+  ]);
+});
 
-    const violations = findViolations(repoRoot, configWithLeaf());
-    expect(violations).toHaveLength(1);
-    expect(violations[0]).toMatchObject({
-      kind: 'facade',
-      importer: 'src/core/util.ts',
-      importerLayer: 'core',
-    });
-  });
+it('visits dependencies in computed object and class keys', () => {
+  const source = `const registry = { [require.resolve('object-key')]: true };
+class Registry {
+  [require('class-key')]() { return import('method-body'); }
+}`;
 
-  it('flags both facade and leaf when a leaf imports the public facade', () => {
-    write('src/index.ts', "export const facade = 'me';");
-    write('src/leaf/a.ts', "import { facade } from '../index';");
+  expect(
+    extractModuleReferences(source, 'fixture.ts').map(({ specifier, kind }) => [specifier, kind]),
+  ).toEqual([
+    ['object-key', 'resolution'],
+    ['class-key', 'value'],
+    ['method-body', 'deferred'],
+  ]);
+});
 
-    const violations = findViolations(repoRoot, configWithLeaf());
-    const kinds = violations.map((v) => v.kind).sort();
-    expect(kinds).toEqual(['facade', 'leaf']);
-  });
-
-  it('returns empty when leafLayers is unset (only facade rule applies)', () => {
-    write('src/index.ts');
-    write('src/leaf/a.ts', "import { x } from '../core/util';");
-    write('src/core/util.ts', 'export const x = 1;');
-
-    expect(findViolations(repoRoot, configWithLeaf([]))).toEqual([]);
-  });
-
-  it('flags baseUrl-style src/... imports out of a leaf layer', () => {
-    write('src/index.ts');
-    write('src/core/util.ts', 'export const x = 1;');
-    write('src/leaf/a.ts', "import { x } from 'src/core/util';");
-
-    const violations = findViolations(repoRoot, configWithLeaf());
-    expect(violations).toHaveLength(1);
-    expect(violations[0].kind).toBe('leaf');
-    expect(violations[0].specifier).toBe('src/core/util');
-  });
-
-  it('skips the public facade as an importer (the rule applies to imports OF it, not from it)', () => {
-    write('src/index.ts', "import { x } from './core/util';");
-    write('src/core/util.ts', 'export const x = 1;');
-
-    expect(findViolations(repoRoot, configWithLeaf())).toEqual([]);
-  });
+it.each([
+  ['broken.ts', 'import {'],
+  ['decorated.ts', "import 'before';\nexport @d bogus C {}"],
+  ['type-argument.ts', "import 'before';\nf<class>(h);"],
+  ['broken.tsx', "import 'before';\nx = <T extends U>(x)</T>;"],
+])('fails on invalid syntax in %s instead of reporting a partial graph', (file, source) => {
+  expect(() => extractModuleReferences(source, file)).toThrow(`Could not parse ${file}:`);
 });

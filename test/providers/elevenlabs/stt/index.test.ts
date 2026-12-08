@@ -1,201 +1,148 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+
+import { load } from 'js-yaml';
+import { describe, expect, it } from 'vitest';
+import { handleCost } from '../../../../src/assertions/cost';
 import { ElevenLabsSTTProvider } from '../../../../src/providers/elevenlabs/stt';
-import { mockProcessEnv } from '../../../util/utils';
+import { mockHttp } from '../../mockHttp';
+import { audioFile, context } from '../fixtures';
 
-// Mock dependencies
-vi.mock('../../../../src/providers/elevenlabs/client');
-vi.mock('../../../../src/providers/elevenlabs/cache');
-vi.mock('../../../../src/providers/elevenlabs/cost-tracker');
+import type { ElevenLabsSTTConfig } from '../../../../src/providers/elevenlabs/stt/types';
+import type { AssertionParams } from '../../../../src/types';
 
-describe('ElevenLabsSTTProvider', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockProcessEnv({ ELEVENLABS_API_KEY: 'test-api-key' });
+const id = 'elevenlabs:stt';
+const example = load(
+  readFileSync('examples/provider-elevenlabs/stt/promptfooconfig.yaml', 'utf8'),
+) as { providers: { id: string; config: Partial<ElevenLabsSTTConfig> }[] };
+const apiKey = 'secret';
+
+function costAssertion(cost: number | undefined) {
+  return handleCost({
+    assertion: { type: 'cost', threshold: 0 },
+    cost,
+    inverse: false,
+  } as AssertionParams);
+}
+
+describe('ElevenLabs speech to text', () => {
+  const send = mockHttp('ELEVENLABS_');
+
+  it.each([
+    ['mp3', 'audio/mpeg'],
+    ['MP4', 'video/mp4'],
+    ['MPEG', 'audio/mpeg'],
+    ['mpga', 'audio/mpeg'],
+    ['wav', 'audio/wav'],
+    ['flac', 'audio/flac'],
+    ['m4a', 'audio/mp4'],
+    ['ogg', 'audio/ogg'],
+    ['opus', 'audio/opus'],
+    ['webm', 'audio/webm'],
+  ])('transcribes a prompt file ending in %s with MIME %s', async (extension, mime) => {
+    const name = 'sample.' + extension;
+    const provider = new ElevenLabsSTTProvider(id, { config: { apiKey } });
+    send.mockResolvedValueOnce(Response.json({ text: 'ok' }));
+    expect(await provider.callApi(audioFile(name))).toMatchObject({ output: 'ok' });
+    const form = await send.mock.calls[0][0].formData();
+    const file = form.get('file') as File;
+    expect(file.name).toBe(name);
+    expect(file.type).toBe(mime);
+    expect(await file.text()).toBe('speech');
   });
 
-  afterEach(() => {
-    mockProcessEnv({ ELEVENLABS_API_KEY: undefined });
-  });
-
-  describe('constructor', () => {
-    it('should create provider with default configuration', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt');
-
-      expect(provider).toBeDefined();
-      expect(provider.id()).toBe('elevenlabs:stt:scribe_v1');
+  it('preserves Scribe words, speaker IDs and audio events without inferring a cost from word timings', async () => {
+    const transcription = {
+      text: 'Hello (laughter)',
+      language_code: 'eng',
+      language_probability: 0.98,
+      words: [
+        { text: 'Hello', type: 'word', start: 0, end: 0.5, speaker_id: 'speaker_0', logprob: -0.1 },
+        { text: ' ', type: 'spacing' },
+        { text: '(laughter)', type: 'audio_event', start: null, end: null, speaker_id: null },
+      ],
+    };
+    send.mockResolvedValueOnce(Response.json(transcription));
+    const provider = new ElevenLabsSTTProvider(id, {
+      config: { apiKeyEnvar: 'SCRIBE_KEY', diarization: true },
+      env: { SCRIBE_KEY: apiKey },
     });
-
-    it('should throw error when API key is missing', () => {
-      mockProcessEnv({ ELEVENLABS_API_KEY: undefined });
-
-      expect(() => new ElevenLabsSTTProvider('elevenlabs:stt')).toThrow(
-        'ElevenLabs API key not found',
-      );
-    });
-
-    it('should use custom configuration', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        config: {
-          modelId: 'custom-model',
-          diarization: true,
-          maxSpeakers: 3,
-          language: 'es',
-        },
-      });
-
-      expect(provider.config.modelId).toBe('custom-model');
-      expect(provider.config.diarization).toBe(true);
-      expect(provider.config.maxSpeakers).toBe(3);
-      expect(provider.config.language).toBe('es');
-    });
-
-    it('should preserve explicit zero retries', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        config: {
-          retries: 0,
-        },
-      });
-
-      expect(provider.config.retries).toBe(0);
-    });
-
-    it('should use custom label if provided', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        label: 'Custom STT Label',
-      });
-
-      expect(provider.id()).toBe('Custom STT Label');
-    });
-  });
-
-  describe('id()', () => {
-    it('should return correct provider ID with model', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt');
-
-      expect(provider.id()).toBe('elevenlabs:stt:scribe_v1');
-    });
-
-    it('should include custom model ID if configured', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        config: { modelId: 'eleven_speech_to_text_v2' },
-      });
-
-      expect(provider.id()).toBe('elevenlabs:stt:eleven_speech_to_text_v2');
-    });
-  });
-
-  describe('toString()', () => {
-    it('should return human-readable string', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt');
-      const str = provider.toString();
-
-      expect(str).toContain('ElevenLabs STT Provider');
-    });
-
-    it('should include diarization info when enabled', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        config: { diarization: true },
-      });
-      const str = provider.toString();
-
-      expect(str).toContain('diarization');
+    expect(provider.id()).toBe('elevenlabs:stt:scribe_v2');
+    const result = await provider.callApi('', context({ audioFile: audioFile() }));
+    expect(result.output).toBe(transcription.text);
+    expect(result.metadata?.transcription).toEqual(transcription);
+    expect(result).not.toHaveProperty('cost');
+    expect(() => costAssertion(result.cost)).toThrow(
+      'Cost assertion does not support providers that do not return cost',
+    );
+    const request = send.mock.calls[0][0];
+    expect(request.method).toBe('POST');
+    expect(request.url).toBe('https://api.elevenlabs.io/v1/speech-to-text');
+    expect(request.headers.get('xi-api-key')).toBe(apiKey);
+    const form = await request.formData();
+    expect(Object.fromEntries(form)).toEqual({
+      file: expect.any(File),
+      model_id: 'scribe_v2',
+      diarize: 'true',
     });
   });
 
-  describe('configuration validation', () => {
-    it('should accept valid model IDs', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        config: { modelId: 'scribe_v1' },
-      });
-
-      expect(provider.config.modelId).toBe('scribe_v1');
+  it('estimates cost for compatible endpoints that supply a duration', async () => {
+    const transcription = {
+      text: 'Hello',
+      duration_ms: 60000,
+      language: 'en',
+      confidence: 0.95,
+      diarization: [{ speaker_id: 'speaker_0', text: 'Hello', start_time_ms: 0, end_time_ms: 500 }],
+    };
+    send.mockResolvedValueOnce(Response.json(transcription));
+    const provider = new ElevenLabsSTTProvider(id, {
+      label: 'compatible',
+      config: {
+        apiKey,
+        retries: 0,
+        baseUrl: 'https://example.org',
+        audioFile: audioFile(),
+        modelId: 'scribe_v1',
+      },
     });
+    expect(provider.id()).toBe('compatible');
+    expect(provider.config.retries).toBe(0);
+    const result = await provider.callApi('transcribe');
+    expect(result.output).toBe('Hello');
+    expect(result.metadata?.transcription).toEqual(transcription);
+    expect(result.cost).toBeCloseTo(0.1);
+    expect(costAssertion(result.cost)).toMatchObject({ pass: false, score: 0 });
+    const request = send.mock.calls[0][0];
+    expect(request.url).toBe('https://example.org/speech-to-text');
+    expect((await request.formData()).get('model_id')).toBe('scribe_v1');
+  });
 
-    it('should accept valid language codes', () => {
-      const validLanguages = ['en', 'es', 'fr', 'de', 'it', 'pt', 'pl', 'hi', 'ja', 'ko', 'zh'];
-
-      for (const lang of validLanguages) {
-        const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-          config: { language: lang },
-        });
-
-        expect(provider.config.language).toBe(lang);
+  it.each(example.providers)(
+    'transcribes the $id example with its Scribe settings',
+    async ({ id, config }) => {
+      const text = 'The quick brown fox jumps over the lazy dog';
+      send.mockResolvedValueOnce(Response.json({ text }));
+      const provider = new ElevenLabsSTTProvider(id, { config: { ...config, apiKey } });
+      const result = await provider.callApi(audioFile('example.wav'));
+      expect(result.output).toBe(text);
+      const form = await send.mock.calls[0][0].formData();
+      expect(form.get('model_id')).toBe('scribe_v2');
+      expect(form.get('language_code')).toBe('en');
+      if (config.diarization) {
+        expect(form.get('diarize')).toBe('true');
+        expect(form.get('num_speakers')).toBe('3');
       }
-    });
+      if (config.calculateWER) {
+        expect(result.metadata?.wer).toMatchObject({ wer: 0 });
+      }
+    },
+  );
 
-    it('should handle diarization settings', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        config: {
-          diarization: true,
-          maxSpeakers: 5,
-        },
-      });
-
-      expect(provider.config.diarization).toBe(true);
-      expect(provider.config.maxSpeakers).toBe(5);
-    });
-  });
-
-  describe('API key resolution', () => {
-    it('should use config API key over environment variable', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        config: { apiKey: 'config-key' },
-      });
-
-      expect(provider).toBeDefined();
-    });
-
-    it('should use environment variable when config key not provided', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt');
-
-      expect(provider).toBeDefined();
-    });
-
-    it('should support custom API key environment variable', () => {
-      mockProcessEnv({ CUSTOM_ELEVENLABS_KEY: 'custom-key' });
-
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        config: { apiKeyEnvar: 'CUSTOM_ELEVENLABS_KEY' },
-      });
-
-      expect(provider).toBeDefined();
-
-      mockProcessEnv({ CUSTOM_ELEVENLABS_KEY: undefined });
-    });
-  });
-
-  describe('error handling', () => {
-    it('should throw meaningful error when API key is missing', () => {
-      mockProcessEnv({ ELEVENLABS_API_KEY: undefined });
-
-      expect(() => new ElevenLabsSTTProvider('elevenlabs:stt')).toThrow(/ELEVENLABS_API_KEY/i);
-    });
-
-    it('should handle invalid configuration gracefully', () => {
-      // Should not throw on construction, only on usage
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        config: {
-          timeout: -1, // Invalid timeout
-        },
-      });
-
-      expect(provider).toBeDefined();
-    });
-  });
-
-  describe('configuration defaults', () => {
-    it('should use default model if not specified', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt');
-
-      expect(provider.config.modelId).toBe('scribe_v1');
-    });
-
-    it('should use custom model if specified', () => {
-      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
-        config: { modelId: 'scribe_v1' },
-      });
-
-      expect(provider.config.modelId).toBe('scribe_v1');
-    });
+  it('rejects unsupported prompt files and unreadable audio before dispatch', async () => {
+    const provider = new ElevenLabsSTTProvider(id, { config: { apiKey } });
+    const txt = audioFile('sample.txt');
+    expect((await provider.callApi(txt)).error).toContain('No audio file specified');
+    expect((await provider.callApi(txt + '.wav')).error).toContain('Failed to read audio file');
+    expect(send).not.toHaveBeenCalled();
   });
 });

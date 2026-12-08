@@ -1,522 +1,264 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
-import { createLiteLLMProvider, LiteLLMProvider } from '../../src/providers/litellm';
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import { LiteLLMProviderOptionsInputSchema } from '../../src/contracts/providerConfig/litellm';
+import { getAndCheckProvider } from '../../src/matchers/providers';
+import { loadApiProvider, loadApiProviders } from '../../src/providers';
+import { createLiteLLMProvider } from '../../src/providers/litellm';
 import { mockProcessEnv } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
 
-vi.mock('../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-  };
+const http = mockHttp('LITELLM_');
+aroundEach(withoutCache);
+const proxy = 'https://proxy.example/v1';
+const model = 'org/custom:embedding:model:v1';
+const reply = { choices: [{ message: { content: 'chat reply' }, text: 'completion reply' }] };
+
+function load(config: Record<string, unknown> = {}, path = 'chat:gpt-3.5-turbo') {
+  return loadApiProvider('litellm:' + path, { options: { config } });
+}
+
+function sent() {
+  expect(http).toHaveBeenCalledOnce();
+  return http.mock.calls[0][0];
+}
+
+beforeEach(() => {
+  http.mockImplementation(async () => Response.json(reply));
+  return mockProcessEnv({ OPENAI_API_KEY: 'unrelated-key' }, { clearPrefixes: ['OPENAI_'] });
 });
-vi.mock('../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
+
+it.each([
+  ['', 'chat', 'litellm:', '/chat/completions'],
+  ['chat:', 'chat', 'litellm:', '/chat/completions'],
+  ['completion:', 'completion', 'litellm:completion:', '/completions'],
+  ['embedding:', 'embedding', 'litellm:embedding:', '/embeddings'],
+  ['embeddings:', 'embedding', 'litellm:embedding:', '/embeddings'],
+])('loads litellm:%s with the matching parser and identity', async (prefix, type, id, path) => {
+  const provider = await load({ apiBaseUrl: proxy, apiKey: 'inline-key' }, prefix + model);
+  expect(provider.id()).toBe(id + model);
+  expect(provider.toJSON?.()).toMatchObject({ provider: 'litellm', model, type });
+  expect(JSON.stringify(provider)).not.toContain('inline-key');
+  const selection = getAndCheckProvider('embedding', provider, null, 'similarity');
+  if (type === 'embedding') {
+    http.mockResolvedValueOnce(Response.json({ data: [{ embedding: [0.25, 0.5] }] }));
+    const grader = await selection;
+    expect((await grader.callEmbeddingApi!('Hello')).embedding).toEqual([0.25, 0.5]);
+    expect(await sent().json()).toMatchObject({ model, input: 'Hello' });
+  } else {
+    await expect(selection).rejects.toThrow('embedding provider');
+    expect((await provider.callApi('Hello')).output).toBe(type + ' reply');
+    expect(await sent().json()).toMatchObject({ model });
+  }
+  expect(sent().url).toBe(proxy + path);
+  expect(sent().headers.get('authorization')).toBe('Bearer inline-key');
+});
+
+it('uses the keyless local proxy and leaves unconfigured generation settings to it', async () => {
+  const provider = await load({ apiBaseUrl: null });
+  const result = await provider.callApi('Hello');
+  expect(result.output).toBe('chat reply');
+  expect(result.error).toBeUndefined();
+  const request = sent();
+  expect(request.url).toBe('http://0.0.0.0:4000/chat/completions');
+  expect(request.headers.has('authorization')).toBe(false);
+  const body = await request.json();
+  expect(body).not.toHaveProperty('temperature');
+  expect(body).not.toHaveProperty('max_tokens');
+});
+
+const chat = 'chat:gpt-3.5-turbo';
+it.each([
+  ['minimax-m2.1', { apiBaseUrl: proxy, max_tokens: 8192, showThinking: false }, undefined, 8192],
+  [chat, { temperature: 0 }, 0, undefined],
+  [chat, { temperature: 0.7, max_tokens: 0 }, 0.7, 0],
+  [chat, { omitDefaults: false }, 0, 1024],
+] as const)(
+  'sends configured generation settings for %s (%j)',
+  async (name, config, temperature, max_tokens) => {
+    const [provider] = await loadApiProviders([{ id: 'litellm:' + name, config }]);
+    await provider.callApi('Hello');
+    const body = await sent().json();
+    expect(body.model).toBe(name.replace(/^chat:/, ''));
+    expect(body.temperature).toBe(temperature);
+    expect(body.max_tokens).toBe(max_tokens);
   },
-}));
+);
 
-const mockFetchWithCache = vi.mocked(fetchWithCache);
-
-// Mock fetch for API call tests
-const mockFetch = vi.fn();
-global.fetch = mockFetch as any;
-
-const originalOpenAiTemperature = process.env.OPENAI_TEMPERATURE;
-
-describe('LiteLLM Provider', () => {
+describe('LiteLLM authentication hints', () => {
+  const hint = 'Set LITELLM_API_KEY';
   beforeEach(() => {
-    vi.clearAllMocks();
-    mockProcessEnv({ OPENAI_TEMPERATURE: undefined });
+    http.mockImplementation(async () =>
+      Response.json({ error: { message: 'Authentication Error' } }, { status: 401 }),
+    );
   });
 
-  afterEach(() => {
-    vi.resetAllMocks();
-    mockFetch.mockReset();
-    vi.unstubAllEnvs();
-    if (originalOpenAiTemperature === undefined) {
-      mockProcessEnv({ OPENAI_TEMPERATURE: undefined });
-    } else {
-      mockProcessEnv({ OPENAI_TEMPERATURE: originalOpenAiTemperature });
+  function expectCredentialError(error: string | undefined) {
+    expect(error).toContain('Authentication Error');
+    expect(error).not.toContain(hint);
+  }
+
+  const suite = { LITELLM_API_BASE: 'https://suite.example', LITELLM_API_KEY: 'suite-key' };
+  const scoped = { LITELLM_API_BASE: 'https://scoped.example', LITELLM_API_KEY: 'scoped-key' };
+  it.each([
+    [{}, 'https://process.example', 'process-key'],
+    [{ env: suite }, 'https://suite.example', 'suite-key'],
+    [{ env: suite, config: { env: scoped } }, 'https://scoped.example', 'scoped-key'],
+    [
+      { env: suite, config: { env: scoped, config: { apiBaseUrl: proxy, apiKey: 'config-key' } } },
+      proxy,
+      'config-key',
+    ],
+  ] as const)(
+    'sends the selected key to %s and reports its rejection',
+    async (options, base, key) => {
+      mockProcessEnv({
+        LITELLM_API_BASE: 'https://process.example',
+        LITELLM_API_KEY: 'process-key',
+        OPENAI_TEMPERATURE: '0.5',
+        OPENAI_MAX_TOKENS: '55',
+      });
+      const provider = createLiteLLMProvider('litellm:gpt-4', options);
+      expectCredentialError((await provider.callApi('Hello')).error);
+      expect(sent().url).toBe(base + '/chat/completions');
+      expect(sent().headers.get('authorization')).toBe('Bearer ' + key);
+      expect(await sent().json()).toMatchObject({ temperature: 0.5, max_tokens: 55 });
+    },
+  );
+
+  it.each([
+    ['chat', 'x-api-key'],
+    ['completion', 'X-Gateway-Identity'],
+    ['embedding', 'Cookie'],
+  ])('explains missing %s credentials and recognizes an explicit %s header', async (type, key) => {
+    async function call(headers: Record<string, string>) {
+      const provider = await load({ headers }, type + ':model');
+      return type === 'embedding' ? provider.callEmbeddingApi!('Hello') : provider.callApi('Hello');
     }
-  });
-  describe('createLiteLLMProvider', () => {
-    it('should create a chat provider by default', () => {
-      const provider = createLiteLLMProvider('litellm:gpt-4', {});
-      expect(provider).toBeInstanceOf(LiteLLMProvider);
-    });
-
-    it('should create a chat provider when explicitly specified', () => {
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {});
-      expect(provider).toBeInstanceOf(LiteLLMProvider);
-    });
-
-    it('should create a completion provider', () => {
-      const provider = createLiteLLMProvider('litellm:completion:gpt-3.5-turbo-instruct', {});
-      // Check that it has the right methods and identity
-      expect(provider.id()).toBe('litellm:completion:gpt-3.5-turbo-instruct');
-      expect(provider.toString()).toContain('LiteLLM Provider completion');
-    });
-
-    it('should create an embedding provider', () => {
-      const provider = createLiteLLMProvider('litellm:embedding:text-embedding-3-small', {});
-      // Check that it has the right methods and identity
-      expect(provider.id()).toBe('litellm:embedding:text-embedding-3-small');
-      expect(provider.toString()).toContain('LiteLLM Provider embedding');
-    });
-
-    it('should support embeddings alias', () => {
-      const provider = createLiteLLMProvider('litellm:embeddings:text-embedding-3-small', {});
-      // Check that it has the right methods and identity
-      expect(provider.id()).toBe('litellm:embedding:text-embedding-3-small');
-      expect(provider.toString()).toContain('LiteLLM Provider embedding');
-    });
-
-    it('should use custom apiBaseUrl from config', () => {
-      const customUrl = 'https://custom.litellm.com';
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-        config: {
-          config: {
-            apiBaseUrl: customUrl,
-          },
-        },
-      });
-      expect(provider.config.apiBaseUrl).toBe(customUrl);
-    });
-
-    it('should use default apiBaseUrl if not provided', () => {
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {});
-      expect(provider.config.apiBaseUrl).toBe('http://0.0.0.0:4000');
-    });
-
-    it('should set apiKeyRequired to false', () => {
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {});
-      expect(provider.config.apiKeyRequired).toBe(false);
-    });
-
-    it('should set apiKeyEnvar to LITELLM_API_KEY', () => {
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {});
-      expect(provider.config.apiKeyEnvar).toBe('LITELLM_API_KEY');
-    });
-
-    it('should work with LITELLM_API_KEY environment variable', () => {
-      const originalEnv = process.env.LITELLM_API_KEY;
-      mockProcessEnv({ LITELLM_API_KEY: 'test-litellm-key' });
-
-      try {
-        const provider = createLiteLLMProvider('litellm:gpt-4', {
-          config: {
-            config: {
-              apiBaseUrl: 'http://localhost:4000',
-            },
-          },
-        });
-
-        // Verify config is set correctly
-        expect(provider.config.apiKeyRequired).toBe(false);
-        expect(provider.config.apiKeyEnvar).toBe('LITELLM_API_KEY');
-
-        // The wrapped provider should have the API key
-        const wrappedProvider = (provider as any).provider;
-        expect(wrappedProvider.getApiKey()).toBe('test-litellm-key');
-      } finally {
-        if (originalEnv === undefined) {
-          mockProcessEnv({ LITELLM_API_KEY: undefined });
-        } else {
-          mockProcessEnv({ LITELLM_API_KEY: originalEnv });
-        }
-      }
-    });
-
-    it('should handle model names with colons', () => {
-      const provider = createLiteLLMProvider('litellm:chat:custom:model:v1', {});
-      expect(provider).toBeInstanceOf(LiteLLMProvider);
-      expect(provider.id()).toContain('custom:model:v1');
-    });
-
-    it('should pass through additional config options', () => {
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-        config: {
-          config: {
-            temperature: 0.7,
-            max_tokens: 100,
-          },
-        },
-      });
-      expect(provider.config.temperature).toBe(0.7);
-      expect(provider.config.max_tokens).toBe(100);
-    });
-
-    describe('Provider Identity', () => {
-      it('should return LiteLLM identity for chat provider', () => {
-        const provider = createLiteLLMProvider('litellm:gpt-4', {});
-        expect(provider.id()).toBe('litellm:gpt-4');
-        expect(provider.toString()).toBe('[LiteLLM Provider gpt-4]');
-        expect(provider.toJSON).toBeDefined();
-        expect(provider.toJSON!()).toEqual({
-          provider: 'litellm',
-          model: 'gpt-4',
-          type: 'chat',
-          config: expect.any(Object),
-        });
-      });
-
-      it('should return LiteLLM identity for explicit chat provider', () => {
-        const provider = createLiteLLMProvider('litellm:chat:gpt-4', {});
-        expect(provider.id()).toBe('litellm:gpt-4');
-        expect(provider.toString()).toBe('[LiteLLM Provider gpt-4]');
-      });
-
-      it('should return LiteLLM identity for completion provider', () => {
-        const provider = createLiteLLMProvider('litellm:completion:gpt-3.5-turbo-instruct', {});
-        expect(provider.id()).toBe('litellm:completion:gpt-3.5-turbo-instruct');
-        expect(provider.toString()).toBe('[LiteLLM Provider completion gpt-3.5-turbo-instruct]');
-        expect(provider.toJSON).toBeDefined();
-        expect(provider.toJSON!()).toEqual({
-          provider: 'litellm',
-          model: 'gpt-3.5-turbo-instruct',
-          type: 'completion',
-          config: expect.any(Object),
-        });
-      });
-
-      it('should return LiteLLM identity for embedding provider', () => {
-        const provider = createLiteLLMProvider('litellm:embedding:text-embedding-3-small', {});
-        expect(provider.id()).toBe('litellm:embedding:text-embedding-3-small');
-        expect(provider.toString()).toBe('[LiteLLM Provider embedding text-embedding-3-small]');
-        expect(provider.toJSON).toBeDefined();
-        expect(provider.toJSON!()).toEqual({
-          provider: 'litellm',
-          model: 'text-embedding-3-small',
-          type: 'embedding',
-          config: expect.any(Object),
-        });
-      });
-    });
-
-    describe('Config handling', () => {
-      it('should not override default apiBaseUrl with falsy values', () => {
-        const provider1 = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: {
-            config: {
-              apiBaseUrl: null as any,
-            },
-          },
-        });
-        expect(provider1.config.apiBaseUrl).toBe('http://0.0.0.0:4000');
-
-        const provider2 = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: {
-            config: {
-              apiBaseUrl: undefined,
-            },
-          },
-        });
-        expect(provider2.config.apiBaseUrl).toBe('http://0.0.0.0:4000');
-
-        const provider3 = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: {
-            config: {
-              apiBaseUrl: '',
-            },
-          },
-        });
-        expect(provider3.config.apiBaseUrl).toBe('');
-      });
-
-      it('should override default apiBaseUrl with truthy values', () => {
-        const customUrl = 'https://custom.litellm.com';
-        const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: {
-            config: {
-              apiBaseUrl: customUrl,
-            },
-          },
-        });
-        expect(provider.config.apiBaseUrl).toBe(customUrl);
-      });
-
-      it('should use LITELLM_API_BASE from provider env when config.apiBaseUrl is not set', () => {
-        const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: {
-            config: {},
-            env: { LITELLM_API_BASE: 'http://my-litellm-server' },
-          },
-        });
-        expect(provider.config.apiBaseUrl).toBe('http://my-litellm-server');
-      });
-
-      it('should use LITELLM_API_BASE from context env when config and provider env are not set', () => {
-        const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: { config: {} },
-          env: { LITELLM_API_BASE: 'http://context-litellm.example.com' },
-        });
-        expect(provider.config.apiBaseUrl).toBe('http://context-litellm.example.com');
-      });
-
-      it('should use LITELLM_API_BASE from process env when no config or options env set', () => {
-        vi.stubEnv('LITELLM_API_BASE', 'http://env-litellm.example.com');
-        const provider = createLiteLLMProvider('litellm:chat:gpt-4', { config: { config: {} } });
-        expect(provider.config.apiBaseUrl).toBe('http://env-litellm.example.com');
-      });
-
-      it('should prefer provider env over context env and process env', () => {
-        vi.stubEnv('LITELLM_API_BASE', 'http://process-env.example.com');
-        const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: {
-            config: {},
-            env: { LITELLM_API_BASE: 'http://provider-env-wins.example.com' },
-          },
-          env: { LITELLM_API_BASE: 'http://context-env.example.com' },
-        });
-        expect(provider.config.apiBaseUrl).toBe('http://provider-env-wins.example.com');
-      });
-
-      it('should prefer config.apiBaseUrl over provider env, context env, and process env', () => {
-        vi.stubEnv('LITELLM_API_BASE', 'http://env.example.com');
-        const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: {
-            config: { apiBaseUrl: 'https://config-wins.com' },
-            env: { LITELLM_API_BASE: 'http://provider-env.example.com' },
-          },
-          env: { LITELLM_API_BASE: 'http://context-env.example.com' },
-        });
-        expect(provider.config.apiBaseUrl).toBe('https://config-wins.com');
-      });
-    });
+    const missing = await call({});
+    expect(missing.error).toContain('Authentication Error');
+    expect(missing.error).toContain(hint);
+    expect(sent().headers.has('authorization')).toBe(false);
+    http.mockClear();
+    expectCredentialError((await call({ [key]: 'explicit-credential' })).error);
+    expect(sent().headers.get(key)).toBe('explicit-credential');
   });
 
-  describe('Embedding Provider Functionality', () => {
-    it('should have callEmbeddingApi method', () => {
-      const provider = createLiteLLMProvider('litellm:embedding:text-embedding-3-small', {});
-      expect(typeof provider.callEmbeddingApi).toBe('function');
-    });
-
-    it('should be recognized as a valid embedding provider', () => {
-      const provider = createLiteLLMProvider('litellm:embedding:text-embedding-3-small', {});
-      // Check that it has either callEmbeddingApi or callSimilarityApi (matching matcher provider validation)
-      const isValidEmbeddingProvider =
-        'callEmbeddingApi' in provider || 'callSimilarityApi' in provider;
-      expect(isValidEmbeddingProvider).toBe(true);
-    });
-
-    it('should not have callEmbeddingApi method for chat providers', () => {
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {});
-      expect('callEmbeddingApi' in provider).toBe(false);
-    });
-
-    it('should not have callEmbeddingApi method for completion providers', () => {
-      const provider = createLiteLLMProvider('litellm:completion:gpt-3.5-turbo-instruct', {});
-      expect('callEmbeddingApi' in provider).toBe(false);
-    });
-
-    it('should pass through custom configuration to embedding provider', () => {
-      const customConfig = {
-        apiBaseUrl: 'https://custom.litellm.com',
-        apiKey: 'custom-key',
-        temperature: 0.5,
-      };
-      const provider = createLiteLLMProvider('litellm:embedding:text-embedding-3-small', {
-        config: {
-          config: customConfig,
-        },
-      });
-      expect(provider.config).toMatchObject(customConfig);
-    });
-
-    it('should handle model names with colons for embedding providers', () => {
-      const provider = createLiteLLMProvider('litellm:embedding:custom:embedding:model:v1', {});
-      expect(provider.id()).toBe('litellm:embedding:custom:embedding:model:v1');
-      expect(typeof provider.callEmbeddingApi).toBe('function');
-    });
+  it('retains unrelated errors when the response mentions an authentication failure', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({ error: { message: 'invalid_api_key service unavailable' } }, { status: 503 }),
+    );
+    const provider = await load({ maxRetries: 0 });
+    const result = await provider.callApi('Hello');
+    expect(result.error).toContain('503');
+    expect(result.error).not.toContain(hint);
   });
 
-  describe('Temperature zero handling (GitHub issue #7322)', () => {
-    it('should correctly pass temperature: 0 to the underlying provider config', () => {
-      // This test verifies the fix for GitHub issue #7322 where temperature: 0
-      // was not being sent to the API because of a falsy check
-      const provider = createLiteLLMProvider('litellm:chat:gpt-3.5-turbo', {
-        config: {
-          config: {
-            temperature: 0,
-          },
-        },
-      });
-
-      // Verify the config is correctly set with temperature: 0
-      expect(provider.config.temperature).toBe(0);
-      expect('temperature' in provider.config).toBe(true);
-    });
-
-    it('should correctly pass max_tokens: 0 to the underlying provider config when explicitly set', () => {
-      // While max_tokens: 0 is impractical, it should still be preserved if explicitly configured
-      const provider = createLiteLLMProvider('litellm:chat:gpt-3.5-turbo', {
-        config: {
-          config: {
-            max_tokens: 0,
-          },
-        },
-      });
-
-      // Verify the config is correctly set with max_tokens: 0
-      expect(provider.config.max_tokens).toBe(0);
-      expect('max_tokens' in provider.config).toBe(true);
-    });
+  it.each([
+    [
+      { apiBaseUrl: 'https://user:p%40ss@proxy.example/v1' },
+      proxy + '/chat/completions',
+      'Basic dXNlcjpwQHNz',
+    ],
+    [{ apiBaseUrl: proxy + '?api_key=query' }, proxy + '/chat/completions?api_key=query', null],
+    [
+      { apiBaseUrl: proxy, headers: { Authorization: 'Bearer supplied' } },
+      proxy + '/chat/completions',
+      'Bearer supplied',
+    ],
+  ] as const)('recognizes credentials for %j', async (config, url, authorization) => {
+    const provider = await load(config);
+    expectCredentialError((await provider.callApi('Hello')).error);
+    expect(sent().url).toBe(url);
+    expect(sent().headers.get('authorization')).toBe(authorization);
   });
 
-  describe('Temperature omission for proxy providers (GitHub issue #8044)', () => {
-    const mockResponse = {
-      data: {
-        choices: [{ message: { content: 'Test output' } }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
+  it('adds a hint for ordinary metadata until the prompt supplies a credential', async () => {
+    const provider = await load({
+      apiBaseUrl: proxy + '?organization=example',
+      headers: {
+        Accept: 'application/json',
+        'X-Request-ID': 'request-1',
+        traceparent: 'trace-1',
+        Authorization: '',
       },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
+    });
+    expect((await provider.callApi('Hello')).error).toContain(hint);
+    http.mockClear();
+    const result = await provider.callApi('Hello', {
+      vars: {},
+      prompt: { raw: 'Hello', label: 'test', config: { headers: { 'x-api-key': 'prompt-key' } } },
+    });
+    expectCredentialError(result.error);
+    expect(sent().headers.get('x-api-key')).toBe('prompt-key');
+  });
+});
+
+it('sends a target parsed by the portable schema to the configured proxy', async () => {
+  const target = LiteLLMProviderOptionsInputSchema.parse({
+    id: 'litellm:proxy/model:v2',
+    config: {
+      apiBaseUrl: 'http://proxy.example/v1',
+      passthrough: { metadata: { tags: ['contract-test'] } },
+    },
+  });
+  const provider = createLiteLLMProvider(target.id, { providerOptions: target });
+
+  const result = await provider.callApi('hello');
+
+  expect(result.output).toBe('chat reply');
+  const request = sent();
+  expect(request.url).toBe('http://proxy.example/v1/chat/completions');
+  expect(await request.json()).toMatchObject({
+    model: 'proxy/model:v2',
+    metadata: { tags: ['contract-test'] },
+  });
+});
+
+describe('GPT-6.2 chat tool routing', () => {
+  it.each([
+    ['litellm:gpt-6.2-astra', 'gpt-6.2-astra'],
+    ['litellm:chat:openai/gpt-6.2-sol', 'openai/gpt-6.2-sol'],
+  ])('sends %s tool calls to the proxy', async (id, model) => {
+    const tool = {
+      type: 'function',
+      function: { name: 'lookup', parameters: { type: 'object', properties: {} } },
     };
-
-    it('should omit temperature from request body when not configured', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
+    const provider = createLiteLLMProvider(id, {
+      providerOptions: {
         config: {
-          config: {
-            apiKey: 'test-key',
-          },
+          apiBaseUrl: 'http://proxy.example/v1',
+          tools: [tool],
+          tool_choice: 'required',
+          reasoning_effort: 'max',
+          max_tokens: 120,
+          passthrough: { temperature: 1, top_p: 0.8, logprobs: true },
         },
-      });
-
-      await provider.callApi('Test prompt');
-
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-
-      expect(body.temperature).toBeUndefined();
-      expect('temperature' in body).toBe(false);
+      },
     });
 
-    it('should send temperature: 0 when explicitly configured', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
+    const result = await provider.callApi('Find the answer');
 
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-        config: {
-          config: {
-            apiKey: 'test-key',
-            temperature: 0,
-          },
-        },
-      });
+    expect(result.output).toBe('chat reply');
+    const request = sent();
+    expect(request.url).toBe('http://proxy.example/v1/chat/completions');
+    expect(await request.json()).toEqual({
+      model,
+      messages: [{ role: 'user', content: 'Find the answer' }],
+      tools: [tool],
+      tool_choice: 'required',
+      reasoning_effort: 'max',
+      max_completion_tokens: 120,
+    });
+  });
 
-      await provider.callApi('Test prompt');
-
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-
-      expect(body.temperature).toBe(0);
-      expect('temperature' in body).toBe(true);
+  it('rejects an unsupported reasoning effort before contacting the proxy', async () => {
+    const provider = createLiteLLMProvider('litellm:gpt-6.2-sol', {
+      providerOptions: { config: { reasoning_effort: 'none' } },
     });
 
-    it('should send temperature: 0.7 when explicitly configured', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-        config: {
-          config: {
-            apiKey: 'test-key',
-            temperature: 0.7,
-          },
-        },
-      });
-
-      await provider.callApi('Test prompt');
-
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-
-      expect(body.temperature).toBe(0.7);
-      expect('temperature' in body).toBe(true);
-    });
-
-    it('should use OPENAI_TEMPERATURE env var when set', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-      mockProcessEnv({ OPENAI_TEMPERATURE: '0.5' });
-
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-        config: {
-          config: {
-            apiKey: 'test-key',
-          },
-        },
-      });
-
-      await provider.callApi('Test prompt');
-
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-
-      expect(body.temperature).toBe(0.5);
-      expect('temperature' in body).toBe(true);
-    });
-
-    it('should set omitDefaults to true by default', () => {
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {});
-      expect(provider.config.omitDefaults).toBe(true);
-    });
-
-    it('should allow user to override omitDefaults', () => {
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-        config: {
-          config: {
-            omitDefaults: false,
-          },
-        },
-      });
-      expect(provider.config.omitDefaults).toBe(false);
-    });
-
-    it('should send default temperature: 0 when omitDefaults is false', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-        config: {
-          config: {
-            apiKey: 'test-key',
-            omitDefaults: false,
-          },
-        },
-      });
-
-      await provider.callApi('Test prompt');
-
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-
-      expect(body.temperature).toBe(0);
-      expect('temperature' in body).toBe(true);
-      expect(body.max_tokens).toBe(1024);
-      expect('max_tokens' in body).toBe(true);
-    });
-
-    it('should omit max_tokens from request body when not configured', async () => {
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
-        config: {
-          config: {
-            apiKey: 'test-key',
-          },
-        },
-      });
-
-      await provider.callApi('Test prompt');
-
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-
-      expect(body.max_tokens).toBeUndefined();
-      expect('max_tokens' in body).toBe(false);
-    });
+    await expect(provider.callApi('Find the answer')).rejects.toThrow(
+      'GPT-6.2 Sol supports reasoning effort',
+    );
+    expect(http).not.toHaveBeenCalled();
   });
 });

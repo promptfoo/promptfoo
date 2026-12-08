@@ -1,7 +1,6 @@
 import input from '@inquirer/input';
-import chalk from 'chalk';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getEnvString, isCI } from '../../src/envars';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as envars from '../../src/envars';
 import {
   checkEmailStatus,
   checkEmailStatusAndMaybeExit,
@@ -11,889 +10,218 @@ import {
   getAuthor,
   getUserAuthInfo,
   getUserEmail,
-  getUserId,
+  getUserEmailValidated,
   isLoggedIntoCloud,
   promptForEmailUnverified,
   setUserEmail,
 } from '../../src/globalConfig/accounts';
-import {
-  readGlobalConfig,
-  writeGlobalConfig,
-  writeGlobalConfigPartial,
-} from '../../src/globalConfig/globalConfig';
+import { cloudConfig } from '../../src/globalConfig/cloud';
+import * as settings from '../../src/globalConfig/globalConfig';
+import { readGlobalConfig, writeGlobalConfig } from '../../src/globalConfig/globalConfig';
 import logger from '../../src/logger';
+import { doEval } from '../../src/node/doEval';
 import telemetry from '../../src/telemetry';
-import { fetchWithTimeout } from '../../src/util/fetch/index';
-
-// Mock fetchWithTimeout before any imports that might use telemetry
-vi.mock('../../src/util/fetch', () => ({
-  fetchWithTimeout: vi.fn().mockResolvedValue({ ok: true }),
-}));
+import { mockHttp } from '../providers/mockHttp';
 
 vi.mock('@inquirer/input');
-vi.mock('../../src/envars');
-vi.mock('../../src/telemetry', () => {
-  const mockTelemetry = {
-    record: vi.fn().mockResolvedValue(undefined),
-    identify: vi.fn(),
-    saveConsent: vi.fn().mockResolvedValue(undefined),
-    disabled: false,
-  };
-  return {
-    default: mockTelemetry,
-    Telemetry: vi.fn().mockImplementation(() => mockTelemetry),
-  };
+const send = mockHttp('PROMPTFOO_API_KEY');
+const email = 'author+review@example.com';
+const query = '/api/users/status?email=author%2Breview%40example.com';
+const host = 'https://tenant.example/company';
+beforeEach(() => {
+  writeGlobalConfig({ id: 'old' });
+  cloudConfig.delete();
+  vi.spyOn(envars, 'isCI').mockReturnValue(false);
+  vi.stubEnv('PROMPTFOO_CLOUD_API_URL', host + '///');
+  vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+  vi.mocked(input).mockReset();
 });
-vi.mock('../../src/util/fetch/index.ts');
-vi.mock('../../src/globalConfig/globalConfig');
-vi.mock('../../src/util');
-vi.mock('../../src/logger');
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+const reply = (status: string, message?: string) =>
+  send.mockResolvedValueOnce(Response.json({ status, message }));
+const requests = () => send.mock.calls.map(([{ method, url }]) => [method, url]);
+const consent = ['POST', 'https://api.promptfoo.dev/consent'];
 
-describe('accounts', () => {
-  beforeEach(() => {
-    vi.stubEnv('PROMPTFOO_API_KEY', undefined);
-    vi.clearAllMocks();
+it('keeps email and credentials from the same snapshot when the profile changes between reads', () => {
+  vi.spyOn(settings, 'readGlobalConfig')
+    .mockReturnValueOnce({ account: { email } })
+    .mockReturnValue({ cloud: { apiKey: 'another-account' } });
+  expect(getUserAuthInfo()).toEqual({ email, authMethod: 'email', isLoggedIntoCloud: false });
+});
+
+it('tracks a local email and cloud keys independently when choosing the author', () => {
+  vi.stubEnv('PROMPTFOO_AUTHOR', undefined);
+  expect(getAuthor()).toBeNull();
+  expect(getAuthMethod()).toBe('none');
+  expect(getUserAuthInfo()).toEqual({ email: null, authMethod: 'none', isLoggedIntoCloud: false });
+  vi.stubEnv('PROMPTFOO_AUTHOR', 'environment');
+  expect(getAuthor()).toBe('environment');
+  setUserEmail(email);
+  expect(getAuthMethod()).toBe('email');
+  expect(getAuthor()).toBe(email);
+  expect(getAuthor('override')).toBe('override');
+
+  vi.mocked(envars.isCI).mockRestore();
+  vi.stubEnv('CI', 'true');
+  cloudConfig.setApiKey('');
+  vi.stubEnv('PROMPTFOO_API_KEY', 'environment-key');
+  expect(getUserAuthInfo()).toEqual({ email, authMethod: 'api-key', isLoggedIntoCloud: true });
+  expect(getAuthor('override')).toBe(email);
+
+  vi.stubEnv('PROMPTFOO_API_KEY', undefined);
+  cloudConfig.setApiKey('stored-key');
+  expect(getAuthor()).toBe(email);
+  expect(getAuthor('override')).toBe(email);
+  clearUserEmail();
+  expect(isLoggedIntoCloud()).toBe(true);
+  expect(getAuthMethod()).toBe('api-key');
+  expect(readGlobalConfig().account).not.toHaveProperty('email');
+  expect(getUserAuthInfo().email).toBeNull();
+  expect(getAuthor('override')).toBe('override');
+  expect(getAuthor()).toBe('environment');
+  vi.stubEnv('PROMPTFOO_AUTHOR', undefined);
+  expect(getAuthor()).toBeNull();
+});
+
+it.each([null, email])(
+  'bypasses prompts and status requests in CI with saved email %s',
+  async (saved) => {
+    vi.mocked(envars.isCI).mockRestore();
+    vi.stubEnv('CI', 'true');
+    if (saved) {
+      setUserEmail(saved);
+    }
+    expect(isLoggedIntoCloud()).toBe(false);
+    expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: false });
+    expect(await checkEmailStatus({ validate: true })).toEqual({
+      email: 'ci-placeholder@promptfoo.dev',
+      status: 'ok',
+      hasEmail: true,
+    });
+    expect(await checkEmailStatusAndMaybeExit()).toBe('ok');
+    expect(input).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(getUserEmail()).toBe(saved);
+  },
+);
+
+it.each(['disposable_email', 'risky_email'])(
+  'replaces a %s address before starting the scan',
+  async (status) => {
+    const rejected = 'first@example.com';
+    vi.mocked(input).mockResolvedValueOnce(rejected).mockResolvedValueOnce(email);
+    expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: true });
+    const validate = vi.mocked(input).mock.calls[0][0].validate!;
+    expect(await validate('missing-domain@')).toEqual(expect.any(String));
+    expect(await validate(email)).toBe(true);
+    expect(readGlobalConfig().account).toEqual({
+      email: rejected,
+      emailValidated: false,
+      emailNeedsValidation: true,
+    });
+    reply(status);
+    send.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    reply('ok');
+    send.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const redteam = { plugins: [{ id: 'harmful' }] };
+    const config = { prompts: ['hello'], providers: ['echo'], tests: [{ vars: {} }], redteam };
+    const scan = await doEval({ write: false }, config, undefined, {});
+    expect(scan.getStats().successes).toBe(1);
+    expect(scan.author).toBe(email);
+    expect(requests()).toEqual([
+      ['GET', host + '/api/users/status?email=first%40example.com&validate=true'],
+      consent,
+      ['GET', host + query + '&validate=true'],
+      consent,
+    ]);
+    expect(await send.mock.calls[1][0].json()).toEqual({
+      email: rejected,
+      metadata: { source: 'filteredInvalidEmail' },
+    });
+    expect(await send.mock.calls[3][0].json()).toEqual({
+      email,
+      metadata: { source: 'promptForEmailValidated' },
+    });
+    expect(readGlobalConfig().account?.emailValidated).toBe(true);
+    expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: false });
+    expect(input).toHaveBeenCalledTimes(2);
+  },
+);
+
+async function expectRecoverable(pending: Promise<unknown>, reason: string, message: string) {
+  await expect(pending).rejects.toBeInstanceOf(EmailValidationError);
+  await expect(pending).rejects.toMatchObject({
+    name: 'EmailValidationError',
+    reason,
+    message: expect.stringContaining(message),
   });
+  expect(process.exitCode).toBeUndefined();
+}
 
-  afterEach(() => {
-    vi.resetAllMocks();
-    vi.unstubAllEnvs();
+it.each(['ExitPromptError', 'AbortPromptError'])(
+  'turns %s into recoverable cancellation',
+  async (name) => {
+    vi.mocked(input).mockRejectedValue({ name });
+    await expectRecoverable(
+      promptForEmailUnverified(),
+      'prompt_cancelled',
+      'Email prompt cancelled',
+    );
+    expect(getUserEmail()).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
+it('warns on the fallback host and rejects an exhausted account on its authenticated host', async () => {
+  setUserEmail(email);
+  cloudConfig.setApiHost('https://stored.example/prefix/');
+  const warning = vi.spyOn(logger, 'warn');
+  send.mockResolvedValueOnce(Response.json({ status: 'show_usage_warning', error: 'almost full' }));
+  expect(await checkEmailStatusAndMaybeExit()).toBe('ok');
+  expect(warning).toHaveBeenCalledWith(expect.stringContaining('almost full'));
+  cloudConfig.setApiKey('key');
+  reply('exceeded_limit');
+  await expectRecoverable(
+    checkEmailStatusAndMaybeExit(),
+    'exceeded_limit',
+    'contact inquiries@promptfoo.dev',
+  );
+  expect(requests()).toEqual([
+    ['GET', host + query],
+    ['GET', 'https://stored.example/prefix' + query],
+  ]);
+  expect(getUserEmail()).toBe(email);
+  expect(getUserEmailValidated()).toBe(false);
+});
+
+it('stops the CLI and marks the previous address for revalidation', async () => {
+  writeGlobalConfig({ account: { email, emailValidated: true } });
+  reply('email_verification_required', 'check your inbox');
+  await expectRecoverable(
+    checkEmailStatusAndMaybeExit(),
+    'email_verification_required',
+    'check your inbox',
+  );
+  expect(requests()).toEqual([['GET', host + query]]);
+  expect(readGlobalConfig().account).toEqual({
+    email,
+    emailValidated: false,
+    emailNeedsValidation: true,
   });
+});
 
-  describe('getUserId', () => {
-    it('should return existing ID from global config', () => {
-      const existingId = 'existing-test-id';
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: existingId,
-        account: { email: 'test@example.com' },
-      });
-
-      const result = getUserId();
-
-      expect(result).toBe(existingId);
-      expect(writeGlobalConfig).not.toHaveBeenCalled();
-    });
-
-    it('should generate new ID and save to config when no ID exists', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        account: { email: 'test@example.com' },
-      });
-
-      const result = getUserId();
-
-      // Should return a UUID-like string
-      expect(typeof result).toBe('string');
-      expect(result).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
-
-      // Should have saved the config with the new ID
-      expect(writeGlobalConfig).toHaveBeenCalledWith({
-        account: { email: 'test@example.com' },
-        id: result,
-      });
-    });
-
-    it('should generate new ID when global config is null', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue(null as any);
-
-      const result = getUserId();
-
-      // Should return a UUID-like string
-      expect(typeof result).toBe('string');
-      expect(result).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
-
-      // Should have saved the config with the new ID
-      expect(writeGlobalConfig).toHaveBeenCalledWith({
-        id: result,
-      });
-    });
-
-    it('should generate new ID when global config is undefined', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue(undefined as any);
-
-      const result = getUserId();
-
-      // Should return a UUID-like string
-      expect(typeof result).toBe('string');
-      expect(result).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
-
-      // Should have saved the config with the new ID
-      expect(writeGlobalConfig).toHaveBeenCalledWith({
-        id: result,
-      });
-    });
-
-    it('should generate new ID when config exists but has no id property', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        account: { email: 'test@example.com' },
-      });
-
-      const result = getUserId();
-
-      // Should return a UUID-like string
-      expect(typeof result).toBe('string');
-      expect(result).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
-
-      // Should have saved the config with the new ID
-      expect(writeGlobalConfig).toHaveBeenCalledWith({
-        account: { email: 'test@example.com' },
-        id: result,
-      });
-    });
+it('allows a scan to proceed after a failed request without marking the account verified', async () => {
+  setUserEmail(email);
+  send.mockRejectedValueOnce(new Error('offline'));
+  expect(await checkEmailStatus({ validate: true })).toMatchObject({
+    status: 'ok',
+    email,
+    hasEmail: true,
+    message: expect.stringContaining('Unable to verify'),
   });
-
-  describe('getUserEmail', () => {
-    it('should return email from global config', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-      });
-      expect(getUserEmail()).toBe('test@example.com');
-    });
-
-    it('should return null if no email in config', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-      });
-      expect(getUserEmail()).toBeNull();
-    });
-  });
-
-  describe('getUserAuthInfo', () => {
-    it('should return the account and cloud auth snapshot from one config read', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-        cloud: { apiKey: 'test-api-key' },
-      });
-
-      expect(getUserAuthInfo()).toEqual({
-        email: 'test@example.com',
-        isLoggedIntoCloud: true,
-        authMethod: 'api-key',
-      });
-      expect(readGlobalConfig).toHaveBeenCalledTimes(1);
-    });
-
-    it('should use the environment API key when cloud config has no API key', () => {
-      vi.stubEnv('PROMPTFOO_API_KEY', 'env-api-key');
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-        cloud: {},
-      });
-
-      expect(getUserAuthInfo()).toEqual({
-        email: 'test@example.com',
-        isLoggedIntoCloud: true,
-        authMethod: 'api-key',
-      });
-    });
-
-    it('should report email auth when only email is configured', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-      });
-
-      expect(getUserAuthInfo()).toEqual({
-        email: 'test@example.com',
-        isLoggedIntoCloud: false,
-        authMethod: 'email',
-      });
-    });
-
-    it('should report no auth when no email or API key is configured', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-      });
-
-      expect(getUserAuthInfo()).toEqual({
-        email: null,
-        isLoggedIntoCloud: false,
-        authMethod: 'none',
-      });
-    });
-  });
-
-  describe('setUserEmail', () => {
-    it('should write email to global config', () => {
-      // Must mock readGlobalConfig to ensure clean state (no leftover account properties from other tests)
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-      });
-      const email = 'test@example.com';
-      setUserEmail(email);
-      expect(writeGlobalConfigPartial).toHaveBeenCalledWith({
-        account: { email },
-      });
-    });
-  });
-
-  describe('clearUserEmail', () => {
-    it('should remove email from global config when email exists', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-      });
-      clearUserEmail();
-      expect(writeGlobalConfigPartial).toHaveBeenCalledWith({
-        account: {},
-      });
-    });
-
-    it('should handle clearing when no account exists', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-      });
-      clearUserEmail();
-      expect(writeGlobalConfigPartial).toHaveBeenCalledWith({
-        account: {},
-      });
-    });
-
-    it('should handle clearing when global config is empty', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({});
-      clearUserEmail();
-      expect(writeGlobalConfigPartial).toHaveBeenCalledWith({
-        account: {},
-      });
-    });
-  });
-
-  describe('getAuthor', () => {
-    it('should use override when not logged into cloud', () => {
-      vi.mocked(getEnvString).mockReturnValue('');
-      vi.mocked(readGlobalConfig).mockReturnValue({ id: 'test-id' });
-      expect(getAuthor('override@example.com')).toBe('override@example.com');
-    });
-
-    it('should fall back to user email when no override and not logged into cloud', () => {
-      vi.mocked(getEnvString).mockReturnValue('');
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-      });
-      expect(getAuthor()).toBe('test@example.com');
-    });
-
-    it('should fall back to env var when no override and no user email', () => {
-      vi.mocked(getEnvString).mockReturnValue('author@env.com');
-      vi.mocked(readGlobalConfig).mockReturnValue({ id: 'test-id' });
-      expect(getAuthor()).toBe('author@env.com');
-    });
-
-    it('should return null if no author found', () => {
-      vi.mocked(getEnvString).mockReturnValue('');
-      vi.mocked(readGlobalConfig).mockReturnValue({ id: 'test-id' });
-      expect(getAuthor()).toBeNull();
-    });
-
-    it('should prefer cloud identity over override when logged into cloud', () => {
-      vi.mocked(getEnvString).mockReturnValue('');
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'cloud@example.com' },
-        cloud: { apiKey: 'test-api-key' },
-      });
-      expect(getAuthor('override@example.com')).toBe('cloud@example.com');
-    });
-
-    it('should prefer cloud identity over env var when logged into cloud', () => {
-      vi.mocked(getEnvString).mockReturnValue('author@env.com');
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'cloud@example.com' },
-        cloud: { apiKey: 'test-api-key' },
-      });
-      expect(getAuthor()).toBe('cloud@example.com');
-    });
-
-    it('should fall back to override when logged into cloud but no stored email', () => {
-      vi.mocked(getEnvString).mockReturnValue('');
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        cloud: { apiKey: 'test-api-key' },
-      });
-      expect(getAuthor('override@example.com')).toBe('override@example.com');
-    });
-
-    it('should fall back to env var when logged into cloud but no stored email', () => {
-      vi.mocked(getEnvString).mockReturnValue('author@env.com');
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        cloud: { apiKey: 'test-api-key' },
-      });
-      expect(getAuthor()).toBe('author@env.com');
-    });
-
-    it('should return null when logged into cloud, no stored email, no override, no env', () => {
-      vi.mocked(getEnvString).mockReturnValue('');
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        cloud: { apiKey: 'test-api-key' },
-      });
-      expect(getAuthor()).toBeNull();
-    });
-  });
-
-  describe('promptForEmailUnverified', () => {
-    beforeEach(() => {
-      process.exitCode = undefined;
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-      });
-    });
-
-    it('should use CI email if in CI environment', async () => {
-      vi.mocked(isCI).mockReturnValue(true);
-      await promptForEmailUnverified();
-      expect(telemetry.saveConsent).not.toHaveBeenCalled();
-    });
-
-    it('should not prompt for email if already set', async () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'existing@example.com' },
-      });
-
-      await promptForEmailUnverified();
-
-      expect(input).not.toHaveBeenCalled();
-      // save consent is now called after validation, not in promptForEmailUnverified
-      expect(telemetry.saveConsent).not.toHaveBeenCalled();
-    });
-
-    it('should prompt for email and save valid input', async () => {
-      vi.mocked(input).mockResolvedValue('new@example.com');
-
-      await promptForEmailUnverified();
-
-      expect(writeGlobalConfigPartial).toHaveBeenCalledWith({
-        account: { email: 'new@example.com' },
-      });
-      // save consent is now called after validation, not in promptForEmailUnverified
-      expect(telemetry.saveConsent).not.toHaveBeenCalled();
-    });
-
-    it('should throw a recoverable error when the prompt is cancelled', async () => {
-      vi.mocked(input).mockRejectedValue({ name: 'ExitPromptError' });
-
-      await expect(promptForEmailUnverified()).rejects.toThrowError(
-        new EmailValidationError('prompt_cancelled', 'Email prompt cancelled.'),
-      );
-      expect(process.exitCode).toBeUndefined();
-      // Ctrl+C should remain a silent exit; no error/warn output.
-      expect(logger.error).not.toHaveBeenCalled();
-      expect(logger.warn).not.toHaveBeenCalled();
-    });
-
-    describe('email validation', () => {
-      let validateFn: (input: string) => Promise<string | boolean>;
-
-      beforeEach(async () => {
-        await promptForEmailUnverified();
-        validateFn = vi.mocked(input).mock.calls[0][0].validate as (
-          input: string,
-        ) => Promise<string | boolean>;
-      });
-
-      it('should reject invalid email formats with error message', async () => {
-        const invalidEmails = [
-          '',
-          'invalid',
-          '@example.com',
-          'user@',
-          'user@.',
-          'user.com',
-          'user@.com',
-          '@.',
-          'user@example.',
-          'user.@example.com',
-          'us..er@example.com',
-        ];
-
-        for (const email of invalidEmails) {
-          const result = await validateFn(email);
-          expect(typeof result).toBe('string');
-          expect(result).toBe('Invalid email address');
-        }
-      });
-
-      it('should accept valid email formats with true', async () => {
-        const validEmails = [
-          'valid@example.com',
-          'user.name@example.com',
-          'user+tag@example.com',
-          'user@subdomain.example.com',
-          'user@example.co.uk',
-          '123@example.com',
-          'user-name@example.com',
-          'user_name@example.com',
-        ];
-
-        for (const email of validEmails) {
-          await expect(validateFn(email)).toBe(true);
-        }
-      });
-    });
-  });
-
-  describe('checkEmailStatusAndMaybeExit', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-      process.exitCode = undefined;
-    });
-
-    it('should bypass email verification checks for the CI placeholder email', async () => {
-      vi.mocked(isCI).mockReturnValue(true);
-
-      await checkEmailStatusAndMaybeExit();
-
-      expect(fetchWithTimeout).not.toHaveBeenCalled();
-      expect(process.exitCode).toBeUndefined();
-    });
-
-    it('should use user email when not in CI environment', async () => {
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-      });
-
-      const mockResponse = new Response(JSON.stringify({ status: 'ok' }), {
-        status: 200,
-        statusText: 'OK',
-      });
-      vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-      await checkEmailStatusAndMaybeExit();
-
-      expect(fetchWithTimeout).toHaveBeenCalledWith(
-        expect.stringContaining('/api/users/status?email=test%40example.com'),
-        undefined,
-        500,
-      );
-    });
-
-    it('should throw a recoverable error if limit exceeded', async () => {
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-      });
-
-      const mockResponse = new Response(JSON.stringify({ status: 'exceeded_limit' }), {
-        status: 200,
-        statusText: 'OK',
-      });
-      vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-      await expect(checkEmailStatusAndMaybeExit()).rejects.toThrowError(
-        new EmailValidationError(
-          'exceeded_limit',
-          'You have exceeded the maximum cloud inference limit. Please contact inquiries@promptfoo.dev to upgrade your account.',
-        ),
-      );
-
-      expect(process.exitCode).toBeUndefined();
-      expect(logger.error).toHaveBeenCalledWith(
-        'You have exceeded the maximum cloud inference limit. Please contact inquiries@promptfoo.dev to upgrade your account.',
-      );
-    });
-
-    it('should throw a recoverable error if email verification is required', async () => {
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-      });
-
-      const mockResponse = new Response(
-        JSON.stringify({
-          status: 'email_verification_required',
-          error: 'Please verify your email address and try again.',
-        }),
-        {
-          status: 200,
-          statusText: 'OK',
-        },
-      );
-      vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-      await expect(checkEmailStatusAndMaybeExit()).rejects.toThrowError(
-        new EmailValidationError(
-          'email_verification_required',
-          'Please verify your email address and try again.',
-        ),
-      );
-
-      expect(process.exitCode).toBeUndefined();
-      expect(logger.error).toHaveBeenCalledWith(
-        'Please verify your email address and try again.',
-        expect.objectContaining({
-          status: 'email_verification_required',
-          hasEmail: true,
-        }),
-      );
-    });
-
-    it('should display warning message when status is show_usage_warning', async () => {
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-      });
-
-      const warningMessage = 'You are approaching your usage limit';
-      const mockResponse = new Response(
-        JSON.stringify({ status: 'show_usage_warning', message: warningMessage }),
-        {
-          status: 200,
-          statusText: 'OK',
-        },
-      );
-      vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-      await checkEmailStatusAndMaybeExit();
-
-      expect(logger.info).toHaveBeenCalledTimes(2);
-      expect(logger.warn).toHaveBeenCalledWith(chalk.yellow(warningMessage));
-      expect(process.exitCode).toBeUndefined();
-    });
-
-    it('should return bad_email and not exit when status is risky_email or disposable_email', async () => {
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-      });
-
-      const mockResponse = new Response(JSON.stringify({ status: 'risky_email' }), {
-        status: 200,
-        statusText: 'OK',
-      });
-      vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-      const result = await checkEmailStatusAndMaybeExit();
-
-      expect(result).toBe('bad_email');
-      expect(logger.error).toHaveBeenCalledWith('Please use a valid work email.');
-      expect(process.exitCode).toBeUndefined();
-    });
-
-    it('should handle fetch errors', async () => {
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        account: { email: 'test@example.com' },
-      });
-      vi.mocked(fetchWithTimeout).mockRejectedValue(new Error('Network error'));
-
-      await checkEmailStatusAndMaybeExit();
-
-      expect(logger.debug).toHaveBeenCalledWith(
-        'Failed to check user status: Error: Network error',
-      );
-      expect(process.exitCode).toBeUndefined();
-    });
-  });
-
-  describe('checkEmailStatus', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-    });
-
-    it('should return no_email status when no email is provided', async () => {
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({});
-
-      const result = await checkEmailStatus();
-
-      expect(result).toEqual({
-        status: 'no_email',
-        hasEmail: false,
-        message: 'Redteam evals require email verification. Please enter your work email:',
-      });
-    });
-
-    it('should treat the CI placeholder email as pre-validated', async () => {
-      vi.mocked(isCI).mockReturnValue(true);
-
-      const result = await checkEmailStatus();
-
-      expect(fetchWithTimeout).not.toHaveBeenCalled();
-      expect(result).toEqual({
-        status: 'ok',
-        hasEmail: true,
-        email: 'ci-placeholder@promptfoo.dev',
-        message: undefined,
-      });
-    });
-
-    it('should return exceeded_limit status', async () => {
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        account: { email: 'test@example.com' },
-      });
-
-      const mockResponse = new Response(JSON.stringify({ status: 'exceeded_limit' }), {
-        status: 200,
-        statusText: 'OK',
-      });
-      vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-      const result = await checkEmailStatus();
-
-      expect(result).toEqual({
-        status: 'exceeded_limit',
-        hasEmail: true,
-        email: 'test@example.com',
-        message: undefined,
-      });
-    });
-
-    it('should return show_usage_warning status with message', async () => {
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        account: { email: 'test@example.com' },
-      });
-
-      const warningMessage = 'You are approaching your usage limit';
-      const mockResponse = new Response(
-        JSON.stringify({ status: 'show_usage_warning', message: warningMessage }),
-        {
-          status: 200,
-          statusText: 'OK',
-        },
-      );
-      vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-      const result = await checkEmailStatus();
-
-      expect(result).toEqual({
-        status: 'show_usage_warning',
-        hasEmail: true,
-        email: 'test@example.com',
-        message: warningMessage,
-      });
-    });
-
-    it('should handle fetch errors gracefully', async () => {
-      vi.mocked(isCI).mockReturnValue(false);
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        account: { email: 'test@example.com' },
-      });
-      vi.mocked(fetchWithTimeout).mockRejectedValue(new Error('Network error'));
-
-      const result = await checkEmailStatus();
-
-      expect(logger.debug).toHaveBeenCalledWith(
-        'Failed to check user status: Error: Network error',
-      );
-      expect(result).toEqual({
-        status: 'ok',
-        hasEmail: true,
-        email: 'test@example.com',
-        message: 'Unable to verify email status, but proceeding',
-      });
-    });
-
-    describe('with validate option', () => {
-      beforeEach(() => {
-        vi.mocked(isCI).mockReturnValue(false);
-        vi.mocked(readGlobalConfig).mockReturnValue({
-          account: { email: 'test@example.com' },
-        });
-      });
-
-      it('should call saveConsent for valid email when validate is true', async () => {
-        const mockResponse = new Response(JSON.stringify({ status: 'ok' }), {
-          status: 200,
-          statusText: 'OK',
-        });
-        vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-        await checkEmailStatus({ validate: true });
-
-        expect(telemetry.saveConsent).toHaveBeenCalledWith('test@example.com', {
-          source: 'promptForEmailValidated',
-        });
-      });
-
-      it('should skip remote validation for the CI placeholder email', async () => {
-        vi.mocked(isCI).mockReturnValue(true);
-
-        const result = await checkEmailStatus({ validate: true });
-
-        expect(fetchWithTimeout).not.toHaveBeenCalled();
-        expect(telemetry.saveConsent).not.toHaveBeenCalled();
-        expect(result).toEqual({
-          status: 'ok',
-          hasEmail: true,
-          email: 'ci-placeholder@promptfoo.dev',
-          message: undefined,
-        });
-      });
-
-      it('should call saveConsent for invalid email when validate is true', async () => {
-        const mockResponse = new Response(JSON.stringify({ status: 'risky_email' }), {
-          status: 200,
-          statusText: 'OK',
-        });
-        vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-        await checkEmailStatus({ validate: true });
-
-        expect(telemetry.saveConsent).toHaveBeenCalledWith('test@example.com', {
-          source: 'filteredInvalidEmail',
-        });
-      });
-
-      it('should not mark email as validated when verification is required', async () => {
-        const mockResponse = new Response(
-          JSON.stringify({
-            status: 'email_verification_required',
-            error: 'Please verify your email address and try again.',
-          }),
-          {
-            status: 200,
-            statusText: 'OK',
-          },
-        );
-        vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-        const result = await checkEmailStatus({ validate: true });
-
-        expect(result).toEqual({
-          status: 'email_verification_required',
-          hasEmail: true,
-          email: 'test@example.com',
-          message: 'Please verify your email address and try again.',
-        });
-        expect(telemetry.saveConsent).not.toHaveBeenCalled();
-      });
-
-      it('should not call saveConsent when validate is not provided', async () => {
-        const mockResponse = new Response(JSON.stringify({ status: 'ok' }), {
-          status: 200,
-          statusText: 'OK',
-        });
-        vi.mocked(fetchWithTimeout).mockResolvedValue(mockResponse);
-
-        await checkEmailStatus();
-
-        expect(telemetry.saveConsent).not.toHaveBeenCalled();
-      });
-    });
-  });
-
-  describe('isLoggedIntoCloud', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-    });
-
-    it('should return true when API key is present (not in CI)', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        cloud: { apiKey: 'test-api-key' },
-      });
-      vi.mocked(isCI).mockReturnValue(false);
-      expect(isLoggedIntoCloud()).toBe(true);
-    });
-
-    it('should return true when API key is present (in CI)', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        cloud: { apiKey: 'test-api-key' },
-      });
-      vi.mocked(isCI).mockReturnValue(true);
-      expect(isLoggedIntoCloud()).toBe(true);
-    });
-
-    it('should return false when no API key is present (not in CI)', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        cloud: {},
-      });
-      vi.mocked(isCI).mockReturnValue(false);
-      expect(isLoggedIntoCloud()).toBe(false);
-    });
-
-    it('should return false when no API key is present (in CI)', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        cloud: {},
-      });
-      vi.mocked(isCI).mockReturnValue(true);
-      expect(isLoggedIntoCloud()).toBe(false);
-    });
-
-    it('should return false when cloud config is missing', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({});
-      vi.mocked(isCI).mockReturnValue(false);
-      expect(isLoggedIntoCloud()).toBe(false);
-    });
-
-    it('should return true with email and API key (backwards compatibility)', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        account: { email: 'test@example.com' },
-        cloud: { apiKey: 'test-api-key' },
-      });
-      vi.mocked(isCI).mockReturnValue(false);
-      expect(isLoggedIntoCloud()).toBe(true);
-    });
-
-    it('should return false with email but no API key', () => {
-      // Having email alone is not sufficient for cloud authentication
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        account: { email: 'test@example.com' },
-        cloud: {},
-      });
-      vi.mocked(isCI).mockReturnValue(false);
-      expect(isLoggedIntoCloud()).toBe(false);
-    });
-  });
-
-  describe('getAuthMethod', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-    });
-
-    it('should return "api-key" when API key is present', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        cloud: { apiKey: 'test-api-key' },
-      });
-      expect(getAuthMethod()).toBe('api-key');
-    });
-
-    it('should return "api-key" when both API key and email are present', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        account: { email: 'test@example.com' },
-        cloud: { apiKey: 'test-api-key' },
-      });
-      expect(getAuthMethod()).toBe('api-key');
-    });
-
-    it('should return "email" when only email is present (no API key)', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        account: { email: 'test@example.com' },
-        cloud: {},
-      });
-      expect(getAuthMethod()).toBe('email');
-    });
-
-    it('should return "none" when neither API key nor email is present', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        cloud: {},
-      });
-      expect(getAuthMethod()).toBe('none');
-    });
-
-    it('should return "none" when cloud config is missing', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({});
-      expect(getAuthMethod()).toBe('none');
-    });
-
-    it('should return "none" when global config is null', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue(null as any);
-      expect(getAuthMethod()).toBe('none');
-    });
-  });
+  expect(getUserEmailValidated()).toBe(false);
+  expect(requests()).toEqual([['GET', host + query + '&validate=true']]);
 });

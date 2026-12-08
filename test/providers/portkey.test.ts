@@ -1,113 +1,155 @@
-import { describe, expect, it } from 'vitest';
-import { getPortkeyHeaders, toKebabCase } from '../../src/providers/portkey';
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import { VERSION } from '../../src/constants';
+import { loadApiProvider } from '../../src/providers/index';
+import { PortkeyChatCompletionProvider } from '../../src/providers/portkey';
+import { mockProcessEnv } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
 
-describe('toKebabCase', () => {
-  it('should convert simple camelCase to kebab-case', () => {
-    expect(toKebabCase('camelCase')).toBe('camel-case');
-    expect(toKebabCase('thisIsSimple')).toBe('this-is-simple');
-  });
-
-  it('should handle empty string', () => {
-    expect(toKebabCase('')).toBe('');
-  });
-
-  it('should handle single word', () => {
-    expect(toKebabCase('word')).toBe('word');
-    expect(toKebabCase('WORD')).toBe('word');
-  });
-
-  it('should preserve existing kebab-case', () => {
-    expect(toKebabCase('already-kebab-case')).toBe('already-kebab-case');
-  });
-
-  it('should handle single letters', () => {
-    expect(toKebabCase('a')).toBe('a');
-    expect(toKebabCase('A')).toBe('a');
-  });
+aroundEach(withoutCache);
+const http = mockHttp('OPENAI_');
+const sent = () => http.mock.lastCall![0];
+const model = 'gpt-4o';
+const catalog = '@bedrock-eu/eu.anthropic.claude-sonnet-4-5-20250929-v1:0';
+function provider(config: Record<string, unknown> = {}, env?: Record<string, string>) {
+  return new PortkeyChatCompletionProvider(model, { config, env });
+}
+beforeEach(() => {
+  mockProcessEnv(
+    { PORTKEY_API_KEY: 'portkey-env', OPENAI_API_KEY: 'openai-env' },
+    { clearPrefixes: ['PORTKEY_'] },
+  );
+  http.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'ok' } }] }));
 });
 
-describe('getPortkeyHeaders', () => {
-  it('should return headers with correct format for portkey config keys', () => {
-    const config = {
-      portkeyApiKey: 'test-api-key',
-      portkeyCustomHost: 'custom.host.com',
-      portkeyMetadata: { key1: 'value1', key2: 'value2' },
-    };
-    const headers = getPortkeyHeaders(config);
-    expect(headers).toEqual({
-      'x-portkey-api-key': 'test-api-key',
-      'x-portkey-custom-host': 'custom.host.com',
-      'x-portkey-metadata': JSON.stringify({ key1: 'value1', key2: 'value2' }),
+describe('Portkey headers', () => {
+  it('maps Portkey settings and explicit headers, excluding promptfoo config and nulls', async () => {
+    const p = provider(
+      {
+        portkeyCustomHost: 'proxy.example',
+        portkeyMetadata: { tenant: 'acme' },
+        portkeyFlag: false,
+        portkeyRetries: 0,
+        portkeyMissing: undefined,
+        portkeyNull: null,
+        portkeyApiBaseUrl: 'https://proxy.example/v1',
+        max_tokens: 512,
+        basePath: '/home/user/project',
+        apiKey: 'upstream-key',
+        instructions: 'line one\nline two',
+        headers: { 'x-count': 5, 'x-flag': true, 'x-obj': { a: 1 }, 'x-skip': null },
+      },
+      { PORTKEY_API_KEY: 'provider-key' },
+    );
+    expect((await p.callApi('Hi')).output).toBe('ok');
+    expect(sent().url).toBe('https://proxy.example/v1/chat/completions');
+    expect(Object.fromEntries(sent().headers)).toEqual({
+      'content-type': 'application/json',
+      'x-promptfoo-version': VERSION,
+      'x-portkey-api-key': 'provider-key',
+      authorization: 'Bearer upstream-key',
+      'x-portkey-custom-host': 'proxy.example',
+      'x-portkey-metadata': '{"tenant":"acme"}',
+      'x-portkey-flag': 'false',
+      'x-portkey-retries': '0',
+      'x-count': '5',
+      'x-flag': 'true',
+      'x-obj': '{"a":1}',
     });
   });
 
-  it('should ignore config keys with undefined or null values', () => {
-    const config = {
-      portkeyApiKey: 'test-api-key',
-      portkeyCustomHost: undefined,
-      portkeyMetadata: null,
-    };
-    const headers = getPortkeyHeaders(config);
-    expect(headers).toEqual({
-      'x-portkey-api-key': 'test-api-key',
-    });
+  const overrides = {
+    authorization: 'Bearer explicit',
+    'X-Portkey-Trace-Id': 'custom',
+    'x-tenant-id': 'acme',
+  };
+  it.each([
+    ['provider', overrides, undefined],
+    ['prompt', undefined, overrides],
+  ] as const)(
+    'applies %s header overrides once and retains gateway credentials',
+    async (_scope, headers, promptHeaders) => {
+      const p = provider({
+        portkeyApiKey: 'config-key',
+        portkeyProvider: 'openai',
+        portkeyTraceId: 'generated',
+        headers,
+      });
+      await p.callApi('Hi', {
+        vars: {},
+        prompt: { raw: 'Hi', label: 'Hi', config: promptHeaders ? { headers: promptHeaders } : {} },
+      });
+      const actual = sent().headers;
+      expect(actual.get('authorization')).toBe('Bearer explicit');
+      expect(actual.get('x-portkey-trace-id')).toBe('custom');
+      expect(actual.get('x-tenant-id')).toBe('acme');
+      expect(actual.get('x-portkey-api-key')).toBe('config-key');
+      expect(actual.get('x-portkey-provider')).toBe('openai');
+    },
+  );
+});
+
+describe('Portkey credentials', () => {
+  it('puts ambient gateway and upstream credentials in separate headers', async () => {
+    const p = provider({ portkeyProvider: 'openai', headers: 'wrong' });
+    await p.callApi('Hi');
+    const { url, headers } = sent();
+    expect(url).toBe('https://api.portkey.ai/v1/chat/completions');
+    expect(headers.get('x-portkey-api-key')).toBe('portkey-env');
+    expect(headers.get('authorization')).toBe('Bearer openai-env');
+    expect(headers.has('0')).toBe(false);
+    expect(headers.get('x-portkey-provider')).toBe('openai');
+    expect(p.config.portkeyApiKey).toBeUndefined();
   });
 
-  it('should handle empty config object', () => {
-    const config = {};
-    const headers = getPortkeyHeaders(config);
-    expect(headers).toEqual({});
+  it('accepts a header as the sole gateway credential', async () => {
+    mockProcessEnv({ PORTKEY_API_KEY: undefined, OPENAI_API_KEY: undefined });
+    await provider({ headers: { 'X-Portkey-Api-Key': 'header-key' } }).callApi('Hi');
+    expect(sent().headers.get('x-portkey-api-key')).toBe('header-key');
+    expect(sent().headers.has('authorization')).toBe(false);
   });
 
-  it('should handle non-portkey config keys without modification', () => {
-    const config = {
-      apiKey: 'test-api-key',
-      customHost: 'custom.host.com',
-    };
-    const headers = getPortkeyHeaders(config);
-    expect(headers).toEqual({
-      apiKey: 'test-api-key',
-      customHost: 'custom.host.com',
-    });
+  it('authenticates with a gateway key alone unless a bearer is explicitly required', async () => {
+    mockProcessEnv({ OPENAI_API_KEY: undefined });
+    await expect(provider({ apiKeyRequired: true }).callApi('Hi')).rejects.toThrow(
+      'PORTKEY_API_KEY',
+    );
+    expect(http).not.toHaveBeenCalled();
+    await provider({ portkeyProvider: 'openai' }).callApi('Hi');
+    expect(sent().headers.get('x-portkey-api-key')).toBe('portkey-env');
+    expect(sent().headers.has('authorization')).toBe(false);
   });
 
-  it('should handle mixed portkey and non-portkey config keys', () => {
-    const config = {
-      portkeyApiKey: 'test-portkey',
-      apiKey: 'test-regular',
-      portkeyCustomHost: 'custom.host.com',
-      regularSetting: 'value',
-    };
-    const headers = getPortkeyHeaders(config);
-    expect(headers).toEqual({
-      'x-portkey-api-key': 'test-portkey',
-      apiKey: 'test-regular',
-      'x-portkey-custom-host': 'custom.host.com',
-      regularSetting: 'value',
-    });
-  });
+  it.each([
+    [catalog, {}],
+    [catalog, { apiKey: 'inherited' }],
+    ['claude', { portkeyProvider: '@bedrock-eu' }],
+    ['claude', { portkeyVirtualKey: 'bedrock-prod' }],
+  ] as const)(
+    'preserves the managed model %s and withholds upstream credentials (%j)',
+    async (name, config) => {
+      const p = await loadApiProvider('portkey:' + name, {
+        options: { config: { portkeyApiKey: 'gateway-key', ...config } },
+      });
+      await p.callApi('Hi');
+      const { headers } = sent();
+      expect((await sent().json()).model).toBe(name);
+      expect(headers.get('x-portkey-api-key')).toBe('gateway-key');
+      expect(headers.has('authorization')).toBe(false);
+    },
+  );
 
-  it('should handle boolean values', () => {
-    const config = {
-      portkeyFeatureFlag: true,
-      portkeyAnotherFlag: false,
-    };
-    const headers = getPortkeyHeaders(config);
-    expect(headers).toEqual({
-      'x-portkey-feature-flag': 'true',
-      'x-portkey-another-flag': 'false',
+  it('blocks masked credentials and sends neither if authentication is optional', async () => {
+    const env = { PORTKEY_API_KEY: '', OPENAI_API_KEY: '' };
+    const required = new PortkeyChatCompletionProvider(model, { env });
+    await expect(required.callApi('Hi')).rejects.toThrow('PORTKEY_API_KEY');
+    expect(http).not.toHaveBeenCalled();
+    const optional = new PortkeyChatCompletionProvider(model, {
+      env,
+      config: { apiKeyRequired: false },
     });
-  });
-
-  it('should handle numeric values', () => {
-    const config = {
-      portkeyTimeout: 1000,
-      portkeyRetries: 3,
-    };
-    const headers = getPortkeyHeaders(config);
-    expect(headers).toEqual({
-      'x-portkey-timeout': '1000',
-      'x-portkey-retries': '3',
-    });
+    expect((await optional.callApi('Hi')).output).toBe('ok');
+    expect(sent().headers.has('authorization')).toBe(false);
+    expect(sent().headers.has('x-portkey-api-key')).toBe(false);
   });
 });

@@ -65,7 +65,6 @@ function ComprehensiveApproachSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>COMPREHENSIVE PROTECTION</div>
         <h2 className={styles.sectionTitle}>Secure Models from Files to Deployment</h2>
         <p className={styles.sectionSubtitle}>
           Test open-weight and proprietary models for security vulnerabilities and backdoors.
@@ -154,7 +153,6 @@ function ComplianceFrameworksSection() {
   return (
     <section className={styles.featuresSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>COMPLIANCE FRAMEWORKS</div>
         <h2 className={styles.sectionTitle}>Comprehensive Framework Coverage</h2>
         <p className={styles.sectionSubtitle}>
           Built-in support for major security and compliance frameworks
@@ -194,7 +192,6 @@ function SecurityAssessmentSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>UNIFIED WORKFLOW</div>
         <h2 className={styles.sectionTitle}>Complete AI Model Security Assessment</h2>
         <p className={styles.sectionSubtitle}>
           A unified workflow to identify, test, and document all aspects of your AI model security
@@ -233,7 +230,6 @@ function BenefitsSection() {
   return (
     <section className={styles.benefitsSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>KEY BENEFITS</div>
         <h2 className={styles.sectionTitle}>Why choose our unified security platform?</h2>
         <p className={styles.sectionSubtitle}>
           Complete lifecycle protection with seamless integration and compliance mapping
@@ -289,7 +285,6 @@ function ComparisonSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>MODEL BENCHMARKING</div>
         <h2 className={styles.sectionTitle}>Compare and Benchmark Foundation Models</h2>
         <p className={styles.sectionSubtitle}>
           Run side-by-side security assessments of different models to identify the most secure
@@ -342,7 +337,7 @@ export default function ModelSecurity(): React.ReactElement {
       description="Complete AI model security platform that protects your entire AI pipeline - from model files to deployed systems - with a unified security assessment workflow."
     >
       <Head>
-        <meta property="og:image" content="https://www.promptfoo.dev/img/meta/model-security.png" />
+        <meta property="og:image" content="https://www.promptfoo.dev/img/meta/homepage.png" />
         <meta name="twitter:card" content="summary_large_image" />
       </Head>
       <div className={styles.pageContainer}>

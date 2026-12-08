@@ -1,1544 +1,597 @@
-import fs from 'fs';
-import path from 'path';
+import { Readable } from 'node:stream';
 
-import {
-  afterAll,
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  type MockInstance,
-  vi,
-} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearCache,
   disableCache,
   enableCache,
+  FetchResponseParseError,
   fetchWithCache,
   getCache,
-  isCacheEnabled,
+  getHeadersForCacheKey,
   withCacheEnabled,
   withCacheNamespace,
 } from '../src/cache';
+import { cloudConfig } from '../src/globalConfig/cloud';
 import logger from '../src/logger';
-import { fetchWithRetries } from '../src/util/fetch/index';
+import { clearAgentCache } from '../src/util/fetch/index';
 import { withFetchRetryContext } from '../src/util/fetch/retryContext';
-import { mockProcessEnv } from './util/utils';
 
-vi.mock('../src/util/config/manage', () => ({
-  getConfigDirectoryPath: vi.fn().mockReturnValue('/mock/config/path'),
-}));
+import type { CacheOptions } from '../src/types/cache';
+import type { FetchOptions } from '../src/util/fetch/types';
 
-vi.mock('../src/globalConfig/cloud', () => ({
-  CLOUD_API_HOST: 'https://api.promptfoo.app',
-  cloudConfig: {
-    getApiKey: vi.fn(() => process.env.PROMPTFOO_API_KEY),
-  },
-}));
+vi.mock('../src/logger');
 
-// Mock fetchWithRetries to return proper Response objects
-vi.mock('../src/util/fetch/index', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/util/fetch/index')>()),
-  fetchWithRetries: vi.fn(),
-}));
+const url = 'https://example.test/data';
+const transport = vi.fn<typeof global.fetch>();
+const debug = vi.mocked(logger.debug);
+const stored = () => Readable.from(getCache().stores[0].iterator!(undefined)).toArray();
 
-// Mock sleep to avoid real delays in body-read retry tests
-vi.mock('../src/util/time', () => ({
-  sleep: vi.fn().mockResolvedValue(undefined),
-}));
+beforeEach(async () => {
+  enableCache();
+  await clearCache();
+  let response = 0;
+  transport.mockReset().mockImplementation(async () => Response.json(++response));
+  vi.stubGlobal('fetch', transport);
+  debug.mockClear();
+});
 
-const mockFetchWithRetries = vi.mocked(fetchWithRetries);
+afterEach(() => {
+  enableCache();
+  clearAgentCache();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
-// Mock cache-manager v7. This is a behavioral test double, not a complete
-// cache-manager implementation; it models only the storage, TTL, namespace
-// iteration, and in-flight deduplication semantics exercised by this suite.
-vi.mock('cache-manager', () => ({
-  createCache: vi.fn().mockImplementation(({ stores }) => {
-    const cache = new Map<string, unknown>();
-    const expiresAt = new Map<string, number>();
-    const inflight = new Map<string, Promise<unknown>>();
-    const memoryStore = {
-      iterator: vi.fn().mockImplementation(async function* (namespace?: string) {
-        const prefix = namespace ? `${namespace}:` : undefined;
-        for (const [key, value] of cache.entries()) {
-          if (!prefix || key.startsWith(prefix)) {
-            yield [key, value];
-          }
-        }
-      }),
-      delete: vi.fn().mockImplementation((key: string) => {
-        cache.delete(key);
-        expiresAt.delete(key);
-        return Promise.resolve(true);
-      }),
-      deleteMany: vi.fn().mockImplementation((keys: string[]) => {
-        for (const key of keys) {
-          cache.delete(key);
-          expiresAt.delete(key);
-        }
-        return Promise.resolve(true);
-      }),
-      clear: vi.fn().mockImplementation(() => {
-        cache.clear();
-        expiresAt.clear();
-        return Promise.resolve();
-      }),
+describe('request identity and replay', () => {
+  const call = (options?: FetchOptions, input: RequestInfo = url, cache?: CacheOptions | boolean) =>
+    fetchWithCache(input, options, 1000, 'json', cache);
+
+  it('reuses equivalent methods and option order but separates bodies and response formats', async () => {
+    const options = { method: 'POST', body: 'one', credentials: 'omit' } as const;
+    expect((await call(options)).data).toBe(1);
+    expect((await call({ credentials: 'omit', body: 'one', method: 'post' })).data).toBe(1);
+    expect((await call({ ...options, body: 'two' })).data).toBe(2);
+    expect((await fetchWithCache(url, options, 1000, 'text')).data).toBe('3');
+    expect((await call({ ...options, method: 'PUT' })).data).toBe(4);
+  });
+
+  it('sends tracing headers on a miss and ignores only those headers for reuse', async () => {
+    const headers = {
+      traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+      tracestate: 'vendor=one',
+      authorization: 'Bearer A',
+      'x-promptfoo-team-id': 'team-a',
     };
+    const changed = {
+      ...headers,
+      traceparent: '00-fedcba9876543210fedcba9876543210-fedcba9876543210-01',
+      tracestate: 'vendor=two',
+    };
+    expect((await call({ headers })).data).toBe(1);
+    const sent = new Headers(transport.mock.calls[0][1]?.headers);
+    expect(sent.get('traceparent')).toBe(headers.traceparent);
+    expect(sent.get('tracestate')).toBe(headers.tracestate);
+    expect((await call({ headers: changed })).data).toBe(1);
+    expect((await call({ headers: { ...changed, authorization: 'Bearer B' } })).data).toBe(2);
+    expect((await call({ headers: { ...changed, 'x-promptfoo-team-id': 'team-b' } })).data).toBe(3);
+  });
 
-    return {
-      stores: stores?.length ? stores : [memoryStore],
-      get: vi.fn().mockImplementation((key) => cache.get(key)),
-      set: vi.fn().mockImplementation((key, value, ttl) => {
-        cache.set(key, value);
-        if (ttl === undefined) {
-          expiresAt.delete(key);
-        } else {
-          expiresAt.set(key, Date.now() + ttl);
-        }
-        return Promise.resolve();
-      }),
-      del: vi.fn().mockImplementation((key) => {
-        cache.delete(key);
-        expiresAt.delete(key);
-        return Promise.resolve();
-      }),
-      clear: vi.fn().mockImplementation(() => {
-        cache.clear();
-        expiresAt.clear();
-        inflight.clear();
-        return Promise.resolve(true);
-      }),
-      wrap: vi.fn().mockImplementation(async (key, fn) => {
-        if (cache.has(key)) {
-          return cache.get(key);
-        }
-        if (inflight.has(key)) {
-          return inflight.get(key);
-        }
-        const pending = (async () => {
-          try {
-            const value = await fn();
-            if (value !== undefined) {
-              cache.set(key, value);
-            }
-            return value;
-          } finally {
-            inflight.delete(key);
-          }
-        })();
-        inflight.set(key, pending);
-        return pending;
-      }),
-      // Add required Cache interface methods
-      mget: vi.fn().mockImplementation((keys: string[]) => {
-        return Promise.resolve(keys.map((key) => cache.get(key)));
-      }),
-      mset: vi
-        .fn()
-        .mockImplementation((list: Array<{ key: string; value: unknown; ttl?: number }>) => {
-          for (const { key, value, ttl } of list) {
-            cache.set(key, value);
-            if (ttl === undefined) {
-              expiresAt.delete(key);
-            } else {
-              expiresAt.set(key, Date.now() + ttl);
-            }
-          }
-          return Promise.resolve(list);
-        }),
-      mdel: vi.fn().mockImplementation((keys: string[]) => {
-        for (const key of keys) {
-          cache.delete(key);
-          expiresAt.delete(key);
-        }
-        return Promise.resolve(true);
-      }),
-      reset: vi.fn(),
-      ttl: vi.fn().mockImplementation((key: string) => {
-        const expiry = expiresAt.get(key);
-        if (expiry === undefined) {
-          return Promise.resolve(undefined);
-        }
-        return Promise.resolve(Math.max(0, expiry - Date.now()));
-      }),
-      on: vi.fn(),
-      removeAllListeners: vi.fn(),
-    } as any;
-  }),
-}));
+  it('identifies the effective headers when RequestInit replaces a Request’s headers', async () => {
+    const a = new Request(url, { headers: { authorization: 'A' } });
+    const b = new Request(url, { headers: { authorization: 'B' } });
+    expect((await call({}, a)).data).toBe(1);
+    expect((await call({}, b)).data).toBe(2);
+    expect((await call({ headers: {} }, a)).data).toBe(3);
+    expect((await call({ headers: {} }, b)).data).toBe(3);
+    expect((await call({ headers: a.headers }, b)).data).toBe(1);
+  });
 
-// Mock keyv and keyv-file with proper class constructors
-vi.mock('keyv', () => {
-  return {
-    Keyv: class MockKeyv {},
-  };
-});
+  it.each([
+    [
+      'multipart FormData',
+      () => {
+        const body = new FormData();
+        body.set('file', 'sample');
+        return call({ method: 'POST', body });
+      },
+    ],
+    [
+      'inherited stream with null init body',
+      () => call({ body: null }, new Request(url, { method: 'POST', body: 'stream' })),
+    ],
+    [
+      'opaque transport identity',
+      () => call({ dispatcher: { clientCert: 'certificate' } } as RequestInit),
+    ],
+  ] as const)('bypasses caching of %s', async (_, request) => {
+    expect((await request()).data).toBe(1);
+    expect((await request()).data).toBe(2);
+    expect(await stored()).toEqual([]);
+  });
 
-vi.mock('keyv-file', () => {
-  return {
-    __esModule: true,
-    KeyvFile: class MockKeyvFile {},
-    default: class MockKeyvFile {},
-  };
-});
+  it('uses the principal key across credential rotation and reauthenticates on bypass', async () => {
+    let credential = 'first';
+    const options = { getAuthHeaders: vi.fn(async () => ({ authorization: credential })) };
+    transport.mockImplementation(async (_, init) =>
+      Response.json(new Headers(init?.headers).get('authorization')),
+    );
+    await expect(call(options)).rejects.toThrow('principal-scoped cache key');
+    expect(options.getAuthHeaders).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
+    const cache = { cacheKey: 'account-a' };
+    expect((await call(options, url, cache)).data).toBe('first');
+    credential = 'rotated';
+    expect((await call(options, url, cache)).data).toBe('first');
+    expect((await call(options, url, { ...cache, bust: true })).data).toBe('rotated');
+    expect((await call(options, url, true)).data).toBe('rotated');
+    expect((await call(options, url, cache)).data).toBe('first');
+    credential = 'other';
+    expect((await call(options, url, { cacheKey: 'account-b' })).data).toBe('other');
+    const byHeader = (authorization: string) =>
+      call({ headers: { authorization } }, url, { cacheKey: 'service' });
+    expect((await byHeader('service-key')).data).toBe('service-key');
+    expect((await byHeader('rotated')).data).toBe('service-key');
+    expect(options.getAuthHeaders).toHaveBeenCalledTimes(4);
+  });
 
-const mockFetchWithRetriesResponse = (
-  ok: boolean,
-  response: object | string,
-  contentType = 'application/json',
-): Response => {
-  const responseText = typeof response === 'string' ? response : JSON.stringify(response);
-  return {
-    ok,
-    status: ok ? 200 : 400,
-    statusText: ok ? 'OK' : 'Bad Request',
-    text: () => Promise.resolve(responseText),
-    json: () => {
-      try {
-        return Promise.resolve(JSON.parse(responseText));
-      } catch (err) {
-        return Promise.reject(err);
-      }
+  it('honors global, inherited and local cache policy, leaving the warm response on bypass', async () => {
+    await call();
+    disableCache();
+    expect((await call()).data).toBe(2);
+    expect((await withCacheEnabled(true, () => withCacheEnabled(undefined, call))).data).toBe(1);
+    expect((await call()).data).toBe(3);
+    enableCache();
+    expect((await call({}, url, true)).data).toBe(4);
+    expect((await call()).data).toBe(1);
+    await clearCache();
+    expect((await call()).data).toBe(5);
+    expect((await withCacheEnabled(false, () => withCacheEnabled(undefined, call))).data).toBe(6);
+  });
+
+  it.each([undefined, 'account'])(
+    'isolates in-flight fetch deduping by namespace and preserves each stored hit (key %s)',
+    async (cacheKey) => {
+      const request = (namespace: string) =>
+        withCacheNamespace(namespace, () => call({}, url, { cacheKey }));
+      const both = () => Promise.all([request('repeat:0'), request('repeat:1')]);
+      expect(await both()).toMatchObject([
+        { data: 1, cached: false },
+        { data: 2, cached: false },
+      ]);
+      expect(await both()).toMatchObject([
+        { data: 1, cached: true },
+        { data: 2, cached: true },
+      ]);
     },
-    headers: new Headers({
-      'content-type': contentType,
-      'x-session-id': '45',
-    }),
-  } as Response;
-};
+  );
 
-describe('cache configuration', () => {
-  const originalEnv = { ...process.env };
-  let mkdirSyncMock: MockInstance;
-  let existsSyncMock: MockInstance;
+  it.each([undefined, 'account'])(
+    'separates repeat samples and recognizes an existing repeat namespace (key %s)',
+    async (cacheKey) => {
+      const sample = (repeatIndex?: number) => call({}, url, { cacheKey, repeatIndex });
+      expect((await sample(0)).data).toBe(1);
+      expect((await sample()).data).toBe(1);
+      expect((await sample(1)).data).toBe(2);
+      expect((await sample(2)).data).toBe(3);
+      await withCacheNamespace('run:repeat:1', async () => {
+        expect((await sample(1)).data).toBe(4);
+        expect((await sample()).data).toBe(4);
+        expect((await sample(2)).data).toBe(5);
+      });
+    },
+  );
+
+  it('releases coalesced transport failures so a later call can succeed', async () => {
+    const failure = new TypeError('fetch failed');
+    transport.mockRejectedValueOnce(failure);
+    const request = () => fetchWithCache(url, {}, 1000, 'json', false, 0);
+    const results = await Promise.allSettled([request(), request()]);
+    expect(results).toMatchObject([
+      { status: 'rejected', reason: expect.any(Error) },
+      { status: 'rejected', reason: expect.any(Error) },
+    ]);
+    expect((await request()).data).toBe(1);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports an empty HTTP error body and refetches the next time', async () => {
+    transport.mockResolvedValueOnce(new Response('', { status: 400, statusText: 'Bad Request' }));
+    const request = () => fetchWithCache(url, {}, 1000, 'text');
+    expect(await request()).toMatchObject({
+      status: 400,
+      data: 'Empty Response: 400: Bad Request',
+    });
+    expect((await request()).data).toBe('1');
+  });
+});
+
+describe('Cloud cache isolation', () => {
+  const host = 'https://cloud.test';
+  const task = host + '/api/v1/task';
+  const team = 'x-promptfoo-team-id';
+  const custom = 'X-Promptfoo-Api-Key';
+  const request = (headers?: HeadersInit, cacheKey?: string) =>
+    fetchWithCache(task, { headers }, 1000, 'json', { cacheKey });
 
   beforeEach(() => {
-    vi.resetModules();
-    mockProcessEnv({ ...originalEnv }, { clear: true });
-    // Clear cache type override from test setup
-    mockProcessEnv({ PROMPTFOO_CACHE_TYPE: undefined });
-    mkdirSyncMock = vi.spyOn(fs, 'mkdirSync').mockImplementation(() => undefined);
-    existsSyncMock = vi.spyOn(fs, 'existsSync').mockReturnValue(false);
+    cloudConfig.delete();
+    vi.stubEnv('PROMPTFOO_API_KEY', undefined);
+    vi.stubEnv('PROMPTFOO_CLOUD_AUTH_HEADER', undefined);
+    cloudConfig.setApiHost(host);
   });
-
   afterEach(() => {
-    mockProcessEnv(originalEnv, { clear: true });
-    mkdirSyncMock.mockRestore();
-    existsSyncMock.mockRestore();
+    cloudConfig.delete();
+    vi.unstubAllEnvs();
   });
 
-  it('should use memory cache in test environment', async () => {
-    mockProcessEnv({ NODE_ENV: 'test' });
-    const cacheModule = await import('../src/cache');
-    const cache = cacheModule.getCache();
-    // In test environment, promptfoo falls back to an in-memory store instead of disk.
-    expect(cache.stores.length).toBeGreaterThan(0);
-    expect(cache.stores[0]).toMatchObject({
-      iterator: expect.any(Function),
-      delete: expect.any(Function),
-      clear: expect.any(Function),
+  it('isolates the effective token, auth header name and current task team', async () => {
+    cloudConfig.setApiKey('short-a');
+    cloudConfig.setCurrentOrganization('org');
+    cloudConfig.setCurrentTeamId('team-a', 'org');
+    cloudConfig.setCurrentTeamId('foreign', 'other');
+    expect((await request()).data).toBe(1);
+    cloudConfig.setApiKey('short-b');
+    expect((await request()).data).toBe(2);
+    cloudConfig.setCurrentTeamId('team-b', 'org');
+    expect((await request()).data).toBe(3);
+    // Caller credentials override the saved session. Replay the matching team's response.
+    expect((await request({ Authorization: 'Bearer short-a', [team]: 'team-a' })).data).toBe(1);
+    cloudConfig.setAuthHeaderName(custom);
+    expect((await request()).data).toBe(4);
+    cloudConfig.setApiKey('short-a');
+    expect((await request()).data).toBe(5);
+    expect((await request({ [custom]: 'Bearer short-b' })).data).toBe(4);
+    expect(
+      transport.mock.calls.map(([, init]) => {
+        const h = new Headers(init?.headers);
+        return [h.get('authorization'), h.get(custom), h.get(team)];
+      }),
+    ).toEqual([
+      ['Bearer short-a', null, 'team-a'],
+      ['Bearer short-b', null, 'team-a'],
+      ['Bearer short-b', null, 'team-b'],
+      [null, 'Bearer short-b', 'team-b'],
+      [null, 'Bearer short-a', 'team-b'],
+    ]);
+    for (const headers of [undefined, { [custom]: 'Bearer short-a' }]) {
+      expect(JSON.stringify(getHeadersForCacheKey(task, { headers }))).not.toContain('short-');
+    }
+    expect(JSON.stringify(await stored())).not.toContain('short-');
+  });
+
+  it.each([undefined, 'account'])(
+    'separates responses accepted before Cloud redirect protection (key %s)',
+    async (cacheKey) => {
+      const headers = { 'X-API-Key': 'Bearer short-a' };
+      expect((await request(headers, cacheKey)).data).toBe(1);
+      cloudConfig.setAuthHeaderName('X-API-Key');
+      cloudConfig.setApiKey('short-a');
+      expect((await request(headers, cacheKey)).data).toBe(2);
+      expect((await request(undefined, cacheKey)).data).toBe(2);
+      cloudConfig.delete();
+      cloudConfig.setApiHost(host);
+      expect((await request(headers, cacheKey)).data).toBe(1);
+    },
+  );
+});
+
+describe('response sanitization', () => {
+  const secret = 'private-credential';
+  const metadata = { statusText: 'OK ' + secret, headers: { 'x-id': secret, 'retry-after': '5' } };
+  const raw = { output: secret, tokens: 12 };
+  const safe = {
+    data: { output: '[hidden]', tokens: 12 },
+    statusText: 'OK [hidden]',
+    headers: { 'x-id': '[hidden]', 'retry-after': '5' },
+  };
+  const sanitizeResponse: NonNullable<CacheOptions['sanitizeResponse']> = (value) =>
+    JSON.parse(JSON.stringify(value).replaceAll(secret, '[hidden]'));
+  const policy = { cacheKey: 'metadata-policy:request', sanitizeResponse };
+  const request = (cache: CacheOptions = policy) => fetchWithCache(url, {}, 1000, 'json', cache);
+  const upstream = () => Response.json(raw, metadata);
+
+  it('requires an explicit sanitizer policy before dispatch when caching', async () => {
+    await expect(request({ sanitizeResponse })).rejects.toThrow(
+      'key identifying the sanitizer policy',
+    );
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('sanitizes bytes, logs and each caller on fresh, coalesced, stored and updated responses', async () => {
+    const response = upstream();
+    transport.mockResolvedValueOnce(response);
+    const [first, joined] = await Promise.all([request(), request()]);
+    expect(first).toMatchObject({ ...safe, cached: false, latencyMs: expect.any(Number) });
+    expect(first.coalesced).toBeUndefined();
+    expect(joined).toMatchObject({
+      ...safe,
+      cached: false,
+      coalesced: true,
+      latencyMs: first.latencyMs,
     });
-    expect(cache.stores[0]?.constructor?.name).not.toBe('MockKeyv');
+    expect(await request()).toMatchObject({ ...safe, cached: true, latencyMs: first.latencyMs });
+    expect(JSON.stringify(await stored())).not.toContain(secret);
+    await first.updateCache!({ ...raw, tokens: 20 }, 201, metadata.statusText, metadata.headers);
+    expect(await request()).toMatchObject({
+      ...safe,
+      data: { ...safe.data, tokens: 20 },
+      status: 201,
+      cached: true,
+      latencyMs: first.latencyMs,
+    });
+    expect(JSON.stringify(await stored())).not.toContain(secret);
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+    expect(response.headers.get('x-id')).toBe(secret);
+    expect(transport).toHaveBeenCalledOnce();
+    await first.deleteFromCache!();
+    expect(await request()).toMatchObject({ data: 1, cached: false });
   });
 
-  it('should use disk cache in non-test environment', async () => {
-    mockProcessEnv({ NODE_ENV: 'production' });
-    const cacheModule = await import('../src/cache');
-    const cache = cacheModule.getCache();
-    // In production, stores array should have at least one store (disk cache)
-    expect(cache.stores.length).toBeGreaterThan(0);
-    expect(cache.stores[0]?.constructor?.name).toBe('MockKeyv');
-    const expectedCachePath = path.join('/mock/config/path', 'cache');
-    expect(fs.existsSync).toHaveBeenCalledWith(expectedCachePath);
-    expect(fs.mkdirSync).toHaveBeenCalledWith(expectedCachePath, { recursive: true });
+  it('sanitizes legacy unsanitized entries before returning or logging them', async () => {
+    await getCache().set(
+      'fetch:v3:metadata-policy:request',
+      JSON.stringify({ ...metadata, data: raw, status: 200, latencyMs: 12 }),
+    );
+    expect(await request()).toMatchObject({ ...safe, cached: true, latencyMs: 12 });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+    expect(transport).not.toHaveBeenCalled();
   });
 
-  it('should respect custom cache path', async () => {
-    mockProcessEnv({ PROMPTFOO_CACHE_PATH: '/custom/cache/path' });
-    mockProcessEnv({ NODE_ENV: 'production' });
-    const cacheModule = await import('../src/cache');
-    cacheModule.getCache();
-    expect(fs.mkdirSync).toHaveBeenCalledWith('/custom/cache/path', { recursive: true });
+  it('sanitizes disabled and busted requests without a cache key or write', async () => {
+    transport.mockImplementation(async () => upstream());
+    expect(await withCacheEnabled(false, () => request({ sanitizeResponse }))).toMatchObject(safe);
+    expect(await request({ bust: true, sanitizeResponse })).toMatchObject(safe);
+    expect(await stored()).toEqual([]);
   });
 
-  it('should respect cache configuration from environment', async () => {
-    mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: '100' });
-    mockProcessEnv({ PROMPTFOO_CACHE_TTL: '3600' });
-    mockProcessEnv({ PROMPTFOO_CACHE_MAX_SIZE: '1000000' });
-    mockProcessEnv({ NODE_ENV: 'production' });
-
-    const cacheModule = await import('../src/cache');
-    const cache = cacheModule.getCache();
-    // Should have disk cache store
-    expect(cache.stores.length).toBeGreaterThan(0);
+  it('sanitizes plain text and preserves the unfiltered response when the policy is absent', async () => {
+    transport.mockImplementation(async () => new Response(secret, metadata));
+    const text = (cache?: CacheOptions) => fetchWithCache(url, {}, 1000, 'text', cache);
+    expect(await text(policy)).toMatchObject({ ...safe, data: '[hidden]' });
+    expect(await text(policy)).toMatchObject({ ...safe, data: '[hidden]', cached: true });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+    expect(await text()).toMatchObject({ ...metadata, data: secret });
   });
 
-  it('should handle cache directory creation when it exists', async () => {
-    existsSyncMock.mockReturnValue(true);
-    mockProcessEnv({ NODE_ENV: 'production' });
+  it('rejects sanitizer failure before storing or logging the raw response', async () => {
+    transport.mockResolvedValueOnce(upstream());
+    const failure = new Error('cannot sanitize');
+    await expect(
+      request({
+        ...policy,
+        sanitizeResponse: () => {
+          throw failure;
+        },
+      }),
+    ).rejects.toBe(failure);
+    expect(await stored()).toEqual([]);
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+  });
 
-    const cacheModule = await import('../src/cache');
-    cacheModule.getCache();
-    expect(mkdirSyncMock).not.toHaveBeenCalled();
+  it('decides cacheability before sanitizing HTTP and body errors', async () => {
+    transport
+      .mockResolvedValueOnce(Response.json({ ...raw, error: secret }, metadata))
+      .mockResolvedValueOnce(Response.json(raw, { ...metadata, status: 400 }));
+    const cleaned: CacheOptions = {
+      ...policy,
+      sanitizeResponse: (value) => {
+        delete (value.data as { error?: string }).error;
+        return sanitizeResponse(value);
+      },
+    };
+    for (const status of [200, 400]) {
+      const result = await request(cleaned);
+      expect(result).toMatchObject({ ...safe, status, cached: false });
+      expect(result.data).toEqual(safe.data);
+    }
+    expect(await stored()).toEqual([]);
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+  });
+
+  it.each([false, true])(
+    'omits escaped credentials, parser excerpts and status text from malformed JSON (bust %s)',
+    async (bust) => {
+      const encoded = String.raw`"quoted\"slash\\line\n\tunicode\u0073ecret"`;
+      transport.mockResolvedValueOnce(
+        new Response('{"error":' + encoded + ',', {
+          status: 401,
+          statusText: 'Unauthorized ' + encoded,
+        }),
+      );
+      const err = await request({ ...policy, bust }).catch((e) => e);
+      expect(err.message).toBe('Error parsing response from ' + url + ': Invalid JSON. HTTP 401.');
+      expect(err.cause).toBeUndefined();
+      expect(await stored()).toEqual([]);
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('quoted');
+    },
+  );
+});
+
+describe('caller response validation', () => {
+  const headers = { 'x-promptfoo-silent': 'true' };
+  const call = (policy?: CacheOptions['isResponseCacheable']) =>
+    fetchWithCache(url, { headers }, 1000, 'json', { isResponseCacheable: policy });
+
+  it('shares the transport but never publishes responses rejected by the same policy', async () => {
+    const reject = () => false;
+    const [first, second] = await Promise.all([call(reject), call(reject)]);
+    expect(first).toMatchObject({ cached: false, data: 1 });
+    expect(second).toMatchObject({ cached: false, coalesced: true, data: 1 });
+    expect(await stored()).toEqual([]);
+    expect(await call(reject)).toMatchObject({ cached: false, data: 2 });
+  });
+
+  it('isolates in-flight responses for different validation policies', async () => {
+    const accept = vi.fn(() => true);
+    const reject = vi.fn(() => false);
+    await Promise.all([call(accept), call(reject)]);
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(accept).toHaveBeenCalledOnce();
+    expect(reject).toHaveBeenCalledOnce();
+    expect(await call(reject)).toMatchObject({ cached: false, data: 3 });
+    expect(await stored()).toEqual([]);
+  });
+
+  it('evicts invalid hits before refetching, including when validation throws', async () => {
+    await call();
+    const validate = (data: unknown) => {
+      if (data === 1) {
+        throw new Error('malformed response');
+      }
+      return data === 2;
+    };
+    const result = await call(validate);
+    expect(result).toMatchObject({ cached: false, data: 2 });
+    await result.updateCache!(3, 200, 'OK');
+    expect(await call(validate)).toMatchObject({ cached: true, data: 2 });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares transport only when deadlines and effective retry counts agree', async () => {
+    const responses = await Promise.all([
+      withFetchRetryContext(0, () => call()),
+      withFetchRetryContext(1, () => call()),
+      fetchWithCache(url, { headers }, 1000, 'json', false, 1),
+      fetchWithCache(url, { headers }, 500, 'json', false, 1),
+    ]);
+    expect(responses[1].data).toBe(responses[2].data);
+    expect(transport).toHaveBeenCalledTimes(3);
   });
 });
 
-describe('fetchWithCache', () => {
-  const url = 'https://api.example.com/data';
-  const response = { data: 'test data' };
+describe('cache diagnostics', () => {
+  const secret = 'token_privateTenantCredential123';
+  const target = 'https://gateway.example/v1/' + secret + '/responses?api_key=secret-query';
+  const bodyFailure = (cause: Error) =>
+    new Response(
+      new ReadableStream({
+        start(c) {
+          c.error(cause);
+        },
+      }),
+      { status: 403, statusText: 'Forbidden' },
+    );
 
-  beforeEach(async () => {
-    vi.resetModules();
-    mockFetchWithRetries.mockReset();
-    await clearCache();
-    enableCache();
+  it('redacts query credentials in cache miss and hit logs', async () => {
+    const query = url + '?api_key=secret-query';
+    await fetchWithCache(query);
+    expect((await fetchWithCache(query)).cached).toBe(true);
+    const logs = JSON.stringify(debug.mock.calls);
+    expect(logs).toContain('Storing');
+    expect(logs).toContain('Returning cached');
+    expect(logs).not.toContain('secret-query');
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
+  it('keeps ordinary malformed JSON diagnostics with redacted gateway and query credentials', async () => {
+    transport.mockResolvedValueOnce(
+      new Response('error code: 1006', { status: 403, statusText: 'Forbidden' }),
+    );
+    const failure = await fetchWithCache(target).catch((e) => e);
+    expect(failure.message).toContain('Error parsing response from https://gateway.example/v1/');
+    expect(failure.message).toContain('HTTP 403 Forbidden. Received text: error code: 1006');
+    expect(failure.message).not.toContain(secret);
+    expect(failure.message).not.toContain('secret-query');
   });
 
-  afterAll(() => {
-    enableCache(); // Reset to default state
+  it('reports contextual body failure preserving its cause without replaying a submitted POST', async () => {
+    const cause = Object.assign(new TypeError('terminated'), { code: 'ECONNRESET' });
+    transport.mockImplementation(async () => bodyFailure(cause));
+    const failure = await fetchWithCache(target, { method: 'POST', body: 'submitted' }).catch(
+      (e) => e,
+    );
+    expect(failure.message).toContain(
+      'Error reading response body from https://gateway.example/v1/',
+    );
+    expect(failure.message).toContain('terminated. HTTP 403 Forbidden');
+    expect(failure.message).not.toContain('secret-query');
+    expect(failure.message).not.toContain(secret);
+    expect(failure.cause).toBe(cause);
+    expect(transport).toHaveBeenCalledOnce();
   });
 
-  describe('with cache enabled', () => {
-    it('should scope cache disabling to the current async context', async () => {
-      expect(isCacheEnabled()).toBe(true);
+  it('stops after a permanent body failure or a body abort', async () => {
+    const cause = new Error('self signed certificate');
+    const abort = new DOMException('cancelled', 'AbortError');
+    transport.mockResolvedValueOnce(bodyFailure(cause)).mockResolvedValueOnce(bodyFailure(abort));
+    await expect(fetchWithCache(url)).rejects.toMatchObject({ cause });
+    await expect(fetchWithCache(url)).rejects.toBe(abort);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
 
-      await withCacheEnabled(false, async () => {
-        expect(isCacheEnabled()).toBe(false);
-      });
+  it.each([false, true])('redacts malformed JSON for a silent Request (bust %s)', async (bust) => {
+    const request = new Request(url, { headers: { 'x-promptfoo-silent': 'true' } });
+    transport.mockResolvedValueOnce(new Response(secret, { status: 403, statusText: secret }));
+    const error = await fetchWithCache(request, {}, 1000, 'json', bust).catch((e) => e);
+    expect(error).toBeInstanceOf(FetchResponseParseError);
+    expect(error).toMatchObject({ status: 403, responseLength: secret.length });
+    expect(error.message).not.toContain(secret);
+    expect(error.cause).toBeUndefined();
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+  });
 
-      expect(isCacheEnabled()).toBe(true);
-    });
-
-    it('should treat undefined as no override', async () => {
-      expect(isCacheEnabled()).toBe(true);
-
-      await withCacheEnabled(undefined, async () => {
-        expect(isCacheEnabled()).toBe(true);
-      });
-
-      // Inside a force-disabled scope, an undefined inner override must NOT
-      // shadow the outer false — pin this contract so a future refactor doesn't
-      // accidentally create a fresh storage frame.
-      await withCacheEnabled(false, async () => {
-        await withCacheEnabled(undefined, async () => {
-          expect(isCacheEnabled()).toBe(false);
-        });
-      });
-    });
-
-    it('should re-enable cache inside a globally disabled context', async () => {
-      disableCache();
-      try {
-        expect(isCacheEnabled()).toBe(false);
-        await withCacheEnabled(true, async () => {
-          expect(isCacheEnabled()).toBe(true);
-        });
-        expect(isCacheEnabled()).toBe(false);
-      } finally {
-        enableCache();
-      }
-    });
-
-    it('should isolate concurrent overrides between async contexts', async () => {
-      const observed: Array<boolean> = [];
-
+  it.each([true, false])(
+    'isolates concurrent parse errors (silent first %s)',
+    async (silentFirst) => {
+      transport.mockImplementation(async () => new Response(secret));
+      const request = (silent: boolean) =>
+        fetchWithCache(
+          url,
+          silent ? { headers: { 'x-promptfoo-silent': 'true' } } : {},
+          1000,
+          'json',
+          { cacheKey: 'shared-key' },
+        );
+      const first = request(silentFirst);
+      const second = request(!silentFirst);
       await Promise.all([
-        withCacheEnabled(false, async () => {
-          await new Promise((resolve) => setImmediate(resolve));
-          observed.push(isCacheEnabled());
-        }),
-        withCacheEnabled(true, async () => {
-          await new Promise((resolve) => setImmediate(resolve));
-          observed.push(isCacheEnabled());
-        }),
+        expect(silentFirst ? first : second).rejects.toBeInstanceOf(FetchResponseParseError),
+        expect(silentFirst ? second : first).rejects.toThrow(secret),
       ]);
+      expect(transport).toHaveBeenCalledTimes(2);
+    },
+  );
 
-      expect(observed).toContain(false);
-      expect(observed).toContain(true);
-      expect(isCacheEnabled()).toBe(true);
+  it('keeps silent responses out of ordinary logs when callers supply the same key', async () => {
+    transport.mockResolvedValueOnce(Response.json(secret));
+    const headers = { 'x-promptfoo-silent': 'true' };
+    const policy = { cacheKey: 'shared-key' };
+    await fetchWithCache(url, { headers }, 1000, 'json', policy);
+    expect(await fetchWithCache(url, { headers }, 1000, 'json', policy)).toMatchObject({
+      cached: true,
+      data: secret,
     });
-
-    it('should isolate direct cache access by namespace', async () => {
-      const cache = getCache();
-
-      await cache.set('shared-key', 'global-value');
-
-      await withCacheNamespace('repeat:0', async () => {
-        const scopedCache = getCache();
-        await scopedCache.set('shared-key', 'repeat-0-value');
-
-        expect(await scopedCache.get('shared-key')).toBe('repeat-0-value');
-      });
-
-      await withCacheNamespace('repeat:1', async () => {
-        const scopedCache = getCache();
-
-        expect(await scopedCache.get('shared-key')).toBeUndefined();
-      });
-
-      expect(await cache.get('shared-key')).toBe('global-value');
-    });
-
-    it('should isolate bulk cache access and namespace-local clear operations', async () => {
-      const cache = getCache();
-      await cache.mset([{ key: 'bulk-key', value: 'global-value' }]);
-
-      await withCacheNamespace('repeat:0', async () => {
-        const scopedCache = getCache();
-        const savedEntries = await scopedCache.mset([
-          { key: 'bulk-key', value: 'repeat-0-value', ttl: 5000 },
-        ]);
-
-        expect(savedEntries).toEqual([{ key: 'bulk-key', value: 'repeat-0-value', ttl: 5000 }]);
-        expect(await scopedCache.mget(['bulk-key'])).toEqual(['repeat-0-value']);
-        expect(await scopedCache.ttl('bulk-key')).toEqual(expect.any(Number));
-      });
-
-      await withCacheNamespace('repeat:1', async () => {
-        const scopedCache = getCache();
-
-        expect(await scopedCache.mget(['bulk-key'])).toEqual([undefined]);
-        expect(await scopedCache.ttl('bulk-key')).toBeUndefined();
-        expect(await scopedCache.clear()).toBe(true);
-      });
-
-      expect(await cache.mget(['bulk-key'])).toEqual(['global-value']);
-
-      await withCacheNamespace('repeat:0', async () => {
-        const scopedCache = getCache();
-
-        expect(await scopedCache.mget(['bulk-key'])).toEqual(['repeat-0-value']);
-        expect(await scopedCache.mdel(['bulk-key'])).toBe(true);
-        expect(await scopedCache.mget(['bulk-key'])).toEqual([undefined]);
-      });
-    });
-
-    it('should fetch and cache successful requests', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      const result = await fetchWithCache(url, {}, 1000);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-      expect(result).toMatchObject({
-        cached: false,
-        data: response,
-        status: 200,
-        statusText: 'OK',
-        headers: { 'x-session-id': '45', 'content-type': 'application/json' },
-      });
-      expect(result.deleteFromCache).toBeInstanceOf(Function);
-
-      // Second call should use cache
-      const cachedResult = await fetchWithCache(url, {}, 1000);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1); // No additional fetch calls
-      expect(cachedResult).toMatchObject({
-        data: response,
-        status: 200,
-        statusText: 'OK',
-        headers: { 'x-session-id': '45', 'content-type': 'application/json' },
-        cached: true,
-      });
-      expect(cachedResult.deleteFromCache).toBeInstanceOf(Function);
-    });
-
-    it('should return cached false to all concurrent callers on a cache miss', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValue(mockResponse);
-
-      const [result1, result2] = await Promise.all([
-        fetchWithCache(url, {}, 1000),
-        fetchWithCache(url, {}, 1000),
-      ]);
-
-      expect(result1).toMatchObject({
-        cached: false,
-        data: response,
-        status: 200,
-      });
-      expect(result2).toMatchObject({
-        cached: false,
-        data: response,
-        status: 200,
-      });
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-
-      const cachedResult = await fetchWithCache(url, {}, 1000);
-      expect(cachedResult.cached).toBe(true);
-      expect(cachedResult.data).toEqual(response);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-    });
-
-    it('should isolate in-flight fetch deduping by namespace', async () => {
-      mockFetchWithRetries
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'repeat 0' }))
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'repeat 1' }));
-
-      const [repeat0Result, repeat1Result] = await Promise.all([
-        withCacheNamespace('repeat:0', () => fetchWithCache(url, {}, 1000)),
-        withCacheNamespace('repeat:1', () => fetchWithCache(url, {}, 1000)),
-      ]);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(repeat0Result.data).toEqual({ data: 'repeat 0' });
-      expect(repeat1Result.data).toEqual({ data: 'repeat 1' });
-
-      const repeat0CachedResult = await withCacheNamespace('repeat:0', () =>
-        fetchWithCache(url, {}, 1000),
-      );
-      const repeat1CachedResult = await withCacheNamespace('repeat:1', () =>
-        fetchWithCache(url, {}, 1000),
-      );
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(repeat0CachedResult).toMatchObject({
-        cached: true,
-        data: { data: 'repeat 0' },
-      });
-      expect(repeat1CachedResult).toMatchObject({
-        cached: true,
-        data: { data: 'repeat 1' },
-      });
-    });
-
-    it('should not cache failed requests', async () => {
-      const mockResponse = {
-        ok: false,
-        status: 400,
-        statusText: 'Bad Request',
-        text: () => Promise.resolve(JSON.stringify({ error: 'Bad Request' })),
-        json: () => Promise.resolve({ error: 'Bad Request' }),
-        headers: new Headers({
-          'content-type': 'application/json',
-          'x-session-id': '45',
-        }),
-      } as Response;
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      const result = await fetchWithCache(url, {}, 1000);
-      expect(result.status).toBe(400);
-      expect(result.statusText).toBe('Bad Request');
-      expect(result.data).toEqual({ error: 'Bad Request' });
-
-      // Second call should try fetching again
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-      const result2 = await fetchWithCache(url, {}, 1000);
-      expect(result2.status).toBe(400);
-      expect(result2.statusText).toBe('Bad Request');
-      expect(result2.data).toEqual({ error: 'Bad Request' });
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-    });
-
-    it('should not cache successful responses that contain an error payload', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, { error: 'Rate limit exceeded' });
-      mockFetchWithRetries.mockResolvedValue(mockResponse);
-
-      const result = await fetchWithCache(url, {}, 1000);
-      expect(result.status).toBe(200);
-      expect(result.cached).toBe(false);
-      expect(result.data).toEqual({ error: 'Rate limit exceeded' });
-
-      const result2 = await fetchWithCache(url, {}, 1000);
-      expect(result2.status).toBe(200);
-      expect(result2.cached).toBe(false);
-      expect(result2.data).toEqual({ error: 'Rate limit exceeded' });
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-    });
-
-    it('should return non-cacheable successful error payloads to all concurrent callers', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, { error: 'Rate limit exceeded' });
-      mockFetchWithRetries.mockResolvedValue(mockResponse);
-
-      const [result1, result2] = await Promise.all([
-        fetchWithCache(url, {}, 1000),
-        fetchWithCache(url, {}, 1000),
-      ]);
-
-      expect(result1).toMatchObject({
-        cached: false,
-        status: 200,
-        data: { error: 'Rate limit exceeded' },
-      });
-      expect(result2).toMatchObject({
-        cached: false,
-        status: 200,
-        data: { error: 'Rate limit exceeded' },
-      });
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-
-      const result3 = await fetchWithCache(url, {}, 1000);
-      expect(result3.cached).toBe(false);
-      expect(result3.data).toEqual({ error: 'Rate limit exceeded' });
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-    });
-
-    it('should return failed responses to all concurrent callers without caching them', async () => {
-      const mockResponse = {
-        ok: false,
-        status: 400,
-        statusText: 'Bad Request',
-        text: () => Promise.resolve(JSON.stringify({ error: 'Bad Request' })),
-        json: () => Promise.resolve({ error: 'Bad Request' }),
-        headers: new Headers({
-          'content-type': 'application/json',
-          'x-session-id': '45',
-        }),
-      } as Response;
-      mockFetchWithRetries.mockResolvedValue(mockResponse);
-
-      const [result1, result2] = await Promise.all([
-        fetchWithCache(url, {}, 1000),
-        fetchWithCache(url, {}, 1000),
-      ]);
-
-      expect(result1).toMatchObject({
-        cached: false,
-        status: 400,
-        data: { error: 'Bad Request' },
-      });
-      expect(result2).toMatchObject({
-        cached: false,
-        status: 400,
-        data: { error: 'Bad Request' },
-      });
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-
-      await fetchWithCache(url, {}, 1000);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-    });
-
-    it('should handle empty responses', async () => {
-      const mockResponse = {
-        ok: false,
-        status: 400,
-        statusText: 'Bad Request',
-        text: () => Promise.resolve(JSON.stringify({ error: 'Empty Response' })),
-        json: () => Promise.resolve({ error: 'Empty Response' }),
-        headers: new Headers({
-          'content-type': 'application/json',
-          'x-session-id': '45',
-        }),
-      } as Response;
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      const result = await fetchWithCache(url, {}, 1000);
-      expect(result.status).toBe(400);
-      expect(result.statusText).toBe('Bad Request');
-      expect(result.data).toEqual({ error: 'Empty Response' });
-    });
-
-    it('should handle non-JSON responses when JSON is expected', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, 'not json');
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      await expect(fetchWithCache(url, {}, 1000, 'json')).rejects.toThrow('Error parsing response');
-    });
-
-    it('should handle request timeout', async () => {
-      vi.useFakeTimers();
-      const mockTimeoutPromise = new Promise((resolve) => {
-        setTimeout(() => resolve(mockFetchWithRetriesResponse(true, response)), 2000);
-      });
-      mockFetchWithRetries.mockImplementationOnce(() => mockTimeoutPromise as Promise<Response>);
-
-      const fetchPromise = fetchWithCache(url, {}, 100);
-
-      await expect(
-        Promise.race([
-          fetchPromise,
-          new Promise((_, reject) => {
-            vi.advanceTimersByTime(150);
-            reject(new Error('timeout'));
-          }),
-        ]),
-      ).rejects.toThrow('timeout');
-    });
-
-    it('should handle network errors', async () => {
-      mockFetchWithRetries.mockRejectedValueOnce(new Error('Network error'));
-      await expect(fetchWithCache(url, {}, 100)).rejects.toThrow('Network error');
-    });
-
-    it('should allow retrying after concurrent network failures', async () => {
-      mockFetchWithRetries.mockRejectedValueOnce(new Error('Network error'));
-
-      const [result1, result2] = await Promise.allSettled([
-        fetchWithCache(url, {}, 100),
-        fetchWithCache(url, {}, 100),
-      ]);
-
-      expect(result1.status).toBe('rejected');
-      expect(result2.status).toBe('rejected');
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-
-      mockFetchWithRetries.mockResolvedValueOnce(mockFetchWithRetriesResponse(true, response));
-      const retryResult = await fetchWithCache(url, {}, 1000);
-
-      expect(retryResult.cached).toBe(false);
-      expect(retryResult.data).toEqual(response);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-    });
-
-    it('should isolate signaled in-flight failures from unsignaled callers', async () => {
-      const controller = new AbortController();
-      let resolveSignaledStarted: () => void = () => {};
-      const signaledStarted = new Promise<void>((resolve) => {
-        resolveSignaledStarted = resolve;
-      });
-
-      mockFetchWithRetries.mockImplementation((_requestUrl, requestOptions) => {
-        const signal = requestOptions?.signal;
-        if (signal === controller.signal) {
-          resolveSignaledStarted();
-          return new Promise<Response>((_resolve, reject) => {
-            signal.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
-          });
-        }
-        return Promise.resolve(mockFetchWithRetriesResponse(true, { data: 'unsignaled' }));
-      });
-
-      const signaledPromise = fetchWithCache(url, { signal: controller.signal }, 1000);
-      await signaledStarted;
-      const unsignaledPromise = fetchWithCache(url, {}, 1000);
-
-      controller.abort();
-      const [signaledResult, unsignaledResult] = await Promise.allSettled([
-        signaledPromise,
-        unsignaledPromise,
-      ]);
-
-      expect(signaledResult).toMatchObject({ status: 'rejected' });
-      if (signaledResult.status === 'rejected') {
-        expect(signaledResult.reason.message).toBe('Aborted');
-      }
-      expect(unsignaledResult).toMatchObject({ status: 'fulfilled' });
-      if (unsignaledResult.status === 'fulfilled') {
-        expect(unsignaledResult.value).toMatchObject({
-          cached: false,
-          data: { data: 'unsignaled' },
-        });
-      }
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-    });
-
-    it('should not let aborted signaled callers join unsignaled in-flight responses', async () => {
-      const controller = new AbortController();
-      let resolveUnsignaledFetch: (value: Response) => void = () => {};
-      const unsignaledFetch = new Promise<Response>((resolve) => {
-        resolveUnsignaledFetch = resolve;
-      });
-
-      mockFetchWithRetries.mockImplementation((_requestUrl, requestOptions) => {
-        const signal = requestOptions?.signal;
-        if (signal === controller.signal) {
-          if (signal.aborted) {
-            return Promise.reject(new Error('Aborted'));
-          }
-          return new Promise<Response>((_resolve, reject) => {
-            signal.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
-          });
-        }
-        return unsignaledFetch;
-      });
-
-      const unsignaledPromise = fetchWithCache(url, {}, 1000);
-      const signaledPromise = fetchWithCache(url, { signal: controller.signal }, 1000);
-
-      await Promise.resolve();
-      controller.abort();
-      resolveUnsignaledFetch(mockFetchWithRetriesResponse(true, { data: 'unsignaled' }));
-      const [unsignaledResult, signaledResult] = await Promise.allSettled([
-        unsignaledPromise,
-        signaledPromise,
-      ]);
-
-      expect(unsignaledResult).toMatchObject({ status: 'fulfilled' });
-      if (unsignaledResult.status === 'fulfilled') {
-        expect(unsignaledResult.value).toMatchObject({
-          cached: false,
-          data: { data: 'unsignaled' },
-        });
-      }
-      expect(signaledResult).toMatchObject({ status: 'rejected' });
-      if (signaledResult.status === 'rejected') {
-        expect(signaledResult.reason.message).toBe('Aborted');
-      }
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-    });
-
-    it('should handle request options in cache key', async () => {
-      const options = { method: 'POST', body: JSON.stringify({ test: true }) };
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      await fetchWithCache(url, options, 1000);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-
-      // Different options should trigger new fetch
-      const differentOptions = { method: 'POST', body: JSON.stringify({ test: false }) };
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-      await fetchWithCache(url, differentOptions, 1000);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-    });
-
-    it('should not cache opaque FormData request bodies', async () => {
-      const cache = getCache();
-      const firstFormData = new FormData();
-      firstFormData.append('file', new Blob(['audio-one']), 'sample.wav');
-      const secondFormData = new FormData();
-      secondFormData.append('file', new Blob(['audio-two']), 'sample.wav');
-
-      mockFetchWithRetries
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'first audio' }))
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'second audio' }));
-
-      const firstResult = await fetchWithCache(
-        url,
-        { headers: { Authorization: 'Bearer same-token' }, method: 'POST', body: firstFormData },
-        1000,
-      );
-      const secondResult = await fetchWithCache(
-        url,
-        { headers: { Authorization: 'Bearer same-token' }, method: 'POST', body: secondFormData },
-        1000,
-      );
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(firstResult.data).toEqual({ data: 'first audio' });
-      expect(secondResult.data).toEqual({ data: 'second audio' });
-      expect(vi.mocked(cache.set)).not.toHaveBeenCalled();
-    });
-
-    it('should not treat null init body as overriding a Request body when caching', async () => {
-      const cache = getCache();
-      mockFetchWithRetries
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'first request body' }))
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'second request body' }));
-
-      const firstResult = await fetchWithCache(
-        new Request(url, { method: 'POST', body: 'request-body-one' }),
-        { method: 'POST', body: null },
-        1000,
-      );
-      const secondResult = await fetchWithCache(
-        new Request(url, { method: 'POST', body: 'request-body-two' }),
-        { method: 'POST', body: null },
-        1000,
-      );
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(firstResult.data).toEqual({ data: 'first request body' });
-      expect(secondResult.data).toEqual({ data: 'second request body' });
-      expect(vi.mocked(cache.set)).not.toHaveBeenCalled();
-    });
-
-    it('should not cache requests with opaque transport options', async () => {
-      const cache = getCache();
-      mockFetchWithRetries
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'first identity' }))
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'second identity' }));
-
-      const firstResult = await fetchWithCache(
-        url,
-        { dispatcher: { clientCert: 'first-cert' }, method: 'GET' } as unknown as RequestInit,
-        1000,
-      );
-      const secondResult = await fetchWithCache(
-        url,
-        { dispatcher: { clientCert: 'second-cert' }, method: 'GET' } as unknown as RequestInit,
-        1000,
-      );
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(firstResult.data).toEqual({ data: 'first identity' });
-      expect(secondResult.data).toEqual({ data: 'second identity' });
-      expect(vi.mocked(cache.set)).not.toHaveBeenCalled();
-    });
-
-    it('should isolate cached responses by request headers without storing secrets in the key', async () => {
-      const cache = getCache();
-      mockFetchWithRetries
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'token one data' }))
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'token two data' }));
-
-      const tokenOneResult = await fetchWithCache(
-        'https://api.example.com/data?api_key=secret-url-token',
-        {
-          headers: { Authorization: 'Bearer secret-header-token-one' },
-          method: 'POST',
-          body: JSON.stringify({ apiKey: 'secret-body-token' }),
-        },
-        1000,
-      );
-      const tokenTwoResult = await fetchWithCache(
-        'https://api.example.com/data?api_key=secret-url-token',
-        {
-          headers: { Authorization: 'Bearer secret-header-token-two' },
-          method: 'POST',
-          body: JSON.stringify({ apiKey: 'secret-body-token' }),
-        },
-        1000,
-      );
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(tokenOneResult.data).toEqual({ data: 'token one data' });
-      expect(tokenTwoResult.data).toEqual({ data: 'token two data' });
-
-      const cacheKeys = vi.mocked(cache.set).mock.calls.map(([cacheKey]) => String(cacheKey));
-      expect(cacheKeys).toHaveLength(2);
-      for (const cacheKey of cacheKeys) {
-        expect(cacheKey).not.toContain('secret-url-token');
-        expect(cacheKey).not.toContain('secret-header-token');
-        expect(cacheKey).not.toContain('secret-body-token');
-      }
-    });
-
-    it('should isolate cloud requests by injected API key without storing the key', async () => {
-      const cache = getCache();
-      const restoreEnv = mockProcessEnv({ PROMPTFOO_API_KEY: 'secret-cloud-token-one' });
-      mockFetchWithRetries.mockImplementation(() =>
-        Promise.resolve(
-          mockFetchWithRetriesResponse(true, {
-            data:
-              process.env.PROMPTFOO_API_KEY === 'secret-cloud-token-one'
-                ? 'cloud token one data'
-                : 'cloud token two data',
-          }),
-        ),
-      );
-
-      try {
-        const requestOptions = {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ task: 'same-body' }),
-        };
-
-        const tokenOneResult = await fetchWithCache(
-          'https://api.promptfoo.app/api/v1/task',
-          requestOptions,
-          1000,
-        );
-
-        mockProcessEnv({ PROMPTFOO_API_KEY: 'secret-cloud-token-two' });
-
-        const tokenTwoResult = await fetchWithCache(
-          'https://api.promptfoo.app/api/v1/task',
-          requestOptions,
-          1000,
-        );
-
-        expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-        expect(tokenOneResult.data).toEqual({ data: 'cloud token one data' });
-        expect(tokenTwoResult.data).toEqual({ data: 'cloud token two data' });
-
-        const cacheKeys = vi.mocked(cache.set).mock.calls.map(([cacheKey]) => String(cacheKey));
-        expect(cacheKeys).toHaveLength(2);
-        for (const cacheKey of cacheKeys) {
-          expect(cacheKey).not.toContain('secret-cloud-token-one');
-          expect(cacheKey).not.toContain('secret-cloud-token-two');
-        }
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('should preserve Request headers when isolating cached responses', async () => {
-      const cache = getCache();
-      mockFetchWithRetries
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'request token one' }))
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'request token two' }));
-
-      const firstRequest = new Request(url, {
-        headers: { Authorization: 'Bearer request-token-one' },
-      });
-      const secondRequest = new Request(url, {
-        headers: { Authorization: 'Bearer request-token-two' },
-      });
-
-      const firstResult = await fetchWithCache(firstRequest, {}, 1000);
-      const secondResult = await fetchWithCache(secondRequest, {}, 1000);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(firstResult.data).toEqual({ data: 'request token one' });
-      expect(secondResult.data).toEqual({ data: 'request token two' });
-
-      const cacheKeys = vi.mocked(cache.set).mock.calls.map(([cacheKey]) => String(cacheKey));
-      expect(cacheKeys).toHaveLength(2);
-      for (const cacheKey of cacheKeys) {
-        expect(cacheKey).not.toContain('request-token-one');
-        expect(cacheKey).not.toContain('request-token-two');
-      }
-    });
-
-    it('should treat init headers as replacing Request headers in cache keys', async () => {
-      const cache = getCache();
-      mockFetchWithRetries
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'request auth' }))
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'init headers' }));
-
-      const request = new Request(url, {
-        headers: { Authorization: 'Bearer request-token' },
-      });
-
-      const requestHeaderResult = await fetchWithCache(request, {}, 1000);
-      const initHeaderResult = await fetchWithCache(request, { headers: {} }, 1000);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(requestHeaderResult.data).toEqual({ data: 'request auth' });
-      expect(initHeaderResult.data).toEqual({ data: 'init headers' });
-
-      const cacheKeys = vi.mocked(cache.set).mock.calls.map(([cacheKey]) => String(cacheKey));
-      expect(cacheKeys).toHaveLength(2);
-      for (const cacheKey of cacheKeys) {
-        expect(cacheKey).not.toContain('request-token');
-      }
-    });
-
-    it('should normalize request method casing in cache keys', async () => {
-      mockFetchWithRetries.mockResolvedValueOnce(
-        mockFetchWithRetriesResponse(true, { data: 'method-normalized' }),
-      );
-
-      const lowercaseMethodResult = await fetchWithCache(url, { method: 'get' }, 1000);
-      const uppercaseMethodResult = await fetchWithCache(url, { method: 'GET' }, 1000);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-      expect(lowercaseMethodResult.cached).toBe(false);
-      expect(uppercaseMethodResult).toMatchObject({
-        cached: true,
-        data: { data: 'method-normalized' },
-      });
-    });
-
-    it('should canonicalize primitive fetch option order in cache keys', async () => {
-      mockFetchWithRetries.mockResolvedValueOnce(
-        mockFetchWithRetriesResponse(true, { data: 'ordered-options' }),
-      );
-
-      const firstResult = await fetchWithCache(
-        url,
-        { cache: 'no-store', credentials: 'same-origin' },
-        1000,
-      );
-      const secondResult = await fetchWithCache(
-        url,
-        { credentials: 'same-origin', cache: 'no-store' },
-        1000,
-      );
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-      expect(firstResult.cached).toBe(false);
-      expect(secondResult).toMatchObject({
-        cached: true,
-        data: { data: 'ordered-options' },
-      });
-    });
-
-    it('should isolate cached responses by requested response format', async () => {
-      mockFetchWithRetries
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, { data: 'json data' }))
-        .mockResolvedValueOnce(
-          mockFetchWithRetriesResponse(true, 'plain text response', 'text/plain'),
-        );
-
-      const jsonResult = await fetchWithCache(url, {}, 1000, 'json');
-      const textResult = await fetchWithCache<string>(url, {}, 1000, 'text');
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(jsonResult.data).toEqual({ data: 'json data' });
-      expect(textResult.data).toBe('plain text response');
-    });
-
-    it('should validate responses before publishing them to cache', async () => {
-      const poison = { unexpected: 'secret-unvalidated-response-sentinel' };
-      mockFetchWithRetries.mockResolvedValue(mockFetchWithRetriesResponse(true, poison));
-      const options = {
-        isResponseCacheable: () => false,
-      };
-      const requestOptions = { headers: { 'x-promptfoo-silent': 'true' } };
-
-      const [firstResult, secondResult] = await Promise.all([
-        fetchWithCache(url, requestOptions, 1000, 'json', options),
-        fetchWithCache(url, requestOptions, 1000, 'json', options),
-      ]);
-      const thirdResult = await fetchWithCache(url, requestOptions, 1000, 'json', options);
-
-      expect(firstResult).toMatchObject({ cached: false, data: poison });
-      expect(secondResult).toMatchObject({ cached: false, data: poison });
-      expect(thirdResult).toMatchObject({ cached: false, data: poison });
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-    });
-
-    it('should isolate in-flight fetches that use different validation policies', async () => {
-      const responseData = { choices: [{ message: { content: 'candidate response' } }] };
-      mockFetchWithRetries.mockResolvedValue(mockFetchWithRetriesResponse(true, responseData));
-      const requestOptions = { headers: { 'x-promptfoo-silent': 'true' } };
-      const permissiveCheck = vi.fn(() => true);
-      const rejectingCheck = vi.fn(() => false);
-
-      const [permissiveResult, rejectingResult] = await Promise.all([
-        fetchWithCache(url, requestOptions, 1000, 'json', {
-          isResponseCacheable: permissiveCheck,
-        }),
-        fetchWithCache(url, requestOptions, 1000, 'json', {
-          isResponseCacheable: rejectingCheck,
-        }),
-      ]);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(permissiveResult).toMatchObject({ cached: false, data: responseData });
-      expect(rejectingResult).toMatchObject({ cached: false, data: responseData });
-      expect(permissiveCheck).toHaveBeenCalled();
-      expect(rejectingCheck).toHaveBeenCalled();
-
-      const laterRejectingResult = await fetchWithCache(url, requestOptions, 1000, 'json', {
-        isResponseCacheable: rejectingCheck,
-      });
-      expect(laterRejectingResult).toMatchObject({ cached: false, data: responseData });
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(3);
-    });
-
-    it('should isolate in-flight silent diagnostics from ordinary callers', async () => {
-      const responseSentinel = 'mixed-policy-response-secret-sentinel';
-      const sharedValidation = vi.fn(() => true);
-      mockFetchWithRetries.mockResolvedValue(mockFetchWithRetriesResponse(true, responseSentinel));
-
-      const runPair = async (suffix: string, silentFirst: boolean) => {
-        const pairUrl = `${url}?pair=${suffix}`;
-        const ordinary = () =>
-          fetchWithCache(pairUrl, {}, 1000, 'json', {
-            isResponseCacheable: sharedValidation,
-          });
-        const silent = () =>
-          fetchWithCache(pairUrl, { headers: { 'x-promptfoo-silent': 'true' } }, 1000, 'json', {
-            isResponseCacheable: sharedValidation,
-          });
-        const settled = await Promise.allSettled(
-          silentFirst ? [silent(), ordinary()] : [ordinary(), silent()],
-        );
-        const [ordinaryResult, silentResult] = silentFirst ? [settled[1], settled[0]] : settled;
-
-        expect(ordinaryResult.status).toBe('rejected');
-        expect(silentResult.status).toBe('rejected');
-        if (ordinaryResult.status !== 'rejected' || silentResult.status !== 'rejected') {
-          throw new Error('Expected both requests to reject');
-        }
-        expect(ordinaryResult.reason.message).toContain(responseSentinel);
-        expect(silentResult.reason).toMatchObject({
-          name: 'FetchResponseParseError',
-          status: 200,
-          responseLength: responseSentinel.length,
-        });
-        expect(silentResult.reason.message).not.toContain(responseSentinel);
-      };
-
-      await runPair('ordinary-first', false);
-      await runPair('silent-first', true);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(4);
-    });
-
-    it('should isolate in-flight fetches by timeout and effective retry policy', async () => {
-      mockFetchWithRetries.mockResolvedValue(
-        mockFetchWithRetriesResponse(true, { data: 'policy-specific response' }),
-      );
-      const requestOptions = { headers: { 'x-promptfoo-silent': 'true' } };
-
-      const timeoutResults = await Promise.all([
-        fetchWithCache(`${url}?policy=timeout`, requestOptions, 100, 'json', false, 0),
-        fetchWithCache(`${url}?policy=timeout`, requestOptions, 1000, 'json', false, 0),
-      ]);
-      const retryResults = await Promise.all([
-        withFetchRetryContext(0, () =>
-          fetchWithCache(`${url}?policy=retries`, requestOptions, 1000),
-        ),
-        withFetchRetryContext(1, () =>
-          fetchWithCache(`${url}?policy=retries`, requestOptions, 1000),
-        ),
-      ]);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(4);
-      for (const result of [...timeoutResults, ...retryResults]) {
-        expect(result).toMatchObject({
-          cached: false,
-          data: { data: 'policy-specific response' },
-        });
-      }
-    });
-
-    it('should evict cached responses that fail caller validation', async () => {
-      const poison = { unexpected: 'secret-cached-response-sentinel' };
-      const validResponse = {
-        choices: [{ message: { content: 'fresh valid response' } }],
-      };
-      mockFetchWithRetries
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, poison))
-        .mockResolvedValueOnce(mockFetchWithRetriesResponse(true, validResponse));
-
-      await fetchWithCache(url, {}, 1000, 'json');
-      const options = {
-        isResponseCacheable: (data: unknown) => {
-          return Boolean(
-            data &&
-              typeof data === 'object' &&
-              Array.isArray((data as { choices?: unknown }).choices),
-          );
-        },
-      };
-      const requestOptions = { headers: { 'x-promptfoo-silent': 'true' } };
-      const freshResult = await fetchWithCache(url, requestOptions, 1000, 'json', options);
-      const cachedResult = await fetchWithCache(url, requestOptions, 1000, 'json', options);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(freshResult).toMatchObject({ cached: false, data: validResponse });
-      expect(cachedResult).toMatchObject({ cached: true, data: validResponse });
-    });
-
-    it('should redact response data from cache diagnostics', async () => {
-      const responseSentinel = 'secret-cache-log-response-sentinel';
-      const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
-      mockFetchWithRetries.mockResolvedValueOnce(
-        mockFetchWithRetriesResponse(true, { output: responseSentinel }),
-      );
-
-      const requestOptions = { headers: { 'x-promptfoo-silent': 'true' } };
-      await fetchWithCache(url, requestOptions, 1000, 'json', {
-        isResponseCacheable: () => true,
-      });
-      await fetchWithCache(url, requestOptions, 1000, 'json', {
-        isResponseCacheable: () => true,
-      });
-
-      expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(responseSentinel);
-      debugSpy.mockRestore();
-    });
-
-    it('should redact malformed JSON from silent parse errors', async () => {
-      const responseSentinel = 'secret-malformed-cache-response-sentinel';
-      const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
-      mockFetchWithRetries.mockResolvedValueOnce(
-        mockFetchWithRetriesResponse(true, responseSentinel),
-      );
-
-      await expect(
-        fetchWithCache(url, { headers: { 'x-promptfoo-silent': 'true' } }, 1000, 'json'),
-      ).rejects.toMatchObject({
-        name: 'FetchResponseParseError',
-        status: 200,
-        responseLength: responseSentinel.length,
-      });
-      expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(responseSentinel);
-      debugSpy.mockRestore();
-    });
-
-    it('should inherit silent diagnostics from Request headers', async () => {
-      const responseSentinel = 'request-header-cache-response-secret-sentinel';
-      const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
-      mockFetchWithRetries.mockResolvedValueOnce(
-        mockFetchWithRetriesResponse(true, responseSentinel),
-      );
-      const request = new Request(url, {
-        headers: { 'x-promptfoo-silent': 'true' },
-      });
-
-      await expect(fetchWithCache(request, {}, 1000, 'json')).rejects.toMatchObject({
-        name: 'FetchResponseParseError',
-        status: 200,
-        responseLength: responseSentinel.length,
-      });
-      expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(responseSentinel);
-      debugSpy.mockRestore();
-    });
-
-    it('should respect cache busting', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-      await fetchWithCache(url, {}, 1000);
-
-      mockFetchWithRetries.mockResolvedValueOnce(
-        mockFetchWithRetriesResponse(true, { data: 'new data' }),
-      );
-      const result = await fetchWithCache(url, {}, 1000, 'json', true);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(result.data).toEqual({ data: 'new data' });
-      expect(result.cached).toBe(false);
-    });
+    expect(await fetchWithCache(url, {}, 1000, 'json', policy)).toMatchObject({ cached: false });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
   });
 
-  describe('with cache disabled', () => {
-    // Mirrors fetchAndReadBody's idempotent body-read policy: one initial read
-    // plus two transient-error retries.
-    const BODY_READ_TOTAL_ATTEMPTS = 3;
-
-    beforeEach(() => {
-      disableCache();
-    });
-
-    it('should always fetch fresh data', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      const firstResult = await fetchWithCache(url, {}, 1000);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-      expect(firstResult).toMatchObject({
-        cached: false,
-        data: response,
-        status: 200,
-        statusText: 'OK',
-        headers: { 'content-type': 'application/json', 'x-session-id': '45' },
-      });
-      expect(firstResult.deleteFromCache).toBeInstanceOf(Function);
-
-      // Second call should fetch again
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-      const secondResult = await fetchWithCache(url, {}, 1000);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(secondResult).toMatchObject({
-        cached: false,
-        data: response,
-        status: 200,
-        statusText: 'OK',
-        headers: { 'content-type': 'application/json', 'x-session-id': '45' },
-      });
-      expect(secondResult.deleteFromCache).toBeInstanceOf(Function);
-    });
-
-    it('should retry on transient body-read error then succeed', async () => {
-      const responseText = JSON.stringify(response);
-      const textMockFail = vi
-        .fn<() => Promise<string>>()
-        .mockRejectedValue(new Error('ECONNRESET during body read'));
-      const textMockSuccess = vi.fn<() => Promise<string>>().mockResolvedValue(responseText);
-
-      mockFetchWithRetries.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        text: textMockFail,
-        headers: new Headers({ 'content-type': 'application/json' }),
-      } as unknown as Response);
-      // Second fetch (after body retry): succeeds
-      mockFetchWithRetries.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        text: textMockSuccess,
-        headers: new Headers({ 'content-type': 'application/json' }),
-      } as unknown as Response);
-
-      const result = await fetchWithCache(url, {}, 1000);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-      expect(textMockFail).toHaveBeenCalledTimes(1);
-      expect(textMockSuccess).toHaveBeenCalledTimes(1);
-      expect(result.data).toEqual(response);
-      expect(result.cached).toBe(false);
-    });
-
-    it('should throw after exhausting body-read retries', async () => {
-      // All fetches return responses whose text() fails with transient error
-      for (let i = 0; i < BODY_READ_TOTAL_ATTEMPTS; i++) {
-        mockFetchWithRetries.mockResolvedValueOnce({
-          ok: true,
-          status: 200,
-          statusText: 'OK',
-          text: () => Promise.reject(new Error('ECONNRESET during body read')),
-          headers: new Headers({ 'content-type': 'application/json' }),
-        } as unknown as Response);
-      }
-
-      await expect(fetchWithCache(url, {}, 1000)).rejects.toThrow('ECONNRESET');
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(BODY_READ_TOTAL_ATTEMPTS);
-    });
-
-    it('should not retry body-read for non-transient errors', async () => {
-      mockFetchWithRetries.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        text: () => Promise.reject(new Error('self signed certificate')),
-        headers: new Headers({ 'content-type': 'application/json' }),
-      } as unknown as Response);
-
-      await expect(fetchWithCache(url, {}, 1000)).rejects.toThrow('self signed certificate');
-      // Only 1 fetch — no retry for permanent errors
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-    });
-
-    it('should not retry body-read for POST requests (non-idempotent)', async () => {
-      mockFetchWithRetries.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        text: () => Promise.reject(new Error('ECONNRESET during body read')),
-        headers: new Headers({ 'content-type': 'application/json' }),
-      } as unknown as Response);
-
-      await expect(fetchWithCache(url, { method: 'POST', body: '{}' }, 1000)).rejects.toThrow(
-        'ECONNRESET',
-      );
-      // Only 1 fetch — no body retry for non-idempotent methods
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-    });
-
-    it('should not catch fetchWithRetries errors in body retry loop', async () => {
-      // fetchWithRetries itself throws — should propagate directly, not retry
-      mockFetchWithRetries.mockRejectedValueOnce(new Error('ECONNRESET from fetch'));
-
-      await expect(fetchWithCache(url, {}, 1000)).rejects.toThrow('ECONNRESET from fetch');
-      // Only 1 call — body retry loop does not re-invoke fetchWithRetries
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-    });
-
-    it('propagates HttpRateLimitError without re-invoking fetchWithRetries', async () => {
-      // Hard quota / retry-exhausted rate limits surface as HttpRateLimitError
-      // from fetchWithRetries; the cache body-retry loop must NOT swallow them
-      // or retry — that would amplify load against an exhausted account.
-      const { HttpRateLimitError } = await import('../src/util/fetch/errors');
-      const rateLimit = new HttpRateLimitError({
-        status: 429,
-        code: 'insufficient_quota',
-        retryAfterMs: 60_000,
-      });
-      mockFetchWithRetries.mockRejectedValueOnce(rateLimit);
-
-      await expect(fetchWithCache(url, {}, 1000)).rejects.toBeInstanceOf(HttpRateLimitError);
-      // Single call — body retry loop must not re-invoke fetchWithRetries.
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-    });
+  it.each(['Error', 'AbortError'])('redacts silent body failures, preserving %s', async (name) => {
+    transport.mockResolvedValueOnce(bodyFailure(Object.assign(new Error(secret), { name })));
+    const error = await fetchWithCache(url, { headers: { 'x-promptfoo-silent': 'true' } }).catch(
+      (e) => e,
+    );
+    expect(error.name).toBe(name);
+    expect(error.message).not.toContain(secret);
+    expect(error.cause).toBeUndefined();
   });
 
-  describe('cache utility functions', () => {
-    it('should track cache enabled state', () => {
-      expect(isCacheEnabled()).toBe(true);
-      disableCache();
-      expect(isCacheEnabled()).toBe(false);
-      enableCache();
-      expect(isCacheEnabled()).toBe(true);
-    });
-
-    it('should clear cache', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-      await fetchWithCache(url, {}, 1000);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-
-      await clearCache();
-
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-      await fetchWithCache(url, {}, 1000);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  describe('per-repeat caching', () => {
-    it('should use same cache key for repeatIndex 0 and no repeatIndex', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      // First call with repeatIndex: 0 using the new CacheOptions object API.
-      const result1 = await fetchWithCache(url, {}, 1000, 'json', { repeatIndex: 0 });
-      expect(result1.cached).toBe(false);
-
-      // Second call uses legacy API (`false`) with no repeatIndex and should hit the same cache.
-      const result2 = await fetchWithCache(url, {}, 1000, 'json', false);
-      expect(result2.cached).toBe(true);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-    });
-
-    it('should create separate cache entries for different repeatIndex values', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      // First repeat
-      const result0 = await fetchWithCache(url, {}, 1000, 'json', { repeatIndex: 0 });
-      expect(result0.cached).toBe(false);
-
-      // Second repeat should create a new cache entry
-      const result1 = await fetchWithCache(url, {}, 1000, 'json', { repeatIndex: 1 });
-      expect(result1.cached).toBe(false);
-
-      // Third repeat should create a new cache entry
-      const result2 = await fetchWithCache(url, {}, 1000, 'json', { repeatIndex: 2 });
-      expect(result2.cached).toBe(false);
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(3);
-    });
-
-    it('should append repeat suffixes to repeated fetch cache keys', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      await fetchWithCache(url, {}, 1000, 'json', { repeatIndex: 1 });
-      await fetchWithCache(url, {}, 1000, 'json', { repeatIndex: 2 });
-
-      const cacheKeys = vi.mocked(getCache().set).mock.calls.map(([cacheKey]) => String(cacheKey));
-      expect(cacheKeys).toEqual([
-        expect.stringMatching(/:repeat1$/),
-        expect.stringMatching(/:repeat2$/),
-      ]);
-    });
-
-    it('should not add a repeat suffix when the active namespace already isolates the repeat', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      await withCacheNamespace('repeat:1', async () => {
-        const firstResult = await fetchWithCache(url, {}, 1000, 'json', { repeatIndex: 1 });
-        const secondResult = await fetchWithCache(url, {}, 1000, 'json', false);
-
-        expect(firstResult.cached).toBe(false);
-        expect(secondResult.cached).toBe(true);
-      });
-
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-      const cacheKeys = vi.mocked(getCache().set).mock.calls.map(([cacheKey]) => String(cacheKey));
-      expect(cacheKeys).toEqual([expect.stringMatching(/^repeat:1:fetch:v3:/)]);
-      expect(cacheKeys[0]).not.toMatch(/:repeat1$/);
-    });
-
-    it('should preserve boolean bust behavior and support object cache options', async () => {
-      const mockResponse = mockFetchWithRetriesResponse(true, response);
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-
-      // Old API with boolean false (populate cache)
-      const result1 = await fetchWithCache(url, {}, 1000, 'json', false);
-      expect(result1.cached).toBe(false);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1);
-
-      // Same call should hit cache
-      const result2 = await fetchWithCache(url, {}, 1000, 'json', false);
-      expect(result2.cached).toBe(true);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(1); // No new fetch
-
-      // Old API with boolean true (bust) should bypass cache
-      mockFetchWithRetries.mockResolvedValueOnce(mockResponse);
-      const result3 = await fetchWithCache(url, {}, 1000, 'json', true);
-      expect(result3.cached).toBe(false);
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(2); // New fetch
-
-      // New API with CacheOptions object
-      mockFetchWithRetries.mockResolvedValueOnce(
-        mockFetchWithRetriesResponse(true, { data: 'new data' }),
-      );
-      const result4 = await fetchWithCache(url, {}, 1000, 'json', {
-        bust: true,
-        repeatIndex: 1,
-      });
-      expect(result4.cached).toBe(false);
-      expect(result4.data).toEqual({ data: 'new data' });
-      expect(mockFetchWithRetries).toHaveBeenCalledTimes(3);
-    });
+  it('suppresses secret response/error logs and retry diagnostics for silent headers', async () => {
+    vi.useFakeTimers();
+    const headers = { 'X-Promptfoo-Silent': 'true' };
+    const input = new Request(url, { headers });
+    transport
+      .mockResolvedValueOnce(Response.json({ error: secret }))
+      .mockResolvedValueOnce(bodyFailure(Object.assign(new Error(secret), { code: 'ECONNRESET' })))
+      .mockResolvedValueOnce(Response.json(secret));
+    expect((await fetchWithCache(url, { headers })).data).toEqual({ error: secret });
+    const pending = fetchWithCache(input);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await pending).data).toBe(secret);
+    expect(await fetchWithCache(input)).toMatchObject({ data: secret, cached: true });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+    await fetchWithCache(input, { headers: [] });
+    expect(JSON.stringify(debug.mock.calls)).toContain('Storing');
+    expect(input.headers.get('x-promptfoo-silent')).toBe('true');
   });
 });

@@ -1,719 +1,334 @@
 import { TooltipProvider } from '@app/components/ui/tooltip';
+import { ToastContext } from '@app/contexts/ToastContextDef';
 import { useStore } from '@app/stores/evalConfig';
-import { testCaseFromCsvRow } from '@promptfoo/csv';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import * as yaml from 'js-yaml';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import TestCasesSection from './TestCasesSection';
+import type { TestCase, UnifiedConfig } from '@promptfoo/types';
 
-// Mock the store
-vi.mock('@app/stores/evalConfig');
+function renderCases(tests: UnifiedConfig['tests'] = [], varsList: string[] = []) {
+  const onOpenYamlEditor = vi.fn();
+  const showToast = vi.fn();
+  useStore.getState().setConfig({ tests: structuredClone(tests) });
+  const section = (fields: string[]) => (
+    <ToastContext.Provider value={{ showToast }}>
+      <TooltipProvider>
+        <TestCasesSection varsList={fields} onOpenYamlEditor={onOpenYamlEditor} />
+      </TooltipProvider>
+    </ToastContext.Provider>
+  );
+  const { rerender } = render(section(varsList));
+  return {
+    user: userEvent.setup(),
+    showToast,
+    onOpenYamlEditor,
+    changeVariables: (fields: string[]) => rerender(section(fields)),
+  };
+}
 
-// Mock useToast
-const mockShowToast = vi.fn();
-vi.mock('@app/hooks/useToast', () => ({
-  useToast: () => ({
-    showToast: mockShowToast,
-  }),
-}));
+const original: TestCase = {
+  description: 'Original',
+  vars: { name: 'Ada' },
+  assert: [{ type: 'equals', value: 'hello', weight: 2 }],
+};
+const savedCases = () => useStore.getState().config.tests;
+const button = (name: string) => screen.getByRole('button', { name });
+const text = (name: string) => screen.getByRole('textbox', { name });
 
-// Mock testCaseFromCsvRow
-vi.mock('@promptfoo/csv', () => ({
-  testCaseFromCsvRow: vi.fn(),
-}));
-
-// Mock js-yaml
-vi.mock('js-yaml', () => ({
-  load: vi.fn(),
-}));
-
-// Mock TestCaseDialog to avoid rendering issues
-vi.mock('./TestCaseDialog', () => ({
-  default: ({ open }: any) =>
-    open ? <div data-testid="test-case-dialog">Test Case Dialog</div> : null,
-}));
+afterEach(() => useStore.getState().reset());
 
 describe('TestCasesSection', () => {
-  const mockUpdateConfig = vi.fn();
-  const mockConfig = { tests: [] };
+  it('adds a case with variables and assertions from the dialog', async () => {
+    const { user } = renderCases([], ['name']);
+    await user.click(button('Add Test Case'));
+    expect(screen.getByRole('dialog', { name: 'Add Test Case' })).toBeVisible();
+    await user.type(text('Description'), 'Greeting');
+    await user.type(text('name'), 'Ada');
+    await user.click(button('Add Assertion'));
+    await user.type(text('Value'), 'Hi Ada');
+    await user.click(button('Add Assertion'));
+    await user.click(button('Add Test Case'));
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockShowToast.mockClear();
-    (useStore as any).mockReturnValue({
-      config: mockConfig,
-      updateConfig: mockUpdateConfig,
-    });
-  });
-
-  it('renders correctly with no test cases', () => {
-    render(
-      <TooltipProvider delayDuration={0}>
-        <TestCasesSection varsList={[]} />
-      </TooltipProvider>,
-    );
-    expect(screen.getByText('Test Cases')).toBeInTheDocument();
-    expect(screen.getByText('Add Example')).toBeInTheDocument();
-  });
-
-  it('renders existing test cases', () => {
-    const testCases = [
+    expect(savedCases()).toEqual([
       {
-        description: 'Test 1',
-        vars: { input: 'hello' },
-        assert: [{ type: 'contains', value: 'hi' }],
-      },
-    ];
-    (useStore as any).mockReturnValue({
-      config: { tests: testCases },
-      updateConfig: mockUpdateConfig,
-    });
-
-    render(
-      <TooltipProvider delayDuration={0}>
-        <TestCasesSection varsList={[]} />
-      </TooltipProvider>,
-    );
-    expect(screen.getByText('Test 1')).toBeInTheDocument();
-  });
-
-  it('opens an existing test case from the keyboard', async () => {
-    const user = userEvent.setup();
-    (useStore as any).mockReturnValue({
-      config: {
-        tests: [
-          {
-            description: 'Test 1',
-            vars: { input: 'hello' },
-            assert: [{ type: 'contains', value: 'hi' }],
-          },
+        description: 'Greeting',
+        vars: { name: 'Ada' },
+        assert: [
+          { type: 'equals', value: 'Hi Ada' },
+          { type: 'equals', value: '' },
         ],
       },
-      updateConfig: mockUpdateConfig,
-    });
+    ]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText('Greeting')).toBeVisible();
+  });
 
-    render(
-      <TooltipProvider delayDuration={0}>
-        <TestCasesSection varsList={[]} />
-      </TooltipProvider>,
+  it('saves the current case with Add Another and accepts an empty second case', async () => {
+    const { user } = renderCases([], ['name']);
+    await user.click(button('Add Test Case'));
+    await user.type(text('Description'), 'First');
+    await user.type(text('name'), 'Ada');
+    await user.click(button('Add Assertion'));
+    await user.type(text('Value'), 'Hi');
+    await user.click(button('Add Another'));
+
+    const first = {
+      description: 'First',
+      vars: { name: 'Ada' },
+      assert: [{ type: 'equals', value: 'Hi' }],
+    };
+    expect(savedCases()).toEqual([first]);
+    expect(text('Description')).toHaveValue('');
+    expect(screen.queryByRole('textbox', { name: 'Value' })).toBeNull();
+    await user.click(button('Add Test Case'));
+    expect(savedCases()).toEqual([first, { description: '', vars: {}, assert: [] }]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('edits the selected case from the keyboard and preserves untouched fields', async () => {
+    const other = { description: 'Keep' };
+    const sibling = { type: 'latency', value: 0 } as const;
+    const reference = {
+      type: 'contains-all',
+      value: '["foo", "bar"]',
+      threshold: 0.6,
+      weight: 2,
+    } as const;
+    const { user } = renderCases(
+      [other, { ...original, vars: { name: 'Ada', city: 'London' }, assert: [sibling, reference] }],
+      ['name', 'city'],
     );
-
-    const testCaseRow = screen.getByRole('button', { name: 'Open test case 1 for editing' });
-    testCaseRow.focus();
+    button('Open test case 2 for editing').focus();
     await user.keyboard('{Enter}');
+    expect(screen.getByRole('dialog', { name: 'Edit Test Case' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Add Another' })).toBeNull();
+    expect(text('Description')).toHaveValue('Original');
+    expect(text('city')).toHaveValue('London');
+    await user.clear(text('city'));
+    await user.type(text('city'), 'Paris');
+    const types = screen.getAllByRole('combobox', { name: 'Type' });
+    const values = screen.getAllByRole('textbox', { name: 'Value' });
+    expect(types[0]).toHaveTextContent('latency');
+    expect(values[0]).toHaveValue('0');
+    expect(types[1]).toHaveTextContent('contains-all');
+    await user.click(types[1]);
+    for (const name of ['rouge-l', 'rouge-s', 'not-rouge-l']) {
+      expect(screen.getByRole('option', { name })).toBeVisible();
+    }
+    await user.click(screen.getByRole('option', { name: 'not-rouge-s' }));
+    expect(values[1]).toHaveValue(reference.value);
+    await user.type(values[1], '!');
+    await user.click(button('Update Test Case'));
+    expect(savedCases()).toEqual([
+      other,
+      {
+        description: 'Original',
+        vars: { name: 'Ada', city: 'Paris' },
+        assert: [sibling, { ...reference, type: 'not-rouge-s', value: reference.value + '!' }],
+      },
+    ]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 
-    expect(screen.getByTestId('test-case-dialog')).toBeInTheDocument();
+  it('removes only the selected assertion, including when it is the last one', async () => {
+    const first = { type: 'contains', value: 'First' } as const;
+    const last = { type: 'equals', value: 'Last' } as const;
+    const { user } = renderCases([{ ...original, assert: [first, { type: 'is-json' }, last] }]);
+    const open = () => user.click(button('Open test case 1 for editing'));
+    const remove = (index: number) =>
+      user.click(screen.getAllByRole('button', { name: 'Remove assertion' })[index]);
+    await open();
+    await remove(1);
+    await user.click(button('Update Test Case'));
+    expect(savedCases()).toEqual([{ ...original, assert: [first, last] }]);
+    await open();
+    await remove(0);
+    expect(text('Value')).toHaveValue('Last');
+    await remove(0);
+    await user.click(button('Update Test Case'));
+    expect(savedCases()).toEqual([{ ...original, assert: [] }]);
+  });
+
+  it('restores saved fields when reopening a cancelled edit', async () => {
+    const { user, changeVariables } = renderCases([original], ['name', 'old']);
+    await user.click(button('Open test case 1 for editing'));
+    await user.type(text('Description'), ' edit');
+    expect(text('old')).toHaveValue('');
+    await user.type(text('name'), ' edit');
+    await user.type(text('Value'), ' edit');
+    await user.click(button('Cancel'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(savedCases()).toEqual([original]);
+
+    await user.click(button('Open test case 1 for editing'));
+    expect(text('Description')).toHaveValue('Original');
+    expect(text('name')).toHaveValue('Ada');
+    changeVariables(['name', 'new']);
+    expect(text('new')).toHaveValue('');
+    const incoming = { ...original, vars: { name: 'Bob', old: 'removed' } };
+    act(() => {
+      useStore.getState().setConfig({ tests: [incoming] });
+    });
+    expect(text('name')).toHaveValue('Bob');
+    expect(savedCases()).toEqual([incoming]);
+    expect(screen.queryByRole('textbox', { name: 'old' })).toBeNull();
+    expect(text('Value')).toHaveValue('hello');
+  });
+
+  it('supplies empty defaults for an imported case with missing fields', async () => {
+    const { user } = renderCases([{ description: null, assert: null } as unknown as TestCase]);
+    await user.click(button('Open test case 1 for editing'));
+    expect(text('Description')).toHaveValue('');
+    expect(screen.getByText(/Add variables to your prompt using/)).toBeVisible();
+    await user.click(button('Update Test Case'));
+    expect(savedCases()).toEqual([{ description: '', vars: {}, assert: [] }]);
   });
 
   it('exposes missing variables to assistive technology', () => {
-    (useStore as any).mockReturnValue({
-      config: {
-        tests: [
-          {
-            description: 'Test 1',
-            vars: {},
-          },
-        ],
-      },
-      updateConfig: mockUpdateConfig,
-    });
-
-    render(
-      <TooltipProvider delayDuration={0}>
-        <TestCasesSection varsList={['input']} />
-      </TooltipProvider>,
-    );
-
-    expect(screen.getByText('Missing variables: input.')).toHaveClass('sr-only');
+    renderCases([original], ['name', 'city']);
+    expect(screen.getByText('Missing variables: city.')).toHaveClass('sr-only');
   });
 
-  it('shows a YAML-managed state for scalar test configs and opens the YAML editor', async () => {
-    const user = userEvent.setup();
-    const onOpenYamlEditor = vi.fn();
-    (useStore as any).mockReturnValue({
-      config: { tests: 'file://tests.csv' },
-      updateConfig: mockUpdateConfig,
-    });
-
-    render(
-      <TooltipProvider delayDuration={0}>
-        <TestCasesSection varsList={[]} onOpenYamlEditor={onOpenYamlEditor} />
-      </TooltipProvider>,
-    );
-
-    expect(screen.getByText('Managed in YAML')).toBeInTheDocument();
-    expect(screen.getByText('file://tests.csv')).toBeInTheDocument();
-    expect(
-      screen.getByText('Test entries from YAML are not editable in the UI editor.'),
-    ).toBeInTheDocument();
+  it.each([
+    { tests: 'file://tests.csv', label: 'file://tests.csv' },
+    { tests: { path: 'file://generate-tests.js' }, label: 'file://generate-tests.js' },
+  ])('directs $label to the YAML editor', async ({ tests, label }) => {
+    const { user, onOpenYamlEditor } = renderCases(tests);
+    expect(screen.getByText('Managed in YAML')).toBeVisible();
+    expect(screen.getByText(label)).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Add Test Case' })).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: 'Edit YAML' }));
-
-    expect(onOpenYamlEditor).toHaveBeenCalledTimes(1);
+    await user.click(button('Edit YAML'));
+    expect(onOpenYamlEditor).toHaveBeenCalledOnce();
   });
 
-  it('shows a YAML-managed state for generated test configs', () => {
-    (useStore as any).mockReturnValue({
-      config: { tests: { path: 'file://generate-tests.js' } },
-      updateConfig: mockUpdateConfig,
-    });
+  it('appends a copy of the selected case', async () => {
+    const cases = [{ description: 'First' }, original, { description: 'Last' }];
+    const { user } = renderCases(cases);
+    await user.click(button('Duplicate test case 2'));
+    expect(savedCases()).toEqual([...cases, original]);
+  });
 
-    render(
-      <TooltipProvider delayDuration={0}>
-        <TestCasesSection varsList={[]} />
-      </TooltipProvider>,
+  it('deletes only the selected case after confirmation', async () => {
+    const last = { description: 'Last' };
+    const cases = [original, { description: 'Remove' }, last];
+    const { user } = renderCases(cases);
+    await user.click(button('Delete test case 2'));
+    expect(savedCases()).toEqual(cases);
+    await user.click(button('Delete'));
+    expect(savedCases()).toEqual([original, last]);
+
+    await user.click(button('Delete test case 1'));
+    await user.click(button('Delete'));
+    expect(savedCases()).toEqual([last]);
+    await user.click(button('Delete test case 1'));
+    await user.click(button('Delete'));
+    expect(savedCases()).toEqual([]);
+  });
+});
+
+describe('test case upload', () => {
+  const uploadInput = () =>
+    screen.getByLabelText<HTMLLabelElement>('Upload test cases from CSV or YAML')
+      .control as HTMLInputElement;
+
+  async function upload(file: File) {
+    const { user, showToast } = renderCases([original]);
+    const input = uploadInput();
+    await user.upload(input, file);
+    await waitFor(() => expect(showToast).toHaveBeenCalled());
+    expect(input).toHaveValue('');
+    return showToast;
+  }
+
+  it('appends parsed CSV rows without generating descriptions', async () => {
+    const csv = 'question,__expected\n"Yes, no?",equals:yes\nCapital?,contains:Paris';
+    const showToast = await upload(new File([csv], 'tests.csv'));
+    expect(savedCases()).toEqual([
+      original,
+      { vars: { question: 'Yes, no?' }, assert: [{ type: 'equals', value: 'yes' }], options: {} },
+      {
+        vars: { question: 'Capital?' },
+        assert: [{ type: 'contains', value: 'Paris' }],
+        options: {},
+      },
+    ]);
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('2 test cases'), 'success');
+  });
+
+  it('skips malformed YAML entries and numbers the retained cases after existing ones', async () => {
+    const yaml = `
+- description: Named
+  vars: { name: Ada }
+  assert: [{ type: contains, value: Hi }]
+- vars: invalid
+- assert: invalid
+- options: invalid
+- null
+- scalar
+- vars: { name: Bob }
+  assert: [{ type: equals, value: Hello }]
+`;
+    const showToast = await upload(new File([yaml], 'tests.yaml'));
+    expect(savedCases()).toEqual([
+      original,
+      { description: 'Named', vars: { name: 'Ada' }, assert: [{ type: 'contains', value: 'Hi' }] },
+      {
+        description: 'Test Case #3',
+        vars: { name: 'Bob' },
+        assert: [{ type: 'equals', value: 'Hello' }],
+      },
+    ]);
+    expect(showToast).toHaveBeenCalledWith(
+      expect.stringMatching(/5 invalid test cases.*skipped|skipped 5/i),
+      'warning',
     );
-
-    expect(screen.getByText('Managed in YAML')).toBeInTheDocument();
-    expect(screen.getByText('file://generate-tests.js')).toBeInTheDocument();
-    expect(screen.queryByText('Something went wrong:')).toBeNull();
   });
 
-  describe('File Upload', () => {
-    // Helper to create FileReader mock
-    const createFileReaderMock = (fileContent: string) => {
-      let onloadCallback: ((ev: ProgressEvent<FileReader>) => unknown) | null = null;
-      const readAsTextMock = vi.fn();
-
-      global.FileReader = class MockFileReader {
-        onload: ((ev: ProgressEvent<FileReader>) => unknown) | null = null;
-        readAsText = readAsTextMock;
-
-        constructor() {
-          // Capture the onload handler when it's set
-          Object.defineProperty(this, 'onload', {
-            get: () => onloadCallback,
-            set: (value) => {
-              onloadCallback = value;
-            },
-            configurable: true,
-          });
-
-          // Automatically trigger onload after readAsText
-          readAsTextMock.mockImplementation(() => {
-            setTimeout(() => {
-              onloadCallback?.({ target: { result: fileContent } } as ProgressEvent<FileReader>);
-            }, 0);
-          });
-        }
-      } as unknown as typeof FileReader;
-
-      return readAsTextMock;
-    };
-
-    it('accepts CSV, YAML, and YML files', () => {
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]');
-      expect(fileInput).toHaveAttribute('accept', '.csv,.yaml,.yml');
-    });
-
-    it('handles empty file upload', async () => {
-      const user = userEvent.setup();
-      createFileReaderMock('');
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-      const file = new File([''], 'empty.csv', { type: 'text/csv' });
-
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        expect(mockShowToast).toHaveBeenCalledWith(
-          'The file appears to be empty. Please select a file with content.',
-          'error',
-        );
-      });
-
-      // Check that file input was reset
-      expect(fileInput.value).toBe('');
-    });
-
-    it('handles file size validation', async () => {
-      const user = userEvent.setup();
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-
-      // Create a file that reports a size larger than 50MB without allocating it
-      const file = new File(['x'], 'large.csv', { type: 'text/csv' });
-      Object.defineProperty(file, 'size', {
-        value: 51 * 1024 * 1024,
-        configurable: true,
-      });
-
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        expect(mockShowToast).toHaveBeenCalledWith(
-          'File size exceeds 50MB limit. Please use a smaller file.',
-          'error',
-        );
-      });
-
-      // Check that file input was reset
-      expect(fileInput.value).toBe('');
-    });
-
-    it('handles unsupported file types', async () => {
-      createFileReaderMock('some content');
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-      const file = new File(['some content'], 'test.txt', { type: 'text/plain' });
-
-      // Bypass the browser accept filter to exercise the defensive unsupported-file branch.
-      Object.defineProperty(fileInput, 'files', {
-        value: [file],
-        configurable: true,
-      });
-      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-
-      await waitFor(() => {
-        expect(mockShowToast).toHaveBeenCalledWith(
-          'Unsupported file type. Please upload a CSV (.csv) or YAML (.yaml, .yml) file.',
-          'error',
-        );
-      });
-
-      // Check that file input was reset
-      expect(fileInput.value).toBe('');
-    });
-
-    it('handles CSV file upload without auto-generating descriptions', async () => {
-      const user = userEvent.setup();
-      const mockCsvData = [
-        { question: 'What is 2+2?', expected: '4' },
-        { question: 'Capital of France?', expected: 'Paris' },
-      ];
-
-      // Mock the dynamic import for csv-parse/browser/esm/sync
-      vi.doMock('csv-parse/browser/esm/sync', () => ({
-        parse: vi.fn().mockReturnValue(mockCsvData),
-      }));
-
-      (testCaseFromCsvRow as any).mockImplementation((row: any) => ({
-        vars: { question: row.question },
-        assert: [{ type: 'equals', value: row.expected }],
-        // Note: no description returned - simulating CSV behavior
-      }));
-
-      createFileReaderMock('question,expected\nWhat is 2+2?,4');
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-      const file = new File(['question,expected\nWhat is 2+2?,4'], 'test.csv', {
-        type: 'text/csv',
-      });
-
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        expect(mockUpdateConfig).toHaveBeenCalledWith({
-          tests: [
-            {
-              vars: { question: 'What is 2+2?' },
-              assert: [{ type: 'equals', value: '4' }],
-              // No description should be auto-generated for CSV
-            },
-            {
-              vars: { question: 'Capital of France?' },
-              assert: [{ type: 'equals', value: 'Paris' }],
-              // No description should be auto-generated for CSV
-            },
-          ],
-        });
-      });
-
-      expect(mockShowToast).toHaveBeenCalledWith('Successfully imported 2 test cases', 'success');
-    });
-
-    it('handles YAML file upload with array of test cases', async () => {
-      const user = userEvent.setup();
-      const mockYamlData = [
-        {
-          description: 'Math test',
-          vars: { question: 'What is 5+7?' },
-          assert: [{ type: 'equals', value: '12' }],
-        },
-        {
-          vars: { topic: 'AI' },
-          assert: [{ type: 'contains', value: 'artificial' }],
-        },
-      ];
-
-      vi.mocked(yaml.load).mockReturnValue(mockYamlData);
-
-      createFileReaderMock('- description: Math test');
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-      const file = new File(['- description: Math test'], 'test.yaml', { type: 'text/yaml' });
-
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        expect(mockUpdateConfig).toHaveBeenCalledWith({
-          tests: [
-            {
-              description: 'Math test',
-              vars: { question: 'What is 5+7?' },
-              assert: [{ type: 'equals', value: '12' }],
-            },
-            {
-              vars: { topic: 'AI' },
-              assert: [{ type: 'contains', value: 'artificial' }],
-              description: 'Test Case #2',
-            },
-          ],
-        });
-      });
-
-      expect(mockShowToast).toHaveBeenCalledWith('Successfully imported 2 test cases', 'success');
-    });
-
-    it('handles YAML file upload with single test case', async () => {
-      const user = userEvent.setup();
-      const mockYamlData = {
-        description: 'Single test',
-        vars: { input: 'hello' },
-        assert: [{ type: 'contains', value: 'world' }],
-      };
-
-      vi.mocked(yaml.load).mockReturnValue(mockYamlData);
-
-      createFileReaderMock('description: Single test');
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-      const file = new File(['description: Single test'], 'test.yml', { type: 'text/yaml' });
-
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        expect(mockUpdateConfig).toHaveBeenCalledWith({
-          tests: [
-            {
-              description: 'Single test',
-              vars: { input: 'hello' },
-              assert: [{ type: 'contains', value: 'world' }],
-            },
-          ],
-        });
-      });
-
-      expect(mockShowToast).toHaveBeenCalledWith('Successfully imported 1 test case', 'success');
-    });
-
-    it('validates YAML test case structure and skips invalid entries', async () => {
-      const user = userEvent.setup();
-      const mockYamlData = [
-        {
-          description: 'Valid test',
-          vars: { question: 'What is 5+7?' },
-          assert: [{ type: 'equals', value: '12' }],
-        },
-        {
-          // Invalid: vars is a string instead of object
-          vars: 'invalid vars',
-          assert: [{ type: 'contains', value: 'test' }],
-        },
-        {
-          // Invalid: assert is not an array
-          vars: { topic: 'AI' },
-          assert: 'invalid assert',
-        },
-        {
-          // Valid test
-          vars: { question: 'What is AI?' },
-          assert: [{ type: 'contains', value: 'artificial' }],
-        },
-      ];
-
-      vi.mocked(yaml.load).mockReturnValue(mockYamlData);
-
-      createFileReaderMock('- description: Test');
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-      const file = new File(['- description: Test'], 'test.yaml', { type: 'text/yaml' });
-
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        expect(mockShowToast).toHaveBeenCalledWith(
-          'Warning: 2 invalid test cases were skipped.',
-          'warning',
-        );
-        expect(mockShowToast).toHaveBeenCalledWith('Successfully imported 2 test cases', 'success');
-        expect(mockUpdateConfig).toHaveBeenCalledWith({
-          tests: [
-            {
-              description: 'Valid test',
-              vars: { question: 'What is 5+7?' },
-              assert: [{ type: 'equals', value: '12' }],
-            },
-            {
-              vars: { question: 'What is AI?' },
-              assert: [{ type: 'contains', value: 'artificial' }],
-              description: 'Test Case #2', // Auto-generated with proper casing
-            },
-          ],
-        });
-      });
-    });
-
-    it('handles YAML file with no valid test cases', async () => {
-      const user = userEvent.setup();
-      const mockYamlData = [
-        // These are actually valid objects that pass the isValidTestCase check
-        {
-          'not a valid test case': true,
-        },
-        'string instead of object',
-        null,
-      ];
-
-      vi.mocked(yaml.load).mockReturnValue(mockYamlData);
-
-      createFileReaderMock('invalid');
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-      const file = new File(['invalid'], 'test.yaml', { type: 'text/yaml' });
-
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        // The first object is actually valid (it's an object), so we expect a warning about skipped items
-        expect(mockShowToast).toHaveBeenCalledWith(
-          'Warning: 2 invalid test cases were skipped.',
-          'warning',
-        );
-        expect(mockShowToast).toHaveBeenCalledWith('Successfully imported 1 test case', 'success');
-      });
-    });
-
-    it('handles YAML file with all invalid test cases', async () => {
-      const user = userEvent.setup();
-      const mockYamlData = ['string instead of object', null, undefined, 123, true];
-
-      vi.mocked(yaml.load).mockReturnValue(mockYamlData);
-
-      createFileReaderMock('invalid');
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-      const file = new File(['invalid'], 'test.yaml', { type: 'text/yaml' });
-
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        expect(mockShowToast).toHaveBeenCalledWith(
-          'No valid test cases found in YAML file. Please ensure test cases have proper structure.',
-          'error',
-        );
-      });
-    });
-
-    it('handles invalid YAML format', async () => {
-      const user = userEvent.setup();
-      vi.mocked(yaml.load).mockReturnValue('invalid string');
-
-      createFileReaderMock('invalid yaml');
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-      const file = new File(['invalid yaml'], 'test.yaml', { type: 'text/yaml' });
-
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        expect(mockShowToast).toHaveBeenCalledWith(
-          'Invalid YAML format. Expected an array of test cases or a single test case object with valid structure.',
-          'error',
-        );
-      });
-    });
-
-    it('handles file parsing errors gracefully', async () => {
-      const user = userEvent.setup();
-      vi.mocked(yaml.load).mockImplementation(() => {
-        throw new Error('YAML parsing failed');
-      });
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      createFileReaderMock('bad yaml');
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      const fileInput = screen
-        .getByLabelText('Upload test cases from CSV or YAML')
-        .parentElement?.querySelector('input[type="file"]') as HTMLInputElement;
-      const file = new File(['bad yaml'], 'test.yaml', { type: 'text/yaml' });
-
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        expect(consoleSpy).toHaveBeenCalled();
-        expect(mockShowToast).toHaveBeenCalledWith(
-          'Failed to parse YAML file. Please ensure it contains valid YAML syntax.',
-          'error',
-        );
-      });
-
-      consoleSpy.mockRestore();
-    });
+  it.each([
+    ['single.yml', 'description: Question\noptions: { prefix: Ask }'],
+    ['valid-array.yaml', '- description: Question\n  options: { prefix: Ask }'],
+  ])('imports %s without requiring vars or assertions', async (filename, yaml) => {
+    const showToast = await upload(new File([yaml], filename));
+    expect(savedCases()).toEqual([
+      original,
+      { description: 'Question', options: { prefix: 'Ask' } },
+    ]);
+    expect(showToast).toHaveBeenCalledWith(expect.stringMatching(/1 test case$/), 'success');
   });
 
-  describe('Test Case Actions', () => {
-    it('can duplicate a test case', async () => {
-      const user = userEvent.setup();
-      const testCases = [
-        {
-          description: 'Original test',
-          vars: { input: 'test' },
-          assert: [{ type: 'equals', value: 'result' }],
-        },
-      ];
-      (useStore as any).mockReturnValue({
-        config: { tests: testCases },
-        updateConfig: mockUpdateConfig,
-      });
+  it.each([
+    ['empty.csv', '', /empty/i],
+    ['invalid-cases.yaml', '[null, 42, text]', /no valid test cases/i],
+    ['scalar.yaml', 'text', /expected an array of test cases or a single test case/i],
+    ['malformed.yaml', 'vars: [', /valid YAML syntax/i],
+  ])('rejects %s without changing existing cases', async (filename, content, message) => {
+    const showToast = await upload(new File([content], filename));
+    expect(showToast).toHaveBeenCalledWith(expect.stringMatching(message), 'error');
+    expect(savedCases()).toEqual([original]);
+  });
 
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
+  it('rejects a file over 50 MiB', async () => {
+    const file = new File(['data'], 'large.csv');
+    Object.defineProperty(file, 'size', { value: 50 * 1024 * 1024 + 1 });
+    const showToast = await upload(file);
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('50MB'), 'error');
+    expect(savedCases()).toEqual([original]);
+  });
 
-      // Find the duplicate button by aria-label
-      const duplicateButton = screen.getByRole('button', { name: 'Duplicate test case 1' });
-      await user.click(duplicateButton);
-
-      expect(mockUpdateConfig).toHaveBeenCalledWith({
-        tests: [
-          testCases[0],
-          testCases[0], // Duplicated
-        ],
-      });
-    });
-
-    it('can delete a test case with confirmation', async () => {
-      const testCases = [
-        {
-          description: 'Test to delete',
-          vars: { input: 'test' },
-        },
-      ];
-      (useStore as any).mockReturnValue({
-        config: { tests: testCases },
-        updateConfig: mockUpdateConfig,
-      });
-
-      render(
-        <TooltipProvider delayDuration={0}>
-          <TestCasesSection varsList={[]} />
-        </TooltipProvider>,
-      );
-
-      // Find the delete button by aria-label
-      const deleteButton = screen.getByRole('button', { name: 'Delete test case 1' });
-      await act(async () => {
-        const user = userEvent.setup();
-        await user.click(deleteButton);
-      });
-
-      // Confirm deletion
-      const confirmButton = screen.getByText('Delete');
-      await act(async () => {
-        const user = userEvent.setup();
-        await user.click(confirmButton);
-      });
-
-      expect(mockUpdateConfig).toHaveBeenCalledWith({
-        tests: [],
-      });
-    });
+  it('rejects unsupported files if the picker filter is bypassed', async () => {
+    const { showToast } = renderCases([original]);
+    const user = userEvent.setup({ applyAccept: false });
+    const input = uploadInput();
+    expect(input.accept.split(',').sort()).toEqual(['.csv', '.yaml', '.yml']);
+    await user.upload(input, new File(['data'], 'tests.txt'));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.stringMatching(/unsupported file type/i),
+        'error',
+      ),
+    );
+    expect(savedCases()).toEqual([original]);
+    expect(input).toHaveValue('');
   });
 });

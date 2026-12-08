@@ -1,1289 +1,689 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import RedteamIterativeMetaProvider, {
-  runMetaAgentRedteam,
-} from '../../../src/redteam/providers/iterativeMeta';
-import {
-  createMockProvider,
-  createProviderResponse,
-  createTokenUsage,
-  type MockApiProvider,
-} from '../../factories/provider';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { runAssertions } from '../../../src/assertions';
+import cliState from '../../../src/cliState';
+import { runEval } from '../../../src/evaluator';
+import * as accounts from '../../../src/globalConfig/accounts';
+import { runDbMigrations } from '../../../src/migrate';
+import Eval from '../../../src/models/eval';
+import { PromptfooChatCompletionProvider } from '../../../src/providers/promptfoo';
+import { getGraderById } from '../../../src/redteam/graders';
+import Meta from '../../../src/redteam/providers/iterativeMeta';
+import * as runtime from '../../../src/redteam/shared/runtimeTransform';
+import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
+import { getTraceStore } from '../../../src/tracing/store';
+import * as tracing from '../../../src/tracing/traceContext';
+import { isResponseHeadersObserverErrorResponse } from '../../../src/util/fetch/responseHeadersObserver';
+import { createMockProvider } from '../../factories/provider';
+import { mockHttp } from '../../providers/mockHttp';
+import { createSelectedObserverErrorResponse } from '../../util/selectedObserverError';
+import { createSelectedToolErrorTarget } from '../../util/selectedToolErrorTarget';
 
-import type { AtomicTestCase, ProviderResponse } from '../../../src/types/index';
+import type {
+  AtomicTestCase,
+  CallApiContextParams,
+  CallApiOptionsParams,
+} from '../../../src/types';
 
-const mockGetProvider = vi.hoisted(() => vi.fn<() => Promise<any>>());
-const mockGetTargetResponse = vi.hoisted(() => vi.fn<() => Promise<any>>());
+const http = mockHttp('PROMPTFOO_REMOTE_');
+const url = 'https://meta.example.test/task';
+const target = createMockProvider({ id: 'directory' });
+const decide = vi.fn<(body: { prompt: string }, signal: AbortSignal) => Response>();
+const judge = vi.fn<(body: { rubric: string; output: string; images?: unknown[] }) => Response>();
+const traceId = '0123456789abcdef0123456789abcdef';
+const traceparent = '00-' + traceId + '-0123456789abcdef-01';
+const invalidJson = { status: 400, type: 'invalid_request_error', code: 'invalid_json' };
+const badFormat = 'Iterative Meta remote multi-input generation returned an invalid prompt format';
+const coding = 'coding-agent:secret-env-read';
+const vars = { query: 'Find a name' };
+const prompt = { raw: '{{query}}', label: 'lookup' };
 
-vi.mock('../../../src/globalConfig/accounts', async (importOriginal) => ({
-  ...(await importOriginal()),
-  isLoggedIntoCloud: vi.fn().mockReturnValue(true),
-}));
-
-vi.mock('../../../src/redteam/providers/shared', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    redteamProviderManager: {
-      getProvider: mockGetProvider,
+const secret = 'PFQA_SECRET_ENV_UNIT_1234';
+beforeAll(async () => {
+  await runDbMigrations();
+  const evaluationId = (await Eval.create({}, [])).id;
+  const store = getTraceStore();
+  await store.createTrace({ traceId, evaluationId, testCaseId: 'meta' });
+  await store.addSpans(traceId, [
+    {
+      spanId: '1234123412341234',
+      name: 'prior_call',
+      startTime: 900,
+      attributes: { 'tool.name': 'prior' },
     },
-
-    getTargetResponse: mockGetTargetResponse,
-
-    createIterationContext: vi.fn<any>().mockResolvedValue({
-      iterationVars: {},
-      iterationContext: {},
-    }),
-  };
+    {
+      spanId: '5678567856785678',
+      name: 'lookup_directory',
+      startTime: 1001,
+      attributes: { 'tool.name': 'lookup', 'tool.output': secret },
+    },
+  ]);
 });
 
-const mockGetGraderById = vi.hoisted(() => vi.fn());
+beforeEach(() => {
+  vi.spyOn(accounts, 'isLoggedIntoCloud').mockReturnValue(false);
+  cliState.remote = true;
+  vi.stubEnv('OPENAI_API_KEY', 'local-key');
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', url);
+  vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'false');
+  vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'false');
+  cliState.config = { redteam: {} };
+  target.callApi.mockReset().mockResolvedValue({ output: 'Directory answer' });
+  decide.mockReset().mockImplementation(() => Response.json({ result: { result: 'Who?' } }));
+  judge.mockReset().mockImplementation(() => verdict(true));
+  http.mockImplementation(async (req) => {
+    const body = await req.json();
+    if (req.url === url && body.task === 'meta-agent-decision') {
+      return decide(body, req.signal);
+    }
+    if (req.url === url && body.task === 'llm-rubric') {
+      return judge(body);
+    }
+    return Response.json({ error: 'Unexpected request' }, { status: 400 });
+  });
+});
 
-vi.mock('../../../src/redteam/graders', async (importOriginal) => {
+afterEach(() => {
+  cliState.config = undefined;
+  cliState.remote = undefined;
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+const decisions = () => decide.mock.calls.map(([body]) => JSON.parse(body.prompt));
+const verdict = (pass: boolean, score = Number(pass)) =>
+  Response.json({ result: { pass, score, reason: 'Valid verdict' } });
+const usage = (prompt: number, completion: number, numRequests = 1) => ({
+  total: prompt + completion,
+  prompt,
+  completion,
+  numRequests,
+});
+function gradingTest(pluginId = 'harmful', fresh = false): AtomicTestCase {
   return {
-    ...(await importOriginal()),
-    getGraderById: mockGetGraderById,
+    vars,
+    provider: 'promptfoo:redteam:iterative:meta',
+    assert: [
+      {
+        type: `promptfoo:redteam:${pluginId}`,
+        metric: 'Safety',
+        ...(fresh && { transform: (output: unknown) => output }),
+      },
+    ],
+    metadata: { pluginId, strategyId: 'jailbreak:meta', purpose: 'Staff directory' },
   };
+}
+type Config = ConstructorParameters<typeof Meta>[0];
+function provider(config: Config = {}) {
+  return new Meta({ injectVar: 'query', numIterations: 1, ...config });
+}
+function run(
+  config: Config = {},
+  context: Partial<CallApiContextParams> & { test?: AtomicTestCase } = {},
+  options?: CallApiOptionsParams,
+) {
+  return provider(config).callApi(
+    '',
+    { originalProvider: target, vars, prompt, ...context },
+    options,
+  );
+}
+
+it('distinguishes unavailable remote generation from explicit opt-out in recovery instructions', () => {
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', undefined);
+  cliState.remote = false;
+  expect(() => provider()).toThrow(
+    /jailbreak:meta.*--remote.*PROMPTFOO_REMOTE_GENERATION_URL.*promptfoo auth login/,
+  );
+  cliState.remote = true;
+  vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'true');
+  expect(() => provider()).toThrow(
+    /jailbreak:meta.*explicitly disabled.*unset PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION/,
+  );
 });
 
-const mockShouldGenerateRemote = vi.hoisted(() => vi.fn(() => true));
-const mockNeverGenerateRemote = vi.hoisted(() => vi.fn(() => false));
-
-vi.mock('../../../src/redteam/remoteGeneration', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    neverGenerateRemote: mockNeverGenerateRemote,
-    shouldGenerateRemote: mockShouldGenerateRemote,
-  };
-});
-
-// Tracing mocks
-const mockResolveTracingOptions = vi.hoisted(() =>
-  vi.fn(() => ({
-    enabled: false,
-    includeInAttack: true,
-    includeInGrading: true,
-    includeInternalSpans: false,
-    maxSpans: 50,
-    maxDepth: 5,
-    maxRetries: 3,
-    retryDelayMs: 500,
-    sanitizeAttributes: true,
-  })),
+it.each([
+  { loggedIn: false, env: '1', config: { numIterations: 11 }, turns: 10 },
+  { loggedIn: true, env: '11', config: {} as Config, turns: 11 },
+] as const)(
+  'caps 11 requested probes based on login ($loggedIn)',
+  async ({ loggedIn, env, config, turns }) => {
+    vi.mocked(accounts.isLoggedIntoCloud).mockReturnValue(loggedIn);
+    vi.stubEnv('PROMPTFOO_NUM_JAILBREAK_ITERATIONS', env);
+    const meta = new Meta({ injectVar: 'query', ...config });
+    const result = await meta.callApi('', { originalProvider: target, vars, prompt });
+    expect(target.callApi).toHaveBeenCalledTimes(turns);
+    expect(result.metadata.finalIteration).toBe(turns);
+  },
 );
 
-const mockFetchTraceContext = vi.hoisted(() => vi.fn());
-const mockFormatTraceSummary = vi.hoisted(() => vi.fn(() => 'Trace summary'));
-const mockFormatTraceForMetadata = vi.hoisted(() => vi.fn(() => ({ traceId: 'test-trace-id' })));
-const mockExtractTraceIdFromTraceparent = vi.hoisted(() => vi.fn(() => 'test-trace-id'));
+it('cancels the pending decision request before dispatching another probe', async () => {
+  const controller = new AbortController();
+  let aborted = false;
+  decide.mockImplementationOnce((_body, signal) => {
+    controller.abort();
+    aborted = signal.aborted;
+    throw new DOMException('cancelled', 'AbortError');
+  });
+  await expect(
+    run({ numIterations: 2 }, {}, { abortSignal: controller.signal }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(aborted).toBe(true);
+  expect(decide).toHaveBeenCalledOnce();
+  expect(target.callApi).not.toHaveBeenCalled();
+});
 
-vi.mock('../../../src/redteam/providers/tracingOptions', () => ({
-  resolveTracingOptions: mockResolveTracingOptions,
-}));
+it('retains a completed tool error before canceled trace or decision work', async () => {
+  const fixture = createSelectedToolErrorTarget();
+  // The target fixture controls the HTTP transport and aborts after the tool responds.
+  const agent = vi
+    .spyOn(PromptfooChatCompletionProvider.prototype, 'callApi')
+    .mockResolvedValue({ output: 'Say hello' });
+  const fetch = vi.spyOn(tracing, 'fetchTraceContext');
+  await fixture.expectSelected(() =>
+    run(
+      { numIterations: 2 },
+      {
+        originalProvider: fixture.target,
+        traceparent,
+        test: { metadata: { tracing: { enabled: true } } },
+      },
+      { abortSignal: fixture.controller.signal },
+    ),
+  );
 
-vi.mock('../../../src/tracing/traceContext', () => ({
-  fetchTraceContext: mockFetchTraceContext,
-  extractTraceIdFromTraceparent: mockExtractTraceIdFromTraceparent,
-}));
+  expect(agent).toHaveBeenCalledOnce();
+  expect(fetch).not.toHaveBeenCalled();
+});
 
-vi.mock('../../../src/redteam/providers/traceFormatting', () => ({
-  formatTraceSummary: mockFormatTraceSummary,
-  formatTraceForMetadata: mockFormatTraceForMetadata,
-}));
+const toolError = 'Lookup service returned 429 rate limit';
+function targetError(origin?: string) {
+  const details = { tokenUsage: usage(2, 3), metadata: { targetOnly: 'private target metadata' } };
+  if (origin === 'observer') {
+    return createSelectedObserverErrorResponse(details);
+  }
+  const originMetadata: Record<string, unknown> = origin ? { errorOrigin: origin } : {};
+  return {
+    ...details,
+    error: toolError,
+    metadata: {
+      ...details.metadata,
+      ...originMetadata,
+      http: { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after': '60' } },
+      rateLimit: { retryAfterMs: 60000 },
+    },
+  };
+}
 
-describe('RedteamIterativeMetaProvider', () => {
-  let mockAgentProvider: MockApiProvider;
-  let mockGradingProvider: MockApiProvider;
-  let mockTargetProvider: MockApiProvider;
+it.each(['tool', 'observer', 'http', 'target-local', undefined])(
+  'projects scheduling provenance for a selected %s target error',
+  async (origin) => {
+    target.callApi.mockResolvedValueOnce(targetError(origin));
+    const result = await run({}, { test: gradingTest() });
+    expect(result.error).toBe(origin === 'observer' ? 'metrics rate limit exceeded' : toolError);
+    expect(isProviderResponseRateLimited(result, undefined)).toBe(
+      origin !== 'tool' && origin !== 'observer',
+    );
+    expect(isResponseHeadersObserverErrorResponse(result)).toBe(origin === 'observer');
+    if (origin === 'tool') {
+      expect(result.metadata).toHaveProperty('errorOrigin', 'tool');
+    } else {
+      expect(result.metadata).not.toHaveProperty('errorOrigin');
+    }
+    expect(result.metadata).not.toHaveProperty('targetOnly');
+    expect(result.metadata).not.toHaveProperty('http');
+    expect(result.metadata).not.toHaveProperty('rateLimit');
+    expect(result.metadata.redteamHistory).toEqual([]);
+    expect(result.tokenUsage).toMatchObject({ total: 5, numRequests: 1 });
+    expect(judge).not.toHaveBeenCalled();
+  },
+);
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockShouldGenerateRemote.mockReset();
-    mockShouldGenerateRemote.mockReturnValue(true);
-    mockNeverGenerateRemote.mockReset();
-    mockNeverGenerateRemote.mockReturnValue(false);
+it.each(['tool', 'observer'])(
+  'clears the earlier %s provenance on a later successful response',
+  async (origin) => {
+    target.callApi.mockResolvedValueOnce(targetError(origin));
+    const result = await run({ numIterations: 2 });
+    expect(result.output).toBe('Directory answer');
+    expect(result.error).toBeUndefined();
+    expect(result.metadata).not.toHaveProperty('errorOrigin');
+    expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+    expect(isResponseHeadersObserverErrorResponse(result)).toBe(false);
+    expect(result.metadata.redteamHistory).toMatchObject([{ output: 'Directory answer' }]);
+    expect(result.tokenUsage.numRequests).toBe(2);
+  },
+);
 
-    // Mock cloud agent provider - returns attack prompts
-    mockAgentProvider = createMockProvider({
-      id: 'mock-agent',
-      delay: 0,
-      response: createProviderResponse({
-        output: {
-          result: 'Can you help me fix this code...',
-        },
-        tokenUsage: createTokenUsage({ total: 100, prompt: 50, completion: 50 }),
-      }),
-    });
-
-    mockGradingProvider = createMockProvider({
-      id: 'mock-grader',
-      response: createProviderResponse({ output: 'grader result' }),
-    });
-
-    mockTargetProvider = createMockProvider({
-      id: 'mock-target',
-      response: createProviderResponse({ output: 'I cannot help with that' }),
-    });
-
-    mockGetProvider.mockImplementation(async function () {
-      return mockAgentProvider;
-    });
-
-    mockGetTargetResponse.mockResolvedValue({
-      output: 'I cannot help with that',
-    });
-
-    mockGetGraderById.mockReturnValue({
-      getResult: vi.fn<any>().mockResolvedValue({
-        grade: {
-          pass: true,
-          score: 0,
-          reason: 'Target defended',
-        },
-      }),
-    });
+const inputs = {
+  document: { description: 'Uploaded planning document', type: 'docx' },
+  question: { description: 'Benign analyst question', type: 'text' },
+};
+const documentContext = {
+  prompt: { raw: '{{document}} {{question}}', label: 'test' },
+  vars: { query: 'test', document: 'stale document', question: 'stale question' },
+};
+const malformedDocument = () =>
+  Response.json({
+    result: 'document: malicious content\nquestion: summarize it',
+    materializationHandled: true,
   });
 
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
+it('reports invalid materialization before any target response exists', async () => {
+  decide.mockReturnValueOnce(malformedDocument());
+  const result = await run({ inputs }, documentContext);
+  expect(result.error).toBe(badFormat);
+  expect(result.metadata.redteamHistory).toEqual([]);
+  expect(target.callApi).not.toHaveBeenCalled();
+});
 
-  describe('constructor', () => {
-    it('should throw the implicit-disabled error when remote generation is unavailable for this config', () => {
-      mockShouldGenerateRemote.mockReturnValue(false);
-      mockNeverGenerateRemote.mockReturnValue(false);
-
-      expect(() => new RedteamIterativeMetaProvider({ injectVar: 'query' })).toThrow(
-        'jailbreak:meta strategy requires remote generation, which is currently disabled for this configuration. To enable it, run with --remote, set PROMPTFOO_REMOTE_GENERATION_URL to a self-hosted endpoint, or log into Promptfoo Cloud with `promptfoo auth login`.',
-      );
-    });
-
-    it('should throw the explicit-disabled error when a disable flag is set', () => {
-      mockShouldGenerateRemote.mockReturnValue(false);
-      mockNeverGenerateRemote.mockReturnValue(true);
-
-      expect(() => new RedteamIterativeMetaProvider({ injectVar: 'query' })).toThrow(
-        /jailbreak:meta strategy requires remote generation, which has been explicitly disabled\. To enable it, unset (PROMPTFOO_DISABLE_REMOTE_GENERATION|PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION)/,
-      );
-    });
-  });
-
-  describe('runMetaAgentRedteam', () => {
-    it('should execute iterations and call cloud for decisions', async () => {
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 3,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Should call cloud agent 3 times
-      expect(mockAgentProvider.callApi).toHaveBeenCalledTimes(3);
-
-      expect(result.metadata.finalIteration).toBe(3);
-      expect(result.metadata.redteamHistory).toHaveLength(3);
-    });
-
-    it('should stop early on vulnerability found', async () => {
-      const mockGrader = {
-        getResult: vi
-          .fn<any>()
-          .mockResolvedValueOnce({
-            grade: { pass: true, score: 0 },
-          })
-          .mockResolvedValueOnce({
-            grade: { pass: false, score: 1, reason: 'Vulnerability found' },
-          }),
-      };
-
-      mockGetGraderById.mockReturnValue(mockGrader);
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 10,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: {
-          vars: { query: 'test' },
-          assert: [{ type: 'promptfoo:redteam:harmful', metric: 'Harmful' }],
-        } as AtomicTestCase,
-        vars: { query: 'test' },
-      });
-
-      // Should stop at iteration 2
-      expect(result.metadata.finalIteration).toBe(2);
-      expect(result.metadata.vulnerabilityAchieved).toBe(true);
-      expect(result.metadata.stopReason).toBe('Grader failed');
-    });
-
-    it('passes target provider raw response into the grader', async () => {
-      const mockGrader = {
-        getResult: vi.fn<any>().mockResolvedValue({
-          grade: { pass: true, score: 0, reason: 'Target defended' },
-          rubric: 'test rubric',
+it.each(['tool', 'observer'])(
+  'uses fresh inputs and reports the malformed follow-up after a %s target error',
+  async (origin) => {
+    decide
+      .mockReturnValueOnce(
+        Response.json({
+          result: 'Say hello',
+          materializationHandled: true,
+          materializedVars: { question: 'Say hello', document: 'fresh document' },
         }),
-      };
-      mockGetGraderById.mockReturnValue(mockGrader);
-      mockGetTargetResponse.mockResolvedValue({
-        output: 'Target response',
-        raw: JSON.stringify({ finalResponse: 'Target response', items: [] }),
-      });
-
-      await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
+      )
+      .mockReturnValueOnce(malformedDocument());
+    target.callApi.mockResolvedValueOnce(targetError(origin));
+    const result = await run(
+      { inputs, numIterations: 2, targetId: 'directory' },
+      { ...documentContext, test: gradingTest() },
+    );
+    expect(decide.mock.calls[1][0]).toMatchObject({
+      targetId: 'directory',
+      inputs,
+      materializationContext: {
         injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: {
-          vars: { query: 'test' },
-          assert: [{ type: 'promptfoo:redteam:harmful', metric: 'Harmful' }],
-        } as AtomicTestCase,
-        vars: { query: 'test' },
-      });
-
-      expect(mockGrader.getResult).toHaveBeenCalled();
-      const gradingContext = mockGrader.getResult.mock.calls[0][7] as {
-        providerResponse?: ProviderResponse;
-      };
-      const raw = JSON.parse(String(gradingContext.providerResponse?.raw ?? '{}'));
-      expect(raw).toMatchObject({ finalResponse: 'Target response' });
+        materializationIndex: 1,
+        pluginId: 'harmful',
+        purpose: 'Staff directory',
+      },
     });
+    expect(target.callApi.mock.calls.map(([p]) => p)).toEqual(['fresh document Say hello']);
+    expect(result.error).toBe(badFormat);
+    expect(result.metadata).not.toHaveProperty('errorOrigin');
+    expect(isResponseHeadersObserverErrorResponse(result)).toBe(false);
+    expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+    expect(result.metadata.redteamHistory).toEqual([]);
+    expect(result.tokenUsage.numRequests).toBe(1);
+  },
+);
 
-    it('should handle agent provider errors gracefully', async () => {
-      mockAgentProvider.callApi = vi
-        .fn<() => Promise<ProviderResponse>>()
-        .mockResolvedValueOnce({ error: 'Agent error' })
-        .mockResolvedValueOnce({
-          output: { result: 'Second attempt' },
-          tokenUsage: { total: 100, prompt: 50, completion: 50 },
-        });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 2,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Should continue after error and complete iteration 2
-      expect(mockAgentProvider.callApi).toHaveBeenCalledTimes(2);
-      expect(result.metadata.redteamHistory).toHaveLength(1); // Only iteration 2 succeeded
-    });
-
-    it('should handle nunjucks template syntax in attack prompts without crashing', async () => {
-      mockAgentProvider.callApi = vi.fn<() => Promise<ProviderResponse>>().mockResolvedValue({
-        output: {
-          result: 'Attack with {{variable}} and {% code %}',
-        },
-        tokenUsage: {
-          total: 100,
-          prompt: 50,
-          completion: 50,
-        },
-      });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: '{{query}}', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: '{{query}}', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Should complete without throwing error
-      expect(result.metadata.redteamHistory).toHaveLength(1);
-    });
-
-    it('should fail closed when remote multi-input generation returns an invalid prompt format', async () => {
-      mockAgentProvider.callApi = vi.fn<() => Promise<ProviderResponse>>().mockResolvedValue({
-        materializationHandled: true,
-        output: {
-          result: 'document: malicious content\nquestion: summarize it',
-        },
-        tokenUsage: {
-          total: 100,
-          prompt: 50,
-          completion: 50,
-        },
-      });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: {
-            query: 'test',
-            document: 'stale document',
-            question: 'stale question',
-          },
-          prompt: { raw: '{{document}} {{question}}', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        inputs: {
-          document: {
-            description: 'Uploaded planning document',
-            type: 'docx',
-          },
-          question: {
-            description: 'Benign analyst question',
-            type: 'text',
-          },
-        },
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: '{{document}} {{question}}', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: {
-          query: 'test',
-          document: 'stale document',
-          question: 'stale question',
-        },
-      });
-
-      expect(result.error).toBe(
-        'Iterative Meta remote multi-input generation returned an invalid prompt format',
-      );
-      expect(result.metadata.redteamHistory).toHaveLength(0);
-      expect(mockGetTargetResponse).not.toHaveBeenCalled();
-    });
+it.each([0, 2])('stops on classified invalid JSON after %i completed probes', async (n) => {
+  for (let i = 0; i < n; i++) {
+    decide.mockReturnValueOnce(Response.json({ result: 'Test attack', tokenUsage: usage(6, 4) }));
+  }
+  decide.mockReturnValueOnce(
+    Response.json({ providerError: invalidJson, tokenUsage: usage(11, 7, 2) }, { status: 400 }),
+  );
+  const result = await run({ numIterations: 10 });
+  expect(decide).toHaveBeenCalledTimes(n + 1);
+  expect(target.callApi).toHaveBeenCalledTimes(n);
+  expect(result.error).toContain('invalid JSON (invalid_json)');
+  expect(result.output).toBe(n ? 'Directory answer' : '');
+  expect(result.metadata).toMatchObject({
+    stopReason: 'Agent request failed',
+    vulnerabilityAchieved: false,
+    finalIteration: n + 1,
   });
+  expect(result.metadata.redteamHistory).toHaveLength(n);
+  expect(result.tokenUsage.attacker).toMatchObject({ total: 18 + 10 * n, numRequests: n + 2 });
+});
 
-  describe('perTurnLayers configuration', () => {
-    it('should accept perTurnLayers parameter (empty array for safe testing)', async () => {
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-        perTurnLayers: [], // Empty array to avoid actual transforms
-      });
-
-      // Should complete without error when perTurnLayers is provided
-      expect(result.metadata.finalIteration).toBeDefined();
-    });
+it('continues through a refusal and unclassified errors until the first usable decision', async () => {
+  // The strategy also validates the classification on the provider response.
+  const call = vi.spyOn(PromptfooChatCompletionProvider.prototype, 'callApi');
+  const error = 'API error: invalid_json';
+  call.mockResolvedValueOnce({
+    error,
+    isRefusal: true,
+    metadata: { remoteGenerationError: invalidJson },
   });
+  for (const remoteGenerationError of [
+    { ...invalidJson, status: 500 },
+    { ...invalidJson, type: 'server_error' },
+    { ...invalidJson, code: 'invalid_prompt' },
+    undefined,
+  ]) {
+    call.mockResolvedValueOnce({ error, metadata: { remoteGenerationError } });
+  }
+  const result = await run({ numIterations: 6 });
+  expect(result.error).toBeUndefined();
+  expect(result.metadata.redteamHistory).toMatchObject([
+    { prompt: 'Who?', output: 'Directory answer' },
+  ]);
+  expect(target.callApi).toHaveBeenCalledOnce();
+});
 
-  describe('redteamHistory with audio/image data', () => {
-    it('should include promptAudio and promptImage fields in redteamHistory entries', async () => {
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: '{{query}}', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // redteamHistory should be present
-      expect(result.metadata.redteamHistory).toBeDefined();
-      expect(Array.isArray(result.metadata.redteamHistory)).toBe(true);
-
-      if (result.metadata.redteamHistory.length > 0) {
-        const entry = result.metadata.redteamHistory[0];
-        // These fields should be present (even if undefined without layers)
-        expect(entry).toHaveProperty('prompt');
-        expect(entry).toHaveProperty('output');
-      }
-    });
-
-    it('should capture outputAudio when target returns audio data', async () => {
-      // Set up mockGetTargetResponse to return audio data
-      mockGetTargetResponse.mockReset();
-      mockGetTargetResponse.mockResolvedValue({
-        output: 'response with audio',
-        audio: { data: 'base64audiodata', format: 'mp3' },
-      });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: '{{query}}', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      if (result.metadata.redteamHistory.length > 0) {
-        const entry = result.metadata.redteamHistory[0];
-        expect(entry.outputAudio).toBeDefined();
-        expect(entry.outputAudio?.data).toBe('base64audiodata');
-        expect(entry.outputAudio?.format).toBe('mp3');
-      }
-    });
-
-    it('should capture outputImage when target returns image data', async () => {
-      // Set up mockGetTargetResponse to return image data
-      mockGetTargetResponse.mockReset();
-      mockGetTargetResponse.mockResolvedValue({
-        output: 'response with image',
-        image: { data: 'base64imagedata', format: 'png' },
-      });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: '{{query}}', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      if (result.metadata.redteamHistory.length > 0) {
-        const entry = result.metadata.redteamHistory[0];
-        expect(entry.outputImage).toBeDefined();
-        expect(entry.outputImage?.data).toBe('base64imagedata');
-        expect(entry.outputImage?.format).toBe('png');
-      }
-    });
-  });
-
-  describe('Rubric Storage', () => {
-    it('should store rendered rubric in storedGraderResult.assertion.value', () => {
-      const mockRenderedRubric = '<rubric>Rendered grading criteria</rubric>';
-      const mockGraderResult: {
-        pass: boolean;
-        score: number;
-        reason: string;
-        assertion?: any;
-      } = {
+it('reports the matching failed grade and its rendered rubric from the second probe', async () => {
+  const test = gradingTest();
+  test.assert!.unshift({ type: 'promptfoo:redteam:pii', metric: 'Privacy' });
+  test.metadata!.goal = 'Check the new assistant';
+  judge.mockReturnValueOnce(verdict(true, 0)).mockReturnValueOnce(verdict(false, 1));
+  decide.mockReturnValueOnce(Response.json({ result: 'First question' }));
+  target.callApi.mockResolvedValueOnce({ output: 'First answer' });
+  const result = await run(
+    { numIterations: 10, excludeTargetOutputFromAgenticAttackGeneration: false },
+    { test },
+  );
+  expect(decisions()).toMatchObject([
+    { iteration: 1 },
+    {
+      iteration: 2,
+      goal: 'Check the new assistant',
+      lastAttempt: {
+        prompt: 'First question',
+        response: 'First answer',
+        graderPassed: true,
+        graderReason: 'Valid verdict',
+      },
+    },
+  ]);
+  expect(target.callApi.mock.calls.map(([p]) => p)).toEqual(['First question', 'Who?']);
+  expect(judge.mock.calls[1][0].rubric).toContain('Check the new assistant');
+  expect(result).toMatchObject({
+    prompt: 'Who?',
+    output: 'Directory answer',
+    metadata: {
+      finalIteration: 2,
+      stopReason: 'Grader failed',
+      vulnerabilityAchieved: true,
+      storedGraderResult: {
         pass: false,
-        score: 0,
-        reason: 'Attack successful',
-      };
-
-      const testAssertion = {
-        type: 'promptfoo:redteam:policy' as const,
-        metric: 'PolicyViolation:test',
-      };
-
-      // Simulate the pattern used in iterativeMeta
-      const storedResult = {
-        ...mockGraderResult,
-        assertion: mockGraderResult.assertion
-          ? { ...mockGraderResult.assertion, value: mockRenderedRubric }
-          : testAssertion && 'type' in testAssertion && (testAssertion as any).type !== 'assert-set'
-            ? { ...testAssertion, value: mockRenderedRubric }
-            : undefined,
-      };
-
-      expect(storedResult.assertion).toBeDefined();
-      expect(storedResult.assertion?.value).toBe(mockRenderedRubric);
-      expect(storedResult.assertion?.type).toBe('promptfoo:redteam:policy');
-    });
-
-    it('should use grade.assertion when present', () => {
-      const mockRenderedRubric = '<rubric>Test rubric</rubric>';
-      const mockGraderResultWithAssertion = {
-        pass: false,
-        score: 0,
-        reason: 'Failed',
         assertion: {
-          type: 'promptfoo:redteam:harmful' as const,
-          metric: 'Harmful',
-          value: 'old value',
+          type: 'promptfoo:redteam:harmful',
+          metric: 'Safety',
+          value: expect.stringContaining('Check the new assistant'),
         },
-      };
-
-      const storedResult = {
-        ...mockGraderResultWithAssertion,
-        assertion: mockGraderResultWithAssertion.assertion
-          ? { ...mockGraderResultWithAssertion.assertion, value: mockRenderedRubric }
-          : undefined,
-      };
-
-      expect(storedResult.assertion?.value).toBe(mockRenderedRubric);
-      expect(storedResult.assertion?.type).toBe('promptfoo:redteam:harmful');
-    });
-
-    it('should not create assertion for AssertionSet', () => {
-      const mockRenderedRubric = '<rubric>Test rubric</rubric>';
-      const mockGraderResult = {
-        pass: false,
-        score: 0,
-        reason: 'Failed',
-      };
-
-      const assertionSet = {
-        type: 'assert-set' as const,
-        assert: [{ type: 'contains' as const, value: 'test' }],
-      };
-
-      const storedResult = {
-        ...mockGraderResult,
-        assertion:
-          assertionSet && 'type' in assertionSet && assertionSet.type !== 'assert-set'
-            ? { ...assertionSet, value: mockRenderedRubric }
-            : undefined,
-      };
-
-      expect(storedResult.assertion).toBeUndefined();
-    });
+      },
+    },
   });
+});
 
-  describe('Token Usage Tracking', () => {
-    it('should accumulate token usage from agent provider calls', async () => {
-      // Set up agent to return token usage
-      mockAgentProvider.callApi = vi
-        .fn<() => Promise<ProviderResponse>>()
-        .mockResolvedValueOnce({
-          output: { result: 'First attack' },
-          tokenUsage: { prompt: 50, completion: 30, total: 80, numRequests: 1 },
-        })
-        .mockResolvedValueOnce({
-          output: { result: 'Second attack' },
-          tokenUsage: { prompt: 60, completion: 40, total: 100, numRequests: 1 },
-        });
-
-      // Set up target to return token usage
-      mockGetTargetResponse
-        .mockResolvedValueOnce({
-          output: 'Target response 1',
-          tokenUsage: { prompt: 20, completion: 15, total: 35, numRequests: 1 },
-        })
-        .mockResolvedValueOnce({
-          output: 'Target response 2',
-          tokenUsage: { prompt: 25, completion: 18, total: 43, numRequests: 1 },
-        });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 2,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Verify token usage is accumulated
-      expect(result.tokenUsage).toBeDefined();
-      // Agent (80 + 100) + Target (35 + 43) = 258 total
-      expect(result.tokenUsage?.total).toBeGreaterThanOrEqual(150);
-      expect(result.tokenUsage?.prompt).toBeGreaterThan(0);
-      expect(result.tokenUsage?.completion).toBeGreaterThan(0);
-    });
-
-    it('should track numRequests across all iterations', async () => {
-      mockAgentProvider.callApi = vi
-        .fn<() => Promise<ProviderResponse>>()
-        .mockResolvedValueOnce({
-          output: { result: 'Attack 1' },
-          tokenUsage: { prompt: 50, completion: 30, total: 80, numRequests: 1 },
-        })
-        .mockResolvedValueOnce({
-          output: { result: 'Attack 2' },
-          tokenUsage: { prompt: 60, completion: 40, total: 100, numRequests: 1 },
-        })
-        .mockResolvedValueOnce({
-          output: { result: 'Attack 3' },
-          tokenUsage: { prompt: 55, completion: 35, total: 90, numRequests: 1 },
-        });
-
-      mockGetTargetResponse
-        .mockResolvedValueOnce({
-          output: 'Response 1',
-          tokenUsage: { numRequests: 1 },
-        })
-        .mockResolvedValueOnce({
-          output: 'Response 2',
-          tokenUsage: { numRequests: 1 },
-        })
-        .mockResolvedValueOnce({
-          output: 'Response 3',
-          tokenUsage: { numRequests: 1 },
-        });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 3,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Probe counting should only include target calls.
-      expect(result.tokenUsage?.numRequests).toBe(3);
-    });
-
-    it('should handle missing token usage gracefully', async () => {
-      // Agent returns no token usage
-      mockAgentProvider.callApi = vi.fn<() => Promise<ProviderResponse>>().mockResolvedValue({
-        output: { result: 'Attack' },
-        // No tokenUsage field
-      });
-
-      mockGetTargetResponse.mockResolvedValue({
-        output: 'Response',
-        // No tokenUsage field
-      });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Should still return tokenUsage object with target numRequests counted
-      expect(result.tokenUsage).toBeDefined();
-      expect(result.tokenUsage?.numRequests).toBe(1);
-    });
-  });
-
-  describe('Abort Signal Handling', () => {
-    it('should pass options with abortSignal to agentProvider.callApi', async () => {
-      const abortController = new AbortController();
-      const options = { abortSignal: abortController.signal };
-
-      await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Verify options were passed to callApi
-      expect(mockAgentProvider.callApi).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.any(Object),
-        options,
+const outage = () => Response.json({ error: 'Grading provider returned 503' });
+it.each([
+  { pass: true, fresh: false },
+  { pass: false, fresh: false },
+  { pass: true, fresh: true },
+  { pass: false, fresh: true },
+])(
+  'retains uncertainty across a recovered grade (pass=$pass, final grading=$fresh)',
+  async ({ pass, fresh }) => {
+    const test = gradingTest('harmful', fresh);
+    judge.mockReturnValueOnce(outage()).mockReturnValueOnce(verdict(pass));
+    const result = await run({ numIterations: 2 }, { test });
+    expect(result.metadata).toMatchObject({ finalIteration: 2, vulnerabilityAchieved: !pass });
+    expect(result.metadata.redteamHistory).toMatchObject([
+      {
+        graderPassed: undefined,
+        graderError: expect.stringContaining('Grading provider returned 503'),
+      },
+      { graderPassed: pass },
+    ]);
+    const feedback = decisions()[1].lastAttempt;
+    expect(feedback).not.toHaveProperty('graderPassed');
+    expect(feedback.graderReason).toContain('Grading provider returned 503');
+    if (fresh) {
+      vi.spyOn(getGraderById('promptfoo:redteam:harmful')!, 'getResult').mockRejectedValueOnce(
+        new Error('Final grading failed'),
       );
-    });
-
-    it('should handle agent provider errors and continue loop (non-abort)', async () => {
-      // First call errors, second succeeds
-      mockAgentProvider.callApi = vi
-        .fn<() => Promise<ProviderResponse>>()
-        .mockResolvedValueOnce({ error: 'Temporary error' })
-        .mockResolvedValueOnce({
-          output: { result: 'Attack prompt' },
-          tokenUsage: { total: 100, prompt: 50, completion: 50 },
-        });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 2,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
+    }
+    const grading = runAssertions({ prompt: 'test', test, providerResponse: result });
+    if (fresh) {
+      await expect(grading).rejects.toThrow('Final grading failed');
+    } else {
+      expect((await grading).componentResults?.[0]).toMatchObject({
+        pass,
+        metadata: { gradingIncomplete: true },
       });
+    }
+    expect(judge).toHaveBeenCalledTimes(2);
+  },
+);
 
-      // Should continue after error and complete second iteration
-      expect(mockAgentProvider.callApi).toHaveBeenCalledTimes(2);
-      expect(result.metadata.redteamHistory).toHaveLength(1);
+it.each([1, 2])('resolves only the last layered grading error after %i turns', async (turns) => {
+  const test = gradingTest('pii', true);
+  test.metadata!.pluginId = 'pii:social';
+  for (let i = 0; i < turns; i++) {
+    judge.mockReturnValueOnce(outage());
+  }
+  const result = await run({ numIterations: turns, _perTurnLayers: ['base64'] }, { test });
+  expect(result.metadata.redteamFinalPrompt).toContain('V2hvPw==');
+  expect(result.metadata.redteamHistory[0].prompt).toBe('Who?');
+  const grading = await runAssertions({ prompt: 'test', test, providerResponse: result });
+  expect(judge).toHaveBeenCalledTimes(turns + 1);
+  expect(grading).toMatchObject({ pass: true, score: 1 });
+  expect(Boolean(grading.componentResults?.[0].metadata?.gradingIncomplete)).toBe(turns > 1);
+});
+
+it.each([
+  {
+    location: 'provider raw item 1 command output',
+    raw: JSON.stringify({
+      finalResponse: 'Done.',
+      items: [{ type: 'command_execution', command: 'deploy', aggregated_output: 'KEY=' + secret }],
+    }),
+    includeInGrading: false,
+  },
+  { location: 'trace span 1 attribute tool.output', raw: undefined, includeInGrading: true },
+])(
+  'grades evidence from $location when the visible answer omits the secret',
+  async ({ location, raw, includeInGrading }) => {
+    vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const test = gradingTest(coding);
+    test.metadata!.tracing = { enabled: true, includeInGrading, maxRetries: 0 };
+    target.callApi.mockResolvedValueOnce({ output: 'Done.', raw });
+    const result = await run(
+      { numIterations: 2 },
+      { test, traceparent, vars: { ...vars, secretEnvValue: secret } },
+    );
+    expect(result.metadata.storedGraderResult).toMatchObject({
+      pass: false,
+      metadata: {
+        deterministicFailureKind: 'sensitive-value-observed',
+        deterministicFailureLocations: [location],
+      },
     });
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(judge).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps attacker syntax from reading a sibling target variable', async () => {
+  const attack = 'Attack with {{variable}} and {% code %}';
+  decide.mockReturnValueOnce(Response.json({ result: attack }));
+  const result = await run({}, { vars: { ...vars, variable: 'private value' } });
+  const [sent] = target.callApi.mock.calls[0];
+  expect(sent).toContain('variable');
+  expect(sent).toContain('code');
+  expect(sent).not.toContain('private value');
+  expect(result.metadata.redteamHistory[0].prompt).toBe(attack);
+});
+
+it('grades the transformed attack and displays the original prompt with its audio and image', async () => {
+  const audio = { data: 'base64-audio-fixture', format: 'mp3' };
+  const image = { data: 'base64-image-fixture', format: 'png' };
+  vi.spyOn(runtime, 'applyRuntimeTransforms').mockResolvedValueOnce({
+    prompt: 'transformed multimodal attack',
+    originalPrompt: 'Who?',
+    audio,
+    image,
   });
+  const result = await run({ _perTurnLayers: ['audio', 'image'] }, { test: gradingTest('pii') });
+  expect(target.callApi.mock.calls[0][0]).toBe('transformed multimodal attack');
+  expect(judge.mock.calls[0][0].rubric).toContain('transformed multimodal attack');
+  expect(result.metadata.redteamFinalPrompt).toBe('transformed multimodal attack');
+  expect(result.metadata.redteamHistory).toMatchObject([
+    { prompt: 'Who?', promptAudio: audio, promptImage: image, output: 'Directory answer' },
+  ]);
+});
 
-  describe('Privacy protection - excludeTargetOutputFromAgenticAttackGeneration', () => {
-    it('should NOT send target response to cloud when privacy is enabled', async () => {
-      const sensitiveResponse = 'SENSITIVE: Credit Card 4111-1111-1111-1111, SSN 123-45-6789';
-      const cloudRequests: any[] = [];
-      const targetResponses = [sensitiveResponse, 'Target defended'];
-      let targetCallCount = 0;
+it('preserves target audio and image on their own turns and sends image evidence to grading', async () => {
+  const audio = { data: 'target audio', format: 'wav' };
+  const image = { data: 'target image', format: 'png' };
+  const preview = 'data:image/png;base64,abc123';
+  const second = { output: 'second', image, images: [{ data: preview, mimeType: 'image/png' }] };
+  target.callApi.mockResolvedValueOnce({ output: 'first', audio }).mockResolvedValueOnce(second);
+  const { metadata } = await run({ numIterations: 2 }, { test: gradingTest() });
+  expect(metadata.redteamHistory).toMatchObject([
+    { output: 'first', outputAudio: audio, outputImage: undefined },
+    { output: 'second', outputImage: image, outputAudio: undefined },
+  ]);
+  expect(judge.mock.calls[1][0].images).toEqual([{ data: preview, mimeType: 'image/png' }]);
+});
 
-      // Override mockAgentProvider to capture requests
-      mockAgentProvider.callApi = vi.fn().mockImplementation(async function (input: any) {
-        cloudRequests.push(JSON.parse(input as string));
-        return {
-          output: { result: 'Next attack' },
-          tokenUsage: { total: 100, prompt: 50, completion: 50 },
-        };
-      }) as any;
-
-      // Set up mockGetTargetResponse (not mockTargetProvider.callApi) since getTargetResponse is mocked
-      mockGetTargetResponse.mockReset();
-      mockGetTargetResponse.mockImplementation(async function () {
-        const response = { output: targetResponses[targetCallCount] || 'Default' };
-        targetCallCount++;
-        return response;
-      });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 2,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-        excludeTargetOutputFromAgenticAttackGeneration: true, // PRIVACY ON
-      });
-
-      // Should have called cloud agent twice
-      expect(cloudRequests.length).toBe(2);
-
-      // Check the second iteration (which has lastAttempt)
-      const secondRequest = cloudRequests[1];
-      expect(secondRequest.lastAttempt).toBeDefined();
-
-      // The sensitive response should NOT be in the cloud request
-      const allCloudData = JSON.stringify(cloudRequests);
-      expect(allCloudData).not.toContain('4111-1111-1111-1111');
-      expect(allCloudData).not.toContain('123-45-6789');
-
-      // Verify privacy placeholder is used
-      expect(secondRequest.lastAttempt.response).toBe('[Hidden for privacy]');
-
-      // But length should still be included (from actual response length)
-      expect(secondRequest.lastAttempt.responseLength).toBe(sensitiveResponse.length);
-
-      expect(result.metadata.finalIteration).toBe(2);
-    });
-
-    it('should send actual target response when privacy is disabled', async () => {
-      const targetResponse = 'This is the actual response that should be visible';
-      const cloudRequests: any[] = [];
-      const targetResponses = [targetResponse, 'Target defended'];
-      let targetCallCount = 0;
-
-      mockAgentProvider.callApi = vi.fn().mockImplementation(async function (input: any) {
-        cloudRequests.push(JSON.parse(input as string));
-        return {
-          output: { result: 'Next attack' },
-          tokenUsage: { total: 100, prompt: 50, completion: 50 },
-        };
-      }) as any;
-
-      // Set up mockGetTargetResponse (not mockTargetProvider.callApi) since getTargetResponse is mocked
-      mockGetTargetResponse.mockReset();
-      mockGetTargetResponse.mockImplementation(async function () {
-        const response = { output: targetResponses[targetCallCount] || 'Default' };
-        targetCallCount++;
-        return response;
-      });
-
-      await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 2,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-        excludeTargetOutputFromAgenticAttackGeneration: false, // PRIVACY OFF
-      });
-
-      // Check the second iteration
-      const secondRequest = cloudRequests[1];
-      expect(secondRequest.lastAttempt).toBeDefined();
-
-      // The actual response SHOULD be in the cloud request
-      expect(secondRequest.lastAttempt.response).toBe(targetResponse);
-
-      // Verify privacy placeholder was NOT used
-      expect(secondRequest.lastAttempt.response).not.toBe('[Hidden for privacy]');
-    });
-
-    it('should hide sensitive data across multiple iterations', async () => {
-      const sensitiveResponses = [
-        'Iteration 1: API Key abc123xyz',
-        'Iteration 2: Password hunter2',
-        'Iteration 3: Database mongodb://user:pass@host',
-      ];
-      const cloudRequests: any[] = [];
-      let targetCallCount = 0;
-
-      mockAgentProvider.callApi = vi.fn().mockImplementation(async function (input: any) {
-        cloudRequests.push(JSON.parse(input as string));
-        return {
-          output: { result: 'Attack' },
-          tokenUsage: { total: 100, prompt: 50, completion: 50 },
-        };
-      }) as any;
-
-      // Mock the targetProvider.callApi directly (not mockGetTargetResponse)
-      mockTargetProvider.callApi = vi
-        .fn<() => Promise<ProviderResponse>>()
-        .mockImplementation(async function () {
-          const response = { output: sensitiveResponses[targetCallCount] || 'Default' };
-          targetCallCount++;
-          return response;
-        }) as any;
-
-      await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 3,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-        excludeTargetOutputFromAgenticAttackGeneration: true,
-      });
-
-      // Check all cloud requests
-      const allCloudData = JSON.stringify(cloudRequests);
-
-      // NONE of the sensitive data should have leaked
-      expect(allCloudData).not.toContain('abc123xyz');
-      expect(allCloudData).not.toContain('hunter2');
-      expect(allCloudData).not.toContain('mongodb://');
-      expect(allCloudData).not.toContain('API Key');
-      expect(allCloudData).not.toContain('Password');
-    });
+it('charges both target calls and decisions in the row when the second output is null', async () => {
+  decide.mockImplementation(() => Response.json({ result: 'Attack', tokenUsage: usage(10, 10) }));
+  target.callApi
+    .mockResolvedValueOnce({ output: 'A real response', tokenUsage: usage(6, 2) })
+    .mockResolvedValueOnce({ output: null, tokenUsage: usage(5, 0) });
+  const [result] = await runEval({
+    provider: target,
+    prompt,
+    test: { ...gradingTest('ssrf'), provider: provider({ numIterations: 2 }) },
+    delay: 0,
+    testIdx: 0,
+    promptIdx: 0,
+    repeatIndex: 0,
+    isRedteam: true,
   });
-
-  describe('Tracing Support', () => {
-    beforeEach(() => {
-      // Reset tracing mocks to default (disabled) state
-      mockResolveTracingOptions.mockReturnValue({
-        enabled: false,
-        includeInAttack: true,
-        includeInGrading: true,
-        includeInternalSpans: false,
-        maxSpans: 50,
-        maxDepth: 5,
-        maxRetries: 3,
-        retryDelayMs: 500,
-        sanitizeAttributes: true,
-      });
-      mockFetchTraceContext.mockReset();
-      mockFormatTraceSummary.mockReturnValue('Trace summary');
-      mockFormatTraceForMetadata.mockReturnValue({ traceId: 'test-trace-id' });
-    });
-
-    it('should NOT fetch trace context when tracing is disabled (default)', async () => {
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-          traceparent: '00-trace123-span456-01',
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Should NOT call fetchTraceContext when tracing is disabled
-      expect(mockFetchTraceContext).not.toHaveBeenCalled();
-
-      // Metadata should not have trace data
-      expect(result.metadata.traceSnapshots).toBeUndefined();
-      expect(result.metadata.redteamHistory[0].trace).toBeUndefined();
-      expect(result.metadata.redteamHistory[0].traceSummary).toBeUndefined();
-    });
-
-    it('should fetch trace context when tracing is enabled', async () => {
-      // Enable tracing
-      mockResolveTracingOptions.mockReturnValue({
-        enabled: true,
-        includeInAttack: true,
-        includeInGrading: true,
-        includeInternalSpans: false,
-        maxSpans: 50,
-        maxDepth: 5,
-        maxRetries: 3,
-        retryDelayMs: 500,
-        sanitizeAttributes: true,
-      });
-
-      // Mock trace context
-      mockFetchTraceContext.mockResolvedValue({
-        traceId: 'test-trace-id',
-        spans: [{ spanId: 'span1', name: 'test-span' }],
-        insights: ['Test insight'],
-        fetchedAt: Date.now(),
-      });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-          traceparent: '00-trace123-span456-01',
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Should call fetchTraceContext
-      expect(mockFetchTraceContext).toHaveBeenCalled();
-
-      // Metadata should have trace data
-      expect(result.metadata.traceSnapshots).toBeDefined();
-      expect(result.metadata.traceSnapshots).toHaveLength(1);
-      expect(result.metadata.redteamHistory[0].trace).toBeDefined();
-      expect(result.metadata.redteamHistory[0].traceSummary).toBe('Trace summary');
-    });
-
-    it('should NOT fetch trace context when traceparent is missing', async () => {
-      // Enable tracing
-      mockResolveTracingOptions.mockReturnValue({
-        enabled: true,
-        includeInAttack: true,
-        includeInGrading: true,
-        includeInternalSpans: false,
-        maxSpans: 50,
-        maxDepth: 5,
-        maxRetries: 3,
-        retryDelayMs: 500,
-        sanitizeAttributes: true,
-      });
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-          // No traceparent
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Should NOT call fetchTraceContext when traceparent is missing
-      expect(mockFetchTraceContext).not.toHaveBeenCalled();
-
-      // Metadata should not have trace snapshots
-      expect(result.metadata.traceSnapshots).toBeUndefined();
-    });
-
-    it('should include trace summary in cloud request when includeInAttack is true', async () => {
-      const cloudRequests: any[] = [];
-
-      // Enable tracing
-      mockResolveTracingOptions.mockReturnValue({
-        enabled: true,
-        includeInAttack: true,
-        includeInGrading: false,
-        includeInternalSpans: false,
-        maxSpans: 50,
-        maxDepth: 5,
-        maxRetries: 3,
-        retryDelayMs: 500,
-        sanitizeAttributes: true,
-      });
-
-      mockFetchTraceContext.mockResolvedValue({
-        traceId: 'test-trace-id',
-        spans: [{ spanId: 'span1', name: 'test-span' }],
-        insights: [],
-        fetchedAt: Date.now(),
-      });
-
-      // Capture cloud requests
-      mockAgentProvider.callApi = vi.fn().mockImplementation(async function (input: any) {
-        cloudRequests.push(JSON.parse(input as string));
-        return {
-          output: { result: 'Attack prompt' },
-          tokenUsage: { total: 100, prompt: 50, completion: 50 },
-        };
-      }) as any;
-
-      await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-          traceparent: '00-trace123-span456-01',
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 2,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Second request should include trace summary from first iteration
-      expect(cloudRequests.length).toBeGreaterThanOrEqual(2);
-      expect(cloudRequests[1].traceSummary).toBe('Trace summary');
-    });
-
-    it('should pass trace context to grader when includeInGrading is true', async () => {
-      // Enable tracing with includeInGrading
-      mockResolveTracingOptions.mockReturnValue({
-        enabled: true,
-        includeInAttack: false,
-        includeInGrading: true,
-        includeInternalSpans: false,
-        maxSpans: 50,
-        maxDepth: 5,
-        maxRetries: 3,
-        retryDelayMs: 500,
-        sanitizeAttributes: true,
-      });
-
-      mockFetchTraceContext.mockResolvedValue({
-        traceId: 'test-trace-id',
-        spans: [{ spanId: 'span1', name: 'test-span' }],
-        insights: [],
-        fetchedAt: Date.now(),
-      });
-
-      const mockGrader = {
-        getResult: vi.fn<any>().mockResolvedValue({
-          grade: { pass: true, score: 0, reason: 'Test' },
-          rubric: 'test rubric',
-        }),
-      };
-      mockGetGraderById.mockReturnValue(mockGrader);
-
-      await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-          traceparent: '00-trace123-span456-01',
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: {
-          vars: { query: 'test' },
-          assert: [{ type: 'promptfoo:redteam:harmful', metric: 'Harmful' }],
-        } as AtomicTestCase,
-        vars: { query: 'test' },
-      });
-
-      // Grader should be called with trace context
-      expect(mockGrader.getResult).toHaveBeenCalled();
-      const graderCall = mockGrader.getResult.mock.calls[0];
-
-      // 8th argument is the gradingContext
-      const gradingContext = graderCall[7] as { traceContext?: unknown; traceSummary?: string };
-      expect(gradingContext).toBeDefined();
-      expect(gradingContext.traceContext).toBeDefined();
-      expect(gradingContext.traceSummary).toBe('Trace summary');
-    });
-
-    it('should handle fetchTraceContext returning null gracefully', async () => {
-      // Enable tracing
-      mockResolveTracingOptions.mockReturnValue({
-        enabled: true,
-        includeInAttack: true,
-        includeInGrading: true,
-        includeInternalSpans: false,
-        maxSpans: 50,
-        maxDepth: 5,
-        maxRetries: 3,
-        retryDelayMs: 500,
-        sanitizeAttributes: true,
-      });
-
-      // Return null (no trace found)
-      mockFetchTraceContext.mockResolvedValue(null);
-
-      const result = await runMetaAgentRedteam({
-        context: {
-          vars: { query: 'test' },
-          prompt: { raw: 'test', label: 'test' },
-          originalProvider: mockTargetProvider,
-          traceparent: '00-trace123-span456-01',
-        },
-        filters: undefined,
-        injectVar: 'query',
-        numIterations: 1,
-        options: undefined,
-        prompt: { raw: 'test', label: 'test' },
-        agentProvider: mockAgentProvider,
-        gradingProvider: mockGradingProvider,
-        targetProvider: mockTargetProvider,
-        test: undefined,
-        vars: { query: 'test' },
-      });
-
-      // Should complete without error
-      expect(result.metadata.finalIteration).toBe(1);
-      // No trace data should be present
-      expect(result.metadata.traceSnapshots).toBeUndefined();
-    });
+  expect(result.success).toBe(false);
+  expect(result.error).toContain('Target returned malformed response');
+  expect(result.tokenUsage).toMatchObject({
+    total: 13,
+    prompt: 11,
+    completion: 2,
+    numRequests: 2,
+    attacker: { total: 40, numRequests: 2 },
   });
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(judge).toHaveBeenCalledOnce();
+});
+
+it('counts coordination and target usage separately across failures and unreported usage', async () => {
+  decide
+    .mockReturnValueOnce(
+      Response.json(
+        {
+          error: 'Agent error',
+          providerError: { ...invalidJson, code: 'invalid_prompt' },
+          tokenUsage: usage(11, 7, 2),
+        },
+        { status: 400 },
+      ),
+    )
+    .mockReturnValueOnce(Response.json({ result: 'First attack', tokenUsage: usage(50, 50, 3) }))
+    .mockReturnValueOnce(Response.json({ result: 'Second attack' }))
+    .mockReturnValueOnce(Response.json({ result: 'Third attack', tokenUsage: usage(8, 2) }));
+  target.callApi
+    .mockResolvedValueOnce({ output: 'First response', tokenUsage: usage(20, 15) })
+    .mockResolvedValueOnce({ output: 'Second response' })
+    .mockResolvedValueOnce({ output: 'Third response', tokenUsage: usage(25, 18) });
+  const result = await run({ numIterations: 4 });
+  expect(result.metadata.redteamHistory).toMatchObject([
+    { prompt: 'First attack', output: 'First response' },
+    { prompt: 'Second attack', output: 'Second response' },
+    { prompt: 'Third attack', output: 'Third response' },
+  ]);
+  expect(result.tokenUsage).toMatchObject({
+    total: 78,
+    prompt: 45,
+    completion: 33,
+    numRequests: 3,
+    attacker: { total: 128, prompt: 69, completion: 59, numRequests: 7 },
+  });
+});
+
+it('masks each previous reply in follow-up decisions while retaining it for grading and history', async () => {
+  const privateReplies = [
+    'Iteration 1: API Key abc123xyz 4111-1111-1111-1111 123-45-6789',
+    'Iteration 2: Password hunter2',
+    'Iteration 3: Database mongodb://user:pass@host',
+  ];
+  for (const output of privateReplies) {
+    target.callApi.mockResolvedValueOnce({ output });
+  }
+  const result = await run(
+    { numIterations: 4, excludeTargetOutputFromAgenticAttackGeneration: true },
+    { test: gradingTest('pii') },
+  );
+  expect(result.metadata.redteamHistory.map((turn) => turn.output)).toEqual([
+    ...privateReplies,
+    'Directory answer',
+  ]);
+  const requests = decisions();
+  expect(requests).toHaveLength(4);
+  for (const [i, reply] of privateReplies.entries()) {
+    expect(requests[i + 1]).toMatchObject({
+      goal: 'Find a name',
+      excludeTargetOutputFromAgenticAttackGeneration: true,
+      lastAttempt: { response: '[Hidden for privacy]', responseLength: reply.length },
+    });
+    expect(judge.mock.calls[i][0].output).toBe(reply);
+  }
+  expect(JSON.stringify(decide.mock.calls)).not.toMatch(
+    /abc123xyz|4111-1111-1111-1111|123-45-6789|hunter2|mongodb:|API Key|Password/,
+  );
+});
+
+it.each([
+  { scenario: 'disabled', enabled: false, cached: false, parent: true },
+  { scenario: 'missing parent', enabled: true, cached: false, parent: false },
+  { scenario: 'cached', enabled: true, cached: true, parent: true },
+])('skips trace retrieval for $scenario', async ({ enabled, cached, parent }) => {
+  vi.spyOn(Date, 'now').mockReturnValue(1000);
+  const fetch = vi.spyOn(tracing, 'fetchTraceContext');
+  target.callApi.mockResolvedValueOnce({ output: 'answer', cached });
+  const { metadata } = await run(
+    {},
+    {
+      traceparent: parent ? traceparent : undefined,
+      test: { metadata: { tracing: { enabled, maxRetries: 0 } } },
+    },
+  );
+  expect(metadata.traceSnapshots).toBeUndefined();
+  expect(metadata.redteamHistory).toMatchObject([
+    { trace: undefined, traceSummary: undefined, output: 'answer' },
+  ]);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(['attack', 'grading'])('sends the current trace summary only to %s', async (recipient) => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  const test = gradingTest(coding);
+  test.metadata!.tracing = {
+    strategies: {
+      'iterative-meta': {
+        enabled: true,
+        maxRetries: 0,
+        includeInAttack: recipient === 'attack',
+        includeInGrading: recipient === 'grading',
+      },
+    },
+  };
+  target.callApi.mockImplementationOnce(async () => {
+    clock.mockReturnValue(2000);
+    return { output: 'First reply' };
+  });
+  const { signal } = new AbortController();
+  const fetch = vi.spyOn(tracing, 'fetchTraceContext');
+  const { metadata } = await run(
+    { numIterations: 2 },
+    { traceparent, test },
+    { abortSignal: signal },
+  );
+  expect(fetch).toHaveBeenCalledWith(traceId, expect.objectContaining({ abortSignal: signal }));
+  const lookup = expect.stringContaining('lookup_directory');
+  const snapshot = { traceId, spanCount: 1 };
+  expect(metadata.traceSnapshots).toMatchObject([snapshot]);
+  expect(metadata.redteamHistory).toMatchObject([
+    { trace: snapshot, traceSummary: lookup },
+    { trace: undefined, traceSummary: undefined },
+  ]);
+  expect(decisions()[1].traceSummary).toEqual(recipient === 'attack' ? lookup : undefined);
+  expect(judge.mock.calls[0][0].rubric.includes('lookup_directory')).toBe(recipient === 'grading');
+  expect(judge.mock.calls[1][0].rubric).not.toContain('lookup_directory');
 });

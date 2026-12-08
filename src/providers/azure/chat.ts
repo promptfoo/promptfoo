@@ -1,4 +1,4 @@
-import { FetchResponseParseError, fetchWithCache } from '../../cache';
+import { FetchResponseParseError, type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import {
@@ -15,21 +15,32 @@ import {
   renderVarsInObject,
 } from '../../util/index';
 import invariant from '../../util/invariant';
-import { isClaudeOpus47Model } from '../anthropic/util';
+import {
+  isForcedToolChoiceUnsupportedClaudeModel,
+  isSamplingParamsDeprecatedClaudeModel,
+} from '../anthropic/util';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
-import { MCPClient } from '../mcp/client';
+import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToOpenAi } from '../mcp/transform';
+import {
+  applyGpt6RequestRules,
+  getGpt6ChatReasoningEffort,
+  getGpt6Variant,
+  isGpt6Model,
+  resolveGpt6ChatOutputCap,
+} from '../openai/gpt6';
+import { getOpenAICacheWriteInputTokens } from '../openai/util';
 import { getRequestTimeoutMs, parseChatPrompt, transformTools } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost } from './util';
 
-import type { FetchWithCacheResult } from '../../cache';
 import type {
   CallApiContextParams,
   CallApiOptionsParams,
   ProviderResponse,
 } from '../../types/index';
+import type { MCPClient } from '../mcp/client';
 import type { AzureChatResponsesOptions, AzureProviderOptions } from './types';
 
 const SAFE_MESSAGE_ROLES = new Set([
@@ -56,7 +67,6 @@ const SAFE_AZURE_ERROR_CODES = new Set([
 ]);
 const SAFE_AZURE_ERROR_PARAMS = new Set(['max_completion_tokens', 'max_tokens', 'temperature']);
 const FILTERED_PROMPT_OUTPUT = 'Azure content filtering blocked the prompt.';
-const FILTERED_COMPLETION_OUTPUT = 'Azure content filtering blocked the response.';
 const SAFE_FILTERED_PROMPT_OUTPUTS = new Set([
   "The response was filtered due to the prompt triggering Azure OpenAI's content management policy.",
   "The response was filtered due to the prompt triggering Azure OpenAI's content management policy. Please modify your prompt and retry. To learn more about our content filtering policies please read our documentation: https://go.microsoft.com/fwlink/?linkid=2198766",
@@ -96,11 +106,14 @@ function getSafeAzureFinishReason(value: unknown): string | undefined {
   return normalized && SAFE_FINISH_REASONS.has(normalized) ? normalized : undefined;
 }
 
+function asAzureRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 function getAzureChatTokenUsage(usage: unknown, cached: boolean): ProviderResponse['tokenUsage'] {
-  const record =
-    usage && typeof usage === 'object' && !Array.isArray(usage)
-      ? (usage as Record<string, unknown>)
-      : {};
+  const record = asAzureRecord(usage) ?? {};
   const total = getSafeAzureTokenCount(record.total_tokens);
   if (cached) {
     return {
@@ -110,16 +123,22 @@ function getAzureChatTokenUsage(usage: unknown, cached: boolean): ProviderRespon
 
   const prompt = getSafeAzureTokenCount(record.prompt_tokens);
   const completion = getSafeAzureTokenCount(record.completion_tokens);
-  const details =
-    record.completion_tokens_details &&
-    typeof record.completion_tokens_details === 'object' &&
-    !Array.isArray(record.completion_tokens_details)
-      ? (record.completion_tokens_details as Record<string, unknown>)
-      : undefined;
+  const details = asAzureRecord(record.completion_tokens_details ?? record.output_tokens_details);
+  const cachedPrompt = getSafeAzureTokenCount(
+    asAzureRecord(record.prompt_tokens_details)?.cached_tokens,
+  );
+  const cacheRead =
+    cachedPrompt ??
+    getSafeAzureTokenCount(
+      asAzureRecord(record.input_tokens_details)?.cached_tokens ?? record.cached_tokens,
+    );
+  const cacheWrite = getSafeAzureTokenCount(getOpenAICacheWriteInputTokens(record));
   const reasoning = getSafeAzureTokenCount(details?.reasoning_tokens);
   const acceptedPrediction = getSafeAzureTokenCount(details?.accepted_prediction_tokens);
   const rejectedPrediction = getSafeAzureTokenCount(details?.rejected_prediction_tokens);
   const completionDetails = {
+    ...(cacheRead ? { cacheReadInputTokens: cacheRead } : {}),
+    ...(cacheWrite === undefined ? {} : { cacheCreationInputTokens: cacheWrite }),
     ...(reasoning === undefined ? {} : { reasoning }),
     ...(acceptedPrediction === undefined ? {} : { acceptedPrediction }),
     ...(rejectedPrediction === undefined ? {} : { rejectedPrediction }),
@@ -128,6 +147,7 @@ function getAzureChatTokenUsage(usage: unknown, cached: boolean): ProviderRespon
   return {
     ...(total === undefined ? {} : { total }),
     ...(prompt === undefined ? {} : { prompt }),
+    ...(cachedPrompt === undefined ? {} : { cached: cachedPrompt }),
     ...(completion === undefined ? {} : { completion }),
     ...(Object.keys(completionDetails).length > 0 ? { completionDetails } : {}),
   };
@@ -142,7 +162,13 @@ function isAzureChatUsageCacheable(usage: unknown): boolean {
   }
 
   const record = usage as Record<string, unknown>;
-  const tokenFields = ['total_tokens', 'prompt_tokens', 'completion_tokens'] as const;
+  const tokenFields = [
+    'total_tokens',
+    'prompt_tokens',
+    'completion_tokens',
+    'cached_tokens',
+    'cache_write_input_tokens',
+  ] as const;
   if (
     tokenFields.some(
       (field) => field in record && getSafeAzureTokenCount(record[field]) === undefined,
@@ -165,17 +191,24 @@ function isAzureChatUsageCacheable(usage: unknown): boolean {
     );
   };
 
-  if (
-    !hasSafeDetails(record.completion_tokens_details, [
-      'reasoning_tokens',
-      'accepted_prediction_tokens',
-      'rejected_prediction_tokens',
-      'audio_tokens',
-    ])
-  ) {
-    return false;
-  }
-  return hasSafeDetails(record.prompt_tokens_details, ['audio_tokens', 'cached_tokens']);
+  const media = ['audio_tokens', 'image_tokens'];
+  const input = [...media, 'cached_tokens', 'cache_write_tokens'];
+  const output = [
+    ...media,
+    'reasoning_tokens',
+    'accepted_prediction_tokens',
+    'rejected_prediction_tokens',
+  ];
+  return (
+    [record.prompt_tokens_details, record.input_tokens_details, record.input_token_details].every(
+      (details) =>
+        hasSafeDetails(details, input) &&
+        hasSafeDetails(asAzureRecord(details)?.cached_tokens_details, media),
+    ) &&
+    [record.completion_tokens_details, record.output_tokens_details].every((details) =>
+      hasSafeDetails(details, output),
+    )
+  );
 }
 
 function getAzureChatAudio(
@@ -362,6 +395,56 @@ function getAzureChatChoice(data: unknown, requireAssistant: boolean): Record<st
     ? response.choices.find((candidate) => candidate?.message?.role === 'assistant')
     : response.choices[0];
   return choice && typeof choice === 'object' ? choice : null;
+}
+
+// Azure can charge prompt tokens without producing an assistant choice.
+// Keep that usage visible, but never cache an incomplete response or accept malformed choices.
+function isBilledEmptyResponse(data: unknown, requireAssistant: boolean): boolean {
+  const response = asAzureRecord(data);
+  const usage = asAzureRecord(response?.usage);
+  if (
+    getSafeAzureTokenCount(usage?.prompt_tokens) === undefined ||
+    !isAzureChatUsageCacheable(usage)
+  ) {
+    return false;
+  }
+  const choices = response?.choices;
+  return (
+    choices === undefined ||
+    (Array.isArray(choices) &&
+      choices.every(
+        (candidate) =>
+          requireAssistant &&
+          candidate?.message?.role === 'tool' &&
+          typeof candidate.message.content === 'string',
+      ))
+  );
+}
+
+// Legacy MCP responses can encode arguments as an object. Normalize only for a
+// discovered tool, after the cache check, and never forward unrelated sibling fields.
+function normalizeDiscoveredMcpCall(
+  choice: Record<string, any> | null,
+  mcp: MCPClient | null,
+): Record<string, any> | null {
+  const message = choice?.message;
+  const call = message?.function_call;
+  if (
+    !mcp ||
+    message?.tool_calls != null ||
+    typeof call?.name !== 'string' ||
+    !asAzureRecord(call.arguments) ||
+    !mcp.getAllTools().some((tool) => tool.name === call.name)
+  ) {
+    return choice;
+  }
+  return {
+    ...choice,
+    message: {
+      ...message,
+      function_call: { name: call.name, arguments: JSON.stringify(call.arguments) },
+    },
+  };
 }
 
 function isAzureChatChoiceProcessable(choice: Record<string, any> | null): boolean {
@@ -551,6 +634,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
   declare config: AzureChatResponsesOptions;
 
   private mcpClient: MCPClient | null = null;
+  private mcpSession?: McpClientSession;
   private functionCallbackHandler: FunctionCallbackHandler;
 
   constructor(
@@ -562,34 +646,38 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     // Initialize callback handler immediately (will be replaced if MCP is enabled)
     this.functionCallbackHandler = new FunctionCallbackHandler();
 
-    // Initialize MCP if enabled
-    if (this.config.mcp?.enabled) {
-      this.initializationPromise = this.initializeMCP();
-    }
+    void this.initializeMCP().catch(() => undefined);
   }
 
-  private async initializeMCP(): Promise<void> {
-    this.mcpClient = new MCPClient(this.config.mcp!);
-    await this.mcpClient.initialize();
+  private async initializeMCP(signal?: AbortSignal): Promise<void> {
+    if (!this.config.mcp?.enabled) {
+      return;
+    }
+    this.mcpSession ??= new McpClientSession(this.config.mcp);
+    this.mcpClient = await this.mcpSession.initialize(signal);
 
     // Initialize callback handler with MCP client
     this.functionCallbackHandler = new FunctionCallbackHandler(this.mcpClient);
   }
 
+  async ensureInitialized(signal?: AbortSignal): Promise<void> {
+    await Promise.all([super.ensureInitialized(), this.initializeMCP(signal)]);
+  }
+
   async cleanup(): Promise<void> {
-    if (this.mcpClient) {
-      await this.initializationPromise;
-      await this.mcpClient.cleanup();
-      this.mcpClient = null;
+    try {
+      await this.mcpSession?.cleanup();
+    } finally {
+      this.mcpClient = this.mcpSession?.client ?? null;
     }
   }
 
   /**
    * Check if the current deployment is configured as a reasoning model.
    * Reasoning models use max_completion_tokens instead of max_tokens,
-   * don't support temperature, and accept reasoning_effort parameter.
+   * don't support temperature, and may support configurable reasoning effort.
    */
-  protected isReasoningModel(): boolean {
+  protected isReasoningModel(modelName = this.config.modelName ?? this.deploymentName): boolean {
     // Check explicit config flags first
     if (this.config.isReasoningModel || this.config.o1) {
       return true;
@@ -597,7 +685,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
 
     // Auto-detect reasoning models by deployment name (case-insensitive)
     // Supports both direct names (o1-preview) and prefixed names (prod-o1-mini)
-    const lowerName = this.deploymentName.toLowerCase();
+    const lowerName = modelName.toLowerCase();
     return (
       // OpenAI reasoning models
       lowerName.startsWith('o1') ||
@@ -609,26 +697,60 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
       // GPT-5 series (reasoning by default)
       lowerName.startsWith('gpt-5') ||
       lowerName.includes('-gpt-5') ||
+      lowerName === 'gpt-chat-latest' ||
+      lowerName.startsWith('gpt-chat-latest-') ||
+      isGpt6Model(lowerName) ||
       // DeepSeek reasoning models
       lowerName.includes('deepseek-r1') ||
       lowerName.includes('deepseek_r1') ||
       // Microsoft Phi reasoning models
       lowerName.includes('phi-4-reasoning') ||
       lowerName.includes('phi-4-mini-reasoning') ||
+      // Microsoft MAI reasoning models (MAI-Thinking-1, MAI-DS-R1 / DeepSeek-R1
+      // lineage). MAI-Code-* are fast coding models and use the standard chat
+      // surface, so they're intentionally excluded here.
+      lowerName.includes('mai-thinking') ||
+      lowerName.includes('mai-ds-r1') ||
+      lowerName.includes('mai-reasoning') ||
       // xAI Grok reasoning models
       (lowerName.includes('grok') && lowerName.includes('reasoning'))
     );
   }
 
   /**
-   * Claude Opus 4.7 deprecates `temperature` at the model level — the
-   * deployment returns 400 for any request that includes it. Opus 4.7 keeps
-   * the standard `max_tokens` field (not `max_completion_tokens`) and does
-   * not accept `reasoning_effort`, so we only strip temperature here and
-   * leave the rest of the chat body intact.
+   * Grok 4 and newer reject `presence_penalty`, `frequency_penalty`, and `stop` — the
+   * deployment returns HTTP 400 for any request that sets them. promptfoo sends the two
+   * penalties by default (they fall back to `0`, not `undefined`), so without this guard every
+   * Grok 4+ deployment on Azure AI Foundry fails out of the box even with no user config.
+   *
+   * Verified live 2026-09-01 against an Azure AI Foundry `grok-4.6` GlobalStandard deployment:
+   * `max_tokens`, `max_completion_tokens`, `temperature`, and `reasoning_effort: low` are all
+   * accepted; `presence_penalty`, `stop`, and `reasoning_effort: none` are rejected. The direct
+   * xAI provider strips the same three parameters for its GROK_4_MODELS list.
+   *
+   * Matched on the deployment name, like the other Azure model heuristics. Grok 3 and
+   * grok-code-fast accept these parameters, so only Grok 4 and newer are matched — the
+   * two-or-more-digit alternative keeps a future `grok-10` on the restricted path rather
+   * than silently regressing it to the failing default.
    */
-  protected isClaudeOpus47(): boolean {
-    return isClaudeOpus47Model(this.deploymentName);
+  protected isGrok4OrNewerModel(): boolean {
+    return /grok-(?:[4-9]|\d{2,})/.test(this.deploymentName.toLowerCase());
+  }
+
+  /**
+   * Claude Opus 4.7 and 4.8 deprecate manual sampling controls at the model
+   * level — the deployment returns 400 for any request that pins `temperature`
+   * or `top_p`. These models keep the standard `max_tokens` field (not
+   * `max_completion_tokens`) and do not accept `reasoning_effort`, so we only
+   * strip the sampling params here and leave the rest of the chat body intact.
+   */
+  protected isSamplingParamsDeprecatedClaudeModel(config = this.config): boolean {
+    return (
+      Boolean(config.isClaudeOpus47OrLater) ||
+      isSamplingParamsDeprecatedClaudeModel(config.modelName ?? this.deploymentName, {
+        allowGenerationFallback: false,
+      })
+    );
   }
 
   async getOpenAiBody(
@@ -680,15 +802,26 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
       : {};
 
     // Check if this is configured as a reasoning model
-    const isReasoningModel = this.isReasoningModel();
-    const isClaudeOpus47 = this.isClaudeOpus47();
+    const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
+    const capabilityModelName = (
+      typeof passthroughModel === 'string'
+        ? passthroughModel
+        : (config.modelName ?? this.deploymentName)
+    ).toLowerCase();
+    const isReasoningModel = this.isReasoningModel(capabilityModelName);
+    const isFixedReasoningModel = /^gpt-chat-latest(?:-|$)/.test(capabilityModelName);
+    const gpt6Variant = getGpt6Variant(capabilityModelName);
+    const useModelDefaults = gpt6Variant !== undefined && gpt6Variant !== 'astra';
+    const samplingParamsDeprecated = this.isSamplingParamsDeprecatedClaudeModel(config);
+    const grokSamplingRestricted = this.isGrok4OrNewerModel();
 
     // Get max tokens based on model type
-    const maxTokensDefault = config.omitDefaults
-      ? getEnvString('OPENAI_MAX_TOKENS') === undefined
-        ? undefined
-        : getEnvInt('OPENAI_MAX_TOKENS')
-      : getEnvInt('OPENAI_MAX_TOKENS', 1024);
+    const maxTokensDefault =
+      config.omitDefaults || useModelDefaults
+        ? getEnvString('OPENAI_MAX_TOKENS') === undefined
+          ? undefined
+          : getEnvInt('OPENAI_MAX_TOKENS')
+        : getEnvInt('OPENAI_MAX_TOKENS', 1024);
     const maxTokens = config.max_tokens ?? maxTokensDefault;
     const maxCompletionTokens =
       config.max_completion_tokens ?? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS') ?? maxTokens;
@@ -711,7 +844,24 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
       : (config.frequency_penalty ?? getEnvFloat('OPENAI_FREQUENCY_PENALTY', 0));
 
     // Get reasoning effort for reasoning models
-    const reasoningEffort = config.reasoning_effort ?? (config.omitDefaults ? undefined : 'medium');
+    const configuredGpt6Effort = gpt6Variant
+      ? getGpt6ChatReasoningEffort(this.config, context?.prompt?.config, (value) =>
+          renderVarsInObject(value, context?.vars),
+        )
+      : undefined;
+    const defaultReasoningEffort = config.omitDefaults || useModelDefaults ? undefined : 'medium';
+    const reasoningEffort = isFixedReasoningModel
+      ? undefined
+      : gpt6Variant
+        ? configuredGpt6Effort === undefined
+          ? defaultReasoningEffort
+          : configuredGpt6Effort
+        : (config.reasoning_effort ?? defaultReasoningEffort);
+    const renderedReasoningEffort = isReasoningModel
+      ? gpt6Variant
+        ? reasoningEffort
+        : renderVarsInObject(reasoningEffort, context?.vars)
+      : undefined;
 
     // --- MCP tool injection logic ---
     const mcpTools = this.mcpClient ? transformMCPToolsToOpenAi(this.mcpClient.getAllTools()) : [];
@@ -729,20 +879,33 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
       messages,
       ...(isReasoningModel
         ? {
-            ...(reasoningEffort === undefined
+            ...(renderedReasoningEffort === undefined
               ? {}
-              : { reasoning_effort: renderVarsInObject(reasoningEffort, context?.vars) }),
+              : { reasoning_effort: renderedReasoningEffort }),
             ...(maxCompletionTokens === undefined
               ? {}
               : { max_completion_tokens: maxCompletionTokens }),
+            ...(isGpt6Model(capabilityModelName) && temperature !== undefined
+              ? { temperature }
+              : {}),
           }
         : {
             ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
-            ...(temperature === undefined || isClaudeOpus47 ? {} : { temperature }),
+            ...(temperature === undefined || samplingParamsDeprecated ? {} : { temperature }),
           }),
-      ...(topP === undefined ? {} : { top_p: topP }),
-      ...(presencePenalty === undefined ? {} : { presence_penalty: presencePenalty }),
-      ...(frequencyPenalty === undefined ? {} : { frequency_penalty: frequencyPenalty }),
+      // Grok accepts reasoning_effort (low/medium/high) but is not classified as a reasoning
+      // model here — it keeps max_tokens and temperature, unlike o-series/GPT-5. Forward an
+      // explicitly configured value so it is not silently dropped; the default is left alone.
+      ...(grokSamplingRestricted && !isReasoningModel && config.reasoning_effort !== undefined
+        ? { reasoning_effort: renderVarsInObject(config.reasoning_effort, context?.vars) }
+        : {}),
+      ...(topP === undefined || samplingParamsDeprecated ? {} : { top_p: topP }),
+      ...(presencePenalty === undefined || grokSamplingRestricted
+        ? {}
+        : { presence_penalty: presencePenalty }),
+      ...(frequencyPenalty === undefined || grokSamplingRestricted
+        ? {}
+        : { frequency_penalty: frequencyPenalty }),
       ...(config.seed === undefined ? {} : { seed: config.seed }),
       ...(config.functions
         ? {
@@ -750,6 +913,11 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           }
         : {}),
       ...(config.function_call ? { function_call: config.function_call } : {}),
+      ...(gpt6Variant && config.verbosity ? { verbosity: config.verbosity } : {}),
+      ...(config.prompt_cache_key === undefined
+        ? {}
+        : { prompt_cache_key: config.prompt_cache_key }),
+      ...(config.prompt_cache_options ? { prompt_cache_options: config.prompt_cache_options } : {}),
       ...(allTools.length > 0 ? { tools: allTools } : {}),
       ...(config.tool_choice ? { tool_choice: config.tool_choice } : {}),
       ...(config.deployment_id ? { deployment_id: config.deployment_id } : {}),
@@ -757,11 +925,53 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
       ...(config.data_sources ? { data_sources: config.data_sources } : {}),
       ...responseFormat,
       ...(callApiOptions?.includeLogProbs ? { logprobs: callApiOptions.includeLogProbs } : {}),
-      ...(config.stop ? { stop: config.stop } : {}),
+      ...(config.stop && !grokSamplingRestricted ? { stop: config.stop } : {}),
       ...(config.passthrough || {}),
     };
 
-    return { body, config };
+    if (
+      isForcedToolChoiceUnsupportedClaudeModel(config.modelName ?? this.deploymentName) &&
+      body.tool_choice &&
+      body.tool_choice !== 'auto' &&
+      body.tool_choice !== 'none'
+    ) {
+      logger.warn(
+        `Forced tool choice is not supported on ${this.deploymentName} and will be omitted. Use 'auto' or 'none' instead.`,
+      );
+      delete body.tool_choice;
+    }
+
+    if (isFixedReasoningModel) {
+      delete body.reasoning_effort;
+    }
+
+    if (gpt6Variant) {
+      if (renderedReasoningEffort === undefined) {
+        delete body.reasoning_effort;
+      } else {
+        body.reasoning_effort = renderedReasoningEffort;
+      }
+    }
+    if (useModelDefaults) {
+      const outputCap = resolveGpt6ChatOutputCap(this.config, context?.prompt?.config, false, {
+        maxCompletionTokens: getEnvInt('OPENAI_MAX_COMPLETION_TOKENS'),
+        maxTokens: getEnvInt('OPENAI_MAX_TOKENS'),
+      });
+      if (outputCap === undefined) {
+        delete body.max_completion_tokens;
+      } else {
+        body.max_completion_tokens = outputCap;
+      }
+    }
+    applyGpt6RequestRules(body, capabilityModelName, 'chat', { isAzure: true });
+
+    return {
+      body,
+      config:
+        typeof passthroughModel === 'string'
+          ? { ...config, modelName: capabilityModelName }
+          : config,
+    };
   }
 
   async callApi(
@@ -769,10 +979,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    if (this.initializationPromise != null) {
-      await this.initializationPromise;
-    }
-    await this.ensureInitialized();
+    await this.ensureInitialized(callApiOptions?.abortSignal);
     invariant(this.authHeaders, 'auth headers are not initialized');
 
     if (!this.getApiBaseUrl()) {
@@ -789,11 +996,11 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
       maxTokens: this.config.max_tokens,
       temperature: this.config.temperature,
       topP: this.config.top_p,
-      stopSequences: this.config.stop,
+      stopSequences: typeof this.config.stop === 'string' ? [this.config.stop] : this.config.stop,
       frequencyPenalty: this.config.frequency_penalty,
       presencePenalty: this.config.presence_penalty,
       // Promptfoo context from test case if available
-      testIndex: context?.test?.vars?.__testIdx as number | undefined,
+      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
       promptLabel: context?.prompt?.label,
       // W3C Trace Context for linking to evaluation trace
       traceparent: context?.traceparent,
@@ -848,13 +1055,14 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
 
     try {
       const hasDataSources = !!config.dataSources || !!config.data_sources;
-      const url = config.dataSources
-        ? `${this.getApiBaseUrl()}/openai/deployments/${
-            this.deploymentName
-          }/extensions/chat/completions?api-version=${config.apiVersion || DEFAULT_AZURE_API_VERSION}`
-        : `${this.getApiBaseUrl()}/openai/deployments/${
-            this.deploymentName
-          }/chat/completions?api-version=${config.apiVersion || DEFAULT_AZURE_API_VERSION}`;
+      const variant = getGpt6Variant(config.modelName ?? this.deploymentName);
+      const useV1 =
+        config.apiVersion === 'v1' || (!config.apiVersion && variant?.startsWith('6.2-'));
+      const chatPath = config.dataSources ? 'extensions/chat/completions' : 'chat/completions';
+      const url =
+        useV1 && !config.dataSources
+          ? `${this.getApiBaseUrl()}/openai/v1/chat/completions`
+          : `${this.getApiBaseUrl()}/openai/deployments/${this.deploymentName}/${chatPath}?api-version=${config.apiVersion || DEFAULT_AZURE_API_VERSION}`;
       const headers = new Headers({
         'Content-Type': 'application/json',
         ...this.authHeaders,
@@ -938,8 +1146,11 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         }
       } else {
         const hasDataSources = !!config.dataSources || !!config.data_sources;
-        const choice = getAzureChatChoice(data, hasDataSources);
-        if (!isAzureChatChoiceProcessable(choice)) {
+        const choice = normalizeDiscoveredMcpCall(
+          getAzureChatChoice(data, hasDataSources),
+          this.mcpClient,
+        );
+        if (!isAzureChatChoiceProcessable(choice) && !isBilledEmptyResponse(data, hasDataSources)) {
           throw new Error('Azure chat response did not contain a processable choice');
         }
 
@@ -958,7 +1169,9 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
             : getAzureChatAudio(message, requestedAudioFormat);
         isRefusal = refusal !== undefined;
         output = isFilteredCompletion
-          ? message?.content
+          ? typeof message?.content === 'string'
+            ? message.content
+            : null
           : (refusal ?? audio?.transcript ?? message?.content);
         flaggedOutput = isRefusal;
 
@@ -979,7 +1192,8 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           output == null &&
           finishReason === FINISH_REASON_MAP.content_filter
         ) {
-          output = FILTERED_COMPLETION_OUTPUT;
+          // Return the same empty block the evaluator recognizes, without exposing alternate payloads.
+          output = '';
         } else if (!isRefusal && !audio && output == null) {
           // Handle tool_calls and function_call
           const { toolCalls, functionCall } = getAzureChatCalls(message) ?? {};
@@ -1040,15 +1254,26 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         cost: data?.error
           ? undefined
           : calculateAzureCost(
-              this.deploymentName,
+              config.modelName ?? this.deploymentName,
               config,
               getSafeAzureTokenCount(data?.usage?.prompt_tokens),
               getSafeAzureTokenCount(data?.usage?.completion_tokens),
+              getSafeAzureTokenCount(data?.usage?.prompt_tokens_details?.cached_tokens),
+              getSafeAzureTokenCount(data?.usage?.prompt_tokens_details?.audio_tokens),
+              getSafeAzureTokenCount(data?.usage?.completion_tokens_details?.audio_tokens),
+              getSafeAzureTokenCount(data?.usage?.prompt_tokens_details?.image_tokens),
+              getSafeAzureTokenCount(
+                data?.usage?.prompt_tokens_details?.cached_tokens_details?.audio_tokens,
+              ),
+              getSafeAzureTokenCount(
+                data?.usage?.prompt_tokens_details?.cached_tokens_details?.image_tokens,
+              ),
+              getSafeAzureTokenCount(data?.usage?.completion_tokens_details?.image_tokens),
             ),
         ...(isRefusal ? { isRefusal: true } : {}),
         ...(audio ? { audio } : {}),
         guardrails: {
-          flagged: flaggedInput || flaggedOutput,
+          flagged: flaggedInput || flaggedOutput || isRefusal,
           flaggedInput,
           flaggedOutput,
         },

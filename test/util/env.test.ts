@@ -1,176 +1,120 @@
-import * as fs from 'fs';
+import fs from 'node:fs';
+import path from 'node:path';
 
-import dotenv from 'dotenv';
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import {
+  getConfigDirectoryPath,
+  refreshConfigDirectoryPathFromEnv,
+} from '../../src/util/config/manage';
 import { setupEnv } from '../../src/util/env';
-import { mockProcessEnv } from './utils';
+import { createTempDir, removeTempDir } from './utils';
 
-vi.mock('fs', async () => {
-  const actual = await vi.importActual<typeof import('fs')>('fs');
-  return {
-    ...actual,
-    existsSync: vi.fn(),
-  };
+vi.mock('../../src/util/envFile', async (importOriginal) => importOriginal());
+let dir: string;
+const key = 'PROMPTFOO_ENV_TEST_VALUE';
+beforeEach(() => {
+  dir = createTempDir();
+  vi.stubEnv(key, undefined);
+  vi.stubEnv('DOTENV_PATH', undefined);
+  vi.spyOn(process, 'cwd').mockReturnValue(dir);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  refreshConfigDirectoryPathFromEnv();
+  removeTempDir(dir);
+});
+function file(name: string, content: string, encoding: BufferEncoding = 'utf8') {
+  const filename = path.join(dir, name);
+  fs.writeFileSync(filename, content, encoding);
+  return filename;
+}
+
+it.each([undefined, ' , ', [], ['', '  ']].map((paths) => ({ paths })))(
+  'uses the implicit file for an empty selection $paths',
+  ({ paths }) => {
+    file('.env', key + '=implicit\nPRESERVE_ME=file');
+    vi.stubEnv('PRESERVE_ME', 'host');
+    setupEnv(paths);
+    expect(process.env[key]).toBe('implicit');
+    expect(process.env.PRESERVE_ME).toBe('host');
+  },
+);
+
+it.each(['DOTENV_', 'DOTENV_CONFIG_'])(
+  'inherits %s settings for an implicit file but replaces values from an explicit file',
+  (prefix) => {
+    const implicit = file('implicit', key + '=café', 'latin1');
+    vi.stubEnv(prefix + 'PATH', implicit);
+    vi.stubEnv(prefix + 'ENCODING', 'latin1');
+    vi.stubEnv(prefix + 'OVERRIDE', 'yes');
+    vi.stubEnv(key, 'host');
+    setupEnv(undefined);
+    expect(process.env[key]).toBe('café');
+    vi.stubEnv(prefix + 'OVERRIDE', 'false');
+    setupEnv(' ' + file('explicit', key + '=explicit') + ' ');
+    expect(process.env[key]).toBe('explicit');
+  },
+);
+
+it.each([true, false])(
+  'retains host values outside the isolated implicit environment (override=%s)',
+  (override) => {
+    vi.stubEnv(key, 'host');
+    vi.stubEnv('DOTENV_OVERRIDE', String(override));
+    file('.env', key + '=hidden\nLOCAL=loaded\nEMPTY=file\nMISSING=file');
+    const env = { EMPTY: '', MISSING: undefined };
+    setupEnv(undefined, { processEnv: env });
+    expect(env).toStrictEqual(
+      override
+        ? { LOCAL: 'loaded', EMPTY: 'file', MISSING: 'file' }
+        : { LOCAL: 'loaded', EMPTY: '', MISSING: undefined },
+    );
+    expect(process.env[key]).toBe('host');
+    expect(process.env.LOCAL).toBeUndefined();
+  },
+);
+
+it('applies trimmed, mixed and repeated paths in order to the selected destination', () => {
+  vi.stubEnv(key, 'host');
+  const first = file('first', key + '=first\nOTHER=first');
+  const middle = file('middle', key + '=middle\nMIDDLE=yes');
+  const last = file('last', key + '=');
+  const env = { [key]: 'saved' };
+  setupEnv([' ' + first + ', ' + middle + ', ', first], { processEnv: env });
+  expect(env).toEqual({ [key]: 'first', MIDDLE: 'yes', OTHER: 'first' });
+  setupEnv(first + ',' + last, { processEnv: env });
+  expect(env[key]).toBe('');
+  expect(process.env[key]).toBe('host');
 });
 
-describe('setupEnv', () => {
-  let originalEnv: typeof process.env;
-  let dotenvConfigSpy: MockInstance<
-    (options?: dotenv.DotenvConfigOptions) => dotenv.DotenvConfigOutput
-  >;
+it('validates every explicit file before mutating the destination', () => {
+  const found = file('found', key + '=loaded');
+  const missing = path.join(dir, 'missing');
+  expect(() => setupEnv([found, missing])).toThrow('Environment file not found: ' + missing);
+  expect(process.env[key]).toBeUndefined();
+  const env = { [key]: 'original' };
+  expect(() => setupEnv([found, missing], { processEnv: env })).toThrow(missing);
+  expect(env[key]).toBe('original');
+  setupEnv([dir, found]);
+  expect(process.env[key]).toBe('loaded');
+});
 
-  beforeEach(() => {
-    originalEnv = { ...process.env };
-    // Ensure NODE_ENV is not set at the start of each test
-    mockProcessEnv({ NODE_ENV: undefined });
-    // Spy on dotenv.config to verify it's called with the right parameters
-    dotenvConfigSpy = vi.spyOn(dotenv, 'config').mockImplementation(() => ({ parsed: {} }));
-    // Mock file existence check - default to true for backward compat with existing tests
-    vi.mocked(fs.existsSync).mockReturnValue(true);
+it('refreshes the config directory from the host during early loading and holds it across later file changes', () => {
+  vi.stubEnv('PROMPTFOO_CONFIG_DIR', 'initial');
+  setupEnv(undefined, { refreshConfigDirectory: true });
+  expect(getConfigDirectoryPath()).toBe('initial');
+  setupEnv(file('early', 'PROMPTFOO_CONFIG_DIR=early'), { refreshConfigDirectory: true });
+  expect(getConfigDirectoryPath()).toBe('early');
+  setupEnv(file('later', 'PROMPTFOO_CONFIG_DIR=later'));
+  expect(process.env.PROMPTFOO_CONFIG_DIR).toBe('later');
+  expect(getConfigDirectoryPath()).toBe('early');
+  const processEnv = {};
+  setupEnv(file('isolated', 'PROMPTFOO_CONFIG_DIR=isolated'), {
+    processEnv,
+    refreshConfigDirectory: true,
   });
-
-  afterEach(() => {
-    mockProcessEnv(originalEnv, { clear: true });
-    vi.resetAllMocks();
-  });
-
-  it('should call dotenv.config with quiet=true when envPath is undefined', async () => {
-    setupEnv(undefined);
-
-    expect(dotenvConfigSpy).toHaveBeenCalledTimes(1);
-    expect(dotenvConfigSpy).toHaveBeenCalledWith({ quiet: true });
-  });
-
-  it('should call dotenv.config with path, override=true, and quiet=true when envPath is specified', async () => {
-    const testEnvPath = '.env.test';
-
-    setupEnv(testEnvPath);
-
-    expect(dotenvConfigSpy).toHaveBeenCalledTimes(1);
-    expect(dotenvConfigSpy).toHaveBeenCalledWith({
-      path: testEnvPath,
-      override: true,
-      quiet: true,
-    });
-  });
-
-  it('should load environment variables with override when specified env file has conflicting values', async () => {
-    // Mock dotenv.config to simulate loading variables
-    dotenvConfigSpy.mockImplementation((options?: dotenv.DotenvConfigOptions) => {
-      if (options?.path === '.env.production') {
-        if (options.override) {
-          mockProcessEnv({ NODE_ENV: 'production' });
-        } else if (!process.env.NODE_ENV) {
-          mockProcessEnv({ NODE_ENV: 'production' });
-        }
-      } else {
-        // Default .env file
-        if (!process.env.NODE_ENV) {
-          mockProcessEnv({ NODE_ENV: 'development' });
-        }
-      }
-      return { parsed: {} };
-    });
-
-    // First load the default .env (setting NODE_ENV to 'development')
-    setupEnv(undefined);
-    expect(process.env.NODE_ENV).toBe('development');
-
-    // Then load .env.production with override (should change NODE_ENV to 'production')
-    setupEnv('.env.production');
-    expect(process.env.NODE_ENV).toBe('production');
-  });
-
-  describe('multi-file support', () => {
-    it('should call dotenv.config with array of paths when multiple files specified', () => {
-      const paths = ['.env', '.env.local'];
-
-      setupEnv(paths);
-
-      expect(dotenvConfigSpy).toHaveBeenCalledTimes(1);
-      expect(dotenvConfigSpy).toHaveBeenCalledWith({
-        path: paths,
-        override: true,
-        quiet: true,
-      });
-    });
-
-    it('should call dotenv.config with single path (not array) when one file specified as array', () => {
-      const paths = ['.env'];
-
-      setupEnv(paths);
-
-      expect(dotenvConfigSpy).toHaveBeenCalledTimes(1);
-      expect(dotenvConfigSpy).toHaveBeenCalledWith({
-        path: '.env',
-        override: true,
-        quiet: true,
-      });
-    });
-
-    it('should throw error when specified file does not exist', () => {
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-
-      expect(() => setupEnv('.env.missing')).toThrow('Environment file not found: .env.missing');
-    });
-
-    it('should throw error when any file in array does not exist', () => {
-      vi.mocked(fs.existsSync).mockImplementation((p) => p === '.env');
-
-      expect(() => setupEnv(['.env', '.env.missing'])).toThrow(
-        'Environment file not found: .env.missing',
-      );
-    });
-
-    it('should validate all files exist before calling dotenv.config', () => {
-      vi.mocked(fs.existsSync).mockImplementation((p) => p === '.env');
-
-      expect(() => setupEnv(['.env', '.env.missing'])).toThrow();
-      expect(dotenvConfigSpy).not.toHaveBeenCalled();
-    });
-
-    it('should filter out empty strings from array', () => {
-      setupEnv(['', '.env', '  ']);
-
-      expect(dotenvConfigSpy).toHaveBeenCalledWith({
-        path: '.env',
-        override: true,
-        quiet: true,
-      });
-    });
-
-    it('should call default dotenv.config when array contains only empty strings', () => {
-      setupEnv(['', '  ', '']);
-
-      expect(dotenvConfigSpy).toHaveBeenCalledWith({ quiet: true });
-    });
-
-    it('should call default dotenv.config when given empty array', () => {
-      setupEnv([]);
-
-      expect(dotenvConfigSpy).toHaveBeenCalledWith({ quiet: true });
-    });
-
-    it('should expand comma-separated values within array elements', () => {
-      // This simulates what Commander passes when using --env-file .env,.env.local
-      setupEnv(['.env,.env.local']);
-
-      expect(dotenvConfigSpy).toHaveBeenCalledTimes(1);
-      expect(dotenvConfigSpy).toHaveBeenCalledWith({
-        path: ['.env', '.env.local'],
-        override: true,
-        quiet: true,
-      });
-    });
-
-    it('should handle mixed array with some comma-separated and some individual paths', () => {
-      setupEnv(['.env,.env.local', '.env.production']);
-
-      expect(dotenvConfigSpy).toHaveBeenCalledWith({
-        path: ['.env', '.env.local', '.env.production'],
-        override: true,
-        quiet: true,
-      });
-    });
-  });
+  expect(processEnv).toEqual({ PROMPTFOO_CONFIG_DIR: 'isolated' });
+  expect(process.env.PROMPTFOO_CONFIG_DIR).toBe('later');
+  expect(getConfigDirectoryPath()).toBe('later');
 });
