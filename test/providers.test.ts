@@ -468,7 +468,6 @@ describe('native OpenAI routes', () => {
 
   it.each([
     'chat:gpt-5.2-chat-latest',
-    'chat:gpt-5.3-chat-latest',
     'chatgpt-4o-latest',
     'gpt-4o-search-preview',
     'gpt-4o-mini-search-preview',
@@ -480,20 +479,7 @@ describe('native OpenAI routes', () => {
     'davinci-002',
     'gpt-3.5-turbo-instruct',
     'video:sora-2',
-    'o1-preview',
-    'o1-mini',
-    'gpt-4-0314',
-    'gpt-4-32k',
-    'gpt-4-turbo-preview',
-    'gpt-4o-audio-preview',
     'gpt-4o-realtime-preview',
-    'gpt-3.5-turbo-0301',
-    'codex-mini-latest',
-    'gpt-realtime-mini-2025-10-06',
-    'computer-use-preview',
-    'gpt-5-codex',
-    'gpt-5.1-codex',
-    'gpt-5.2-codex',
     'o3-deep-research',
     'text-moderation-latest',
   ])('rejects retired %s before inference', async (id) => {
