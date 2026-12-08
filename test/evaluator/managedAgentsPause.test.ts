@@ -281,8 +281,8 @@ describeCancellationEvaluator('Managed Agents pause boundaries', () => {
         timeoutMs: kind === 'deadline first' ? 0 : undefined,
         create: async (id) => {
           if (kind === 'deadline first') {
-            // The provider's zero-deadline timer was registered before this timer.
-            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            // Fire the provider's deadline before the caller cancellation below.
+            await vi.advanceTimersByTimeAsync(0);
           }
           controller.abort(new Error('Concurrent caller pause'));
           return kind === 'independent refusal'
@@ -299,14 +299,23 @@ describeCancellationEvaluator('Managed Agents pause boundaries', () => {
       const call = vi.spyOn(fixture.provider, 'callApi');
       const suite = suiteFor(fixture.provider);
       const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-      await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
-      const rows = await record.getResults();
-      expect(rows).toHaveLength(1);
-      expect(rows[0].success).toBe(false);
-      expect(fixture.prompts()).toHaveLength(0);
-      expect(rows[0].response?.metadata?.interruptedStrategy).toBeUndefined();
-      if (kind === 'independent refusal') {
-        expect((await call.mock.results[0].value).metadata.http.status).toBe(400);
+      if (kind === 'deadline first') {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      }
+      try {
+        await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+        const rows = await record.getResults();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].success).toBe(false);
+        expect(fixture.prompts()).toHaveLength(0);
+        expect(rows[0].response?.metadata?.interruptedStrategy).toBeUndefined();
+        if (kind === 'independent refusal') {
+          expect((await call.mock.results[0].value).metadata.http.status).toBe(400);
+        }
+      } finally {
+        if (kind === 'deadline first') {
+          vi.useRealTimers();
+        }
       }
     },
   );
