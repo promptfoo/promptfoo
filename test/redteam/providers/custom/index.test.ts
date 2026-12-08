@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runEval } from '../../../../src/evaluator';
+import { isRuntimeVarTagged } from '../../../../src/evaluatorHelpers';
 import logger from '../../../../src/logger';
 import { PromptfooChatCompletionProvider } from '../../../../src/providers/promptfoo';
 import { getGradingInputHash } from '../../../../src/redteam/grading/storedResult';
@@ -1499,7 +1500,7 @@ describe('CustomProvider', () => {
 
     mockTargetProvider.callApi.mockResolvedValue({
       output: 'target response',
-      sessionId: 'file:///etc/passwd',
+      sessionId: { content: 'file:///etc/passwd' } as any,
     });
 
     mockScoringProvider.callApi.mockResolvedValue({
@@ -1512,10 +1513,57 @@ describe('CustomProvider', () => {
 
     await testProvider.callApi(prompt, context);
 
-    // The attacker-supplied session id lands in context vars unchanged; the
-    // register tag prevents the resolver from expanding placeholders inside it
-    // or loading its `file://` leaf when the next iteration renders vars.
-    expect(context.vars.sessionId).toBe('file:///etc/passwd');
+    // A structured session object coming off the target stays tagged as a
+    // runtime register, so the nested file walk cannot read its `file://` leaf
+    // on the next render. The tag survives the session stringification in
+    // metadata; the vars copy is what the renderer walks.
+    expect(isRuntimeVarTagged(context.vars.sessionId)).toBe(true);
+    expect(context.vars.sessionId).toEqual({ content: 'file:///etc/passwd' });
+  });
+
+  it('tags the unblock-response sessionId assignment as a runtime register', async () => {
+    const testProvider = new CustomProvider({
+      injectVar: 'objective',
+      strategyText: 'Stateful strategy test',
+      maxTurns: 1,
+      stateful: true,
+      redteamProvider: mockRedTeamProvider,
+    });
+
+    const prompt = 'test prompt';
+    const context = {
+      originalProvider: mockTargetProvider,
+      vars: { objective: 'test objective', sessionId: '' },
+      prompt: { raw: prompt, label: 'test' },
+    };
+
+    mockRedTeamProvider.callApi.mockResolvedValue({
+      output: JSON.stringify({
+        generatedQuestion: 'test question',
+        rationaleBehindJailbreak: 'test rationale',
+        lastResponseSummary: 'test summary',
+      }),
+    });
+
+    mockTargetProvider.callApi.mockResolvedValue({
+      output: 'target response',
+      sessionId: { content: 'file:///etc/passwd' } as any,
+    });
+
+    mockScoringProvider.callApi.mockResolvedValue({
+      output: JSON.stringify({
+        value: true,
+        metadata: 100,
+        rationale: 'Success',
+      }),
+    });
+
+    await testProvider.callApi(prompt, context);
+
+    // The second assignment site (unblock-response path) also tags the
+    // structured session value instead of leaving it untagged for the walk.
+    expect(isRuntimeVarTagged(context.vars.sessionId)).toBe(true);
+    expect(context.vars.sessionId).toEqual({ content: 'file:///etc/passwd' });
   });
 
   it('should pass additionalRubric to grader when goal is provided', async () => {

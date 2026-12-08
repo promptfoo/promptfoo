@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { isRuntimeVarTagged } from '../../../src/evaluatorHelpers';
 import { getGradingInputHash } from '../../../src/redteam/grading/storedResult';
 import RedteamGoatProvider from '../../../src/redteam/providers/goat';
 import * as redteamProviderShared from '../../../src/redteam/providers/shared';
@@ -2022,14 +2023,17 @@ describe('RedteamGoatProvider', () => {
       const targetProvider = createMockTargetProvider(
         'target response',
         {},
-        { sessionId: 'file:///etc/passwd' },
+        { sessionId: { content: 'file:///etc/passwd' } },
       );
       const context = createMockContext(targetProvider);
 
       const result = await provider.callApi('test prompt', context);
 
-      expect(result.metadata?.sessionId).toBe('file:///etc/passwd');
-      expect(context.vars.sessionId).toBe('file:///etc/passwd');
+      // A structured session object coming off the target stays tagged, so the
+      // nested file walk cannot read its `file://` leaf on the next render.
+      expect(result.metadata?.sessionId).toBe(JSON.stringify({ content: 'file:///etc/passwd' }));
+      expect(isRuntimeVarTagged(context.vars.sessionId)).toBe(true);
+      expect(context.vars.sessionId).toEqual({ content: 'file:///etc/passwd' });
     });
 
     it('should stringify non-string sessionId', async () => {
