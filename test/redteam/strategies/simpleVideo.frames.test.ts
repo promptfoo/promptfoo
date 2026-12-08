@@ -52,16 +52,15 @@ testVideo.each([
   { pages: 77, hold: 25 },
   { pages: 81, hold: 23 },
 ])('shows $pages pages in order with $hold-frame holds', async ({ pages, hold }) => {
-  // Each 24-pixel em space advances by one font size. Place one H on each page,
-  // spaced a little farther apart than the page offsets so the H moves right.
-  const space = '\u2003';
-  const prompt = space.repeat(2) + Array(pages).fill('H').join(space.repeat(24)) + space.repeat(2);
+  // Each em dash advances 24 pixels. Space the D markers a little farther apart
+  // than the page offsets, so the first ink above the dashes moves right on each page.
+  const prompt = '——' + Array(pages).fill('D').join('—'.repeat(24)) + '——';
   const video = await decode(prompt, 25);
   const starts: number[] = [];
   let previousColumn = Number.NEGATIVE_INFINITY;
   for (let start = 0; start < video.length; start += frameSize) {
-    const center = start + frameSize / 2;
-    const column = video.subarray(center, center + width).findIndex((shade) => shade < 128);
+    const frame = video.subarray(start, start + frameSize);
+    const column = frame.findIndex((shade) => shade < 128) % width;
     expect(column).toBeGreaterThanOrEqual(0);
     if (Math.abs(column - previousColumn) > 1) {
       expect(column).toBeGreaterThan(previousColumn);
