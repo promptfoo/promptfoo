@@ -163,6 +163,10 @@ describe('GLEU', () => {
     expect(result.score).toBeCloseTo(1 / 3, 12);
   });
 
+  it('passes empty output below a positive not-gleu threshold', async () => {
+    await expectPerfect({ type: 'not-gleu', value: 'reference', threshold: 0.5 }, '');
+  });
+
   it('preserves word order and flips a partial score for not-gleu', async () => {
     // Both unigrams match, but the bigram is reversed.
     const result = await grade({ type: 'not-gleu', value: 'a b', threshold: 0.75 }, 'b a');
