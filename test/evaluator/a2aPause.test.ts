@@ -11,7 +11,7 @@ import { PromptfooSimulatedUserProvider } from '../../src/providers/promptfoo';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import telemetry from '../../src/telemetry';
-import { ResultFailureReason, type TestSuite } from '../../src/types/index';
+import { type ProviderResponse, ResultFailureReason, type TestSuite } from '../../src/types/index';
 import { createDeferred } from '../util/utils';
 import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
@@ -215,15 +215,36 @@ describeCancellationEvaluator('A2A target pause accounting', () => {
               output: 'completed first target',
               cost: 0.25,
               incurredCost: 0.25,
-              tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 1 },
+              tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 2 },
               sessionId: 'a2a-session',
               metadata: { interruptedStrategy: true },
             },
           });
-          expect(rows[0].response?.metadata?.completedTargetResponses).toEqual([
+          const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
+            response: ProviderResponse;
+            accountingOnly?: true;
+          }[];
+          expect(snapshots.filter((snapshot) => !snapshot.accountingOnly)).toEqual([
             expect.objectContaining({
-              response: expect.objectContaining({ output: 'completed first target', cost: 0.25 }),
+              response: expect.objectContaining({
+                output: 'completed first target',
+                cost: 0.25,
+                tokenUsage: expect.objectContaining({ total: 5, numRequests: 1 }),
+              }),
             }),
+          ]);
+          expect(
+            snapshots.filter((snapshot) => snapshot.accountingOnly).map(({ response }) => response),
+          ).toEqual([
+            {
+              cached: false,
+              tokenUsage: expect.objectContaining({
+                prompt: 0,
+                completion: 0,
+                total: 0,
+                numRequests: 1,
+              }),
+            },
           ]);
         }
 
@@ -235,7 +256,7 @@ describeCancellationEvaluator('A2A target pause accounting', () => {
           previousTurn ? 'completed first target' : 'resumed target output',
         );
         if (previousTurn) {
-          expect(resumedRows[0].response).toEqual(rows[0].response);
+          expect(resumedRows).toEqual(rows);
         }
         expect(targetCall).toHaveBeenCalledTimes(2);
         expect(simulationCall).toHaveBeenCalledTimes(previousTurn ? 1 : 2);

@@ -24,6 +24,23 @@ import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
 import type Anthropic from '@anthropic-ai/sdk';
 
+type TargetSnapshot = { response: ProviderResponse; accountingOnly?: true };
+
+function expectUnknownUserUsage(snapshots: TargetSnapshot[], completed: boolean) {
+  expect(
+    snapshots.filter((snapshot) => snapshot.accountingOnly).map(({ response }) => response),
+  ).toEqual(
+    completed
+      ? [
+          {
+            tokenUsage: expect.objectContaining({ total: 0, numRequests: 1 }),
+            cached: false,
+          },
+        ]
+      : [],
+  );
+}
+
 describeCancellationEvaluator('evaluator execution cancellation accounting', () => {
   beforeEach(() => {
     vi.spyOn(telemetry, 'record').mockImplementation(() => {});
@@ -161,15 +178,26 @@ describeCancellationEvaluator('evaluator execution cancellation accounting', () 
         failureReason: ResultFailureReason.ERROR,
         response: {
           output: 'completed first target',
-          tokenUsage: { total: 5, numRequests: 1 },
+          tokenUsage: { total: 5, numRequests: 2 },
           metadata: { interruptedStrategy: true },
         },
       });
-      expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+      const snapshots = rows[0].response?.metadata?.completedTargetResponses as TargetSnapshot[];
+      expect(
+        snapshots.filter((snapshot) => !snapshot.accountingOnly).map(({ response }) => response),
+      ).toEqual([
+        {
+          output: 'completed first target',
+          cost: 0.25,
+          tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
+        },
+      ]);
+      expectUnknownUserUsage(snapshots, true);
       expect(userCall).toHaveBeenCalledOnce();
 
       cliState.resume = true;
       await evaluate(suite, record, { maxConcurrency: 1 });
+      expect(await record.getResults()).toEqual(rows);
       expect(target.callApi).toHaveBeenCalledTimes(2);
       expect(strategy.callApi).toHaveBeenCalledOnce();
       expect(userCall).toHaveBeenCalledOnce();
@@ -374,6 +402,7 @@ describeCancellationEvaluator('evaluator execution cancellation accounting', () 
               prompt: simulated ? 12 : 10,
               completion: simulated ? 8 : 5,
               total: simulated ? 20 : 15,
+              numRequests: simulated ? 3 : 1,
             },
             metadata: { interruptedStrategy: true },
           },
@@ -381,14 +410,17 @@ describeCancellationEvaluator('evaluator execution cancellation accounting', () 
         const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
           prompt: string;
           response: ProviderResponse;
+          accountingOnly?: true;
         }[];
-        expect(snapshots).toHaveLength(simulated ? 2 : 1);
+        const targetSnapshots = snapshots.filter((snapshot) => !snapshot.accountingOnly);
+        expect(targetSnapshots).toHaveLength(simulated ? 2 : 1);
         if (simulated) {
-          expect(snapshots[0].response.output).toBe('completed first target');
+          expect(targetSnapshots[0].response.output).toBe('completed first target');
         }
-        expect(snapshots.at(-1)?.response.output).toBe('paid partial target output');
-        expect(snapshots.every(({ response }) => Number(response.cost) > 0)).toBe(true);
-        const totalCost = snapshots.reduce(
+        expect(targetSnapshots.at(-1)?.response.output).toBe('paid partial target output');
+        expect(targetSnapshots.every(({ response }) => Number(response.cost) > 0)).toBe(true);
+        expectUnknownUserUsage(snapshots, simulated);
+        const totalCost = targetSnapshots.reduce(
           (total, { response }) => total + Number(response.cost),
           0,
         );
@@ -398,7 +430,7 @@ describeCancellationEvaluator('evaluator execution cancellation accounting', () 
 
         cliState.resume = true;
         await evaluate(suite, record, { maxConcurrency: 1 });
-        expect(await record.getResults()).toHaveLength(1);
+        expect(await record.getResults()).toEqual(rows);
         expect(targetCall).toHaveBeenCalledTimes(simulated ? 2 : 1);
         expect(create).toHaveBeenCalledTimes(simulated ? 3 : 2);
         expect(strategy.callApi).toHaveBeenCalledTimes(simulated || delegated ? 1 : 0);

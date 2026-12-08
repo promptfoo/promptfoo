@@ -9,7 +9,12 @@ import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { PromptfooSimulatedUserProvider } from '../../src/providers/promptfoo';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import telemetry from '../../src/telemetry';
-import { type ApiProvider, ResultFailureReason, type TestSuite } from '../../src/types/index';
+import {
+  type ApiProvider,
+  type ProviderResponse,
+  ResultFailureReason,
+  type TestSuite,
+} from '../../src/types/index';
 import { createDeferred } from '../util/utils';
 import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
@@ -125,15 +130,49 @@ describeCancellationEvaluator('plain OpenAI chat delivery pause', () => {
           cost: 0.25,
           incurredCost: 0.25,
           finishReason: 'stop',
-          tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 1 },
+          tokenUsage: {
+            prompt: 2,
+            completion: 3,
+            total: 5,
+            numRequests: driver === 'generated simulation' ? 2 : 1,
+          },
           metadata: { interruptedStrategy: true },
         },
       });
-      expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+      const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
+        response: ProviderResponse;
+        accountingOnly?: true;
+      }[];
+      expect(snapshots.filter((snapshot) => !snapshot.accountingOnly)).toEqual([
+        expect.objectContaining({
+          response: expect.objectContaining({
+            output: 'paid plain answer',
+            cost: 0.25,
+            tokenUsage: expect.objectContaining({ total: 5, numRequests: 1 }),
+          }),
+        }),
+      ]);
+      expect(
+        snapshots.filter((snapshot) => snapshot.accountingOnly).map(({ response }) => response),
+      ).toEqual(
+        driver === 'generated simulation'
+          ? [
+              {
+                cached: false,
+                tokenUsage: expect.objectContaining({
+                  prompt: 0,
+                  completion: 0,
+                  total: 0,
+                  numRequests: 1,
+                }),
+              },
+            ]
+          : [],
+      );
       cliState.resume = true;
       target.onParsed = undefined;
       await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(await record.getResults()).toHaveLength(1);
+      expect(await record.getResults()).toEqual(rows);
       expect(requests).toBe(1);
     },
   );

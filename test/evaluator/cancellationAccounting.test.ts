@@ -30,6 +30,61 @@ function createSuite(provider: ApiProvider): TestSuite {
   return { providers: [provider], prompts: [toPrompt('Cancellation accounting')], tests: [{}] };
 }
 
+function expectRetainedAccounting(
+  row: Awaited<ReturnType<Eval['getResults']>>[number],
+  simulated: boolean,
+  auxiliary: boolean,
+) {
+  expect(row).toMatchObject({
+    success: false,
+    response: {
+      output: auxiliary ? 'completed actual target' : 'paid partial output',
+      tokenUsage: {
+        prompt: auxiliary ? 2 : simulated ? 12 : 10,
+        completion: auxiliary ? 3 : simulated ? 8 : 5,
+        total: auxiliary ? 5 : simulated ? 20 : 15,
+        numRequests: simulated ? 3 : 1,
+      },
+      metadata: { interruptedStrategy: true },
+    },
+  });
+  const expectedCost = auxiliary ? 0.25 : simulated ? 0.000156 : 0.000105;
+  expect(row.cost).toBeCloseTo(expectedCost, 8);
+  expect(row.response?.cost).toBeCloseTo(expectedCost, 8);
+  expect(row.response?.incurredCost).toBeCloseTo(expectedCost, 8);
+  const snapshots = row.response?.metadata?.completedTargetResponses as {
+    response: ProviderResponse;
+    accountingOnly?: true;
+  }[];
+  const targets = snapshots.filter((snapshot) => !snapshot.accountingOnly);
+  expect(targets).toHaveLength(simulated ? 2 : 1);
+  if (simulated) {
+    expect(targets[0].response).toMatchObject({
+      output: 'completed first target',
+      tokenUsage: { total: 5 },
+    });
+    expect(targets[0].response.cost).toBeCloseTo(0.000051, 8);
+  }
+  expect(targets.at(-1)?.response.cost).toBeCloseTo(auxiliary ? 0.25 : 0.000105, 8);
+  expect(
+    snapshots.filter((snapshot) => snapshot.accountingOnly).map(({ response }) => response),
+  ).toEqual(
+    simulated
+      ? [
+          {
+            cached: false,
+            tokenUsage: expect.objectContaining({
+              prompt: 0,
+              completion: 0,
+              total: 0,
+              numRequests: 1,
+            }),
+          },
+        ]
+      : [],
+  );
+}
+
 describeCancellationEvaluator('caller cancellation target accounting', () => {
   beforeEach(() => {
     disableCache();
@@ -130,29 +185,7 @@ describeCancellationEvaluator('caller cancellation target accounting', () => {
         await pending;
         const rows = await record.getResults();
         expect(rows).toHaveLength(1);
-        expect(rows[0]).toMatchObject({
-          success: false,
-          response: {
-            output: auxiliary ? 'completed actual target' : 'paid partial output',
-            tokenUsage: {
-              prompt: auxiliary ? 2 : simulated ? 12 : 10,
-              completion: auxiliary ? 3 : simulated ? 8 : 5,
-              total: auxiliary ? 5 : simulated ? 20 : 15,
-            },
-            metadata: { interruptedStrategy: true },
-          },
-        });
-        const expectedCost = auxiliary ? 0.25 : simulated ? 0.000156 : 0.000105;
-        expect(rows[0].cost).toBeCloseTo(expectedCost, 8);
-        expect(rows[0].response?.cost).toBeCloseTo(expectedCost, 8);
-        expect(rows[0].response?.incurredCost).toBeCloseTo(expectedCost, 8);
-        const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
-          response: ProviderResponse;
-        }[];
-        expect(snapshots).toHaveLength(simulated ? 2 : 1);
-        if (simulated) {
-          expect(snapshots[0].response.output).toBe('completed first target');
-        }
+        expectRetainedAccounting(rows[0], simulated, auxiliary);
         if (mode !== 'CLI pause') {
           expect(rows[0].error).not.toContain('paused');
           expect(rows[0].error).not.toContain('--retry-errors');
@@ -160,7 +193,7 @@ describeCancellationEvaluator('caller cancellation target accounting', () => {
 
         cliState.resume = true;
         await evaluate(suite, record, { maxConcurrency: 1 });
-        expect(await record.getResults()).toHaveLength(1);
+        expect(await record.getResults()).toEqual(rows);
         expect(create).toHaveBeenCalledTimes(simulated ? 3 : 2);
         expect(strategy.callApi).toHaveBeenCalledTimes(simulated || auxiliary ? 1 : 0);
         expect(target.callApi).toHaveBeenCalledTimes(auxiliary ? 1 : 0);
