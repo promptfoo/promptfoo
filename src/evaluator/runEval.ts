@@ -9,13 +9,13 @@ import { collectFileMetadata, renderPrompt } from '../evaluatorHelpers';
 import logger from '../logger';
 import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
 import { providerRegistry } from '../providers/providerRegistry';
-import {
-  getSelectedGradingEvidence,
-  withSelectedGradingEvidence,
-} from '../redteam/grading/storedResult';
 import { maybeWrapMcpProviderForRedteam } from '../redteam/mcpTargetProvider';
 import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLength';
-import { getSessionId } from '../redteam/util';
+import {
+  getSelectedGradingEvidence,
+  getSessionId,
+  withSelectedGradingEvidence,
+} from '../redteam/util';
 import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
   withProviderCallExecutionContext,

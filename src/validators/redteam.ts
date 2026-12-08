@@ -1,6 +1,5 @@
 import dedent from 'dedent';
 import { z } from 'zod';
-import { GradingCategoryOverridesSchema } from '../contracts/gradingTaxonomy';
 import {
   AIUC_1_MAPPING,
   ALIASED_PLUGIN_MAPPINGS,
@@ -28,6 +27,7 @@ import {
 } from '../redteam/constants';
 import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from '../redteam/constants/codingAgents';
 import { isCustomStrategy } from '../redteam/constants/strategies';
+import { GradingCategoryOverridesSchema } from '../types/grading';
 import { isJavascriptFile } from '../validation/fileExtensions';
 import { ProviderSchema } from '../validators/providers';
 

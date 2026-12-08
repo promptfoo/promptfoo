@@ -3,10 +3,22 @@ import path from 'path';
 
 import { loadFromJavaScriptFile } from '../assertions/utils';
 import cliState from '../cliState';
-import { enforceTaxonomyVerdict, parseTaxonomyFindings } from '../contracts/gradingTaxonomy';
 import { getEnvBool, getEnvInt } from '../envars';
 import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
+import {
+  type ApiProvider,
+  type Assertion,
+  type CallApiContextParams,
+  enforceTaxonomyVerdict,
+  type GradingConfig,
+  type GradingResult,
+  type GradingTaxonomy,
+  type ImageOutput,
+  type ProviderResponse,
+  parseTaxonomyFindings,
+  type VarValue,
+} from '../types/grading';
 import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util/file';
 import { isJavascriptFile } from '../util/fileExtensions';
 import { parseFileUrl } from '../util/functions/loadFunction';
@@ -16,18 +28,6 @@ import { getNunjucksEngine } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
 import { callProviderWithContext, getAndCheckProvider } from './providers';
 import { graderFail, normalizeMatcherTokenUsage } from './shared';
-
-import type {
-  ApiProvider,
-  Assertion,
-  CallApiContextParams,
-  GradingConfig,
-  GradingResult,
-  GradingTaxonomy,
-  ImageOutput,
-  ProviderResponse,
-  VarValue,
-} from '../types/index';
 
 const nunjucks = getNunjucksEngine(undefined, false, true);
 const DEFAULT_GRADING_MAX_IMAGES = 4;

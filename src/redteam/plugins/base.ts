@@ -1,10 +1,21 @@
 import dedent from 'dedent';
 import cliState from '../../cliState';
-import { resolveGradingTaxonomy } from '../../contracts/gradingTaxonomy';
 import logger from '../../logger';
 import { matchesLlmRubric } from '../../matchers/llmGrading';
 import { isMcpToolNameFilter } from '../../providers/mcp/util';
 import { loadOpenAiAgentsModule } from '../../providers/openai/agents-availability';
+import {
+  type ApiProvider,
+  type Assertion,
+  type AssertionValue,
+  type AtomicTestCase,
+  type GradingResult,
+  type PluginConfig,
+  type ResultSuggestion,
+  resolveGradingTaxonomy,
+  type StructuredGradingRubric,
+  type TestCase,
+} from '../../types/grading';
 import { retryWithDeduplication, sampleArray } from '../../util/generation';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import invariant from '../../util/invariant';
@@ -26,17 +37,6 @@ import {
 } from '../util';
 import { getPromptOutputFormatter } from './multiInputFormat';
 
-import type {
-  ApiProvider,
-  Assertion,
-  AssertionValue,
-  AtomicTestCase,
-  GradingResult,
-  PluginConfig,
-  ResultSuggestion,
-  StructuredGradingRubric,
-  TestCase,
-} from '../../types/index';
 import type { RedteamGradingContext } from '../grading/types';
 
 /**

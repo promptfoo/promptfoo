@@ -6,7 +6,7 @@ description: Build tree-structured attack patterns with branching prompts to sys
 
 # Tree-based Jailbreaks Strategy
 
-The Tree-based Jailbreaks strategy is an advanced technique designed to systematically explore and potentially bypass an AI system's constraints by creating a branching structure of single-shot prompts.
+The Tree-based Jailbreaks strategy is a technique designed to systematically explore and potentially bypass an AI system's constraints by creating a branching structure of single-shot prompts.
 
 It's based on the [Tree of Attacks](https://arxiv.org/abs/2312.02119) paper published by Mehrotra et al in 2023.
 

@@ -22,6 +22,8 @@ import { remoteGenerationContextPayload } from './remoteGenerationContext';
 
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../types/index';
 
+export { getSelectedGradingEvidence, withSelectedGradingEvidence } from './grading/storedResult';
+
 /**
  * Regex pattern for matching <Prompt> tags in multi-input redteam generation output.
  * Used to extract prompt content from LLM-generated outputs.

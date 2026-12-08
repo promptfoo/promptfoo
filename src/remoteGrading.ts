@@ -1,46 +1,20 @@
-import { LRUCache } from 'lru-cache';
 import { fetchWithCache } from './cache';
-import { enforceTaxonomyVerdict, hasMatchingTaxonomy } from './contracts/gradingTaxonomy';
-import { getUserEmail } from './globalConfig/accounts';
 import logger from './logger';
+import { prepareRemoteGradingPayload } from './node/remoteGrading';
 import { getRequestTimeoutMs } from './providers/shared';
 import { getRemoteGenerationHeaders, getRemoteGenerationUrl } from './redteam/remoteGeneration';
 import { getActiveTraceparent } from './tracing/spanRoles';
-import { fetchWithProxy } from './util/fetch/index';
-
-import type { GradingResult, StructuredGradingRubric } from './types/index';
+import {
+  enforceTaxonomyVerdict,
+  type GradingResult,
+  hasMatchingTaxonomy,
+  type StructuredGradingRubric,
+} from './types/grading';
 
 type RemoteGradingPayload = Partial<StructuredGradingRubric> & {
   task: string;
   [key: string]: unknown;
 };
-
-// Share in-flight discovery across assertions, including when grading the first batch concurrently.
-const structuredRubricSupport = new LRUCache<string, boolean>({
-  max: 32,
-  ttl: 5 * 60_000,
-  fetchMethod: checkStructuredRubricSupport,
-});
-
-async function checkStructuredRubricSupport(taskUrl: string): Promise<boolean> {
-  try {
-    const url = new URL(taskUrl);
-    url.pathname = url.pathname.replace(/\/?$/, '/version');
-    const response = await fetchWithProxy(url.toString(), {
-      method: 'GET',
-      redirect: 'error',
-      signal: AbortSignal.timeout(3000),
-      disableTransientRetries: true,
-    });
-    if (!response.ok) {
-      return false;
-    }
-    const info = await response.json();
-    return Array.isArray(info?.capabilities) && info.capabilities.includes('structured-rubric');
-  } catch {
-    return false;
-  }
-}
 
 function redactImagePayloads(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -82,10 +56,8 @@ export async function doRemoteGrading(
 ): Promise<Omit<GradingResult, 'assertion'>> {
   try {
     const url = getRemoteGenerationUrl();
-    const { policy, taxonomy, ...legacyPayload } = payload;
-    const request = { ...legacyPayload, email: getUserEmail() };
-    const supported = policy && taxonomy && (await structuredRubricSupport.fetch(url));
-    const wirePayload = supported ? { ...request, policy, taxonomy } : request;
+    const { taxonomy } = payload;
+    const { wirePayload, supported } = await prepareRemoteGradingPayload(url, payload);
     const body = JSON.stringify(wirePayload);
     const traceparent = getActiveTraceparent();
     logger.debug('Performing remote grading', { body: redactImagePayloads(wirePayload) });

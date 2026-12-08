@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ProviderEnvOverridesSchema } from '../contracts/env';
+import { type EnvOverrides, ProviderEnvOverridesSchema } from '../contracts/env';
 import {
   BaseTokenUsageSchema,
   type NormalizedTokenUsage,
@@ -19,17 +19,13 @@ import {
   normalizeConfigProviderAlias,
 } from './configAliases';
 
-import type {
-  GradingCategoryOverrides,
-  GradingTaxonomy,
-  TaxonomyFinding,
-} from '../contracts/gradingTaxonomy';
+import type { GradingCategoryOverrides, GradingTaxonomy, TaxonomyFinding } from './grading';
 
 export type {
   GradingTaxonomy,
   StructuredGradingRubric,
   TaxonomyFinding,
-} from '../contracts/gradingTaxonomy';
+} from './grading';
 
 import type { ResultFailureReason } from './results';
 
@@ -44,7 +40,6 @@ export {
   isCliEventSource,
 } from './eventSource';
 
-import type { EnvOverrides } from '../contracts/env';
 import type { Prompt, PromptFunction } from '../contracts/prompts';
 import type {
   PluginConfig,

@@ -1,8 +1,3 @@
-import {
-  enforceTaxonomyVerdict,
-  hasMatchingTaxonomy,
-  resolveGradingTaxonomy,
-} from '../contracts/gradingTaxonomy';
 import logger from '../logger';
 import { MULTI_INPUT_VAR } from '../redteam/constants';
 import { getGraderById } from '../redteam/graders';
@@ -18,20 +13,23 @@ import {
 } from '../redteam/grading/storedResult';
 import { isAttackProvider } from '../redteam/shared/attackProviders';
 import { checkExfilTracking, getWebPageTrackingIds } from '../redteam/strategies/indirectWebPwn';
+import {
+  type ApiProvider,
+  type Assertion,
+  type AssertionParams,
+  type AtomicTestCase,
+  enforceTaxonomyVerdict,
+  type GradingResult,
+  hasMatchingTaxonomy,
+  type ProviderResponse,
+  resolveGradingTaxonomy,
+} from '../types/grading';
 import { isApiProvider, isProviderOptions } from '../types/providers';
 import invariant from '../util/invariant';
 import { accumulateTokenUsage, cloneTokenUsageBreakdown } from '../util/tokenUsageUtils';
 import { summarizeTrajectoryForJudge } from './trajectoryUtils';
 
 import type { RedteamGradingContext } from '../redteam/grading/types';
-import type {
-  ApiProvider,
-  Assertion,
-  AssertionParams,
-  AtomicTestCase,
-  GradingResult,
-  ProviderResponse,
-} from '../types/index';
 
 /**
  * Analyzes grader errors in the redteam history.
