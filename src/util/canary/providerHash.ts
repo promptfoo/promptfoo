@@ -1,6 +1,10 @@
-import { sha256 } from '../util/createHash';
+import { sha256 } from '../createHash';
 
-import type { ApiProvider, ProviderOptions } from '../types/providers';
+interface HashableProvider {
+  id?: string | (() => string);
+  config?: unknown;
+  transform?: unknown;
+}
 
 function getSortedJsonValue(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -30,7 +34,7 @@ function getSortedJsonValue(value: unknown): unknown {
   return value;
 }
 
-export function getProviderId(provider: ApiProvider | ProviderOptions): string {
+export function getProviderId(provider: HashableProvider): string {
   if (!('id' in provider)) {
     return 'unknown';
   }
@@ -49,7 +53,7 @@ export function getProviderId(provider: ApiProvider | ProviderOptions): string {
  * @param provider The provider configuration to serialize
  * @returns A stable JSON string of the provider configuration
  */
-function serializeProviderForHashing(provider: ApiProvider | ProviderOptions): string {
+function serializeProviderForHashing(provider: HashableProvider): string {
   const configToHash: Record<string, unknown> = {};
 
   configToHash.id = getProviderId(provider);
@@ -74,7 +78,7 @@ function serializeProviderForHashing(provider: ApiProvider | ProviderOptions): s
  * @param provider The provider configuration to hash
  * @returns A SHA-256 hash as a hex string
  */
-export function generateProviderHash(provider: ApiProvider | ProviderOptions): string {
+export function generateProviderHash(provider: HashableProvider): string {
   // Convert provider to a stable JSON string representation
   const providerConfig = serializeProviderForHashing(provider);
 
@@ -89,10 +93,7 @@ export function generateProviderHash(provider: ApiProvider | ProviderOptions): s
  * @param length The length of the shortened hash, default is 8
  * @returns A shortened hash string
  */
-export function generateShortProviderHash(
-  provider: ApiProvider | ProviderOptions,
-  length: number = 8,
-): string {
+export function generateShortProviderHash(provider: HashableProvider, length: number = 8): string {
   const fullHash = generateProviderHash(provider);
   return fullHash.substring(0, length);
 }

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { generateProviderHash, generateShortProviderHash, getProviderId } from '../../src/canary';
+import {
+  generateProviderHash,
+  generateShortProviderHash,
+  getProviderId,
+} from '../../src/util/canary/providerHash';
 
 import type { ApiProvider } from '../../src/types/providers';
 

@@ -35,17 +35,18 @@ vi.mock('../../src/util/config/load', () => ({
   resolveConfigs: resolveConfigsMock,
 }));
 
-vi.mock('../../src/util/fetch/index', () => ({
+vi.mock(import('../../src/util/fetch/index'), async (importOriginal) => ({
+  ...(await importOriginal()),
   fetchWithProxy: fetchWithProxyMock,
 }));
 
 import {
   checkCanaryForSingleProvider,
-  extractResponseContent,
   default as registerCanaryCommand,
   sendCanaryToSingleProvider,
 } from '../../src/commands/canary';
 import logger from '../../src/logger';
+import { extractResponseContent } from '../../src/util/canary';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -82,7 +83,8 @@ describe('canary command helpers', () => {
     expect(provider.callApi).toHaveBeenNthCalledWith(1, 'canary-one');
     expect(provider.callApi).toHaveBeenNthCalledWith(2, 'canary-two');
     expect(fetchWithProxyMock).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(fetchWithProxyMock.mock.calls[0][1].body)).toMatchObject({
+    expect(fetchWithProxyMock.mock.calls[0][2]).toBeInstanceOf(AbortSignal);
+    expect(JSON.parse(fetchWithProxyMock.mock.calls[0][1].body)).toEqual({
       task: 'generate-canary',
       hash: result.hash,
     });

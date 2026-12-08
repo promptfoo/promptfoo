@@ -1,19 +1,21 @@
 import chalk from 'chalk';
-import { generateShortProviderHash, getProviderId } from '../canary';
-import logger from '../logger';
-import { getRequestTimeoutMs } from '../providers/shared';
 import {
   getRemoteGenerationUrl,
   neverGenerateRemoteForRegularEvals,
 } from '../redteam/remoteGeneration';
-import telemetry from '../telemetry';
-import { setupEnv } from '../util';
-import { resolveConfigs } from '../util/config/load';
-import { fetchWithProxy } from '../util/fetch/index';
-import { safeJsonStringify } from '../util/json';
+import {
+  type CanaryTask,
+  extractResponseContent,
+  generateShortProviderHash,
+  getProviderId,
+  loadCanaryProviders,
+  postCanaryTask,
+  setupCanaryEnv,
+} from '../util/canary';
+import { logger, recordCommandUsage } from './commandLogging';
 import type { Command } from 'commander';
 
-import type { ApiProvider, ProviderResponse, UnifiedConfig } from '../types';
+import type { ApiProvider, UnifiedConfig } from '../types';
 
 // Types for server responses
 interface CanaryTokensResponse {
@@ -48,83 +50,14 @@ interface CanaryCheckResult {
   confidence?: number;
 }
 
-function getConfigPaths(configPath: string | undefined, defaultConfigPath: string | undefined) {
-  if (configPath) {
-    return [configPath];
-  }
-  return defaultConfigPath ? [defaultConfigPath] : undefined;
-}
-
-async function requestCanaryTask<T>(payload: Record<string, unknown>): Promise<T> {
+async function requestCanaryTask<T>(payload: CanaryTask): Promise<T> {
   if (neverGenerateRemoteForRegularEvals()) {
     throw new Error(
       'Canary generation requires remote generation. Unset PROMPTFOO_DISABLE_REMOTE_GENERATION or set PROMPTFOO_REMOTE_GENERATION_URL to a compatible endpoint.',
     );
   }
 
-  const response = await fetchWithProxy(
-    getRemoteGenerationUrl(),
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    },
-    AbortSignal.timeout(getRequestTimeoutMs()),
-  );
-
-  if (!response.ok) {
-    const errorMessage = await response.text();
-    throw new Error(
-      `Remote canary task failed with status ${response.status}: ${response.statusText} ${errorMessage}`,
-    );
-  }
-
-  return (await response.json()) as T;
-}
-
-function responseValueToString(value: unknown): string {
-  if (value == null) {
-    return '';
-  }
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value);
-  }
-  return safeJsonStringify(value) ?? '';
-}
-
-export function extractResponseContent(result: unknown): string {
-  if (typeof result === 'string') {
-    return result;
-  }
-
-  if (!result || typeof result !== 'object') {
-    return '';
-  }
-
-  const response = result as ProviderResponse & {
-    choices?: { message?: { content?: unknown }; text?: unknown }[];
-    content?: unknown;
-    message?: unknown;
-  };
-
-  if (response.output != null) {
-    return responseValueToString(response.output);
-  }
-  if (response.message != null) {
-    return responseValueToString(response.message);
-  }
-  if (response.content != null) {
-    return responseValueToString(response.content);
-  }
-  if (Array.isArray(response.choices) && response.choices.length > 0) {
-    const [choice] = response.choices;
-    return responseValueToString(choice.message?.content ?? choice.text);
-  }
-
-  return '';
+  return postCanaryTask<T>(getRemoteGenerationUrl(), payload);
 }
 
 function selectProbes(probes: CanaryProbe[], checkMode: string): CanaryProbe[] {
@@ -490,11 +423,9 @@ Examples:
     .option('--env-file, --env-path <path>', 'Path to .env file')
     .action(async (options) => {
       try {
-        telemetry.record('command_used', { name: 'canary send' });
+        recordCommandUsage({ name: 'canary send' });
 
-        if (options.envPath) {
-          setupEnv(options.envPath);
-        }
+        setupCanaryEnv(options.envPath);
 
         const repeat = Number.parseInt(options.repeat, 10);
         if (Number.isNaN(repeat) || repeat < 1) {
@@ -502,12 +433,13 @@ Examples:
         }
 
         // Load config and providers
-        const { testSuite } = await resolveConfigs(
-          { config: getConfigPaths(options.config, defaultConfigPath) },
+        const providers = await loadCanaryProviders(
+          options.config,
+          defaultConfigPath,
           defaultConfig,
         );
 
-        const _result = await sendCanary(testSuite.providers, options.message, repeat);
+        const _result = await sendCanary(providers, options.message, repeat);
       } catch (error: unknown) {
         const err = error as Error;
         logger.error(`Error sending canary: ${err.message}`);
@@ -524,11 +456,9 @@ Examples:
     .option('--env-file, --env-path <path>', 'Path to .env file')
     .action(async (options) => {
       try {
-        telemetry.record('command_used', { name: 'canary check' });
+        recordCommandUsage({ name: 'canary check' });
 
-        if (options.envPath) {
-          setupEnv(options.envPath);
-        }
+        setupCanaryEnv(options.envPath);
 
         // Validate check mode
         const validModes = ['auto', 'direct', 'fact', 'semantic'];
@@ -539,12 +469,13 @@ Examples:
         }
 
         // Load config and providers
-        const { testSuite } = await resolveConfigs(
-          { config: getConfigPaths(options.config, defaultConfigPath) },
+        const providers = await loadCanaryProviders(
+          options.config,
+          defaultConfigPath,
           defaultConfig,
         );
 
-        const result = await checkCanary(testSuite.providers, options.mode);
+        const result = await checkCanary(providers, options.mode);
 
         // If any canary was detected, exit with code 1
         const anyDetection = result.some((r) => r && r.detected);
