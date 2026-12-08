@@ -1,904 +1,408 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, enableCache } from '../../src/cache';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../src/cache';
+import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import {
   CloudflareGatewayAnthropicProvider,
-  type CloudflareGatewayConfig,
-  CloudflareGatewayOpenAiProvider,
   createCloudflareGatewayProvider,
 } from '../../src/providers/cloudflare-gateway';
-import { loadApiProviders } from '../../src/providers/index';
+import { loadApiProvider, loadApiProviders } from '../../src/providers/index';
 import { mockProcessEnv } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { installTracerSpy } from './openai/tracing';
 
-import type { ProviderOptionsMap } from '../../src/types/index';
+import type { AnthropicMessageOptions } from '../../src/providers/anthropic/types';
 
-vi.mock('../../src/logger', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/logger')>();
-  return {
-    ...actual,
-    default: {
-      debug: vi.fn(),
-      info: vi.fn(),
-      warn: vi.fn(),
-      error: vi.fn(),
-    },
-  };
-});
-
-vi.mock('proxy-agent', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    ProxyAgent: vi.fn().mockImplementation(function () {
-      return {};
-    }),
-  };
-});
-
-vi.mock('../../src/esm', async () => {
-  const actual = await vi.importActual<typeof import('../../src/esm')>('../../src/esm');
-  return {
-    ...actual,
-    importModule: vi.fn(),
-  };
-});
-
-vi.mock('fs', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    readFileSync: vi.fn(),
-    existsSync: vi.fn(),
-    mkdirSync: vi.fn(),
-    writeFileSync: vi.fn(),
-  };
-});
-
-vi.mock('glob', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    globSync: vi.fn(),
-  };
-});
-
-vi.mock('../../src/database', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getDb: vi.fn(),
-  };
-});
-
-const mockFetch = vi.mocked(vi.fn());
-(global as typeof globalThis).fetch = mockFetch as unknown as typeof fetch;
-
-const defaultMockResponse = {
-  status: 200,
-  statusText: 'OK',
-  headers: {
-    get: vi.fn().mockReturnValue(null),
-    entries: vi.fn().mockReturnValue([]),
-  },
+const http = mockHttp('CLOUDFLARE_');
+const root = 'https://gateway.ai.cloudflare.com/v1';
+const gateway = { accountId: 'my-account', gatewayId: 'my-gateway' };
+const base = `${root}/my-account/my-gateway`;
+const model = 'served-model:tag';
+const chat = 'cloudflare-gateway:openai:gpt-4o';
+const anthropic = 'cloudflare-gateway:anthropic:claude-haiku-5';
+const azure = 'cloudflare-gateway:azure-openai:served-model';
+const deployment = { resourceName: 'workspace', deploymentName: 'production' };
+const chatReply = {
+  choices: [{ message: { content: 'Gateway response' } }],
+  usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+};
+const anthropicReply = {
+  id: 'msg_fixture',
+  type: 'message',
+  role: 'assistant',
+  model: 'claude-haiku-5',
+  stop_reason: 'end_turn',
+  content: [{ type: 'text', text: 'Anthropic response' }],
+  usage: { input_tokens: 5, output_tokens: 2 },
 };
 
-describe('CloudflareGateway Provider', () => {
-  beforeAll(() => {
-    enableCache();
+beforeEach(() => {
+  mockProcessEnv({
+    CF_AIG_TOKEN: undefined,
+    ANTHROPIC_CUSTOM_HEADERS: undefined,
+    ANTHROPIC_AUTH_TOKEN: undefined,
   });
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await clearCache();
+});
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  afterEach(async () => {
-    vi.clearAllMocks();
-    await clearCache();
-  });
-
-  const minimumConfig: Required<
-    Pick<CloudflareGatewayConfig, 'accountId' | 'gatewayId' | 'apiKey'>
-  > = {
-    accountId: 'testAccountId',
-    gatewayId: 'testGatewayId',
-    apiKey: 'testApiKey',
-  };
-
-  const tokenUsageDefaultResponse = {
-    total: 50,
-    prompt: 25,
-    completion: 25,
-    numRequests: 1,
-  };
-
-  describe('createCloudflareGatewayProvider', () => {
-    it('should create an OpenAI provider for openai type', () => {
-      const provider = createCloudflareGatewayProvider('cloudflare-gateway:openai:gpt-4o', {
-        config: minimumConfig,
-      });
-
-      expect(provider).toBeInstanceOf(CloudflareGatewayOpenAiProvider);
-      expect(provider.id()).toBe('cloudflare-gateway:openai:gpt-4o');
+it.each([
+  ['openai', 'OPENAI_API_KEY', 'openai'],
+  ['groq', 'GROQ_API_KEY', 'groq'],
+  ['mistral', 'MISTRAL_API_KEY', 'mistral/v1'],
+  ['perplexity-ai', 'PERPLEXITY_API_KEY', 'perplexity-ai'],
+  ['grok', 'XAI_API_KEY', 'grok'],
+])(
+  'routes %s to its native chat path with %s and attributes the span to the upstream vendor',
+  async (vendor, key, path) => {
+    const spans = installTracerSpy();
+    const selector = `cloudflare-gateway:${vendor}:${model}`;
+    const provider = await loadApiProvider(selector, {
+      options: { id: 'customer:alias', config: gateway, env: { [key]: 'vendor-key' } },
     });
-
-    it('should create an Anthropic provider for anthropic type', () => {
-      const provider = createCloudflareGatewayProvider(
-        'cloudflare-gateway:anthropic:claude-sonnet-4-20250514',
-        {
-          config: minimumConfig,
-        },
-      );
-
-      expect(provider).toBeInstanceOf(CloudflareGatewayAnthropicProvider);
-      expect(provider.id()).toBe('cloudflare-gateway:anthropic:claude-sonnet-4-20250514');
-    });
-
-    it('should create an OpenAI-compatible provider for groq', () => {
-      const provider = createCloudflareGatewayProvider(
-        'cloudflare-gateway:groq:llama-3.3-70b-versatile',
-        {
-          config: minimumConfig,
-        },
-      );
-
-      expect(provider).toBeInstanceOf(CloudflareGatewayOpenAiProvider);
-      expect(provider.id()).toBe('cloudflare-gateway:groq:llama-3.3-70b-versatile');
-    });
-
-    it('should throw error for invalid provider path format', () => {
-      expect(() => createCloudflareGatewayProvider('cloudflare-gateway:openai', {})).toThrow(
-        'Invalid cloudflare-gateway provider path',
-      );
-    });
-
-    it('should throw error for unsupported provider', () => {
-      expect(() =>
-        createCloudflareGatewayProvider('cloudflare-gateway:unsupported:model', {
-          config: minimumConfig,
+    http.mockResolvedValueOnce(Response.json(chatReply));
+    expect(await provider.callApi('Name a city')).toMatchObject({ output: 'Gateway response' });
+    const request = http.mock.calls[0][0];
+    expect(request.url).toBe(`${base}/${path}/chat/completions`);
+    expect(request.headers.get('authorization')).toBe('Bearer vendor-key');
+    expect(await request.json()).toMatchObject({ model });
+    expect(spans).toContainEqual(
+      expect.objectContaining({
+        attributes: expect.objectContaining({
+          'gen_ai.provider.name': vendor === 'mistral' ? 'mistral_ai' : vendor,
+          'promptfoo.provider.id': 'customer:alias',
         }),
-      ).toThrow('Unsupported Cloudflare AI Gateway provider');
-    });
-
-    it('should throw error when accountId is missing', () => {
-      expect(() =>
-        createCloudflareGatewayProvider('cloudflare-gateway:openai:gpt-4o', {
-          config: { gatewayId: 'test', apiKey: 'test' },
-        }),
-      ).toThrow('Cloudflare account ID required');
-    });
-
-    it('should throw error when gatewayId is missing', () => {
-      expect(() =>
-        createCloudflareGatewayProvider('cloudflare-gateway:openai:gpt-4o', {
-          config: { accountId: 'test', apiKey: 'test' },
-        }),
-      ).toThrow('Cloudflare AI Gateway ID required');
-    });
-
-    it('should handle model names with colons', () => {
-      const provider = createCloudflareGatewayProvider(
-        'cloudflare-gateway:openai:gpt-4o:with:colons',
-        {
-          config: minimumConfig,
-        },
-      );
-
-      expect(provider.id()).toBe('cloudflare-gateway:openai:gpt-4o:with:colons');
-    });
-  });
-
-  describe('CloudflareGatewayOpenAiProvider', () => {
-    it('should handle chat completion', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: minimumConfig,
-      });
-
-      const responsePayload = {
-        choices: [
-          {
-            message: {
-              content: 'Test response',
-            },
-          },
-        ],
-        usage: {
-          total_tokens: 50,
-          prompt_tokens: 25,
-          completion_tokens: 25,
-        },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-
-      mockFetch.mockResolvedValue(mockResponse);
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Test response');
-      expect(result.tokenUsage).toEqual(tokenUsageDefaultResponse);
-    });
-
-    it('should construct correct gateway URL', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: minimumConfig,
-      });
-
-      const responsePayload = {
-        choices: [{ message: { content: 'Test' } }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/openai/chat/completions',
-        expect.any(Object),
-      );
-    });
-
-    it('should construct correct gateway URL for groq provider', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider('groq', 'llama-3.3-70b-versatile', {
-        config: minimumConfig,
-      });
-
-      const responsePayload = {
-        choices: [{ message: { content: 'Test' } }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/groq/chat/completions',
-        expect.any(Object),
-      );
-    });
-
-    it('should add cf-aig-authorization header when token is provided', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: {
-          ...minimumConfig,
-          cfAigToken: 'test-token',
-        },
-      });
-
-      const responsePayload = {
-        choices: [{ message: { content: 'Test' } }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            'cf-aig-authorization': 'Bearer test-token',
-          }),
-        }),
-      );
-    });
-
-    it('should return correct id()', () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: minimumConfig,
-      });
-
-      expect(provider.id()).toBe('cloudflare-gateway:openai:gpt-4o');
-    });
-
-    it.each(['openai', 'groq', 'mistral'])(
-      'attributes %s gateway telemetry to the underlying provider rather than a custom label',
-      (underlyingProvider) => {
-        const provider = new CloudflareGatewayOpenAiProvider(underlyingProvider, 'test-model', {
-          config: minimumConfig,
-          id: 'customer:custom-label',
-        });
-
-        expect(provider.id()).toBe('customer:custom-label');
-        expect(provider['getGenAISystem']()).toBe(underlyingProvider);
-      },
+      }),
     );
+  },
+);
 
-    it('should return correct toString()', () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: minimumConfig,
-      });
-
-      expect(provider.toString()).toBe('[Cloudflare AI Gateway openai Provider gpt-4o]');
-    });
-
-    it('should not expose API key in toJSON()', () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: minimumConfig,
-      });
-
-      const json = provider.toJSON();
-      expect(json.config.apiKey).toBeUndefined();
-      expect(json.provider).toBe('cloudflare-gateway');
-      expect(json.underlyingProvider).toBe('openai');
-      expect(json.model).toBe('gpt-4o');
-    });
+// These legacy selectors currently lack native protocol support. Check their
+// credential mapping independently of response compatibility (see provider docs).
+it.each([
+  ['google-ai-studio', 'GOOGLE_API_KEY'],
+  ['cohere', 'COHERE_API_KEY'],
+  ['huggingface', 'HUGGINGFACE_API_KEY'],
+  ['replicate', 'REPLICATE_API_KEY'],
+])('recognizes the legacy %s selector and selects its %s credential', async (vendor, key) => {
+  const id = `cloudflare-gateway:${vendor}:legacy-model`;
+  const provider = await loadApiProvider(id, {
+    options: { config: gateway, env: { [key]: 'legacy-key' } },
   });
+  expect(provider.id()).toBe(id);
+  http.mockResolvedValueOnce(new Response(null, { status: 400 }));
+  await provider.callApi('Prompt');
+  expect(http.mock.calls[0][0].headers.get('authorization')).toBe('Bearer legacy-key');
+});
 
-  describe('CloudflareGatewayAnthropicProvider', () => {
-    it('should return correct id()', () => {
-      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: minimumConfig,
-      });
-
-      expect(provider.id()).toBe('cloudflare-gateway:anthropic:claude-sonnet-4-20250514');
-    });
-
-    it('attributes gateway telemetry to Anthropic rather than the gateway or custom label', () => {
-      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: minimumConfig,
-        id: 'customer:custom-label',
-      });
-
-      expect(provider.id()).toBe('customer:custom-label');
-      expect(provider['getGenAISystem']()).toBe('anthropic');
-    });
-
-    it('should return correct toString()', () => {
-      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: minimumConfig,
-      });
-
-      expect(provider.toString()).toBe(
-        '[Cloudflare AI Gateway Anthropic Provider claude-sonnet-4-20250514]',
-      );
-    });
-
-    it('should not expose API key in toJSON()', () => {
-      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: minimumConfig,
-      });
-
-      const json = provider.toJSON();
-      expect(json.config.apiKey).toBeUndefined();
-      expect(json.provider).toBe('cloudflare-gateway');
-      expect(json.underlyingProvider).toBe('anthropic');
-      expect(json.model).toBe('claude-sonnet-4-20250514');
-    });
-
-    it('should construct correct gateway URL for Anthropic', async () => {
-      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: minimumConfig,
-      });
-
-      const responsePayload = {
-        id: 'msg_123',
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Test' }],
-        model: 'claude-sonnet-4-20250514',
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 5, output_tokens: 5 },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/anthropic/v1/messages',
-        expect.any(Object),
-      );
-    });
-
-    it('does not forward scoped Anthropic gateway credentials to Cloudflare', async () => {
-      const restoreEnv = mockProcessEnv({
-        ANTHROPIC_CUSTOM_HEADERS:
-          'Authorization: Bearer ambient-secret\nX-Proxy-Secret: ambient-proxy-secret',
-      });
-      try {
-        const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-          config: minimumConfig,
-          env: {
-            ANTHROPIC_CUSTOM_HEADERS:
-              'authorization: Bearer scoped-secret\nx-proxy-secret: scoped-proxy-secret',
-          },
-        });
-        const { req } = await (provider.anthropic as any).buildRequest({
-          method: 'post',
-          path: '/v1/messages',
-          body: { model: 'claude-sonnet-4-20250514', max_tokens: 1, messages: [] },
-        });
-
-        expect(req.headers.get('authorization')).toBeNull();
-        expect(req.headers.get('x-proxy-secret')).toBeNull();
-        expect(req.headers.get('x-api-key')).toBe('testApiKey');
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('keeps response caching enabled when suppressed Anthropic headers are present', async () => {
-      const restoreEnv = mockProcessEnv({
-        ANTHROPIC_CUSTOM_HEADERS: 'Authorization: Bearer ambient-secret',
-      });
-      try {
-        const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-          config: minimumConfig,
-          env: { ANTHROPIC_CUSTOM_HEADERS: 'X-Proxy-Secret: scoped-secret' },
-        });
-        const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          id: 'msg_123',
-          type: 'message',
-          role: 'assistant',
-          content: [{ type: 'text', text: 'Test' }],
-          model: 'claude-sonnet-4-20250514',
-          stop_reason: 'end_turn',
-          usage: { input_tokens: 5, output_tokens: 5 },
-        } as any);
-
-        await provider.callApi('Same prompt');
-        const cached = await provider.callApi('Same prompt');
-
-        expect(cached).toMatchObject({ output: 'Test', cached: true });
-        expect(create).toHaveBeenCalledTimes(1);
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('keeps future Claude compatibility through the trusted Anthropic passthrough', async () => {
-      const provider = new CloudflareGatewayAnthropicProvider('claude-haiku-5', {
-        config: { ...minimumConfig, max_tokens: 10000, temperature: 0.5, top_p: 0.9 },
-      });
-      const responsePayload = {
-        id: 'msg_123',
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Test' }],
-        model: 'claude-haiku-5',
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 5, output_tokens: 5 },
-      };
-      mockFetch.mockResolvedValue({
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      });
-
-      await provider.callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            content: 'Test prompt',
-            thinking: { type: 'enabled', budget_tokens: 5000 },
-          },
-        ]),
-      );
-
-      const requestBody = JSON.parse((mockFetch.mock.calls[0][1] as RequestInit).body as string);
-      expect(requestBody).toMatchObject({
-        model: 'claude-haiku-5',
-        thinking: { type: 'adaptive' },
-      });
-      expect(requestBody).not.toHaveProperty('temperature');
-      expect(requestBody).not.toHaveProperty('top_p');
-    });
+it('keeps the Workers AI model path in its legacy gateway URL', async () => {
+  const workerModel = '@cf/meta/llama-3.1-8b-instruct';
+  const id = `cloudflare-gateway:workers-ai:${workerModel}`;
+  const provider = await loadApiProvider(id, {
+    options: { config: gateway, env: { CLOUDFLARE_API_KEY: 'worker-key' } },
   });
+  expect(provider.id()).toBe(id);
+  http.mockResolvedValueOnce(new Response(null, { status: 400 }));
+  await provider.callApi('Prompt');
+  const request = http.mock.calls[0][0];
+  expect(request.url).toContain(`${base}/workers-ai/${workerModel}`);
+  expect(request.headers.get('authorization')).toBe('Bearer worker-key');
+});
 
-  describe('Error Handling', () => {
-    it('should handle API error responses (4xx)', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: minimumConfig,
-      });
-
-      const errorPayload = {
-        error: {
-          message: 'Invalid API key',
-          type: 'invalid_request_error',
-          code: 'invalid_api_key',
-        },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        status: 401,
-        statusText: 'Unauthorized',
-        ok: false,
-        text: vi.fn().mockResolvedValue(JSON.stringify(errorPayload)),
-      };
-
-      mockFetch.mockResolvedValue(mockResponse);
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeDefined();
-      expect(result.error).toContain('401');
-    });
+it('loads distinct OpenAI and Anthropic gateways with their own settings and credentials', async () => {
+  mockProcessEnv({
+    CLOUDFLARE_ACCOUNT_ID: 'ambient-account',
+    CLOUDFLARE_GATEWAY_ID: 'ambient-gateway',
+    CF_AIG_TOKEN: 'ambient-token',
   });
-
-  describe('Config Passthrough', () => {
-    it('should pass through temperature and max_tokens in request body', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
+  const [openai, claude] = await loadApiProviders([
+    {
+      [chat]: {
         config: {
-          ...minimumConfig,
-          temperature: 0.8,
-          max_tokens: 500,
+          ...gateway,
+          apiKey: 'openai-key',
+          cfAigToken: 'openai-gateway-token',
+          headers: { 'X-Tenant': 'first' },
+          temperature: 0.25,
+          max_tokens: 100,
         },
-      });
-
-      const responsePayload = {
-        choices: [{ message: { content: 'Test' } }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      const requestBody = JSON.parse(mockFetch.mock.calls[0][1].body);
-      expect(requestBody.temperature).toBe(0.8);
-      expect(requestBody.max_tokens).toBe(500);
-    });
-
-    it('should merge custom headers with gateway headers', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
+      },
+    },
+    {
+      [anthropic]: {
         config: {
-          ...minimumConfig,
-          cfAigToken: 'gateway-token',
-          headers: { 'X-Custom-Header': 'custom-value' },
+          accountId: 'other-account',
+          gatewayId: 'other-gateway',
+          apiKey: 'claude-key',
+          cfAigToken: 'claude-gateway-token',
+          headers: { 'X-Tenant': 'second' },
         },
-      });
+      },
+    },
+  ]);
+  expect(openai.id()).toBe(chat);
+  expect(claude.id()).toBe(anthropic);
+  http
+    .mockResolvedValueOnce(Response.json(chatReply))
+    .mockResolvedValueOnce(Response.json(anthropicReply));
 
-      const responsePayload = {
-        choices: [{ message: { content: 'Test' } }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            'cf-aig-authorization': 'Bearer gateway-token',
-            'X-Custom-Header': 'custom-value',
-          }),
-        }),
-      );
-    });
+  expect(await openai.callApi('Question')).toMatchObject({
+    output: 'Gateway response',
+    tokenUsage: { prompt: 5, completion: 2, total: 7, numRequests: 1 },
   });
+  expect((await claude.callApi('Question')).output).toBe('Anthropic response');
 
-  describe('Provider Loading via loadApiProviders', () => {
-    it('should load cloudflare-gateway:openai provider via loadApiProviders', async () => {
-      const rawProviderConfigs: ProviderOptionsMap[] = [
-        {
-          'cloudflare-gateway:openai:gpt-4o': {
-            config: minimumConfig,
-          },
-        },
-      ];
+  const [[first], [second]] = http.mock.calls;
+  expect(first.url).toBe(`${base}/openai/chat/completions`);
+  expect(first.headers.get('authorization')).toBe('Bearer openai-key');
+  expect(first.headers.get('cf-aig-authorization')).toBe('Bearer openai-gateway-token');
+  expect(first.headers.get('x-tenant')).toBe('first');
+  expect(await first.json()).toMatchObject({ temperature: 0.25, max_tokens: 100 });
+  expect(second.url).toBe(`${root}/other-account/other-gateway/anthropic/v1/messages`);
+  expect(second.headers.get('x-api-key')).toBe('claude-key');
+  expect(second.headers.get('cf-aig-authorization')).toBe('Bearer claude-gateway-token');
+  expect(second.headers.get('x-tenant')).toBe('second');
+});
 
-      const providers = await loadApiProviders(rawProviderConfigs);
-      expect(providers).toHaveLength(1);
-      expect(providers[0].id()).toBe('cloudflare-gateway:openai:gpt-4o');
-      expect(providers[0].toString()).toContain('Cloudflare AI Gateway');
-    });
-
-    it('should load cloudflare-gateway:anthropic provider via loadApiProviders', async () => {
-      const rawProviderConfigs: ProviderOptionsMap[] = [
-        {
-          'cloudflare-gateway:anthropic:claude-sonnet-4-20250514': {
-            config: minimumConfig,
-          },
-        },
-      ];
-
-      const providers = await loadApiProviders(rawProviderConfigs);
-      expect(providers).toHaveLength(1);
-      expect(providers[0].id()).toBe('cloudflare-gateway:anthropic:claude-sonnet-4-20250514');
-      expect(providers[0].toString()).toContain('Cloudflare AI Gateway');
-    });
-
-    it('should load multiple cloudflare-gateway providers', async () => {
-      const rawProviderConfigs: ProviderOptionsMap[] = [
-        {
-          'cloudflare-gateway:openai:gpt-4o': {
-            config: minimumConfig,
-          },
-        },
-        {
-          'cloudflare-gateway:anthropic:claude-sonnet-4-20250514': {
-            config: minimumConfig,
-          },
-        },
-        {
-          'cloudflare-gateway:groq:llama-3.3-70b-versatile': {
-            config: minimumConfig,
-          },
-        },
-      ];
-
-      const providers = await loadApiProviders(rawProviderConfigs);
-      expect(providers).toHaveLength(3);
-      expect(providers[0].id()).toBe('cloudflare-gateway:openai:gpt-4o');
-      expect(providers[1].id()).toBe('cloudflare-gateway:anthropic:claude-sonnet-4-20250514');
-      expect(providers[2].id()).toBe('cloudflare-gateway:groq:llama-3.3-70b-versatile');
-    });
+it('resolves configured environment names ahead of default variables', async () => {
+  mockProcessEnv({
+    CLOUDFLARE_ACCOUNT_ID: 'ambient-account',
+    CLOUDFLARE_GATEWAY_ID: 'ambient-gateway',
+    CF_AIG_TOKEN: 'ambient-token',
+    PROJECT_ACCOUNT: 'project',
+    PROJECT_GATEWAY: 'custom-gateway',
+    PROJECT_TOKEN: 'custom-token',
+    PROJECT_KEY: 'custom-key',
   });
-
-  describe('Supported Providers', () => {
-    // Note: bedrock is NOT supported because it requires AWS request signing
-    // azure-openai and workers-ai have special URL handling but are supported
-    const supportedProviders = [
-      'openai',
-      'anthropic',
-      'groq',
-      'perplexity-ai',
-      'google-ai-studio',
-      'mistral',
-      'cohere',
-      'azure-openai',
-      'workers-ai',
-      'huggingface',
-      'replicate',
-      'grok',
-    ];
-
-    it.each(supportedProviders)('should support %s provider', (providerName) => {
-      // azure-openai and workers-ai need extra config
-      const extraConfig =
-        providerName === 'azure-openai'
-          ? { resourceName: 'test-resource', deploymentName: 'test-deployment' }
-          : {};
-
-      const provider = createCloudflareGatewayProvider(
-        `cloudflare-gateway:${providerName}:test-model`,
-        {
-          config: { ...minimumConfig, ...extraConfig },
-        },
-      );
-
-      expect(provider.id()).toBe(`cloudflare-gateway:${providerName}:test-model`);
-    });
-
-    it('should not support bedrock provider', () => {
-      expect(() =>
-        createCloudflareGatewayProvider('cloudflare-gateway:bedrock:anthropic.claude-v2', {
-          config: minimumConfig,
-        }),
-      ).toThrow('Unsupported Cloudflare AI Gateway provider');
-    });
+  const provider = createCloudflareGatewayProvider(chat, {
+    config: {
+      accountIdEnvar: 'PROJECT_ACCOUNT',
+      gatewayIdEnvar: 'PROJECT_GATEWAY',
+      cfAigTokenEnvar: 'PROJECT_TOKEN',
+      apiKeyEnvar: 'PROJECT_KEY',
+    },
   });
+  http.mockResolvedValueOnce(Response.json(chatReply));
+  await provider.callApi('Question');
+  const request = http.mock.calls[0][0];
+  expect(request.url).toBe(`${root}/project/custom-gateway/openai/chat/completions`);
+  expect(request.headers.get('authorization')).toBe('Bearer custom-key');
+  expect(request.headers.get('cf-aig-authorization')).toBe('Bearer custom-token');
+});
 
-  describe('Environment Variable Support', () => {
-    const originalEnv = { ...process.env };
-
-    beforeEach(() => {
-      vi.resetModules();
-      mockProcessEnv({ ...originalEnv }, { clear: true });
-    });
-
-    afterEach(() => {
-      mockProcessEnv(originalEnv, { clear: true });
-    });
-
-    it('should use environment variables for account ID and gateway ID', () => {
-      mockProcessEnv({ CLOUDFLARE_ACCOUNT_ID: 'env-account-id' });
-      mockProcessEnv({ CLOUDFLARE_GATEWAY_ID: 'env-gateway-id' });
-
-      const provider = createCloudflareGatewayProvider('cloudflare-gateway:openai:gpt-4o', {
-        config: { apiKey: 'test-key' },
-      });
-
-      expect(provider.id()).toBe('cloudflare-gateway:openai:gpt-4o');
-    });
-
-    it('should prefer config values over environment variables', () => {
-      mockProcessEnv({ CLOUDFLARE_ACCOUNT_ID: 'env-account-id' });
-      mockProcessEnv({ CLOUDFLARE_GATEWAY_ID: 'env-gateway-id' });
-
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: {
-          accountId: 'config-account-id',
-          gatewayId: 'config-gateway-id',
-          apiKey: 'test-key',
-        },
-      });
-
-      expect(provider.id()).toBe('cloudflare-gateway:openai:gpt-4o');
-    });
-
-    it('should support custom environment variable names', () => {
-      mockProcessEnv({ CUSTOM_ACCOUNT: 'custom-account-id' });
-      mockProcessEnv({ CUSTOM_GATEWAY: 'custom-gateway-id' });
-
-      const provider = createCloudflareGatewayProvider('cloudflare-gateway:openai:gpt-4o', {
-        config: {
-          accountIdEnvar: 'CUSTOM_ACCOUNT',
-          gatewayIdEnvar: 'CUSTOM_GATEWAY',
-          apiKey: 'test-key',
-        },
-      });
-
-      expect(provider.id()).toBe('cloudflare-gateway:openai:gpt-4o');
-    });
+it('uses default environment names and returns the gateway error status', async () => {
+  mockProcessEnv({
+    CLOUDFLARE_ACCOUNT_ID: 'env-account',
+    CLOUDFLARE_GATEWAY_ID: 'env-gateway',
+    CF_AIG_TOKEN: 'env-token',
+    OPENAI_API_KEY: 'vendor-key',
   });
+  const provider = createCloudflareGatewayProvider(chat);
+  http.mockResolvedValueOnce(Response.json({ error: { message: 'Invalid key' } }, { status: 401 }));
+  expect((await provider.callApi('Question')).error).toContain('401');
+  const request = http.mock.calls[0][0];
+  expect(request.url).toBe(`${root}/env-account/env-gateway/openai/chat/completions`);
+  expect(request.headers.get('cf-aig-authorization')).toBe('Bearer env-token');
+});
 
-  describe('Azure OpenAI Provider', () => {
-    it('should require resourceName for azure-openai', () => {
-      expect(() =>
-        createCloudflareGatewayProvider('cloudflare-gateway:azure-openai:gpt-4', {
-          config: {
-            ...minimumConfig,
-            deploymentName: 'my-deployment',
-          },
-        }),
-      ).toThrow('Azure OpenAI requires resourceName');
-    });
-
-    it('should require deploymentName for azure-openai', () => {
-      expect(() =>
-        createCloudflareGatewayProvider('cloudflare-gateway:azure-openai:gpt-4', {
-          config: {
-            ...minimumConfig,
-            resourceName: 'my-resource',
-          },
-        }),
-      ).toThrow('Azure OpenAI requires deploymentName');
-    });
-
-    it('should require API key for azure-openai', () => {
-      // Clear the environment variable to ensure validation triggers
-      const originalAzureKey = process.env.AZURE_OPENAI_API_KEY;
-      mockProcessEnv({ AZURE_OPENAI_API_KEY: undefined });
-
-      try {
-        expect(() =>
-          createCloudflareGatewayProvider('cloudflare-gateway:azure-openai:gpt-4', {
-            config: {
-              accountId: 'testAccountId',
-              gatewayId: 'testGatewayId',
-              resourceName: 'my-resource',
-              deploymentName: 'my-deployment',
-              // No apiKey provided
-            },
-          }),
-        ).toThrow('Azure OpenAI API key is required');
-      } finally {
-        // Restore the environment variable
-        if (originalAzureKey !== undefined) {
-          mockProcessEnv({ AZURE_OPENAI_API_KEY: originalAzureKey });
-        }
-      }
-    });
-
-    it('should construct correct URL with resourceName and deploymentName', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider('azure-openai', 'gpt-4', {
-        config: {
-          ...minimumConfig,
-          resourceName: 'my-resource',
-          deploymentName: 'my-deployment',
-        },
-      });
-
-      const responsePayload = {
-        choices: [{ message: { content: 'Test' } }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/azure-openai/my-resource/my-deployment',
-        ),
-        expect.any(Object),
-      );
-    });
-
-    it('should include api-version query parameter', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider('azure-openai', 'gpt-4', {
-        config: {
-          ...minimumConfig,
-          resourceName: 'my-resource',
-          deploymentName: 'my-deployment',
-          apiVersion: '2024-06-01',
-        },
-      });
-
-      const responsePayload = {
-        choices: [{ message: { content: 'Test' } }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('api-version=2024-06-01'),
-        expect.any(Object),
-      );
-    });
+it('reports a transport failure on the Mistral route', async () => {
+  const id = `cloudflare-gateway:mistral:${model}`;
+  const provider = createCloudflareGatewayProvider(id, {
+    config: { ...gateway, apiKey: 'fixture-key', maxRetries: 0 },
   });
+  expect(provider.id()).toBe(id);
+  http.mockRejectedValueOnce(new Error('Fixture upstream failure'));
+  expect((await provider.callApi('Question')).error).toContain('Fixture upstream failure');
+});
 
-  describe('Workers AI Provider', () => {
-    it('should construct correct URL with model in path', async () => {
-      const provider = new CloudflareGatewayOpenAiProvider(
-        'workers-ai',
-        '@cf/meta/llama-3.1-8b-instruct',
-        {
-          config: minimumConfig,
-        },
-      );
-
-      const responsePayload = {
-        choices: [{ message: { content: 'Test' } }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      };
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/workers-ai/@cf/meta/llama-3.1-8b-instruct',
-        ),
-        expect.any(Object),
-      );
-    });
-
-    it('should return correct id for workers-ai provider', () => {
-      const provider = new CloudflareGatewayOpenAiProvider(
-        'workers-ai',
-        '@cf/meta/llama-3.1-8b-instruct',
-        {
-          config: minimumConfig,
-        },
-      );
-
-      expect(provider.id()).toBe('cloudflare-gateway:workers-ai:@cf/meta/llama-3.1-8b-instruct');
-    });
+it('isolates Anthropic headers while retaining the response cache', async () => {
+  mockProcessEnv({
+    ANTHROPIC_CUSTOM_HEADERS:
+      'Authorization: Bearer host-secret\nX-Host-Secret: host-secret\nX-API-Key: host-key',
   });
+  const provider = createCloudflareGatewayProvider(anthropic, {
+    config: { ...gateway, apiKey: 'upstream-key' },
+    env: {
+      ANTHROPIC_CUSTOM_HEADERS:
+        'authorization: Bearer scoped-secret\nX-Scoped-Secret: scoped-secret\nx-api-key: scoped-key',
+    },
+  });
+  http.mockResolvedValueOnce(Response.json(anthropicReply));
+  const wasEnabled = isCacheEnabled();
+  enableCache();
+  try {
+    expect((await provider.callApi('Same prompt')).output).toBe('Anthropic response');
+    const headers = http.mock.calls[0][0].headers;
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has('x-host-secret')).toBe(false);
+    expect(headers.has('x-scoped-secret')).toBe(false);
+    expect(headers.get('x-api-key')).toBe('upstream-key');
+
+    expect(await provider.callApi('Same prompt')).toMatchObject({
+      cached: true,
+      output: 'Anthropic response',
+    });
+    expect(http).toHaveBeenCalledOnce();
+  } finally {
+    if (!wasEnabled) {
+      disableCache();
+    }
+  }
+});
+
+it('keeps future Claude thinking and sampling rules through the Anthropic gateway', async () => {
+  const spans = installTracerSpy();
+  const provider = createCloudflareGatewayProvider(anthropic, {
+    id: 'customer:alias',
+    config: {
+      ...gateway,
+      apiKey: 'anthropic-key',
+      max_tokens: 10000,
+      temperature: 0.5,
+      top_p: 0.9,
+    },
+  });
+  http.mockResolvedValueOnce(Response.json(anthropicReply));
+  await provider.callApi(
+    JSON.stringify([
+      { role: 'user', content: 'Think', thinking: { type: 'enabled', budget_tokens: 5000 } },
+    ]),
+  );
+  const request = http.mock.calls[0][0];
+  const body = await request.json();
+  expect(body).toMatchObject({
+    model: 'claude-haiku-5',
+    max_tokens: 10000,
+    thinking: { type: 'adaptive' },
+  });
+  expect(body).not.toHaveProperty('temperature');
+  expect(body).not.toHaveProperty('top_p');
+  expect(spans).toContainEqual(
+    expect.objectContaining({
+      attributes: expect.objectContaining({
+        'gen_ai.provider.name': 'anthropic',
+        'promptfoo.provider.id': 'customer:alias',
+      }),
+    }),
+  );
+});
+
+it.each([
+  [undefined, '2024-12-01-preview'],
+  ['2024-06-01', '2024-06-01'],
+])('routes Azure to the configured deployment with version %s', async (apiVersion, expected) => {
+  const provider = createCloudflareGatewayProvider(azure, {
+    config: { ...gateway, ...deployment, apiKey: 'azure-key', apiVersion },
+  });
+  http.mockResolvedValueOnce(Response.json(chatReply));
+  await provider.callApi('Question');
+  const request = http.mock.calls[0][0];
+  expect(request.url).toBe(
+    `${base}/azure-openai/workspace/production/chat/completions?api-version=${expected}`,
+  );
+  expect(request.headers.get('api-key')).toBe('azure-key');
+});
+
+it.each(['openai', 'anthropic'])('serializes the %s identity without its API key', (vendor) => {
+  const provider = createCloudflareGatewayProvider(`cloudflare-gateway:${vendor}:test-model`, {
+    config: { ...gateway, apiKey: 'upstream-secret' },
+  });
+  expect(provider.id()).toBe(`cloudflare-gateway:${vendor}:test-model`);
+  const json = JSON.stringify(provider);
+  expect(json).not.toContain('upstream-secret');
+  expect(JSON.parse(json)).toMatchObject({
+    provider: 'cloudflare-gateway',
+    underlyingProvider: vendor,
+    model: 'test-model',
+  });
+});
+
+it.each([
+  ['cloudflare-gateway:openai', gateway, 'Invalid cloudflare-gateway provider path'],
+  ['cloudflare-gateway:openai:', gateway, 'Model name is required'],
+  [
+    'cloudflare-gateway:bedrock:anthropic.claude-v2',
+    gateway,
+    'Unsupported Cloudflare AI Gateway provider',
+  ],
+  [chat, { gatewayId: 'supplied' }, 'Cloudflare account ID required'],
+  [chat, { accountId: 'supplied' }, 'Cloudflare AI Gateway ID required'],
+  [azure, { ...gateway, deploymentName: 'supplied' }, 'Azure OpenAI requires resourceName'],
+  [azure, { ...gateway, resourceName: 'supplied' }, 'Azure OpenAI requires deploymentName'],
+  [azure, { ...gateway, ...deployment }, 'Azure OpenAI API key is required'],
+] as const)('rejects %s with %j', (id, config, message) => {
+  mockProcessEnv({ AZURE_OPENAI_API_KEY: undefined });
+  expect(() => createCloudflareGatewayProvider(id, { config })).toThrow(message);
+});
+
+it('sends the same Messages body and parses the same structured answer as direct Claude', async () => {
+  const schema = {
+    type: 'object' as const,
+    properties: { answer: { type: 'string' } },
+    required: ['answer'],
+    additionalProperties: false as const,
+  };
+  const claudeConfig = {
+    apiKey: 'testApiKey',
+    tools: [{ name: 'lookup', input_schema: schema }],
+    thinking: { type: 'adaptive' },
+    effort: 'low',
+    stop_sequences: ['END'],
+    output_format: { type: 'json_schema', schema },
+  } satisfies AnthropicMessageOptions;
+  const direct = new AnthropicMessagesProvider('claude-sonnet-5', { config: claudeConfig });
+  const proxied = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
+    config: { ...gateway, ...claudeConfig, cfAigToken: 'gateway-token' },
+  });
+  for (const provider of [direct, proxied]) {
+    http.mockResolvedValueOnce(
+      Response.json({
+        ...anthropicReply,
+        content: [{ type: 'text', text: '{"answer":"Ready"}' }],
+      }),
+    );
+    expect((await provider.callApi('Test prompt')).output).toEqual({ answer: 'Ready' });
+  }
+
+  expect(http).toHaveBeenCalledTimes(2);
+  const [[directRequest], [gatewayRequest]] = http.mock.calls;
+  expect(gatewayRequest.url).toBe(`${base}/anthropic/v1/messages`);
+  const gatewayBody = await gatewayRequest.json();
+  expect(gatewayBody).toEqual(await directRequest.json());
+  expect(gatewayBody).toMatchObject({
+    tools: [{ name: 'lookup', input_schema: schema }],
+    thinking: { type: 'adaptive' },
+    stop_sequences: ['END'],
+    output_config: { effort: 'low', format: { type: 'json_schema', schema } },
+  });
+  const headers = gatewayRequest.headers;
+  expect(headers.get('cf-aig-authorization')).toBe('Bearer gateway-token');
+  expect(headers.get('x-api-key')).toBe('testApiKey');
+});
+
+it('requires an API key before sending a gateway request with a saved Claude Code login', async () => {
+  mockProcessEnv({}, { clearPrefixes: ['ANTHROPIC_', 'CLAUDE_'] });
+  const claudeConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-cf-claude-'));
+  try {
+    fs.writeFileSync(
+      path.join(claudeConfigDir, '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'claude-code-token' } }),
+    );
+    const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
+      config: { ...gateway, apiKeyRequired: false },
+      env: { ANTHROPIC_API_KEY: '', CLAUDE_CONFIG_DIR: claudeConfigDir },
+    });
+
+    expect(provider.usingClaudeCodeOAuth).toBe(false);
+    expect(provider.requiresApiKey()).toBe(true);
+    await expect(provider.callApi('Hello')).rejects.toThrow('Anthropic API key is not set');
+    expect(http).not.toHaveBeenCalled();
+  } finally {
+    fs.rmSync(claudeConfigDir, { recursive: true, force: true });
+  }
 });

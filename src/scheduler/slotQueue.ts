@@ -1,13 +1,12 @@
 import type { ParsedRateLimitHeaders } from './headerParser';
 
 interface QueuedRequest {
-  id: string;
+  id: symbol;
   resolve: () => void;
-  reject: (error: Error) => void;
-  queuedAt: number;
+  reject: (error: unknown) => void;
 }
 
-export interface DequeNode<T> {
+interface DequeNode<T> {
   value: T;
   prev: DequeNode<T> | null;
   next: DequeNode<T> | null;
@@ -23,10 +22,10 @@ export interface DequeNode<T> {
  * - O(1) length getter
  * - O(N) drain (empty all nodes into an array)
  */
-export class IndexedDeque<T extends { id: string }> {
+export class IndexedDeque<T extends { id: string | symbol }> {
   private head: DequeNode<T> | null = null;
   private tail: DequeNode<T> | null = null;
-  private nodeMap = new Map<string, Set<DequeNode<T>>>();
+  private nodeMap = new Map<T['id'], Set<DequeNode<T>>>();
   private _size = 0;
 
   get length(): number {
@@ -85,7 +84,7 @@ export class IndexedDeque<T extends { id: string }> {
    * Remove an item by ID from anywhere in the queue (O(1)).
    * If multiple queued items share the same ID, removes the earliest queued item (FIFO).
    */
-  remove(id: string): T | undefined {
+  remove(id: T['id']): T | undefined {
     const nodeSet = this.nodeMap.get(id);
     if (!nodeSet || nodeSet.size === 0) {
       return undefined;
@@ -178,52 +177,57 @@ export class SlotQueue {
 
   /**
    * Acquire a slot. All requests go through the queue to prevent race conditions.
-   * Returns when a slot is available and quota is not exhausted.
+   * Returns when a slot is available and quota is not exhausted. An aborted signal stops
+   * the request from waiting, but a slot that is free immediately is still granted.
    */
-  async acquire(requestId: string): Promise<void> {
+  async acquire(requestId: string, abortSignal?: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
-      const queuedAt = Date.now();
+      let timeoutId: NodeJS.Timeout | undefined;
+      const cleanup = () => {
+        if (timeoutId) {
+          clearTimeout(timeoutId);
+        }
+        abortSignal?.removeEventListener('abort', onAbort);
+      };
+      const removeAndReject = (error: unknown) => {
+        if (this.waiting.remove(request.id)) {
+          request.reject(error);
+          this.processQueue();
+        }
+      };
+      const onAbort = () => removeAndReject(abortSignal?.reason);
+      const request: QueuedRequest = {
+        // Cancellation must address this acquisition even when callers reuse a request ID.
+        id: Symbol(requestId),
+        resolve: () => {
+          cleanup();
+          this.activeCount++;
+          this.onSlotAcquired?.(this.waiting.length);
+          resolve();
+        },
+        reject: (error) => {
+          cleanup();
+          reject(error);
+        },
+      };
 
-      // Set up timeout for queued request
-      let timeoutId: NodeJS.Timeout | null = null;
       if (this.queueTimeoutMs > 0) {
-        timeoutId = setTimeout(() => {
-          // Remove from queue in O(1)
-          const removed = this.waiting.remove(requestId);
-          if (removed) {
-            reject(
+        timeoutId = setTimeout(
+          () =>
+            removeAndReject(
               new Error(`Request ${requestId} timed out after ${this.queueTimeoutMs}ms in queue`),
-            );
-          }
-        }, this.queueTimeoutMs);
+            ),
+          this.queueTimeoutMs,
+        );
       }
-
-      const wrappedResolve = () => {
-        if (timeoutId) {
-          clearTimeout(timeoutId);
-        }
-        this.activeCount++;
-        this.onSlotAcquired?.(this.waiting.length);
-        resolve();
-      };
-
-      const wrappedReject = (error: Error) => {
-        if (timeoutId) {
-          clearTimeout(timeoutId);
-        }
-        reject(error);
-      };
-
-      // Always queue the request (O(1))
-      this.waiting.push({
-        id: requestId,
-        resolve: wrappedResolve,
-        reject: wrappedReject,
-        queuedAt,
-      });
+      this.waiting.push(request);
+      abortSignal?.addEventListener('abort', onAbort, { once: true });
 
       // Immediately try to process queue (synchronous, no race)
       this.processQueue();
+      if (abortSignal?.aborted) {
+        onAbort();
+      }
     });
   }
 
@@ -265,20 +269,20 @@ export class SlotQueue {
   /**
    * Mark that a rate limit was hit.
    * Only updates resetAt if we don't already have a later reset time.
+   * A selected absolute deadline takes precedence over a relative retry delay.
    */
-  markRateLimited(retryAfterMs?: number): void {
+  markRateLimited(retryAfterMs?: number, selectedResetAt?: number): void {
     this.remainingRequests = 0;
     this.remainingTokens = 0;
 
-    // Only update resetAt if:
-    // 1. We have a retryAfterMs >= 0, OR
-    // 2. We don't have an existing resetAt
-    if (retryAfterMs !== undefined && retryAfterMs >= 0) {
-      // retryAfterMs = 0 means "retry immediately", so resetAt = now
-      const newResetAt = Date.now() + retryAfterMs;
-      // Use the later of existing or new reset time
-      this.resetAt = this.resetAt ? Math.max(this.resetAt, newResetAt) : newResetAt;
-    } else if (!this.resetAt) {
+    let newResetAt = selectedResetAt;
+    if (newResetAt === undefined && retryAfterMs !== undefined && retryAfterMs >= 0) {
+      newResetAt = Date.now() + retryAfterMs;
+    }
+    if (newResetAt !== undefined) {
+      // Preserve explicit elapsed/zero deadlines and any later known reset.
+      this.resetAt = Math.max(this.resetAt ?? newResetAt, newResetAt);
+    } else if (this.resetAt === null) {
       // No retryAfter provided and no existing reset - use conservative default
       this.resetAt = Date.now() + 60000;
     }
@@ -331,34 +335,28 @@ export class SlotQueue {
       return false;
     }
 
-    // Request quota exhausted
-    if (this.remainingRequests !== null && this.remainingRequests <= 0) {
-      if (this.resetAt && now < this.resetAt) {
-        return true;
-      }
-    }
+    const quotaExhausted = (remaining: number | null) =>
+      remaining !== null && remaining <= 0 && this.resetAt && now < this.resetAt;
 
-    // Token quota exhausted
-    if (this.remainingTokens !== null && this.remainingTokens <= 0) {
-      if (this.resetAt && now < this.resetAt) {
-        return true;
-      }
-    }
-
-    return false;
+    return !!(
+      // Request quota exhausted
+      quotaExhausted(this.remainingRequests) ||
+      // Token quota exhausted
+      quotaExhausted(this.remainingTokens)
+    );
   }
 
   /**
    * Schedule queue processing when rate limit window resets.
    */
   private scheduleResetProcessing(): void {
-    if (this.resetTimer) {
-      clearTimeout(this.resetTimer);
-    }
+    clearTimeout(this.resetTimer ?? undefined);
+    this.resetTimer = null;
 
     if (this.resetAt && this.waiting.length > 0) {
       const delay = Math.max(0, this.resetAt - Date.now());
       this.resetTimer = setTimeout(() => {
+        this.resetTimer = null;
         // Clear exhausted state
         this.remainingRequests = null;
         this.remainingTokens = null;
@@ -385,6 +383,9 @@ export class SlotQueue {
     // If queue still has items and we're quota exhausted, ensure reset is scheduled
     if (this.waiting.length > 0 && this.isQuotaExhausted()) {
       this.scheduleResetProcessing();
+    } else if (this.resetTimer) {
+      clearTimeout(this.resetTimer);
+      this.resetTimer = null;
     }
   }
 
@@ -414,10 +415,8 @@ export class SlotQueue {
    * Callers should handle these rejections (e.g., via .catch() on acquire promises).
    */
   dispose(): void {
-    if (this.resetTimer) {
-      clearTimeout(this.resetTimer);
-      this.resetTimer = null;
-    }
+    clearTimeout(this.resetTimer ?? undefined);
+    this.resetTimer = null;
     // Reject any waiting requests
     const waiting = this.waiting.drain();
     for (const request of waiting) {

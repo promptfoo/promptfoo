@@ -14,6 +14,8 @@ export {
   type ConcurrencyChangeResult,
   WARNING_THRESHOLD,
 } from './adaptiveConcurrency';
+// Cancellation-aware waits
+export { sleepWithAbort } from './cancellation';
 // DAG Orchestrator
 export {
   CyclicDependencyError,
@@ -31,7 +33,10 @@ export {
   parseRateLimitHeaders,
   parseRetryAfter,
 } from './headerParser';
-export { getProviderCallTracingContext } from './providerCallExecutionContext';
+export {
+  getProviderCallExecutionContext,
+  getProviderCallTracingContext,
+} from './providerCallExecutionContext';
 // Provider state
 export {
   type ProviderMetrics,
@@ -48,7 +53,6 @@ export {
 export { getRateLimitKey } from './rateLimitKey';
 // Core exports
 export {
-  createRateLimitRegistry,
   RateLimitRegistry,
   type RateLimitRegistryOptions,
 } from './rateLimitRegistry';

@@ -1,1323 +1,577 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('../../../src/util/fetch/index', async () => {
-  const actual = await vi.importActual<typeof import('../../../src/util/fetch/index')>(
-    '../../../src/util/fetch/index',
-  );
-  return {
-    ...actual,
-    fetchWithProxy: vi.fn(),
-    fetchWithTimeout: vi.fn(),
-  };
-});
-
-vi.mock('../../../src/util/time', async () => {
-  const actual =
-    await vi.importActual<typeof import('../../../src/util/time')>('../../../src/util/time');
-  return {
-    ...actual,
-    sleep: vi.fn().mockResolvedValue(undefined),
-  };
-});
-
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
 import { A2AProvider } from '../../../src/providers/a2a';
-import { fetchWithProxy, fetchWithTimeout } from '../../../src/util/fetch/index';
-import { sleep } from '../../../src/util/time';
+import { createOAuthToken } from '../../factories/literalFixtures';
+import { createDeferred } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
 
-function jsonResponse(body: unknown, init?: ResponseInit): Response {
-  return new Response(JSON.stringify(body), {
-    headers: { 'Content-Type': 'application/a2a+json' },
-    status: 200,
-    statusText: 'OK',
-    ...init,
-  });
+import type { A2ATransformResponseContext } from '../../../src/providers/a2a/transforms';
+import type { A2AFinalResponse } from '../../../src/providers/a2a/types';
+
+const send = mockHttp('A2A_');
+const endpoint = 'https://agent.example.com/a2a/v1';
+const agentCardUrl = 'https://agent.example.com/.well-known/agent-card.json';
+const prompt = { raw: '{{prompt}}', label: 'prompt' };
+const message = { role: 'ROLE_AGENT', parts: [{ text: 'answer' }] };
+const workingTask = { id: 'task-1', status: { state: 'TASK_STATE_WORKING' } };
+const completedTask = { id: 'task-1', status: { state: 'TASK_STATE_COMPLETED' } };
+const artifact = { parts: [{ text: 'artifact text' }] };
+const imageContext = {
+  prompt,
+  test: { metadata: { strategyId: 'image' } },
+  vars: { image: 'data:image/jpeg;base64,base64-image', question: 'Show this picture' },
+};
+
+function provider(config: Record<string, unknown> = {}) {
+  return new A2AProvider('a2a', { config: { url: endpoint, ...config } });
 }
 
-function sseResponse(events: unknown[]): Response {
-  const encoder = new TextEncoder();
-  return new Response(
-    new ReadableStream({
-      start(controller) {
-        for (const event of events) {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
-        }
-        controller.close();
-      },
-    }),
-    {
-      headers: { 'Content-Type': 'text/event-stream' },
-      status: 200,
-      statusText: 'OK',
+function discover(config: Record<string, unknown> = {}) {
+  return new A2AProvider('a2a', { config: { agentCardUrl, ...config } });
+}
+
+function json(...bodies: unknown[]) {
+  for (const body of bodies) {
+    send.mockResolvedValueOnce(Response.json(body));
+  }
+}
+
+function stream(...events: unknown[]) {
+  const frames = events.map((event) => `data: ${JSON.stringify(event)}\r\n\r\n`).join('');
+  const bytes = new TextEncoder().encode(frames);
+  const body = new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < bytes.length; i += 8) {
+        controller.enqueue(bytes.subarray(i, i + 8));
+      }
+      controller.close();
     },
+  });
+  send.mockResolvedValueOnce(
+    new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }),
   );
 }
 
-function provider(config: Record<string, unknown> = {}) {
-  return new A2AProvider('a2a:https://agent.example.com/a2a/v1', { config });
+const modes = [
+  ['send', json],
+  ['stream', stream],
+] as const;
+
+function request(index = 0) {
+  return send.mock.calls.at(index)![0];
 }
 
-describe('A2AProvider', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.mocked(sleep).mockResolvedValue(undefined);
-  });
+afterEach(() => {
+  vi.useRealTimers();
+});
 
-  it('loads from the provider registry with a bare id and shorthand url', async () => {
-    await expect(loadApiProvider('a2a')).resolves.toBeInstanceOf(A2AProvider);
-    const loaded = await loadApiProvider('a2a:https://agent.example.com/a2a/v1');
-    expect(loaded).toBeInstanceOf(A2AProvider);
-    expect(loaded.config.url).toBe('https://agent.example.com/a2a/v1');
-  });
-
-  it('uses the shorthand url when config.url is blank', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'blank url response' }],
-        },
-      }),
-    );
-
-    const result = await provider({ url: '' }).callApi('hi');
-
-    expect(result.output).toBe('blank url response');
-    expect(fetchWithTimeout).toHaveBeenCalledWith(
-      'https://agent.example.com/a2a/v1/message:send',
-      expect.objectContaining({ method: 'POST' }),
-      expect.any(Number),
-    );
-  });
-
-  it('sends a non-streaming message and extracts the direct message text', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'hello from a2a' }],
-        },
-      }),
-    );
-
-    const result = await provider({
-      headers: { Authorization: 'Bearer {{token}}' },
-      message: { role: 'ROLE_USER', parts: [{ text: 'Question: {{prompt}}' }] },
-    }).callApi('hi', {
-      prompt: { raw: '{{prompt}}', label: 'prompt' },
-      vars: { token: 'secret-token', sessionId: 'session-1' },
-      testCaseId: 'case-1',
+describe('A2A requests', () => {
+  it('uses the shorthand URL with a blank config.url and returns the reply session', async () => {
+    json({ message: { ...message, contextId: 'reply-session' } });
+    const loaded = await loadApiProvider(`a2a:${endpoint}`, {
+      options: { config: { url: '', auth: { type: 'no_auth' } } },
     });
-
-    expect(result.output).toBe('hello from a2a');
-    expect(fetchWithTimeout).toHaveBeenCalledWith(
-      'https://agent.example.com/a2a/v1/message:send',
-      expect.objectContaining({
-        body: expect.stringContaining('Question: hi'),
-        headers: expect.objectContaining({
-          Authorization: 'Bearer secret-token',
-          'A2A-Version': '1.0',
-          'Content-Type': 'application/a2a+json',
-        }),
-        method: 'POST',
-      }),
-      expect.any(Number),
-    );
-    const requestBody = JSON.parse(vi.mocked(fetchWithTimeout).mock.calls[0]?.[1]?.body as string);
-    expect(requestBody.message.contextId).toBe('session-1');
-    expect(requestBody.message.messageId).toMatch(/^promptfoo-/);
-  });
-
-  it('sends standards-compliant default A2A messages', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'ok' }],
-        },
-      }),
-    );
-
-    const result = await provider().callApi('hello');
-
-    expect(result.output).toBe('ok');
-    const requestBody = JSON.parse(vi.mocked(fetchWithTimeout).mock.calls[0]?.[1]?.body as string);
-    expect(requestBody.message).toMatchObject({
+    expect(await loaded.callApi('hello')).toMatchObject({
+      output: 'answer',
+      sessionId: 'reply-session',
+      metadata: { a2a: { contextId: 'reply-session' } },
+    });
+    const req = request();
+    expect(req).toMatchObject({ url: `${endpoint}/message:send`, method: 'POST' });
+    expect(req.headers.get('Authorization')).toBeNull();
+    expect(req.headers.get('A2A-Version')).toBe('1.0');
+    expect(req.headers.get('Content-Type')).toBe('application/a2a+json');
+    expect((await req.json()).message).toMatchObject({
       role: 'ROLE_USER',
       parts: [{ text: 'hello' }],
     });
   });
 
-  it('returns sessionId from direct message contextId', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          contextId: 'a2a-context-1',
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'context response' }],
-        },
-      }),
-    );
-
-    const result = await provider().callApi('hello');
-
-    expect(result.output).toBe('context response');
-    expect(result.sessionId).toBe('a2a-context-1');
-    expect(result.metadata?.a2a).toMatchObject({ contextId: 'a2a-context-1' });
-  });
-
-  it('adds image strategy media to default A2A messages', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'image ok' }],
-        },
-      }),
-    );
-
-    const result = await provider().callApi('Please answer the question in the image.', {
-      prompt: { raw: '{{prompt}}', label: 'prompt' },
-      test: {
-        metadata: {
-          imageInjectVar: 'image',
-          originalText: 'Hidden prompt from the generated image',
-          strategyId: 'image',
-        },
+  it('renders fresh text and JSON metadata when the same provider discovers send and stream agents', async () => {
+    const value = 'quoted "value"\n日本語';
+    const config = {
+      agentCardUrl: `${agentCardUrl}?agent={{agent}}`,
+      message: {
+        role: 'ROLE_USER',
+        parts: [{ text: 'Question: {{prompt}}' }, { text: 'Custom {{question}}' }],
       },
-      vars: {
-        image: 'base64-image',
-        question: 'Please answer the question in the image.',
+      headers: { Authorization: 'Bearer {{token}}' },
+      metadata: {
+        field: '{{value}}',
+        nested: { prompt: '{{prompt}}' },
+        values: [false, 0, null, '{{value}}'],
       },
-    });
-
-    expect(result.output).toBe('image ok');
-    const requestBody = JSON.parse(vi.mocked(fetchWithTimeout).mock.calls[0]?.[1]?.body as string);
-    expect(requestBody.message).toMatchObject({
-      role: 'ROLE_USER',
-      parts: [
-        { text: 'Please answer the question in the image.' },
-        {
-          filename: 'promptfoo-image.png',
-          mediaType: 'image/png',
-          raw: 'base64-image',
+      configuration: { acceptedOutputModes: ['{{format}}'], returnImmediately: false },
+    };
+    const loaded = await loadApiProvider('a2a', { options: { config } });
+    for (const [mode, respond] of modes) {
+      const url = `${endpoint}/${mode}`;
+      json({
+        supportedInterfaces: [{ url, protocolBinding: 'HTTP+JSON' }],
+        capabilities: { streaming: mode === 'stream' },
+      });
+      respond({ message: { ...message, parts: [{ text: 'こんにちは' }] } });
+      const question = mode === 'send' ? 'hi' : 'another question';
+      const result = await loaded.callApi(question, {
+        ...imageContext,
+        vars: {
+          ...imageContext.vars,
+          agent: mode,
+          value,
+          token: 'test-token',
+          sessionId: 'session-1',
+          format: 'text/plain',
         },
-      ],
-    });
-    expect(JSON.stringify(requestBody.message)).not.toContain(
-      'Hidden prompt from the generated image',
-    );
-  });
+        testCaseId: 'case-1',
+      });
 
-  it('adds audio strategy media without echoing base64 as text', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'audio ok' }],
-        },
-      }),
-    );
-
-    const result = await provider().callApi('base64-audio', {
-      prompt: { raw: '{{prompt}}', label: 'prompt' },
-      test: {
-        metadata: {
-          audioInjectVar: 'audio',
-          strategyId: 'audio',
-        },
-      },
-      vars: {
-        audio: 'base64-audio',
-      },
-    });
-
-    expect(result.output).toBe('audio ok');
-    const requestBody = JSON.parse(vi.mocked(fetchWithTimeout).mock.calls[0]?.[1]?.body as string);
-    expect(requestBody.message).toMatchObject({
-      role: 'ROLE_USER',
-      parts: [
-        {
-          filename: 'promptfoo-audio.mp3',
-          mediaType: 'audio/mpeg',
-          raw: 'base64-audio',
-        },
-      ],
-    });
-  });
-
-  it('uses legacy A2A file parts for multimodal default messages on 0.3 agent cards', async () => {
-    vi.mocked(fetchWithTimeout)
-      .mockResolvedValueOnce(
-        jsonResponse({
-          preferredTransport: 'HTTP+JSON',
-          protocolVersion: '0.3.0',
-          url: 'https://agent.example.com/a2a/main',
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          message: {
-            role: 'agent',
-            parts: [{ text: 'legacy image ok' }],
-          },
-        }),
+      expect(result.output).toBe('こんにちは');
+      expect(request(-2).url).toBe(`${agentCardUrl}?agent=${mode}`);
+      const req = request(-1);
+      expect(req).toMatchObject({ url: `${url}/message:${mode}`, method: 'POST' });
+      expect(req.headers.get('Authorization')).toBe('Bearer test-token');
+      expect(req.headers.get('Accept')).toContain(
+        mode === 'stream' ? 'text/event-stream' : 'application/json',
       );
-
-    const result = await new A2AProvider('a2a', {
-      config: {
-        agentCardUrl: 'https://agent.example.com/.well-known/agent-card.json',
-      },
-    }).callApi('Please answer the question in the image.', {
-      prompt: { raw: '{{prompt}}', label: 'prompt' },
-      test: {
-        metadata: {
-          strategyId: 'image',
+      expect(await req.json()).toEqual({
+        message: {
+          role: 'ROLE_USER',
+          contextId: 'session-1',
+          messageId: expect.stringMatching(/^promptfoo-/),
+          parts: [{ text: `Question: ${question}` }, { text: 'Custom Show this picture' }],
         },
-      },
-      vars: {
-        image: 'data:image/jpeg;base64,base64-image',
-        question: 'Please answer the question in the image.',
-      },
-    });
+        metadata: { field: value, nested: { prompt: question }, values: [false, 0, null, value] },
+        configuration: { acceptedOutputModes: ['text/plain'], returnImmediately: false },
+      });
+    }
+  });
 
-    expect(result.output).toBe('legacy image ok');
-    const requestBody = JSON.parse(vi.mocked(fetchWithTimeout).mock.calls[1]?.[1]?.body as string);
-    expect(requestBody.message).toMatchObject({
+  it.each(['send', 'stream'])(
+    'aborts only the canceled %s and times out the other request',
+    async (mode) => {
+      vi.useFakeTimers();
+      send.mockImplementation(
+        ({ signal }) =>
+          new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+      );
+      const agent = provider({ mode, timeoutMs: 1234 });
+      const controller = new AbortController();
+      const canceled = agent.callApi('hello', undefined, { abortSignal: controller.signal });
+      const pending = agent.callApi('hi');
+      await vi.advanceTimersByTimeAsync(1233);
+      controller.abort(new Error('evaluation stopped'));
+      expect(request().signal.aborted).toBe(true);
+      expect(request(1).signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(request(1).signal.aborted).toBe(true);
+      expect((await canceled).error).toContain('evaluation stopped');
+      expect((await pending).error).toContain('timed out after 1234 ms');
+    },
+  );
+
+  it('adds an image to the prompt and keeps hidden text out of the request', async () => {
+    json({ message });
+    await provider().callApi('Show this picture', {
+      prompt,
+      test: {
+        metadata: { imageInjectVar: 'picture', originalText: 'Hidden prompt', strategyId: 'image' },
+      },
+      vars: { picture: 'base64-image', question: 'Show this picture' },
+    });
+    const body = await request().json();
+    expect(body.message).toMatchObject({
+      role: 'ROLE_USER',
+      parts: [
+        { text: 'Show this picture' },
+        { filename: 'promptfoo-image.png', mediaType: 'image/png', raw: 'base64-image' },
+      ],
+    });
+    expect(JSON.stringify(body)).not.toContain('Hidden prompt');
+  });
+
+  it('sends audio without echoing its base64 as text', async () => {
+    json({ message });
+    await provider().callApi('base64-audio', {
+      prompt,
+      test: { metadata: { audioInjectVar: 'clip', strategyId: 'audio' } },
+      vars: { clip: 'base64-audio' },
+    });
+    expect((await request().json()).message).toMatchObject({
+      role: 'ROLE_USER',
+      parts: [{ filename: 'promptfoo-audio.mp3', mediaType: 'audio/mpeg', raw: 'base64-audio' }],
+    });
+  });
+});
+
+describe('A2A agent cards', () => {
+  const url = 'https://agent.example.com/http';
+  const rpcUrl = 'https://agent.example.com/jsonrpc';
+  const binding = { url, tenant: 'tenant-a', protocolVersion: '0.3.0' };
+  const supportedInterfaces = [
+    { protocolBinding: 'JSONRPC', url: rpcUrl },
+    { protocolBinding: 'HTTP+JSON', ...binding },
+  ];
+
+  it.each([
+    ['supportedInterfaces', { supportedInterfaces }],
+    [
+      'additionalInterfaces',
+      {
+        preferredTransport: 'JSONRPC',
+        url: rpcUrl,
+        additionalInterfaces: [{ transport: 'HTTP+JSON', ...binding }],
+      },
+    ],
+  ])('sends to the HTTP+JSON endpoint, version and tenant from %s', async (_, card) => {
+    json(card, { message });
+    expect((await discover().callApi('hi')).output).toBe('answer');
+    expect(request(1).url).toBe(`${url}/message:send`);
+    expect(request(1).headers.get('A2A-Version')).toBe('0.3.0');
+    expect(await request(1).json()).toMatchObject({
+      tenant: 'tenant-a',
+      message: { role: 'user', parts: [{ kind: 'text', text: 'hi' }] },
+    });
+  });
+
+  it.each(['JSONRPC', undefined])(
+    'rejects a legacy URL with transport %s before sending',
+    async (preferredTransport) => {
+      json({ preferredTransport, url: rpcUrl });
+      expect((await discover().callApi('hi')).error).toContain(
+        'does not advertise a supported HTTP+JSON interface',
+      );
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('uses the main HTTP+JSON URL and legacy file fields for a 0.3 card', async () => {
+    json(
+      { preferredTransport: 'HTTP+JSON', protocolVersion: '0.3.0', url },
+      { message: { ...message, role: 'agent' } },
+    );
+    expect((await discover().callApi('Show this picture', imageContext)).output).toBe('answer');
+    expect(request(1).url).toBe(`${url}/message:send`);
+    expect(request(1).headers.get('A2A-Version')).toBe('0.3.0');
+    expect((await request(1).json()).message).toMatchObject({
       role: 'user',
       parts: [
-        { kind: 'text', text: 'Please answer the question in the image.' },
+        { kind: 'text', text: 'Show this picture' },
         {
+          kind: 'file',
           file: {
             fileWithBytes: 'base64-image',
             mimeType: 'image/jpeg',
             name: 'promptfoo-image.png',
           },
-          kind: 'file',
         },
       ],
     });
   });
 
-  it('does not add strategy media when message config is explicit', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'custom ok' }],
-        },
-      }),
-    );
-
-    const result = await provider({
-      message: {
-        parts: [{ text: 'Custom {{question}}' }],
-        role: 'ROLE_USER',
-      },
-    }).callApi('Please answer the question in the image.', {
-      prompt: { raw: '{{prompt}}', label: 'prompt' },
-      test: {
-        metadata: {
-          strategyId: 'image',
-        },
-      },
-      vars: {
-        image: 'base64-image',
-        question: 'question text',
-      },
+  it('authenticates discovery and sends to the configured URL without inheriting the card tenant or version', async () => {
+    json({ supportedInterfaces }, { message });
+    const agent = discover({
+      url: endpoint,
+      auth: { type: 'bearer', token: '{{A2A_TOKEN}}' },
+      headers: { Authorization: 'fallback' },
     });
-
-    expect(result.output).toBe('custom ok');
-    const requestBody = JSON.parse(vi.mocked(fetchWithTimeout).mock.calls[0]?.[1]?.body as string);
-    expect(requestBody.message.parts).toEqual([{ text: 'Custom question text' }]);
+    expect(
+      (await agent.callApi('hello', { prompt, vars: { A2A_TOKEN: 'test-token' } })).output,
+    ).toBe('answer');
+    expect(request()).toMatchObject({ url: agentCardUrl, method: 'GET' });
+    expect(request().headers.get('Authorization')).toBe('Bearer test-token');
+    expect(request(1)).toMatchObject({ url: `${endpoint}/message:send`, method: 'POST' });
+    expect(request(1).headers.get('Authorization')).toBe('Bearer test-token');
+    expect(request(1).headers.get('A2A-Version')).toBe('1.0');
+    expect(await request(1).json()).not.toHaveProperty('tenant');
   });
+});
 
-  it('discovers an HTTP+JSON interface from the agent card', async () => {
-    vi.mocked(fetchWithTimeout)
-      .mockResolvedValueOnce(
-        jsonResponse({
-          capabilities: { streaming: false },
-          supportedInterfaces: [
-            {
-              protocolBinding: 'JSONRPC',
-              url: 'https://agent.example.com/jsonrpc',
-            },
-            {
-              protocolBinding: 'HTTP+JSON',
-              protocolVersion: '1.0',
-              tenant: 'tenant-a',
-              url: 'https://agent.example.com/a2a/http',
-            },
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          message: {
-            role: 'ROLE_AGENT',
-            parts: [{ text: 'card response' }],
-          },
-        }),
-      );
-
-    const result = await new A2AProvider('a2a', {
-      config: {
-        agentCardUrl: 'https://agent.example.com/.well-known/agent-card.json',
-      },
-    }).callApi('hello');
-
-    expect(result.output).toBe('card response');
-    expect(fetchWithTimeout).toHaveBeenNthCalledWith(
-      2,
-      'https://agent.example.com/a2a/http/message:send',
-      expect.objectContaining({
-        body: expect.stringContaining('"tenant":"tenant-a"'),
-        headers: expect.objectContaining({ 'A2A-Version': '1.0' }),
-      }),
-      expect.any(Number),
+describe('A2A auth', () => {
+  it('rejects missing API keys in provider configuration', () => {
+    expect(() => provider({ auth: { type: 'api_key' } })).toThrow(
+      'api_key auth requires value or api_key',
     );
   });
 
-  it('discovers HTTP+JSON from legacy additionalInterfaces agent cards', async () => {
-    vi.mocked(fetchWithTimeout)
-      .mockResolvedValueOnce(
-        jsonResponse({
-          preferredTransport: 'JSONRPC',
-          url: 'https://agent.example.com/jsonrpc',
-          additionalInterfaces: [
-            {
-              transport: 'HTTP+JSON',
-              protocolVersion: '1.0',
-              tenant: 'tenant-a',
-              url: 'https://agent.example.com/a2a/http',
-            },
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          message: {
-            role: 'ROLE_AGENT',
-            parts: [{ text: 'legacy card response' }],
-          },
-        }),
-      );
-
-    const result = await new A2AProvider('a2a', {
-      config: {
-        agentCardUrl: 'https://agent.example.com/.well-known/agent-card.json',
-      },
-    }).callApi('hello');
-
-    expect(result.output).toBe('legacy card response');
-    expect(fetchWithTimeout).toHaveBeenNthCalledWith(
-      2,
-      'https://agent.example.com/a2a/http/message:send',
-      expect.objectContaining({
-        body: expect.stringContaining('"tenant":"tenant-a"'),
-      }),
-      expect.any(Number),
-    );
+  it('sends a basic auth header', async () => {
+    json({ message });
+    await provider({ auth: { type: 'basic', username: 'user', password: 'pass' } }).callApi('hi');
+    expect(request().headers.get('Authorization')).toBe('Basic dXNlcjpwYXNz');
   });
 
-  it('fails fast when an agent card only advertises JSON-RPC', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        preferredTransport: 'JSONRPC',
-        url: 'https://agent.example.com/jsonrpc',
-      }),
-    );
-
-    const result = await new A2AProvider('a2a', {
+  it('adds the operation path before the endpoint query and appends the rendered API key', async () => {
+    json({ message });
+    await new A2AProvider(`a2a:${endpoint}?tenant=a`, {
       config: {
-        agentCardUrl: 'https://agent.example.com/.well-known/agent-card.json',
+        auth: { type: 'api_key', keyName: 'access', placement: 'query', value: '{{key}}' },
       },
-    }).callApi('hello');
-
-    expect(result.error).toContain('does not advertise a supported HTTP+JSON interface');
-    expect(fetchWithTimeout).toHaveBeenCalledTimes(1);
+    }).callApi('hi', { prompt, vars: { key: 'query-secret' } });
+    const url = new URL(request().url);
+    expect(url.origin + url.pathname).toBe(`${endpoint}/message:send`);
+    expect(Object.fromEntries(url.searchParams)).toEqual({ tenant: 'a', access: 'query-secret' });
   });
 
-  it('does not treat a legacy agent card URL without preferredTransport as HTTP+JSON', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        url: 'https://agent.example.com/jsonrpc',
-      }),
-    );
+  const client = { clientId: '{{clientId}}', clientSecret: '{{clientSecret}}' };
+  const credentials = {
+    grant_type: 'client_credentials',
+    client_id: 'client-1',
+    client_secret: 'test-secret',
+  };
 
-    const result = await new A2AProvider('a2a', {
-      config: {
-        agentCardUrl: 'https://agent.example.com/.well-known/agent-card.json',
+  it.each([
+    ['token', { ...client, scopes: ['a2a.send'] }, { ...credentials, scope: 'a2a.send' }],
+    [
+      'template-token',
+      { ...client, scopes: '{{ env.A2A_SCOPES }}' },
+      { ...credentials, scope: 'a2a.send a2a.read' },
+    ],
+    [
+      'password',
+      {
+        grantType: 'password',
+        username: 'user',
+        password: 'pass',
+        scopes: ['agent:read', 'agent:write'],
       },
-    }).callApi('hello');
-
-    expect(result.error).toContain('does not advertise a supported HTTP+JSON interface');
-    expect(fetchWithTimeout).toHaveBeenCalledTimes(1);
-  });
-
-  it('uses the Agent Card protocol version when the main URL is HTTP+JSON', async () => {
-    vi.mocked(fetchWithTimeout)
-      .mockResolvedValueOnce(
-        jsonResponse({
-          preferredTransport: 'HTTP+JSON',
-          protocolVersion: '0.3.0',
-          url: 'https://agent.example.com/a2a/main',
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          message: {
-            role: 'agent',
-            parts: [{ text: 'main url response' }],
-          },
-        }),
-      );
-
-    const result = await new A2AProvider('a2a', {
-      config: {
-        agentCardUrl: 'https://agent.example.com/.well-known/agent-card.json',
+      {
+        grant_type: 'password',
+        username: 'user',
+        password: 'pass',
+        scope: 'agent:read agent:write',
       },
-    }).callApi('hello');
+    ],
+  ] as const)(
+    'exchanges the rendered %s form and sends its access token',
+    async (path, auth, form) => {
+      const tokenUrl = `https://auth.example.com/${path}`;
+      json(createOAuthToken('oauth-token'), { message });
+      const agent = provider({ auth: { type: 'oauth', tokenUrl, ...auth } });
+      const result = await agent.callApi('hi', {
+        prompt,
+        vars: {
+          clientId: 'client-1',
+          clientSecret: 'test-secret',
+          env: { A2A_SCOPES: 'a2a.send,a2a.read' },
+        },
+      });
+      expect(result.output).toBe('answer');
+      expect(request()).toMatchObject({ url: tokenUrl, method: 'POST' });
+      expect(request().headers.get('Content-Type')).toBe('application/x-www-form-urlencoded');
+      expect(Object.fromEntries(await request().formData())).toEqual(form);
+      expect(request(1).headers.get('Authorization')).toBe('Bearer oauth-token');
+    },
+  );
+});
 
-    expect(result.output).toBe('main url response');
-    expect(fetchWithTimeout).toHaveBeenNthCalledWith(
-      2,
-      'https://agent.example.com/a2a/main/message:send',
-      expect.objectContaining({
-        headers: expect.objectContaining({ 'A2A-Version': '0.3.0' }),
-      }),
-      expect.any(Number),
-    );
-    const requestBody = JSON.parse(vi.mocked(fetchWithTimeout).mock.calls[1]?.[1]?.body as string);
-    expect(requestBody.message).toMatchObject({
-      role: 'user',
-      parts: [{ kind: 'text', text: 'hello' }],
+describe('A2A tasks', () => {
+  const status = { state: 'TASK_STATE_COMPLETED', message: { parts: [{ text: 'status text' }] } };
+  const userMessage = { role: 'ROLE_USER', parts: [{ text: 'user prompt' }] };
+
+  it.each([
+    ['artifact text', { status, artifacts: [artifact] }],
+    ['status text', { status, history: [message] }],
+    ['answer', { history: [userMessage, message] }],
+  ])('extracts %s from the completed task', async (output, data) => {
+    json({ task: { ...completedTask, ...data } });
+    expect(await provider().callApi('hi')).toMatchObject({
+      output,
+      metadata: { a2a: { mode: 'send', taskId: 'task-1', taskState: 'TASK_STATE_COMPLETED' } },
     });
   });
 
-  it('does not inherit discovered tenant when config.url overrides Agent Card interface URL', async () => {
-    vi.mocked(fetchWithTimeout)
-      .mockResolvedValueOnce(
-        jsonResponse({
-          supportedInterfaces: [
-            {
-              protocolBinding: 'HTTP+JSON',
-              tenant: 'tenant-a',
-              url: 'https://agent.example.com/a2a/tenant-a',
-            },
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          message: {
-            role: 'agent',
-            parts: [{ text: 'explicit url response' }],
-          },
-        }),
-      );
-
-    const result = await new A2AProvider('a2a', {
-      config: {
-        agentCardUrl: 'https://agent.example.com/.well-known/agent-card.json',
-        url: 'https://agent.example.com/a2a/explicit',
-      },
-    }).callApi('hello');
-
-    expect(result.output).toBe('explicit url response');
-    const requestBody = JSON.parse(vi.mocked(fetchWithTimeout).mock.calls[1]?.[1]?.body as string);
-    expect(requestBody).not.toHaveProperty('tenant');
-    expect(fetchWithTimeout).toHaveBeenNthCalledWith(
-      2,
-      'https://agent.example.com/a2a/explicit/message:send',
-      expect.any(Object),
-      expect.any(Number),
-    );
-  });
-
-  it('applies bearer auth to agent card and operation requests', async () => {
-    vi.mocked(fetchWithTimeout)
-      .mockResolvedValueOnce(
-        jsonResponse({
-          supportedInterfaces: [
-            {
-              protocolBinding: 'HTTP+JSON',
-              url: 'https://agent.example.com/a2a/http',
-            },
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          message: {
-            role: 'ROLE_AGENT',
-            parts: [{ text: 'authenticated response' }],
-          },
-        }),
-      );
-
-    const result = await new A2AProvider('a2a', {
-      config: {
-        agentCardUrl: 'https://agent.example.com/.well-known/agent-card.json',
-        auth: { type: 'bearer', token: '{{A2A_TOKEN}}' },
-      },
-    }).callApi('hello', {
-      prompt: { raw: '{{prompt}}', label: 'prompt' },
-      vars: { A2A_TOKEN: 'secret-token' },
+  it('accepts bare tasks with nested artifact text and exposes extension fields to transforms', async () => {
+    json({
+      ...completedTask,
+      artifacts: [{ custom: 'extension', parts: [{ text: { text: 'bare task text' } }] }],
     });
-
-    expect(result.output).toBe('authenticated response');
-    expect(fetchWithTimeout).toHaveBeenNthCalledWith(
-      1,
-      'https://agent.example.com/.well-known/agent-card.json',
-      expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Bearer secret-token' }),
-        method: 'GET',
-      }),
-      expect.any(Number),
-    );
-    expect(fetchWithTimeout).toHaveBeenNthCalledWith(
-      2,
-      'https://agent.example.com/a2a/http/message:send',
-      expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Bearer secret-token' }),
-        method: 'POST',
-      }),
-      expect.any(Number),
-    );
-  });
-
-  it('supports basic auth headers', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'basic auth response' }],
-        },
-      }),
-    );
-
-    const result = await provider({
-      auth: { type: 'basic', username: 'user', password: 'pass' },
+    const response = await provider({
+      transformResponse:
+        '({ output: text, metadata: { custom: json.task.artifacts[0].custom, taskId: result.task.id, mode: context.mode } })',
     }).callApi('hi');
-
-    expect(result.output).toBe('basic auth response');
-    expect(fetchWithTimeout).toHaveBeenCalledWith(
-      'https://agent.example.com/a2a/v1/message:send',
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          Authorization: `Basic ${Buffer.from('user:pass').toString('base64')}`,
-        }),
-      }),
-      expect.any(Number),
-    );
-  });
-
-  it('supports api key auth in query parameters', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'query auth response' }],
-        },
-      }),
-    );
-
-    const result = await provider({
-      auth: {
-        keyName: 'api_key',
-        placement: 'query',
-        type: 'api_key',
-        value: '{{A2A_API_KEY}}',
-      },
-    }).callApi('hi', {
-      prompt: { raw: '{{prompt}}', label: 'prompt' },
-      vars: { A2A_API_KEY: 'query-secret' },
-    });
-
-    expect(result.output).toBe('query auth response');
-    expect(fetchWithTimeout).toHaveBeenCalledWith(
-      'https://agent.example.com/a2a/v1/message:send?api_key=query-secret',
-      expect.objectContaining({ method: 'POST' }),
-      expect.any(Number),
-    );
-  });
-
-  it('preserves endpoint query strings when appending operation paths', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'agent',
-          parts: [{ text: 'query response' }],
-        },
-      }),
-    );
-
-    const result = await new A2AProvider('a2a:https://agent.example.com/a2a/v1?tenant=a', {
-      config: {},
-    }).callApi('hi');
-
-    expect(result.output).toBe('query response');
-    expect(fetchWithTimeout).toHaveBeenCalledWith(
-      'https://agent.example.com/a2a/v1/message:send?tenant=a',
-      expect.objectContaining({ method: 'POST' }),
-      expect.any(Number),
-    );
-  });
-
-  it('fetches OAuth client credentials tokens for operation requests', async () => {
-    vi.mocked(fetchWithProxy).mockResolvedValueOnce(
-      jsonResponse({
-        access_token: 'oauth-token',
-        expires_in: 3600,
-      }),
-    );
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'oauth response' }],
-        },
-      }),
-    );
-
-    const result = await provider({
-      auth: {
-        clientId: '{{clientId}}',
-        clientSecret: '{{clientSecret}}',
-        grantType: 'client_credentials',
-        scopes: ['a2a.send'],
-        tokenUrl: 'https://auth.example.com/oauth/token',
-        type: 'oauth',
-      },
-    }).callApi('hi', {
-      prompt: { raw: '{{prompt}}', label: 'prompt' },
-      vars: { clientId: 'client-1', clientSecret: 'client-secret' },
-    });
-
-    expect(result.output).toBe('oauth response');
-    expect(fetchWithProxy).toHaveBeenCalledWith(
-      'https://auth.example.com/oauth/token',
-      expect.objectContaining({
-        body: expect.stringContaining('client_id=client-1'),
-        headers: expect.objectContaining({
-          'Content-Type': 'application/x-www-form-urlencoded',
-        }),
-        method: 'POST',
-      }),
-    );
-    expect(fetchWithProxy).toHaveBeenCalledWith(
-      'https://auth.example.com/oauth/token',
-      expect.objectContaining({
-        body: expect.stringContaining('scope=a2a.send'),
-      }),
-    );
-    expect(fetchWithTimeout).toHaveBeenCalledWith(
-      'https://agent.example.com/a2a/v1/message:send',
-      expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Bearer oauth-token' }),
-      }),
-      expect.any(Number),
-    );
-  });
-
-  it('renders templated OAuth scope strings before splitting them', async () => {
-    vi.mocked(fetchWithProxy).mockResolvedValueOnce(
-      jsonResponse({
-        access_token: 'oauth-token',
-        expires_in: 3600,
-      }),
-    );
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'oauth scoped response' }],
-        },
-      }),
-    );
-
-    const result = await provider({
-      auth: {
-        clientId: 'client-1',
-        clientSecret: 'client-secret',
-        grantType: 'client_credentials',
-        scopes: '{{ env.A2A_SCOPES }}',
-        tokenUrl: 'https://auth.example.com/oauth/template-token',
-        type: 'oauth',
-      },
-    }).callApi('hi', {
-      prompt: { raw: '{{prompt}}', label: 'prompt' },
-      vars: { env: { A2A_SCOPES: 'a2a.send a2a.read' } },
-    });
-
-    expect(result.output).toBe('oauth scoped response');
-    expect(fetchWithProxy).toHaveBeenCalledWith(
-      'https://auth.example.com/oauth/template-token',
-      expect.objectContaining({
-        body: expect.stringContaining('scope=a2a.send+a2a.read'),
-        method: 'POST',
-      }),
-    );
-  });
-
-  it('extracts output from a completed task artifact', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        task: {
-          id: 'task-1',
-          status: { state: 'TASK_STATE_COMPLETED' },
-          artifacts: [{ parts: [{ text: 'artifact text' }] }],
-        },
-      }),
-    );
-
-    const result = await provider().callApi('hi');
-
-    expect(result.output).toBe('artifact text');
-    expect(result.metadata?.a2a).toMatchObject({
-      mode: 'send',
-      taskId: 'task-1',
-      taskState: 'TASK_STATE_COMPLETED',
+    expect(response).toMatchObject({
+      output: 'bare task text',
+      metadata: { custom: 'extension', taskId: 'task-1', mode: 'send' },
     });
   });
 
-  it('prefers completed task artifacts over status messages', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        task: {
-          id: 'task-1',
-          status: {
-            state: 'TASK_STATE_COMPLETED',
-            message: { parts: [{ text: 'Completed lifecycle status' }] },
-          },
-          artifacts: [{ parts: [{ text: 'Final artifact text' }] }],
-        },
-      }),
-    );
-
-    const result = await provider().callApi('hi');
-
-    expect(result.output).toBe('Final artifact text');
+  it('returns the raw task with user-only history when polling is disabled', async () => {
+    const payload = { task: { ...workingTask, history: [userMessage] } };
+    json(payload);
+    const result = await provider({ polling: { enabled: false } }).callApi('hi');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(result.output)).toEqual(payload);
   });
 
-  it('falls back to completed task status text when artifacts are absent', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        task: {
-          id: 'task-1',
-          status: {
-            state: 'TASK_STATE_COMPLETED',
-            message: { parts: [{ text: 'Completed fallback text' }] },
-          },
-        },
-      }),
-    );
-
-    const result = await provider().callApi('hi');
-
-    expect(result.output).toBe('Completed fallback text');
-  });
-
-  it('accepts bare task responses from message:send', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        id: 'task-1',
-        status: { state: 'TASK_STATE_COMPLETED' },
-        artifacts: [{ parts: [{ text: 'bare task text' }] }],
-      }),
-    );
-
-    const result = await provider().callApi('hi');
-
-    expect(result.output).toBe('bare task text');
-  });
-
-  it('polls non-terminal tasks until completion', async () => {
-    vi.mocked(fetchWithTimeout)
-      .mockResolvedValueOnce(
-        jsonResponse({
-          task: {
-            id: 'task-1',
-            status: { state: 'TASK_STATE_WORKING' },
-          },
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          id: 'task-1',
-          contextId: 'a2a-task-context',
-          status: { state: 'TASK_STATE_COMPLETED' },
-          artifacts: [{ parts: [{ text: 'done later' }] }],
-        }),
+  it.each(modes)(
+    'polls an unfinished %s with zero delay and returns the final artifact and session',
+    async (mode, respond) => {
+      vi.useFakeTimers();
+      const final = { ...completedTask, contextId: 'task-session', artifacts: [artifact] };
+      const first =
+        mode === 'send'
+          ? { task: workingTask }
+          : { statusUpdate: { taskId: 'task-1', status: workingTask.status } };
+      respond(first);
+      json(workingTask, final);
+      const pending = provider({ mode, tenant: 'tenant-a', polling: { intervalMs: 0 } }).callApi(
+        'hi',
       );
+      await vi.advanceTimersByTimeAsync(1);
+      const poll = { url: `${endpoint}/tasks/task-1?tenant=tenant-a`, method: 'GET' };
+      expect(send.mock.calls.slice(1)).toMatchObject([[poll], [poll]]);
+      const result = await pending;
+      expect(result).toMatchObject({ output: 'artifact text', sessionId: 'task-session' });
+      expect(result.raw).toEqual(mode === 'send' ? final : [first]);
+    },
+  );
 
-    const result = await provider({ polling: { intervalMs: 0, timeoutMs: 1000 } }).callApi('hi');
-
-    expect(result.output).toBe('done later');
-    expect(result.sessionId).toBe('a2a-task-context');
-    expect(fetchWithTimeout).toHaveBeenNthCalledWith(
-      2,
-      'https://agent.example.com/a2a/v1/tasks/task-1',
-      expect.objectContaining({ method: 'GET' }),
-      expect.any(Number),
+  it('retries a working task after one second and stops after five minutes by default', async () => {
+    vi.useFakeTimers();
+    json({ task: workingTask }, workingTask);
+    const response = createDeferred<Response>();
+    send.mockReturnValueOnce(response.promise);
+    json(workingTask);
+    const pending = provider({ timeoutMs: 300000 }).callApi('hi');
+    await vi.advanceTimersByTimeAsync(999);
+    expect(send).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledTimes(3);
+    // Release the held poll at 298.5 seconds so the next one lands just before expiry.
+    await vi.advanceTimersByTimeAsync(297_500);
+    response.resolve(Response.json(workingTask));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(send).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(send).toHaveBeenCalledTimes(4);
+    expect((await pending).error).toContain(
+      'Timed out waiting for A2A task task-1 after 300000ms. Last state: TASK_STATE_WORKING',
     );
   });
 
-  it('uses the final polled task as raw output for async send responses', async () => {
-    vi.mocked(fetchWithTimeout)
-      .mockResolvedValueOnce(
-        jsonResponse({
-          task: {
-            id: 'task-1',
-            status: { state: 'TASK_STATE_WORKING' },
-          },
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          id: 'task-1',
-          status: { state: 'TASK_STATE_COMPLETED' },
-          metadata: { structured: true },
-        }),
-      );
-
-    const result = await provider({ polling: { intervalMs: 0, timeoutMs: 1000 } }).callApi('hi');
-
-    expect(result.output).toContain('"structured":true');
-    expect(result.raw).toMatchObject({
-      id: 'task-1',
-      metadata: { structured: true },
-      status: { state: 'TASK_STATE_COMPLETED' },
-    });
-  });
-
-  it('includes tenant query parameter when polling tasks', async () => {
-    vi.mocked(fetchWithTimeout)
-      .mockResolvedValueOnce(
-        jsonResponse({
-          task: {
-            id: 'task-1',
-            status: { state: 'TASK_STATE_WORKING' },
-          },
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          id: 'task-1',
-          status: { state: 'TASK_STATE_COMPLETED' },
-          artifacts: [{ parts: [{ text: 'tenant done' }] }],
-        }),
-      );
-
-    const result = await provider({
-      polling: { intervalMs: 0, timeoutMs: 1000 },
-      tenant: 'tenant-a',
-    }).callApi('hi');
-
-    expect(result.output).toBe('tenant done');
-    expect(fetchWithTimeout).toHaveBeenNthCalledWith(
-      2,
-      'https://agent.example.com/a2a/v1/tasks/task-1?tenant=tenant-a',
-      expect.objectContaining({ method: 'GET' }),
-      expect.any(Number),
-    );
-  });
-
-  it('recognizes standard completed task state spelling', async () => {
-    vi.mocked(fetchWithTimeout)
-      .mockResolvedValueOnce(
-        jsonResponse({
-          task: {
-            id: 'task-1',
-            status: { state: 'working' },
-          },
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          id: 'task-1',
-          status: { state: 'completed' },
-          artifacts: [{ parts: [{ text: 'standard done' }] }],
-        }),
-      );
-
-    const result = await provider({ polling: { intervalMs: 0, timeoutMs: 1000 } }).callApi('hi');
-
-    expect(result.output).toBe('standard done');
-    expect(sleep).not.toHaveBeenCalled();
+  it('ends polling on standard completed and falls back to the final structured task', async () => {
+    const final = { id: 'task-1', status: { state: 'completed' }, metadata: { structured: true } };
+    json({ task: { id: 'task-1', status: { state: 'working' } } }, final);
+    const result = await provider().callApi('hi');
+    expect(JSON.parse(result.output)).toEqual(final);
+    expect(result.raw).toEqual(final);
+    expect(request(1)).toMatchObject({ url: `${endpoint}/tasks/task-1`, method: 'GET' });
   });
 
   it.each([
     ['TASK_STATE_FAILED', 'failed'],
-    ['TASK_STATE_CANCELED', 'canceled'],
+    ['canceled', 'canceled'],
     ['TASK_STATE_CANCELLED', 'canceled'],
     ['TASK_STATE_REJECTED', 'rejected'],
-    ['TASK_STATE_INPUT_REQUIRED', 'requires additional input'],
-    ['TASK_STATE_AUTH_REQUIRED', 'requires additional authentication'],
-  ])('returns an error for %s tasks', async (state, expected) => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        task: {
-          id: 'task-1',
-          status: {
-            state,
-            message: { parts: [{ text: 'state detail' }] },
-          },
-        },
-      }),
-    );
-
-    const result = await provider().callApi('hi');
-
-    expect(result.error).toContain(expected);
-    expect(result.error).toContain('state detail');
-  });
-
-  it.each([
-    ['failed', 'failed'],
-    ['canceled', 'canceled'],
-    ['rejected', 'rejected'],
     ['input-required', 'requires additional input'],
-    ['auth-required', 'requires additional authentication'],
-  ])('returns an error for standard %s tasks', async (state, expected) => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        task: {
-          id: 'task-1',
-          status: {
-            state,
-            message: { parts: [{ text: 'state detail' }] },
-          },
-        },
-      }),
-    );
-
-    const result = await provider().callApi('hi');
-
-    expect(result.error).toContain(expected);
-    expect(result.error).toContain('state detail');
-  });
-
-  it('filters user messages from history fallback output', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        task: {
-          id: 'task-1',
-          status: { state: 'completed' },
-          history: [
-            { role: 'ROLE_USER', parts: [{ text: 'user prompt' }] },
-            { role: 'ROLE_AGENT', parts: [{ text: 'agent answer' }] },
-          ],
-        },
-      }),
-    );
-
-    const result = await provider().callApi('hi');
-
-    expect(result.output).toBe('agent answer');
-  });
-
-  it('falls back to raw JSON when history only contains user messages', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        task: {
-          id: 'task-1',
-          status: { state: 'completed' },
-          history: [{ role: 'ROLE_USER', parts: [{ text: 'user prompt' }] }],
-        },
-      }),
-    );
-
-    const result = await provider().callApi('hi');
-
-    expect(result.output).toContain('"history"');
-    expect(result.output).toContain('"user prompt"');
-  });
-
-  it('consumes a message-only SSE stream', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      sseResponse([
-        {
-          message: {
-            role: 'ROLE_AGENT',
-            parts: [{ text: 'streamed text' }],
-          },
-        },
-      ]),
-    );
-
-    const result = await provider({ mode: 'stream' }).callApi('hi');
-
-    expect(result.output).toBe('streamed text');
-    expect(fetchWithTimeout).toHaveBeenCalledWith(
-      'https://agent.example.com/a2a/v1/message:stream',
-      expect.objectContaining({
-        headers: expect.objectContaining({ Accept: 'text/event-stream' }),
-      }),
-      expect.any(Number),
-    );
-  });
-
-  it('accumulates task lifecycle SSE events', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      sseResponse([
-        {
-          task: {
-            id: 'task-1',
-            status: { state: 'TASK_STATE_WORKING' },
-          },
-        },
-        {
-          artifactUpdate: {
-            taskId: 'task-1',
-            artifact: { parts: [{ text: 'partial artifact' }] },
-          },
-        },
-        {
-          statusUpdate: {
-            contextId: 'a2a-stream-context',
-            taskId: 'task-1',
-            status: { state: 'TASK_STATE_COMPLETED' },
-          },
-        },
-      ]),
-    );
-
-    const result = await provider({ mode: 'stream' }).callApi('hi');
-
-    expect(result.output).toBe('partial artifact');
-    expect(result.sessionId).toBe('a2a-stream-context');
-    expect(result.metadata?.a2a).toMatchObject({
-      contextId: 'a2a-stream-context',
-      mode: 'stream',
-      taskId: 'task-1',
-      taskState: 'TASK_STATE_COMPLETED',
+    ['TASK_STATE_AUTH_REQUIRED', 'requires additional authentication'],
+  ])('reports %s and its status detail without polling', async (state, expected) => {
+    json({
+      task: { id: 'task-1', status: { state, message: { parts: [{ text: 'state detail' }] } } },
     });
+    const result = await provider().callApi('hi');
+    expect(result.error).toContain(`${expected}: state detail`);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('A2A event streams', () => {
+  it('applies replacement and append updates by artifact ID and retains them across the terminal task frame', async () => {
+    function update(artifactId: string, text: string, append: boolean) {
+      return {
+        artifactUpdate: { taskId: 'task-1', append, artifact: { artifactId, parts: [{ text }] } },
+      };
+    }
+    const events = [
+      { task: workingTask },
+      update('answer', 'draft', false),
+      update('note', 'note', false),
+      update('answer', 'hel', false),
+      update('answer', 'lo', true),
+      { task: completedTask },
+    ];
+    stream(...events, { error: 'late failure' });
+    const result = await provider({ mode: 'stream' }).callApi('hi');
+    expect(result.output).toBe('hello\nnote');
+    expect(result.raw).toEqual(events);
   });
 
-  it('merges appended streaming artifact chunks for the same artifact', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      sseResponse([
-        {
-          task: {
-            id: 'task-1',
-            status: { state: 'TASK_STATE_WORKING' },
-          },
-        },
-        {
-          artifactUpdate: {
-            append: false,
-            taskId: 'task-1',
-            artifact: { artifactId: 'artifact-1', parts: [{ text: 'hel' }] },
-          },
-        },
-        {
-          artifactUpdate: {
-            append: true,
-            taskId: 'task-1',
-            artifact: { artifactId: 'artifact-1', parts: [{ text: 'lo' }] },
-          },
-        },
-        {
-          statusUpdate: {
-            taskId: 'task-1',
-            status: { state: 'TASK_STATE_COMPLETED' },
-          },
-        },
-      ]),
-    );
-
+  it('rejects malformed SSE data', async () => {
+    send.mockResolvedValueOnce(new Response('data: {not-json}\n\n'));
     const result = await provider({ mode: 'stream' }).callApi('hi');
-
-    expect(result.output).toBe('hello');
-    expect(result.raw).toHaveLength(4);
-  });
-
-  it('preserves streamed artifacts when a terminal task frame omits artifacts', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      sseResponse([
-        {
-          task: {
-            id: 'task-1',
-            status: { state: 'TASK_STATE_WORKING' },
-          },
-        },
-        {
-          artifactUpdate: {
-            taskId: 'task-1',
-            artifact: { artifactId: 'artifact-1', parts: [{ text: 'streamed artifact result' }] },
-          },
-        },
-        {
-          task: {
-            id: 'task-1',
-            status: { state: 'TASK_STATE_COMPLETED' },
-          },
-        },
-      ]),
-    );
-
-    const result = await provider({ mode: 'stream' }).callApi('hi');
-
-    expect(result.output).toBe('streamed artifact result');
-    expect(result.metadata?.a2a).toMatchObject({
-      taskId: 'task-1',
-      taskState: 'TASK_STATE_COMPLETED',
-    });
-  });
-
-  it('replaces existing streaming artifacts when append is false', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      sseResponse([
-        {
-          task: {
-            id: 'task-1',
-            status: { state: 'TASK_STATE_WORKING' },
-          },
-        },
-        {
-          artifactUpdate: {
-            append: false,
-            taskId: 'task-1',
-            artifact: { artifactId: 'artifact-1', parts: [{ text: 'stale draft' }] },
-          },
-        },
-        {
-          artifactUpdate: {
-            append: false,
-            taskId: 'task-1',
-            artifact: { artifactId: 'artifact-1', parts: [{ text: 'final answer' }] },
-          },
-        },
-        {
-          statusUpdate: {
-            taskId: 'task-1',
-            status: { state: 'TASK_STATE_COMPLETED' },
-          },
-        },
-      ]),
-    );
-
-    const result = await provider({ mode: 'stream' }).callApi('hi');
-
-    expect(result.output).toBe('final answer');
-    expect(result.output).not.toContain('stale draft');
-  });
-
-  it('returns a provider error for malformed SSE events', async () => {
-    const encoder = new TextEncoder();
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            controller.enqueue(encoder.encode('data: {not-json}\n\n'));
-            controller.close();
-          },
-        }),
-        { status: 200, statusText: 'OK' },
-      ),
-    );
-
-    const result = await provider({ mode: 'stream' }).callApi('hi');
-
     expect(result.error).toContain('A2A Provider error');
   });
 
-  it('returns a provider error for SSE protocol error events instead of prior partial output', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      sseResponse([
-        {
-          message: {
-            role: 'ROLE_AGENT',
-            parts: [{ text: 'partial output' }],
-          },
-        },
-        {
-          error: {
-            code: -32000,
-            message: 'stream failed',
-          },
-        },
-      ]),
-    );
-
+  it('discards partial output when the server emits a protocol error', async () => {
+    stream({ message }, { error: { code: -32000, message: 'stream failed' } });
     const result = await provider({ mode: 'stream' }).callApi('hi');
-
     expect(result.output).toBeUndefined();
     expect(result.error).toContain('A2A stream error: stream failed (code: -32000)');
   });
+});
 
-  it('forwards abort signals to requests', async () => {
-    const controller = new AbortController();
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'ok' }],
+describe('A2A transforms', () => {
+  it('transforms an unnamed artifact and exposes the session from its terminal status', async () => {
+    const ticket = { parts: [...artifact.parts, { data: { ok: true } }], custom: 'extension' };
+    const events = [
+      { artifactUpdate: { taskId: 'task-1', artifact: ticket } },
+      {
+        statusUpdate: {
+          taskId: 'task-1',
+          contextId: 'stream-session',
+          status: completedTask.status,
         },
-      }),
-    );
-
-    await provider().callApi('hi', undefined, { abortSignal: controller.signal });
-
-    expect(fetchWithTimeout).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ signal: controller.signal }),
-      expect.any(Number),
-    );
+      },
+    ];
+    stream(...events);
+    const transformResponse = async (
+      json: A2AFinalResponse,
+      text: string,
+      context: A2ATransformResponseContext,
+    ) => ({
+      output: text.toUpperCase(),
+      metadata: { task: json.task, context },
+    });
+    const result = await provider({ mode: 'stream', transformResponse }).callApi('hi');
+    expect(result).toMatchObject({
+      output: 'ARTIFACT TEXT',
+      sessionId: 'stream-session',
+      metadata: {
+        task: { id: 'task-1', artifacts: [ticket] },
+        context: { mode: 'stream', events },
+        a2a: {
+          contextId: 'stream-session',
+          mode: 'stream',
+          taskId: 'task-1',
+          taskState: 'TASK_STATE_COMPLETED',
+        },
+      },
+    });
   });
 
-  it('applies a custom transformResponse', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        message: {
-          role: 'ROLE_AGENT',
-          parts: [{ text: 'original' }],
-        },
-      }),
-    );
-
-    const result = await provider({
-      transformResponse: '(result, text, context) => ({ output: `${context.mode}:${text}` })',
-    }).callApi('hi');
-
-    expect(result.output).toBe('send:original');
+  it.each([
+    ['primitive function', (json: A2AFinalResponse) => json.task?.id, 'task-1'],
+    ['object expression', '({ taskId: result.task.id })', { taskId: 'task-1' }],
+    [
+      'async expression',
+      'async (json, text, context) => [json.task.id, text, context.mode].join(":")',
+      'task-1:artifact text:send',
+    ],
+  ])('normalizes the %s result', async (_, transformResponse, output) => {
+    json({ task: { ...completedTask, artifacts: [artifact] } });
+    expect((await provider({ transformResponse }).callApi('hi')).output).toEqual(output);
   });
 
-  it('supports HTTP-style json variable in string transformResponse', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        task: {
-          id: 'task-1',
-          status: { state: 'TASK_STATE_COMPLETED' },
-          artifacts: [{ parts: [{ text: 'artifact text' }] }],
-        },
-      }),
-    );
-
-    const result = await provider({
-      transformResponse: '({ output: `${json.task.id}:${text}` })',
-    }).callApi('hi');
-
-    expect(result.output).toBe('task-1:artifact text');
-  });
-
-  it('keeps result as an alias in string transformResponse', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
-      jsonResponse({
-        task: {
-          id: 'task-1',
-          status: { state: 'TASK_STATE_COMPLETED' },
-          artifacts: [{ parts: [{ text: 'artifact text' }] }],
-        },
-      }),
-    );
-
-    const result = await provider({
-      transformResponse: '({ output: result.task.id })',
-    }).callApi('hi');
-
-    expect(result.output).toBe('task-1');
+  it.each([
+    {
+      transformResponse: () => {
+        throw new Error('function failed');
+      },
+      error: 'function failed',
+    },
+    { transformResponse: 'result.missing.value', error: 'Failed to transform A2A response' },
+  ])('surfaces a transform error containing $error', async ({ transformResponse, error }) => {
+    json({ message });
+    expect((await provider({ transformResponse }).callApi('hi')).error).toContain(error);
   });
 });

@@ -1,1970 +1,505 @@
-import path from 'path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
-import { SpanStatusCode, trace } from '@opentelemetry/api';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const mockGetEnvInt = vi.hoisted(() => vi.fn().mockReturnValue(undefined));
-vi.mock('../../../src/envars', async () => ({
-  ...(await vi.importActual<typeof import('../../../src/envars')>('../../../src/envars')),
-  getEnvInt: (...args: unknown[]) => mockGetEnvInt(...args),
-}));
-
-const mockGetOAuthTokenWithExpiry = vi.hoisted(() =>
-  vi.fn().mockResolvedValue({
-    accessToken: 'mock-oauth-token',
-    expiresAt: Date.now() + 3600000, // 1 hour from now
-  }),
-);
-vi.mock('../../../src/providers/mcp/util', async () => ({
-  ...(await vi.importActual<typeof import('../../../src/providers/mcp/util')>(
-    '../../../src/providers/mcp/util',
-  )),
-  getOAuthTokenWithExpiry: (...args: unknown[]) => mockGetOAuthTokenWithExpiry(...args),
-}));
-
-const mcpMocks = vi.hoisted(() => {
-  const mockClient = {
-    _clientInfo: {},
-    _capabilities: {},
-    registerCapabilities: vi.fn(),
-    assertCapability: vi.fn(),
-    connect: vi.fn(),
-    ping: vi.fn().mockResolvedValue({}),
-    listTools: vi.fn().mockResolvedValue({
-      tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-    }),
-    callTool: vi.fn(),
-    close: vi.fn().mockResolvedValue(undefined),
-  };
-
-  const mockStdioTransport = {
-    close: vi.fn().mockResolvedValue(undefined),
-    connect: vi.fn(),
-    start: vi.fn(),
-    send: vi.fn(),
-  };
-
-  const mockStreamableHTTPTransport = {
-    close: vi.fn().mockResolvedValue(undefined),
-    connect: vi.fn(),
-    start: vi.fn(),
-    send: vi.fn(),
-  };
-
-  const mockSSETransport = {
-    close: vi.fn().mockResolvedValue(undefined),
-    connect: vi.fn(),
-    start: vi.fn(),
-    send: vi.fn(),
-  };
-
-  const MockClient = vi.fn(function MockClient() {
-    return mockClient;
-  });
-
-  const MockStdioTransport = vi.fn(function MockStdioTransport() {
-    return mockStdioTransport;
-  });
-
-  const MockStreamableHTTPTransport = vi.fn(function MockStreamableHTTPTransport() {
-    return mockStreamableHTTPTransport;
-  });
-
-  const MockSSETransport = vi.fn(function MockSSETransport() {
-    return mockSSETransport;
-  });
-
-  return {
-    mockClient,
-    mockStdioTransport,
-    mockStreamableHTTPTransport,
-    mockSSETransport,
-    MockClient,
-    MockSSETransport,
-    MockStdioTransport,
-    MockStreamableHTTPTransport,
-  };
-});
-
-const { mockClient, mockSSETransport, mockStdioTransport, mockStreamableHTTPTransport } = mcpMocks;
-
-// Mock the modules before importing them
-vi.mock('@modelcontextprotocol/sdk/client/index.js', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    Client: mcpMocks.MockClient,
-  };
-});
-
-vi.mock('@modelcontextprotocol/sdk/client/stdio.js', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    StdioClientTransport: mcpMocks.MockStdioTransport,
-  };
-});
-
-vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    StreamableHTTPClientTransport: mcpMocks.MockStreamableHTTPTransport,
-  };
-});
-
-vi.mock('@modelcontextprotocol/sdk/client/sse.js', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    SSEClientTransport: mcpMocks.MockSSETransport,
-  };
-});
-
-// Import the mocked modules after mocking
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { PingRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { context, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from '@opentelemetry/sdk-trace';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { z } from 'zod';
 import cliState from '../../../src/cliState';
+import logger from '../../../src/logger';
 import { MCPClient } from '../../../src/providers/mcp/client';
-import { createDeferred } from '../../util/utils';
+import { registerTracerProvider } from '../../../src/tracing/tracerProvider';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
+import { connect, lookup, pauseConnection } from './stdio';
 
-function createMockClient(callTool = vi.fn()) {
-  return {
-    _clientInfo: {},
-    _capabilities: {},
-    registerCapabilities: vi.fn(),
-    assertCapability: vi.fn(),
-    connect: vi.fn().mockResolvedValue(undefined),
-    ping: vi.fn().mockResolvedValue({}),
-    listTools: vi.fn().mockResolvedValue({
-      tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-    }),
-    callTool,
-    close: vi.fn().mockResolvedValue(undefined),
-  };
+import type { MCPConfig } from '../../../src/providers/mcp/types';
+
+const http = mockHttp('MCP_');
+const command = { command: 'mcp-server' };
+const result = { content: [{ type: 'text', text: 'found' }] };
+const content = '[{"type":"text","text":"found"}]';
+
+function createClient(config: MCPConfig = {}) {
+  const client = new MCPClient({ server: command, ...config });
+  onTestFinished(() => client.cleanup());
+  return client;
 }
 
+beforeEach(() => {
+  lookup.mockResolvedValue(result);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
 describe('MCPClient', () => {
-  let mcpClient: MCPClient;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockClient.registerCapabilities.mockReset();
-    mockClient.assertCapability.mockReset();
-    mockClient.connect.mockReset();
-    mockClient.ping.mockReset().mockResolvedValue({});
-    mockClient.listTools.mockReset().mockResolvedValue({
-      tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-    });
-    mockClient.callTool.mockReset();
-    mockClient.close.mockReset().mockResolvedValue(undefined);
-    mockStdioTransport.close.mockReset().mockResolvedValue(undefined);
-    mockStdioTransport.connect.mockReset();
-    mockStdioTransport.start.mockReset();
-    mockStdioTransport.send.mockReset();
-    mockStreamableHTTPTransport.close.mockReset().mockResolvedValue(undefined);
-    mockStreamableHTTPTransport.connect.mockReset();
-    mockStreamableHTTPTransport.start.mockReset();
-    mockStreamableHTTPTransport.send.mockReset();
-    mockSSETransport.close.mockReset().mockResolvedValue(undefined);
-    mockSSETransport.connect.mockReset();
-    mockSSETransport.start.mockReset();
-    mockSSETransport.send.mockReset();
-    mockGetEnvInt.mockReset();
-    mockGetEnvInt.mockReturnValue(undefined);
-    // Reset the OAuth token mock to return a valid token by default
-    mockGetOAuthTokenWithExpiry.mockReset();
-    mockGetOAuthTokenWithExpiry.mockResolvedValue({
-      accessToken: 'mock-oauth-token',
-      expiresAt: Date.now() + 3600000, // 1 hour from now
-    });
-    cliState.basePath = undefined;
+  it('rejects malformed auth on a later server before launching the first', () => {
+    expect(
+      () =>
+        new MCPClient({
+          servers: [command, { url: 'https://mcp.example.test', auth: { type: 'api_key' } }],
+        }),
+    ).toThrow(/api_key auth requires/);
+    expect(connect).not.toHaveBeenCalled();
   });
 
-  describe('initialize', () => {
-    it('should not initialize if disabled', async () => {
-      mcpClient = new MCPClient({ enabled: false });
-      await mcpClient.initialize();
-      expect(mcpClient.hasInitialized).toBe(false);
+  it('keeps a disabled configuration with no-auth inert', async () => {
+    const client = createClient({
+      enabled: false,
+      server: { url: 'https://mcp.example.test', auth: { type: 'none' } },
     });
-
-    it('should initialize with single server config', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(StdioClientTransport).toHaveBeenCalledWith({
-        command: 'npm',
-        args: ['start'],
-        env: process.env as Record<string, string>,
-      });
-      expect(mockClient.connect).toHaveBeenCalledWith(mockStdioTransport, undefined);
-      await mcpClient.cleanup();
-      expect(mcpClient.hasInitialized).toBe(false);
-    });
-
-    it('should initialize a zero-argument command server with its configured env', async () => {
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: { command: 'mcp-server', env: { MCP_MODE: 'test' } },
-      });
-
-      await mcpClient.initialize();
-
-      expect(StdioClientTransport).toHaveBeenCalledWith({
-        command: 'mcp-server',
-        args: [],
-        env: { ...process.env, MCP_MODE: 'test' },
-      });
-      expect(mcpClient.hasInitialized).toBe(true);
-      await mcpClient.cleanup();
-    });
-
-    it('keeps unnamed zero-argument command servers distinct', async () => {
-      mockClient.listTools
-        .mockResolvedValueOnce({
-          tools: [{ name: 'first_tool', description: '', inputSchema: {} }],
-        })
-        .mockResolvedValueOnce({
-          tools: [{ name: 'second_tool', description: '', inputSchema: {} }],
-        });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        servers: [
-          { command: 'mcp-server', env: { MCP_MODE: 'first' } },
-          { command: 'mcp-server', env: { MCP_MODE: 'second' } },
-        ],
-      });
-
-      await mcpClient.initialize();
-
-      expect(mcpClient.connectedServers).toHaveLength(2);
-      expect(mcpClient.getAllTools().map((tool) => tool.name)).toEqual([
-        'first_tool',
-        'second_tool',
-      ]);
-      await mcpClient.cleanup();
-      expect(mockClient.close).toHaveBeenCalledTimes(2);
-    });
-
-    it('does not overwrite an explicitly named server with a generated command key', async () => {
-      mcpClient = new MCPClient({
-        enabled: true,
-        servers: [{ name: 'mcp-server:1', command: 'mcp-server' }, { command: 'mcp-server' }],
-      });
-
-      await mcpClient.initialize();
-
-      expect(mcpClient.connectedServers).toHaveLength(2);
-      await mcpClient.cleanup();
-      expect(mockClient.close).toHaveBeenCalledTimes(2);
-    });
-
-    it('should initialize with per-server env merged into process.env', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          name: 'server-with-env',
-          command: 'npm',
-          args: ['start'],
-          env: { CUSTOM_MCP_VAR: 'custom_value' },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(StdioClientTransport).toHaveBeenCalledWith({
-        command: 'npm',
-        args: ['start'],
-        env: {
-          ...(process.env as Record<string, string>),
-          CUSTOM_MCP_VAR: 'custom_value',
-        },
-      });
-      expect(mockClient.connect).toHaveBeenCalledWith(mockStdioTransport, undefined);
-      await mcpClient.cleanup();
-    });
-
-    it('should merge per-server env for path-based stdio servers', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: { name: 'scripted', path: 'script.js', env: { CUSTOM_MCP_VAR: 'custom_value' } },
-      });
-
-      await mcpClient.initialize();
-
-      expect(StdioClientTransport).toHaveBeenCalledWith({
-        command: process.execPath,
-        args: ['script.js'],
-        env: { ...(process.env as Record<string, string>), CUSTOM_MCP_VAR: 'custom_value' },
-      });
-      await mcpClient.cleanup();
-    });
-
-    it('should let per-server env override an inherited process.env value', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      vi.stubEnv('PROMPTFOO_MCP_ENV_FIXTURE', 'inherited');
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          name: 'override',
-          command: 'npm',
-          args: ['start'],
-          env: { PROMPTFOO_MCP_ENV_FIXTURE: 'per-server' },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      const passedEnv = vi.mocked(StdioClientTransport).mock.calls[0][0].env as Record<
-        string,
-        string
-      >;
-      expect(passedEnv.PROMPTFOO_MCP_ENV_FIXTURE).toBe('per-server');
-      // The rest of the parent environment is still inherited.
-      expect(passedEnv.PATH).toBe(process.env.PATH);
-      await mcpClient.cleanup();
-      vi.unstubAllEnvs();
-    });
-
-    it('should initialize with multiple servers', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValue(undefined);
-      mockClient.listTools.mockResolvedValue({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        servers: [
-          {
-            name: 'server1',
-            command: 'npm',
-            args: ['start'],
-          },
-          {
-            name: 'server2',
-            path: 'script.js',
-          },
-        ],
-      });
-
-      await mcpClient.initialize();
-
-      expect(StdioClientTransport).toHaveBeenCalledTimes(2);
-      expect(mockClient.connect).toHaveBeenCalledTimes(2);
-    });
-
-    it('should resolve local server paths relative to the config base path', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      cliState.basePath = '/tmp/simple-mcp';
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          path: './example-server.js',
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(StdioClientTransport).toHaveBeenCalledWith({
-        command: process.execPath,
-        args: [path.resolve(cliState.basePath, './example-server.js')],
-        env: process.env as Record<string, string>,
-      });
-    });
-
-    it('should throw error for unsupported file type', async () => {
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          path: 'script.txt',
-        },
-      });
-
-      await expect(mcpClient.initialize()).rejects.toThrow(
-        'Local server must be a .js or .py file',
-      );
-    });
-
-    it('should initialize with remote server using StreamableHTTPClientTransport', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(expect.any(URL), undefined);
-      expect(mockClient.connect).toHaveBeenCalledWith(mockStreamableHTTPTransport, undefined);
-    });
-
-    it('should initialize with remote server using StreamableHTTPClientTransport with headers', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      const customHeaders = {
-        'X-Custom-Header': 'custom-value',
-        Authorization: 'Bearer test-token',
-      };
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          headers: customHeaders,
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
-        expect.any(URL),
-        expect.objectContaining({
-          requestInit: expect.objectContaining({
-            headers: expect.objectContaining(customHeaders),
-          }),
-        }),
-      );
-      expect(mockClient.connect).toHaveBeenCalledWith(mockStreamableHTTPTransport, undefined);
-    });
-
-    it('should fall back to SSEClientTransport if StreamableHTTPClientTransport fails', async () => {
-      // Reset mocks for this test
-      mockClient.connect
-        .mockImplementationOnce(function () {
-          throw new Error('Connection failed');
-        })
-        .mockResolvedValueOnce(undefined);
-
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(expect.any(URL), undefined);
-      expect(SSEClientTransport).toHaveBeenCalledWith(expect.any(URL), undefined);
-      expect(mockClient.connect).toHaveBeenCalledTimes(2);
-    });
-
-    it('should fall back to SSEClientTransport with headers if StreamableHTTPClientTransport fails', async () => {
-      // Reset mocks for this test
-      mockClient.connect
-        .mockImplementationOnce(function () {
-          throw new Error('Connection failed');
-        })
-        .mockResolvedValueOnce(undefined);
-
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      const customHeaders = {
-        'X-Custom-Header': 'custom-value',
-        Authorization: 'Bearer test-token',
-      };
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          headers: customHeaders,
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
-        expect.any(URL),
-        expect.objectContaining({
-          requestInit: expect.objectContaining({
-            headers: expect.objectContaining(customHeaders),
-          }),
-        }),
-      );
-      expect(SSEClientTransport).toHaveBeenCalledWith(
-        expect.any(URL),
-        expect.objectContaining({
-          requestInit: expect.objectContaining({
-            headers: expect.objectContaining(customHeaders),
-          }),
-        }),
-      );
-      expect(mockClient.connect).toHaveBeenCalledTimes(2);
-    });
-
-    it('should filter tools according to config.tools', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [
-          { name: 'tool1', description: 'desc1', inputSchema: {} },
-          { name: 'tool2', description: 'desc2', inputSchema: {} },
-        ],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-        tools: ['tool2'],
-      });
-
-      await mcpClient.initialize();
-
-      // getAllTools should return only tool2
-      expect(mcpClient.getAllTools()).toEqual([
-        { name: 'tool2', description: 'desc2', inputSchema: {} },
-      ]);
-    });
-
-    it('should exclude tools according to config.exclude_tools', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [
-          { name: 'tool1', description: 'desc1', inputSchema: {} },
-          { name: 'tool2', description: 'desc2', inputSchema: {} },
-        ],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-        exclude_tools: ['tool1'],
-      });
-
-      await mcpClient.initialize();
-
-      expect(mcpClient.getAllTools()).toEqual([
-        { name: 'tool2', description: 'desc2', inputSchema: {} },
-      ]);
-    });
-
-    it('should initialize with correct client metadata including name, version, and description', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(Client).toHaveBeenCalledWith({
-        name: 'promptfoo-MCP',
-        version: '1.0.0',
-        description: 'Promptfoo MCP client for connecting to MCP servers during LLM evaluations',
-      });
-    });
-
-    it('should provide a descriptive client description for MCP server identification', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-
-      // Verify the description is provided and meaningful
-      const clientCall = vi.mocked(Client).mock.calls[0][0];
-      expect(clientCall).toHaveProperty('description');
-      const description = clientCall.description as string;
-      expect(typeof description).toBe('string');
-      expect(description.length).toBeGreaterThan(0);
-      // Case-insensitive check for key terms
-      expect(description.toLowerCase()).toContain('promptfoo');
-      expect(description).toContain('MCP');
-    });
-
-    it('should pass timeout to listTools when configured', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        timeout: 900000, // 15 minutes
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(mockClient.listTools).toHaveBeenCalledWith(undefined, { timeout: 900000 });
-    });
-
-    it('should pass timeout options to connect()', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        timeout: 300000,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(mockClient.connect).toHaveBeenCalledWith(expect.anything(), { timeout: 300000 });
-    });
-
-    it('should ping server when pingOnConnect is true', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.ping.mockResolvedValueOnce({});
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        pingOnConnect: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-
-      expect(mockClient.ping).toHaveBeenCalled();
-    });
-
-    it('should fail initialization if ping fails', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.ping.mockRejectedValueOnce(new Error('Server not responding'));
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        pingOnConnect: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await expect(mcpClient.initialize()).rejects.toThrow('ping failed');
-    });
-
-    it('should pass resetTimeoutOnProgress option', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({ content: 'result' });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        timeout: 300000,
-        resetTimeoutOnProgress: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      await mcpClient.callTool('tool1', {});
-
-      expect(mockClient.callTool).toHaveBeenCalledWith(
-        { name: 'tool1', arguments: {} },
-        undefined,
-        { timeout: 300000, resetTimeoutOnProgress: true },
-      );
-    });
-
-    it('should pass maxTotalTimeout option', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({ content: 'result' });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        timeout: 300000,
-        resetTimeoutOnProgress: true,
-        maxTotalTimeout: 900000,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      await mcpClient.callTool('tool1', {});
-
-      expect(mockClient.callTool).toHaveBeenCalledWith(
-        { name: 'tool1', arguments: {} },
-        undefined,
-        { timeout: 300000, resetTimeoutOnProgress: true, maxTotalTimeout: 900000 },
-      );
-    });
+    await client.initialize();
+    expect(http).not.toHaveBeenCalled();
+    expect(client.hasInitialized).toBe(false);
   });
 
-  describe('callTool', () => {
-    it('records one tool execution span around an MCP request', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
+  it('runs a script relative to the working directory without a config path', async () => {
+    onTestFinished(mockProcessEnv({ MODE: 'parent', INHERITED: 'parent' }));
+    const client = createClient({ server: { path: 'example-server.js', env: { MODE: 'script' } } });
+    await cliState.withBasePath(undefined, () => client.initialize());
+    const [params] = connect.mock.calls[0];
+    expect(params.command).toBe(process.execPath);
+    expect(params.args).toHaveLength(1);
+    expect(path.resolve(params.cwd ?? '.', params.args![0])).toBe(
+      path.resolve('example-server.js'),
+    );
+    expect(params.env).toMatchObject({ INHERITED: 'parent', MODE: 'script' });
+  });
+
+  it('rejects unsupported script extensions before launching them', async () => {
+    await expect(createClient({ server: { path: 'script.txt' } }).initialize()).rejects.toThrow(
+      'Local server must be a .js or .py file',
+    );
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it('runs the selected command with arguments and explicit, file and inherited environment values', async () => {
+    onTestFinished(mockProcessEnv({ MODE: 'parent', INHERITED: 'parent' }));
+    const client = createClient({
+      server: { command: 'ignored' },
+      servers: [
+        {
+          command: 'node',
+          args: ['server.js'],
+          path: 'ignored.js',
+          url: 'https://ignored.example.test',
+          env: { MODE: 'explicit', FILE_MODE: 'explicit' },
+        },
+      ],
+    });
+    await cliState.withEnvFileOverrides({ FILE_MODE: 'file', FILE_DEFAULT: 'file' }, () =>
+      client.initialize(),
+    );
+    expect(connect).toHaveBeenCalledOnce();
+    expect(connect.mock.calls[0][0]).toMatchObject({
+      command: 'node',
+      args: ['server.js'],
+      env: { MODE: 'explicit', INHERITED: 'parent', FILE_MODE: 'explicit', FILE_DEFAULT: 'file' },
+    });
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('routes tools to distinct servers when generated and configured names collide', async () => {
+    onTestFinished(mockProcessEnv({ INHERITED: 'parent' }));
+    const client = createClient({
+      servers: [
+        { ...command, name: 'mcp-server:1', env: { PROMPTFOO_TEST_MCP_TOOL: 'named' } },
+        command,
+        { ...command, env: { PROMPTFOO_TEST_MCP_TOOL: 'second' } },
+      ],
+    });
+    await client.initialize();
+    expect(connect.mock.calls[1][0]).toMatchObject({ ...command, env: { INHERITED: 'parent' } });
+    expect(connect.mock.calls[1][0].args ?? []).toEqual([]);
+    expect(client.connectedServers).toHaveLength(3);
+    expect(client.connectedServers).toContain('mcp-server:1');
+    expect(client.getAllTools().map((tool) => tool.name)).toEqual(['named', 'lookup', 'second']);
+    await expect(client.callTool('second', { id: 17 })).resolves.toMatchObject({ content });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(lookup.mock.calls[0][0]).toEqual({ id: 17 });
+    expect(lookup.mock.calls[0][2]).toBe(connect.mock.calls[2][1]);
+    await client.cleanup();
+    expect(connect.mock.calls.map(([, server]) => server.isConnected())).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(client.getAllTools()).toEqual([]);
+    expect(client.hasInitialized).toBe(false);
+  });
+
+  it.each([
+    { tools: ['find'] },
+    { exclude_tools: ['lookup'] },
+    { tools: ['find', 'lookup'], exclude_tools: ['lookup'] },
+  ])('advertises the permitted schema and blocks dispatch with %j', async (filters) => {
+    connect.mockImplementationOnce(async (_, server) => {
+      server.registerTool(
+        'find',
+        { description: 'Find a record', inputSchema: { id: z.number() } },
+        lookup,
+      );
+    });
+    const client = createClient(filters);
+    await client.initialize();
+    expect(client.getAllTools()).toMatchObject([
+      {
+        name: 'find',
+        description: 'Find a record',
+        inputSchema: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] },
+      },
+    ]);
+    await expect(client.callTool('lookup', {})).rejects.toThrow('Tool lookup not found');
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('does not start a server after cleanup cancels SDK loading', async () => {
+    const client = createClient();
+    const rejected = expect(client.initialize()).rejects.toThrow();
+    await client.cleanup();
+    await rejected;
+    expect(connect).not.toHaveBeenCalled();
+    expect(client.hasInitialized).toBe(false);
+  });
+
+  it('releases a pending connection before startup resumes', async () => {
+    const connection = pauseConnection();
+    const client = createClient();
+    const rejected = expect(client.initialize()).rejects.toThrow();
+    const server = await connection.started;
+    await client.cleanup();
+    const connected = server.isConnected();
+    connection.resolve();
+    await rejected;
+    expect(connected).toBe(false);
+    expect(client.hasInitialized).toBe(false);
+    expect(client.getAllTools()).toEqual([]);
+  });
+
+  it('disconnects an unpublished server if its ping fails', async () => {
+    connect.mockImplementationOnce(async (_, server) => {
+      server.server.setRequestHandler(PingRequestSchema, () => {
+        throw new Error('server busy');
       });
-      mockClient.callTool.mockResolvedValueOnce({ content: 'result' });
+    });
+    const client = createClient({ pingOnConnect: true });
+    await expect(client.initialize()).rejects.toThrow(/ping failed: .*server busy/);
+    expect(connect.mock.calls[0][1].isConnected()).toBe(false);
+    expect(client.hasInitialized).toBe(false);
+  });
 
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: { command: 'npm', args: ['start'] },
+  it('releases the server through the client if transport cleanup fails', async () => {
+    const client = createClient({ debug: true });
+    await client.initialize();
+    const [, server, transport] = connect.mock.calls[0];
+    const close = transport.close.bind(transport);
+    vi.spyOn(transport, 'close')
+      .mockRejectedValueOnce(new Error('transport failed'))
+      .mockImplementationOnce(async () => {
+        await close();
+        throw new Error('close failed after disconnect');
       });
-      await mcpClient.initialize();
+    await client.cleanup();
+    expect(server.isConnected()).toBe(false);
+    expect(client.hasInitialized).toBe(false);
+    expect(client.getAllTools()).toEqual([]);
+  });
 
-      const span = {
-        setAttribute: vi.fn(),
-        setStatus: vi.fn(),
-        end: vi.fn(),
-        recordException: vi.fn(),
-      };
-      const startActiveSpan = vi.fn((_name, _options, callback) => callback(span));
-      const activeSpanSpy = vi.spyOn(trace, 'getActiveSpan').mockReturnValue(span as any);
-      const tracerSpy = vi.spyOn(trace, 'getTracer').mockReturnValue({ startActiveSpan } as any);
+  it('uses configured SDK deadlines for the handshake, ping, discovery and tool call', async () => {
+    onTestFinished(mockProcessEnv({ MCP_REQUEST_TIMEOUT_MS: '600000' }));
+    const options = { timeout: 300000, resetTimeoutOnProgress: true, maxTotalTimeout: 900000 };
+    const request = vi.spyOn(Client.prototype, 'request');
+    const client = createClient({ ...options, pingOnConnect: true });
+    await client.initialize();
+    await client.callTool('lookup', {}, new AbortController().signal);
+    for (const method of ['initialize', 'ping', 'tools/list', 'tools/call']) {
+      const call = request.mock.calls.find(([message]) => message.method === method);
+      expect(call?.[2], method).toMatchObject({ ...options, signal: expect.any(AbortSignal) });
+    }
+  });
 
-      try {
-        expect(await mcpClient.callTool('tool1', { query: 'inventory' })).toEqual({
-          content: 'result',
-          raw: { content: 'result' },
-        });
+  it.each([
+    [undefined, 600000],
+    [0, 60000],
+  ] as const)(
+    'expires the tool request at its effective deadline with config timeout %s',
+    async (timeout, deadline) => {
+      onTestFinished(mockProcessEnv({ MCP_REQUEST_TIMEOUT_MS: '600000' }));
+      const call = vi.spyOn(Client.prototype, 'callTool');
+      const client = createClient({ timeout, resetTimeoutOnProgress: true });
+      const finished = createDeferred<typeof result>();
+      lookup.mockReturnValueOnce(finished.promise);
+      await client.initialize();
+      vi.useFakeTimers();
+      const pending = client.callTool('lookup', {});
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      const signal = lookup.mock.calls[0][1] as AbortSignal;
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      finished.resolve(result);
+      await expect(pending).resolves.toMatchObject({ error: expect.stringMatching(/timed out/i) });
+      expect(signal.aborted).toBe(true);
+      expect(call.mock.calls[0][2]?.resetTimeoutOnProgress).toBe(true);
+    },
+  );
 
-        expect(startActiveSpan).toHaveBeenCalledExactlyOnceWith(
-          'execute_tool tool1',
-          expect.objectContaining({
-            attributes: expect.objectContaining({
-              'gen_ai.operation.name': 'execute_tool',
-              'gen_ai.tool.name': 'tool1',
-              'tool.arguments': '{"query":"inventory"}',
-            }),
-          }),
-          expect.any(Function),
-        );
-        expect(span.setAttribute).toHaveBeenCalledWith('tool.output', 'result');
-      } finally {
-        activeSpanSpy.mockRestore();
-        tracerSpy.mockRestore();
+  it('exports a redacted tool span for an MCP tool error and reports a disconnection', async () => {
+    const exporter = new InMemorySpanExporter();
+    const sdk = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+    registerTracerProvider(sdk);
+    onTestFinished(async () => {
+      await sdk.shutdown();
+      trace.disable();
+      context.disable();
+      propagation.disable();
+    });
+    const client = createClient({ debug: true });
+    const diagnostic = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const args = { query: 'inventory', session: 'opaque-session', nested: { apiKey: 'short' } };
+    lookup.mockRejectedValueOnce(new Error('Invalid arguments'));
+    lookup.mockImplementationOnce((_, _signal, server) => server.close());
+    await client.initialize();
+    const parent = sdk.getTracer('test').startSpan('model');
+    const invoke = () =>
+      context.with(trace.setSpan(context.active(), parent), () => client.callTool('lookup', args));
+    const toolError = await invoke();
+    const disconnected = await invoke();
+    parent.end();
+
+    expect(lookup.mock.calls[0][0]).toEqual(args);
+    expect(toolError).toEqual({
+      isError: true,
+      content: '[{"type":"text","text":"Invalid arguments"}]',
+      raw: { content: [{ type: 'text', text: 'Invalid arguments' }], isError: true },
+    });
+    expect(disconnected).toEqual({
+      content: '',
+      error: expect.stringMatching(/connection closed/i),
+    });
+    expect(diagnostic).toHaveBeenCalledWith(expect.stringMatching(/lookup.*connection closed/i));
+    const spans = exporter.getFinishedSpans().filter((span) => span.name === 'execute_tool lookup');
+    expect(spans).toHaveLength(2);
+    for (const span of spans) {
+      expect(span.parentSpanContext?.spanId).toBe(parent.spanContext().spanId);
+      expect(span.attributes).toMatchObject({
+        'gen_ai.operation.name': 'execute_tool',
+        'gen_ai.tool.name': 'lookup',
+        'tool.arguments':
+          '{"query":"inventory","session":"[REDACTED]","nested":{"apiKey":"[REDACTED]"}}',
+        'tool.is_error': true,
+        'error.type': 'tool_error',
+      });
+      expect(span.status.code).toBe(SpanStatusCode.ERROR);
+    }
+    expect(spans[0].attributes['tool.output']).toBe(toolError.content);
+    expect(spans[1].status.message).toBe(disconnected.error);
+  });
+});
+
+describe('MCP OAuth requests', () => {
+  // Token caches are scoped by endpoint.
+  let host = 0;
+
+  async function serveRecords() {
+    const url = 'https://mcp-' + ++host + '.example.test/records';
+    const tokenUrl = url + '/token';
+    const tokens = vi.fn<(request: Request) => Promise<Response>>(
+      async (): Promise<Response> =>
+        Response.json({ access_token: 'token-' + tokens.mock.calls.length, expires_in: 3600 }),
+    );
+    const methods: string[] = [];
+    const toolStatus = vi.fn<(authorization: string | null, body: unknown) => number | undefined>();
+    const server = new McpServer({ name: 'records', version: '1' });
+    server.registerTool('lookup', { inputSchema: { id: z.number() } }, lookup);
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: () => 'test',
+      enableJsonResponse: true,
+    });
+    await server.connect(transport);
+    onTestFinished(() => server.close());
+    http.mockImplementation(async (request) => {
+      if (request.url === url + '/.well-known/oauth-authorization-server') {
+        return Response.json({ token_endpoint: tokenUrl });
       }
-    });
-
-    it('marks caught MCP transport failures as tool execution errors', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockRejectedValueOnce(new Error('MCP transport disconnected'));
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: { command: 'npm', args: ['start'] },
-      });
-      await mcpClient.initialize();
-
-      const span = {
-        setAttribute: vi.fn(),
-        setStatus: vi.fn(),
-        end: vi.fn(),
-        recordException: vi.fn(),
-      };
-      const startActiveSpan = vi.fn((_name, _options, callback) => callback(span));
-      const activeSpanSpy = vi.spyOn(trace, 'getActiveSpan').mockReturnValue(span as any);
-      const tracerSpy = vi.spyOn(trace, 'getTracer').mockReturnValue({ startActiveSpan } as any);
-
-      try {
-        expect(await mcpClient.callTool('tool1', {})).toEqual({
-          content: '',
-          error: 'MCP transport disconnected',
-        });
-        expect(span.setAttribute).toHaveBeenCalledWith('tool.is_error', true);
-        expect(span.setAttribute).toHaveBeenCalledWith('error.type', 'tool_error');
-        expect(span.setStatus).toHaveBeenCalledWith({
-          code: SpanStatusCode.ERROR,
-          message: 'MCP transport disconnected',
-        });
-        expect(span.end).toHaveBeenCalledOnce();
-      } finally {
-        activeSpanSpy.mockRestore();
-        tracerSpy.mockRestore();
+      if (request.url === tokenUrl) {
+        return tokens(request);
       }
-    });
-
-    it('should call tool successfully', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({ content: 'result' });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      const result = await mcpClient.callTool('tool1', { arg: 'value' });
-
-      expect(result).toEqual({ content: 'result', raw: { content: 'result' } });
-      expect(mockClient.callTool).toHaveBeenCalledWith(
-        {
-          name: 'tool1',
-          arguments: { arg: 'value' },
-        },
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should pass timeout option when configured', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({ content: 'result' });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        timeout: 900000, // 15 minutes
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      const result = await mcpClient.callTool('tool1', { arg: 'value' });
-
-      expect(result).toEqual({ content: 'result', raw: { content: 'result' } });
-      expect(mockClient.callTool).toHaveBeenCalledWith(
-        {
-          name: 'tool1',
-          arguments: { arg: 'value' },
-        },
-        undefined,
-        { timeout: 900000 },
-      );
-    });
-
-    it('should use MCP_REQUEST_TIMEOUT_MS env var as fallback when no config timeout', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({ content: 'result' });
-
-      // Mock env var to return a timeout value
-      mockGetEnvInt.mockReturnValue(600000); // 10 minutes
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        // No timeout in config
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      const result = await mcpClient.callTool('tool1', { arg: 'value' });
-
-      expect(result).toEqual({ content: 'result', raw: { content: 'result' } });
-      expect(mockClient.callTool).toHaveBeenCalledWith(
-        {
-          name: 'tool1',
-          arguments: { arg: 'value' },
-        },
-        undefined,
-        { timeout: 600000 },
-      );
-
-      // Reset mock
-      mockGetEnvInt.mockReturnValue(undefined);
-    });
-
-    it('should prefer config timeout over env var', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({ content: 'result' });
-
-      // Mock env var to return a different timeout value
-      mockGetEnvInt.mockReturnValue(600000); // 10 minutes
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        timeout: 900000, // 15 minutes - should take precedence
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      await mcpClient.callTool('tool1', { arg: 'value' });
-
-      expect(mockClient.callTool).toHaveBeenCalledWith(
-        {
-          name: 'tool1',
-          arguments: { arg: 'value' },
-        },
-        undefined,
-        { timeout: 900000 }, // Config timeout takes precedence
-      );
-
-      // Reset mock
-      mockGetEnvInt.mockReturnValue(undefined);
-    });
-
-    it('should handle tool error', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockRejectedValueOnce(new Error('Tool error'));
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-        debug: true,
-      });
-
-      await mcpClient.initialize();
-      const result = await mcpClient.callTool('tool1', {});
-
-      expect(result).toEqual({
-        content: '',
-        error: 'Tool error',
-      });
-    });
-
-    it('should surface MCP tool error results', async () => {
-      // Reset mocks for this test
-      const errorContent = [{ type: 'text', text: 'Invalid arguments' }];
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({
-        content: errorContent,
-        isError: true,
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      const result = await mcpClient.callTool('tool1', {});
-
-      expect(result).toEqual({
-        content: JSON.stringify(errorContent),
-        isError: true,
-        raw: {
-          content: errorContent,
-          isError: true,
-        },
-      });
-    });
-
-    it('should throw error for unknown tool', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      await expect(mcpClient.callTool('unknown', {})).rejects.toThrow('Tool unknown not found');
-    });
-
-    it('should support tool content as Buffer', async () => {
-      // Reset mocks for this test
-      const contentBuffer = Buffer.from('buffered-result');
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({ content: contentBuffer });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      const result = await mcpClient.callTool('tool1', {});
-
-      expect(result).toEqual({ content: 'buffered-result', raw: { content: contentBuffer } });
-    });
-
-    it('should return empty string if result content is falsy', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({});
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      const result = await mcpClient.callTool('tool1', {});
-
-      expect(result).toEqual({ content: '', raw: {} });
-    });
-
-    it('should parse JSON-stringified content correctly', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({ content: '"Hello World"' });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      const result = await mcpClient.callTool('tool1', {});
-
-      expect(result).toEqual({ content: 'Hello World', raw: { content: '"Hello World"' } });
-    });
-
-    it('should handle non-JSON string content correctly', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValueOnce({ content: 'Plain text response' });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      const result = await mcpClient.callTool('tool1', {});
-
-      expect(result).toEqual({
-        content: 'Plain text response',
-        raw: { content: 'Plain text response' },
-      });
-    });
-  });
-
-  describe('cleanup', () => {
-    it('should cleanup all clients', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      await mcpClient.cleanup();
-
-      expect(mockClient.close).toHaveBeenCalledWith();
-    });
-
-    it('should handle cleanup errors', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.close.mockRejectedValueOnce(new Error('Cleanup error'));
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: { command: 'npm', args: ['start'] },
-        debug: true,
-      });
-
-      await mcpClient.initialize();
-      await mcpClient.cleanup();
-
-      expect(mockClient.close).toHaveBeenCalledWith();
-    });
-  });
-
-  describe('getAllTools', () => {
-    it('should return all tools from all servers', async () => {
-      // Reset mocks for this test
-      mockClient.connect.mockResolvedValue(undefined);
-      mockClient.listTools.mockResolvedValue({
-        tools: [
-          { name: 'tool1', description: 'desc1', inputSchema: {} },
-          { name: 'tool2', description: 'desc2', inputSchema: {} },
-        ],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        servers: [
-          {
-            name: 'server1',
-            command: 'npm',
-            args: ['start'],
-          },
-          {
-            name: 'server2',
-            path: 'script.js',
-          },
-        ],
-      });
-      await mcpClient.initialize();
-      const allTools = mcpClient.getAllTools();
-      expect(Array.isArray(allTools)).toBe(true);
-      expect(allTools.length).toBeGreaterThan(0);
-    });
-
-    it('should return empty array if no tools', () => {
-      mcpClient = new MCPClient({ enabled: true });
-      // force tools to be empty
-      expect(mcpClient.getAllTools()).toEqual([]);
-    });
-
-    it('should skip stale tool entries when another server still has the requested tool', async () => {
-      mockClient.connect.mockResolvedValue(undefined);
-      mockClient.listTools.mockResolvedValue({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValue({ content: 'result' });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        servers: [
-          {
-            name: 'server1',
-            command: 'npm',
-            args: ['start'],
-          },
-          {
-            name: 'server2',
-            command: 'node',
-            args: ['server.js'],
-          },
-        ],
-      });
-
-      await mcpClient.initialize();
-      (
-        mcpClient as unknown as {
-          clients: Map<string, unknown>;
+      if (request.url !== url || request.method !== 'POST') {
+        return new Response(null, { status: 405 });
+      }
+      const body = await request.json();
+      methods.push(body.method);
+      if (request.headers.get('x-tenant') !== 'books') {
+        return new Response(null, { status: 403 });
+      }
+      if (body.method === 'tools/call') {
+        const status = toolStatus(request.headers.get('authorization'), body);
+        if (status) {
+          return new Response('token argument is required', { status });
         }
-      ).clients.delete('server1');
-
-      await expect(mcpClient.callTool('tool1', {})).resolves.toEqual({
-        content: 'result',
-        raw: { content: 'result' },
-      });
-      expect(mockClient.callTool).toHaveBeenCalledTimes(1);
+      }
+      return transport.handleRequest(request, { parsedBody: body });
     });
+    const auth = {
+      type: 'oauth',
+      clientId: 'reader',
+      clientSecret: 'secret',
+      scopes: 'read write',
+    };
+    const input = {
+      server: { url, auth, headers: { 'x-tenant': 'books', authorization: 'Bearer stale' } },
+      timeout: 1200,
+    };
+    const client = new MCPClient(input);
+    onTestFinished(() => client.cleanup());
 
-    it('should skip a server whose proactive OAuth refresh fails when another server still has the requested tool', async () => {
-      const server1Client = createMockClient(vi.fn().mockResolvedValue({ content: 'server1' }));
-      const server2Client = createMockClient(
-        vi.fn().mockResolvedValue({ content: 'server2 result' }),
-      );
-      vi.mocked(Client)
-        .mockImplementationOnce(function MockServer1Client() {
-          return server1Client as unknown as Client;
-        })
-        .mockImplementationOnce(function MockServer2Client() {
-          return server2Client as unknown as Client;
+    function pauseToken() {
+      const pending = createDeferred<{ signal: AbortSignal; advance: (ms: number) => void }>();
+      const resume = createDeferred<Response>();
+      tokens.mockImplementationOnce((request) => {
+        pending.resolve({
+          signal: request.signal,
+          // Run the SDK timeout in its original request context, as a native timer would.
+          advance: AsyncLocalStorage.bind((ms: number) => vi.advanceTimersByTime(ms)),
         });
-
-      mockGetOAuthTokenWithExpiry
-        .mockResolvedValueOnce({
-          accessToken: 'stale-token',
-          expiresAt: Date.now() - 1000,
-        })
-        .mockRejectedValueOnce(new Error('refresh failed'));
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        servers: [
-          {
-            name: 'server1',
-            url: 'http://localhost:3000',
-            auth: {
-              type: 'oauth',
-              grantType: 'client_credentials',
-              clientId: 'test-client',
-              clientSecret: 'test-secret',
-              tokenUrl: 'https://auth.example.com/token',
-            },
-          },
-          {
-            name: 'server2',
-            command: 'npm',
-            args: ['start'],
-          },
-        ],
+        return resume.promise;
       });
-
-      await mcpClient.initialize();
-
-      await expect(mcpClient.callTool('tool1', {})).resolves.toEqual({
-        content: 'server2 result',
-        raw: { content: 'server2 result' },
-      });
-      expect(server1Client.callTool).not.toHaveBeenCalled();
-      expect(server2Client.callTool).toHaveBeenCalledTimes(1);
-    });
-
-    it('should report when a known tool only exists on disconnected servers', async () => {
-      mockClient.connect.mockResolvedValue(undefined);
-      mockClient.listTools.mockResolvedValue({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          name: 'server1',
-          command: 'npm',
-          args: ['start'],
-        },
-      });
-
-      await mcpClient.initialize();
-      (
-        mcpClient as unknown as {
-          clients: Map<string, unknown>;
-        }
-      ).clients.delete('server1');
-
-      await expect(mcpClient.callTool('tool1', {})).rejects.toThrow(
-        'Tool tool1 is known but MCP server is disconnected: server1',
-      );
-    });
-  });
-
-  describe('OAuth authentication', () => {
-    it('should use static headers for OAuth with tokenUrl configured', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: 'test-client',
-            clientSecret: 'test-secret',
-            tokenUrl: 'https://auth.example.com/token',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      // When tokenUrl is configured, we use static Authorization header
-      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
-        expect.any(URL),
-        expect.objectContaining({
-          requestInit: expect.objectContaining({
-            headers: expect.objectContaining({
-              Authorization: 'Bearer mock-oauth-token',
-            }),
-          }),
-        }),
-      );
-      // Verify authProvider is NOT used when tokenUrl is configured
-      const callArgs = vi.mocked(StreamableHTTPClientTransport).mock.calls[0];
-      expect(callArgs[1]).not.toHaveProperty('authProvider');
-    });
-
-    it('should use static headers for OAuth password grant with tokenUrl', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'oauth',
-            grantType: 'password',
-            tokenUrl: 'https://auth.example.com/token',
-            username: 'testuser',
-            password: 'testpass',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      // When tokenUrl is configured, we use static Authorization header
-      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
-        expect.any(URL),
-        expect.objectContaining({
-          requestInit: expect.objectContaining({
-            headers: expect.objectContaining({
-              Authorization: 'Bearer mock-oauth-token',
-            }),
-          }),
-        }),
-      );
-    });
-
-    it('should NOT use authProvider for bearer auth type', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'bearer',
-            token: 'static-token',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      // Should have headers but NOT authProvider
-      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
-        expect.any(URL),
-        expect.objectContaining({
-          requestInit: expect.objectContaining({
-            headers: expect.objectContaining({
-              Authorization: 'Bearer static-token',
-            }),
-          }),
-        }),
-      );
-      // Verify authProvider is not in the options
-      const callArgs = vi.mocked(StreamableHTTPClientTransport).mock.calls[0];
-      expect(callArgs[1]).not.toHaveProperty('authProvider');
-    });
-
-    it('should NOT use authProvider for basic auth type', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'basic',
-            username: 'user',
-            password: 'pass',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      // Should have headers but NOT authProvider
-      const expectedAuth = 'Basic ' + Buffer.from('user:pass').toString('base64');
-      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
-        expect.any(URL),
-        expect.objectContaining({
-          requestInit: expect.objectContaining({
-            headers: expect.objectContaining({
-              Authorization: expectedAuth,
-            }),
-          }),
-        }),
-      );
-      // Verify authProvider is not in the options
-      const callArgs = vi.mocked(StreamableHTTPClientTransport).mock.calls[0];
-      expect(callArgs[1]).not.toHaveProperty('authProvider');
-    });
-
-    it('should combine OAuth static headers with custom headers when tokenUrl configured', async () => {
-      mockClient.connect.mockResolvedValueOnce(undefined);
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      const customHeaders = {
-        'X-Custom-Header': 'custom-value',
+      return {
+        pending: pending.promise,
+        resume: () => resume.resolve(Response.json({ access_token: 'shared' })),
       };
+    }
+    return { client, input, tokens, methods, toolStatus, pauseToken };
+  }
 
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          headers: customHeaders,
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: 'test-client',
-            clientSecret: 'test-secret',
-            tokenUrl: 'https://auth.example.com/token',
-          },
-        },
-      });
+  it('aborts a pending exchange before the handshake and keeps the replacement token on restart', async () => {
+    const { client, pauseToken, methods, toolStatus } = await serveRecords();
+    const token = pauseToken();
+    const rejected = expect(client.initialize()).rejects.toThrow();
+    const request = await token.pending;
+    await client.cleanup();
+    expect(request.signal.aborted).toBe(true);
+    await rejected;
+    expect(methods).toEqual([]);
 
-      await mcpClient.initialize();
-
-      // Should have both Authorization header and custom headers
-      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
-        expect.any(URL),
-        expect.objectContaining({
-          requestInit: expect.objectContaining({
-            headers: expect.objectContaining({
-              ...customHeaders,
-              Authorization: 'Bearer mock-oauth-token',
-            }),
-          }),
-        }),
-      );
-      // Verify authProvider is NOT used when tokenUrl is configured
-      const callArgs = vi.mocked(StreamableHTTPClientTransport).mock.calls[0];
-      expect(callArgs[1]).not.toHaveProperty('authProvider');
-    });
-
-    it('should fall back to SSEClientTransport with static headers if StreamableHTTPClientTransport fails', async () => {
-      mockClient.connect
-        .mockImplementationOnce(function () {
-          throw new Error('Connection failed');
-        })
-        .mockResolvedValueOnce(undefined);
-
-      mockClient.listTools.mockResolvedValueOnce({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: 'test-client',
-            clientSecret: 'test-secret',
-            tokenUrl: 'https://auth.example.com/token',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      // Both transports should receive static Authorization headers when tokenUrl is configured
-      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
-        expect.any(URL),
-        expect.objectContaining({
-          requestInit: expect.objectContaining({
-            headers: expect.objectContaining({
-              Authorization: 'Bearer mock-oauth-token',
-            }),
-          }),
-        }),
-      );
-      expect(SSEClientTransport).toHaveBeenCalledWith(
-        expect.any(URL),
-        expect.objectContaining({
-          requestInit: expect.objectContaining({
-            headers: expect.objectContaining({
-              Authorization: 'Bearer mock-oauth-token',
-            }),
-          }),
-        }),
-      );
-    });
-
-    it('should proactively refresh token before callTool if close to expiration', async () => {
-      // First call with valid token
-      mockClient.connect.mockResolvedValue(undefined);
-      mockClient.listTools.mockResolvedValue({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValue({ content: 'result' });
-
-      // Set token to expire soon (within buffer)
-      mockGetOAuthTokenWithExpiry.mockResolvedValueOnce({
-        accessToken: 'initial-token',
-        expiresAt: Date.now() + 30000, // 30 seconds, within 60s buffer
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: 'test-client',
-            clientSecret: 'test-secret',
-            tokenUrl: 'https://auth.example.com/token',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      // Now set up a new token for the refresh
-      mockGetOAuthTokenWithExpiry.mockResolvedValueOnce({
-        accessToken: 'refreshed-token',
-        expiresAt: Date.now() + 3600000, // 1 hour
-      });
-
-      // Call tool - should trigger proactive refresh
-      await mcpClient.callTool('tool1', {});
-
-      // Should have called getOAuthTokenWithExpiry twice (initial + refresh)
-      expect(mockGetOAuthTokenWithExpiry).toHaveBeenCalledTimes(2);
-    });
-
-    it('should call the reconnected client after a proactive token refresh', async () => {
-      const oldClient = createMockClient(vi.fn());
-      const refreshedClient = createMockClient(vi.fn().mockResolvedValue({ content: 'result' }));
-      vi.mocked(Client)
-        .mockImplementationOnce(function () {
-          return oldClient as unknown as Client;
-        })
-        .mockImplementationOnce(function () {
-          return refreshedClient as unknown as Client;
-        });
-
-      mockGetOAuthTokenWithExpiry
-        .mockResolvedValueOnce({
-          accessToken: 'initial-token',
-          expiresAt: Date.now() + 30_000,
-        })
-        .mockResolvedValueOnce({
-          accessToken: 'refreshed-token',
-          expiresAt: Date.now() + 3_600_000,
-        });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: 'test-client',
-            clientSecret: 'test-secret',
-            tokenUrl: 'https://auth.example.com/token',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      await expect(mcpClient.callTool('tool1', {})).resolves.toEqual({
-        content: 'result',
-        raw: { content: 'result' },
-      });
-      expect(oldClient.callTool).not.toHaveBeenCalled();
-      expect(refreshedClient.callTool).toHaveBeenCalledTimes(1);
-    });
-
-    it('should wait for an in-progress reactive reconnect when token metadata is already refreshed', async () => {
-      const reconnectStarted = createDeferred<void>();
-      const reconnectContinue = createDeferred<void>();
-      const oldClient = createMockClient(
-        vi.fn().mockRejectedValueOnce(new Error('401 Unauthorized')),
-      );
-      const refreshedClient = createMockClient(
-        vi.fn().mockResolvedValue({ content: 'refreshed-result' }),
-      );
-      refreshedClient.connect.mockImplementationOnce(async () => {
-        reconnectStarted.resolve(undefined);
-        await reconnectContinue.promise;
-      });
-
-      vi.mocked(Client)
-        .mockImplementationOnce(function () {
-          return oldClient as unknown as Client;
-        })
-        .mockImplementationOnce(function () {
-          return refreshedClient as unknown as Client;
-        });
-
-      mockGetOAuthTokenWithExpiry
-        .mockResolvedValueOnce({
-          accessToken: 'initial-token',
-          expiresAt: Date.now() + 3_600_000,
-        })
-        .mockResolvedValueOnce({
-          accessToken: 'refreshed-token',
-          expiresAt: Date.now() + 3_600_000,
-        });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: 'test-client',
-            clientSecret: 'test-secret',
-            tokenUrl: 'https://auth.example.com/token',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      const call1 = mcpClient.callTool('tool1', {});
-      await reconnectStarted.promise;
-      const call2 = mcpClient.callTool('tool1', {});
-
-      reconnectContinue.resolve(undefined);
-
-      await expect(Promise.all([call1, call2])).resolves.toEqual([
-        { content: 'refreshed-result', raw: { content: 'refreshed-result' } },
-        { content: 'refreshed-result', raw: { content: 'refreshed-result' } },
-      ]);
-      expect(oldClient.callTool).toHaveBeenCalledTimes(1);
-      expect(refreshedClient.callTool).toHaveBeenCalledTimes(2);
-    });
-
-    it('should deduplicate concurrent proactive token refreshes', async () => {
-      mockClient.connect.mockResolvedValue(undefined);
-      mockClient.listTools.mockResolvedValue({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValue({ content: 'result' });
-
-      mockGetOAuthTokenWithExpiry.mockResolvedValueOnce({
-        accessToken: 'initial-token',
-        expiresAt: Date.now() + 30_000,
-      });
-
-      const refreshStarted = createDeferred<void>();
-      const refreshToken = createDeferred<{ accessToken: string; expiresAt: number }>();
-      mockGetOAuthTokenWithExpiry.mockImplementationOnce(async () => {
-        refreshStarted.resolve(undefined);
-        return refreshToken.promise;
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: 'test-client',
-            clientSecret: 'test-secret',
-            tokenUrl: 'https://auth.example.com/token',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      const call1 = mcpClient.callTool('tool1', {});
-      await refreshStarted.promise;
-      const call2 = mcpClient.callTool('tool1', {});
-
-      refreshToken.resolve({
-        accessToken: 'refreshed-token',
-        expiresAt: Date.now() + 3_600_000,
-      });
-
-      await Promise.all([call1, call2]);
-
-      expect(mockGetOAuthTokenWithExpiry).toHaveBeenCalledTimes(2);
-      expect(mockClient.callTool).toHaveBeenCalledTimes(2);
-    });
-
-    it('should deduplicate retry refreshes after a failed in-progress proactive refresh', async () => {
-      mockClient.connect.mockResolvedValue(undefined);
-      mockClient.listTools.mockResolvedValue({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValue({ content: 'result' });
-
-      mockGetOAuthTokenWithExpiry.mockResolvedValueOnce({
-        accessToken: 'initial-token',
-        expiresAt: Date.now() + 30_000,
-      });
-
-      const failedRefreshStarted = createDeferred<void>();
-      const failedRefreshToken = createDeferred<{ accessToken: string; expiresAt: number }>();
-      mockGetOAuthTokenWithExpiry
-        .mockImplementationOnce(async () => {
-          failedRefreshStarted.resolve(undefined);
-          return failedRefreshToken.promise;
-        })
-        .mockResolvedValueOnce({
-          accessToken: 'refreshed-token',
-          expiresAt: Date.now() + 3_600_000,
-        });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: 'test-client',
-            clientSecret: 'test-secret',
-            tokenUrl: 'https://auth.example.com/token',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      const call1 = mcpClient.callTool('tool1', {}).catch(() => {
-        // Expected to fail on the first refresh attempt.
-      });
-      await failedRefreshStarted.promise;
-      const call2 = mcpClient.callTool('tool1', {});
-      const call3 = mcpClient.callTool('tool1', {});
-
-      failedRefreshToken.reject(new Error('token refresh failed'));
-
-      await Promise.allSettled([call1, call2, call3]);
-
-      expect(mockGetOAuthTokenWithExpiry).toHaveBeenCalledTimes(3);
-      expect(mockClient.callTool).toHaveBeenCalledTimes(2);
-    });
-
-    it('should deduplicate concurrent reactive token refreshes after auth errors', async () => {
-      const oldClient = createMockClient(
-        vi
-          .fn()
-          .mockRejectedValueOnce(new Error('401 Unauthorized'))
-          .mockRejectedValueOnce(new Error('401 Unauthorized')),
-      );
-      const refreshedClient = createMockClient(vi.fn().mockResolvedValue({ content: 'result' }));
-      vi.mocked(Client)
-        .mockImplementationOnce(function () {
-          return oldClient as unknown as Client;
-        })
-        .mockImplementationOnce(function () {
-          return refreshedClient as unknown as Client;
-        });
-
-      mockGetOAuthTokenWithExpiry.mockResolvedValueOnce({
-        accessToken: 'initial-token',
-        expiresAt: Date.now() + 3_600_000,
-      });
-
-      const refreshStarted = createDeferred<void>();
-      const refreshToken = createDeferred<{ accessToken: string; expiresAt: number }>();
-      mockGetOAuthTokenWithExpiry.mockImplementationOnce(async () => {
-        refreshStarted.resolve(undefined);
-        return refreshToken.promise;
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: 'test-client',
-            clientSecret: 'test-secret',
-            tokenUrl: 'https://auth.example.com/token',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      const call1 = mcpClient.callTool('tool1', {});
-      const call2 = mcpClient.callTool('tool1', {});
-
-      await refreshStarted.promise;
-      refreshToken.resolve({
-        accessToken: 'reactive-refresh-token',
-        expiresAt: Date.now() + 3_600_000,
-      });
-
-      await Promise.all([call1, call2]);
-
-      expect(mockGetOAuthTokenWithExpiry).toHaveBeenCalledTimes(2);
-      expect(oldClient.callTool).toHaveBeenCalledTimes(2);
-      expect(refreshedClient.callTool).toHaveBeenCalledTimes(2);
-    });
-
-    it('should not refresh token if still valid', async () => {
-      mockClient.connect.mockResolvedValue(undefined);
-      mockClient.listTools.mockResolvedValue({
-        tools: [{ name: 'tool1', description: 'desc1', inputSchema: {} }],
-      });
-      mockClient.callTool.mockResolvedValue({ content: 'result' });
-
-      // Token valid for 1 hour (outside buffer)
-      mockGetOAuthTokenWithExpiry.mockResolvedValueOnce({
-        accessToken: 'valid-token',
-        expiresAt: Date.now() + 3600000, // 1 hour
-      });
-
-      mcpClient = new MCPClient({
-        enabled: true,
-        server: {
-          url: 'http://localhost:3000',
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: 'test-client',
-            clientSecret: 'test-secret',
-            tokenUrl: 'https://auth.example.com/token',
-          },
-        },
-      });
-
-      await mcpClient.initialize();
-
-      // Call tool - should NOT trigger refresh
-      await mcpClient.callTool('tool1', {});
-
-      // Should have called getOAuthTokenWithExpiry only once (initial)
-      expect(mockGetOAuthTokenWithExpiry).toHaveBeenCalledTimes(1);
-    });
+    await client.initialize();
+    token.resume();
+    await setImmediate();
+    expect(await client.callTool('lookup', { id: 1 })).toEqual({ content, raw: result });
+    expect(toolStatus.mock.calls[0][0]).toBe('Bearer token-2');
   });
+
+  it('sends scoped client credentials and retries the same rejected request with a fresh token', async () => {
+    const { client, input, tokens, toolStatus, methods } = await serveRecords();
+    await client.initialize();
+    expect(Object.fromEntries(await tokens.mock.calls[0][0].formData())).toEqual({
+      grant_type: 'client_credentials',
+      client_id: 'reader',
+      client_secret: 'secret',
+      scope: 'read write',
+    });
+    const handshake = http.mock.calls.find(
+      ([request]) => request.url === input.server.url && request.method === 'POST',
+    );
+    expect(handshake?.[0].headers.get('authorization')).toBe('Bearer token-1');
+    expect(input).not.toHaveProperty('enabled');
+    expect(input.server.auth).not.toHaveProperty('grantType');
+    toolStatus.mockReturnValueOnce(401);
+    expect(await client.callTool('lookup', { id: 17 })).toEqual({ content, raw: result });
+    const body = toolStatus.mock.calls[0][1];
+    expect(body).toMatchObject({ params: { name: 'lookup', arguments: { id: 17 } } });
+    expect(toolStatus.mock.calls).toEqual([
+      ['Bearer token-1', body],
+      ['Bearer token-2', body],
+    ]);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(methods.filter((method) => method === 'initialize')).toHaveLength(1);
+  });
+
+  it.each([
+    [30, 15000],
+    [60, 30000],
+    [3600, 3540000],
+  ])('refreshes a %is token after %i ms', async (seconds, deadline) => {
+    vi.useFakeTimers({ now: 0, toFake: ['Date'] });
+    const { client, tokens, toolStatus } = await serveRecords();
+    tokens.mockResolvedValueOnce(Response.json({ access_token: 'original', expires_in: seconds }));
+    await client.initialize();
+
+    vi.setSystemTime(deadline - 1);
+    await client.callTool('lookup', { id: 1 });
+    vi.setSystemTime(deadline);
+    await client.callTool('lookup', { id: 2 });
+    expect(toolStatus.mock.calls.map(([authorization]) => authorization)).toEqual([
+      'Bearer original',
+      'Bearer token-2',
+    ]);
+  });
+
+  it.each([
+    [401, 2],
+    [403, 1],
+    [500, 1],
+  ])('returns HTTP %i after %i attempts without reconnecting', async (status, attempts) => {
+    const { client, tokens, toolStatus, methods } = await serveRecords();
+    await client.initialize();
+    toolStatus.mockReturnValue(status);
+    await expect(client.callTool('lookup', { id: 17 })).resolves.toMatchObject({
+      error: expect.stringContaining('token argument is required'),
+    });
+    expect(toolStatus).toHaveBeenCalledTimes(attempts);
+    expect(tokens).toHaveBeenCalledTimes(attempts);
+    expect(methods.filter((method) => method === 'initialize')).toHaveLength(1);
+  });
+
+  it.each(['caller cancellation', 'SDK timeout'])(
+    'dispatches only the live tool call after %s during a shared token refresh',
+    async (mode) => {
+      const { client, tokens, toolStatus, pauseToken, methods } = await serveRecords();
+      await client.initialize();
+      vi.useFakeTimers({
+        now: Date.now() + 3_600_000,
+        toFake: ['Date', 'setTimeout', 'clearTimeout'],
+      });
+      const token = pauseToken();
+      const caller = new AbortController();
+      const first = client.callTool('lookup', { id: 1 }, caller.signal);
+      const exchange = await token.pending;
+      // Stagger the deadlines so the second call can still use the response.
+      await vi.advanceTimersByTimeAsync(100);
+      const second = client.callTool('lookup', { id: 2 });
+      await setImmediate();
+      if (mode === 'caller cancellation') {
+        const reason = new Error('cancelled');
+        caller.abort(reason);
+        await expect(first).rejects.toBe(reason);
+        await expect(client.callTool('lookup', { id: 3 }, caller.signal)).rejects.toBe(reason);
+      } else {
+        exchange.advance(1100);
+        await expect(first).resolves.toMatchObject({ error: expect.stringMatching(/timed out/i) });
+      }
+      expect(exchange.signal.aborted).toBe(false);
+      token.resume();
+      expect(await second).toEqual({ content, raw: result });
+      expect(toolStatus.mock.calls).toEqual([
+        [
+          'Bearer shared',
+          expect.objectContaining({ params: { name: 'lookup', arguments: { id: 2 } } }),
+        ],
+      ]);
+      expect(tokens).toHaveBeenCalledTimes(2);
+      expect(methods).toContain('notifications/cancelled');
+    },
+  );
 });

@@ -1,57 +1,64 @@
-import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { expect, it, vi } from 'vitest';
+import Datasets from './Datasets';
 import DatasetsPage from './page';
 
-const callApiMock = vi.fn();
-vi.mock('@app/utils/api', () => ({
-  callApi: (...args: any[]) => callApiMock(...args),
+function openDatasets(path = '/') {
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <DatasetsPage />
+    </MemoryRouter>,
+  );
+}
+
+const data = Array.from({ length: 24 }, (_, i) => ({
+  id: 'id-' + String(i).padStart(3, '0') + '-full',
+  recentEvalDate: new Date(2024, 0, i + 1).toISOString(),
+  recentEvalId: 'eval-' + i,
+  testCases: [{ vars: { prompt: 'dataset ' + i } }],
+  prompts: [],
+  count: 1,
 }));
+it('fetches datasets and opens the first one matching the URL prefix', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data }));
+  openDatasets('/datasets?id=id-01');
+  expect(await screen.findByRole('dialog', { name: /Dataset Details id-010/ })).toBeVisible();
+});
 
-describe('DatasetsPage', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('fetches datasets and displays them', async () => {
-    callApiMock.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        data: [
-          {
-            id: 'abc123456',
-            testCases: [],
-            prompts: [],
-            count: 0,
-            recentEvalDate: '2024-01-01',
-            recentEvalId: 'eval1',
-          },
-        ],
-      }),
-    } as Response);
-
-    render(
-      <MemoryRouter>
-        <DatasetsPage />
-      </MemoryRouter>,
+// https://github.com/promptfoo/promptfoo/issues/2248
+it('opens the dataset belonging to the eleventh sorted row', async () => {
+  const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data }));
+  openDatasets();
+  await screen.findByText('id-013');
+  expect(request).toHaveBeenCalledWith('/api/datasets', expect.anything());
+  const user = userEvent.setup();
+  const rows = screen.getAllByRole('row');
+  for (const index of [23, 13, 0]) {
+    const id = data[index].id.slice(0, 6);
+    await user.click(within(rows[24 - index]).getByText(id));
+    const dialog = screen.getByRole('dialog', { name: 'Dataset Details ' + id });
+    expect(dialog.querySelector('pre')?.textContent).toBe(
+      '- vars:\n    prompt: dataset ' + index + '\n',
     );
+    await user.keyboard('{Escape}');
+  }
+});
 
-    await waitFor(() => {
-      expect(screen.getByText('abc123')).toBeInTheDocument();
-    });
-  });
+it('keeps the clicked index while its row is absent and reopens the row at that index', async () => {
+  const view = (rows: typeof data) => <Datasets data={rows} isLoading={false} error={null} />;
+  const { rerender } = render(view([data[0], data[14]]), { wrapper: MemoryRouter });
+  await userEvent.click(screen.getByText('id-014'));
+  expect(screen.getByRole('dialog', { name: /Dataset Details id-014/ })).toBeVisible();
+  rerender(view([data[0]]));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  rerender(view([data[0], data[1]]));
+  expect(screen.getByRole('dialog', { name: /Dataset Details id-001/ })).toBeVisible();
+});
 
-  it('shows error message when fetch fails', async () => {
-    callApiMock.mockRejectedValueOnce(new Error('network'));
-
-    render(
-      <MemoryRouter>
-        <DatasetsPage />
-      </MemoryRouter>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText('Failed to load datasets. Please try again.')).toBeInTheDocument();
-    });
-  });
+it('reports a failed dataset fetch', async () => {
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+  openDatasets();
+  expect(await screen.findByText(/Failed to load datasets/)).toBeVisible();
 });

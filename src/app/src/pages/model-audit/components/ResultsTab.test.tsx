@@ -76,6 +76,35 @@ describe('ResultsTab', () => {
     expect(screen.getByText('Informational')).toBeInTheDocument();
   });
 
+  it.each([
+    ['critical', 'critical'],
+    ['critical', 'error'],
+  ] as const)('includes %s and %s findings in the critical filter', async (first, second) => {
+    const user = userEvent.setup();
+    const scanResults: ScanResult = {
+      path: '/path/to/scan',
+      success: true,
+      rawOutput: '',
+      issues: [
+        { severity: first, message: 'First critical finding' },
+        { severity: second, message: 'Second critical finding' },
+        { severity: 'warning', message: 'Warning finding' },
+        { severity: 'info', message: 'Informational finding' },
+      ],
+    };
+    render(<ResultsTab scanResults={scanResults} onShowFilesDialog={vi.fn()} />);
+    expect(screen.getByRole('heading', { name: /Findings.*\(4\)/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('combobox'));
+    await user.click(screen.getByRole('option', { name: 'Critical only' }));
+
+    expect(screen.getByRole('heading', { name: /Findings.*\(2\)/ })).toBeInTheDocument();
+    expect(screen.getByText('First critical finding')).toBeInTheDocument();
+    expect(screen.getByText('Second critical finding')).toBeInTheDocument();
+    expect(screen.queryByText('Warning finding')).not.toBeInTheDocument();
+    expect(screen.queryByText('Informational finding')).not.toBeInTheDocument();
+  });
+
   it('should show raw output dialog when Raw button is clicked', async () => {
     const mockScanResults: ScanResult = {
       path: '/path/to/scan',
@@ -123,6 +152,58 @@ describe('ResultsTab', () => {
       assets: mockScanResults.assets,
       filesScanned: mockScanResults.files_scanned,
     });
+  });
+
+  it.each([
+    { checks: [], expected: 'No security checks were reported.' },
+    { checks: ['skipped'], expected: '0 passed, 1 skipped.' },
+    { checks: ['passed', 'skipped'], expected: '1 passed, 1 skipped.' },
+    { checks: ['passed', 'passed'], expected: '2 of 2 checks passed.' },
+  ] as const)('reports coverage for $checks', ({ checks, expected }) => {
+    render(
+      <ResultsTab
+        scanResults={{
+          path: '/model',
+          success: true,
+          issues: [],
+          checks: checks.map((status) => ({ status, name: 'Test', message: '' })),
+        }}
+        onShowFilesDialog={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(expected)).toBeInTheDocument();
+  });
+
+  it.each([
+    { success: false, total_checks: 1, passed_checks: 1, title: 'Scan incomplete' },
+    {
+      success: true,
+      total_checks: 2,
+      passed_checks: undefined,
+      title: 'Check coverage incomplete',
+    },
+    { success: true, total_checks: 2, passed_checks: 1, title: 'Check coverage incomplete' },
+    { success: true, total_checks: 2, passed_checks: 2, title: 'No issues found' },
+  ])('shows $title for aggregate counts without rows', ({ title, ...counts }) => {
+    render(
+      <ResultsTab
+        scanResults={{ path: '/model', issues: [], ...counts }}
+        onShowFilesDialog={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
+  });
+
+  it('respects failed checks stored separately from the issue details', () => {
+    render(
+      <ResultsTab
+        scanResults={{ path: '/model', success: true, issues: [] }}
+        totalChecks={1}
+        failedChecks={1}
+        onShowFilesDialog={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('No issue rows returned')).toBeInTheDocument();
   });
 
   it('should not show a clean empty state when failed checks exist without issue rows', () => {
