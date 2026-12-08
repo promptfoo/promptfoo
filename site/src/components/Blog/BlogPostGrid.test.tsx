@@ -28,7 +28,10 @@ it.each([
   } as unknown as Props;
   render(<BlogListPage {...props} />);
 
-  expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: heading })).toHaveAttribute(
+    'data-is-paginated',
+    String(page > 1),
+  );
   const guide = screen.getByRole('link', { name: /Guide/ });
   expect(guide).toHaveAttribute('href', '/blog/guide/');
   expect(within(guide).getByText('AI Security')).toBeInTheDocument();
