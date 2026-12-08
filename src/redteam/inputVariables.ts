@@ -833,14 +833,15 @@ export async function materializeInputVariablesWithMetadata(
     }
   }
 
-  for (const [key, value] of Object.entries(variables)) {
-    if (!materializedKeys.has(key)) {
-      vars[key] = value;
-    }
-  }
+  // A variable the materializer did not cover still holds the attacker's own
+  // text: an attacker can put a `file://` reference or a `.js`/`.py` leaf in
+  // one, and the evaluator would otherwise read that file into the target
+  // prompt (or execute the source). Callers skip these names in `renderPrompt`.
+  const attackerProvidedVars = Object.keys(variables).filter((key) => !materializedKeys.has(key));
 
   return {
     ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+    ...(attackerProvidedVars.length > 0 ? { attackerProvidedVars } : {}),
     vars,
   };
 }

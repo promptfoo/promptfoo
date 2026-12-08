@@ -376,6 +376,9 @@ async function runRedteamConversation({
           : undefined;
       const currentRenderInputVars = materializedPromptVars?.vars ?? parsedPromptVars;
 
+      // The injection variable and every value the attacker's JSON supplied are
+      // data: nothing inside them should be rendered or loaded as a source.
+      const skippedVars = [injectVar, ...(materializedPromptVars?.attackerProvidedVars ?? [])];
       targetPrompt = await renderPrompt(
         prompt,
         {
@@ -385,7 +388,7 @@ async function runRedteamConversation({
         },
         filters,
         targetProvider,
-        [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+        skippedVars,
       );
 
       const targetContext = iterationContext
