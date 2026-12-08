@@ -227,6 +227,17 @@ describe('Azure realtime connections', () => {
     expect(rotated.readyState).not.toBe(Socket.OPEN);
   });
 
+  it('releases a stateless delegate when its call rejects', async () => {
+    const failure = new Error('realtime request failed');
+    vi.spyOn(OpenAiRealtimeProvider.prototype, 'callApi').mockRejectedValueOnce(failure);
+    const cleanup = vi.spyOn(OpenAiRealtimeProvider.prototype, 'cleanup');
+    const p = provider();
+    await expect(p.callApi('hi')).rejects.toBe(failure);
+    expect(cleanup).toHaveBeenCalledOnce();
+    p.cleanup();
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
   it('releases a stateless delegate on failure and honors the prompt timeout', async () => {
     const cleanup = vi.spyOn(OpenAiRealtimeProvider.prototype, 'cleanup');
     const p = provider();

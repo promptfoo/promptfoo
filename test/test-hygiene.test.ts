@@ -127,28 +127,7 @@ const legacySleepPromiseFiles = new Set<string>([
   'smoke/resume.test.ts',
 ]);
 
-const legacyModuleScopePersistentMockFiles = new Set<string>([
-  'providers/anthropic/completion.test.ts',
-  'providers/anthropic/defaults.test.ts',
-  'providers/bedrock/agents.test.ts',
-  'providers/bedrock/converse.test.ts',
-  'providers/bedrock/knowledgeBase.test.ts',
-  'providers/bedrock/luma-ray.test.ts',
-  'providers/bedrock/nova-reel.test.ts',
-  'providers/bedrock/nova-sonic.test.ts',
-  'providers/cloudflare-ai.test.ts',
-  'providers/cloudflare-gateway.test.ts',
-  'providers/google/gemini-mcp-integration.test.ts',
-  'providers/google/live.test.ts',
-  'providers/http-tls.test.ts',
-  'providers/huggingface.test.ts',
-  'providers/index.test.ts',
-  'providers/registry.test.ts',
-  'providers/sagemaker.test.ts',
-  'providers/watsonx.test.ts',
-  'sagemaker.test.ts',
-  'node/testProvider.test.ts',
-]);
+const legacyModuleScopePersistentMockFiles = new Set<string>(['providers/google/live.test.ts']);
 
 const hoistedMockPattern = /\bvi\.hoisted\s*\(/;
 const persistentMockMethods = [
