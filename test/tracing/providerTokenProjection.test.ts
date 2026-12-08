@@ -128,7 +128,7 @@ describe.each(cases)('$name', ({ create, model, system, completion, finishReason
     );
   });
 
-  it.each([{ cached: true }, { cached: false, tokenUsage: {} }])(
+  it.each([{ cached: true }, { cached: true, tokenUsage: {} }, { cached: false, tokenUsage: {} }])(
     'omits unreported token counts for %j',
     async (response) => {
       expect((await checkSpan({ ...success, ...response })).code).toBe(SpanStatusCode.OK);
