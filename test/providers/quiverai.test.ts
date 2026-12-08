@@ -261,6 +261,7 @@ it('ignores non-final SVGs', async () => {
 it.each([
   [null, 200, 'has no body'],
   ['unreadable', 400, 'HTTP 400'],
+  ['server error', 500, 'HTTP 500'],
   [JSON.stringify(message), 401, 'Unknown model [denied] (request_id: req)'],
   [
     '{"code":"weekly_limit_exceeded","message":"exhausted"}',
@@ -268,9 +269,14 @@ it.each([
     'exhausted [weekly_limit_exceeded]',
   ],
 ] as const)('surfaces streaming error %s without retrying', async (body, status, error) => {
-  fetch.mockResolvedValueOnce(new Response(body, { status }));
+  fetch.mockImplementation(
+    async () => new Response(body, { status, headers: { 'retry-after': '0' } }),
+  );
   expect((await generate.callApi('paint')).error).toContain(error);
-  expect(fetch).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    url + 'generations',
+    expect.objectContaining({ method: 'POST' }),
+  );
 });
 
 it.each([
