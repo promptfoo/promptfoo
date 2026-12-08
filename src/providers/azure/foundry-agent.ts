@@ -1217,6 +1217,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     let costComplete = true;
     let usageComplete = true;
     let completedModelAccounting: ProviderResponse | undefined;
+    let completedResponse: ProviderResponse | undefined;
     let observingCallbacks = true;
     const completedCallbacks: Array<
       | {
@@ -1403,12 +1404,19 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
         return aggregateResult({ error: toolLoopTimeoutError });
       }
 
+      const normalizeResponse = () =>
+        this.processResponse(response, effectiveConfig, body.multi_agent?.enabled === true);
+      // This adapter disables callbacks during normalization, so finish the finite
+      // local conversion before propagating cancellation of a completed target turn.
       const result = aggregateResult(
-        await waitWithAbort(
-          () => this.processResponse(response, effectiveConfig, body.multi_agent?.enabled === true),
-          abortSignal,
-        ),
+        onCompletedTarget
+          ? await normalizeResponse()
+          : await waitWithAbort(normalizeResponse, abortSignal),
       );
+      if (onCompletedTarget && !result.error) {
+        completedResponse = structuredClone(result);
+      }
+      throwIfAborted(abortSignal);
       if (useCache && !result.error) {
         try {
           const cache = await waitWithAbort(() => getCache(), abortSignal);
@@ -1430,16 +1438,19 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
       observingCallbacks = false;
       if (
         onCompletedTarget &&
-        completedModelAccounting &&
         isCallerAbortError(error, abortSignal, { requireReasonMatch: true })
       ) {
-        const toolCalls = completedCallbacks.flatMap((call) => (call ? [{ ...call }] : []));
-        if (toolCalls.length > 0) {
-          onCompletedTarget(prompt, {
-            ...completedModelAccounting,
-            output: toolCalls.map((call) => call.output).join('\n'),
-            metadata: { ...completedModelAccounting.metadata, toolCalls },
-          });
+        if (completedResponse) {
+          onCompletedTarget(prompt, completedResponse);
+        } else if (completedModelAccounting) {
+          const toolCalls = completedCallbacks.flatMap((call) => (call ? [{ ...call }] : []));
+          if (toolCalls.length > 0) {
+            onCompletedTarget(prompt, {
+              ...completedModelAccounting,
+              output: toolCalls.map((call) => call.output).join('\n'),
+              metadata: { ...completedModelAccounting.metadata, toolCalls },
+            });
+          }
         }
       }
       // Cancellation rejects instead of returning a response; keep completed usage on its span.
