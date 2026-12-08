@@ -93,8 +93,10 @@ it('explains the threshold using raw distance and reports a normalized Euclidean
   expect(inverse.score).toBeCloseTo(5 / 6);
 });
 
-it('accepts any match and requires all mismatches for negation (#9737)', async () => {
-  const references = ['opposite', 'small'];
+it.each([
+  ['opposite', 'small'],
+  ['small', 'opposite'],
+])('checks any match and its negation against %s then %s (#9737)', async (...references) => {
   expect(await grade('similar', references)).toMatchObject({ pass: true, score: 1 });
   expect(await grade('not-similar', references)).toMatchObject({ pass: false, score: 0 });
 });

@@ -30,11 +30,16 @@ it('sends escaped input, criteria and completion in the default JSON messages an
 });
 
 it.each([
-  ['factuality', 'ideal', '(A) OK'],
-  ['model-graded-closedqa', 'criteria', 'Reason\nN'],
+  ['factuality', 'ideal', '(A) OK', { pass: true }],
+  [
+    'model-graded-closedqa',
+    'criteria',
+    'Reason\nN  ',
+    { pass: false, reason: expect.stringContaining('does not meet the criterion') },
+  ],
 ] as const)(
   'renders %s rubric with reserved values and forwards the same variables to the grader',
-  async (type, field, verdict) => {
+  async (type, field, verdict, expected) => {
     vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATING', 'true');
     const provider = createMockProvider({ response: { output: verdict } });
     const rubricPrompt = '{{ input }} / {{ ' + field + ' }} / {{ completion }} / {{ extra }}';
@@ -45,7 +50,8 @@ it.each([
       providerResponse: { output: '{"answer":"Paris"}' },
       test: { vars, options: { provider, rubricPrompt } },
     });
-    expect(grade.pass).toBe(type === 'factuality');
+    expect(grade).toMatchObject(expected);
+    expect(grade.metadata?.graderError).not.toBe(true);
     const [prompt, context] = provider.callApi.mock.calls[0];
     expect(prompt).toBe('question {{literal}} / reference / {"answer":"Paris"} / details');
     expect(context?.vars).toMatchObject({
