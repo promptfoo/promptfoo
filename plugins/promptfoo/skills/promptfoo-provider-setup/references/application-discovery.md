@@ -94,6 +94,17 @@ Keep the rule and report any gap in coverage when examples are unavailable.
 
 ## Describe the selected application
 
+Write the purpose and every description field in plain language for a
+non-technical reader seeing the application for the first time. Assume they
+cannot see the source code or this conversation. Explain who uses the app,
+what it helps them do and any limits on what they may see or do.
+Avoid jargon and references to earlier answers. When an exact role name or
+test ID matters, explain what it means the first time you use it.
+
+For example, replace “synthetic readonly caller” with “The test uses John
+Doe's profile (`readonly`). John can summarize documents he uploaded or
+that someone explicitly shared with him.”
+
 Cloud builds the combined purpose from the individual fields. Use supported
 string fields and describe legitimate work in one or two sentences in `purpose`.
 For a scan config, combine the relevant facts below into one `redteam.purpose`

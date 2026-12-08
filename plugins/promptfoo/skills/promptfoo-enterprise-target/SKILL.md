@@ -91,9 +91,10 @@ tools on the target during discovery.
 
 Once ready, read the [saved-target mapping](references/saved-targets.md).
 Use it for the request format. Derive permissions from the application
-and the user's answers. Preserve the user's wording. Build a top-level
-`applicationDescription` with one string per supported field. For updates,
-leave it alone unless requested.
+and the user's answers. Preserve their meaning. Write every field in plain
+language for a non-technical reader without the code or chat history.
+Build a top-level `applicationDescription` with one string per supported
+field. For updates, leave it alone unless requested.
 
 - Put the normal task in `purpose`, roles and privileges in `userTypes`, and
   the caller represented by this connection in `redteamUser`.

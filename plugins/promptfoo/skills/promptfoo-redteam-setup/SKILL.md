@@ -99,6 +99,9 @@ citations, commands and budgets out of the application description.
 
 ## 4. Describe expected behavior and select tests
 
+Write the purpose in plain language for a non-technical reader who has
+never seen the app, its code or this conversation.
+
 - **Enterprise.** Enterprise Target owns the structured application description.
   Enterprise Scan Template uses it and the selected source to choose the closest
   preset, baseline safety checks and testable capabilities. Follow that skill's
