@@ -1,1098 +1,648 @@
-import { TextEncoder } from 'util';
+import { once } from 'node:events';
+import http2 from 'node:http2';
+import { devNull } from 'node:os';
+import { Readable } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
 
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { fromSSO } from '@aws-sdk/credential-provider-sso';
 import { NodeHttp2Handler } from '@smithy/node-http-handler';
-import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
-import { disableCache, enableCache } from '../../../src/cache';
-import { categorizeError, NovaSonicProvider } from '../../../src/providers/bedrock/nova-sonic';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NovaSonicProvider } from '../../../src/providers/bedrock/nova-sonic';
 import { mockProcessEnv } from '../../util/utils';
 
-import type { BedrockAmazonNovaSonicGenerationOptions } from '../../../src/providers/bedrock';
+vi.mock('@aws-sdk/credential-provider-sso', () => ({ fromSSO: vi.fn() }));
 
-const nodeHttp2HandlerFactory = vi.hoisted(() => ({
-  handle: vi.fn(),
-}));
+const sonic = 'amazon.nova-sonic-v1:0';
+const sonic2 = 'amazon.nova-2-sonic-v1:0';
+const sonic25 = 'amazon.nova-2-5-sonic';
+const endTurn = { contentEnd: { stopReason: 'END_TURN' } };
+const text = (content: string) => ({ textOutput: { role: 'ASSISTANT', content } });
+const inference = { maxTokens: 1024, temperature: 0.7, topP: 0.9 };
+const turnDetection = { endpointingSensitivity: 'MEDIUM' } as const;
+const pcm = {
+  audioType: 'SPEECH',
+  mediaType: 'audio/lpcm',
+  encoding: 'base64',
+  sampleSizeBits: 16,
+  channelCount: 1,
+} as const;
 
-const createEndTurnEvent = () => ({
-  event: {
-    contentEnd: {
-      stopReason: 'END_TURN',
+const marshaller = new BedrockRuntimeClient({}).config.eventStreamMarshaller;
+const connect = http2.connect;
+const server = http2.createServer();
+const sessions = new Map<http2.ServerHttp2Session, Promise<unknown>>();
+server.on('session', (session) => sessions.set(session, once(session, 'close')));
+let local: string;
+let restoreEnv: () => void;
+
+beforeAll(async () => {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address() as import('node:net').AddressInfo;
+  local = 'http://127.0.0.1:' + address.port;
+});
+afterAll(async () => {
+  server.close();
+  await once(server, 'close');
+});
+
+beforeEach(() => {
+  restoreEnv = mockProcessEnv(
+    {
+      AWS_ACCESS_KEY_ID: 'ambient',
+      AWS_SECRET_ACCESS_KEY: 'secret',
+      AWS_CONFIG_FILE: devNull,
+      AWS_SHARED_CREDENTIALS_FILE: devNull,
+      AWS_EC2_METADATA_DISABLED: 'true',
     },
-  },
+    { clearPrefixes: ['AWS_'] },
+  );
+  vi.mocked(fromSSO).mockReset();
+  // Redirect after signing so regional and custom endpoints reach the same local server.
+  vi.spyOn(http2, 'connect').mockImplementation(() => connect(local));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.setTimerTickMode('nextTimerAsync');
+});
+afterEach(async () => {
+  for (const [session, closed] of sessions) {
+    session.destroy();
+    await closed;
+  }
+  sessions.clear();
+  server.removeAllListeners('stream');
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  restoreEnv();
 });
 
-vi.mock('@smithy/node-http-handler', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    NodeHttp2Handler: vi.fn().mockImplementation(function () {
-      return { handle: nodeHttp2HandlerFactory.handle };
-    }),
-  };
-});
-
-vi.mock('@aws-sdk/credential-provider-sso', () => ({
-  fromSSO: vi.fn(),
-}));
-
-vi.mock('@aws-sdk/client-bedrock-runtime', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    BedrockRuntimeClient: vi.fn().mockImplementation(function () {
-      return {
-        send: vi.fn(),
-      };
-    }),
-
-    InvokeModelWithBidirectionalStreamCommand: vi.fn().mockImplementation(function (params) {
-      return params;
-    }),
-  };
-});
-
-vi.mock('../../../src/logger', () => ({
-  __esModule: true,
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-}));
-
-vi.mock('node:timers', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    setTimeout: vi.fn((callback) => {
-      if (typeof callback === 'function') {
-        callback();
-      }
-      return 123;
-    }),
-  };
-});
-
-const encodeChunk = (obj: any) => ({
-  chunk: { bytes: new TextEncoder().encode(JSON.stringify(obj)) },
-});
-
-function createMockStreamResponse(responseObjects: any[]) {
-  return {
-    body: (async function* () {
-      for (const event of responseObjects) {
-        yield encodeChunk(event);
-      }
-    })(),
-  };
+const malformed = {};
+function reply(events: object[]) {
+  return marshaller.serialize(Readable.from(events), (event) => ({
+    headers: {
+      ':message-type': { type: 'string', value: 'event' },
+      ':event-type': { type: 'string', value: 'chunk' },
+    },
+    body: Buffer.from(
+      JSON.stringify({
+        bytes: Buffer.from(event === malformed ? 'invalid' : JSON.stringify({ event })).toString(
+          'base64',
+        ),
+      }),
+    ),
+  }));
 }
 
-function captureSonicRequest(mockSend: Mock, responseObjects: any[] = standardTextResponse) {
-  const events: any[] = [];
-  let completion: Promise<{ error?: unknown }> | undefined;
-  mockSend.mockImplementation(async ({ body }) => {
-    // Consume independently of the response stream: tool errors close that stream
-    // before callApi's finally block sends sessionEnd.
-    completion = (async () => {
-      for await (const value of body) {
-        const event = JSON.parse(new TextDecoder().decode(value.chunk.bytes)).event;
+async function decodeRequest(signed: Buffer) {
+  // Each SigV4 frame wraps an event in a 12-byte prelude, headers and a CRC32.
+  const frames: Buffer[] = [];
+  while (signed.length) {
+    const size = signed.readUInt32BE();
+    const payloadStart = 12 + signed.readUInt32BE(4);
+    if (size < payloadStart + 4 || size > signed.length) {
+      throw new Error('Invalid signed event stream frame');
+    }
+    frames.push(signed.subarray(payloadStart, size - 4));
+    signed = signed.subarray(size);
+  }
+  const decoded = marshaller.deserialize(Readable.from(frames), async ({ chunk }) => {
+    const { bytes } = JSON.parse(Buffer.from(chunk.body).toString());
+    return JSON.parse(Buffer.from(bytes, 'base64').toString()).event;
+  });
+  const events = [];
+  for await (const event of decoded) {
+    events.push(event);
+  }
+  return events;
+}
+
+async function stream(
+  provider: NovaSonicProvider,
+  response: object[] = [],
+  prompt = 'AQI=',
+  systemPrompt = '',
+) {
+  let headers!: http2.IncomingHttpHeaders;
+  let maxConcurrentStreams: number | undefined;
+  let request!: Promise<Buffer>;
+  server.once('stream', (channel: http2.ServerHttp2Stream, received: http2.IncomingHttpHeaders) => {
+    headers = received;
+    maxConcurrentStreams = channel.session?.remoteSettings.maxConcurrentStreams;
+    request = buffer(channel);
+    channel.respond({ ':status': 200, 'content-type': 'application/vnd.amazon.eventstream' });
+    // END_TURN asks the provider to close its input. Read both terminators before EOF.
+    reply([...response, endTurn]).pipe(channel, { end: false });
+    channel.on('end', () => channel.end());
+  });
+  const result = await provider.callApi(prompt, {
+    prompt: { raw: prompt, label: 'Sonic' },
+    vars: {},
+    test: { metadata: { systemPrompt } },
+  });
+  expect(headers?.authorization, result.error).toMatch(/^AWS4-HMAC-SHA256 /);
+  const events = await decodeRequest(await request);
+  return { headers, events, result, maxConcurrentStreams };
+}
+
+it('signs the default stream with ambient IAM despite inherited and ambient bearer keys', async () => {
+  mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'ambient-bearer' });
+  const transfer = vi.spyOn(NodeHttp2Handler.prototype, 'handle');
+  const provider = new NovaSonicProvider(undefined, {
+    config: { region: 'us-west-2', apiKey: 'inherited' },
+  });
+  const { headers, events, result } = await stream(provider, [
+    text('Hello'),
+    { audioOutput: { content: 'AQI=' } },
+  ]);
+  expect(headers[':path']).toBe('/model/amazon.nova-2-5-sonic/invoke-with-bidirectional-stream');
+  expect(headers.authorization).toMatch(/Credential=ambient\/\d+\/us-west-2\/bedrock\//);
+  const transport = transfer.mock.contexts[0] as NodeHttp2Handler;
+  expect(transport.httpHandlerConfigs()).toMatchObject({
+    requestTimeout: 300000,
+    sessionTimeout: 300000,
+  });
+  const promptName = events[1].promptStart.promptName;
+  const contentName = events[5].contentStart.contentName;
+  expect(promptName).toBeTruthy();
+  expect(contentName).toBeTruthy();
+  expect(events[0]).toEqual({ sessionStart: { inferenceConfiguration: inference } });
+  expect(events[1].promptStart).toEqual({
+    promptName,
+    textOutputConfiguration: { mediaType: 'text/plain' },
+    audioOutputConfiguration: { ...pcm, sampleRateHertz: 16000, voiceId: 'tiffany' },
+  });
+  expect(events[3]).toMatchObject({ textInput: { content: '' } });
+  expect(events.slice(5)).toEqual([
+    {
+      contentStart: {
+        promptName,
+        contentName,
+        type: 'AUDIO',
+        role: 'USER',
+        interactive: true,
+        audioInputConfiguration: { ...pcm, sampleRateHertz: 8000 },
+      },
+    },
+    { audioInput: { promptName, contentName, content: 'AQI=' } },
+    { contentEnd: { promptName, contentName } },
+    { promptEnd: { promptName } },
+    { sessionEnd: {} },
+  ]);
+  expect(result.error).toBeUndefined();
+  expect(result.tokenUsage).toEqual({ numRequests: 1 });
+  expect(result).toMatchObject({
+    output: 'Hello\n',
+    audio: {
+      format: 'wav',
+      transcript: 'Hello\n',
+      data: 'UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAABAg==',
+    },
+    cached: false,
+    metadata: { functionCallOccurred: false },
+  });
+});
+
+it.each([sonic2, sonic25])(
+  'signs a custom %s endpoint outside its published regions with the explicit session',
+  async (model) => {
+    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'ambient-bearer' });
+    const credentials = {
+      accessKeyId: 'override',
+      secretAccessKey: 'explicit-secret',
+      sessionToken: 'selected',
+    };
+    const timeouts = { requestTimeout: 120000, sessionTimeout: 600000 };
+    const transfer = vi.spyOn(NodeHttp2Handler.prototype, 'handle');
+    const send = vi.spyOn(BedrockRuntimeClient.prototype, 'send');
+    const provider = new NovaSonicProvider(model, {
+      config: {
+        endpoint: 'https://custom.example',
+        region: 'eu-west-1',
+        apiKey: 'inherited',
+        profile: 'team',
+        ...credentials,
+        ...timeouts,
+      },
+    });
+    const { headers, maxConcurrentStreams } = await stream(provider);
+    expect(maxConcurrentStreams).toBe(20);
+    expect(headers[':path']).toBe(
+      '/model/' + encodeURIComponent(model) + '/invoke-with-bidirectional-stream',
+    );
+    expect(headers.authorization).toMatch(/Credential=override\/\d+\/eu-west-1\/bedrock\//);
+    expect(headers['x-amz-security-token']).toBe('selected');
+    expect(new URL(vi.mocked(http2.connect).mock.calls[0][0]).origin).toBe(
+      'https://custom.example',
+    );
+    const transport = transfer.mock.contexts[0] as NodeHttp2Handler;
+    expect(transport.httpHandlerConfigs()).toMatchObject(timeouts);
+    const client = send.mock.contexts[0] as BedrockRuntimeClient;
+    expect(await client.config.credentials()).toMatchObject(credentials);
+  },
+);
+
+it('signs with the selected SSO profile despite a bearer key and ambient IAM', async () => {
+  mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'ambient-bearer' });
+  vi.mocked(fromSSO).mockReturnValue(async () => ({
+    accessKeyId: 'team-key',
+    secretAccessKey: 'team-secret',
+  }));
+  const { headers } = await stream(
+    new NovaSonicProvider(sonic, { config: { apiKey: 'inherited', profile: 'team' } }),
+  );
+  expect(fromSSO).toHaveBeenCalledWith({ profile: 'team' });
+  expect(headers.authorization).toContain('Credential=team-key/');
+});
+
+it.each([
+  [
+    sonic25,
+    { region: 'eu-west-1' },
+    'Supported Regions: us-east-1, us-west-2, eu-north-1, ap-northeast-1',
+  ],
+  [
+    sonic2,
+    { region: 'eu-west-1' },
+    'Supported Regions: us-east-1, us-west-2, eu-north-1, ap-northeast-1',
+  ],
+  [
+    sonic,
+    { turnDetectionConfiguration: turnDetection },
+    'turnDetectionConfiguration is only supported by amazon.nova-2-sonic-v1:0',
+  ],
+] as const)(
+  'rejects unsupported %s configuration before opening a stream',
+  async (model, config, error) => {
+    const provider = new NovaSonicProvider(model, { config });
+    await expect(provider.callApi('AQI=')).rejects.toThrow(error);
+    expect(http2.connect).not.toHaveBeenCalled();
+    expect(provider['sessions'].size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+const customInference = { maxTokens: 241, temperature: 0.4, topP: 0.8 };
+const zero = { maxTokens: 0, temperature: 0, topP: 0 };
+const aliases = { inferenceConfig: customInference, interfaceConfig: customInference };
+describe.each([sonic, sonic2, sonic25])('%s inference settings', (model) => {
+  it.each([
+    [{ inferenceConfiguration: zero, ...aliases }, zero],
+    [{ inferenceConfiguration: {}, ...aliases }, inference],
+    [
+      { inferenceConfiguration: { temperature: 0 }, ...aliases },
+      { ...inference, temperature: 0 },
+    ],
+    [{ inferenceConfig: customInference, interfaceConfig: zero }, customInference],
+    [
+      { inferenceConfig: { temperature: 0 }, interfaceConfig: customInference },
+      { ...inference, temperature: 0 },
+    ],
+    [{ interfaceConfig: { max_new_tokens: 241, temperature: 0.4, top_p: 0.8 } }, customInference],
+    [{ interfaceConfig: { top_p: 0 } }, { ...inference, topP: 0 }],
+  ] as const)('sends one inference configuration from %j', async (config, expected) => {
+    const turnDetectionConfiguration = model === sonic ? undefined : turnDetection;
+    const { events, headers } = await stream(
+      new NovaSonicProvider(model, {
+        config: { ...config, region: 'us-east-1', turnDetectionConfiguration },
+      }),
+    );
+    expect(headers[':path']).toBe(
+      '/model/' + encodeURIComponent(model) + '/invoke-with-bidirectional-stream',
+    );
+    expect(events[0]).toEqual({
+      sessionStart: { inferenceConfiguration: expected, turnDetectionConfiguration },
+    });
+  });
+});
+
+it('keeps system and history roles separate and sends the complete final audio on the next turn', async () => {
+  const audioInputConfiguration = { ...pcm, sampleRateHertz: 16000 };
+  const audioOutputConfiguration = { ...pcm, sampleRateHertz: 24000, voiceId: 'matthew' };
+  const config = {
+    region: 'us-east-1',
+    interfaceConfig: {
+      ...customInference,
+      topP: 0,
+      max_new_tokens: 13,
+      top_p: 0.2,
+      top_k: 20,
+      stopSequences: ['STOP'],
+    },
+    turnDetectionConfiguration: turnDetection,
+    audioInputConfiguration,
+    audioOutputConfiguration,
+  };
+  const provider = new NovaSonicProvider(sonic2, { config });
+  const first = await stream(provider, [
+    { textOutput: { role: 'USER', content: 'What day?' } },
+    text('Today'),
+    text('is Monday'),
+    { audioOutput: { content: 'AQIDBAUG' } },
+    { audioOutput: { content: 'BwgJCgsM' } },
+  ]);
+  expect(first.events[0]).toEqual({
+    sessionStart: {
+      inferenceConfiguration: { ...customInference, topP: 0 },
+      turnDetectionConfiguration: turnDetection,
+    },
+  });
+  expect(first.events[1].promptStart.audioOutputConfiguration).toEqual(audioOutputConfiguration);
+  expect(first.result).toMatchObject({
+    output: 'Today\nis Monday\n',
+    metadata: { userTranscript: 'What day?\n' },
+    audio: {
+      format: 'wav',
+      transcript: 'Today\nis Monday\n',
+      // Six 16-bit mono samples at 24 kHz, bytes 01 through 0C.
+      data: 'UklGRjAAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQwAAAABAgMEBQYHCAkKCww=',
+    },
+  });
+  const audio = 'AQID'.repeat(256) + 'BAUGBwgJ';
+  const turns = [
+    { role: 'user', content: [{ text: first.result.metadata?.userTranscript }] },
+    { role: 'assistant', content: [{ text: first.result.output }] },
+    { role: 'user', content: [{ text: audio }] },
+  ];
+  const { events, result } = await stream(
+    provider,
+    [text('Next')],
+    JSON.stringify(turns),
+    'Be brief',
+  );
+  expect(
+    events.filter((e) => e.contentStart).map((e) => [e.contentStart.type, e.contentStart.role]),
+  ).toEqual([
+    ['TEXT', 'SYSTEM'],
+    ['TEXT', 'USER'],
+    ['TEXT', 'ASSISTANT'],
+    ['AUDIO', 'USER'],
+  ]);
+  expect(events.filter((e) => e.textInput).map((e) => e.textInput.content)).toEqual([
+    'Be brief',
+    'What day?\n',
+    'Today\nis Monday\n',
+  ]);
+  expect(
+    events.find((e) => e.contentStart?.type === 'AUDIO').contentStart.audioInputConfiguration,
+  ).toEqual(audioInputConfiguration);
+  expect(
+    events
+      .filter((e) => e.audioInput)
+      .map((e) => e.audioInput.content)
+      .join(''),
+  ).toBe(audio);
+  expect(result.output).toBe('Next\n');
+});
+
+it.each([
+  [sonic, '{"city":"Lima"}'],
+  [sonic2, 'malformed arguments'],
+])('ends %s at the first unsupported tool request', async (model, content) => {
+  const toolConfig = {
+    tools: [
+      {
+        toolSpec: {
+          name: 'weather',
+          inputSchema: {
+            json: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+          },
+        },
+      },
+    ],
+  };
+  const toolUseOutputConfiguration = { mediaType: 'application/json' };
+  const config = {
+    region: 'us-east-1',
+    toolConfig,
+    toolUseOutputConfiguration,
+    inferenceConfiguration: customInference,
+  };
+  const provider = new NovaSonicProvider(model, { config });
+  const toolUse = { toolName: 'weather', toolUseId: 'tool-1', content };
+  const { events, result } = await stream(provider, [
+    text('Checking'),
+    { toolUse },
+    text('Invented forecast'),
+  ]);
+  expect(events[0].sessionStart.inferenceConfiguration).toEqual(customInference);
+  const { promptName } = events[1].promptStart;
+  expect(events[1].promptStart).toMatchObject({
+    toolConfiguration: toolConfig,
+    toolUseOutputConfiguration,
+  });
+  expect(
+    events.some(
+      (e) => e.toolResult || e.contentStart?.type === 'TOOL' || e.contentStart?.role === 'TOOL',
+    ),
+  ).toBe(false);
+  expect(events.slice(-2)).toEqual([{ promptEnd: { promptName } }, { sessionEnd: {} }]);
+  expect(result).toMatchObject({
+    error: 'Tool execution is not supported by the Nova Sonic provider.',
+    metadata: { functionCallOccurred: true, toolCalls: [toolUse] },
+    output: 'Checking\n',
+  });
+  expect(provider['sessions'].size).toBe(0);
+});
+
+describe('stream errors', () => {
+  async function fail(error: unknown) {
+    vi.spyOn(BedrockRuntimeClient.prototype, 'send').mockRejectedValue(error);
+    return new NovaSonicProvider().callApi('');
+  }
+
+  const guidance = {
+    connection: 'Failed to connect to AWS Bedrock. Check your network and AWS configuration.',
+    timeout: 'Request timed out. The operation took too long to complete.',
+    session: 'Session error. The bidirectional stream session may have been invalidated.',
+    parsing: 'Failed to parse response from Bedrock. The response format was unexpected.',
+    api: 'AWS authentication error. Check your credentials and permissions.',
+    unknown: 'Some random error occurred in the system',
+  };
+
+  it.each([
+    ['connect ECONNREFUSED 127.0.0.1:443', 'connection'],
+    ['getaddrinfo ENOTFOUND bedrock.us-east-1.amazonaws.com', 'connection'],
+    ['Request timeout after 30000ms', 'timeout'],
+    ['Connection timed out', 'timeout'],
+    ['Request aborted', 'timeout'],
+    ['Session closed', 'session'],
+    ['Invalid JSON', 'parsing'],
+    ['Failed to parse response', 'parsing'],
+    ['Access denied to bedrock:InvokeModel', 'api'],
+    ['Invalid credential provided', 'api'],
+    ['Authentication failed', 'api'],
+    ['Some random error occurred in the system', 'unknown'],
+  ] as const)('reports "%s" as %s', async (message, type) => {
+    expect(await fail(new Error(message))).toMatchObject({
+      error: guidance[type],
+      metadata: { errorType: type },
+    });
+  });
+
+  it.each([
+    ['string error', 'string error'],
+    [null, 'null'],
+  ])('reports a thrown value of %j', async (error, message) => {
+    expect(await fail(error)).toMatchObject({ error: message, metadata: { errorType: 'unknown' } });
+  });
+});
+
+it('returns final transcripts after audio END_TURN and retains padded audio chunks', async () => {
+  const start = (contentId: string, generationStage: string) => ({
+    contentStart: {
+      contentId,
+      role: 'ASSISTANT',
+      type: 'TEXT',
+      additionalModelFields: JSON.stringify({ generationStage }),
+    },
+  });
+  const word = (contentId: string, content: string) => ({
+    textOutput: { contentId, role: 'ASSISTANT', content },
+  });
+  const close = (contentId: string, stopReason: string) => ({
+    contentEnd: { contentId, stopReason },
+  });
+  const early = [
+    { completionStart: { completionId: 'completion' } },
+    start('preview', 'SPECULATIVE'),
+    word('preview', 'Unspoken preview'),
+    close('preview', 'PARTIAL_TURN'),
+    start('interrupt', 'FINAL'),
+    word('interrupt', '{"interrupted":true}'),
+    close('interrupt', 'INTERRUPTED'),
+    { audioOutput: { content: 'AQI=' } },
+    { audioOutput: { content: 'AwQFBg==' } },
+    { contentEnd: { contentId: 'audio', type: 'AUDIO', stopReason: 'END_TURN' } },
+  ];
+  const final = [
+    start('spoken', 'FINAL'),
+    word('spoken', 'Actual '),
+    word('spoken', 'speech'),
+    close('spoken', 'END_TURN'),
+    { completionEnd: { stopReason: 'END_TURN' } },
+  ];
+  let flushed = false;
+  const events: object[] = [];
+  const request = (async () => {
+    const [channel] = (await once(server, 'stream')) as [http2.ServerHttp2Stream];
+    channel.respond({ ':status': 200, 'content-type': 'application/vnd.amazon.eventstream' });
+    reply(early).pipe(channel, { end: false });
+    // The service flushes the last text block after it receives promptEnd.
+    let pending = Buffer.alloc(0);
+    for await (const chunk of channel) {
+      pending = Buffer.concat([pending, chunk]);
+      while (pending.length >= 4 && pending.length >= pending.readUInt32BE()) {
+        const length = pending.readUInt32BE();
+        const [event] = await decodeRequest(pending.subarray(0, length));
+        pending = pending.subarray(length);
+        if (!event) {
+          continue;
+        }
         events.push(event);
-        if (event.sessionEnd) {
-          return;
+        if ('promptEnd' in event && !flushed) {
+          flushed = true;
+          reply(final).pipe(channel, { end: false });
         }
       }
-      throw new Error('Sonic request ended before sessionEnd');
-    })().then(
-      () => ({}),
-      (error: unknown) => ({ error }),
-    );
-    return createMockStreamResponse(responseObjects);
-  });
-  return {
-    events,
-    async waitForCompletion() {
-      if (!completion) {
-        throw new Error('Sonic request was not sent');
-      }
-      const outcome = await completion;
-      if ('error' in outcome) {
-        throw outcome.error;
-      }
-    },
-  };
-}
-
-const standardTextResponse = [
-  {
-    event: {
-      textOutput: {
-        role: 'ASSISTANT',
-        content: 'This is a test response',
-      },
-    },
-  },
-  createEndTurnEvent(),
-];
-
-const inferenceCases: {
-  name: string;
-  config: BedrockAmazonNovaSonicGenerationOptions;
-  expected: { maxTokens: number; temperature: number; topP: number };
-}[] = [
-  {
-    name: 'documented configuration',
-    config: { inferenceConfiguration: { maxTokens: 2048, temperature: 0.4, topP: 0.8 } },
-    expected: { maxTokens: 2048, temperature: 0.4, topP: 0.8 },
-  },
-  {
-    name: 'short alias',
-    config: { inferenceConfig: { maxTokens: 2048, temperature: 0.4, topP: 0.8 } },
-    expected: { maxTokens: 2048, temperature: 0.4, topP: 0.8 },
-  },
-  {
-    name: 'legacy snake case',
-    config: { interfaceConfig: { max_new_tokens: 2048, temperature: 0.4, top_p: 0.8 } },
-    expected: { maxTokens: 2048, temperature: 0.4, topP: 0.8 },
-  },
-  {
-    name: 'legacy camel case',
-    config: { interfaceConfig: { maxTokens: 2048, temperature: 0.4, topP: 0.8 } },
-    expected: { maxTokens: 2048, temperature: 0.4, topP: 0.8 },
-  },
-  {
-    name: 'documented spelling precedence without merging lower aliases',
+    }
+    channel.end();
+  })();
+  const provider = new NovaSonicProvider(sonic25, {
     config: {
-      inferenceConfiguration: { temperature: 0 },
-      inferenceConfig: { maxTokens: 2048, temperature: 0.2, topP: 0.5 },
-      interfaceConfig: { maxTokens: 4096, temperature: 0.3, topP: 0.6 },
-    },
-    expected: { maxTokens: 1024, temperature: 0, topP: 0.9 },
-  },
-  {
-    name: 'short alias precedence without merging the legacy alias',
-    config: {
-      inferenceConfig: { temperature: 0 },
-      interfaceConfig: { maxTokens: 4096, temperature: 0.3, topP: 0.6 },
-    },
-    expected: { maxTokens: 1024, temperature: 0, topP: 0.9 },
-  },
-  {
-    name: 'partial legacy configuration',
-    config: { interfaceConfig: { top_p: 0 } },
-    expected: { maxTokens: 1024, temperature: 0.7, topP: 0 },
-  },
-  {
-    name: 'defaults',
-    config: {},
-    expected: { maxTokens: 1024, temperature: 0.7, topP: 0.9 },
-  },
-  {
-    name: 'explicit zero values',
-    config: { inferenceConfiguration: { maxTokens: 0, temperature: 0, topP: 0 } },
-    expected: { maxTokens: 0, temperature: 0, topP: 0 },
-  },
-  {
-    name: 'empty documented configuration precedence',
-    config: {
-      inferenceConfiguration: {},
-      inferenceConfig: { maxTokens: 2048, temperature: 0.2, topP: 0.5 },
-      interfaceConfig: { max_new_tokens: 4096, temperature: 0.3, top_p: 0.6 },
-    },
-    expected: { maxTokens: 1024, temperature: 0.7, topP: 0.9 },
-  },
-  {
-    name: 'legacy camel-case precedence and omission of unsupported fields',
-    config: {
-      interfaceConfig: {
-        maxTokens: 2048,
-        max_new_tokens: 4096,
-        temperature: 0.4,
-        topP: 0,
-        top_p: 0.8,
-        top_k: 20,
-        stopSequences: ['STOP'],
+      region: 'us-east-1',
+      audioOutputConfiguration: {
+        ...pcm,
+        sampleRateHertz: 48000,
+        sampleSizeBits: 24,
+        channelCount: 2,
       },
     },
-    expected: { maxTokens: 2048, temperature: 0.4, topP: 0 },
-  },
-];
-
-const _audioResponse = [
-  {
-    event: {
-      textOutput: {
-        role: 'ASSISTANT',
-        content: 'This is an audio response',
-      },
-    },
-  },
-  {
-    event: {
-      audioOutput: {
-        content: 'base64encodedaudiodata',
-      },
-    },
-  },
-  createEndTurnEvent(),
-];
-
-describe('NovaSonic Provider', () => {
-  let mockSend: Mock;
-  let bedrockClient: any;
-  let provider: NovaSonicProvider;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    nodeHttp2HandlerFactory.handle.mockReset();
-    disableCache();
-
-    mockSend = vi.fn().mockResolvedValue(createMockStreamResponse(standardTextResponse));
-    bedrockClient = { send: mockSend };
-
-    vi.mocked(BedrockRuntimeClient).mockImplementation(function () {
-      return bedrockClient;
-    });
-
-    vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockImplementation(async function (
-      this: any,
-      _prompt,
-    ) {
-      const sessionId = 'mocked-session-id';
-
-      const session = this.createSession(sessionId);
-
-      session.responseHandlers.set('textOutput', (_data: any) => {});
-
-      session.responseHandlers.set('contentEnd', () => {});
-
-      return {
-        output: 'This is a test response\n',
-        tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        cached: false,
-        metadata: {
-          functionCallOccurred: false,
-        },
-      };
-    });
-
-    vi.spyOn(NovaSonicProvider.prototype, 'endSession').mockImplementation(function (this: any) {
-      return Promise.resolve();
-    });
-
-    provider = new NovaSonicProvider('amazon.nova-sonic-v1:0');
-    (provider as any).bedrockClient = bedrockClient;
   });
-
-  afterEach(() => {
-    enableCache();
-    vi.clearAllMocks();
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
-
-  describe('Initialization', () => {
-    it('should initialize with correct model and config', () => {
-      const config = {
-        inference: {
-          maxTokens: 2048,
-          topP: 0.8,
-          temperature: 0.5,
-        },
-        audio: {
-          output: {
-            voiceId: 'alloy',
-          },
-        },
-      };
-
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-
-      const configuredProvider = new NovaSonicProvider('amazon.nova-sonic-v1:0', { config });
-
-      expect({
-        modelName: configuredProvider.modelName,
-        config: configuredProvider.config,
-      }).toEqual({
-        modelName: 'amazon.nova-sonic-v1:0',
-        config,
-      });
-    });
-
-    it('should initialize with default model name if not provided', () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-
-      const defaultProvider = new NovaSonicProvider();
-      expect(defaultProvider.modelName).toBe('amazon.nova-sonic-v1:0');
-    });
-
-    it('should create the Bedrock client with the correct configuration', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-
-      const testProvider = new NovaSonicProvider('amazon.nova-sonic-v1:0', {
-        config: { region: 'us-west-2' },
-      });
-
-      // Trigger lazy loading of the client by calling getBedrockClient
-      await (testProvider as any).getBedrockClient();
-
-      expect(BedrockRuntimeClient).toHaveBeenCalledWith(
-        expect.objectContaining({
-          region: 'us-west-2',
-          requestHandler: expect.any(Object),
-        }),
-      );
-
-      expect(NodeHttp2Handler).toHaveBeenCalledWith({
-        requestTimeout: 300000,
-        sessionTimeout: 300000,
-        disableConcurrentStreams: false,
-        maxConcurrentStreams: 20,
-      });
-    });
-
-    it('should force SigV4 while preserving IAM credentials, profiles, endpoints, and the default chain', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-      const restoreEnv = mockProcessEnv({
-        AWS_BEARER_TOKEN_BEDROCK: 'unsupported-bedrock-api-key',
-      });
-      const profileCredentials = vi.fn();
-      vi.mocked(fromSSO).mockReturnValue(profileCredentials);
-
-      try {
-        const explicitCredentialsProvider = new NovaSonicProvider('amazon.nova-sonic-v1:0', {
-          config: {
-            accessKeyId: 'test-access-key',
-            secretAccessKey: 'test-secret-key',
-            sessionToken: 'test-session-token',
-            endpoint: 'https://bedrock.example.com',
-          },
-        });
-        await (explicitCredentialsProvider as any).getBedrockClient();
-
-        const explicitClientConfig = vi.mocked(BedrockRuntimeClient).mock.calls.at(-1)?.[0];
-        expect(explicitClientConfig).toMatchObject({
-          authSchemePreference: ['sigv4'],
-          credentials: {
-            accessKeyId: 'test-access-key',
-            secretAccessKey: 'test-secret-key',
-            sessionToken: 'test-session-token',
-          },
-          endpoint: 'https://bedrock.example.com',
-        });
-
-        const profileProvider = new NovaSonicProvider('amazon.nova-sonic-v1:0', {
-          config: { profile: 'test-profile' },
-        });
-        await (profileProvider as any).getBedrockClient();
-
-        expect(fromSSO).toHaveBeenCalledWith({ profile: 'test-profile' });
-        expect(vi.mocked(BedrockRuntimeClient).mock.calls.at(-1)?.[0]).toMatchObject({
-          authSchemePreference: ['sigv4'],
-          credentials: profileCredentials,
-        });
-
-        const defaultChainProvider = new NovaSonicProvider('amazon.nova-sonic-v1:0');
-        await (defaultChainProvider as any).getBedrockClient();
-
-        const defaultClientConfig = vi.mocked(BedrockRuntimeClient).mock.calls.at(-1)?.[0];
-        expect(defaultClientConfig).toBeDefined();
-        expect(defaultClientConfig).toMatchObject({ authSchemePreference: ['sigv4'] });
-        expect(defaultClientConfig).not.toHaveProperty('credentials');
-        if (!defaultClientConfig) {
-          throw new Error('Expected the Nova Sonic provider to construct a Bedrock client');
-        }
-
-        const { BedrockRuntimeClient: ActualBedrockRuntimeClient } = await vi.importActual<
-          typeof import('@aws-sdk/client-bedrock-runtime')
-        >('@aws-sdk/client-bedrock-runtime');
-        const actualClient = new ActualBedrockRuntimeClient(defaultClientConfig);
-        expect(await actualClient.config.authSchemePreference()).toEqual(['sigv4']);
-        expect(actualClient.config.credentials).toEqual(expect.any(Function));
-        actualClient.destroy();
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('should ignore an inherited Bedrock API key and use the SigV4 default credential chain', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-      const apiKeyProvider = new NovaSonicProvider('amazon.nova-sonic-v1:0', {
-        config: { apiKey: 'inherited-unused-api-key' },
-      });
-
-      const result = await apiKeyProvider.callApi('Test prompt');
-
-      const clientConfig = vi.mocked(BedrockRuntimeClient).mock.calls.at(-1)?.[0];
-      expect(clientConfig).toMatchObject({ authSchemePreference: ['sigv4'] });
-      expect(clientConfig).not.toHaveProperty('credentials');
-      expect(clientConfig).not.toHaveProperty('token');
-      expect(mockSend).toHaveBeenCalled();
-      expect(result.output).toContain('This is a test response');
-    });
-
-    it.each([
-      {
-        name: 'explicit credentials',
-        config: {
-          accessKeyId: 'test-access-key',
-          secretAccessKey: 'test-secret-key',
-          apiKey: 'unused-api-key',
-        },
-        expectedCredentials: {
-          accessKeyId: 'test-access-key',
-          secretAccessKey: 'test-secret-key',
-        },
-      },
-      {
-        name: 'an AWS profile',
-        config: { profile: 'test-profile', apiKey: 'unused-api-key' },
-        expectedCredentials: expect.any(Function),
-      },
-    ])(
-      'should preserve $name when an API key is also configured',
-      async ({ config, expectedCredentials }) => {
-        vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-        const profileCredentials = vi.fn();
-        vi.mocked(fromSSO).mockReturnValue(profileCredentials);
-        const mixedCredentialsProvider = new NovaSonicProvider('amazon.nova-sonic-v1:0', {
-          config,
-        });
-
-        await mixedCredentialsProvider.callApi('Test prompt');
-
-        expect(vi.mocked(BedrockRuntimeClient).mock.calls.at(-1)?.[0]).toMatchObject({
-          authSchemePreference: ['sigv4'],
-          credentials: config.profile === undefined ? expectedCredentials : profileCredentials,
-        });
-        expect(mockSend).toHaveBeenCalled();
-      },
-    );
-
-    it('should reject Nova 2 Sonic outside its published in-region endpoints', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-      const testProvider = new NovaSonicProvider('amazon.nova-2-sonic-v1:0', {
-        config: { region: 'eu-west-1' },
-      });
-
-      await expect((testProvider as any).getBedrockClient()).rejects.toThrow(
-        'Supported Regions: us-east-1, us-west-2, eu-north-1, ap-northeast-1',
-      );
-      expect(BedrockRuntimeClient).not.toHaveBeenCalled();
-    });
-
-    it('rejects an invalid region before creating or cleaning up a session', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-      const testProvider = new NovaSonicProvider('amazon.nova-2-sonic-v1:0', {
-        config: { region: 'eu-west-1' },
-      });
-      const createSession = vi.spyOn(testProvider as any, 'createSession');
-      const endSession = vi.spyOn(testProvider as any, 'endSession');
-      vi.useFakeTimers();
-      try {
-        await expect(testProvider.callApi('Test prompt')).rejects.toThrow('Supported Regions:');
-        expect(createSession).not.toHaveBeenCalled();
-        expect(endSession).not.toHaveBeenCalled();
-        expect(BedrockRuntimeClient).not.toHaveBeenCalled();
-        expect(vi.getTimerCount()).toBe(0);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it('should allow Nova 2 Sonic custom endpoints outside published regions and retain the signing region', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-      const testProvider = new NovaSonicProvider('amazon.nova-2-sonic-v1:0', {
-        config: {
-          region: 'eu-west-1',
-          endpoint: 'https://bedrock.internal.example',
-        },
-      });
-
-      await (testProvider as any).getBedrockClient();
-
-      expect(BedrockRuntimeClient).toHaveBeenCalledWith(
-        expect.objectContaining({
-          region: 'eu-west-1',
-          endpoint: 'https://bedrock.internal.example',
-          authSchemePreference: ['sigv4'],
-        }),
-      );
-    });
-  });
-
-  describe('API Interactions', () => {
-    it('should reach the stream client when constructed without options', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-      vi.spyOn(NovaSonicProvider.prototype, 'endSession').mockRestore();
-      vi.useFakeTimers();
-      const capture = captureSonicRequest(mockSend);
-      const defaultProvider = new NovaSonicProvider();
-
-      const request = defaultProvider.callApi('AA==');
-      await vi.runAllTimersAsync();
-      const result = await request;
-      await capture.waitForCompletion();
-
-      expect(BedrockRuntimeClient).toHaveBeenCalled();
-      expect(mockSend).toHaveBeenCalledWith(
-        expect.objectContaining({ modelId: 'amazon.nova-sonic-v1:0' }),
-      );
-      expect(result).toMatchObject({ output: 'This is a test response\n' });
-      expect(capture.events[0]).toEqual({
-        sessionStart: {
-          inferenceConfiguration: { maxTokens: 1024, temperature: 0.7, topP: 0.9 },
-        },
-      });
-      expect(capture.events.at(-1)).toEqual({ sessionEnd: {} });
-      expect((defaultProvider as any).sessions.size).toBe(0);
-    });
-
-    it('should reject turn detection for Nova Sonic v1 before opening a stream', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-      const configuredProvider = new NovaSonicProvider('amazon.nova-sonic-v1:0', {
-        config: {
-          turnDetectionConfiguration: { endpointingSensitivity: 'MEDIUM' },
-        },
-      });
-
-      await expect(configuredProvider.callApi('Test prompt')).rejects.toThrow(
-        'turnDetectionConfiguration is only supported by amazon.nova-2-sonic-v1:0',
-      );
-      expect(BedrockRuntimeClient).not.toHaveBeenCalled();
-      expect(mockSend).not.toHaveBeenCalled();
-    });
-
-    it('counts the request when a successful stream does not report token usage', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockSend).toHaveBeenCalledTimes(1);
-      expect(result.tokenUsage).toMatchObject({ total: 0, numRequests: 1 });
-    });
-
-    it('should successfully call API and handle text response', async () => {
-      const result = await provider.callApi('Test prompt');
-
-      expect(result).toEqual({
-        output: 'This is a test response\n',
-        tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        cached: false,
-        metadata: {
-          functionCallOccurred: false,
-        },
-      });
-    });
-
-    it('should handle JSON array format prompts', async () => {
-      const conversationHistory = JSON.stringify([
-        {
-          role: 'system',
-          content: [{ type: 'text', text: 'You are a helpful assistant.' }],
-        },
-        {
-          role: 'user',
-          content: [{ type: 'text', text: 'Hello, who are you?' }],
-        },
-      ]);
-
-      await provider.callApi(conversationHistory);
-
-      expect(provider.callApi).toHaveBeenCalledWith(conversationHistory);
-    });
-
-    it('should handle session management correctly', async () => {
-      const createSessionSpy = vi.spyOn(provider as any, 'createSession');
-      const testPrompt = 'Test prompt';
-
-      await provider.callApi(testPrompt);
-
-      expect(createSessionSpy).toHaveBeenCalledWith('mocked-session-id');
-    });
-
-    describe.each(['amazon.nova-sonic-v1:0', 'amazon.nova-2-sonic-v1:0'])(
-      '%s serialized requests',
-      (model) => {
-        it.each(inferenceCases)(
-          'encodes $name in the session request',
-          async ({ config, expected }) => {
-            vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-            vi.spyOn(NovaSonicProvider.prototype, 'endSession').mockRestore();
-            vi.useFakeTimers();
-            const capture = captureSonicRequest(mockSend);
-            const turnDetectionConfiguration =
-              model === 'amazon.nova-2-sonic-v1:0'
-                ? { endpointingSensitivity: 'MEDIUM' as const }
-                : undefined;
-            const configuredProvider = new NovaSonicProvider(model, {
-              config: { ...config, region: 'us-east-1', turnDetectionConfiguration },
-            });
-
-            const request = configuredProvider.callApi('AA==');
-            await vi.runAllTimersAsync();
-            const result = await request;
-            await capture.waitForCompletion();
-
-            expect(mockSend).toHaveBeenCalledTimes(1);
-            expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ modelId: model }));
-            const { events } = capture;
-            expect(events.map((event) => Object.keys(event))).toEqual(
-              [
-                'sessionStart',
-                'promptStart',
-                'contentStart',
-                'textInput',
-                'contentEnd',
-                'contentStart',
-                'audioInput',
-                'contentEnd',
-                'promptEnd',
-                'sessionEnd',
-              ].map((name) => [name]),
-            );
-            expect(events[0]).toEqual({
-              sessionStart: {
-                inferenceConfiguration: expected,
-                ...(turnDetectionConfiguration && { turnDetectionConfiguration }),
-              },
-            });
-            const promptName = events[1].promptStart.promptName;
-            expect(events[1]).toEqual({
-              promptStart: {
-                promptName: expect.any(String),
-                textOutputConfiguration: { mediaType: 'text/plain' },
-                audioOutputConfiguration: {
-                  audioType: 'SPEECH',
-                  encoding: 'base64',
-                  mediaType: 'audio/lpcm',
-                  sampleRateHertz: 16000,
-                  sampleSizeBits: 16,
-                  channelCount: 1,
-                  voiceId: 'tiffany',
-                },
-              },
-            });
-            const contentName = events[5].contentStart.contentName;
-            expect(events[5]).toEqual({
-              contentStart: {
-                promptName,
-                contentName: expect.any(String),
-                type: 'AUDIO',
-                interactive: true,
-                role: 'USER',
-                audioInputConfiguration: {
-                  audioType: 'SPEECH',
-                  encoding: 'base64',
-                  mediaType: 'audio/lpcm',
-                  sampleRateHertz: 8000,
-                  sampleSizeBits: 16,
-                  channelCount: 1,
-                },
-              },
-            });
-            expect(events[6]).toEqual({ audioInput: { promptName, contentName, content: 'AA==' } });
-            expect(events[7]).toEqual({ contentEnd: { promptName, contentName } });
-            expect(events[8]).toEqual({ promptEnd: { promptName } });
-            expect(events[9]).toEqual({ sessionEnd: {} });
-            expect(result).toMatchObject({
-              output: 'This is a test response\n',
-              tokenUsage: { total: 0, numRequests: 1 },
-              cached: false,
-              metadata: { functionCallOccurred: false },
-            });
-            expect(result.error).toBeUndefined();
-            expect((configuredProvider as any).sessions.size).toBe(0);
-          },
-        );
-      },
-    );
-
-    it('should forward the published Nova 2 Sonic prompt configuration', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-      vi.spyOn(NovaSonicProvider.prototype, 'endSession').mockRestore();
-      vi.useFakeTimers();
-      const capture = captureSonicRequest(mockSend);
-      const configuredProvider = new NovaSonicProvider('amazon.nova-2-sonic-v1:0', {
-        config: {
-          region: 'us-east-1',
-          interfaceConfig: {
-            maxTokens: 2048,
-            topP: 0.8,
-            temperature: 0.5,
-          },
-          turnDetectionConfiguration: { endpointingSensitivity: 'MEDIUM' },
-          textOutputConfiguration: { mediaType: 'text/plain' },
-          audioOutputConfiguration: {
-            audioType: 'SPEECH',
-            encoding: 'base64',
-            mediaType: 'audio/lpcm',
-            sampleRateHertz: 24000,
-            sampleSizeBits: 16,
-            channelCount: 1,
-            voiceId: 'matthew',
-          },
-          toolConfig: {
-            tools: [
-              {
-                toolSpec: {
-                  name: 'get_weather',
-                  description: 'Get weather information',
-                  inputSchema: {
-                    json: {
-                      type: 'object',
-                      properties: {},
-                      required: [],
-                    },
-                  },
-                },
-              },
-            ],
-          },
-          toolUseOutputConfiguration: { mediaType: 'application/json' },
-        },
-      });
-      const request = configuredProvider.callApi('AA==');
-      await vi.runAllTimersAsync();
-      const result = await request;
-      await capture.waitForCompletion();
-
-      expect(mockSend).toHaveBeenCalledWith(
-        expect.objectContaining({ modelId: 'amazon.nova-2-sonic-v1:0' }),
-      );
-      const promptStart = capture.events[1].promptStart;
-      expect(promptStart).toMatchObject({
-        textOutputConfiguration: { mediaType: 'text/plain' },
-        audioOutputConfiguration: {
-          audioType: 'SPEECH',
-          encoding: 'base64',
-          mediaType: 'audio/lpcm',
-          sampleRateHertz: 24000,
-          sampleSizeBits: 16,
-          channelCount: 1,
-          voiceId: 'matthew',
-        },
-        toolConfiguration: {
-          tools: [
-            {
-              toolSpec: {
-                name: 'get_weather',
-              },
-            },
-          ],
-        },
-        toolUseOutputConfiguration: { mediaType: 'application/json' },
-      });
-      expect(capture.events[0]).toEqual({
-        sessionStart: {
-          inferenceConfiguration: {
-            maxTokens: 2048,
-            topP: 0.8,
-            temperature: 0.5,
-          },
-          turnDetectionConfiguration: { endpointingSensitivity: 'MEDIUM' },
-        },
-      });
-      expect(capture.events.at(-1)).toEqual({ sessionEnd: {} });
-      expect(result.error).toBeUndefined();
-      expect((configuredProvider as any).sessions.size).toBe(0);
-    });
-  });
-
-  describe('Response Handling', () => {
-    it('should handle audio content in responses', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-
-      vi.spyOn(provider, 'callApi').mockResolvedValue({
-        output: 'This is an audio response\n',
-        tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        cached: false,
-        metadata: {
-          audio: {
-            data: 'base64encodedaudiodata',
-            format: 'lpcm',
-            transcript: 'This is an audio response\n',
-          },
-          functionCallOccurred: false,
-          userTranscript: '',
-        },
-      });
-
-      const result = await provider.callApi('Generate audio');
-
-      expect(result).toEqual({
-        output: 'This is an audio response\n',
-        tokenUsage: { total: 0, prompt: 0, completion: 0 },
-        cached: false,
-        metadata: {
-          audio: {
-            data: 'base64encodedaudiodata',
-            format: 'lpcm',
-            transcript: 'This is an audio response\n',
-          },
-          functionCallOccurred: false,
-          userTranscript: '',
-        },
-      });
-    });
-
-    it.each([
-      { model: 'amazon.nova-sonic-v1:0', content: '{"location":"New York"}' },
-      { model: 'amazon.nova-2-sonic-v1:0', content: '{"location":"New York"}' },
-      { model: 'amazon.nova-2-sonic-v1:0', content: 'malformed JSON arguments' },
-    ])(
-      'reports unsupported tool execution for $model and retains $content',
-      async ({ model, content }) => {
-        vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-        vi.spyOn(NovaSonicProvider.prototype, 'endSession').mockRestore();
-        vi.useFakeTimers();
-        try {
-          const toolProvider = new NovaSonicProvider(model, {
-            config: {
-              region: 'us-east-1',
-              toolConfig: {
-                tools: [
-                  {
-                    toolSpec: {
-                      name: 'get_weather',
-                      description: 'Get weather information',
-                      inputSchema: {
-                        json: {
-                          type: 'object',
-                          properties: { location: { type: 'string' } },
-                          required: ['location'],
-                        },
-                      },
-                    },
-                  },
-                ],
-              },
-              toolUseOutputConfiguration: { mediaType: 'application/json' },
-            },
-          });
-          const toolCall = { toolName: 'get_weather', toolUseId: 'tool-123', content };
-          const capture = captureSonicRequest(mockSend, [
-            { event: { textOutput: { role: 'ASSISTANT', content: 'I will check the weather' } } },
-            { event: { toolUse: toolCall } },
-            { event: { textOutput: { role: 'ASSISTANT', content: 'Unverified forecast' } } },
-            { event: { contentEnd: { stopReason: 'END_TURN' } } },
-          ]);
-
-          const responsePromise = toolProvider.callApi('c3BlZWNo');
-          await vi.runAllTimersAsync();
-          const result = await responsePromise;
-          await capture.waitForCompletion();
-
-          expect(mockSend).toHaveBeenCalledTimes(1);
-          expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ modelId: model }));
-          expect(result.error).toBe('Tool execution is not supported by the Nova Sonic provider.');
-          expect(result.metadata).toMatchObject({
-            functionCallOccurred: true,
-            toolCalls: [toolCall],
-          });
-          expect(result.output).toBe('I will check the weather\n');
-          expect(result.output).not.toContain('Unverified forecast');
-          const { events } = capture;
-          expect(
-            events.some(
-              (event) =>
-                event.toolResult ||
-                event.contentStart?.type === 'TOOL' ||
-                event.contentStart?.role === 'TOOL',
-            ),
-          ).toBe(false);
-          expect(events.slice(-2)).toEqual([
-            { promptEnd: { promptName: events[1].promptStart.promptName } },
-            { sessionEnd: {} },
-          ]);
-          expect((toolProvider as any).sessions.size).toBe(0);
-        } finally {
-          vi.useRealTimers();
-        }
-      },
-    );
-  });
-
-  describe('Error Handling', () => {
-    it('should handle errors in API calls', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-
-      vi.spyOn(provider, 'callApi').mockRejectedValue(new Error('Bedrock API error'));
-
-      await expect(provider.callApi('Test prompt')).rejects.toThrow('Bedrock API error');
-    });
-
-    it('should handle network errors properly', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-
-      vi.spyOn(provider, 'callApi').mockResolvedValue({
-        error: 'Network error',
-        metadata: {},
-      });
-
-      const result = await provider.callApi('Test with network error');
-
-      expect(result.error).toBe('Network error');
-      expect(result.metadata).toEqual({});
-    });
-  });
-
-  describe('Custom Timeout Configuration', () => {
-    it('should use custom sessionTimeout and requestTimeout values', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-
-      const customProvider = new NovaSonicProvider('amazon.nova-sonic-v1:0', {
-        config: {
-          region: 'us-east-1',
-          sessionTimeout: 600000,
-          requestTimeout: 180000,
-        },
-      });
-
-      await (customProvider as any).getBedrockClient();
-
-      expect(NodeHttp2Handler).toHaveBeenCalledWith({
-        requestTimeout: 180000,
-        sessionTimeout: 600000,
-        disableConcurrentStreams: false,
-        maxConcurrentStreams: 20,
-      });
-    });
-
-    it('should use default timeouts when not specified', async () => {
-      vi.spyOn(NovaSonicProvider.prototype, 'callApi').mockRestore();
-
-      const defaultProvider = new NovaSonicProvider('amazon.nova-sonic-v1:0', {
-        config: { region: 'us-east-1' },
-      });
-
-      await (defaultProvider as any).getBedrockClient();
-
-      expect(NodeHttp2Handler).toHaveBeenCalledWith({
-        requestTimeout: 300000,
-        sessionTimeout: 300000,
-        disableConcurrentStreams: false,
-        maxConcurrentStreams: 20,
-      });
-    });
-  });
+  const result = await provider.callApi('AA==');
+  await request;
+  expect(events.filter((event) => 'promptEnd' in event)).toHaveLength(1);
+  expect(events.at(-1)).toEqual({ sessionEnd: {} });
+  expect(result.error).toBeUndefined();
+  expect(result.output).toBe('Actual speech\n');
+  expect(result.audio?.transcript).toBe('Actual speech\n');
+  const wav = Buffer.from(result.audio!.data!, 'base64');
+  expect(wav.readUInt16LE(22)).toBe(2);
+  expect(wav.readUInt32LE(24)).toBe(48_000);
+  expect(wav.readUInt32LE(28)).toBe(288_000);
+  expect(wav.readUInt16LE(32)).toBe(6);
+  expect(wav.readUInt16LE(34)).toBe(24);
+  expect(wav.subarray(44)).toEqual(Buffer.from([1, 2, 3, 4, 5, 6]));
+  expect(provider['sessions'].size).toBe(0);
 });
 
-describe('categorizeError', () => {
-  it('should categorize connection errors (ECONNREFUSED)', () => {
-    const error = new Error('connect ECONNREFUSED 127.0.0.1:443');
-    const result = categorizeError(error);
+const count = (input: number, output: number) => ({
+  usageEvent: { totalInputTokens: input, totalOutputTokens: output, totalTokens: input + output },
+});
+const billed = { prompt: 20, completion: 10, total: 30, numRequests: 1 };
+it.each([sonic2, sonic25])(
+  'retains the latest cumulative usage without summing duplicate events for %s',
+  async (model) => {
+    const latest = {
+      usageEvent: {
+        ...count(20, 10).usageEvent,
+        details: {
+          delta: {
+            input: { speechTokens: 5, textTokens: 5 },
+            output: { speechTokens: 6, textTokens: 2 },
+          },
+          total: {
+            input: { speechTokens: 15, textTokens: 5 },
+            output: { speechTokens: 8, textTokens: 2 },
+          },
+        },
+      },
+    };
+    const { events, result } = await stream(new NovaSonicProvider(model), [
+      count(10, 2),
+      latest,
+      latest,
+      { usageEvent: { totalInputTokens: -1, totalOutputTokens: 'invalid', totalTokens: null } },
+      text('Answer'),
+    ]);
+    expect(result.output).toBe('Answer\n');
+    expect(result.tokenUsage).toEqual(billed);
+    expect(result.cost).toBeUndefined();
+    expect(events.filter((event) => event.sessionEnd)).toHaveLength(1);
+  },
+);
 
-    expect(result.type).toBe('connection');
-    expect(result.message).toBe(
-      'Failed to connect to AWS Bedrock. Check your network and AWS configuration.',
-    );
-    expect(result.originalError).toBe(error);
+it.each([true, false])(
+  'preserves reported usage on a failed stream (usage reported: %s)',
+  async (reported) => {
+    const provider = new NovaSonicProvider();
+    const { result } = await stream(provider, reported ? [count(20, 10), malformed] : [malformed]);
+    expect(result.error).toBeDefined();
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage).toEqual(reported ? billed : { numRequests: 1 });
+    expect(result.cost).toBeUndefined();
+    expect(provider['sessions'].size).toBe(0);
+  },
+);
+
+it('keeps cumulative usage isolated between concurrent calls and preserves reported zero counts', async () => {
+  let index = 0;
+  server.on('stream', (channel: http2.ServerHttp2Stream) => {
+    channel.respond({ ':status': 200, 'content-type': 'application/vnd.amazon.eventstream' });
+    const response = index++ === 0 ? [count(20, 10), text('Billed')] : [count(0, 0), text('Free')];
+    reply([...response, endTurn]).pipe(channel, { end: false });
+    channel.resume();
+    channel.on('end', () => channel.end());
   });
-
-  it('should categorize connection errors (ENOTFOUND)', () => {
-    const error = new Error('getaddrinfo ENOTFOUND bedrock.us-east-1.amazonaws.com');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('connection');
-    expect(result.message).toBe(
-      'Failed to connect to AWS Bedrock. Check your network and AWS configuration.',
-    );
-  });
-
-  it('should categorize timeout errors', () => {
-    const error = new Error('Request timeout after 30000ms');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('timeout');
-    expect(result.message).toBe('Request timed out. The operation took too long to complete.');
-  });
-
-  it('should categorize timed out errors', () => {
-    const error = new Error('Connection timed out');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('timeout');
-  });
-
-  it('should categorize aborted errors as timeout', () => {
-    const error = new Error('Request aborted');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('timeout');
-  });
-
-  it('should categorize session errors', () => {
-    const error = new Error('Session not found');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('session');
-    expect(result.message).toBe(
-      'Session error. The bidirectional stream session may have been invalidated.',
-    );
-  });
-
-  it('should categorize parsing errors (JSON)', () => {
-    const error = new Error('Unexpected token in JSON at position 0');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('parsing');
-    expect(result.message).toBe(
-      'Failed to parse response from Bedrock. The response format was unexpected.',
-    );
-  });
-
-  it('should categorize parsing errors (parse)', () => {
-    const error = new Error('Failed to parse response');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('parsing');
-  });
-
-  it('should categorize API/auth errors (access)', () => {
-    const error = new Error('Access denied to bedrock:InvokeModel');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('api');
-    expect(result.message).toBe(
-      'AWS authentication error. Check your credentials and permissions.',
-    );
-  });
-
-  it('should categorize API/auth errors (credential)', () => {
-    const error = new Error('Invalid credential provided');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('api');
-  });
-
-  it('should categorize API/auth errors (auth)', () => {
-    const error = new Error('Authentication failed');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('api');
-  });
-
-  it('should return unknown for unrecognized errors', () => {
-    const error = new Error('Some random error occurred in the system');
-    const result = categorizeError(error);
-
-    expect(result.type).toBe('unknown');
-    expect(result.message).toBe('Some random error occurred in the system');
-    expect(result.originalError).toBe(error);
-  });
-
-  it('should handle non-Error objects', () => {
-    const result = categorizeError('string error');
-
-    expect(result.type).toBe('unknown');
-    expect(result.message).toBe('string error');
-  });
-
-  it('should handle null/undefined', () => {
-    const result = categorizeError(null);
-
-    expect(result.type).toBe('unknown');
-    expect(result.message).toBe('null');
-  });
+  const provider = new NovaSonicProvider();
+  const results = await Promise.all([provider.callApi('AA=='), provider.callApi('AQ==')]);
+  expect(results).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ output: 'Billed\n', tokenUsage: billed }),
+      expect.objectContaining({
+        output: 'Free\n',
+        tokenUsage: { prompt: 0, completion: 0, total: 0, numRequests: 1 },
+      }),
+    ]),
+  );
+  expect(provider['sessions'].size).toBe(0);
 });

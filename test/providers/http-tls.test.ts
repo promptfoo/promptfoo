@@ -1,494 +1,155 @@
-import fs from 'fs';
-import * as fsp from 'fs/promises';
+import { verify } from 'node:crypto';
+import fs from 'node:fs/promises';
+import { createServer, type ServerOptions } from 'node:https';
+import path from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import { gzipSync } from 'node:zlib';
+import type { TLSSocket } from 'node:tls';
 
-import { beforeEach, describe, expect, it, Mock, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
+import { afterEach, expect, it, vi } from 'vitest';
+import { VERSION } from '../../src/constants';
 import { HttpProvider } from '../../src/providers/http';
+import { clientCert, pfx } from '../fixtures/http-client-pfx.json';
+import identity from '../fixtures/package-artifact/jks-test-identity.json';
+import { createDeferred } from '../util/utils';
+import { configDirectory, listen } from './http/receiver';
 
-// Mock dependencies
-vi.mock('../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-  };
-});
+const { cert, key, password } = identity;
+const credentials = { ca: cert, cert: clientCert, key };
+const bytes = Buffer.from(pfx, 'base64');
 
-vi.mock('undici', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('undici')>();
-  return {
-    ...actual,
-
-    Agent: vi.fn().mockImplementation(function (options) {
-      // createHttpsAgent composes the decompress interceptor onto the Agent,
-      // so the mock instance needs a compose() that returns itself — that
-      // keeps the existing `dispatcher: 'mock-agent'` assertions valid.
-      const agent: any = { options, dispatcher: 'mock-agent' };
-      agent.compose = vi.fn(() => agent);
-      return agent;
-    }),
-    interceptors: {
-      ...actual.interceptors,
-      decompress: vi.fn(() => ({ name: 'decompress' })),
-    },
-  };
-});
-
-// Hoisted mock for fs.readFileSync
-const mockReadFileSync = vi.hoisted(() => vi.fn());
-
-// Mock fs module
-vi.mock('fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('fs')>();
-  return {
-    ...actual,
-    default: {
-      ...actual,
-      readFileSync: mockReadFileSync,
-    },
-    readFileSync: mockReadFileSync,
-  };
-});
-
-// Wrap the sync mock so fs/promises.readFile returns a real Promise, matching
-// the actual API contract. (await still unwraps non-Promise values, but tests
-// for Promise-aware callers like Promise.all need the real shape.)
-vi.mock('fs/promises', () => {
-  const readFile = vi.fn(async (...args: any[]) => mockReadFileSync(...args));
-  return { default: { readFile }, readFile };
-});
-
-describe('HttpProvider with TLS Configuration', () => {
-  const mockFetchWithCache = vi.mocked(fetchWithCache);
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockReadFileSync.mockReset();
-    vi.mocked(fsp.readFile)
-      .mockReset()
-      .mockImplementation(async (...args: any[]) => {
-        return mockReadFileSync(...args);
-      });
-
-    // Setup default mock response
-    mockFetchWithCache.mockResolvedValue({
-      data: JSON.stringify({ result: 'success' }),
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    });
-  });
-
-  describe('TLS certificate configuration', () => {
-    it('should create HTTPS agent when TLS config is provided', async () => {
-      // Mock file reads before creating provider
-      (fs.readFileSync as Mock)
-        .mockReturnValueOnce('CA_CERT_CONTENT')
-        .mockReturnValueOnce('CLIENT_CERT_CONTENT')
-        .mockReturnValueOnce('PRIVATE_KEY_CONTENT');
-
-      const provider = new HttpProvider('https://api.example.com', {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { prompt: '{{prompt}}' },
-          tls: {
-            caPath: '/path/to/ca.pem',
-            certPath: '/path/to/cert.pem',
-            keyPath: '/path/to/key.pem',
-            rejectUnauthorized: true,
-          },
-        },
-      });
-
-      await provider.callApi('test prompt');
-
-      // Verify that fetchWithCache was called with dispatcher option
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        'https://api.example.com',
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ prompt: 'test prompt' }),
-          dispatcher: expect.objectContaining({
-            dispatcher: 'mock-agent',
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-
-      // Verify files were read
-      expect(mockReadFileSync).toHaveBeenCalledTimes(3);
-    });
-
-    it('should start independent TLS file reads in parallel', async () => {
-      const pendingReads = new Map<string, (value: string) => void>();
-      vi.mocked(fsp.readFile).mockImplementation(
-        (filePath: any) =>
-          new Promise((resolve) => {
-            pendingReads.set(String(filePath), resolve as (value: string) => void);
-          }) as ReturnType<typeof fsp.readFile>,
-      );
-
-      const provider = new HttpProvider('https://api.example.com', {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { prompt: '{{prompt}}' },
-          tls: {
-            caPath: '/path/to/ca.pem',
-            certPath: '/path/to/cert.pem',
-            keyPath: '/path/to/key.pem',
-          },
-        },
-      });
-
-      const callPromise = provider.callApi('test prompt');
-
-      await vi.waitFor(() => {
-        expect(fsp.readFile).toHaveBeenCalledTimes(3);
-      });
-      expect([...pendingReads.keys()]).toEqual([
-        '/path/to/ca.pem',
-        '/path/to/cert.pem',
-        '/path/to/key.pem',
-      ]);
-
-      pendingReads.get('/path/to/ca.pem')?.('CA_CERT_CONTENT');
-      pendingReads.get('/path/to/cert.pem')?.('CLIENT_CERT_CONTENT');
-      pendingReads.get('/path/to/key.pem')?.('PRIVATE_KEY_CONTENT');
-
-      await callPromise;
-    });
-
-    it('should support inline certificates', async () => {
-      const provider = new HttpProvider('https://api.example.com', {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { prompt: '{{prompt}}' },
-          tls: {
-            ca: '-----BEGIN CERTIFICATE-----\nCA_CONTENT\n-----END CERTIFICATE-----',
-            cert: '-----BEGIN CERTIFICATE-----\nCERT_CONTENT\n-----END CERTIFICATE-----',
-            key: '-----BEGIN PRIVATE KEY-----\nKEY_CONTENT\n-----END PRIVATE KEY-----',
-          },
-        },
-      });
-
-      await provider.callApi('test prompt');
-
-      // Should not read from files when inline certs are provided
-      expect(mockReadFileSync).not.toHaveBeenCalled();
-
-      // Verify dispatcher was included
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          dispatcher: expect.objectContaining({
-            dispatcher: 'mock-agent',
-          }),
-        }),
-        expect.any(Number),
-        expect.any(String),
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should support PFX certificates', async () => {
-      // Mock PFX file read (returns Buffer)
-      mockReadFileSync.mockReturnValue(Buffer.from('PFX_CONTENT'));
-
-      const provider = new HttpProvider('https://api.example.com', {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { prompt: '{{prompt}}' },
-          tls: {
-            pfxPath: '/path/to/cert.pfx',
-            passphrase: 'secret',
-          },
-        },
-      });
-
-      await provider.callApi('test prompt');
-
-      // Verify PFX file was read
-      expect(mockReadFileSync).toHaveBeenCalledWith(expect.stringContaining('cert.pfx'));
-
-      // Verify dispatcher was included
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          dispatcher: expect.objectContaining({
-            dispatcher: 'mock-agent',
-          }),
-        }),
-        expect.any(Number),
-        expect.any(String),
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should support inline PFX certificates as base64-encoded string', async () => {
-      // Create a base64-encoded PFX content (simulating a real PFX file)
-      const pfxBuffer = Buffer.from('PFX_BINARY_CONTENT');
-      const base64Pfx = pfxBuffer.toString('base64');
-
-      const provider = new HttpProvider('https://api.example.com', {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { prompt: '{{prompt}}' },
-          tls: {
-            pfx: base64Pfx,
-            passphrase: 'secret',
-          },
-        },
-      });
-
-      await provider.callApi('test prompt');
-
-      // Should not read from files when inline PFX is provided
-      expect(mockReadFileSync).not.toHaveBeenCalled();
-
-      // Verify dispatcher was included
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          dispatcher: expect.objectContaining({
-            dispatcher: 'mock-agent',
-          }),
-        }),
-        expect.any(Number),
-        expect.any(String),
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should support inline PFX certificates as Buffer', async () => {
-      const pfxBuffer = Buffer.from('PFX_BINARY_CONTENT');
-
-      const provider = new HttpProvider('https://api.example.com', {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { prompt: '{{prompt}}' },
-          tls: {
-            pfx: pfxBuffer,
-            passphrase: 'secret',
-          },
-        },
-      });
-
-      await provider.callApi('test prompt');
-
-      // Should not read from files when inline PFX is provided
-      expect(mockReadFileSync).not.toHaveBeenCalled();
-
-      // Verify dispatcher was included
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          dispatcher: expect.objectContaining({
-            dispatcher: 'mock-agent',
-          }),
-        }),
-        expect.any(Number),
-        expect.any(String),
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should support advanced TLS options', async () => {
-      const provider = new HttpProvider('https://api.example.com', {
-        config: {
-          method: 'GET',
-          tls: {
-            rejectUnauthorized: false,
-            servername: 'api.example.com',
-            ciphers: 'TLS_AES_256_GCM_SHA384',
-            minVersion: 'TLSv1.2',
-            maxVersion: 'TLSv1.3',
-          },
-        },
-      });
-
-      await provider.callApi('test prompt');
-
-      // Verify dispatcher was included with the configuration
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          dispatcher: expect.objectContaining({
-            dispatcher: 'mock-agent',
-            options: expect.objectContaining({
-              connect: expect.objectContaining({
-                rejectUnauthorized: false,
-                servername: 'api.example.com',
-                ciphers: 'TLS_AES_256_GCM_SHA384',
-              }),
-            }),
-          }),
-        }),
-        expect.any(Number),
-        expect.any(String),
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should work without TLS configuration', async () => {
-      const provider = new HttpProvider('https://api.example.com', {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { prompt: '{{prompt}}' },
-        },
-      });
-
-      await provider.callApi('test prompt');
-
-      // Verify that fetchWithCache was called without dispatcher
-      const callArgs = mockFetchWithCache.mock.calls[0];
-      expect(callArgs[1]).not.toHaveProperty('dispatcher');
-    });
-
-    it('should validate cert/key pairs', () => {
-      // This should throw because cert is provided without key
-      expect(() => {
-        new HttpProvider('https://api.example.com', {
-          config: {
-            method: 'POST',
-            tls: {
-              certPath: '/path/to/cert.pem',
-              // Missing keyPath - should fail validation
-            },
-          },
-        });
-      }).toThrow('Both certificate and key must be provided');
-    });
-
-    it('should work with raw request and TLS', async () => {
-      mockReadFileSync.mockReturnValue('CA_CERT_CONTENT');
-
-      const provider = new HttpProvider('https://api.example.com', {
-        config: {
-          request:
-            'POST /endpoint HTTP/1.1\nHost: api.example.com\nContent-Type: application/json\n\n{"prompt": "{{prompt}}"}',
-          tls: {
-            caPath: '/path/to/ca.pem',
-          },
-        },
-      });
-
-      await provider.callApi('test prompt');
-
-      // Verify dispatcher was included for raw request
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('api.example.com'),
-        expect.objectContaining({
-          dispatcher: expect.objectContaining({
-            dispatcher: 'mock-agent',
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('composes the decompress interceptor onto the TLS dispatcher without a warning', async () => {
-      // Regression: createHttpsAgent returned a bare Agent with no decompress
-      // interceptor, so on Node 26 (where undici no longer auto-decompresses)
-      // a gzip/br response over an mTLS dispatcher came back as raw bytes.
-      const undici = await import('undici');
-      const emitWarning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-      const decompressionInterceptor = vi.fn();
-      vi.mocked(undici.interceptors.decompress).mockImplementationOnce(() => {
-        process.emitWarning(
-          'DecompressInterceptor is experimental and subject to change',
-          'ExperimentalWarning',
-        );
-        return decompressionInterceptor;
-      });
-
-      try {
-        const provider = new HttpProvider('https://api.example.com', {
-          config: {
-            method: 'GET',
-            tls: { rejectUnauthorized: false },
-          },
-        });
-
-        await provider.callApi('test prompt');
-
-        expect(undici.interceptors.decompress).toHaveBeenCalledExactlyOnceWith({
-          skipErrorResponses: false,
-        });
-        const agentInstance = vi.mocked(undici.Agent).mock.results[0].value as any;
-        expect(agentInstance.compose).toHaveBeenCalledWith(decompressionInterceptor);
-        expect(emitWarning).not.toHaveBeenCalled();
-        expect(process.emitWarning).toBe(emitWarning);
-      } finally {
-        emitWarning.mockRestore();
-        vi.mocked(undici.interceptors.decompress).mockReset();
-      }
-    });
-  });
-
-  describe('TLS with signature auth', () => {
-    it('should support both TLS and signature authentication', async () => {
-      // Mock crypto.createSign to avoid actual signature generation
-      const mockSign = {
-        update: vi.fn(),
-        end: vi.fn(),
-        sign: vi.fn().mockReturnValue(Buffer.from('mock-signature')),
+async function endpoint(options: ServerOptions = {}) {
+  const server = createServer(
+    { cert, key, ca: cert, requestCert: true, ...options },
+    async (req, res) => {
+      const socket = req.socket as TLSSocket;
+      const receipt = {
+        client: socket.getPeerCertificate().subject.CN,
+        path: req.url,
+        servername: socket.servername,
+        cipher: socket.getCipher().name,
+        protocol: socket.getProtocol(),
+        version: req.headers['x-promptfoo-version'],
+        authorization: req.headers.authorization,
+        body: (await buffer(req)).toString(),
       };
-      vi.spyOn(require('crypto'), 'createSign').mockReturnValue(mockSign as any);
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.end(gzipSync(JSON.stringify(receipt)));
+    },
+  );
+  return listen(server, 'https');
+}
 
-      mockReadFileSync.mockReturnValue('CA_CERT_CONTENT');
+async function send(url: string, config: Record<string, unknown>) {
+  const provider = new HttpProvider(url, { config: { method: 'GET', maxRetries: 0, ...config } });
+  const response = await provider.callApi('test');
+  expect(response).toMatchObject({ output: { client: 'promptfoo-mtls-client', version: VERSION } });
+  expect(response.output).not.toHaveProperty('authorization');
+  return response;
+}
 
-      const provider = new HttpProvider('https://api.example.com', {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { prompt: '{{prompt}}' },
-          tls: {
-            caPath: '/path/to/ca.pem',
-          },
-          signatureAuth: {
-            type: 'pem',
-            privateKey:
-              '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7W8rjA3yCLAVz\nKEY_FOR_TESTING\n-----END PRIVATE KEY-----',
-            signatureAlgorithm: 'SHA256',
-          },
-        },
-      });
+afterEach(() => vi.restoreAllMocks());
 
-      await provider.callApi('test prompt');
-
-      // Should have both dispatcher (for TLS) and signature in body
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          dispatcher: expect.objectContaining({
-            dispatcher: 'mock-agent',
-          }),
-          headers: expect.any(Object),
-        }),
-        expect.any(Number),
-        expect.any(String),
-        undefined,
-        undefined,
-      );
-    });
+it('reads all three TLS files concurrently before sending an authenticated request', async () => {
+  const url = await endpoint();
+  const dir = configDirectory({ 'ca.pem': cert, 'client.pem': clientCert, 'key.pem': key });
+  const tls = {
+    caPath: path.join(dir, 'ca.pem'),
+    certPath: path.join(dir, 'client.pem'),
+    keyPath: path.join(dir, 'key.pem'),
+  };
+  const gate = createDeferred<void>();
+  const read = fs.readFile;
+  const paths = new Set();
+  vi.spyOn(fs, 'readFile').mockImplementation(async (file, options) => {
+    paths.add(file);
+    await gate.promise;
+    return read(file, options);
   });
+  const response = send(url, { tls });
+  try {
+    await vi.waitFor(() => expect(paths).toEqual(new Set(Object.values(tls))));
+  } finally {
+    gate.resolve();
+    await response;
+  }
+});
+
+it('decodes the response on the HTTP provider’s mutual TLS connection', async () => {
+  const { output, metadata } = await send(await endpoint(), {
+    tls: { ...credentials, caPath: 'missing-ca', certPath: 'missing-cert', keyPath: 'missing-key' },
+    signatureAuth: { privateKey: key, signatureDataTemplate: 'signed bytes' },
+    method: 'POST',
+    body: { prompt: '{{prompt}}', signature: '{{signature}}' },
+  });
+  expect(metadata?.http?.headers).not.toHaveProperty('content-encoding');
+  const { prompt, signature } = JSON.parse(output.body);
+  expect(prompt).toBe('test');
+  expect(
+    verify('SHA256', Buffer.from('signed bytes'), cert, Buffer.from(signature, 'base64')),
+  ).toBe(true);
+});
+
+it.each([
+  ['file', undefined],
+  ['inline base64', pfx],
+  ['line-wrapped base64', pfx.replace(/.{1,76}/g, '$&\n')],
+  ['unpadded base64', pfx.replace(/=+$/, '')],
+  ['inline Buffer', bytes],
+] as const)('authenticates using the %s PFX and its passphrase', async (_, value) => {
+  const dir = configDirectory(value ? {} : { 'client.pfx': bytes });
+  await send(await endpoint(), {
+    tls: { ca: cert, pfx: value, pfxPath: path.join(dir, 'client.pfx'), passphrase: password },
+  });
+});
+
+it('negotiates TLS controls for a raw request', async () => {
+  const url = await endpoint();
+  const tls = {
+    cert: clientCert,
+    key,
+    rejectUnauthorized: false,
+    servername: 'peer.example.com',
+    ciphers: 'ECDHE-RSA-AES128-SHA256',
+    minVersion: 'TLSv1.2',
+    maxVersion: 'TLSv1.2',
+  };
+  const { output } = await send(url, {
+    tls,
+    request: 'GET /raw HTTP/1.1\nHost: ' + new URL(url).host,
+  });
+  expect(output).toMatchObject({
+    path: '/raw',
+    servername: 'peer.example.com',
+    cipher: 'ECDHE-RSA-AES128-SHA256',
+    protocol: 'TLSv1.2',
+  });
+});
+
+it.each([
+  [
+    'a stray character in the inline PFX',
+    { ca: cert, pfx: '!' + pfx, passphrase: password },
+    undefined,
+  ],
+  ['an untrusted certificate', { cert: clientCert, key }, /self.signed/i],
+  [
+    'a version below the requested minimum',
+    { ...credentials, minVersion: 'TLSv1.3' },
+    /protocol version/i,
+  ],
+] as const)('rejects a TLS connection with %s', async (_label, tls, diagnostic) => {
+  const url = await endpoint({ maxVersion: 'TLSv1.2' });
+  const provider = new HttpProvider(url, { config: { method: 'GET', tls, maxRetries: 0 } });
+  await expect(provider.callApi('test')).rejects.toThrow(diagnostic);
+});
+
+it('identifies the missing key before sending a certificate', () => {
+  expect(
+    () =>
+      new HttpProvider('https://example.invalid', {
+        config: { method: 'GET', tls: { certPath: 'client.pem' } },
+      }),
+  ).toThrow('Both certificate and key must be provided');
 });

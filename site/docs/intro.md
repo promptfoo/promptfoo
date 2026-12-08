@@ -39,7 +39,7 @@ Promptfoo also produces high-level vulnerability and risk reports:
 
 Use Promptfoo when you want test cases and assertions that you can keep in version control and rerun after a change. Connect a [model provider](/docs/providers), an [HTTP endpoint](/docs/providers/http), or custom application code, then inspect results in the web UI or [export them](/docs/configuration/outputs).
 
-The CLI runs on your machine. Target requests and model-based grading use the providers you configure, and red teaming can use [remote generation](/docs/red-team/troubleshooting/remote-generation). Choose those services according to your data-handling requirements.
+The CLI runs on your machine. Target requests and model-based grading use the providers you configure, and red teaming can use [remote generation](/docs/red-team/troubleshooting/remote-generation). Review [data handling](/docs/red-team/troubleshooting/data-handling) before choosing which services to use.
 
 ## Workflow and philosophy
 

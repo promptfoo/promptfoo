@@ -227,7 +227,7 @@ In addition to red teaming, Discord deployed passive moderation and observabilit
 
 This case highlights several practical aspects of AI red teaming:
 
-1. **Comprehensive pre-deployment testing**: Test a wide range of adversarial inputs to uncover potential exploits before launch.
+1. **Pre-deployment testing**: Test adversarial inputs before launch.
 2. **Gradual rollouts**: Limit potential damage and gather real-world usage data through controlled, incremental deployment.
 3. **Continuous monitoring**: Develop a culture of continuous testing and risk monitoring to catch regressions.
 4. **User feedback loop**: Encourage users to report issues and feed these issues back into your red teaming setup.

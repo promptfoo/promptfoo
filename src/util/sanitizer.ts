@@ -166,6 +166,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'webhooksecret',
   'anthropicapikey',
   'awsbearertokenbedrock',
+  'azurestorageconnectionstring',
 
   // AWS SigV4 credentials. Both spellings are needed: normalizeFieldName strips
   // underscores, so the env var AWS_SECRET_ACCESS_KEY collapses to
@@ -200,6 +201,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'xportkeyawsaccesskeyid', // x-portkey-aws-access-key-id
   'xportkeyawssecretaccesskey', // x-portkey-aws-secret-access-key
   'xportkeyawssessiontoken', // x-portkey-aws-session-token
+  'cfaigtoken', // Cloudflare AI Gateway cfAigToken config field
   'xsessiondata', // x-session-data
   'csrftoken', // csrf-token
   'sessionid', // session-id

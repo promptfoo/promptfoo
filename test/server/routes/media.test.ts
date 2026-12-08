@@ -1,323 +1,127 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApp } from '../../../src/server/server';
+import { LocalFileSystemProvider, resetMediaStorage, setMediaStorage } from '../../../src/storage';
 import { setupTestServer } from '../../util/testServer';
+import { createTempDir, removeTempDir } from '../../util/utils';
 
-import type { MediaStorageProvider } from '../../../src/storage/types';
+const api = setupTestServer(createApp);
+const root = '/api/media/';
+const info = root + 'info/';
+const audio = 'audio/AbCdEf123456.wav';
+const data = Buffer.from([0, 255, 42]);
+const get = (key: string) => api.get(root + key);
+let directory: string;
+let storage: LocalFileSystemProvider;
 
-// Mock dependencies
-vi.mock('../../../src/storage');
+beforeEach(() => {
+  directory = createTempDir();
+  storage = new LocalFileSystemProvider({ basePath: directory });
+  setMediaStorage(storage);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetMediaStorage();
+  removeTempDir(directory);
+});
 
-// Import after mocking
-import { getMediaStorage, mediaExists, retrieveMedia } from '../../../src/storage';
+async function writeLegacy(key: string) {
+  const file = path.join(directory, key);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, data);
+}
 
-const mockedGetMediaStorage = vi.mocked(getMediaStorage);
-const mockedMediaExists = vi.mocked(mediaExists);
-const mockedRetrieveMedia = vi.mocked(retrieveMedia);
+it.each([root, info])('validates %s paths before accessing storage', async (base) => {
+  const target = 'image/abcdef123456.png';
+  await writeLegacy(target);
+  await api.get(base + target).expect(200);
+  const exists = vi.spyOn(storage, 'exists');
+  const sign = vi.spyOn(storage, 'getUrl');
+  const read = vi.spyOn(storage, 'retrieve');
+  for (const [key, field] of [
+    ['document/abcdef123456.pdf', 'type'],
+    ['audio/..%2Fimage%2Fabcdef123456.png', 'filename'],
+    ['audio/..%2F..%2Fetc%2Fpasswd', 'filename'],
+    ['audio/abcdef12345.mp3', 'filename'],
+    ['audio/abcdef12345g.mp3', 'filename'],
+  ]) {
+    const res = await api.get(base + key).expect(400);
+    expect(res.body.error).toContain(field);
+  }
+  expect(exists).not.toHaveBeenCalled();
+  expect(sign).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+});
 
-describe('Media Routes', () => {
-  const api = setupTestServer(createApp);
-
-  afterEach(() => {
-    vi.resetAllMocks();
+it('reads the exact mixed-case legacy file and denies both endpoints after deletion', async () => {
+  await writeLegacy(audio);
+  await get('stats').expect(200, {
+    success: true,
+    data: { providerId: 'local', fileCount: 1, totalSizeBytes: 3 },
   });
-
-  describe('GET /api/media/stats', () => {
-    beforeEach(() => {
-      vi.resetAllMocks();
-    });
-
-    it('should return success with providerId when storage has no stats', async () => {
-      const mockStorage = {
-        providerId: 'local-fs',
-      } as MediaStorageProvider;
-
-      mockedGetMediaStorage.mockReturnValue(mockStorage);
-
-      const response = await api.get('/api/media/stats');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        success: true,
-        data: {
-          providerId: 'local-fs',
-        },
-      });
-    });
-
-    it('should return success with providerId and stats when storage has getStats', async () => {
-      const mockStorage = {
-        providerId: 'local-fs',
-        getStats: vi.fn().mockResolvedValue({
-          totalFiles: 42,
-          totalSize: 1024000,
-        }),
-      } as unknown as MediaStorageProvider;
-
-      mockedGetMediaStorage.mockReturnValue(mockStorage);
-
-      const response = await api.get('/api/media/stats');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        success: true,
-        data: {
-          providerId: 'local-fs',
-          totalFiles: 42,
-          totalSize: 1024000,
-        },
-      });
-    });
-
-    it('should return 500 when getMediaStorage throws error', async () => {
-      mockedGetMediaStorage.mockImplementation(() => {
-        throw new Error('Storage initialization failed');
-      });
-
-      const response = await api.get('/api/media/stats');
-
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({
-        error: 'Failed to get storage stats',
-      });
-    });
-  });
-
-  describe('GET /api/media/info/:type/:filename', () => {
-    beforeEach(() => {
-      vi.resetAllMocks();
-    });
-
-    it('should return 400 for invalid type', async () => {
-      const response = await api.get('/api/media/info/document/abcdef123456.pdf');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-      expect(response.body.error).toContain('type');
-    });
-
-    it('should return 400 when path segments resolve to invalid type and filename', async () => {
-      // Express resolves ../../ before routing, so params become { type: 'etc', filename: 'passwd' }
-      const response = await api.get('/api/media/info/audio/../../etc/passwd');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-      expect(response.body.error).toContain('filename');
-    });
-
-    it('should return 400 for filename without hex prefix', async () => {
-      const response = await api.get('/api/media/info/audio/malicious.mp3');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-      expect(response.body.error).toContain('filename');
-    });
-
-    it('should return 400 for filename with wrong hex length', async () => {
-      const response = await api.get('/api/media/info/audio/abc123.mp3');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-      expect(response.body.error).toContain('filename');
-    });
-
-    it('should return 404 when media file does not exist', async () => {
-      mockedMediaExists.mockResolvedValue(false);
-
-      const response = await api.get('/api/media/info/audio/abcdef123456.mp3');
-
-      expect(response.status).toBe(404);
-      expect(response.body).toEqual({
-        error: 'Media not found',
-      });
-      expect(mockedMediaExists).toHaveBeenCalledWith('audio/abcdef123456.mp3');
-    });
-
-    it('should return info when media file exists', async () => {
-      const mockStorage = {
-        providerId: 'local-fs',
-        getUrl: vi.fn().mockResolvedValue('/media/audio/abcdef123456.mp3'),
-      } as unknown as MediaStorageProvider;
-
-      mockedMediaExists.mockResolvedValue(true);
-      mockedGetMediaStorage.mockReturnValue(mockStorage);
-
-      const response = await api.get('/api/media/info/audio/abcdef123456.mp3');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        success: true,
-        data: {
-          key: 'audio/abcdef123456.mp3',
-          exists: true,
-          url: '/media/audio/abcdef123456.mp3',
-        },
-      });
-      expect(mockedMediaExists).toHaveBeenCalledWith('audio/abcdef123456.mp3');
-      expect(mockStorage.getUrl).toHaveBeenCalledWith('audio/abcdef123456.mp3');
-    });
-
-    it('should return info when URL generation is unsupported', async () => {
-      const mockStorage = {
-        providerId: 'custom-storage',
-        getUrl: vi.fn().mockResolvedValue(null),
-      } as unknown as MediaStorageProvider;
-
-      mockedMediaExists.mockResolvedValue(true);
-      mockedGetMediaStorage.mockReturnValue(mockStorage);
-
-      const response = await api.get('/api/media/info/audio/abcdef123456.mp3');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        success: true,
-        data: {
-          key: 'audio/abcdef123456.mp3',
-          exists: true,
-          url: null,
-        },
-      });
-      expect(mockedMediaExists).toHaveBeenCalledWith('audio/abcdef123456.mp3');
-      expect(mockStorage.getUrl).toHaveBeenCalledWith('audio/abcdef123456.mp3');
-    });
-
-    it.each(['video', 'image'] as const)('should accept valid %s type', async (type) => {
-      const ext = type === 'video' ? 'mp4' : 'png';
-      const mockStorage = {
-        providerId: 'local-fs',
-        getUrl: vi.fn().mockResolvedValue(`/media/${type}/abcdef123456.${ext}`),
-      } as unknown as MediaStorageProvider;
-
-      mockedMediaExists.mockResolvedValue(true);
-      mockedGetMediaStorage.mockReturnValue(mockStorage);
-
-      const response = await api.get(`/api/media/info/${type}/abcdef123456.${ext}`);
-
-      expect(response.status).toBe(200);
-      expect(response.body.data.key).toBe(`${type}/abcdef123456.${ext}`);
-    });
-
-    it('should return 500 when mediaExists throws error', async () => {
-      mockedMediaExists.mockRejectedValue(new Error('Database connection failed'));
-
-      const response = await api.get('/api/media/info/audio/abcdef123456.mp3');
-
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({
-        error: 'Failed to get media info',
-      });
-    });
-  });
-
-  describe('GET /api/media/:type/:filename', () => {
-    beforeEach(() => {
-      vi.resetAllMocks();
-    });
-
-    it('should return 400 for invalid type', async () => {
-      const response = await api.get('/api/media/text/abcdef123456.txt');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-      expect(response.body.error).toContain('type');
-    });
-
-    it('should return 400 for invalid filename', async () => {
-      // Filename must be exactly 12 hex characters + extension
-      const response = await api.get('/api/media/audio/invalid-name.mp3');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-      expect(response.body.error).toContain('filename');
-    });
-
-    it('should return 404 when media not found', async () => {
-      mockedMediaExists.mockResolvedValue(false);
-
-      const response = await api.get('/api/media/audio/abcdef123456.mp3');
-
-      expect(response.status).toBe(404);
-      expect(response.body).toEqual({
-        error: 'Media not found',
-      });
-      expect(mockedMediaExists).toHaveBeenCalledWith('audio/abcdef123456.mp3');
-    });
-
-    it('should serve audio file with correct headers', async () => {
-      const mockData = Buffer.from('fake wav data');
-
-      mockedMediaExists.mockResolvedValue(true);
-      mockedRetrieveMedia.mockResolvedValue(mockData);
-
-      const response = await api.get('/api/media/audio/abcdef123456.wav');
-
-      expect(response.status).toBe(200);
-      expect(response.headers['content-type']).toBe('audio/wav');
-      expect(response.headers['content-length']).toBe(String(mockData.length));
-      expect(response.headers['cache-control']).toBe('public, max-age=31536000, immutable');
-      expect(response.body).toEqual(mockData);
-      expect(mockedRetrieveMedia).toHaveBeenCalledWith('audio/abcdef123456.wav');
-    });
-
-    it.each([
-      ['audio', 'mp3', 'audio/mpeg'],
-      ['audio', 'ogg', 'audio/ogg'],
-      ['audio', 'webm', 'audio/webm'],
-      ['image', 'png', 'image/png'],
-      ['image', 'jpg', 'image/jpeg'],
-      ['image', 'jpeg', 'image/jpeg'],
-      ['image', 'gif', 'image/gif'],
-      ['image', 'webp', 'image/webp'],
-      ['video', 'mp4', 'video/mp4'],
-      ['video', 'ogv', 'video/ogg'],
-    ])('should serve %s/%s with content-type %s', async (type, ext, expectedContentType) => {
-      const mockData = Buffer.from(`fake ${ext} data`);
-
-      mockedMediaExists.mockResolvedValue(true);
-      mockedRetrieveMedia.mockResolvedValue(mockData);
-
-      const response = await api.get(`/api/media/${type}/abcdef123456.${ext}`);
-
-      expect(response.status).toBe(200);
-      expect(response.headers['content-type']).toBe(expectedContentType);
-    });
-
-    it('should use application/octet-stream for unknown extension', async () => {
-      const mockData = Buffer.from('unknown data');
-
-      mockedMediaExists.mockResolvedValue(true);
-      mockedRetrieveMedia.mockResolvedValue(mockData);
-
-      const response = await api.get('/api/media/audio/abcdef123456.xyz');
-
-      expect(response.status).toBe(200);
-      expect(response.headers['content-type']).toBe('application/octet-stream');
-    });
-
-    it('should return 500 when retrieveMedia throws error', async () => {
-      mockedMediaExists.mockResolvedValue(true);
-      mockedRetrieveMedia.mockRejectedValue(new Error('Disk read error'));
-
-      const response = await api.get('/api/media/audio/abcdef123456.mp3');
-
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({
-        error: 'Failed to serve media',
-      });
-    });
-
-    it.each([
-      ['ABCDEF123456', 'uppercase'],
-      ['AbCdEf123456', 'mixed case'],
-    ])('should accept %s hex characters in filename (%s)', async (hex) => {
-      const mockData = Buffer.from('fake data');
-
-      mockedMediaExists.mockResolvedValue(true);
-      mockedRetrieveMedia.mockResolvedValue(mockData);
-
-      const response = await api.get(`/api/media/audio/${hex}.mp3`);
-
-      expect(response.status).toBe(200);
-      expect(mockedRetrieveMedia).toHaveBeenCalledWith(`audio/${hex}.mp3`);
-    });
-  });
+  const read = vi.spyOn(storage, 'retrieve');
+  const url = vi.spyOn(storage, 'getUrl').mockResolvedValue(null);
+  await api
+    .get(info + audio)
+    .expect(200, { success: true, data: { key: audio, exists: true, url: null } });
+  const res = await get(audio)
+    .expect(200)
+    .expect('Content-Type', 'audio/wav')
+    .expect('Content-Length', '3')
+    .expect('Cache-Control', 'public, max-age=31536000, immutable');
+  expect(res.body).toEqual(data);
+  await rm(path.join(directory, audio));
+  for (const base of [root, info]) {
+    await api.get(base + audio).expect(404, { error: 'Media not found' });
+  }
+  expect(read).toHaveBeenCalledExactlyOnceWith(audio);
+  expect(url).toHaveBeenCalledExactlyOnceWith(audio);
+});
+
+it.each([
+  ['audio', 'MP3', 'audio/mpeg'],
+  ['audio', 'ogg', 'audio/ogg'],
+  ['audio', 'webm', 'audio/webm'],
+  ['image', 'png', 'image/png'],
+  ['image', 'jpeg', 'image/jpeg'],
+  ['image', 'gif', 'image/gif'],
+  ['image', 'webp', 'image/webp'],
+  ['video', 'mp4', 'video/mp4'],
+  ['video', 'ogv', 'video/ogg'],
+  ['audio', 'xyz', 'application/octet-stream'],
+])('serves legacy %s .%s files as %s', async (type, ext, mime) => {
+  const key = type + '/abcdef123456.' + ext;
+  await writeLegacy(key);
+  await get(key).expect(200).expect('Content-Type', mime);
+});
+
+it('supports providers without stats and hides private provider errors', async () => {
+  const fail = async () => {
+    throw new Error('private details');
+  };
+  const links = new Map([
+    ['video/abc123def456.mp4', '/signed/clip'],
+    ['image/abc123def456.png', '/signed/photo'],
+  ]);
+  const remote = {
+    providerId: 'custom',
+    store: fail,
+    delete: fail,
+    findByHash: fail,
+    retrieve: fail,
+    getUrl: async (key: string) => links.get(key) ?? null,
+    exists: async () => true,
+  };
+  setMediaStorage(remote);
+  for (const [key, url] of links) {
+    await api.get(info + key).expect(200, { success: true, data: { key, exists: true, url } });
+  }
+  await get('stats').expect(200, { success: true, data: { providerId: 'custom' } });
+  await get(audio).expect(500, { error: 'Failed to serve media' });
+  const failing = { ...remote, exists: fail, getStats: fail };
+  setMediaStorage(failing);
+  await api.get(info + audio).expect(500, { error: 'Failed to get media info' });
+  await get('stats').expect(500, { error: 'Failed to get storage stats' });
 });

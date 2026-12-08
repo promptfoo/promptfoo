@@ -1,7 +1,7 @@
 ---
 sidebar_label: Overview
 title: Red Team Strategies
-description: Comprehensive catalog of red team attack strategies for systematically identifying and exploiting LLM application vulnerabilities
+description: Choose red team strategies for single-turn attacks, multi-turn conversations, encodings, and other ways to probe LLM applications for vulnerabilities.
 ---
 
 import StrategyTable from '@site/docs/\_shared/StrategyTable';

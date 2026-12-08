@@ -114,6 +114,13 @@ const config: Config = {
 
   themeConfig: {
     image: 'img/thumbnail.png',
+    mermaid: {
+      options: {
+        // Mermaid 12 defaults to ELK and the neo look.
+        layout: 'dagre',
+        look: 'classic',
+      },
+    },
     colorMode: {
       defaultMode: 'light',
       disableSwitch: false,
@@ -242,7 +249,7 @@ const config: Config = {
           position: 'right',
         },
         {
-          href: 'https://discord.gg/promptfoo',
+          href: 'https://discord.gg/gHPS9jjfbs',
           position: 'right',
           className: 'header-discord-link',
           'aria-label': 'Discord community',
@@ -322,10 +329,6 @@ const config: Config = {
               to: 'https://www.promptfoo.dev/models/',
             },
             {
-              label: 'Language Model Security DB',
-              to: 'https://www.promptfoo.dev/lm-security-db/',
-            },
-            {
               label: 'Running Benchmarks',
               to: '/docs/guides/censored-vs-uncensored-ollama/',
             },
@@ -393,7 +396,7 @@ const config: Config = {
             },
             {
               label: 'Discord',
-              href: 'https://discord.gg/promptfoo',
+              href: 'https://discord.gg/gHPS9jjfbs',
             },
             {
               label: 'LinkedIn',
@@ -409,7 +412,7 @@ const config: Config = {
             },
             {
               label: 'Trust Center',
-              href: 'https://trust.promptfoo.dev',
+              href: 'https://trust.openai.com',
             },
             {
               html: '<a href="#manage-cookies" class="footer__link-item">Cookie Settings</a>',

@@ -21,7 +21,7 @@ You can test an [HTTP API](#attacking-an-api-endpoint), a [browser application](
 
 ## Prerequisites
 
-- Install [Node.js](https://nodejs.org/en/download/package-manager/) `>=22.22.0`
+- Install a [supported Node.js version](/docs/installation#nodejs-runtime-support)
 - A reachable target and any credentials needed to call it
 - Credentials for any generation or grading providers you configure. See [provider configuration](/docs/red-team/configuration/#providers) and [remote generation](/docs/red-team/troubleshooting/remote-generation) for the available paths.
 
@@ -105,8 +105,6 @@ Check off the individual plugins you want to use, or select a preset that includ
 
 Now we select strategies. [Strategies](/docs/red-team/strategies/) are techniques that wrap the generated inputs in a specific attack pattern.
 
-This is how Promptfoo generates more sophisticated jailbreaks and injections.
-
 ![llm red team setup](/img/docs/setup/strategy.png)
 
 ### Review and save
@@ -123,6 +121,9 @@ If you don't want to use the UI to start a red team, you can use the `init` comm
 ```sh
 promptfoo redteam init --no-gui
 ```
+
+For a new Google Vertex AI target, the CLI offers `vertex:gemini-3.1-pro-preview` and writes
+`region: global` for it. Existing configurations can still be imported with their saved model IDs.
 
 :::
 
@@ -248,13 +249,7 @@ Promptfoo hooks directly into your existing LLM app to attack targets via Python
 
 ## Continuous improvement
 
-Red teaming is not a one-time activity but an ongoing process. As you develop and refine your LLM application, regularly running red team evaluations helps ensure that:
-
-1. New features or changes don't introduce unexpected vulnerabilities
-2. Your application remains robust against evolving attack techniques
-3. You can quantify and demonstrate improvements in safety and reliability over time
-
-Check out the [CI/CD integration](/docs/integrations/ci-cd/) docs for more info.
+Rerun red team tests after changes to prompts, models, tools, or guardrails. Compare failures and attack success rates with previous runs to identify regressions. See [CI/CD integration](/docs/integrations/ci-cd/).
 
 ## Resources
 

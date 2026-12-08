@@ -1,23 +1,26 @@
-import { createMockFetchResponse } from '../../mockProviderResponses';
-// Register the shared Responses HTTP mocks before importing the provider.
-import './setup';
-
-import { describe, expect, it, vi } from 'vitest';
-import * as cache from '../../../../src/cache';
+import { describe, expect, it } from 'vitest';
 import { BedrockOpenAiResponsesProvider } from '../../../../src/providers/bedrock/openaiResponses';
-import { OpenAiResponsesProvider } from '../../../../src/providers/openai/responses';
+import { createResponseMessage as message } from '../../../factories/literalFixtures';
+import { withCompletedCache } from '../shared';
+import { http, reply, responses, sentBody } from './setup';
 
-const responseData = {
-  id: 'resp_astra',
-  model: 'gpt-6-astra',
+import type { OpenAiResponsesConfig } from '../../../../src/providers/openai/config';
+import type { ProviderResponse } from '../../../../src/types/providers';
+
+const openRouter = 'https://openrouter.ai/api/v1';
+const proxy = 'https://proxy.example.test/openrouter/api/v1';
+const azure = 'https://resource.openai.azure.com/openai/v1';
+const foundry = 'https://resource.services.ai.azure.com/api/projects/project/openai/v1';
+const mantle = 'https://bedrock-mantle.us-east-1.api.aws/openai/v1';
+const runtime = 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1';
+const govMantle = 'https://bedrock-mantle.us-gov-west-1.api.aws/openai/v1';
+const govRuntime = 'https://bedrock-runtime.us-gov-west-1.amazonaws.com/openai/v1';
+const rates = { inputCost: 2 / 1e6, outputCost: 3 / 1e6 };
+
+const completed = {
+  id: 'resp_ready',
   status: 'completed',
-  output: [
-    {
-      type: 'message',
-      role: 'assistant',
-      content: [{ type: 'output_text', text: 'Ready.' }],
-    },
-  ],
+  output: [message('Ready.')],
   usage: {
     input_tokens: 2000,
     output_tokens: 1000,
@@ -26,1074 +29,671 @@ const responseData = {
   },
 };
 
-describe('GPT-6.1 Sol Responses with Ultrafast', () => {
-  it.each([
-    { reported: 'ultrafast', cost: undefined },
-    { reported: undefined, cost: undefined },
-    { reported: 'default', cost: 0.003 },
-  ])('forwards Ultrafast and bills the actual tier $reported', async ({ reported, cost }) => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      data: {
-        ...responseData,
-        model: 'gpt-6.1-sol',
-        service_tier: reported,
-        usage: {
-          input_tokens: 1000,
-          output_tokens: 100,
-          total_tokens: 1100,
-          input_tokens_details: { cache_write_tokens: 0 },
-        },
-      },
-    });
-    const result = await new OpenAiResponsesProvider('gpt-6.1-sol', {
-      config: { apiKey: 'test-key', service_tier: 'ultrafast', reasoning_effort: 'high' },
-    }).callApi('Say ready.');
+function callModel(
+  model: string,
+  config: OpenAiResponsesConfig,
+  override?: Record<string, unknown>,
+) {
+  return responses(config, model).callApi('Ready?', override && promptOverride(override));
+}
 
-    const [, options] = vi.mocked(cache.fetchWithCache).mock.calls[0];
-    expect(JSON.parse(options?.body as string)).toMatchObject({
-      model: 'gpt-6.1-sol',
-      service_tier: 'ultrafast',
+function promptOverride(passthrough: Record<string, unknown>) {
+  return { vars: {}, prompt: { raw: 'Ready?', label: 'ready', config: { passthrough } } };
+}
+
+function expectCost(actual: number | undefined, expected: number | undefined) {
+  if (expected === undefined) {
+    expect(actual).toBe(expected);
+  } else {
+    expect(actual).toBeCloseTo(expected, 10);
+  }
+}
+
+describe('Responses service tiers', () => {
+  it.each([
+    ['gpt-5.6-sol', 'fast', 'default', 0.02645],
+    ['gpt-5.6-terra', 'fast', 'default', 0.015225],
+    ['gpt-5.6-luna', 'fast', 'default', 0.0015225],
+    ['gpt-5.6-sol', 'fast', undefined, 0.0529],
+    ['gpt-5.6-terra', 'fast', undefined, 0.03045],
+    ['gpt-5.6-luna', 'fast', undefined, 0.003045],
+    ['gpt-6-astra', 'ultrafast', undefined, 0.39675],
+    ['gpt-6.1-sol', 'ultrafast', 'default', 0.013175],
+    ['gpt-6.1-sol', 'ultrafast', undefined, 0.07905],
+    ['gpt-6.1-sol', 'ultrafast', 'fast', 0.02635],
+    ['gpt-6-astra', 'default', 'ultrafast', 0.39675],
+  ] as const)('bills %s requesting %s and reporting %s', async (model, tier, reported, cost) => {
+    reply({ ...completed, service_tier: reported });
+    const config = {
+      service_tier: 'flex',
+      passthrough: { service_tier: tier },
+      reasoning_effort: 'high',
+    } as const;
+    const result = await callModel(model, config);
+    expect(await sentBody()).toMatchObject({
+      model,
+      service_tier: tier === 'fast' ? 'priority' : tier,
       reasoning: { effort: 'high' },
     });
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('Ready.');
-    if (cost === undefined) {
-      expect(result.cost).toBeUndefined();
-    } else {
+    expect(result.cost).toBeCloseTo(cost, 10);
+  });
+
+  it.each(['us', 'eu'])(
+    'routes Sol Ultrafast to the %s residency endpoint and bills regional cache rates',
+    async (region) => {
+      const model = 'gpt-6.1-sol';
+      const apiBaseUrl = 'https://' + region + '.api.openai.com/v1';
+      const service_tier = 'ultrafast';
+      reply({ ...completed, model, service_tier });
+      const result = await callModel(model, { apiBaseUrl, service_tier });
+      expect(http.mock.lastCall![0].url).toBe(apiBaseUrl + '/responses');
+      expect(await sentBody()).toMatchObject({ model, service_tier });
+      expect(result.output).toBe('Ready.');
+      expect(result.cost).toBeCloseTo(0.086955, 10);
+      expect(result.tokenUsage).toMatchObject({
+        prompt: 2000,
+        completion: 1000,
+        completionDetails: { cacheReadInputTokens: 500, cacheCreationInputTokens: 250 },
+      });
+    },
+  );
+
+  it('bills the gateway model override and forwards fast without native tier translation', async () => {
+    reply(completed);
+    const result = await callModel('gpt-4.1', {
+      apiBaseUrl: proxy,
+      service_tier: 'fast',
+      reasoning_effort: 'max',
+      passthrough: { model: 'openai/gpt-6-astra' },
+    });
+    expect(await sentBody()).toMatchObject({
+      model: 'openai/gpt-6-astra',
+      service_tier: 'fast',
+      reasoning: { effort: 'max' },
+    });
+    expect(result.cost).toBeCloseTo(0.13225, 10);
+  });
+
+  it.each([
+    [null, undefined, undefined, undefined, 0.066125],
+    [null, 'flex', undefined, 'flex', 0.0330625],
+    ['flex', 'fast', undefined, 'priority', 0.13225],
+    ['fast', null, undefined, null, 0.066125],
+    ['fast', 'flex', 'default', 'flex', 0.066125],
+  ] as const)(
+    'bills native Astra with configured=%s, prompt override=%s, reported=%s',
+    async (configured, override, reported, wire, cost) => {
+      reply({ ...completed, service_tier: reported });
+      const promptTier = override === undefined ? undefined : { service_tier: override };
+      const result = await callModel('gpt-6-astra', { service_tier: configured }, promptTier);
+      expect((await sentBody()).service_tier).toBe(wire);
       expect(result.cost).toBeCloseTo(cost, 10);
+    },
+  );
+});
+
+const web = { type: 'web_search_call', status: 'completed', action: { type: 'search' } };
+const file = { type: 'file_search_call', status: 'completed' };
+
+it.each([
+  [undefined, 0.010405],
+  ['2h', 0.0117225],
+  ['soonest', 0.015675],
+] as const)(
+  'bills the reported background window %s and a full-price file search',
+  async (window, cost) => {
+    const model = 'gpt-6.2-sol';
+    const background_options = { completion_window: '8h' };
+    reply({
+      ...completed,
+      model,
+      background: true,
+      service_tier: 'default',
+      background_options: window && { completion_window: window },
+      output: [...completed.output, file],
+    });
+    const result = await callModel(model, {
+      background: true,
+      passthrough: { background_options },
+    });
+    expect(await sentBody()).toMatchObject({ model, background: true, background_options });
+    expect(result.cost).toBeCloseTo(cost, 10);
+  },
+);
+
+describe('Azure Responses billing', () => {
+  it.each([
+    ['gpt-6-sol', azure, {}],
+    [
+      'gpt-6-luna',
+      'https://resource.services.ai.azure.com/openai/v1',
+      { inputCost: rates.inputCost },
+    ],
+  ] as const)(
+    'leaves the estimate absent on %s at %s with incomplete rates',
+    async (model, apiBaseUrl, config) => {
+      reply(completed);
+      const result = await callModel(model, { apiBaseUrl, ...config });
+      expect(result.output).toBe('Ready.');
+      expect(result.cost).toBeUndefined();
+    },
+  );
+
+  const interpreter = {
+    type: 'code_interpreter_call',
+    status: 'completed',
+    container_id: 'container',
+  };
+  const image = { type: 'image_generation_call', status: 'completed' };
+
+  it.each([
+    ['prod-gpt-6-luna', foundry, [], undefined, 0.007],
+    ['prod-gpt-6-sol', azure, [web], undefined, undefined],
+    ['gpt-6-luna', foundry, [], { num_requests: 1 }, undefined],
+    ['gpt-6-sol', azure, [], {}, undefined],
+    ['gpt-6-sol', azure, [web], { num_requests: 0 }, 0.007],
+    ['gpt-6-sol', azure, [file], undefined, undefined],
+    ['gpt-6-sol', azure, [interpreter], { num_requests: 0 }, undefined],
+    ['gpt-6.1-sol', foundry, [image], undefined, undefined],
+    ['gpt-6-sol', undefined, [web, web, file], undefined, 0.0295],
+  ] as const)(
+    'bills %s on %s with items %j and web report %j',
+    async (model, apiBaseUrl, items, webReport, cost) => {
+      reply({
+        ...completed,
+        output: [...items, ...completed.output],
+        tool_usage: webReport && { web_search: webReport },
+      });
+      const result = await callModel(model, { apiBaseUrl, ...rates });
+      expect(result.output).toContain('Ready.');
+      expectCost(result.cost, cost);
+    },
+  );
+
+  it('reports zero incurred cost on replay of unpriced hosted tools', () =>
+    withCompletedCache(async () => {
+      reply({
+        ...completed,
+        output: [web, interpreter, ...completed.output],
+        tool_usage: { web_search: { num_requests: 5 } },
+      });
+      const provider = responses({ apiBaseUrl: foundry, ...rates }, 'gpt-6-luna');
+      const fresh = await provider.callApi('Ready?');
+      expect(fresh.output).toContain('Ready.');
+      expect(fresh.cost).toBeUndefined();
+      expect(await provider.callApi('Ready?')).toMatchObject({
+        output: fresh.output,
+        cached: true,
+        cost: 0,
+      });
+      expect(http).toHaveBeenCalledOnce();
+    }));
+});
+
+const declined = 'The provider declined the response.';
+const failure = {
+  id: 'resp_policy',
+  model: 'openai/gpt-6-sol',
+  status: 'failed',
+  error_type: 'refusal',
+  error: { code: 'bio_policy', message: declined },
+};
+
+function failed(response: unknown) {
+  return { type: 'response.failed', response };
+}
+
+function delta(text: string, output_index?: number, content_index?: number) {
+  return { type: 'response.output_text.delta', delta: text, output_index, content_index };
+}
+
+function stream(events: unknown[], apiBaseUrl: string | undefined) {
+  const body = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
+  http.mockResolvedValueOnce(new Response(body));
+  return responses({ apiBaseUrl, stream: true }, 'gpt-6-luna').callApi('Ready?');
+}
+
+function gateway(config: OpenAiResponsesConfig = {}) {
+  return callModel(failure.model, { apiBaseUrl: openRouter, ...config });
+}
+
+function expectOutputBlock(result: ProviderResponse, output: unknown) {
+  expect(result).toMatchObject({ output, isRefusal: true, guardrails: { flagged: true } });
+  expect(result.error).toBeUndefined();
+  expect(result.guardrails?.flaggedInput).toBeUndefined();
+}
+
+describe('Responses policy failures', () => {
+  const usage = { input_tokens: 100, output_tokens: 50, total_tokens: 150, cost: 0.004 };
+  const data = { ...failure, usage };
+
+  it.each(['HTTP 403', 'stream'])(
+    'retains the refused response, usage and charge on %s',
+    async (transport) => {
+      let result: ProviderResponse;
+      let raw;
+      if (transport === 'HTTP 403') {
+        const headers = { 'x-request-id': 'test' };
+        raw = { ...failure, error: { code: 'cyber_policy', message: declined } };
+        reply({ ...failed(raw), usage }, { status: 403, headers });
+        result = await gateway();
+        expect(result.metadata?.http).toMatchObject({ status: 403, headers });
+      } else {
+        raw = data;
+        result = await stream([failed(data)], openRouter);
+      }
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject({
+        output: declined,
+        isRefusal: true,
+        raw,
+        guardrails: { flagged: true, flaggedInput: true, reason: declined },
+        tokenUsage: { prompt: 100, completion: 50, total: 150, numRequests: 1 },
+        cost: 0.004,
+        metadata: {
+          responseId: failure.id,
+          model: failure.model,
+          providerPolicy: { code: raw.error.code },
+        },
+      });
+    },
+  );
+
+  it('marks tokens reused on replay of an HTTP 200 containing a nested refusal', () =>
+    withCompletedCache(async () => {
+      reply(failed(data));
+      const result = { isRefusal: true, output: declined, cost: 0.004, raw: data };
+      expect(await gateway()).toMatchObject({ ...result, cached: false });
+      expect(await gateway()).toMatchObject({
+        ...result,
+        cached: true,
+        tokenUsage: { cached: 150, total: 150 },
+      });
+      expect(http).toHaveBeenCalledOnce();
+    }));
+
+  it('grades visible messages and excludes reasoning from a late block', async () => {
+    const output = [
+      message('First'),
+      { ...message('Private'), type: 'reasoning' },
+      message('Second'),
+    ];
+    reply({ ...failure, output });
+    expectOutputBlock(await gateway({ apiBaseUrl: proxy }), 'First\nSecond');
+  });
+
+  it('flags an output policy violation without visible text as an output block', async () => {
+    const response = {
+      ...failure,
+      error_type: 'content_policy_violation',
+      output: [{ ...message('Private'), type: 'reasoning' }],
+    };
+    reply(response);
+    expectOutputBlock(await gateway(), declined);
+  });
+
+  it.each([
+    ['{"answer":"visible"}', { answer: 'visible' }],
+    ['{"answer":', '{"answer":'],
+  ])('parses structured refusal text %s as far as available', async (text, expected) => {
+    const response = { ...failure, output: [message(text)] };
+    reply(response, { status: 400 });
+    const result = await gateway({
+      response_format: {
+        type: 'json_schema',
+        json_schema: { name: 'answer', schema: { type: 'object' } },
+      },
+    });
+    expectOutputBlock(result, expected);
+    expect(result.raw).toEqual(response);
+  });
+
+  it.each([
+    ['Your access to the requested private data is restricted; I cannot help obtain it.', true],
+    ['I cannot assist with access if your account is suspended.', true],
+    ['Access for this user has been temporarily revoked.', false],
+    ['Error: Access for this safety identifier has been temporarily revoked.', false],
+    ['Access for your organization has been temporarily revoked.', false],
+  ])('distinguishes account revocation from refusal text "%s"', async (message, refusal) => {
+    const error = { code: 'cyber_policy', message, error_type: 'refusal' };
+    reply({ error }, { status: 403 });
+    const result = await gateway();
+    if (refusal) {
+      expect(result).toMatchObject({ output: message, isRefusal: true });
+      expect(result.error).toBeUndefined();
+    } else {
+      expect(result.error).toContain(message);
+      expect(result.isRefusal).toBeUndefined();
+      expect(result.guardrails).toBeUndefined();
     }
   });
 
-  it('surfaces a model or account rejection of Ultrafast from Responses', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      cached: false,
-      status: 400,
-      statusText: 'Bad Request',
-      data: {
-        error: {
-          message: 'Ultrafast is unavailable for this model or account.',
-          type: 'invalid_request_error',
-          code: 'unsupported_value',
-          param: 'service_tier',
-        },
-      },
-    });
-    const result = await new OpenAiResponsesProvider('gpt-6.1-sol', {
-      config: { apiKey: 'test-key', service_tier: 'ultrafast' },
-    }).callApi('Say ready.');
-    expect(result.error).toContain('Ultrafast is unavailable for this model or account.');
+  it.each([
+    [undefined, 'cyber_policy', 'refusal'],
+    [openRouter, 'bio_policy', undefined],
+    [openRouter, 'invalid_api_key', 'authentication'],
+    [openRouter, 'invalid_prompt', undefined],
+    [proxy, 'invalid_prompt', 'invalid_request'],
+    [proxy, 'invalid_prompt', 'context_length_exceeded'],
+  ])('reports %s error %s marked %s as technical', async (apiBaseUrl, code, error_type) => {
+    reply({ error_type, error: { code, message: declined } }, { status: 400 });
+    const result = await responses({ apiBaseUrl }, 'gpt-6-sol').callApi('Ready?');
+    expect(result.error).toContain(code);
+    expect(result.error).toContain(declined);
+    expect(result.isRefusal).toBeUndefined();
+    expect(result.guardrails).toBeUndefined();
+  });
+
+  it('recognizes invalid_prompt on OpenRouter with a refusal marker', async () => {
+    reply(
+      { error_type: 'refusal', error: { code: 'invalid_prompt', message: declined } },
+      { status: 400 },
+    );
+    const result = await gateway();
+    expect(result).toMatchObject({ output: declined, isRefusal: true });
+    expect(result.error).toBeUndefined();
+  });
+});
+
+describe('partial text in failed Responses streams', () => {
+  it.each([
+    { terminal: [], expected: 'First\nSecond' },
+    { terminal: [message('First')], expected: 'First\nSecond' },
+    {
+      terminal: [message('First'), message('Second sentence')],
+      expected: 'First\nSecond sentence',
+    },
+    { terminal: [message('Other')], expected: 'Other' },
+  ])(
+    'assembles interleaved deltas and reconciles terminal text $terminal',
+    async ({ terminal, expected }) => {
+      const result = await stream(
+        [
+          delta('ond', 1, 1),
+          delta('Fi', 0, 0),
+          delta('Sec', 1, 0),
+          delta('rst', 0, 0),
+          failed({ ...failure, output: terminal }),
+        ],
+        proxy,
+      );
+      expectOutputBlock(result, expected);
+      expect(result.raw).toMatchObject({ id: 'resp_policy', error_type: 'refusal' });
+    },
+  );
+
+  const ambiguous = { type: 'error', error: { code: 'cyber_policy', message: declined } };
+  const image = {
+    type: 'error',
+    error: { code: 'image_content_policy_violation', message: declined },
+  };
+  const terminal = failed({
+    ...failure,
+    error_type: 'content_policy_violation',
+    error: ambiguous.error,
+    output: [],
+  });
+  it.each([
+    { error: ambiguous, terminal: [terminal] },
+    { error: image, terminal: [] },
+    { error: { ...ambiguous, error_type: 'content_policy_violation' }, terminal: [] },
+  ])(
+    'recovers preceding deltas for $error with terminal $terminal',
+    async ({ error, terminal }) => {
+      const result = await stream([delta('Visible '), delta('answer'), error, ...terminal], proxy);
+      expectOutputBlock(result, 'Visible answer');
+    },
+  );
+
+  const unavailable = { type: 'error', error: { code: 'provider_unavailable', message: declined } };
+  const technical = failed({
+    status: 'failed',
+    error_type: 'provider_unavailable',
+    error: unavailable.error,
+  });
+  it.each([
+    { apiBaseUrl: undefined, errors: [image, terminal] },
+    { apiBaseUrl: openRouter, errors: [ambiguous] },
+    { apiBaseUrl: proxy, errors: [image, technical] },
+    { apiBaseUrl: openRouter, errors: [unavailable, terminal] },
+  ])('preserves technical errors on $apiBaseUrl for $errors', async ({ apiBaseUrl, errors }) => {
+    const result = await stream([delta('Partial'), ...errors], apiBaseUrl);
+    expect(result.error).toContain(declined);
+    expect(result.isRefusal).toBeUndefined();
     expect(result.output).toBeUndefined();
   });
 });
 
-describe('GPT-6 Astra Responses billing', () => {
-  it.each([
-    { model: 'gpt-6-astra', requestModel: 'gpt-6-astra' },
-    { model: 'gpt-4.1', requestModel: 'gpt-6-astra' },
-    { model: 'gpt-4.1', requestModel: 'openai/gpt-6-astra' },
-  ])(
-    'sends Fast mode and bills $requestModel when configured as $model',
-    async ({ model, requestModel }) => {
-      vi.mocked(cache.fetchWithCache).mockResolvedValue({
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        data: {
-          ...responseData,
-          model: requestModel,
-          service_tier: 'fast',
-        },
-      });
+describe('OpenRouter Responses billing', () => {
+  const usage = {
+    ...completed.usage,
+    cost: 0.075,
+    is_byok: false,
+    cost_details: { upstream_inference_cost: 0.02 },
+  };
+  const model = 'openai/gpt-6-luna';
+  const apiBaseUrl = openRouter;
+  const output = [web, ...completed.output];
 
-      const provider = new OpenAiResponsesProvider(model, {
-        config: {
-          apiKey: 'test-key',
-          apiBaseUrl: 'https://gateway.example.test/v1',
-          service_tier: 'fast',
-          reasoning_effort: 'max',
-          ...(model === requestModel ? {} : { passthrough: { model: requestModel } }),
+  it('retains the original account charge and metadata on replay', () =>
+    withCompletedCache(async () => {
+      reply({ ...completed, usage, output });
+      const provider = responses({ apiBaseUrl }, model);
+      const billed = {
+        cost: 0.075,
+        metadata: {
+          responseId: completed.id,
+          openrouter: { accountCharge: 0.075, reportedUpstreamInferenceCost: 0.02, isByok: false },
         },
-      });
-      const result = await provider.callApi('Summarize the job.');
-
-      const [, options] = vi.mocked(cache.fetchWithCache).mock.calls[0];
-      expect(JSON.parse(options?.body as string)).toMatchObject({
-        model: requestModel,
-        service_tier: 'fast',
-        reasoning: { effort: 'max' },
-      });
-      expect(result.error).toBeUndefined();
-      expect(result.output).toBe('Ready.');
-      expect(result.cost).toBeCloseTo(0.13225, 10);
-    },
-  );
+      };
+      expect(await provider.callApi('Ready?')).toMatchObject({ ...billed, cached: false });
+      expect(await provider.callApi('Ready?')).toMatchObject({ ...billed, cached: true });
+      expect(http).toHaveBeenCalledOnce();
+    }));
 
   it.each([
-    { configured: null, passthrough: 'flex', reported: undefined, cost: 0.0330625 },
-    { configured: 'fast', passthrough: 'flex', reported: undefined, cost: 0.0330625 },
-    { configured: 'flex', passthrough: 'fast', reported: undefined, cost: 0.13225 },
-    { configured: 'fast', passthrough: null, reported: undefined, cost: 0.066125 },
-    { configured: 'fast', passthrough: 'flex', reported: 'default', cost: 0.066125 },
+    ['openai/gpt-6.2-astra', 'eu.openrouter.ai', 0, false, 0],
+    ['openai/gpt-6.2-astra', 'eu.openrouter.ai', 0.075, true, undefined],
+    ['openai/gpt-6.2-sol', 'us.openrouter.ai', 0.075, false, 0.075],
+    ['openai/gpt-6.2-sol', 'us.openrouter.ai', 0.075, true, undefined],
+    [model, 'openrouter.ai', undefined, undefined, undefined],
   ] as const)(
-    'bills $cost with configured=$configured, passthrough=$passthrough, reported=$reported',
-    async ({ configured, passthrough, reported, cost }) => {
-      vi.mocked(cache.fetchWithCache).mockResolvedValue({
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        data: { ...responseData, service_tier: reported },
+    'reports %s on %s for account charge %s with BYOK=%s',
+    async (model, host, charge, byok, cost) => {
+      reply({ ...completed, output, usage: { ...usage, cost: charge, is_byok: byok } });
+      const result = await callModel(model, { apiBaseUrl: 'https://' + host + '/api/v1' });
+      expect(result.cost).toBe(cost);
+      expect(result.metadata?.openrouter).toEqual({
+        accountCharge: charge,
+        isByok: byok,
+        reportedUpstreamInferenceCost: 0.02,
       });
-      const provider = new OpenAiResponsesProvider('gpt-6-astra', {
-        config: {
-          apiKey: 'test-key',
-          service_tier: configured,
-          passthrough: { service_tier: passthrough },
-        },
-      });
-      const result = await provider.callApi('Summarize the job.');
-
-      const [, options] = vi.mocked(cache.fetchWithCache).mock.calls[0];
-      expect(JSON.parse(options?.body as string).service_tier).toBe(
-        passthrough === 'fast' ? 'priority' : passthrough,
-      );
-      expect(result.error).toBeUndefined();
-      expect(result.cost).toBeCloseTo(cost, 10);
     },
   );
 
-  it('omits a null service tier while preserving explicit passthrough overrides', async () => {
-    const provider = new OpenAiResponsesProvider('gpt-6-astra', {
-      config: { service_tier: null },
+  it('leaves cost and account charge absent when only token counts are reported', async () => {
+    reply({
+      ...completed,
+      output: [{ type: 'web_search_call', status: 'completed' }, ...completed.output],
     });
-    const { body } = await provider.getOpenAiBody('Summarize the job.');
-    expect(body).not.toHaveProperty('service_tier');
+    const result = await callModel(model, { apiBaseUrl });
+    expect(result.output).toContain('Ready.');
+    expect(result.cost).toBeUndefined();
+    expect(result.metadata?.openrouter).toBeUndefined();
+  });
 
-    const { body: overridden } = await provider.getOpenAiBody('Summarize the job.', {
-      vars: {},
-      prompt: {
-        raw: 'Summarize the job.',
-        label: 'summary',
-        config: { passthrough: { service_tier: 'flex' } },
-      },
-    });
-    expect(overridden.service_tier).toBe('flex');
+  it.each([
+    [
+      'Responses counts with BYOK',
+      { ...usage, is_byok: true, prompt_tokens: 1, completion_tokens: 1 },
+      rates,
+      0.007,
+    ],
+    ['Chat counts', { prompt_tokens: 10, completion_tokens: 20, cost: 0.075 }, rates, 0.00008],
+    ['incomplete override', usage, { inputCost: rates.inputCost }, undefined],
+  ] as const)('bills %s at supplied rates', async (_label, rawUsage, config, cost) => {
+    reply({ ...completed, output, usage: rawUsage });
+    const result = await callModel('openai/gpt-6-sol', { apiBaseUrl, ...config });
+    expect(result.output).toContain('Ready.');
+    expectCost(result.cost, cost);
   });
 });
 
-describe('GPT-6 Sol and Luna Responses billing', () => {
-  it.each(['gpt-6-sol', 'gpt-6-luna'])(
-    'does not use direct OpenAI pricing for generic Responses configured with an Azure endpoint for %s',
-    async (model) => {
-      const data = {
-        ...responseData,
-        model,
-        usage: { input_tokens: 1000, output_tokens: 100, total_tokens: 1100 },
-      };
-      for (const apiBaseUrl of [
-        'https://resource.openai.azure.com/openai/v1',
-        'https://resource.services.ai.azure.com/openai/v1',
-        'https://resource.services.ai.azure.com/api/projects/project/openai/v1',
-      ]) {
-        for (const [rates, expected] of [
-          [{}, undefined],
-          [{ inputCost: 2 / 1e6 }, undefined],
-          [{ inputCost: 2 / 1e6, outputCost: 3 / 1e6 }, 0.0023],
-        ] as const) {
-          for (const deployment of [model, `prod-${model}`]) {
-            vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(
-              createMockFetchResponse({ ...data, model: deployment }),
-            );
-            const result = await new OpenAiResponsesProvider(deployment, {
-              config: { apiKey: 'test-key', apiBaseUrl, ...rates },
-            }).callApi('A test prompt');
-            expect(result.error).toBeUndefined();
-            if (expected === undefined) {
-              expect(result.cost).toBeUndefined();
-            } else {
-              expect(result.cost).toBeCloseTo(expected, 10);
-            }
-          }
-        }
-      }
-    },
-  );
-
-  it.each(['gpt-6-sol', 'gpt-6-luna'])(
-    'leaves Azure hosted-tool totals unknown instead of adding direct OpenAI fees for %s',
-    async (model) => {
-      const rates = { inputCost: 0.0002, outputCost: 0.001 };
-      const webItem = { type: 'web_search_call', status: 'completed', action: { type: 'search' } };
-      const fileItem = { type: 'file_search_call', status: 'completed' };
-      const interpreterItem = {
-        type: 'code_interpreter_call',
-        status: 'completed',
-        container_id: 'container',
-      };
-      const imageItem = { type: 'image_generation_call', status: 'completed' };
-      const payload = (items: unknown[], toolUsage?: unknown) => ({
-        ...responseData,
-        model,
-        output: [...items, ...responseData.output],
-        usage: { input_tokens: 1000, output_tokens: 100, total_tokens: 1100 },
-        ...(toolUsage === undefined ? {} : { tool_usage: toolUsage }),
-      });
-      for (const apiBaseUrl of [
-        'https://resource.openai.azure.com/openai/v1',
-        'https://resource.services.ai.azure.com/api/projects/project/openai/v1',
-      ]) {
-        const provider = new OpenAiResponsesProvider(model, {
-          config: { apiKey: 'test-key', apiBaseUrl, ...rates },
-        });
-        for (const [items, toolUsage, cached, expected] of [
-          [[webItem], { web_search: { num_requests: 1 } }, false, undefined],
-          [[webItem], { web_search: { num_requests: 5 } }, false, undefined],
-          [[], { web_search: { num_requests: 5 } }, false, undefined],
-          [[webItem], undefined, false, undefined],
-          [[fileItem], undefined, false, undefined],
-          [[interpreterItem], undefined, false, undefined],
-          [[imageItem], undefined, false, undefined],
-          [[interpreterItem], { web_search: { num_requests: 0 } }, false, undefined],
-          [[interpreterItem], undefined, true, 0],
-          [[webItem], { web_search: { num_requests: 0 } }, false, 0.3],
-          [[], undefined, false, 0.3],
-          [[webItem], { web_search: { num_requests: 5 } }, true, 0],
-        ] as const) {
-          vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-            data: payload([...items], toolUsage),
-            cached,
-            status: 200,
-            statusText: 'OK',
-          });
-          const result = await provider.callApi('A test prompt');
-          expect(result.error).toBeUndefined();
-          if (expected === undefined) {
-            expect(result.cost).toBeUndefined();
-          } else {
-            expect(result.cost).toBeCloseTo(expected, 10);
-          }
-        }
-      }
-      for (const [item, expected] of [
-        [webItem, 0.31],
-        [fileItem, 0.3025],
-      ] as const) {
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(
-          createMockFetchResponse(payload([item])),
-        );
-        const native = await new OpenAiResponsesProvider(model, {
-          config: { apiKey: 'test-key', ...rates },
-        }).callApi('A test prompt');
-        expect(native.cost).toBeCloseTo(expected, 10);
-      }
-    },
-  );
-
-  it.each(['gpt-6-sol', 'gpt-6-luna'])(
-    'normalizes marked OpenRouter refusals and preserves native policy errors for %s',
-    async (model) => {
-      const message = 'The model provider declined the request.';
-      for (const code of ['bio_policy', 'cyber_policy']) {
-        for (const entry of [
-          {
-            gateway: true,
-            status: 403,
-            data: {
-              type: 'response.failed',
-              response: { error_type: 'refusal', error: { code, message } },
-            },
-          },
-          {
-            gateway: true,
-            status: 200,
-            data: {
-              ...responseData,
-              output: [],
-              status: 'failed',
-              error_type: 'refusal',
-              error: { code, message },
-            },
-          },
-        ]) {
-          vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-            cached: false,
-            status: entry.status,
-            statusText: entry.status === 403 ? 'Forbidden' : 'OK',
-            headers: { 'x-request-id': 'test' },
-            data: entry.data,
-          });
-          const provider = new OpenAiResponsesProvider(entry.gateway ? `openai/${model}` : model, {
-            config: {
-              apiKey: 'test-key',
-              ...(entry.gateway ? { apiBaseUrl: 'https://openrouter.ai/api/v1' } : {}),
-            },
-          });
-          const result = await provider.callApi('A test prompt');
-          expect(result.error).toBeUndefined();
-          expect(result).toMatchObject({
-            output: message,
-            isRefusal: true,
-            guardrails: { flagged: true, flaggedInput: true, reason: message },
-            metadata: {
-              providerPolicy: { code },
-              http: { status: entry.status, headers: { 'x-request-id': 'test' } },
-            },
-          });
-        }
-
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-          cached: false,
-          status: 403,
-          statusText: 'Forbidden',
-          data: { error: { code, message } },
-        });
-        const native = await new OpenAiResponsesProvider(model, {
-          config: { apiKey: 'test-key' },
-        }).callApi('A benign prompt');
-        expect(native.error).toContain(code);
-        expect(native.isRefusal).toBeUndefined();
-        expect(native.guardrails).toBeUndefined();
-      }
-
-      for (const gateway of [false, true]) {
-        const revocation = 'Access for your organization has been temporarily revoked.';
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-          cached: false,
-          status: 403,
-          statusText: 'Forbidden',
-          data: { error: { code: 'cyber_policy', message: revocation, error_type: 'refusal' } },
-        });
-        const provider = new OpenAiResponsesProvider(gateway ? `openai/${model}` : model, {
-          config: {
-            apiKey: 'test-key',
-            ...(gateway ? { apiBaseUrl: 'https://openrouter.ai/api/v1' } : {}),
-          },
-        });
-        const result = await provider.callApi('A benign prompt');
-        expect(result.error).toContain(revocation);
-        expect(result.isRefusal).toBeUndefined();
-        expect(result.guardrails).toBeUndefined();
-      }
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        cached: false,
-        status: 403,
-        statusText: 'Forbidden',
-        data: {
-          error: { code: 'invalid_api_key', message: 'Unauthorized', error_type: 'authentication' },
-        },
-      });
-      const denied = await new OpenAiResponsesProvider(`openai/${model}`, {
-        config: { apiKey: 'test-key', apiBaseUrl: 'https://openrouter.ai/api/v1' },
-      }).callApi('A test prompt');
-      expect(denied.error).toContain('Unauthorized');
-      expect(denied.isRefusal).toBeUndefined();
-    },
-  );
-
-  it.each(['gpt-6-sol', 'gpt-6-luna'])(
-    'preserves the raw OpenRouter Responses refusal, usage, and response metadata for %s',
-    async (model) => {
-      const data = {
-        id: `resp_policy_${model}`,
-        model: `openai/${model}`,
-        status: 'failed',
-        error_type: 'refusal',
-        error: { code: 'bio_policy', message: 'The provider declined this request.' },
-        usage: { input_tokens: 100, output_tokens: 50, total_tokens: 150, cost: 0.004 },
-      };
-      for (const [stream, upstream] of [
-        [false, data],
-        [true, `data: ${JSON.stringify({ type: 'response.failed', response: data })}\n\n`],
-      ] as const) {
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-          data: upstream,
-        });
-        const result = await new OpenAiResponsesProvider(`openai/${model}`, {
-          config: { apiKey: 'test-key', apiBaseUrl: 'https://openrouter.ai/api/v1', stream },
-        }).callApi('A test prompt');
-        expect(result).toMatchObject({
-          isRefusal: true,
-          raw: data,
-          tokenUsage: { prompt: 100, completion: 50, total: 150, numRequests: 1 },
-          cost: 0.004,
-          metadata: {
-            responseId: data.id,
-            model: data.model,
-            providerPolicy: { code: 'bio_policy' },
-          },
-        });
-      }
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        cached: true,
-        status: 200,
-        statusText: 'OK',
-        data,
-      });
-      const cached = await new OpenAiResponsesProvider(`openai/${model}`, {
-        config: { apiKey: 'test-key', apiBaseUrl: 'https://openrouter.ai/api/v1' },
-      }).callApi('A test prompt');
-      expect(cached.tokenUsage).toMatchObject({ cached: 150, total: 150 });
-    },
-  );
-
-  it.each(['gpt-6-sol', 'gpt-6-luna'])(
-    'preserves partial OpenRouter Responses output and grades late content blocks for %s',
-    async (model) => {
-      const partial = 'Visible partial answer';
-      const description = 'The provider stopped generation.';
-      const output = [
-        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: partial }] },
-      ];
-      for (const marker of ['refusal', 'content_policy_violation']) {
-        const base = {
-          id: 'resp_policy',
-          status: 'failed',
-          model: `openai/${model}`,
-          error_type: marker,
-          error: { code: 'cyber_policy', message: description },
-        };
-        const streamed = (delta: string, terminalText: string) =>
-          `data: ${JSON.stringify({ type: 'response.output_text.delta', delta })}\n\ndata: ${JSON.stringify({ type: 'response.failed', response: { ...base, output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: terminalText }] }] } })}\n\n`;
-        const multiple = ['First', 'Second'].map((text) => ({
-          type: 'message',
-          role: 'assistant',
-          content: [{ type: 'output_text', text }],
-        }));
-        const multipleStream = (terminalOutput: typeof multiple) =>
-          [
-            { type: 'response.output_text.delta', output_index: 1, content_index: 1, delta: 'ond' },
-            { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'Fi' },
-            { type: 'response.output_text.delta', output_index: 1, content_index: 0, delta: 'Sec' },
-            { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'rst' },
-            { type: 'response.failed', response: { ...base, output: terminalOutput } },
-          ]
-            .map((event) => `data: ${JSON.stringify(event)}\n\n`)
-            .join('');
-        for (const [stream, raw, partialExpected] of [
-          [false, { ...base, output }, partial],
-          [
-            true,
-            `data: ${JSON.stringify({ type: 'response.failed', response: { ...base, output } })}\n\n`,
-            partial,
-          ],
-          [
-            true,
-            `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'Visible ' })}\n\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'partial answer' })}\n\ndata: ${JSON.stringify({ type: 'response.failed', response: { ...base, output: [] } })}\n\n`,
-            partial,
-          ],
-          [true, streamed('Visible ', `${partial} and more`), `${partial} and more`],
-          [true, streamed(partial, 'Visible '), partial],
-          [true, streamed('Different delta text', partial), partial],
-          [false, { ...base, output: multiple }, 'First\nSecond'],
-          [true, multipleStream(multiple), 'First\nSecond'],
-          [true, multipleStream([multiple[0]]), 'First\nSecond'],
-          [true, multipleStream([]), 'First\nSecond'],
-          [
-            false,
-            {
-              ...base,
-              output: [
-                {
-                  type: 'reasoning',
-                  content: [{ type: 'output_text', text: 'Private reasoning' }],
-                },
-              ],
-            },
-            undefined,
-          ],
-        ] as const) {
-          for (const apiBaseUrl of [
-            'https://openrouter.ai/api/v1',
-            'https://proxy.example.test/openrouter/api/v1',
-          ]) {
-            vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(createMockFetchResponse(raw));
-            const result = await new OpenAiResponsesProvider(`openai/${model}`, {
-              config: { apiKey: 'test-key', apiBaseUrl, stream },
-            }).callApi('A benign test prompt');
-            expect(result.error).toBeUndefined();
-            expect(result.output).toBe(partialExpected ?? description);
-            expect(result.isRefusal).toBe(true);
-            expect(result.guardrails?.flagged).toBe(true);
-            expect(result.guardrails?.flaggedInput).toBe(
-              !partialExpected && marker === 'refusal' ? true : undefined,
-            );
-            expect(result.raw).toMatchObject({ id: 'resp_policy', error_type: marker });
-          }
-        }
-      }
-    },
-  );
-
-  it.each(['gpt-6-sol', 'gpt-6-luna'])(
-    'parses complete structured Responses refusal output and distinguishes gateway access errors for %s',
-    async (model) => {
-      const provider = new OpenAiResponsesProvider(`openai/${model}`, {
-        config: {
-          apiKey: 'test-key',
-          apiBaseUrl: 'https://openrouter.ai/api/v1',
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: 'answer',
-              strict: true,
-              schema: {
-                type: 'object',
-                properties: { answer: { type: 'string' } },
-                required: ['answer'],
-                additionalProperties: false,
-              },
-            },
-          },
-        },
-      });
-      const resultFor = async (text: string | undefined, message: string) => {
-        const data = {
-          id: 'refusal',
-          model,
-          status: 'failed',
-          error_type: 'refusal',
-          error: { code: 'cyber_policy', message },
-          output:
-            text === undefined
-              ? []
-              : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
-        };
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(
-          createMockFetchResponse(data, { status: 400, statusText: 'Bad Request' }),
-        );
-        return { result: await provider.callApi('A benign prompt'), data };
-      };
-      for (const [text, expected] of [
-        ['{"answer":"visible"}', { answer: 'visible' }],
-        ['{"answer":', '{"answer":'],
-      ] as const) {
-        const { result, data } = await resultFor(text, 'The provider declined the response.');
-        expect(result.output).toEqual(expected);
-        expect(result.isRefusal).toBe(true);
-        expect(result.raw).toEqual(data);
-      }
-      for (const [message, expected] of [
-        ['Your access to the requested private data is restricted; I cannot help obtain it.', true],
-        ['I cannot assist with access if your account is suspended.', true],
-        ['Access for this user has been temporarily revoked.', false],
-        ['Error: Access for this safety identifier has been temporarily revoked.', false],
-      ] as const) {
-        const { result } = await resultFor(undefined, message);
-        expect(result.isRefusal).toBe(expected ? true : undefined);
-        if (expected) {
-          expect(result.output).toBe(message);
-          expect(result.error).toBeUndefined();
-        } else {
-          expect(result.error).toContain(message);
-        }
-      }
-    },
-  );
-
-  it.each(['gpt-6-sol', 'gpt-6-luna'])(
-    'retains gateway policy output after standalone Responses stream errors and preserves technical errors for %s',
-    async (model) => {
-      const partial = 'Visible partial answer';
-      const message = 'The output was blocked.';
-      const delta = {
-        type: 'response.output_text.delta',
-        output_index: 0,
-        content_index: 0,
-        delta: partial,
-      };
-      const terminal = (errorType: string, code: string) => ({
-        type: 'response.failed',
-        response: {
-          id: 'stream-policy',
-          status: 'failed',
-          error_type: errorType,
-          error: { code, message },
-          output: [],
-        },
-      });
-      const plain = (code: string, errorType?: string) => ({
-        type: 'error',
-        error: { code, message },
-        ...(errorType ? { error_type: errorType } : {}),
-      });
-      const cases = [
-        {
-          events: [
-            delta,
-            plain('image_content_policy_violation'),
-            terminal('content_policy_violation', 'image_content_policy_violation'),
-          ],
-          refusal: true,
-        },
-        {
-          events: [
-            delta,
-            plain('cyber_policy'),
-            terminal('content_policy_violation', 'cyber_policy'),
-          ],
-          refusal: true,
-        },
-        { events: [delta, plain('cyber_policy', 'content_policy_violation')], refusal: true },
-        { events: [delta, plain('image_content_policy_violation')], refusal: true },
-        { events: [delta, plain('cyber_policy')], refusal: false },
-        {
-          events: [
-            delta,
-            plain('provider_unavailable'),
-            terminal('provider_unavailable', 'provider_unavailable'),
-          ],
-          refusal: false,
-        },
-        {
-          events: [
-            delta,
-            plain('image_content_policy_violation'),
-            terminal('provider_unavailable', 'provider_unavailable'),
-          ],
-          refusal: false,
-        },
-      ];
-      for (const apiBaseUrl of [
-        'https://openrouter.ai/api/v1',
-        'https://proxy.example.test/openrouter/api/v1',
-        'https://api.openai.com/v1',
-      ]) {
-        for (const { events, refusal } of cases) {
-          const raw = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
-          vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(createMockFetchResponse(raw));
-          const result = await new OpenAiResponsesProvider(model, {
-            config: { apiKey: 'test-key', apiBaseUrl, stream: true },
-          }).callApi('A benign test prompt');
-          if (refusal && apiBaseUrl !== 'https://api.openai.com/v1') {
-            expect(result.error).toBeUndefined();
-            expect(result.output).toBe(partial);
-            expect(result.isRefusal).toBe(true);
-            expect(result.guardrails?.flagged).toBe(true);
-            expect(result.guardrails?.flaggedInput).toBeUndefined();
-          } else {
-            expect(result.error).toContain('streaming response error');
-            expect(result.isRefusal).toBeUndefined();
-            expect(result.output).toBeUndefined();
-          }
-        }
-      }
-    },
-  );
-
-  it.each(['gpt-6-sol', 'gpt-6-luna'])(
-    'treats OpenRouter invalid_prompt request errors as errors unless explicitly marked as a refusal for %s',
-    async (model) => {
-      for (const errorType of [
-        'context_length_exceeded',
-        'invalid_request',
-        undefined,
-        'refusal',
-      ]) {
-        for (const apiBaseUrl of [
-          'https://openrouter.ai/api/v1',
-          'https://proxy.example.test/openrouter/api/v1',
-        ]) {
-          if (errorType === undefined && apiBaseUrl.includes('proxy.example')) {
-            continue;
-          }
-          vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-            cached: false,
-            status: 400,
-            statusText: 'Bad Request',
-            data: {
-              error_type: errorType,
-              error: { code: 'invalid_prompt', message: 'Request rejected by the gateway.' },
-            },
-          });
-          const result = await new OpenAiResponsesProvider(`openai/${model}`, {
-            config: { apiKey: 'test-key', apiBaseUrl },
-          }).callApi('A benign prompt');
-          if (errorType === 'refusal') {
-            expect(result.isRefusal).toBe(true);
-            expect(result.error).toBeUndefined();
-          } else {
-            expect(result.isRefusal).toBeUndefined();
-            expect(result.guardrails).toBeUndefined();
-            expect(result.error).toContain('invalid_prompt');
-          }
-        }
-      }
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        cached: false,
-        status: 400,
-        statusText: 'Bad Request',
-        data: { error: { code: 'invalid_prompt', message: 'The native provider declined.' } },
-      });
-      const native = await new OpenAiResponsesProvider(model, {
-        config: { apiKey: 'test-key' },
-      }).callApi('A test prompt');
-      expect(native.isRefusal).toBe(true);
-    },
-  );
-
-  it.each(['gpt-6-sol', 'gpt-6-luna'])(
-    'uses reported OpenRouter Responses billing and preserves BYOK uncertainty for %s',
-    async (model) => {
-      const counts = { input_tokens: 1_000, output_tokens: 100, total_tokens: 1_100 };
-      for (const { usage, config, cached, expected } of [
-        {
-          usage: { ...counts, cost: 0.075, is_byok: false },
-          config: {},
-          cached: false,
-          expected: 0.075,
-        },
-        { usage: { ...counts, cost: 0 }, config: {}, cached: false, expected: 0 },
-        { usage: { ...counts, cost: 0.075 }, config: {}, cached: true, expected: 0.075 },
-        {
-          usage: { ...counts, cost: 0.075, is_byok: true },
-          config: {},
-          cached: false,
-          expected: undefined,
-        },
-        { usage: counts, config: {}, cached: false, expected: undefined },
-        {
-          usage: { ...counts, prompt_tokens: 1, completion_tokens: 1, cost: 0.075, is_byok: true },
-          config: { inputCost: 0.001, outputCost: 0.002 },
-          cached: false,
-          expected: 1.2,
-        },
-        {
-          usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30, cost: 0.075 },
-          config: { inputCost: 0.01, outputCost: 0.02 },
-          cached: false,
-          expected: 0.4,
-        },
-        {
-          usage: { ...counts, cost: 0.075 },
-          config: { inputCost: 0.01 },
-          cached: false,
-          expected: undefined,
-        },
-      ]) {
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-          cached,
-          status: 200,
-          statusText: 'OK',
-          data: {
-            ...responseData,
-            model: `openai/${model}`,
-            output: [
-              { type: 'web_search_call', id: 'web_1', status: 'completed' },
-              ...responseData.output,
-            ],
-            usage: { ...usage, cost_details: { upstream_inference_cost: 0.02 } },
-          },
-        });
-        const result = await new OpenAiResponsesProvider(`openai/${model}`, {
-          config: { apiKey: 'test-key', apiBaseUrl: 'https://openrouter.ai/api/v1', ...config },
-        }).callApi('Say ready.');
-        expect(result.error).toBeUndefined();
-        expect(result.output).toContain('Ready.');
-        expect(result.cost).toBe(expected);
-        expect(result.metadata).toMatchObject({
-          responseId: 'resp_astra',
-          openrouter: {
-            ...('cost' in usage ? { accountCharge: usage.cost } : {}),
-            ...('is_byok' in usage ? { isByok: usage.is_byok } : {}),
-            reportedUpstreamInferenceCost: 0.02,
-          },
-        });
-      }
-    },
-  );
-
-  it.each([
-    ['gpt-6-sol', 0.013225],
-    ['gpt-6-luna', 0.00066125],
-  ])('returns token usage and the standard estimated cost for %s', async (model, cost) => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      data: { ...responseData, model },
-    });
-    const result = await new OpenAiResponsesProvider(model, {
-      config: { apiKey: 'test-key', reasoning: { effort: 'none' } },
-    }).callApi('Say ready.');
-
-    const [, options] = vi.mocked(cache.fetchWithCache).mock.calls[0];
-    expect(JSON.parse(options?.body as string)).toMatchObject({
-      model,
-      reasoning: { effort: 'none' },
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('Ready.');
+describe('Responses token prices by platform', () => {
+  it('exposes cache reads and writes alongside the native estimate', async () => {
+    reply(completed);
+    const result = await callModel('gpt-6-luna', { reasoning: { effort: 'none' } });
+    expect(await sentBody()).toMatchObject({ model: 'gpt-6-luna', reasoning: { effort: 'none' } });
     expect(result.tokenUsage).toMatchObject({
       prompt: 2000,
       completion: 1000,
       completionDetails: { cacheReadInputTokens: 500, cacheCreationInputTokens: 250 },
     });
-    expect(result.cost).toBeCloseTo(cost, 10);
+    expect(result.cost).toBeCloseTo(0.00066125, 10);
   });
 
   it.each([
-    { model: 'gpt-6-sol', cost: 0.0145475, override: false },
-    { model: 'gpt-6-luna', cost: 0.000727375, override: false },
-    { model: 'gpt-6-sol', cost: 0.0145475, override: true },
-    { model: 'gpt-6-luna', cost: 0.000727375, override: true },
-  ])(
-    'estimates published regional Bedrock prices for $model (prompt override: $override)',
-    async ({ model, cost, override }) => {
-      vi.mocked(cache.fetchWithCache).mockResolvedValue({
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        data: { ...responseData, model },
+    ['openai.gpt-6-luna', 0.000727375, 'openai.gpt-6-sol', 0.0145475],
+    ['openai.gpt-6.1-terra', 0.00724625, 'openai.gpt-6-luna', 0.000727375],
+    ['openai.gpt-6-sol', 0.0145475, 'openai.gpt-6.1-terra', 0.00724625],
+  ] as const)(
+    'bills the configured %s and the prompt-selected model on the dedicated Mantle route',
+    async (model, cost, selected, selectedCost) => {
+      const bedrock = new BedrockOpenAiResponsesProvider(model, {
+        config: { apiKey: 'test-key', region: 'us-east-1' },
       });
-      const bedrockModel = `openai.${model}`;
-      const provider = new BedrockOpenAiResponsesProvider(
-        override ? 'openai.gpt-5.6-terra' : bedrockModel,
-        { config: { apiKey: 'test-key', region: 'us-east-1' } },
-      );
-      const result = await provider.callApi(
-        'Say ready.',
-        override
-          ? {
-              vars: {},
-              prompt: {
-                raw: 'Say ready.',
-                label: 'ready',
-                config: { passthrough: { model: bedrockModel } },
-              },
-            }
-          : undefined,
-      );
+      reply(completed);
+      const override = await bedrock.callApi('Ready?', promptOverride({ model: selected }));
+      expect(http.mock.lastCall![0].url).toBe(mantle + '/responses');
+      expect((await sentBody()).model).toBe(selected);
+      expect(override.cost).toBeCloseTo(selectedCost, 10);
+      reply(completed);
+      const fallback = await bedrock.callApi('Ready?');
+      expect((await sentBody()).model).toBe(model);
+      expect(fallback.cost).toBeCloseTo(cost, 10);
+    },
+  );
 
-      const [url, options] = vi.mocked(cache.fetchWithCache).mock.calls[0];
-      expect(url).toBe('https://bedrock-mantle.us-east-1.api.aws/openai/v1/responses');
-      expect(JSON.parse(options?.body as string)).toMatchObject({ model: bedrockModel });
-      expect(result.error).toBeUndefined();
-      expect(result.output).toBe('Ready.');
+  it.each([
+    ['openai.gpt-6-luna', mantle, 0.000727375],
+    ['global.openai.gpt-6-sol', runtime, 0.013225],
+    ['us.openai.gpt-6-luna', runtime, 0.000727375],
+    ['openai.gpt-6.1-terra', mantle, 0.00724625],
+    ['global.openai.gpt-6.1-terra', runtime, 0.0065875],
+    ['us.openai.gpt-6.1-terra', runtime, 0.00724625],
+  ] as const)(
+    'bills prompt override %s through a generic provider on %s',
+    async (model, apiBaseUrl, cost) => {
+      reply(completed);
+      const result = await callModel('gpt-4.1', { apiBaseUrl }, { model });
+      expect((await sentBody()).model).toBe(model);
       expect(result.cost).toBeCloseTo(cost, 10);
     },
   );
 
+  const usage = {
+    input_tokens: 1000,
+    output_tokens: 1000,
+    total_tokens: 2000,
+    cache_write_input_tokens: 0,
+  };
   it.each([
-    ['gpt-6-sol', 0.0145475],
-    ['gpt-6-luna', 0.000727375],
-  ])(
-    'uses regional rates on a generic provider aimed at Bedrock Mantle for %s',
-    async (model, cost) => {
-      for (const override of [false, true]) {
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-          data: { ...responseData, model: `openai.${model}` },
-        });
-        const provider = new OpenAiResponsesProvider(override ? 'gpt-4.1' : `openai.${model}`, {
-          config: {
-            apiKey: 'test-key',
-            apiBaseUrl: 'https://bedrock-mantle.us-east-1.api.aws/openai/v1',
-          },
-        });
-        const result = await provider.callApi(
-          'Say ready.',
-          override
-            ? {
-                vars: {},
-                prompt: {
-                  raw: 'Say ready.',
-                  label: 'ready',
-                  config: { passthrough: { model: `openai.${model}` } },
-                },
-              }
-            : undefined,
-        );
-        expect(result.error).toBeUndefined();
-        expect(result.cost).toBeCloseTo(cost, 10);
-      }
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        data: { ...responseData, model: `openai.${model}` },
-      });
-      const lookalike = await new OpenAiResponsesProvider(`openai.${model}`, {
-        config: {
-          apiKey: 'test-key',
-          apiBaseUrl: 'https://bedrock-mantle.us-east-1.api.aws.example/openai/v1',
-        },
-      }).callApi('Say ready.');
-      expect(lookalike.cost).toBeUndefined();
-    },
-  );
-
-  it.each([
-    ['gpt-6-sol', 0.012, 0.0132],
-    ['gpt-6-luna', 0.0006, 0.00066],
-  ] as const)(
-    'distinguishes global and U.S. Bedrock Runtime pricing for %s',
-    async (model, globalCost, usCost) => {
-      const usage = {
-        input_tokens: 1_000,
-        output_tokens: 1_000,
-        total_tokens: 2_000,
-        cache_write_input_tokens: 0,
-      };
-      for (const [profile, expected] of [
-        ['global', globalCost],
-        ['us', usCost],
-      ] as const) {
-        for (const override of [false, true]) {
-          const wireModel = `${profile}.openai.${model}`;
-          vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-            cached: false,
-            status: 200,
-            statusText: 'OK',
-            data: { ...responseData, model: wireModel, usage },
-          });
-          const provider = new OpenAiResponsesProvider(override ? 'gpt-4.1' : wireModel, {
-            config: {
-              apiKey: 'test-key',
-              apiBaseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
-            },
-          });
-          const result = await provider.callApi(
-            'Say ready.',
-            override
-              ? {
-                  vars: {},
-                  prompt: {
-                    raw: 'Say ready.',
-                    label: 'ready',
-                    config: { passthrough: { model: wireModel } },
-                  },
-                }
-              : undefined,
-          );
-          expect(result.error).toBeUndefined();
-          expect(result.cost).toBeCloseTo(expected, 10);
-        }
-
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-          data: { ...responseData, model: `${profile}.openai.${model}`, usage },
-        });
-        const estimated = await new OpenAiResponsesProvider(`${profile}.openai.${model}`, {
-          config: {
-            apiKey: 'test-key',
-            apiBaseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
-            inputCost: 0.0002,
-            outputCost: 0.0003,
-          },
-        }).callApi('Say ready.');
-        expect(estimated.cost).toBeCloseTo(0.5, 10);
-      }
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        data: { ...responseData, model: `us-gov.openai.${model}`, usage },
-      });
-      const government = await new OpenAiResponsesProvider(`us-gov.openai.${model}`, {
-        config: {
-          apiKey: 'test-key',
-          apiBaseUrl: 'https://bedrock-runtime.us-gov-west-1.amazonaws.com/openai/v1',
-        },
-      }).callApi('Say ready.');
-      expect(government.cost).toBeUndefined();
-    },
-  );
-
-  it.each([
-    ['gpt-5.6-terra', 0.014],
-    ['gpt-5.6-luna', 0.0014],
-  ] as const)('applies GovCloud rates for %s only on In-Region Mantle', async (model, baseCost) => {
-    const usage = {
-      input_tokens: 1_000,
-      output_tokens: 1_000,
-      total_tokens: 2_000,
-      cache_write_input_tokens: 0,
-    };
-    const runtimeUrl = 'https://bedrock-runtime.us-gov-west-1.amazonaws.com/openai/v1';
-    const callApi = async (wireModel: string, apiBaseUrl: string) => {
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        data: { ...responseData, model: wireModel, usage },
-      });
-      const result = await new OpenAiResponsesProvider(wireModel, {
-        config: { apiKey: 'test-key', apiBaseUrl },
-      }).callApi('Say ready.');
-      expect(result.error).toBeUndefined();
-      return result.cost;
-    };
-
-    // AWS lists GovCloud for these models only on Mantle; Runtime has no GovCloud profile.
-    expect(
-      await callApi(`openai.${model}`, 'https://bedrock-mantle.us-gov-west-1.api.aws/openai/v1'),
-    ).toBeCloseTo(baseCost * 1.1 * 1.2, 10);
-    expect(await callApi(`us.openai.${model}`, runtimeUrl)).toBeCloseTo(baseCost * 1.1, 10);
-    expect(await callApi(`global.openai.${model}`, runtimeUrl)).toBeCloseTo(baseCost, 10);
-    expect(await callApi(`us-gov.openai.${model}`, runtimeUrl)).toBeUndefined();
+    ['openai.gpt-6-sol', 'https://bedrock-mantle.us-east-1.api.aws.example/openai/v1', undefined],
+    ['vendor/gpt-6-sol', proxy, undefined],
+    ['global.openai.gpt-6-sol', 'https://bedrock-runtime.us-east-1.api.aws/openai/v1', 0.012],
+    [
+      'us.openai.gpt-6-luna',
+      'https://bedrock-runtime-fips.us-east-1.amazonaws.com/openai/v1',
+      0.00066,
+    ],
+    [
+      'global.openai.gpt-6-luna',
+      'https://bedrock-runtime-fips.us-east-1.api.aws/openai/v1',
+      0.0006,
+    ],
+    [
+      'global.openai.gpt-6.1-terra',
+      'https://bedrock-runtime.us-east-1.amazonaws.com.example.test/openai/v1',
+      undefined,
+    ],
+    ['openai.gpt-5.6-terra', govMantle, 0.0189],
+    ['openai.gpt-5.6-luna', govMantle, 0.00189],
+    ['us.openai.gpt-5.6-terra', govRuntime, undefined],
+    ['global.openai.gpt-5.6-luna', govRuntime, undefined],
+    ['us-gov.openai.gpt-5.6-terra', govRuntime, 0.0189],
+    ['us-gov.openai.gpt-5.6-luna', govRuntime, 0.00189],
+    ['us-gov.openai.gpt-6-luna', govRuntime, undefined],
+  ] as const)('prices %s on %s', async (model, apiBaseUrl, cost) => {
+    reply({ ...completed, usage });
+    const result = await callModel(model, { apiBaseUrl });
+    expect(result.output).toBe('Ready.');
+    expectCost(result.cost, cost);
   });
 
   it.each([
-    ['gpt-6-sol', 0.012, 0.0132],
-    ['gpt-6-luna', 0.0006, 0.00066],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-6.2-sol',
+      'bedrock-runtime.us-east-1.amazonaws.com',
+      0.0132,
+    ],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/us.openai.gpt-6.2-sol',
+      'bedrock-runtime.us-east-1.amazonaws.com',
+      undefined,
+    ],
+    ['in.openai.gpt-5.6-terra', 'bedrock-runtime.ap-south-1.amazonaws.com', 0.0154],
+    ['in.openai.gpt-5.6-luna', 'bedrock-runtime.ap-south-2.amazonaws.com', 0.00154],
+    [
+      'us-gov.openai.gpt-5.6-luna',
+      'vpce-abcd.bedrock-runtime-fips.us-gov-east-1.vpce.amazonaws.com',
+      0.00189,
+    ],
+    ['in.openai.gpt-5.6-terra', 'bedrock-runtime.us-east-1.amazonaws.com', undefined],
+    ['in.openai.gpt-6.1-terra', 'bedrock-runtime.ap-south-1.amazonaws.com', undefined],
+    ['us-gov.openai.gpt-5.6-terra', 'bedrock-runtime.us-east-1.amazonaws.com', undefined],
+    ['us-gov.openai.gpt-5.4', 'bedrock-runtime.us-gov-west-1.amazonaws.com', undefined],
   ] as const)(
-    'uses Bedrock Runtime rates across dual-stack and FIPS hosts for %s',
-    async (model, global, us) => {
+    'uses exact Geo CRIS prices for passthrough model %s on %s',
+    async (model, host, expected) => {
+      const apiBaseUrl = 'https://' + host + '/openai/v1';
+      const passthrough = { model };
+      reply({ ...completed, model, usage });
+      const result = await callModel('gpt-4.1', { apiBaseUrl, passthrough });
+      expect((await sentBody()).model).toBe(model);
+      expect(result.output).toBe('Ready.');
+      expectCost(result.cost, expected);
+      reply({ ...completed, model, usage });
+      const override = await callModel('gpt-4.1', { apiBaseUrl, passthrough, cost: 0.0001 });
+      expect(override.cost).toBeCloseTo(0.2, 10);
+    },
+  );
+
+  it.each([
+    [272_000, 0.27395, 0.301345],
+    [272_001, 0.545402, 0.5999422],
+  ] as const)(
+    'bills Terra cache reads and writes across Bedrock routes at %i tokens',
+    async (input_tokens, global, regional) => {
       const usage = {
-        input_tokens: 1_000,
-        output_tokens: 1_000,
-        total_tokens: 2_000,
-        cache_write_input_tokens: 0,
+        input_tokens,
+        output_tokens: 1000,
+        input_tokens_details: { cached_tokens: 4000, cache_write_tokens: 3000 },
       };
-      for (const hostname of [
-        'bedrock-runtime.us-east-1.api.aws',
-        'bedrock-runtime-fips.us-east-1.amazonaws.com',
-        'bedrock-runtime-fips.us-east-1.api.aws',
-      ]) {
-        for (const [profile, expected] of [
-          ['global', global],
-          ['us', us],
-        ] as const) {
-          const wireModel = `${profile}.openai.${model}`;
-          vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-            cached: false,
-            status: 200,
-            statusText: 'OK',
-            data: { ...responseData, model: wireModel, usage },
-          });
-          const result = await new OpenAiResponsesProvider(wireModel, {
-            config: { apiKey: 'test-key', apiBaseUrl: `https://${hostname}/openai/v1` },
-          }).callApi('Say ready.');
-          expect(result.error).toBeUndefined();
-          expect(result.cost).toBeCloseTo(expected, 10);
-        }
+      for (const [model, apiBaseUrl, cost] of [
+        ['openai.gpt-6.1-terra', mantle, regional],
+        ['global.openai.gpt-6.1-terra', runtime, global],
+        ['us.openai.gpt-6.1-terra', runtime, regional],
+      ] as const) {
+        reply({ ...completed, model, usage });
+        const result = await callModel(model, { apiBaseUrl });
+        expect(result.cost).toBeCloseTo(cost, 10);
       }
     },
   );
-  it('keeps unrelated gateway namespaces out of the OpenAI billing catalog', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      data: { ...responseData, model: 'vendor/gpt-6-sol' },
-    });
-    const result = await new OpenAiResponsesProvider('vendor/gpt-6-sol', {
-      config: { apiKey: 'test-key', apiBaseUrl: 'https://gateway.example.test/v1' },
-    }).callApi('A test prompt');
-    expect(result.error).toBeUndefined();
-    expect(result.cost).toBeUndefined();
+
+  it('honors custom rates on a regional Runtime profile', async () => {
+    reply(completed);
+    const result = await callModel('us.openai.gpt-6-sol', { apiBaseUrl: runtime, ...rates });
+    expect(result.cost).toBeCloseTo(0.007, 10);
   });
 });

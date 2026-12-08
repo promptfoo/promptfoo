@@ -58,7 +58,11 @@ must also pass `pip check`.
 Docker tests use real containers and the example's original three CLI cases with
 deterministic generated-code fixtures. Incorrect generated code must also fail the
 real assertions. No model credentials are needed. Use WSL 2 rather than native
-Windows Python for the Docker example.
+Windows Python for the Docker example. Image pulls retry registry throttling with
+bounded backoff. If a public ECR pull encounters throttling and cannot complete,
+even if its final attempt times out, the runner pulls the same digest from Docker
+Hub and tags the successful image for the example. Pull failures without observed
+throttling, exhausted mirrors, and example failures still fail the job.
 
 The Python-provider profiles preserve both upgrade-from-old-dependencies testing
 on Python 3.10 and a fresh install at declared minimum versions on Python 3.14.
@@ -94,7 +98,7 @@ python3.10 .github/scripts/examples.py run langgraph
 python3.14 .github/scripts/examples.py run langgraph
 ```
 
-The three tests execute the real graph with deterministic model responses and cover
+The tests execute the real graph with deterministic model responses and cover
 structured summaries, Responses content blocks, and provider errors. They do not
 exercise the Promptfoo CLI or shared Python wrapper.
 
@@ -112,8 +116,9 @@ python3.12 .github/scripts/examples.py run openai-agents-otel
 Default profiles install only the example's SDK requirement. The minimum profile
 pins the declared SDK floor and its OpenAI 3.0 lower bound. The optional profile
 independently pins the SDK and all three documented OpenTelemetry 1.44 floors.
-Constructor/session tests run in a separate process from the helper tests, which
-stub SDK modules. The larger CLI harness lives in `scripts/tests/openai_agents`.
+The workspace and shell tests run in a separate process from the provider and
+tracing tests. Both suites use the installed SDK. The larger CLI harness lives in
+`scripts/tests/openai_agents`.
 
 The real SDK calls a loopback Responses fixture, then runs the actual tools,
 handoffs, SQLite conversation history, Unix-local workspace, and allowlisted skill
@@ -144,7 +149,7 @@ they are not run by this Python-only profile.
 
 ## Redteam LangChain
 
-The `redteam-langchain` profile runs the example's five provider unit tests on
+The `redteam-langchain` profile runs the example's provider unit tests on
 Python 3.10 and 3.14. It installs the declared requirements in a fresh environment
 and checks output parsing, token usage, and error handling with a stubbed chat
 model. These tests do not exercise the Node wrapper or hosted-model quality, so
@@ -184,6 +189,17 @@ The smoke itself continues to use `npm run local`, with bounded process cleanup 
 isolated environment/cache preparation. It can also be run directly with
 `python examples/eval-rag-full/tests/smoke_cli.py`. These profiles replace the
 standalone RAG workflow without changing its Python runtime split or assertions.
+
+## Image classification
+
+The `image-classification` profile installs Pillow and runs the offline
+Fashion MNIST generator tests on Python 3.11 and 3.14. It checks CSV/JPEG output,
+sampling, and IDX validation without Node or model credentials:
+
+```bash
+python3.11 .github/scripts/examples.py run image-classification
+python3.14 .github/scripts/examples.py run image-classification
+```
 
 ## E2B
 

@@ -5,10 +5,9 @@ import process from 'process';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { globSync } from 'glob';
+import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
-import { readAssertions } from '../../assertions/index';
 import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
@@ -18,6 +17,7 @@ import { readPrompts } from '../../prompts/index';
 import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
 import telemetry from '../../telemetry';
 import {
+  type Assertion,
   type CommandLineOptions,
   CommandLineOptionsSchema,
   EvaluateOptionsSchema,
@@ -35,7 +35,7 @@ import {
   UnifiedConfigSchema,
 } from '../../types/index';
 import { isApiProvider } from '../../types/providers';
-import { maybeLoadFromExternalFile, pathExists } from '../../util/file';
+import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
@@ -666,7 +666,7 @@ async function prepareCombinedConfig(
     (config) => typeof config.prompts === 'string' || Array.isArray(config.prompts),
   );
 
-  let prompts: UnifiedConfig['prompts'] = configsAreStringOrArray ? [] : {};
+  const promptLabels = configsAreStringOrArray ? undefined : new Map<string, string>();
   const promptBasePaths = new Map<string | Prompt, string>();
 
   const resolveConfigPath = (basePath: string, reference: string): string => {
@@ -677,7 +677,7 @@ async function prepareCombinedConfig(
       return reference;
     }
     const prefix = reference.startsWith('file://') ? 'file://' : '';
-    return prefix + path.resolve(basePath, reference.slice(prefix.length));
+    return prefix + path.resolve(basePath, localFilePath(reference));
   };
 
   const resolveNestedFileReferences = (basePath: string, value: unknown): unknown => {
@@ -756,28 +756,21 @@ async function prepareCombinedConfig(
     };
   };
 
-  const seenPrompts = new Set<string | Prompt>();
-  const addSeenPrompt = (prompt: string | Prompt, basePath: string) => {
+  const addPrompt = (basePath: string, source: string | Prompt) => {
+    const prompt = makeAbsolute(basePath, source);
     if (!promptBasePaths.has(prompt)) {
       promptBasePaths.set(prompt, basePath);
     }
-    if (typeof prompt === 'string') {
-      seenPrompts.add(prompt);
-    } else if (typeof prompt === 'object' && prompt.id) {
-      seenPrompts.add(prompt);
-    } else if (PromptSchema.safeParse(prompt).success) {
-      seenPrompts.add(prompt);
-    } else {
+    if (typeof prompt !== 'string' && !prompt.id && !PromptSchema.safeParse(prompt).success) {
       throw new Error('Invalid prompt object');
     }
   };
   configSources.forEach(({ config, basePath }) => {
     if (typeof config.prompts === 'string') {
-      invariant(Array.isArray(prompts), 'Cannot mix string and map-type prompts');
-      const absolutePrompt = makeAbsolute(basePath, config.prompts);
-      addSeenPrompt(absolutePrompt, basePath);
+      invariant(!promptLabels, 'Cannot mix string and map-type prompts');
+      addPrompt(basePath, config.prompts);
     } else if (Array.isArray(config.prompts)) {
-      invariant(Array.isArray(prompts), 'Cannot mix configs with map and array-type prompts');
+      invariant(!promptLabels, 'Cannot mix configs with map and array-type prompts');
       config.prompts.forEach((prompt) => {
         invariant(
           typeof prompt === 'string' ||
@@ -785,31 +778,23 @@ async function prepareCombinedConfig(
               (typeof prompt.raw === 'string' || typeof prompt.label === 'string')),
           `Invalid prompt: ${JSON.stringify(prompt)}. Prompts must be either a string or an object with a 'raw' or 'label' string property.`,
         );
-        addSeenPrompt(makeAbsolute(basePath, prompt as string | Prompt), basePath);
+        addPrompt(basePath, prompt as string | Prompt);
       });
     } else {
       // Object format such as { 'prompts/prompt1.txt': 'foo', 'prompts/prompt2.txt': 'bar' }
-      invariant(
-        typeof prompts === 'object' && !Array.isArray(prompts),
-        'Cannot mix configs with map and array-type prompts',
-      );
-      prompts = {
-        ...prompts,
-        ...Object.fromEntries(
-          Object.entries(config.prompts).map(([prompt, label]) => {
-            const absolutePrompt = prompt.startsWith('file://')
-              ? resolveConfigPath(basePath, prompt)
-              : prompt;
-            promptBasePaths.set(absolutePrompt, basePath);
-            return [absolutePrompt, label];
-          }),
-        ),
-      };
+      invariant(promptLabels, 'Cannot mix configs with map and array-type prompts');
+      for (const [prompt, label] of Object.entries(config.prompts)) {
+        const absolutePrompt = prompt.startsWith('file://')
+          ? resolveConfigPath(basePath, prompt)
+          : prompt;
+        promptBasePaths.set(absolutePrompt, basePath);
+        promptLabels.set(absolutePrompt, label);
+      }
     }
   });
-  if (Array.isArray(prompts)) {
-    prompts.push(...Array.from(seenPrompts));
-  }
+  const prompts = promptLabels
+    ? Object.fromEntries(promptLabels)
+    : Array.from(promptBasePaths.keys());
 
   let scenarios: UnifiedConfig['scenarios'];
   for (const { config, basePath } of configSources) {
@@ -921,6 +906,18 @@ async function prepareCombinedConfig(
   };
 }
 
+async function readAssertions(filePath: string): Promise<Assertion[]> {
+  try {
+    const assertions = loadYaml(await fsPromises.readFile(filePath, 'utf-8')) as Assertion[];
+    if (!Array.isArray(assertions) || assertions[0]?.type === undefined) {
+      throw new Error('Assertions file must be an array of assertion objects');
+    }
+    return assertions;
+  } catch (err) {
+    throw new Error(`Failed to read assertions from ${filePath}:\n${err}`);
+  }
+}
+
 /**
  * @param type - The type of configuration file. Incrementally implemented; currently supports `DatasetGeneration`.
  *  TODO(Optimization): Perform type-specific validation e.g. using Zod schemas for data model variants.
@@ -1011,25 +1008,15 @@ async function resolveLoadedConfig(
       throw new ConfigResolutionError('You must provide --model-outputs when using --assertions');
     }
     const modelOutputs = JSON.parse(
-      await fsPromises.readFile(path.join(process.cwd(), cmdObj.modelOutputs), 'utf8'),
+      await fsPromises.readFile(path.resolve(cmdObj.modelOutputs), 'utf8'),
     ) as string[] | { output: string; tags?: string[] }[];
     const assertions = await readAssertions(cmdObj.assertions);
     fileConfig.prompts = ['{{output}}'];
     fileConfig.providers = ['echo'];
-    fileConfig.tests = modelOutputs.map((output) => {
-      if (typeof output === 'string') {
-        return {
-          vars: {
-            output,
-          },
-          assert: assertions,
-        };
-      }
+    fileConfig.tests = modelOutputs.map((entry) => {
+      const { output, tags } = typeof entry === 'string' ? { output: entry } : entry;
       return {
-        vars: {
-          output: output.output,
-          ...(output.tags === undefined ? {} : { tags: output.tags.join(', ') }),
-        },
+        vars: { output, ...(tags === undefined ? {} : { tags: tags.join(', ') }) },
         assert: assertions,
       };
     });
@@ -1225,7 +1212,7 @@ async function resolveLoadedConfig(
 
   let parsedScenarios = config.scenarios;
   // Parse testCases for each scenario
-  if (parsedScenarios && (!Array.isArray(parsedScenarios) || parsedScenarios.length > 0)) {
+  if (parsedScenarios) {
     parsedScenarios = (await maybeLoadFromExternalFile(parsedScenarios)) as Scenario[];
     // Flatten the scenarios array in case glob patterns were used
     parsedScenarios = parsedScenarios.flat().map((scenario) =>

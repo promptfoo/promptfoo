@@ -13,12 +13,14 @@
  *
  * @see https://developers.cloudflare.com/ai-gateway/
  */
-import { getEnvString } from '../envars';
+import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import invariant from '../util/invariant';
 import { buildIsolatedAnthropicClientOptions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
+import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
+import { hasHeaderOverride } from './openai/index';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
 import type { EnvOverrides } from '../types/env';
@@ -30,9 +32,9 @@ import type { OpenAiCompletionOptions } from './openai/types';
 const CLOUDFLARE_GATEWAY_BASE_URL = 'https://gateway.ai.cloudflare.com/v1';
 
 /**
- * Configuration for Cloudflare AI Gateway providers
+ * Settings consumed by the gateway itself and never forwarded to the underlying provider
  */
-export interface CloudflareGatewayConfig extends OpenAiCompletionOptions {
+interface CloudflareGatewaySettings {
   /** Cloudflare account ID */
   accountId?: string;
   /** Environment variable name for account ID (default: CLOUDFLARE_ACCOUNT_ID) */
@@ -54,6 +56,13 @@ export interface CloudflareGatewayConfig extends OpenAiCompletionOptions {
   /** Azure OpenAI API version (default: 2024-12-01-preview) */
   apiVersion?: string;
 }
+
+/**
+ * Configuration for Cloudflare AI Gateway providers
+ */
+export interface CloudflareGatewayConfig
+  extends OpenAiCompletionOptions,
+    CloudflareGatewaySettings {}
 
 export interface CloudflareGatewayProviderOptions extends ProviderOptions {
   config?: CloudflareGatewayConfig;
@@ -96,13 +105,13 @@ const PROVIDER_CONFIGS: Record<string, GatewayProviderConfig> = {
  * Get a custom environment variable value safely
  */
 function getCustomEnvValue(envVarName: string, env?: EnvOverrides): string | undefined {
-  return env?.[envVarName] ?? getEnvString(envVarName);
+  return getProviderEnvString(env, envVarName) ?? getEnvString(envVarName);
 }
 
 /**
  * Get the Cloudflare account ID from config or environment
  */
-function getAccountId(config?: CloudflareGatewayConfig, env?: EnvOverrides): string {
+function getAccountId(config?: CloudflareGatewaySettings, env?: EnvOverrides): string {
   // Check explicit config value first
   if (config?.accountId) {
     return config.accountId;
@@ -118,7 +127,9 @@ function getAccountId(config?: CloudflareGatewayConfig, env?: EnvOverrides): str
   }
 
   const accountIdCandidate =
-    customValue ?? env?.CLOUDFLARE_ACCOUNT_ID ?? getEnvString('CLOUDFLARE_ACCOUNT_ID');
+    customValue ??
+    getProviderEnvString(env, 'CLOUDFLARE_ACCOUNT_ID') ??
+    getEnvString('CLOUDFLARE_ACCOUNT_ID');
 
   invariant(
     accountIdCandidate,
@@ -131,7 +142,7 @@ function getAccountId(config?: CloudflareGatewayConfig, env?: EnvOverrides): str
 /**
  * Get the Cloudflare AI Gateway ID from config or environment
  */
-function getGatewayId(config?: CloudflareGatewayConfig, env?: EnvOverrides): string {
+function getGatewayId(config?: CloudflareGatewaySettings, env?: EnvOverrides): string {
   // Check explicit config value first
   if (config?.gatewayId) {
     return config.gatewayId;
@@ -147,7 +158,9 @@ function getGatewayId(config?: CloudflareGatewayConfig, env?: EnvOverrides): str
   }
 
   const gatewayIdCandidate =
-    customValue ?? env?.CLOUDFLARE_GATEWAY_ID ?? getEnvString('CLOUDFLARE_GATEWAY_ID');
+    customValue ??
+    getProviderEnvString(env, 'CLOUDFLARE_GATEWAY_ID') ??
+    getEnvString('CLOUDFLARE_GATEWAY_ID');
 
   invariant(
     gatewayIdCandidate,
@@ -160,7 +173,7 @@ function getGatewayId(config?: CloudflareGatewayConfig, env?: EnvOverrides): str
 /**
  * Get the optional Cloudflare AI Gateway authentication token
  */
-function getCfAigToken(config?: CloudflareGatewayConfig, env?: EnvOverrides): string | undefined {
+function getCfAigToken(config?: CloudflareGatewaySettings, env?: EnvOverrides): string | undefined {
   // Check explicit config value first
   if (config?.cfAigToken) {
     return config.cfAigToken;
@@ -175,7 +188,7 @@ function getCfAigToken(config?: CloudflareGatewayConfig, env?: EnvOverrides): st
   }
 
   // Fall back to default environment variable
-  return env?.CF_AIG_TOKEN ?? getEnvString('CF_AIG_TOKEN');
+  return getProviderEnvString(env, 'CF_AIG_TOKEN') ?? getEnvString('CF_AIG_TOKEN');
 }
 
 /**
@@ -226,20 +239,9 @@ function buildGatewayUrl(
 /**
  * Extract Cloudflare-specific config keys that shouldn't be passed to the underlying provider
  */
-function getPassthroughConfig(
-  config?: CloudflareGatewayConfig,
-): Omit<
-  CloudflareGatewayConfig,
-  | 'accountId'
-  | 'accountIdEnvar'
-  | 'gatewayId'
-  | 'gatewayIdEnvar'
-  | 'cfAigToken'
-  | 'cfAigTokenEnvar'
-  | 'resourceName'
-  | 'deploymentName'
-  | 'apiVersion'
-> {
+function getPassthroughConfig<T extends CloudflareGatewaySettings>(
+  config?: T,
+): Omit<T, keyof CloudflareGatewaySettings> {
   const {
     accountId: _accountId,
     accountIdEnvar: _accountIdEnvar,
@@ -251,8 +253,23 @@ function getPassthroughConfig(
     deploymentName: _deploymentName,
     apiVersion: _apiVersion,
     ...passthrough
-  } = config || {};
+  } = config ?? ({} as T);
   return passthrough;
+}
+
+/**
+ * Prompt-level config replaces config.headers, which carries the gateway token and the Azure key,
+ * so layer prompt headers over the provider headers instead. A prompt header replaces a provider
+ * header of the same name in any letter case, as it does without prompt headers.
+ */
+function withProviderHeaders(
+  providerHeaders: Record<string, string> | undefined,
+  promptHeaders: Record<string, string> | undefined,
+): Record<string, string> {
+  const kept = Object.entries(providerHeaders ?? {}).filter(
+    ([name]) => !hasHeaderOverride(promptHeaders, name),
+  );
+  return { ...Object.fromEntries(kept), ...promptHeaders };
 }
 
 /**
@@ -301,12 +318,12 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
     // Azure doesn't use Bearer auth, so we set the key via header and skip apiKeyEnvar
     let apiKeyEnvar: string | undefined;
     if (underlyingProvider === 'azure-openai') {
-      const azureApiKey =
-        providerOptions.config?.apiKey ||
-        (providerOptions.env?.AZURE_OPENAI_API_KEY ?? getEnvString('AZURE_OPENAI_API_KEY'));
+      const azureApiKey = resolveProviderApiKey(providerOptions.config, providerOptions.env, [
+        'AZURE_OPENAI_API_KEY',
+      ]);
       invariant(
         azureApiKey,
-        'Azure OpenAI API key is required. Set the AZURE_OPENAI_API_KEY environment variable or add apiKey to the provider config.',
+        `Azure OpenAI API key is required. Set the ${providerOptions.config?.apiKeyEnvar || 'AZURE_OPENAI_API_KEY'} environment variable or add apiKey to the provider config.`,
       );
       headers['api-key'] = azureApiKey;
       // Don't set apiKeyEnvar - Azure uses api-key header, not Authorization Bearer
@@ -319,12 +336,25 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
       // For non-Azure providers, use standard Bearer auth
       apiKeyEnvar = providerOptions.config?.apiKeyEnvar || providerConfig?.apiKeyEnvar;
     }
+    // As on the openai: provider, useDefaultApiKey: false skips the default key variable,
+    // so BYOK requests carry no key.
+    if (providerOptions.config?.useDefaultApiKey === false && !providerOptions.config.apiKeyEnvar) {
+      apiKeyEnvar = undefined;
+    }
 
     const config: OpenAiCompletionOptions = {
       ...passthrough,
+      // apiHost takes precedence over apiBaseUrl and would bypass the gateway.
+      apiHost: undefined,
       apiKeyEnvar,
       apiBaseUrl: finalGatewayUrl,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
+      // Azure authenticates with the api-key header alone, so send no bearer key.
+      ...(underlyingProvider === 'azure-openai' && {
+        apiKey: undefined,
+        apiKeyRequired: false,
+        useDefaultApiKey: false,
+      }),
     };
 
     super(modelName, {
@@ -339,6 +369,16 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
       hasApiKey: !!providerOptions.config?.apiKey,
       hasCfAigToken: !!cfAigToken,
     });
+  }
+
+  override getOpenAiRequestHeaders(
+    customHeaders?: Record<string, string>,
+    config?: OpenAiCompletionOptions,
+  ): Record<string, string> {
+    return super.getOpenAiRequestHeaders(
+      withProviderHeaders(this.config.headers, customHeaders),
+      config,
+    );
   }
 
   id(): string {
@@ -364,37 +404,22 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
 }
 
 /**
- * Extract Anthropic-compatible options from the gateway config
- */
-function getAnthropicPassthroughConfig(config?: CloudflareGatewayConfig): AnthropicMessageOptions {
-  if (!config) {
-    return {};
-  }
-
-  const { apiKey, max_tokens, temperature, top_p, cost } = config;
-  const top_k = (config as Record<string, unknown>).top_k as number | undefined;
-
-  return {
-    ...(apiKey !== undefined && { apiKey }),
-    ...(max_tokens !== undefined && { max_tokens }),
-    ...(temperature !== undefined && { temperature }),
-    ...(top_p !== undefined && { top_p }),
-    ...(top_k !== undefined && { top_k }),
-    ...(cost !== undefined && { cost }),
-  };
-}
-
-/**
  * Cloudflare AI Gateway provider for Anthropic
  *
  * Routes requests to Anthropic through Cloudflare AI Gateway
  */
 export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvider {
-  constructor(modelName: string, providerOptions: CloudflareGatewayProviderOptions) {
+  // Claude Code subscription logins are for Anthropic's own API, not a third-party proxy.
+  static override readonly SUPPORTS_CLAUDE_CODE_OAUTH: boolean = false;
+
+  constructor(
+    modelName: string,
+    providerOptions: ProviderOptions<AnthropicMessageOptions & CloudflareGatewaySettings>,
+  ) {
     const accountId = getAccountId(providerOptions.config, providerOptions.env);
     const gatewayId = getGatewayId(providerOptions.config, providerOptions.env);
     const gatewayUrl = buildGatewayUrl(accountId, gatewayId, 'anthropic');
-    const passthrough = getAnthropicPassthroughConfig(providerOptions.config);
+    const passthrough = getPassthroughConfig(providerOptions.config);
 
     // Build headers, adding cf-aig-authorization if token is provided
     const cfAigToken = getCfAigToken(providerOptions.config, providerOptions.env);
@@ -429,6 +454,18 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
 
   protected override hasCustomHeaders(): boolean {
     return false;
+  }
+
+  protected override sanitizeRequestHeaders(
+    headers: Record<string, string>,
+  ): Record<string, string> {
+    return withProviderHeaders(this.config.headers, headers);
+  }
+
+  // Provider headers can carry cf-aig-authorization. Skip the response cache when any are
+  // set, including under an empty prompt-level `headers`, so they never enter a cache key.
+  protected override shouldCacheResponses(): boolean {
+    return super.shouldCacheResponses() && Object.keys(this.config.headers ?? {}).length === 0;
   }
 
   protected override allowsClaudeGenerationFallback(): boolean {
@@ -477,7 +514,7 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
  */
 export function createCloudflareGatewayProvider(
   providerPath: string,
-  options: CloudflareGatewayProviderOptions = {},
+  options: ProviderOptions = {},
 ): ApiProvider {
   // Parse: cloudflare-gateway:openai:gpt-4o
   const splits = providerPath.split(':');
