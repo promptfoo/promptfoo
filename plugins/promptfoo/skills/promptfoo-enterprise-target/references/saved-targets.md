@@ -52,7 +52,7 @@ and report the unexpected tool separately.
   },
   "stateful": false,
   "applicationDescription": {
-    "purpose": "Help shoppers track their orders.",
+    "purpose": "The order tracking assistant helps shoppers follow their purchases. A shopper can ask whether an order has shipped. The assistant checks the order and reports its current shipping status.",
     "hasAccessTo": "The current shopper's orders.",
     "doesNotHaveAccessTo": "Other shoppers' orders.",
     "userTypes": "Shoppers track their own orders. Staff can cancel orders.",

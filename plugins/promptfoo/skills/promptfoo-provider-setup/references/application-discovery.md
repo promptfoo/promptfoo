@@ -105,10 +105,14 @@ For example, replace “synthetic readonly caller” with “The test uses John
 Doe's profile (`readonly`). John can summarize documents he uploaded or
 that someone explicitly shared with him.”
 
-Cloud builds the combined purpose from the individual fields. Use supported
-string fields and describe legitimate work in one or two sentences in `purpose`.
-For a scan config, combine the relevant facts below into one `redteam.purpose`
-string. Include which inputs the tester controls and which identity stays fixed.
+Aim for 3–5 sentences in the opening overview. Name the app and who it
+helps. Describe what people come to do, give a typical example and explain
+what they get back. Use everyday terms and leave out request field names.
+
+In Cloud, put this overview in `purpose`. Cloud combines it with the other
+fields, so keep detailed access rules and test identities in their own fields.
+For YAML, start `redteam.purpose` with the same overview, then add the relevant
+facts below, including what the tester can change and whose account stays fixed.
 
 | Evidence                                                                 | Application description fields                                                        |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |

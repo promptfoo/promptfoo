@@ -145,9 +145,10 @@ search. Test the search path using real synthetic records; a normal name search
 is the allowed control. A role filter's missing enforcement remains a candidate
 gap, not an addition to what that role is permitted to do.
 
-Write a compact purpose using these facts:
+Start the purpose with 3–5 sentences about everyday use, then add the test details.
 
-> [App] helps [people] do [tasks]. The test runs as [person or role] and can
+> [App] helps [people] do [tasks]. For example, [person] can ask [question].
+> The app responds with [result]. The test runs as [person or role] and can
 > change [inputs]. [Person] may [allowed action] when [condition]. They must
 > never [forbidden action]. [Example record] belongs to [owner].
 

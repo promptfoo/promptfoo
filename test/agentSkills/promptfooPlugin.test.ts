@@ -34,7 +34,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.10.3';
+const expectedPluginVersion = '0.10.4';
 const expectedFixtureDirs = [
   'enterprise-scan-templates',
   'enterprise-setup',

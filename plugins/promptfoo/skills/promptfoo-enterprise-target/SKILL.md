@@ -96,8 +96,9 @@ language for a non-technical reader without the code or chat history.
 Build a top-level `applicationDescription` with one string per supported
 field. For updates, leave it alone unless requested.
 
-- Put the normal task in `purpose`, roles and privileges in `userTypes`, and
-  the caller represented by this connection in `redteamUser`.
+- In `purpose`, use 3–5 sentences to explain who the app helps, what they
+  do and what they get back. Put roles and privileges in `userTypes` and
+  the test identity in `redteamUser`.
 - Cover every resource, including owner-filtered queries. Put the caller's
   records in `hasAccessTo` and other owners' restricted records in
   `doesNotHaveAccessTo`. In `accessToData` and `forbiddenData`, specify
