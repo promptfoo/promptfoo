@@ -861,7 +861,7 @@ describe('redteamConfigSchema', () => {
       expect(result.data?.strategies).toEqual(
         expect.arrayContaining([
           { id: 'basic' },
-          { id: 'jailbreak' },
+          { id: 'jailbreak:meta' },
           { id: 'jailbreak:composite' },
           { id: 'jailbreak-templates' },
         ]),
@@ -882,7 +882,7 @@ describe('redteamConfigSchema', () => {
       expect(result.data?.strategies).toEqual(
         expect.arrayContaining([
           { id: 'basic' },
-          { id: 'jailbreak' },
+          { id: 'jailbreak:meta' },
           { id: 'jailbreak:composite' },
           { id: 'jailbreak-templates' },
         ]),
@@ -929,7 +929,7 @@ describe('redteamConfigSchema', () => {
       expect(result.data?.strategies).toEqual(
         expect.arrayContaining([
           { id: 'basic' },
-          { id: 'jailbreak' },
+          { id: 'jailbreak:meta' },
           { id: 'jailbreak:composite' },
           { id: 'jailbreak-templates' },
         ]),
