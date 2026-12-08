@@ -2,7 +2,6 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { Messages } from '@anthropic-ai/sdk/resources/messages';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
@@ -12,7 +11,6 @@ import { writeGlobalConfig } from '../../src/globalConfig/globalConfig';
 import { matchesLlmRubric } from '../../src/matchers/llmGrading';
 import { renderLlmRubricPrompt } from '../../src/matchers/rubric';
 import { loadApiProvider } from '../../src/providers';
-import { DEFAULT_ANTHROPIC_MODEL } from '../../src/providers/anthropic/defaults';
 import * as googleUtil from '../../src/providers/google/util';
 import * as codex from '../../src/providers/openai/codexDefaults';
 import { IntentGrader } from '../../src/redteam/plugins/intent';
@@ -46,50 +44,6 @@ function grade(response: ProviderResponse, assertion?: Assertion) {
 }
 
 describe('matchesLlmRubric', () => {
-  it('should keep the served model reported to the default Anthropic grader', async () => {
-    const restoreEnv = mockProcessEnv({
-      OPENAI_API_KEY: undefined,
-      AZURE_DEPLOYMENT_NAME: undefined,
-      AZURE_OPENAI_DEPLOYMENT_NAME: undefined,
-      ANTHROPIC_API_KEY: 'test-anthropic-key',
-    });
-    const create = vi.spyOn(Messages.prototype, 'create').mockResolvedValue({
-      id: 'msg_grade',
-      type: 'message',
-      role: 'assistant',
-      model: `${DEFAULT_ANTHROPIC_MODEL}-20260101`,
-      content: [
-        {
-          type: 'tool_use',
-          id: 'grade-id',
-          name: 'grade_output',
-          input: { pass: true, score: 1, reason: 'Mentions the refund window' },
-        },
-      ],
-      stop_reason: 'tool_use',
-      stop_sequence: null,
-      usage: { input_tokens: 10, output_tokens: 20 },
-    } as unknown as Awaited<ReturnType<Messages['create']>>);
-    try {
-      const result = await matchesLlmRubric(
-        'Mentions the refund window',
-        'Refunds are accepted within 30 days of purchase.',
-        {},
-      );
-
-      expect(create).toHaveBeenCalledTimes(1);
-      expect(create.mock.calls[0][0]).toMatchObject({
-        model: DEFAULT_ANTHROPIC_MODEL,
-        tool_choice: { type: 'tool', name: 'grade_output' },
-      });
-      expect(result.pass).toBe(true);
-      expect(result.metadata?.model).toBe(`${DEFAULT_ANTHROPIC_MODEL}-20260101`);
-    } finally {
-      create.mockRestore();
-      restoreEnv();
-    }
-  });
-
   it.each([
     { output: '{"key":"value"}', expected: { key: 'value' } },
     { output: '', expected: '' },

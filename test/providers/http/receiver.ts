@@ -11,8 +11,23 @@ import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import type { AddressInfo, Socket } from 'node:net';
 
-import { onTestFinished } from 'vitest';
-import { createTempDir, removeTempDir } from '../../util/utils';
+import { aroundEach, onTestFinished } from 'vitest';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+
+const loopback = '127.0.0.1';
+
+function bypassLoopback(hosts?: string) {
+  return hosts === '*' ? hosts : [hosts, loopback].filter(Boolean).join(',');
+}
+
+aroundEach((run) => {
+  const { NO_PROXY, no_proxy } = process.env;
+  const restoreEnv = mockProcessEnv({
+    NO_PROXY: bypassLoopback(NO_PROXY || no_proxy),
+    no_proxy: bypassLoopback(no_proxy || NO_PROXY),
+  });
+  return run().finally(restoreEnv);
+});
 
 type Received = {
   url: string;
@@ -46,7 +61,7 @@ export async function listen(server: Server, protocol = 'http') {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
   });
-  server.listen(0, '127.0.0.1');
+  server.listen(0, loopback);
   await once(server, 'listening');
   onTestFinished(async () => {
     // closeAllConnections omits sockets upgraded by CONNECT.
@@ -55,7 +70,7 @@ export async function listen(server: Server, protocol = 'http') {
     }
     await server[Symbol.asyncDispose]();
   });
-  return protocol + '://127.0.0.1:' + (server.address() as AddressInfo).port;
+  return `${protocol}://${loopback}:${(server.address() as AddressInfo).port}`;
 }
 
 export function configDirectory(files: Record<string, string | Buffer>) {
