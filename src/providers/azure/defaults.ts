@@ -690,32 +690,32 @@ export const AZURE_MODELS: AzureModelCost[] = [
   // =============================================================================
   // Microsoft Phi Models (via Azure AI Foundry)
   // =============================================================================
-  ...modelsWithCost(['Phi-4'], { input: 0.07 / 1000000, output: 0.14 / 1000000 }),
-  ...modelsWithCost(['Phi-4-reasoning'], { input: 0.07 / 1000000, output: 0.14 / 1000000 }),
-  ...modelsWithCost(['Phi-4-mini-reasoning'], { input: 0.035 / 1000000, output: 0.07 / 1000000 }),
-  ...modelsWithCost(['Phi-4-mini-instruct'], { input: 0.035 / 1000000, output: 0.07 / 1000000 }),
+  ...modelsWithCost(['Phi-4'], { input: 0.125 / 1000000, output: 0.5 / 1000000 }),
+  ...modelsWithCost(['Phi-4-reasoning'], { input: 0.125 / 1000000, output: 0.5 / 1000000 }),
+  ...modelsWithCost(['Phi-4-mini-reasoning'], { input: 0.075 / 1000000, output: 0.3 / 1000000 }),
+  ...modelsWithCost(['Phi-4-mini-instruct'], { input: 0.075 / 1000000, output: 0.3 / 1000000 }),
   ...modelsWithCost(['Phi-4-multimodal-instruct'], {
     input: 0.08 / 1000000,
     output: 0.32 / 1000000,
     audioInput: 4 / 1000000,
   }),
-  ...modelsWithCost(['Phi-3.5-MoE-instruct'], { input: 0.26 / 1000000, output: 0.52 / 1000000 }),
-  ...modelsWithCost(['Phi-3.5-mini-instruct'], { input: 0.026 / 1000000, output: 0.052 / 1000000 }),
+  ...modelsWithCost(['Phi-3.5-MoE-instruct'], { input: 0.16 / 1000000, output: 0.64 / 1000000 }),
+  ...modelsWithCost(['Phi-3.5-mini-instruct'], { input: 0.13 / 1000000, output: 0.52 / 1000000 }),
   ...modelsWithCost(['Phi-3.5-vision-instruct'], {
-    input: 0.026 / 1000000,
-    output: 0.052 / 1000000,
+    input: 0.13 / 1000000,
+    output: 0.52 / 1000000,
   }),
   ...modelsWithCost(['Phi-3-medium-128k-instruct'], {
-    input: 0.14 / 1000000,
-    output: 0.14 / 1000000,
+    input: 0.17 / 1000000,
+    output: 0.68 / 1000000,
   }),
   ...modelsWithCost(['Phi-3-small-128k-instruct'], {
-    input: 0.052 / 1000000,
-    output: 0.052 / 1000000,
+    input: 0.15 / 1000000,
+    output: 0.6 / 1000000,
   }),
   ...modelsWithCost(['Phi-3-mini-128k-instruct'], {
-    input: 0.026 / 1000000,
-    output: 0.026 / 1000000,
+    input: 0.13 / 1000000,
+    output: 0.52 / 1000000,
   }),
   // Phi-3 4K/8K context variants — same Global Standard rate as their 128K counterparts per the
   // Azure Retail Prices API (prices.azure.com).
