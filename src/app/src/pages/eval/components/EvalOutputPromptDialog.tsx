@@ -31,12 +31,13 @@ interface CodeDisplayProps {
   content: string;
   title?: string;
   onCopy: (text: string) => void;
-  copied: boolean;
+  copiedText?: string;
 }
 
-function CodeDisplay({ content, title, onCopy, copied }: CodeDisplayProps) {
+function CodeDisplay({ content, title, onCopy, copiedText }: CodeDisplayProps) {
   // Ensure content is a string - handles cases where providers return objects
   const safeContent = typeof content === 'string' ? content : JSON.stringify(content, null, 2);
+  const copied = copiedText === safeContent;
 
   // Improved code detection logic
   const isCode =
@@ -160,7 +161,7 @@ export default function EvalOutputPromptDialog({
   readOnly = false,
 }: EvalOutputPromptDialogProps) {
   const [activeTab, setActiveTab] = useState('prompt-output');
-  const [copiedFields, setCopiedFields] = useState<Record<string, boolean>>({});
+  const [copiedFields, setCopiedFields] = useState<Record<string, string | undefined>>({});
   const copyTimers = useRef<Map<string, ReturnType<typeof setTimeout>> | null>(null);
   const [expandedMetadata, setExpandedMetadata] = useState<ExpandedMetadataState>({});
   const [editMode, setEditMode] = useState(false);
@@ -228,7 +229,7 @@ export default function EvalOutputPromptDialog({
     if (!timers || timers !== copyTimers.current) {
       return;
     }
-    setCopiedFields((prev) => ({ ...prev, [key]: true }));
+    setCopiedFields((prev) => ({ ...prev, [key]: text }));
     // Keep the submitted prompt's confirmation until the prompt changes.
     if (key === 'prompt') {
       return;
@@ -237,7 +238,7 @@ export default function EvalOutputPromptDialog({
     clearTimeout(timers.get(key));
     const timer = setTimeout(() => {
       timers.delete(key);
-      setCopiedFields((prev) => ({ ...prev, [key]: false }));
+      setCopiedFields((prev) => ({ ...prev, [key]: undefined }));
     }, 2000);
     timers.set(key, timer);
   };
@@ -248,7 +249,7 @@ export default function EvalOutputPromptDialog({
       <CodeDisplay
         title={title}
         content={content}
-        copied={copiedFields[key]}
+        copiedText={copiedFields[key]}
         onCopy={(text) => copyFieldToClipboard(key, text)}
       />
     );
@@ -464,7 +465,7 @@ export default function EvalOutputPromptDialog({
             {hasMetadata && (
               <TabsContent value="metadata" className="mt-0">
                 <MetadataPanel
-                  isCopied={(key) => copiedFields[`metadata:${key}`]}
+                  isCopied={(key, text) => copiedFields[`metadata:${key}`] === text}
                   onCopy={(key, text) => copyFieldToClipboard(`metadata:${key}`, text)}
                   metadata={metadata}
                   expandedMetadata={expandedMetadata}

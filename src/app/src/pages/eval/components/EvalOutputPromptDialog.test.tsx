@@ -62,7 +62,7 @@ it.each([
   ['Modified User Input (Red Team)', { metadata: { redteamFinalPrompt: 'target input' } }],
 ] as const)('shows and copies %s without an answer', async (title, props) => {
   mockClipboard();
-  const { unmount } = renderWithProviders(drawer(props));
+  const { rerender, unmount } = renderWithProviders(drawer(props));
   expect(screen.getByRole('heading', { name: title })).toBeVisible();
   expect(screen.queryByRole('heading', { name: 'Original Output' })).not.toBeInTheDocument();
   const copy = button('Copy ' + title.toLowerCase());
@@ -70,6 +70,8 @@ it.each([
   await act(async () => copy.click());
   expect(navigator.clipboard.writeText).toHaveBeenCalledWith('target input');
   expect(copy.querySelector('.lucide-check')).toBeInTheDocument();
+  rerender(drawer({ providerPrompt: 'updated input' }));
+  expect(button('Copy actual prompt sent').querySelector('.lucide-copy')).toBeInTheDocument();
   unmount();
   // Let the closing sheet restore focus on the next frame.
   await timers.advanceByAsync(16);
@@ -99,7 +101,9 @@ it('restarts copy feedback only for the repeated field and ignores late writes a
   const user = userEvent.setup();
   const writeText = vi.fn().mockResolvedValue(undefined);
   mockClipboard({ writeText });
-  const { unmount } = renderWithProviders(drawer({ metadata: { city: 'Lima', country: 'Peru' } }));
+  const { rerender, unmount } = renderWithProviders(
+    drawer({ metadata: { city: 'Lima', country: 'Peru' } }),
+  );
   await user.click(tab('Metadata'));
   const city = button('Copy metadata value for city');
   const country = button('Copy metadata value for country');
@@ -117,6 +121,9 @@ it('restarts copy feedback only for the repeated field and ignores late writes a
   act(() => timers.advanceBy(1000));
   expect(city.querySelector('.lucide-copy')).toBeInTheDocument();
 
+  await act(async () => city.click());
+  rerender(drawer({ metadata: { city: 'Cusco', country: 'Peru' } }));
+  expect(city.querySelector('.lucide-copy')).toBeInTheDocument();
   const pending = deferred<void>();
   writeText.mockReturnValueOnce(pending.promise);
   act(() => country.click());

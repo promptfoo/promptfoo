@@ -20,7 +20,7 @@ export interface ExpandedMetadataState {
 interface MetadataPanelProps {
   metadata?: Record<string, unknown>;
   expandedMetadata: ExpandedMetadataState;
-  isCopied: (key: string) => boolean;
+  isCopied: (key: string, text: string) => boolean;
   onMetadataClick: (key: string) => void;
   onCopy: (key: string, text: string) => void;
   onApplyFilter: (field: string, value: string, operator?: 'equals' | 'contains') => void;
@@ -135,7 +135,7 @@ export function MetadataPanel({
                           className="p-1 text-muted-foreground/50 hover:text-muted-foreground transition-colors"
                           aria-label={`Copy metadata value for ${key}`}
                         >
-                          {isCopied(key) ? (
+                          {isCopied(key, stringValue) ? (
                             <Check className="size-4" />
                           ) : (
                             <Copy className="size-4" />
