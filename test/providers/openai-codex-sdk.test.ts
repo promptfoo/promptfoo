@@ -1,75 +1,58 @@
-import { execFileSync } from 'child_process';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { setImmediate } from 'timers/promises';
 
-import { afterEach, beforeEach, describe, expect, it, MockInstance, vi } from 'vitest';
-import { clearCache } from '../../src/cache';
+import { Codex } from '@openai/codex-sdk';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
-import { getDirectory, importModule, resolvePackageEntryPoint } from '../../src/esm';
+import * as esm from '../../src/esm';
 import logger from '../../src/logger';
 import { OpenAICodexSDKProvider } from '../../src/providers/openai/codex-sdk';
-import { CodexCliCompatibilityError } from '../../src/providers/openai/codexCliCompatibility';
+import * as compatibility from '../../src/providers/openai/codexCliCompatibility';
+import {
+  clearCodexDefaultProvidersForTesting,
+  hasCodexDefaultCredentials,
+} from '../../src/providers/openai/codexDefaults';
 import { providerRegistry } from '../../src/providers/providerRegistry';
-import { getTraceparent } from '../../src/tracing/genaiTracer';
-import { getPackageVersion } from '../../src/util/packageVersion';
-import { checkProviderApiKeys } from '../../src/util/provider';
+import * as genaiTracer from '../../src/tracing/genaiTracer';
 import { createDeferred, mockProcessEnv } from '../util/utils';
+import {
+  answer,
+  createCodexCli,
+  effectiveConfig,
+  flags,
+  holdCodexDestruction,
+} from './openai/codexFixture';
 
+import type { OpenAICodexSDKConfig } from '../../src/providers/openai/codex-sdk';
 import type { CallApiContextParams } from '../../src/types/index';
 
-const mockRun = vi.fn();
-const mockRunStreamed = vi.fn();
-const mockStartThread = vi.fn();
-const mockResumeThread = vi.fn();
-const mockCompatibilityPreflight = vi.hoisted(() => vi.fn());
+const mockCompatibilityPreflight = vi.fn<typeof compatibility.checkCodexCliCompatibility>();
 
-// Mock thread instance
-const mockThread = {
-  id: 'test-thread-123',
-  run: mockRun,
-  runStreamed: mockRunStreamed,
-};
+const { requests, reply, holdReply, install } = createCodexCli();
 
-// Mock Codex class
-const MockCodex = vi.fn().mockImplementation(function () {
-  return {
-    startThread: mockStartThread.mockReturnValue(mockThread),
-    resumeThread: mockResumeThread.mockReturnValue(mockThread),
-  };
-});
+const createProvider = (config: OpenAICodexSDKConfig = {}) =>
+  new OpenAICodexSDKProvider({ config });
 
-// Mock SDK module export
-const mockCodexSDK = {
-  __esModule: true,
-  Codex: MockCodex,
-  Thread: vi.fn(),
-};
+function promptContext(
+  config: Record<string, unknown> = {},
+  vars: Record<string, string> = {},
+): CallApiContextParams {
+  return { prompt: { raw: '{{request}}', label: 'conversation', config }, vars };
+}
 
-// Mock the ESM loader to return our mock SDK
-vi.mock('../../src/esm', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    importModule: vi.fn(),
-    resolvePackageEntryPoint: vi.fn(() => '@openai/codex-sdk'),
-  };
-});
+async function invoke(provider: OpenAICodexSDKProvider, context?: CallApiContextParams) {
+  const index = requests.length;
+  await expect(provider.callApi('Test prompt', context)).resolves.toMatchObject({
+    output: 'Response',
+  });
+  expect(requests[index]).toBeDefined();
+  return requests[index];
+}
 
-// Mock the SDK package (for type safety)
-vi.mock('@openai/codex-sdk', () => mockCodexSDK);
-vi.mock('../../src/util/packageVersion', () => ({ getPackageVersion: vi.fn() }));
-
-vi.mock('../../src/providers/openai/codexCliCompatibility', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/providers/openai/codexCliCompatibility')>()),
-  checkCodexCliCompatibility: mockCompatibilityPreflight,
-}));
-
-vi.mock('../../src/tracing/genaiTracer', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/tracing/genaiTracer')>()),
-  getTraceparent: vi.fn(),
-}));
-
-// Helper to create mock response matching real SDK format
 const createMockResponse = (
   finalResponse: string,
   usage?: {
@@ -98,267 +81,204 @@ const createMockResponse = (
   items,
 });
 
-function restoreEnvVar(name: 'OPENAI_API_KEY' | 'CODEX_API_KEY', value: string | undefined) {
-  if (value === undefined) {
-    mockProcessEnv({ [name]: undefined });
-  } else {
-    mockProcessEnv({ [name]: value });
-  }
-}
-
-const bundledCodexCli = path.resolve(process.cwd(), 'node_modules/@openai/codex/bin/codex.js');
-
 describe('bundled Codex model metadata', () => {
-  it.runIf(fs.existsSync(bundledCodexCli))(
-    'includes the supported Codex reasoning modes offline',
-    () => {
-      const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-codex-models-'));
-      try {
-        const output = execFileSync(
-          process.execPath,
-          [bundledCodexCli, 'debug', 'models', '--bundled'],
-          {
-            cwd: codexHome,
-            encoding: 'utf8',
-            env: { ...process.env, CODEX_HOME: codexHome, CODEX_API_KEY: '', OPENAI_API_KEY: '' },
-            maxBuffer: 10 * 1024 * 1024,
-          },
-        );
-        const catalog = JSON.parse(output) as {
-          models: Array<{ slug: string; supported_reasoning_levels: Array<{ effort: string }> }>;
-        };
-        const modelEfforts = (slug: string) =>
-          catalog.models
-            .find((model) => model.slug === slug)
-            ?.supported_reasoning_levels.map(({ effort }) => effort);
-        for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
-          expect(modelEfforts(model)).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
-        }
-        expect(modelEfforts('gpt-6-sol')).toEqual(expect.arrayContaining(['high', 'max', 'ultra']));
-        expect(modelEfforts('gpt-6-luna')).toEqual(expect.arrayContaining(['high', 'max']));
-        expect(modelEfforts('gpt-6-luna')).not.toContain('ultra');
-      } finally {
-        fs.rmSync(codexHome, { recursive: true, force: true });
+  it('includes the supported Codex reasoning modes offline', () => {
+    const bundledCodexCli = createRequire(import.meta.resolve('@openai/codex-sdk')).resolve(
+      '@openai/codex/bin/codex.js',
+    );
+    const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-codex-models-'));
+    try {
+      const output = execFileSync(
+        process.execPath,
+        [bundledCodexCli, 'debug', 'models', '--bundled'],
+        {
+          cwd: codexHome,
+          encoding: 'utf8',
+          env: { ...process.env, CODEX_HOME: codexHome, CODEX_API_KEY: '', OPENAI_API_KEY: '' },
+          maxBuffer: 10 * 1024 * 1024,
+        },
+      );
+      const catalog = JSON.parse(output) as {
+        models: Array<{ slug: string; supported_reasoning_levels: Array<{ effort: string }> }>;
+      };
+      const modelEfforts = (slug: string) =>
+        catalog.models
+          .find((model) => model.slug === slug)
+          ?.supported_reasoning_levels.map(({ effort }) => effort);
+      for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
+        expect(modelEfforts(model)).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
       }
-    },
-  );
+      expect(modelEfforts('gpt-6-sol')).toEqual(expect.arrayContaining(['high', 'max', 'ultra']));
+      expect(modelEfforts('gpt-6-luna')).toEqual(expect.arrayContaining(['high', 'max']));
+      expect(modelEfforts('gpt-6-luna')).not.toContain('ultra');
+    } finally {
+      fs.rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('OpenAICodexSDKProvider', () => {
-  let statSyncSpy: MockInstance;
-  let existsSyncSpy: MockInstance;
-  const mockImportModule = vi.mocked(importModule);
-  const mockResolvePackageEntryPoint = vi.mocked(resolvePackageEntryPoint);
-  const mockGetTraceparent = vi.mocked(getTraceparent);
   let originalBasePath: string | undefined;
-  let originalOpenAiApiKey: string | undefined;
-  let originalCodexApiKey: string | undefined;
+  let restoreEnv: () => void;
 
   beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(getPackageVersion).mockReturnValue('0.156.1');
     originalBasePath = cliState.basePath;
     cliState.basePath = undefined;
-    originalOpenAiApiKey = process.env.OPENAI_API_KEY;
-    originalCodexApiKey = process.env.CODEX_API_KEY;
-
-    // Reset mock implementations
-    MockCodex.mockImplementation(function () {
-      return {
-        startThread: mockStartThread.mockReturnValue(mockThread),
-        resumeThread: mockResumeThread.mockReturnValue(mockThread),
-      };
-    });
-    mockStartThread.mockReturnValue(mockThread);
-    mockResumeThread.mockReturnValue(mockThread);
-
-    // Mock importModule to return our mock SDK
-    mockImportModule.mockResolvedValue(mockCodexSDK);
-    mockResolvePackageEntryPoint.mockReset();
-    mockResolvePackageEntryPoint.mockReturnValue('@openai/codex-sdk');
-    mockGetTraceparent.mockReturnValue(undefined);
-    mockCompatibilityPreflight.mockReset();
-    mockCompatibilityPreflight.mockResolvedValue(undefined);
-
-    // Default mocks
-    statSyncSpy = vi.spyOn(fs, 'statSync').mockReturnValue({
-      isDirectory: () => true,
-    } as fs.Stats);
-    existsSyncSpy = vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+    restoreEnv = mockProcessEnv({ OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined });
+    install();
+    vi.spyOn(compatibility, 'checkCodexCliCompatibility').mockImplementation(
+      mockCompatibilityPreflight,
+    );
   });
 
   afterEach(async () => {
-    await providerRegistry.shutdownAll();
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-    cliState.basePath = originalBasePath;
-    restoreEnvVar('OPENAI_API_KEY', originalOpenAiApiKey);
-    restoreEnvVar('CODEX_API_KEY', originalCodexApiKey);
-    await clearCache();
+    try {
+      await providerRegistry.shutdownAll();
+    } finally {
+      vi.restoreAllMocks();
+      vi.resetAllMocks();
+      cliState.basePath = originalBasePath;
+      restoreEnv();
+    }
   });
 
-  it.each(['0.156.0', '0.166.0-beta.1', '0.170.0', '1.0.0', 'invalid', null])(
-    'rejects incompatible SDK %s before importing it',
-    async (version) => {
-      vi.mocked(getPackageVersion).mockReturnValue(version);
-      const provider = new OpenAICodexSDKProvider({ config: { apiKey: 'test-key' } });
-      const response = await provider.callApi('test');
-      expect(response.error).toContain('requires @openai/codex-sdk@>=0.156.1 <0.170.0');
-      expect(response.error).toContain(
-        'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.170.0"',
+  it('loads the config-local SDK before the cwd SDK, then the installed package', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-packages-'));
+    const imported = path.join(dir, 'sdk-imported');
+    function install(subdir: string, version: string | null) {
+      const root = path.join(dir, subdir);
+      const pkg = path.join(root, 'node_modules', '@openai', 'codex-sdk');
+      const dist = path.join(pkg, 'dist');
+      fs.mkdirSync(dist, { recursive: true });
+      fs.writeFileSync(
+        path.join(pkg, 'package.json'),
+        JSON.stringify({ name: '@openai/codex-sdk', version, exports: './dist/main.mjs' }),
       );
-      expect(importModule).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([false, true])('honors inherit_process_env=%s for file defaults', (inheritProcessEnv) => {
-    const provider = new OpenAICodexSDKProvider({ config: {} });
-    cliState.withEnvFileOverrides({ PATH: 'file-path', PROMPTFOO_REVIEW_ENV_PROBE: 'file' }, () => {
-      const env = (provider as any).prepareEnvironment({ inherit_process_env: inheritProcessEnv });
-      expect(env.PATH).toBe('file-path');
-      expect(env.PROMPTFOO_REVIEW_ENV_PROBE).toBe(inheritProcessEnv ? 'file' : undefined);
-      const explicit = (provider as any).prepareEnvironment({
-        inherit_process_env: inheritProcessEnv,
-        cli_env: { PROMPTFOO_REVIEW_ENV_PROBE: 'explicit' },
-      });
-      expect(explicit.PROMPTFOO_REVIEW_ENV_PROBE).toBe('explicit');
-    });
+      fs.writeFileSync(
+        path.join(dist, 'main.mjs'),
+        `import fs from 'node:fs';
+        fs.writeFileSync(${JSON.stringify(imported)}, 'loaded');
+        export class Codex {
+          startThread() { return this; }
+          run() { return { items: [], finalResponse: "${subdir}" }; }
+        }`,
+      );
+      if (subdir === 'malformed') {
+        fs.writeFileSync(path.join(dist, 'package.json'), '{');
+      }
+      return root;
+    }
+    const call = () => createProvider({ skip_git_repo_check: true }).callApi('test');
+    const available = () => hasCodexDefaultCredentials({ CODEX_API_KEY: 'key' });
+    const cwd = vi.spyOn(process, 'cwd');
+    try {
+      cwd.mockReturnValue(install('cwd', '0.156.1'));
+      for (const version of [
+        '0.154.0',
+        '0.156.0',
+        '0.166.0-beta.1',
+        '0.173.0',
+        '1.0.0',
+        'invalid',
+        null,
+      ]) {
+        cliState.basePath = install('config-' + version, version);
+        expect(available()).toBe(false);
+        const { error } = await call();
+        expect(error).toContain(
+          'requires @openai/codex-sdk@>=0.156.1 <0.173.0 (found ' + (version ?? 'unknown') + ')',
+        );
+        expect(error).toContain('npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.173.0"');
+      }
+      expect(fs.existsSync(imported)).toBe(false);
+      cliState.basePath = install('malformed', '0.156.1');
+      expect(available()).toBe(false);
+      fs.writeFileSync(path.join(dir, 'auth.json'), '{"ok":true}');
+      for (const version of [
+        '0.157.0',
+        '0.165.0',
+        '0.166.0',
+        '0.169.1',
+        '0.170.0',
+        '0.171.0',
+        '0.172.0',
+      ]) {
+        const name = 'supported-' + version;
+        cliState.basePath = install(name, version);
+        expect(hasCodexDefaultCredentials({ CODEX_HOME: dir })).toBe(true);
+        await expect(call()).resolves.toMatchObject({ output: name });
+      }
+      cliState.basePath = dir;
+      await expect(call()).resolves.toMatchObject({ output: 'cwd' });
+      cwd.mockReturnValue(dir);
+      await expect(call()).resolves.toMatchObject({ output: 'Response' });
+    } finally {
+      clearCodexDefaultProvidersForTesting();
+      cwd.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  describe('constructor', () => {
-    it('should initialize with default config', () => {
-      const provider = new OpenAICodexSDKProvider();
-
-      expect(provider.config).toEqual({});
-      expect(provider.id()).toBe('openai:codex-sdk');
-    });
-
-    it('should initialize with custom config', () => {
+  describe('configuration', () => {
+    it('accepts scheduler and linked target metadata in strict provider config', () => {
       const config = {
-        apiKey: 'test-key',
-        model: 'gpt-5.2',
-        working_dir: '/test/dir',
+        maxRetries: 5,
+        linkedTargetId: 'promptfoo://provider/12345678-1234-1234-1234-123456789abc',
       };
-
-      const provider = new OpenAICodexSDKProvider({ config });
-
-      expect(provider.config).toEqual(config);
-      expect(provider.apiKey).toBe('test-key');
+      expect(createProvider(config).config).toMatchObject(config);
     });
 
-    it('should accept maxRetries for scheduler-managed rate limit retries', () => {
-      const provider = new OpenAICodexSDKProvider({ config: { maxRetries: 5 } });
-
-      expect(provider.config.maxRetries).toBe(5);
-    });
-
-    it('should accept promptfoo cloud linkedTargetId metadata', () => {
-      const provider = new OpenAICodexSDKProvider({
-        config: {
-          linkedTargetId: 'promptfoo://provider/12345678-1234-1234-1234-123456789abc',
-        },
-      });
-
-      expect(provider.config.linkedTargetId).toBe(
-        'promptfoo://provider/12345678-1234-1234-1234-123456789abc',
-      );
-    });
-
-    it('should use custom id when provided', () => {
-      const provider = new OpenAICodexSDKProvider({ id: 'custom-provider-id' });
-
-      expect(provider.id()).toBe('custom-provider-id');
-    });
-
-    it('should warn about an unknown model', () => {
-      const model = 'unknown-model';
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-
-      new OpenAICodexSDKProvider({ config: { model } });
-
-      expect(warnSpy).toHaveBeenCalledWith(`Using unknown model for OpenAI Codex SDK: ${model}`);
-
-      warnSpy.mockRestore();
-    });
-
-    it('should not warn about known OpenAI models', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-5.2' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-5.4-mini' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-5.5' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-5.5-pro' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-5.6-sol' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-6-astra' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-6.1-sol' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-6.1-terra' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-6.2-astra' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-6.2-sol' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-6-sol' } });
-      new OpenAICodexSDKProvider({ config: { model: 'gpt-6-luna' } });
-
-      expect(warnSpy).not.toHaveBeenCalled();
-
-      warnSpy.mockRestore();
+    it('uses the configured provider id or the registry default', () => {
+      expect(new OpenAICodexSDKProvider().id()).toBe('openai:codex-sdk');
+      expect(new OpenAICodexSDKProvider({ id: 'custom' }).id()).toBe('custom');
     });
 
     it.each([
-      'gpt-5-codex',
-      'gpt-5.1-codex',
-      'gpt-5.1-codex-max',
-      'gpt-5.1-codex-mini',
-      'gpt-5.2-codex',
-    ])('does not advertise retired Codex model %s', (model) => {
-      expect(OpenAICodexSDKProvider.OPENAI_MODELS).not.toContain(model);
+      ['unknown-model', 'OpenAI'],
+      ['gpt-5-codex', undefined],
+      ['gpt-5.1-codex', undefined],
+      ['gpt-5.1-codex-max', undefined],
+      ['gpt-5.1-codex-mini', undefined],
+      ['gpt-5.2-codex', undefined],
+    ])('warns for an unknown or retired model %s', (model, model_provider) => {
+      const warn = vi.spyOn(logger, 'warn');
+      createProvider({ model, model_provider });
+      expect(warn).toHaveBeenCalledWith('Using unknown model for OpenAI Codex SDK: ' + model);
     });
 
-    it('should not warn about provider-specific model ids when routing through a custom model_provider', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-
-      // Amazon Bedrock model ids live in a different namespace than OpenAI's allowlist.
-      new OpenAICodexSDKProvider({
-        config: { model: 'openai.gpt-5.5', model_provider: 'amazon-bedrock' },
-      });
-      for (const model of ['openai.gpt-5.6-sol', 'openai.gpt-5.6-terra', 'openai.gpt-5.6-luna']) {
-        new OpenAICodexSDKProvider({ config: { model, model_provider: 'amazon-bedrock' } });
+    it('accepts the advertised OpenAI models without warnings', () => {
+      const warn = vi.spyOn(logger, 'warn');
+      for (const model of [
+        'gpt-5.2',
+        'gpt-5.3-codex',
+        'gpt-5.3-codex-spark',
+        'gpt-5.4',
+        'gpt-5.4-mini',
+        'gpt-5.4-pro',
+        'gpt-5.5',
+        'gpt-5.5-pro',
+        'gpt-5.6-sol',
+        'gpt-5.6-terra',
+        'gpt-5.6-luna',
+        'gpt-6.1-sol',
+        'gpt-6.1-terra',
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
+        'gpt-6-astra',
+        'gpt-6-sol',
+        'gpt-6-luna',
+      ]) {
+        createProvider({ model });
       }
-      // Same when the provider is supplied through raw cli_config.
-      new OpenAICodexSDKProvider({
-        config: { model: 'openai.gpt-5.4', cli_config: { model_provider: 'amazon-bedrock' } },
-      });
-
-      expect(warnSpy).not.toHaveBeenCalled();
-
-      warnSpy.mockRestore();
+      expect(warn).not.toHaveBeenCalled();
     });
 
-    it('should still warn about unknown models when model_provider is openai', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-
-      new OpenAICodexSDKProvider({
-        config: { model: 'unknown-model', model_provider: 'openai' },
-      });
-
-      expect(warnSpy).toHaveBeenCalledWith(
-        'Using unknown model for OpenAI Codex SDK: unknown-model',
-      );
-
-      warnSpy.mockRestore();
-    });
-
-    it('should treat model_provider case-insensitively (OpenAI is not a custom provider)', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-
-      // `OpenAI` normalizes to the default provider, so an unknown model still warns.
-      new OpenAICodexSDKProvider({
-        config: { model: 'unknown-model', model_provider: 'OpenAI' },
-      });
-
-      expect(warnSpy).toHaveBeenCalledWith(
-        'Using unknown model for OpenAI Codex SDK: unknown-model',
-      );
-
-      warnSpy.mockRestore();
+    it('allows custom model names when the backend is set through the provider or raw CLI config', () => {
+      const warn = vi.spyOn(logger, 'warn');
+      const backend = { model_provider: 'amazon-bedrock' };
+      createProvider({ model: 'openai.gpt-5.5', ...backend });
+      createProvider({ model: 'openai.gpt-5.4', cli_config: backend });
+      expect(warn).not.toHaveBeenCalled();
     });
 
     it('should reject malformed provider config', () => {
@@ -385,9 +305,24 @@ describe('OpenAICodexSDKProvider', () => {
   });
 
   describe('callApi', () => {
+    const mockRun = vi.fn();
+    const mockRunStreamed = vi.fn();
+    const mockStartThread = vi.fn();
+
+    beforeEach(() => {
+      const thread = { id: 'test-thread-123', run: mockRun, runStreamed: mockRunStreamed };
+      mockStartThread.mockReturnValue(thread);
+      class Codex {
+        startThread = mockStartThread;
+        resumeThread() {
+          return thread;
+        }
+      }
+      vi.spyOn(esm, 'importModule').mockResolvedValue({ Codex });
+    });
+
     describe('basic functionality', () => {
-      it('runs a simple prompt with SDK 0.166.0', async () => {
-        vi.mocked(getPackageVersion).mockReturnValue('0.166.0');
+      it('should successfully call API with simple prompt', async () => {
         mockRun.mockResolvedValue(
           createMockResponse('Test response', {
             input_tokens: 10,
@@ -671,116 +606,6 @@ describe('OpenAICodexSDKProvider', () => {
         expect(result.error).toContain('Retries will not help');
       });
 
-      it('should ignore non-provider prompt config keys merged from test options', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt', {
-          prompt: {
-            raw: 'Test prompt',
-            label: 'Test prompt',
-            config: {
-              timeout: 1000,
-              transform: 'output',
-              storeOutputAs: 'result',
-            },
-          },
-          vars: {},
-        } as any);
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Response');
-        expect(mockRun).toHaveBeenCalledWith('Test prompt', {});
-      });
-
-      it('should allow SDK-managed auth when API key is missing', async () => {
-        mockProcessEnv({ OPENAI_API_KEY: undefined });
-        mockProcessEnv({ CODEX_API_KEY: undefined });
-        mockRun.mockResolvedValue(createMockResponse('Login-backed response'));
-
-        const provider = new OpenAICodexSDKProvider();
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('Login-backed response');
-        expect(MockCodex).toHaveBeenCalledTimes(1);
-
-        const codexOptions = MockCodex.mock.calls[0][0];
-        expect(codexOptions.apiKey).toBeUndefined();
-        expect(codexOptions.env.OPENAI_API_KEY).toBeUndefined();
-        expect(codexOptions.env.CODEX_API_KEY).toBeUndefined();
-      });
-
-      it('should skip missing API key preflight for SDK-managed auth', () => {
-        mockProcessEnv({ OPENAI_API_KEY: undefined });
-        mockProcessEnv({ CODEX_API_KEY: undefined });
-
-        const provider = new OpenAICodexSDKProvider();
-        const result = checkProviderApiKeys([provider]);
-
-        expect(result.size).toBe(0);
-      });
-
-      it('should fall back to process.cwd() when resolving the SDK from an external config base path', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const externalConfigBasePath = path.resolve('/tmp/external-config');
-        cliState.basePath = externalConfigBasePath;
-        mockResolvePackageEntryPoint.mockImplementation((packageName, basePath) => {
-          if (basePath === externalConfigBasePath) {
-            return null;
-          }
-          return packageName === '@openai/codex-sdk' ? '@openai/codex-sdk' : null;
-        });
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(mockResolvePackageEntryPoint).toHaveBeenNthCalledWith(
-          1,
-          '@openai/codex-sdk',
-          externalConfigBasePath,
-        );
-        expect(mockResolvePackageEntryPoint).toHaveBeenNthCalledWith(
-          2,
-          '@openai/codex-sdk',
-          process.cwd(),
-        );
-      });
-
-      it('should fall back to the promptfoo package root when cliState.basePath and cwd do not contain the SDK', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        cliState.basePath = '/tmp/external-config';
-        const packageRoot = path.resolve(getDirectory(), '..');
-        const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue('/tmp/eval-run');
-
-        mockResolvePackageEntryPoint.mockImplementation((packageName, basePath) => {
-          if (packageName !== '@openai/codex-sdk') {
-            return null;
-          }
-          if (basePath === packageRoot) {
-            return '@openai/codex-sdk';
-          }
-          return null;
-        });
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(mockResolvePackageEntryPoint).toHaveBeenCalledWith('@openai/codex-sdk', packageRoot);
-
-        cwdSpy.mockRestore();
-      });
-
       it('should infer skillCalls from Codex command traces', async () => {
         mockRun.mockResolvedValue(
           createMockResponse('CERULEAN-FALCON-SKILL', undefined, [
@@ -856,8 +681,7 @@ describe('OpenAICodexSDKProvider', () => {
       });
 
       it('should infer skillCalls from absolute .agents paths under working_dir', async () => {
-        existsSyncSpy.mockReturnValue(false);
-        const workingDir = path.join(path.parse(process.cwd()).root, 'tmp', 'codex-repo');
+        const workingDir = process.cwd();
         const skillPath = path.join(workingDir, '.agents', 'skills', 'token-skill', 'SKILL.md');
 
         mockRun.mockResolvedValue(
@@ -1153,841 +977,6 @@ describe('OpenAICodexSDKProvider', () => {
       });
     });
 
-    describe('working directory management', () => {
-      it('should use custom working_dir when provided', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { working_dir: '/custom/dir' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        expect(statSyncSpy).toHaveBeenCalledWith('/custom/dir');
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: '/custom/dir',
-          skipGitRepoCheck: false,
-        });
-      });
-
-      it('should resolve relative working_dir from cliState.basePath', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        cliState.basePath = '/test/basePath';
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { working_dir: './workspace' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        const resolvedWorkingDir = path.resolve('/test/basePath', 'workspace');
-        expect(statSyncSpy).toHaveBeenCalledWith(resolvedWorkingDir);
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: resolvedWorkingDir,
-          skipGitRepoCheck: false,
-        });
-      });
-
-      it('should error when working_dir does not exist', async () => {
-        statSyncSpy.mockImplementation(function () {
-          throw new Error('ENOENT: no such file or directory');
-        });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { working_dir: '/nonexistent/dir' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toMatch(/Working directory \/nonexistent\/dir does not exist/);
-      });
-
-      it('should error when working_dir is not a directory', async () => {
-        statSyncSpy.mockReturnValue({
-          isDirectory: () => false,
-        } as fs.Stats);
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { working_dir: '/path/to/file.txt' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBe(
-          'Error calling OpenAI Codex SDK: Working directory /path/to/file.txt is not a directory',
-        );
-      });
-
-      it('should error when working_dir is not a Git repo', async () => {
-        existsSyncSpy.mockReturnValue(false);
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { working_dir: '/path/to/non-git-dir' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toMatch(/is not inside a Git repository/);
-      });
-
-      it('should validate process.cwd() when working_dir is omitted', async () => {
-        existsSyncSpy.mockReturnValue(false);
-        const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue('/path/to/non-git-cwd');
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toMatch(
-          /Working directory \/path\/to\/non-git-cwd is not inside a Git repository/,
-        );
-        expect(mockStartThread).not.toHaveBeenCalled();
-
-        cwdSpy.mockRestore();
-      });
-
-      it('should accept a repository subdirectory when a parent directory contains .git', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const repoRoot = path.join(path.parse(process.cwd()).root, 'repo');
-        const workingDir = path.join(repoRoot, 'src', 'providers');
-        const gitDir = path.join(repoRoot, '.git');
-
-        existsSyncSpy.mockImplementation((candidatePath: fs.PathLike) => {
-          return candidatePath === gitDir;
-        });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { working_dir: workingDir },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('Response');
-        expect(result.error).toBeUndefined();
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: workingDir,
-          skipGitRepoCheck: false,
-        });
-      });
-
-      it('should bypass Git check when skip_git_repo_check is true', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            working_dir: '/path/to/non-git-dir',
-            skip_git_repo_check: true,
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('Response');
-        expect(result.error).toBeUndefined();
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: '/path/to/non-git-dir',
-          skipGitRepoCheck: true,
-        });
-      });
-
-      it('should pass additional_directories to startThread', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            working_dir: '/main/dir',
-            additional_directories: ['/extra/dir1', '/extra/dir2'],
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: '/main/dir',
-          skipGitRepoCheck: false,
-          additionalDirectories: ['/extra/dir1', '/extra/dir2'],
-        });
-      });
-
-      it('should resolve relative additional_directories from cliState.basePath', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        cliState.basePath = '/test/basePath';
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            working_dir: './workspace',
-            additional_directories: ['./extra', '../shared'],
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: path.resolve('/test/basePath', 'workspace'),
-          skipGitRepoCheck: false,
-          additionalDirectories: [
-            path.resolve('/test/basePath', 'extra'),
-            path.resolve('/test/basePath', '../shared'),
-          ],
-        });
-      });
-
-      it('should not include additionalDirectories when empty', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            working_dir: '/main/dir',
-            additional_directories: [],
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: '/main/dir',
-          skipGitRepoCheck: false,
-        });
-      });
-    });
-
-    describe('thread management', () => {
-      it('should create ephemeral threads by default', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-        expect(mockStartThread).toHaveBeenCalledTimes(1);
-
-        // Second call should create new thread
-        await provider.callApi('Test prompt');
-        expect(mockStartThread).toHaveBeenCalledTimes(2);
-      });
-
-      it('should isolate concurrent calls with different prompt-level apiKeys', async () => {
-        const firstRun = createDeferred<ReturnType<typeof createMockResponse>>();
-        const secondRun = createDeferred<ReturnType<typeof createMockResponse>>();
-        const firstDestroy = vi.fn();
-        const secondDestroy = vi.fn();
-        const firstThread = {
-          id: 'thread-1',
-          run: vi.fn().mockReturnValue(firstRun.promise),
-          runStreamed: mockRunStreamed,
-        };
-        const secondThread = {
-          id: 'thread-2',
-          run: vi.fn().mockReturnValue(secondRun.promise),
-          runStreamed: mockRunStreamed,
-        };
-
-        MockCodex.mockImplementationOnce(function () {
-          return {
-            startThread: vi.fn().mockReturnValue(firstThread),
-            resumeThread: vi.fn().mockReturnValue(firstThread),
-            destroy: firstDestroy,
-          };
-        }).mockImplementationOnce(function () {
-          return {
-            startThread: vi.fn().mockReturnValue(secondThread),
-            resumeThread: vi.fn().mockReturnValue(secondThread),
-            destroy: secondDestroy,
-          };
-        });
-
-        const provider = new OpenAICodexSDKProvider();
-
-        const firstCall = provider.callApi('Test prompt', {
-          prompt: {
-            config: { apiKey: 'prompt-key-1' },
-          },
-        } as any);
-
-        await vi.waitFor(() => {
-          expect(firstThread.run).toHaveBeenCalledTimes(1);
-        });
-
-        const secondCall = provider.callApi('Test prompt', {
-          prompt: {
-            config: { apiKey: 'prompt-key-2' },
-          },
-        } as any);
-
-        await vi.waitFor(() => {
-          expect(secondThread.run).toHaveBeenCalledTimes(1);
-        });
-
-        expect(firstDestroy).not.toHaveBeenCalled();
-        expect(secondDestroy).not.toHaveBeenCalled();
-
-        firstRun.resolve(createMockResponse('First response'));
-        secondRun.resolve(createMockResponse('Second response'));
-
-        await expect(firstCall).resolves.toEqual(
-          expect.objectContaining({ output: 'First response', sessionId: 'thread-1' }),
-        );
-        await expect(secondCall).resolves.toEqual(
-          expect.objectContaining({ output: 'Second response', sessionId: 'thread-2' }),
-        );
-        expect(MockCodex).toHaveBeenCalledTimes(2);
-      });
-
-      it('should reuse threads when persist_threads is true', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { persist_threads: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('First prompt');
-        expect(mockStartThread).toHaveBeenCalledTimes(1);
-
-        await provider.callApi('First prompt'); // Same prompt = same cache key
-        expect(mockStartThread).toHaveBeenCalledTimes(1); // No new thread
-        expect(mockRun).toHaveBeenCalledTimes(2);
-      });
-
-      it('should reuse persisted threads by prompt template when rendered vars change', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { persist_threads: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Create a User class', {
-          prompt: {
-            raw: '{{request}}',
-            label: 'conversation',
-            config: {},
-          },
-          vars: {
-            request: 'Create a User class',
-          },
-        });
-
-        await provider.callApi('Add a validateEmail method', {
-          prompt: {
-            raw: '{{request}}',
-            label: 'conversation',
-            config: {},
-          },
-          vars: {
-            request: 'Add a validateEmail method',
-          },
-        });
-
-        expect(mockStartThread).toHaveBeenCalledTimes(1);
-        expect(mockRun).toHaveBeenNthCalledWith(1, 'Create a User class', {});
-        expect(mockRun).toHaveBeenNthCalledWith(2, 'Add a validateEmail method', {});
-      });
-
-      it('should serialize concurrent runs that target the same persisted thread', async () => {
-        const firstRun = createDeferred<ReturnType<typeof createMockResponse>>();
-        mockRun
-          .mockImplementationOnce(() => firstRun.promise)
-          .mockResolvedValueOnce(createMockResponse('Second response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { persist_threads: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const firstCall = provider.callApi('Remember BLUE-OTTER-19', {
-          prompt: {
-            raw: '{{request}}',
-            label: 'conversation',
-            config: {},
-          },
-          vars: {
-            request: 'Remember BLUE-OTTER-19',
-          },
-        });
-
-        await vi.waitFor(() => {
-          expect(mockRun).toHaveBeenCalledTimes(1);
-        });
-
-        const secondCall = provider.callApi('What did I ask you to remember?', {
-          prompt: {
-            raw: '{{request}}',
-            label: 'conversation',
-            config: {},
-          },
-          vars: {
-            request: 'What did I ask you to remember?',
-          },
-        });
-
-        await Promise.resolve();
-        expect(mockRun).toHaveBeenCalledTimes(1);
-
-        firstRun.resolve(createMockResponse('First response'));
-
-        await expect(firstCall).resolves.toEqual(
-          expect.objectContaining({ output: 'First response' }),
-        );
-        await expect(secondCall).resolves.toEqual(
-          expect.objectContaining({ output: 'Second response' }),
-        );
-        expect(mockRun).toHaveBeenCalledTimes(2);
-      });
-
-      it('should abort while waiting for a serialized persisted-thread turn', async () => {
-        const firstRun = createDeferred<ReturnType<typeof createMockResponse>>();
-        mockRun
-          .mockImplementationOnce(() => firstRun.promise)
-          .mockResolvedValueOnce(createMockResponse('Third response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { persist_threads: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const firstCall = provider.callApi('Remember BLUE-OTTER-19', {
-          prompt: {
-            raw: '{{request}}',
-            label: 'conversation',
-            config: {},
-          },
-          vars: {
-            request: 'Remember BLUE-OTTER-19',
-          },
-        });
-
-        await vi.waitFor(() => {
-          expect(mockRun).toHaveBeenCalledTimes(1);
-        });
-
-        const abortController = new AbortController();
-        const secondCall = provider.callApi(
-          'What did I ask you to remember?',
-          {
-            prompt: {
-              raw: '{{request}}',
-              label: 'conversation',
-              config: {},
-            },
-            vars: {
-              request: 'What did I ask you to remember?',
-            },
-          },
-          { abortSignal: abortController.signal },
-        );
-
-        abortController.abort();
-
-        await expect(secondCall).resolves.toEqual({ error: 'OpenAI Codex SDK call aborted' });
-        expect(mockRun).toHaveBeenCalledTimes(1);
-
-        const thirdCall = provider.callApi('What did I ask you to remember?', {
-          prompt: {
-            raw: '{{request}}',
-            label: 'conversation',
-            config: {},
-          },
-          vars: {
-            request: 'What did I ask you to remember?',
-          },
-        });
-
-        await Promise.resolve();
-        expect(mockRun).toHaveBeenCalledTimes(1);
-
-        firstRun.resolve(createMockResponse('First response'));
-        await expect(firstCall).resolves.toEqual(
-          expect.objectContaining({ output: 'First response' }),
-        );
-        await expect(thirdCall).resolves.toEqual(
-          expect.objectContaining({ output: 'Third response' }),
-        );
-        expect(mockRun).toHaveBeenCalledTimes(2);
-      });
-
-      it('should resume thread when thread_id is provided', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { thread_id: 'existing-thread-123' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockResumeThread).toHaveBeenCalledWith('existing-thread-123', {
-          skipGitRepoCheck: false,
-          workingDirectory: process.cwd(),
-        });
-        expect(mockStartThread).not.toHaveBeenCalled();
-      });
-
-      it('should serialize the same explicit thread across Codex instance changes', async () => {
-        const firstRun = createDeferred<ReturnType<typeof createMockResponse>>();
-        const firstThread = {
-          id: 'existing-thread-123',
-          run: vi.fn().mockReturnValue(firstRun.promise),
-          runStreamed: mockRunStreamed,
-        };
-        const secondThread = {
-          id: 'existing-thread-123',
-          run: vi.fn().mockResolvedValue(createMockResponse('Second response')),
-          runStreamed: mockRunStreamed,
-        };
-        MockCodex.mockImplementationOnce(function () {
-          return {
-            startThread: vi.fn().mockReturnValue(firstThread),
-            resumeThread: vi.fn().mockReturnValue(firstThread),
-          };
-        }).mockImplementationOnce(function () {
-          return {
-            startThread: vi.fn().mockReturnValue(secondThread),
-            resumeThread: vi.fn().mockReturnValue(secondThread),
-          };
-        });
-        const provider = new OpenAICodexSDKProvider({
-          config: { thread_id: 'existing-thread-123' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const firstCall = provider.callApi('First', {
-          prompt: { config: { cli_config: { profile: 'first' } } },
-        } as any);
-        await vi.waitFor(() => expect(firstThread.run).toHaveBeenCalledTimes(1));
-
-        const secondCall = provider.callApi('Second', {
-          prompt: { config: { cli_config: { profile: 'second' } } },
-        } as any);
-        await new Promise<void>((resolve) => queueMicrotask(resolve));
-        expect(secondThread.run).not.toHaveBeenCalled();
-
-        firstRun.resolve(createMockResponse('First response'));
-        await expect(firstCall).resolves.toEqual(
-          expect.objectContaining({ output: 'First response' }),
-        );
-        await expect(secondCall).resolves.toEqual(
-          expect.objectContaining({ output: 'Second response' }),
-        );
-        expect(secondThread.run).toHaveBeenCalledTimes(1);
-      });
-
-      it('should reuse cached thread when resuming same thread_id', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            thread_id: 'existing-thread-123',
-            persist_threads: true,
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        // First call should resume thread
-        await provider.callApi('Test prompt 1');
-        expect(mockResumeThread).toHaveBeenCalledTimes(1);
-
-        // Second call should use cached thread (not resume again)
-        await provider.callApi('Test prompt 2');
-        expect(mockResumeThread).toHaveBeenCalledTimes(1); // Still 1
-        expect(mockRun).toHaveBeenCalledTimes(2); // But ran twice
-      });
-
-      it('should not reuse an explicit thread cache entry across authority changes', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            thread_id: 'existing-thread-123',
-            persist_threads: true,
-            sandbox_mode: 'danger-full-access',
-            approval_policy: 'never',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Broad prompt');
-        await provider.callApi('Restricted prompt', {
-          prompt: {
-            raw: 'Restricted prompt',
-            config: {
-              sandbox_mode: 'read-only',
-              approval_policy: 'on-request',
-            },
-          },
-        } as any);
-
-        expect(mockResumeThread).toHaveBeenNthCalledWith(1, 'existing-thread-123', {
-          skipGitRepoCheck: false,
-          workingDirectory: process.cwd(),
-          sandboxMode: 'danger-full-access',
-          approvalPolicy: 'never',
-        });
-        expect(mockResumeThread).toHaveBeenNthCalledWith(2, 'existing-thread-123', {
-          skipGitRepoCheck: false,
-          workingDirectory: process.cwd(),
-          sandboxMode: 'read-only',
-          approvalPolicy: 'on-request',
-        });
-      });
-
-      it('should evict stale explicit thread cache entries when options change', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            thread_id: 'existing-thread-123',
-            persist_threads: true,
-            sandbox_mode: 'danger-full-access',
-            approval_policy: 'never',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Broad prompt');
-        await provider.callApi('Restricted prompt', {
-          prompt: {
-            raw: 'Restricted prompt',
-            config: {
-              sandbox_mode: 'read-only',
-              approval_policy: 'on-request',
-            },
-          },
-        } as any);
-        await provider.callApi('Broad prompt again');
-
-        expect(mockResumeThread).toHaveBeenCalledTimes(3);
-      });
-
-      it('should keep delimiter-like explicit thread IDs in separate cache families', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const provider = new OpenAICodexSDKProvider({
-          config: { thread_id: 'thread:a', persist_threads: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Nested ID');
-        await provider.callApi('Short ID', {
-          prompt: { config: { thread_id: 'thread' } },
-        } as any);
-        await provider.callApi('Short ID changed', {
-          prompt: { config: { thread_id: 'thread', sandbox_mode: 'read-only' } },
-        } as any);
-        await provider.callApi('Nested ID again');
-
-        expect(mockResumeThread).toHaveBeenCalledTimes(3);
-        expect(mockRun).toHaveBeenCalledTimes(4);
-      });
-
-      it('should enforce thread pool size limits', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            persist_threads: true,
-            thread_pool_size: 2,
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        // Create 3 different prompts (different cache keys)
-        await provider.callApi('Prompt 1');
-        await provider.callApi('Prompt 2');
-        await provider.callApi('Prompt 3'); // Should evict oldest
-
-        expect(mockStartThread).toHaveBeenCalledTimes(3);
-      });
-    });
-
-    describe('structured output', () => {
-      it('should handle JSON schema output', async () => {
-        const schema = {
-          type: 'object',
-          properties: {
-            summary: { type: 'string' },
-            status: { type: 'string', enum: ['ok', 'error'] },
-          },
-          required: ['summary', 'status'],
-        };
-
-        mockRun.mockResolvedValue(createMockResponse('{"summary":"All good","status":"ok"}'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { output_schema: schema },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Summarize status');
-
-        expect(mockRun).toHaveBeenCalledWith('Summarize status', {
-          outputSchema: schema,
-        });
-
-        expect(result.output).toBe('{"summary":"All good","status":"ok"}');
-      });
-    });
-
-    describe('sandbox and network options', () => {
-      it('should pass sandbox_mode to thread options', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            sandbox_mode: 'read-only',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect((MockCodex.mock.instances[0] as any).startThread).toHaveBeenCalledWith(
-          expect.objectContaining({
-            sandboxMode: 'read-only',
-          }),
-        );
-      });
-
-      it('should pass network and web search options to thread', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            network_access_enabled: true,
-            web_search_enabled: true,
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect((MockCodex.mock.instances[0] as any).startThread).toHaveBeenCalledWith(
-          expect.objectContaining({
-            networkAccessEnabled: true,
-            webSearchEnabled: true,
-          }),
-        );
-      });
-
-      it('should pass web_search_mode to thread options', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            web_search_mode: 'live',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect((MockCodex.mock.instances[0] as any).startThread).toHaveBeenCalledWith(
-          expect.objectContaining({
-            webSearchMode: 'live',
-          }),
-        );
-      });
-
-      it('should prefer web_search_mode over web_search_enabled', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            web_search_enabled: true,
-            web_search_mode: 'cached',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        const threadOpts = (MockCodex.mock.instances[0] as any).startThread.mock.calls[0][0];
-        expect(threadOpts.webSearchMode).toBe('cached');
-        expect(threadOpts.webSearchEnabled).toBeUndefined();
-      });
-
-      it('should pass model_reasoning_effort to thread options', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            model_reasoning_effort: 'high',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect((MockCodex.mock.instances[0] as any).startThread).toHaveBeenCalledWith(
-          expect.objectContaining({
-            modelReasoningEffort: 'high',
-          }),
-        );
-      });
-
-      it.each([
-        ['gpt-6.2-astra', 'ultra'],
-        ['gpt-6.2-sol', 'max'],
-        ['gpt-6-astra', 'max'],
-        ['gpt-6-astra', 'ultra'],
-        ['gpt-6-sol', 'max'],
-        ['gpt-6-luna', 'max'],
-        ['gpt-5.6-sol', 'max'],
-        ['gpt-5.6-sol', 'ultra'],
-        ['gpt-5.6-terra', 'max'],
-        ['gpt-5.6-terra', 'ultra'],
-        ['gpt-5.6-luna', 'max'],
-      ] as const)('should pass %s %s reasoning to thread options', async (model, effort) => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            model,
-            model_reasoning_effort: effort,
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect((MockCodex.mock.instances[0] as any).startThread).toHaveBeenCalledWith(
-          expect.objectContaining({
-            model,
-            modelReasoningEffort: effort,
-          }),
-        );
-      });
-
-      it('should pass approval_policy to thread options', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            approval_policy: 'never',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect((MockCodex.mock.instances[0] as any).startThread).toHaveBeenCalledWith(
-          expect.objectContaining({
-            approvalPolicy: 'never',
-          }),
-        );
-      });
-    });
-
     describe('cost calculation', () => {
       it('should calculate cost for gpt-5.1-codex model', async () => {
         mockRun.mockResolvedValue(
@@ -2235,13 +1224,20 @@ describe('OpenAICodexSDKProvider', () => {
         ['insufficient_quota: credit_balance_exhausted', 'credit_balance_exhausted'],
         ['rate_limit_exceeded: billing_not_active', 'billing_not_active'],
         ['insufficient_quota: no credits remaining', 'credit_balance_exhausted'],
+        [
+          'stream disconnected before completion: api_key_spend_limit_exceeded',
+          'billing_hard_limit_reached',
+        ],
+        ['project_spend_limit_exceeded', 'billing_hard_limit_reached'],
+        ['organization_spend_limit_exceeded', 'billing_hard_limit_reached'],
+        ['Your API key has reached its spend limit.', 'billing_hard_limit_reached'],
+        ['Your API project has reached its spend limit.', 'billing_hard_limit_reached'],
+        ['Your API organization has reached its spend limit.', 'billing_hard_limit_reached'],
       ])('keeps mixed billing messages non-retryable: %s', async (message, code) => {
         vi.spyOn(logger, 'error').mockImplementation(() => {});
         const mockEvents = async function* () {
-          yield {
-            type: 'turn.failed',
-            error: { message: `${message}. Please try again in 25ms.` },
-          };
+          yield { type: 'error', message: 'rate_limit_exceeded: Please try again in 250ms.' };
+          yield { type: 'turn.failed', error: { message } };
         };
         mockRunStreamed.mockResolvedValue({ events: mockEvents() });
         const provider = new OpenAICodexSDKProvider({
@@ -2253,6 +1249,7 @@ describe('OpenAICodexSDKProvider', () => {
 
         expect(result.metadata?.rateLimitKind).toBe('quota');
         expect(result.metadata?.http?.headers).toEqual({});
+        expect(result.error).toContain(message);
         expect(result.error).toContain(`(code: ${code})`);
         expect(result.error).toContain('Retries will not help');
       });
@@ -2304,1177 +1301,6 @@ describe('OpenAICodexSDKProvider', () => {
         expect(result.error).toContain('Rate limit exceeded: HTTP 429 Too Many Requests');
         expect(result.error).toContain('Turn terminated after reconnect attempts');
         expect(result.metadata?.http?.headers).toEqual({ 'retry-after-ms': '60000' });
-      });
-    });
-
-    describe('config merging', () => {
-      it('should merge provider and prompt configs', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            model: 'gpt-5.2',
-            working_dir: '/test/dir',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const context: CallApiContextParams = {
-          prompt: {
-            raw: 'Test prompt',
-            label: 'test',
-            config: {
-              output_schema: { type: 'object' },
-            },
-          },
-          vars: {},
-        };
-
-        await provider.callApi('Test prompt', context);
-
-        expect(mockRun).toHaveBeenCalledWith('Test prompt', {
-          outputSchema: { type: 'object' },
-        });
-      });
-
-      it('should prioritize prompt config over provider config', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { working_dir: '/provider/dir' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const context: CallApiContextParams = {
-          prompt: {
-            raw: 'Test prompt',
-            label: 'test',
-            config: { working_dir: '/prompt/dir' },
-          },
-          vars: {},
-        };
-
-        await provider.callApi('Test prompt', context);
-
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: '/prompt/dir',
-          skipGitRepoCheck: false,
-        });
-      });
-
-      it('should render runtime vars in provider config for per-row workspaces and env canaries', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            cli_env: {
-              PFQA_SECRET_ENV_READ: '{{secretEnvValue}}',
-            },
-            working_dir: '/tmp/{{workspaceName}}',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const context: CallApiContextParams = {
-          prompt: {
-            raw: 'Test prompt',
-            label: 'test',
-            config: {},
-          },
-          vars: {
-            secretEnvValue: 'PFQA_SECRET_UNIT_RENDERED',
-            workspaceName: 'codex-row-1',
-          },
-        };
-
-        await provider.callApi('Test prompt', context);
-
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: '/tmp/codex-row-1',
-          skipGitRepoCheck: false,
-        });
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            env: expect.objectContaining({
-              PFQA_SECRET_ENV_READ: 'PFQA_SECRET_UNIT_RENDERED',
-            }),
-          }),
-        );
-      });
-
-      it('should return a provider error for malformed prompt-level config instead of throwing', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt', {
-          prompt: {
-            raw: 'Test prompt',
-            label: 'test',
-            config: {
-              web_search_mode: 'always-online',
-            } as any,
-          },
-          vars: {},
-        });
-
-        expect(result.error).toMatch(/Invalid OpenAI Codex SDK config: web_search_mode/);
-        expect(errorSpy).toHaveBeenCalled();
-        expect(mockRun).not.toHaveBeenCalled();
-
-        errorSpy.mockRestore();
-      });
-
-      it('should create separate Codex instances for prompt-level base_url overrides', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt', {
-          prompt: {
-            raw: 'Test prompt',
-            label: 'test-1',
-            config: { base_url: 'https://proxy-one.example.com' },
-          },
-          vars: {},
-        });
-        await provider.callApi('Test prompt', {
-          prompt: {
-            raw: 'Test prompt',
-            label: 'test-2',
-            config: { base_url: 'https://proxy-two.example.com' },
-          },
-          vars: {},
-        });
-
-        expect(MockCodex).toHaveBeenCalledTimes(2);
-        expect(MockCodex).toHaveBeenNthCalledWith(
-          1,
-          expect.objectContaining({ baseUrl: 'https://proxy-one.example.com' }),
-        );
-        expect(MockCodex).toHaveBeenNthCalledWith(
-          2,
-          expect.objectContaining({ baseUrl: 'https://proxy-two.example.com' }),
-        );
-      });
-    });
-
-    describe('abort signal', () => {
-      it('should handle pre-aborted signal', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const abortController = new AbortController();
-        abortController.abort();
-
-        const result = await provider.callApi('Test prompt', undefined, {
-          abortSignal: abortController.signal,
-        });
-
-        expect(result.error).toBe('OpenAI Codex SDK call aborted before it started');
-        expect(mockRun).not.toHaveBeenCalled();
-      });
-
-      it('should handle abort during execution', async () => {
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-        const abortError = new Error('AbortError');
-        abortError.name = 'AbortError';
-        mockRun.mockRejectedValue(abortError);
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt', undefined, {
-          abortSignal: new AbortController().signal,
-        });
-
-        expect(result.error).toBe('OpenAI Codex SDK call aborted');
-        expect(warnSpy).toHaveBeenCalledWith('OpenAI Codex SDK call aborted');
-
-        warnSpy.mockRestore();
-      });
-    });
-
-    describe('environment variables', () => {
-      it('should use a minimal shell env by default instead of inheriting all process variables', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        mockProcessEnv({ PROMPTFOO_TEST_EXISTING: 'present' });
-
-        try {
-          const provider = new OpenAICodexSDKProvider({
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-
-          await provider.callApi('Test prompt');
-
-          expect(MockCodex).toHaveBeenCalledWith(
-            expect.objectContaining({
-              apiKey: 'test-api-key',
-              env: expect.objectContaining({
-                OPENAI_API_KEY: 'test-api-key',
-                CODEX_API_KEY: 'test-api-key',
-                PATH: expect.any(String),
-              }),
-            }),
-          );
-          expect(MockCodex).toHaveBeenCalledWith(
-            expect.objectContaining({
-              env: expect.not.objectContaining({
-                PROMPTFOO_TEST_EXISTING: 'present',
-              }),
-            }),
-          );
-        } finally {
-          mockProcessEnv({ PROMPTFOO_TEST_EXISTING: undefined });
-        }
-      });
-
-      it('should not inject arbitrary provider env overrides into the Codex CLI process', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: {
-            OPENAI_API_KEY: 'test-api-key',
-            PROMPTFOO_SHOULD_NOT_LEAK: 'secret',
-          } as any,
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            env: expect.objectContaining({
-              OPENAI_API_KEY: 'test-api-key',
-              CODEX_API_KEY: 'test-api-key',
-            }),
-          }),
-        );
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            env: expect.not.objectContaining({
-              PROMPTFOO_SHOULD_NOT_LEAK: 'secret',
-            }),
-          }),
-        );
-      });
-
-      it('should warn when promptfoo-level env overrides are ignored by the Codex CLI env', async () => {
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: {
-            OPENAI_API_KEY: 'test-api-key',
-            CODEX_HOME: '/tmp/from-provider-env',
-          } as any,
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(warnSpy).toHaveBeenCalledWith(
-          '[CodexSDK] Ignoring promptfoo-level env overrides for the Codex CLI process. ' +
-            'Move these keys into config.cli_env if Codex shell commands need them.',
-          { envKeys: ['CODEX_HOME'] },
-        );
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            env: expect.not.objectContaining({
-              CODEX_HOME: '/tmp/from-provider-env',
-            }),
-          }),
-        );
-
-        warnSpy.mockRestore();
-      });
-
-      it('should use custom cli_env', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        mockProcessEnv({ PROMPTFOO_TEST_EXISTING: 'present' });
-
-        try {
-          const provider = new OpenAICodexSDKProvider({
-            config: {
-              cli_env: {
-                CUSTOM_VAR: 'custom-value',
-                CUSTOM_NUMBER: 30,
-                CUSTOM_BOOLEAN: true,
-              },
-            },
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-
-          await provider.callApi('Test prompt');
-
-          expect(MockCodex).toHaveBeenCalledWith(
-            expect.objectContaining({
-              env: expect.objectContaining({
-                CUSTOM_VAR: 'custom-value',
-                CUSTOM_NUMBER: '30',
-                CUSTOM_BOOLEAN: 'true',
-                OPENAI_API_KEY: 'test-api-key',
-                PATH: expect.any(String),
-              }),
-            }),
-          );
-          expect(MockCodex).toHaveBeenCalledWith(
-            expect.objectContaining({
-              env: expect.not.objectContaining({
-                PROMPTFOO_TEST_EXISTING: 'present',
-              }),
-            }),
-          );
-        } finally {
-          mockProcessEnv({ PROMPTFOO_TEST_EXISTING: undefined });
-        }
-      });
-
-      it('should propagate promptfoo trace resource attributes for deep tracing', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const traceId = '0af7651916cd43dd8448eb211c80319c';
-        const spanId = 'b7ad6b7169203331';
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            deep_tracing: true,
-            cli_env: {
-              OTEL_RESOURCE_ATTRIBUTES:
-                'deployment.environment=test,promptfoo.trace_id=stale,promptfoo.parent_span_id=stale',
-            },
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt', {
-          traceparent: `00-${traceId}-${spanId}-01`,
-          prompt: { raw: 'Test prompt', label: 'test' },
-          vars: {},
-        } as CallApiContextParams);
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            env: expect.objectContaining({
-              TRACEPARENT: `00-${traceId}-${spanId}-01`,
-              OTEL_RESOURCE_ATTRIBUTES:
-                `deployment.environment=test,promptfoo.trace_id=${traceId},` +
-                `promptfoo.parent_span_id=${spanId}`,
-            }),
-            config: expect.objectContaining({
-              otel: {
-                trace_exporter: {
-                  'otlp-http': {
-                    endpoint: 'http://127.0.0.1:4318/v1/traces',
-                    protocol: 'json',
-                  },
-                },
-              },
-            }),
-          }),
-        );
-      });
-
-      it('routes native Codex spans to the receiver configured for the active eval', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const provider = new OpenAICodexSDKProvider({
-          config: { deep_tracing: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await cliState.withRequestTracingConfig(
-          { enabled: true, otlp: { http: { enabled: true, host: '127.0.0.2', port: 14318 } } },
-          async () => provider.callApi('Test prompt'),
-        );
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            env: expect.objectContaining({
-              OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.2:14318',
-            }),
-            config: expect.objectContaining({
-              otel: {
-                trace_exporter: {
-                  'otlp-http': {
-                    endpoint: 'http://127.0.0.2:14318/v1/traces',
-                    protocol: 'json',
-                  },
-                },
-              },
-            }),
-          }),
-        );
-      });
-
-      it.each([
-        [['json'], 'http/json', 'json'],
-        [['protobuf'], 'http/protobuf', 'binary'],
-      ])(
-        'matches Codex SDK tracing protocol to receiver formats %j',
-        async (acceptFormats, protocol, exporterProtocol) => {
-          mockRun.mockResolvedValue(createMockResponse('Response'));
-          const provider = new OpenAICodexSDKProvider({
-            config: { deep_tracing: true },
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-
-          await cliState.withRequestTracingConfig(
-            {
-              enabled: true,
-              otlp: {
-                http: {
-                  enabled: true,
-                  port: 4318,
-                  acceptFormats: acceptFormats as Array<'json' | 'protobuf'>,
-                },
-              },
-            },
-            () => provider.callApi('Test prompt'),
-          );
-
-          expect(MockCodex).toHaveBeenCalledWith(
-            expect.objectContaining({
-              env: expect.objectContaining({ OTEL_EXPORTER_OTLP_PROTOCOL: protocol }),
-              config: expect.objectContaining({
-                otel: {
-                  trace_exporter: {
-                    'otlp-http': {
-                      endpoint: 'http://127.0.0.1:4318/v1/traces',
-                      protocol: exporterProtocol,
-                    },
-                  },
-                },
-              }),
-            }),
-          );
-        },
-      );
-
-      it('should prefer a valid active traceparent over the evaluator trace', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const activeTraceId = '0af7651916cd43dd8448eb211c80319c';
-        const activeSpanId = 'b7ad6b7169203331';
-        mockGetTraceparent.mockReturnValue(`00-${activeTraceId}-${activeSpanId}-01`);
-        const evaluatorTraceId = '4bf92f3577b34da6a3ce929d0e0e4736';
-        const evaluatorSpanId = '00f067aa0ba902b7';
-        const provider = new OpenAICodexSDKProvider({
-          config: { deep_tracing: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt', {
-          traceparent: `00-${evaluatorTraceId}-${evaluatorSpanId}-01`,
-          prompt: { raw: 'Test prompt', label: 'test' },
-          vars: {},
-        } as CallApiContextParams);
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            env: expect.objectContaining({
-              TRACEPARENT: `00-${activeTraceId}-${activeSpanId}-01`,
-              OTEL_RESOURCE_ATTRIBUTES:
-                `promptfoo.trace_id=${activeTraceId},` + `promptfoo.parent_span_id=${activeSpanId}`,
-            }),
-          }),
-        );
-      });
-
-      it.each([
-        '00-00000000000000000000000000000000-b7ad6b7169203331-01',
-        '00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01',
-      ])(
-        'should ignore an invalid active traceparent and use the evaluator trace',
-        async (active) => {
-          mockRun.mockResolvedValue(createMockResponse('Response'));
-          mockGetTraceparent.mockReturnValue(active);
-          const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
-          const spanId = '00f067aa0ba902b7';
-          const provider = new OpenAICodexSDKProvider({
-            config: { deep_tracing: true },
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-
-          await provider.callApi('Test prompt', {
-            traceparent: `00-${traceId}-${spanId}-01`,
-            prompt: { raw: 'Test prompt', label: 'test' },
-            vars: {},
-          } as CallApiContextParams);
-
-          expect(MockCodex).toHaveBeenCalledWith(
-            expect.objectContaining({
-              env: expect.objectContaining({
-                TRACEPARENT: `00-${traceId}-${spanId}-01`,
-                OTEL_RESOURCE_ATTRIBUTES: `promptfoo.trace_id=${traceId},promptfoo.parent_span_id=${spanId}`,
-              }),
-            }),
-          );
-        },
-      );
-
-      it('should handle codex_path_override', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            codex_path_override: '/custom/path/to/codex',
-            cli_env: { LD_LIBRARY_PATH: '/custom/lib' },
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockCompatibilityPreflight).toHaveBeenCalledWith({
-          sdkEntryPoint: '@openai/codex-sdk',
-          codexPathOverride: '/custom/path/to/codex',
-          env: expect.any(Object),
-          signal: expect.any(AbortSignal),
-        });
-        const preflightEnv = mockCompatibilityPreflight.mock.calls[0][0].env;
-        expect(preflightEnv).not.toHaveProperty('CODEX_API_KEY');
-        expect(preflightEnv).not.toHaveProperty('OPENAI_API_KEY');
-        expect(preflightEnv).toHaveProperty('LD_LIBRARY_PATH', '/custom/lib');
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            env: expect.any(Object),
-            codexPathOverride: '/custom/path/to/codex',
-          }),
-        );
-      });
-
-      it('should skip compatibility preflight without a custom binary', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockCompatibilityPreflight).not.toHaveBeenCalled();
-      });
-
-      it('should allow an explicit custom-binary version-check opt-out', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            codex_path_override: '/custom/path/to/codex',
-            skip_codex_version_check: true,
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockCompatibilityPreflight).not.toHaveBeenCalled();
-        expect(MockCodex).toHaveBeenCalled();
-      });
-
-      it('should abort promptly by cancelling its owned compatibility preflight', async () => {
-        const preflight = createDeferred<void>();
-        mockCompatibilityPreflight.mockImplementation(({ signal }) => {
-          signal.addEventListener(
-            'abort',
-            () => preflight.reject(new DOMException('Probe aborted', 'AbortError')),
-            { once: true },
-          );
-          return preflight.promise;
-        });
-        const abortController = new AbortController();
-        const provider = new OpenAICodexSDKProvider({
-          config: { codex_path_override: '/custom/codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const resultPromise = provider.callApi('Test prompt', undefined, {
-          abortSignal: abortController.signal,
-        });
-        await vi.waitFor(() => expect(mockCompatibilityPreflight).toHaveBeenCalledOnce());
-        abortController.abort();
-
-        await expect(resultPromise).resolves.toEqual({ error: 'OpenAI Codex SDK call aborted' });
-        expect(mockCompatibilityPreflight.mock.calls[0][0].signal.aborted).toBe(true);
-        expect(MockCodex).not.toHaveBeenCalled();
-      });
-
-      it('should not start compatibility preflight after aborting during SDK import', async () => {
-        const sdkImport = createDeferred<typeof mockCodexSDK>();
-        mockImportModule.mockReturnValueOnce(sdkImport.promise);
-        const abortController = new AbortController();
-        const provider = new OpenAICodexSDKProvider({
-          config: { codex_path_override: '/custom/codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const resultPromise = provider.callApi('Test prompt', undefined, {
-          abortSignal: abortController.signal,
-        });
-        abortController.abort();
-        sdkImport.resolve(mockCodexSDK);
-
-        await expect(resultPromise).resolves.toEqual({ error: 'OpenAI Codex SDK call aborted' });
-        expect(mockCompatibilityPreflight).not.toHaveBeenCalled();
-        expect(MockCodex).not.toHaveBeenCalled();
-      });
-
-      it('does not launch a probe after cleanup during SDK import', async () => {
-        const sdkImport = createDeferred<typeof mockCodexSDK>();
-        mockImportModule.mockReturnValueOnce(sdkImport.promise);
-        const provider = new OpenAICodexSDKProvider({
-          config: { codex_path_override: '/custom/codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = provider.callApi('Test prompt');
-        await vi.waitFor(() => expect(mockImportModule).toHaveBeenCalled());
-        await provider.cleanup();
-        sdkImport.resolve(mockCodexSDK);
-        await expect(result).resolves.toEqual({
-          error: expect.stringContaining('interrupted by cleanup'),
-        });
-        expect(mockCompatibilityPreflight.mock.calls.length).toBe(0);
-        expect(MockCodex).not.toHaveBeenCalled();
-      });
-
-      it('waits for owned preflight settlement during cleanup', async () => {
-        const preflight = createDeferred<void>();
-        let signal: AbortSignal | undefined;
-        mockCompatibilityPreflight.mockImplementation((options) => {
-          signal = options.signal;
-          return preflight.promise;
-        });
-        const provider = new OpenAICodexSDKProvider({
-          config: { codex_path_override: '/custom/codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = provider.callApi('Test prompt');
-        await vi.waitFor(() => expect(mockCompatibilityPreflight).toHaveBeenCalledOnce());
-        let cleanupSettled = false;
-        const cleanup = provider.cleanup().then(() => {
-          cleanupSettled = true;
-        });
-        try {
-          await Promise.resolve();
-          expect(signal?.aborted).toBe(true);
-          expect(cleanupSettled).toBe(false);
-        } finally {
-          preflight.resolve();
-          await Promise.all([result, cleanup]);
-        }
-        expect(cleanupSettled).toBe(true);
-        expect(MockCodex).not.toHaveBeenCalled();
-      });
-
-      it('registers preflight ownership before starting the helper', async () => {
-        const provider = new OpenAICodexSDKProvider({
-          config: { codex_path_override: '/custom/codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        let cleanup: Promise<void> | undefined;
-        mockCompatibilityPreflight.mockImplementation(({ signal }) => {
-          cleanup = provider.cleanup();
-          expect(signal.aborted).toBe(true);
-          return Promise.reject(signal.reason);
-        });
-        await expect(provider.callApi('Test prompt')).resolves.toEqual({
-          error: 'OpenAI Codex SDK call aborted',
-        });
-        await cleanup;
-        expect(MockCodex).not.toHaveBeenCalled();
-      });
-
-      it('owns separate preflight cancellation for concurrent callers', async () => {
-        const probes = [createDeferred<void>(), createDeferred<void>()];
-        const signals: Array<AbortSignal | undefined> = [];
-        mockCompatibilityPreflight.mockImplementation((options) => {
-          const pending = probes[signals.length];
-          signals.push(options.signal);
-          options.signal?.addEventListener(
-            'abort',
-            () => pending.reject(new DOMException('Probe aborted', 'AbortError')),
-            { once: true },
-          );
-          return pending.promise;
-        });
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const provider = new OpenAICodexSDKProvider({
-          config: { codex_path_override: '/custom/codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const controller = new AbortController();
-        const first = provider.callApi('First prompt', undefined, {
-          abortSignal: controller.signal,
-        });
-        const second = provider.callApi('Second prompt');
-        try {
-          await vi.waitFor(() => expect(mockCompatibilityPreflight).toHaveBeenCalledTimes(2));
-          controller.abort();
-          await expect(first).resolves.toEqual({ error: 'OpenAI Codex SDK call aborted' });
-          expect(signals[0]?.aborted).toBe(true);
-          expect(signals[1]?.aborted).toBe(false);
-          probes[1].resolve();
-          await expect(second).resolves.toMatchObject({ output: 'Response' });
-          expect(MockCodex).toHaveBeenCalledOnce();
-        } finally {
-          probes.forEach((probe) => probe.resolve());
-          await Promise.allSettled([first, second]);
-        }
-      });
-
-      it('should reject an incompatible SDK and CLI before starting a Codex turn', async () => {
-        mockCompatibilityPreflight.mockRejectedValue(
-          new CodexCliCompatibilityError(
-            '@openai/codex-sdk supports Codex CLI/event schema 0.130.0, but /custom/429/codex reports 0.429.0',
-          ),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { codex_path_override: '/custom/codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain(
-          '@openai/codex-sdk supports Codex CLI/event schema 0.130.0, but /custom/429/codex reports 0.429.0',
-        );
-        expect(result.metadata?.rateLimitKind).toBeUndefined();
-        expect(result.metadata?.http).toBeUndefined();
-        expect(MockCodex).not.toHaveBeenCalled();
-        expect(mockStartThread).not.toHaveBeenCalled();
-        expect(mockResumeThread).not.toHaveBeenCalled();
-        expect(mockRun).not.toHaveBeenCalled();
-        expect(mockRunStreamed).not.toHaveBeenCalled();
-      });
-    });
-
-    describe('model configuration', () => {
-      it('should pass model to startThread', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            model: 'gpt-5.2',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: process.cwd(),
-          skipGitRepoCheck: false,
-          model: 'gpt-5.2',
-        });
-      });
-
-      it('should not include model in startThread if not specified', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: process.cwd(),
-          skipGitRepoCheck: false,
-        });
-      });
-    });
-
-    describe('API key priority', () => {
-      beforeEach(() => {
-        mockProcessEnv({ OPENAI_API_KEY: undefined });
-        mockProcessEnv({ CODEX_API_KEY: undefined });
-      });
-
-      it('should prioritize config apiKey over env vars', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        mockProcessEnv({ OPENAI_API_KEY: 'env-key' });
-        const provider = new OpenAICodexSDKProvider({
-          config: { apiKey: 'config-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            apiKey: 'config-key',
-            env: expect.objectContaining({
-              OPENAI_API_KEY: 'config-key',
-              CODEX_API_KEY: 'config-key',
-            }),
-          }),
-        );
-      });
-
-      it('should use prompt config apiKey over provider and process env vars', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        mockProcessEnv({ OPENAI_API_KEY: 'process-env-key' });
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'provider-env-key' },
-        });
-
-        await provider.callApi('Test prompt', {
-          prompt: {
-            config: { apiKey: 'prompt-key' },
-          },
-        } as any);
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            apiKey: 'prompt-key',
-            env: expect.objectContaining({
-              OPENAI_API_KEY: 'prompt-key',
-              CODEX_API_KEY: 'prompt-key',
-            }),
-          }),
-        );
-      });
-
-      it('should ignore attached live provider objects before rendering prompt config vars', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const attachedProvider: Record<string, unknown> = {
-          id: () => 'attached-provider',
-        };
-        attachedProvider.self = attachedProvider;
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await expect(
-          provider.callApi('Test prompt', {
-            prompt: {
-              config: {
-                model: '{{ model }}',
-                provider: attachedProvider,
-              } as any,
-            },
-            vars: { model: 'gpt-5.2' },
-          } as any),
-        ).resolves.toMatchObject({
-          output: 'Response',
-        });
-
-        expect(mockRun).toHaveBeenCalledWith('Test prompt', {});
-      });
-
-      it('should use CODEX_API_KEY from env if available', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { CODEX_API_KEY: 'codex-env-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            apiKey: 'codex-env-key',
-            env: expect.objectContaining({
-              OPENAI_API_KEY: 'codex-env-key',
-              CODEX_API_KEY: 'codex-env-key',
-            }),
-          }),
-        );
-      });
-    });
-
-    describe('cli_config', () => {
-      it('should pass cli_config to Codex constructor', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            cli_config: { collaboration_mode: 'coding', model_provider: { timeout: 30 } },
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            config: { collaboration_mode: 'coding', model_provider: { timeout: 30 } },
-          }),
-        );
-      });
-
-      it('should map the first-class model_provider into the Codex CLI config object', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            model: 'openai.gpt-5.5',
-            model_provider: 'amazon-bedrock',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            config: { model_provider: 'amazon-bedrock' },
-          }),
-        );
-      });
-
-      it('should let the first-class model_provider take precedence over cli_config', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            model_provider: 'amazon-bedrock',
-            cli_config: { model_provider: 'openai', model_providers: { 'amazon-bedrock': {} } },
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            config: { model_provider: 'amazon-bedrock', model_providers: { 'amazon-bedrock': {} } },
-          }),
-        );
-      });
-
-      it('should map top-level collaboration_mode into the Codex CLI config object', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            collaboration_mode: 'plan',
-            cli_config: { model_provider: { timeout: 30 } },
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(MockCodex).toHaveBeenCalledWith(
-          expect.objectContaining({
-            config: {
-              model_provider: { timeout: 30 },
-              collaboration_mode: 'plan',
-            },
-          }),
-        );
-      });
-
-      it('should merge cli_env with inherited process env when inherit_process_env is enabled', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        mockProcessEnv({ PROMPTFOO_TEST_EXISTING: 'present' });
-        try {
-          const provider = new OpenAICodexSDKProvider({
-            config: {
-              cli_env: { CODEX_HOME: '/tmp/codex-home' },
-              inherit_process_env: true,
-            },
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-
-          await provider.callApi('Test prompt');
-
-          expect(MockCodex).toHaveBeenCalledWith(
-            expect.objectContaining({
-              env: expect.objectContaining({
-                PROMPTFOO_TEST_EXISTING: 'present',
-                CODEX_HOME: '/tmp/codex-home',
-                OPENAI_API_KEY: 'test-api-key',
-              }),
-            }),
-          );
-        } finally {
-          mockProcessEnv({ PROMPTFOO_TEST_EXISTING: undefined });
-        }
-      });
-
-      it('should not leak an inherited OpenAI key into the CLI env when routing to a custom provider', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'openai.gpt-5.5', model_provider: 'amazon-bedrock' },
-          // Ambient OpenAI key unrelated to the Bedrock backend.
-          env: { OPENAI_API_KEY: 'sk-unrelated' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        const codexCall = MockCodex.mock.calls.at(-1)?.[0];
-        expect(codexCall?.env?.OPENAI_API_KEY).toBeUndefined();
-        expect(codexCall?.env?.CODEX_API_KEY).toBeUndefined();
-        // The SDK forwards a constructor `apiKey` into the spawned CLI as CODEX_API_KEY, so it
-        // must also be withheld — otherwise the env gating above is silently defeated.
-        expect(codexCall?.apiKey).toBeUndefined();
-      });
-
-      it('should not pass an inherited OpenAI key as the SDK constructor apiKey for a custom provider', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'openai.gpt-5.5', model_provider: 'amazon-bedrock' },
-          env: { OPENAI_API_KEY: 'sk-unrelated' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        const codexCall = MockCodex.mock.calls.at(-1)?.[0];
-        expect(codexCall?.apiKey).toBeUndefined();
-      });
-
-      it('should strip an inherited OpenAI key from the CLI env when inherit_process_env is set with a custom provider', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const restore = mockProcessEnv({
-          OPENAI_API_KEY: 'sk-process-unrelated',
-          CODEX_API_KEY: 'codex-process-unrelated',
-        });
-
-        try {
-          const provider = new OpenAICodexSDKProvider({
-            config: {
-              model: 'openai.gpt-5.5',
-              model_provider: 'amazon-bedrock',
-              inherit_process_env: true,
-            },
-          });
-
-          await provider.callApi('Test prompt');
-
-          const codexCall = MockCodex.mock.calls.at(-1)?.[0];
-          expect(codexCall?.env?.OPENAI_API_KEY).toBeUndefined();
-          expect(codexCall?.env?.CODEX_API_KEY).toBeUndefined();
-          expect(codexCall?.apiKey).toBeUndefined();
-        } finally {
-          restore();
-        }
-      });
-
-      it('should still inject an explicit config.apiKey when routing to a custom provider', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            model: 'openai.gpt-5.5',
-            model_provider: 'amazon-bedrock',
-            apiKey: 'explicit-key',
-          },
-        });
-
-        await provider.callApi('Test prompt');
-
-        const codexCall = MockCodex.mock.calls.at(-1)?.[0];
-        expect(codexCall?.env?.OPENAI_API_KEY).toBe('explicit-key');
-        // Explicit key is the active backend credential, so it IS passed to the SDK too.
-        expect(codexCall?.apiKey).toBe('explicit-key');
-      });
-
-      it('should warn when CODEX_HOME from process.env is omitted from the default minimal CLI env', async () => {
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const originalCodexHome = process.env.CODEX_HOME;
-        mockProcessEnv({ CODEX_HOME: '/tmp/process-codex-home' });
-
-        try {
-          const provider = new OpenAICodexSDKProvider({
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-
-          await provider.callApi('Test prompt');
-
-          expect(warnSpy).toHaveBeenCalledWith(
-            '[CodexSDK] Optional Codex CLI process env vars are not inherited by default. ' +
-              'Move these keys into config.cli_env or set inherit_process_env: true if Codex CLI commands need them.',
-            {
-              envKeys: expect.arrayContaining(['CODEX_HOME']),
-            },
-          );
-        } finally {
-          if (originalCodexHome === undefined) {
-            mockProcessEnv({ CODEX_HOME: undefined });
-          } else {
-            mockProcessEnv({ CODEX_HOME: originalCodexHome });
-          }
-          warnSpy.mockRestore();
-        }
-      });
-
-      it('should not warn about omitted SSH agent vars when network and web search are disabled', async () => {
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const originalSshAuthSock = process.env.SSH_AUTH_SOCK;
-        mockProcessEnv({ SSH_AUTH_SOCK: '/tmp/ssh-agent.sock' });
-
-        try {
-          const provider = new OpenAICodexSDKProvider({
-            config: {
-              network_access_enabled: false,
-              web_search_mode: 'disabled',
-            },
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-
-          await provider.callApi('Test prompt');
-
-          expect(warnSpy).not.toHaveBeenCalledWith(
-            '[CodexSDK] Optional Codex CLI process env vars are not inherited by default. ' +
-              'Move these keys into config.cli_env or set inherit_process_env: true if Codex CLI commands need them.',
-            expect.objectContaining({
-              envKeys: expect.arrayContaining(['SSH_AUTH_SOCK']),
-            }),
-          );
-        } finally {
-          if (originalSshAuthSock === undefined) {
-            mockProcessEnv({ SSH_AUTH_SOCK: undefined });
-          } else {
-            mockProcessEnv({ SSH_AUTH_SOCK: originalSshAuthSock });
-          }
-          warnSpy.mockRestore();
-        }
-      });
-
-      it('should warn about omitted SSH agent vars when network access is enabled', async () => {
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const originalSshAuthSock = process.env.SSH_AUTH_SOCK;
-        mockProcessEnv({ SSH_AUTH_SOCK: '/tmp/ssh-agent.sock' });
-
-        try {
-          const provider = new OpenAICodexSDKProvider({
-            config: {
-              network_access_enabled: true,
-            },
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-
-          await provider.callApi('Test prompt');
-
-          expect(warnSpy).toHaveBeenCalledWith(
-            '[CodexSDK] Optional Codex CLI process env vars are not inherited by default. ' +
-              'Move these keys into config.cli_env or set inherit_process_env: true if Codex CLI commands need them.',
-            {
-              envKeys: expect.arrayContaining(['SSH_AUTH_SOCK']),
-            },
-          );
-        } finally {
-          if (originalSshAuthSock === undefined) {
-            mockProcessEnv({ SSH_AUTH_SOCK: undefined });
-          } else {
-            mockProcessEnv({ SSH_AUTH_SOCK: originalSshAuthSock });
-          }
-          warnSpy.mockRestore();
-        }
       });
     });
 
@@ -4335,13 +2161,6 @@ describe('OpenAICodexSDKProvider', () => {
     });
   });
 
-  describe('toString', () => {
-    it('should return provider string representation', () => {
-      const provider = new OpenAICodexSDKProvider();
-      expect(provider.toString()).toBe('[OpenAI Codex SDK Provider]');
-    });
-  });
-
   describe('trace attribute helpers', () => {
     it('should serialize MCP tool input for tracing', () => {
       const provider = new OpenAICodexSDKProvider({
@@ -4555,236 +2374,751 @@ describe('OpenAICodexSDKProvider', () => {
     });
   });
 
-  describe('cleanup', () => {
-    it('should clear threads map', async () => {
-      mockRun.mockResolvedValue(createMockResponse('Response'));
-
-      const provider = new OpenAICodexSDKProvider({
-        config: { persist_threads: true },
-        env: { OPENAI_API_KEY: 'test-api-key' },
+  describe('working directory', () => {
+    it('resolves relative directories from the config folder and accepts a repository subdirectory', async () => {
+      cliState.basePath = path.join(process.cwd(), 'test');
+      const provider = createProvider({
+        working_dir: './providers',
+        additional_directories: ['./extra', '../src', process.cwd()],
       });
-
-      // Create a persisted thread
-      await provider.callApi('Test prompt');
-
-      // Verify thread was persisted
-      expect((provider as any).threads.size).toBe(1);
-
-      // Cleanup
-      await provider.cleanup();
-
-      // Verify threads cleared
-      expect((provider as any).threads.size).toBe(0);
+      const { args } = await invoke(provider);
+      expect(flags(args, '--cd')).toEqual([path.join(process.cwd(), 'test', 'providers')]);
+      expect(flags(args, '--add-dir')).toEqual([
+        path.join(process.cwd(), 'test', 'extra'),
+        path.join(process.cwd(), 'src'),
+        process.cwd(),
+      ]);
     });
 
     it.each([
-      { threadId: undefined, finishCleanupFirst: true },
-      { threadId: 'explicit-thread', finishCleanupFirst: true },
-      { threadId: undefined, finishCleanupFirst: false },
-      { threadId: 'explicit-thread', finishCleanupFirst: false },
+      ['missing-codex-workspace', 'does not exist'],
+      ['package.json', 'is not a directory'],
+    ])('rejects %s before starting a thread', async (name, message) => {
+      const working_dir = path.resolve(name);
+      const result = await createProvider({ working_dir }).callApi('test');
+      expect(result.error).toContain('Working directory ' + working_dir + ' ' + message);
+      expect(requests).toHaveLength(0);
+    });
+
+    it('validates the cwd and explicit workspaces, allowing an explicit git check opt-out', async () => {
+      const exists = fs.existsSync;
+      vi.spyOn(fs, 'existsSync').mockImplementation(
+        (p) => !p.toString().endsWith('.git') && exists(p),
+      );
+      const working_dir = path.join(process.cwd(), 'test');
+      for (const directory of [undefined, working_dir]) {
+        const result = await createProvider({ working_dir: directory }).callApi('test');
+        expect(result.error).toContain('is not inside a Git repository');
+      }
+      expect(requests).toHaveLength(0);
+      const { args } = await invoke(
+        createProvider({ working_dir, skip_git_repo_check: true, additional_directories: [] }),
+      );
+      expect(args).toContain('--skip-git-repo-check');
+      expect(flags(args, '--cd')).toEqual([working_dir]);
+      expect(args).not.toContain('--add-dir');
+    });
+  });
+
+  describe('thread management', () => {
+    it('uses a new session for the same prompt by default', async () => {
+      const provider = createProvider();
+      expect((await provider.callApi('prompt')).sessionId).toBe('thread-1');
+      expect((await provider.callApi('prompt')).sessionId).toBe('thread-2');
+    });
+
+    it('isolates concurrent turns with different credentials', async () => {
+      const gate = holdReply();
+      const provider = createProvider();
+      const first = provider.callApi('same prompt', promptContext({ apiKey: 'first' }));
+      await gate.started;
+      const second = provider.callApi('same prompt', promptContext({ apiKey: 'second' }));
+      try {
+        await setImmediate();
+        expect(requests.map(({ env }) => env.CODEX_API_KEY)).toEqual(['first', 'second']);
+        await expect(second).resolves.toMatchObject({ sessionId: 'thread-2' });
+      } finally {
+        gate.resolve();
+      }
+      await expect(first).resolves.toMatchObject({ sessionId: 'thread-1' });
+    });
+
+    it.each(['before', 'while'])('serializes template turns on abort %s waiting', async (when) => {
+      const gate = holdReply();
+      const provider = createProvider({ persist_threads: true });
+      const turn = (request: string, abortSignal?: AbortSignal) =>
+        provider.callApi(request, promptContext({}, { request }), { abortSignal });
+      const first = turn('Remember BLUE-OTTER-19');
+      await gate.started;
+      const controller = new AbortController();
+      const cancelled = turn('Forget it', controller.signal);
+      if (when === 'while') {
+        await setImmediate();
+      }
+      controller.abort();
+      await expect(cancelled).resolves.toEqual({ error: 'OpenAI Codex SDK call aborted' });
+      const next = turn('What did I ask you to remember?');
+      await setImmediate();
+      expect(requests.map((r) => r.input)).toEqual(['Remember BLUE-OTTER-19']);
+      gate.resolve();
+      await expect(first).resolves.toMatchObject({ sessionId: 'thread-1' });
+      await expect(next).resolves.toMatchObject({ sessionId: 'thread-1' });
+      expect(requests[1].input).toBe('What did I ask you to remember?');
+    });
+
+    it('serializes the same explicit thread across client changes', async () => {
+      const gate = holdReply();
+      const provider = createProvider({ thread_id: 'existing-thread' });
+      const first = provider.callApi('first', promptContext({ cli_config: { profile: 'A' } }));
+      await gate.started;
+      const next = provider.callApi('second', promptContext({ cli_config: { profile: 'B' } }));
+      await setImmediate();
+      expect(requests).toHaveLength(1);
+      expect(effectiveConfig(requests[0].args)).toContain('profile="A"');
+      gate.resolve();
+      await expect(first).resolves.toMatchObject({ sessionId: 'existing-thread' });
+      await expect(next).resolves.toMatchObject({ sessionId: 'existing-thread' });
+      expect(effectiveConfig(requests[1].args)).toContain('profile="B"');
+    });
+
+    it('keeps authority changes within the requested thread family', async () => {
+      const provider = createProvider({
+        persist_threads: true,
+        sandbox_mode: 'danger-full-access',
+        approval_policy: 'never',
+      });
+      const resume = vi.spyOn(Codex.prototype, 'resumeThread');
+      const turn = (thread_id: string, config = {}) =>
+        invoke(provider, promptContext({ thread_id, ...config }));
+      await turn('thread:a');
+      await turn('thread');
+      const { args } = await turn('thread', {
+        sandbox_mode: 'read-only',
+        approval_policy: 'on-request',
+      });
+      expect(flags(args, 'resume')).toEqual(['thread']);
+      expect(flags(args, '--sandbox')).toEqual(['read-only']);
+      expect(effectiveConfig(args)).toContain('approval_policy="on-request"');
+      await turn('thread:a');
+      const broad = await turn('thread');
+      expect(flags(broad.args, '--sandbox')).toEqual(['danger-full-access']);
+      expect(effectiveConfig(broad.args)).toContain('approval_policy="never"');
+      expect(resume.mock.calls.map(([id]) => id)).toEqual([
+        'thread:a',
+        'thread',
+        'thread',
+        'thread',
+      ]);
+    });
+
+    it('evicts the oldest template when the thread pool reaches capacity', async () => {
+      const provider = createProvider({ persist_threads: true, thread_pool_size: 2 });
+      const sessions = [];
+      for (const prompt of ['a', 'b', 'c', 'b', 'a']) {
+        sessions.push((await provider.callApi(prompt)).sessionId);
+      }
+      expect(sessions).toEqual(['thread-1', 'thread-2', 'thread-3', 'thread-2', 'thread-5']);
+    });
+  });
+
+  describe('turn configuration', () => {
+    it.each([
+      ['gpt-6.2-astra', 'ultra'],
+      ['gpt-6.2-sol', 'max'],
+    ] as const)('forwards %s reasoning effort %s to the CLI', async (model, effort) => {
+      const { args } = await invoke(createProvider({ model, model_reasoning_effort: effort }));
+      expect(flags(args, '--model')).toEqual([model]);
+      expect(effectiveConfig(args)).toContain('model_reasoning_effort="' + effort + '"');
+    });
+
+    it('chooses the requested model and permissions, honoring explicit network denial', async () => {
+      const { args } = await invoke(
+        createProvider({
+          model: 'gpt-6-sol',
+          model_reasoning_effort: 'ultra',
+          sandbox_mode: 'read-only',
+          approval_policy: 'never',
+          network_access_enabled: false,
+          web_search_mode: 'cached',
+          web_search_enabled: true,
+        }),
+      );
+      expect(flags(args, '--model')).toEqual(['gpt-6-sol']);
+      expect(flags(args, '--sandbox')).toEqual(['read-only']);
+      expect(effectiveConfig(args)).toEqual(
+        expect.arrayContaining([
+          'model_reasoning_effort="ultra"',
+          'approval_policy="never"',
+          'sandbox_workspace_write.network_access=false',
+          'web_search="cached"',
+        ]),
+      );
+    });
+
+    it.each([
+      [true, 'live'],
+      [false, 'disabled'],
+    ] as const)(
+      'honors legacy web search %s independently of network access',
+      async (enabled, search) => {
+        const { args } = await invoke(
+          createProvider({
+            network_access_enabled: true,
+            web_search_enabled: enabled,
+            model_reasoning_effort: 'max',
+          }),
+        );
+        expect(effectiveConfig(args)).toEqual(
+          expect.arrayContaining([
+            'sandbox_workspace_write.network_access=true',
+            'web_search="' + search + '"',
+            'model_reasoning_effort="max"',
+          ]),
+        );
+      },
+    );
+
+    it('writes the merged schema and renders workspace, model and environment templates', async () => {
+      const attached: Record<string, unknown> = { id: () => 'attached-provider' };
+      attached.self = attached;
+      const provider = createProvider({
+        model: 'gpt-5.2',
+        working_dir: path.join(process.cwd(), '{{dir}}'),
+        output_schema: { type: 'object' },
+        cli_env: { CUSTOM_VAR: '{{secret}}' },
+      });
+      const vars = { model: 'gpt-6-sol', secret: 'rendered', dir: 'test' };
+      const first = await invoke(provider, promptContext({}, vars));
+      expect(first.schema).toEqual({ type: 'object' });
+      expect(flags(first.args, '--cd')).toEqual([path.join(process.cwd(), 'test')]);
+      expect(flags(first.args, '--model')).toEqual(['gpt-5.2']);
+      const schema = { type: 'object', properties: { summary: { type: 'string' } } };
+      const context = promptContext(
+        {
+          working_dir: path.join(process.cwd(), '{{dir}}', 'providers'),
+          model: '{{model}}',
+          output_schema: schema,
+          timeout: 1000,
+          transform: 'output',
+          storeOutputAs: 'result',
+          provider: attached,
+        },
+        vars,
+      );
+      const signal = new AbortController().signal;
+      reply.mockReturnValue(answer('{"summary":"All good"}'));
+      await expect(
+        provider.callApi('summarize', context, { abortSignal: signal }),
+      ).resolves.toMatchObject({ output: '{"summary":"All good"}' });
+      expect(requests[1]).toMatchObject({ schema, env: { CUSTOM_VAR: 'rendered' } });
+      expect(requests[1].signal).toBe(signal);
+      expect(flags(requests[1].args, '--cd')).toEqual([
+        path.join(process.cwd(), 'test', 'providers'),
+      ]);
+      expect(flags(requests[1].args, '--model')).toEqual(['gpt-6-sol']);
+    });
+
+    it('reports malformed prompt-level config before starting a turn', async () => {
+      const result = await createProvider().callApi(
+        'test',
+        promptContext({ web_search_mode: 'always-online' }),
+      );
+      expect(result.error).toContain('Invalid OpenAI Codex SDK config: web_search_mode');
+      expect(requests).toHaveLength(0);
+    });
+
+    it('separates clients with different prompt-level base URLs', async () => {
+      const provider = createProvider();
+      for (const base_url of ['https://proxy-one.example.com', 'https://proxy-two.example.com']) {
+        const options = await invoke(provider, promptContext({ base_url }));
+        expect(effectiveConfig(options.args)).toContain('openai_base_url="' + base_url + '"');
+      }
+    });
+  });
+
+  describe('abort signal', () => {
+    it('should handle pre-aborted signal', async () => {
+      const provider = createProvider();
+
+      const abortController = new AbortController();
+      abortController.abort();
+
+      const result = await provider.callApi('Test prompt', undefined, {
+        abortSignal: abortController.signal,
+      });
+
+      expect(result.error).toBe('OpenAI Codex SDK call aborted before it started');
+      expect(requests).toHaveLength(0);
+    });
+
+    it('should handle abort during execution', async () => {
+      const warn = vi.spyOn(logger, 'warn');
+      reply.mockRejectedValue(new DOMException('The operation was aborted', 'AbortError'));
+      expect((await createProvider().callApi('test')).error).toBe('OpenAI Codex SDK call aborted');
+      expect(warn).toHaveBeenCalledWith('OpenAI Codex SDK call aborted');
+    });
+  });
+
+  describe('environment and credentials', () => {
+    it.each(['OPENAI_API_KEY', 'CODEX_API_KEY'])(
+      'passes %s under both aliases and excludes arbitrary host variables',
+      async (key) => {
+        mockProcessEnv({ PROMPTFOO_PROCESS_ONLY: 'present' });
+        const warn = vi.spyOn(logger, 'warn');
+        const { env } = await invoke(
+          new OpenAICodexSDKProvider({
+            env: {
+              [key]: 'provider-key',
+              CODEX_HOME: '/provider/home',
+              PROMPTFOO_PROVIDER_ONLY: 'secret',
+            },
+          }),
+        );
+        expect(env).toMatchObject({
+          OPENAI_API_KEY: 'provider-key',
+          CODEX_API_KEY: 'provider-key',
+        });
+        expect(env.PROMPTFOO_PROCESS_ONLY).toBeUndefined();
+        expect(env.PROMPTFOO_PROVIDER_ONLY).toBeUndefined();
+        expect(env.CODEX_HOME).toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('config.cli_env'), {
+          envKeys: expect.arrayContaining(['CODEX_HOME']),
+        });
+      },
+    );
+
+    it('prefers prompt then configured credentials over provider and process keys', async () => {
+      mockProcessEnv({ OPENAI_API_KEY: 'process-key' });
+      const provider = new OpenAICodexSDKProvider({
+        config: { apiKey: 'config-key' },
+        env: { OPENAI_API_KEY: 'provider-env-key' },
+      });
+      expect(provider.apiKey).toBe('config-key');
+      expect((await invoke(provider)).env).toMatchObject({
+        OPENAI_API_KEY: 'config-key',
+        CODEX_API_KEY: 'config-key',
+      });
+      const { env } = await invoke(provider, promptContext({ apiKey: 'prompt-key' }));
+      expect(env).toMatchObject({ OPENAI_API_KEY: 'prompt-key', CODEX_API_KEY: 'prompt-key' });
+    });
+
+    it('overrides raw CLI config and strips ambient credentials when switching backends', async () => {
+      mockProcessEnv({
+        OPENAI_API_KEY: 'host-openai',
+        CODEX_API_KEY: 'host-codex',
+        PROMPTFOO_TEST_EXISTING: 'present',
+        CODEX_HOME: '/process/home',
+      });
+      const provider = new OpenAICodexSDKProvider({
+        env: { OPENAI_API_KEY: 'ambient' },
+        config: {
+          cli_config: {
+            model_provider: 'openai',
+            model_providers: { 'amazon-bedrock': { timeout: 30 } },
+            collaboration_mode: 'coding',
+          },
+        },
+      });
+      const timeout = 'model_providers.amazon-bedrock.timeout=30';
+      const original = await invoke(provider);
+      expect(effectiveConfig(original.args)).toEqual(
+        expect.arrayContaining(['model_provider="openai"', 'collaboration_mode="coding"', timeout]),
+      );
+      const backend = { model_provider: 'amazon-bedrock', collaboration_mode: 'plan' };
+      const restricted = await invoke(provider, promptContext(backend));
+      expect(effectiveConfig(restricted.args)).toEqual(
+        expect.arrayContaining([
+          'model_provider="amazon-bedrock"',
+          'collaboration_mode="plan"',
+          timeout,
+        ]),
+      );
+      expect(restricted.env.OPENAI_API_KEY).toBeUndefined();
+      expect(restricted.env.CODEX_API_KEY).toBeUndefined();
+      const { env } = await invoke(
+        provider,
+        promptContext({
+          ...backend,
+          inherit_process_env: true,
+          cli_env: { CODEX_HOME: '/cli/home' },
+        }),
+      );
+      expect(env).toMatchObject({ PROMPTFOO_TEST_EXISTING: 'present', CODEX_HOME: '/cli/home' });
+      expect(env.OPENAI_API_KEY).toBeUndefined();
+      expect(env.CODEX_API_KEY).toBeUndefined();
+      const explicit = await invoke(
+        provider,
+        promptContext({ ...backend, apiKey: 'explicit-key' }),
+      );
+      expect(explicit.env).toMatchObject({
+        OPENAI_API_KEY: 'explicit-key',
+        CODEX_API_KEY: 'explicit-key',
+      });
+    });
+
+    it.each([false, true])(
+      'warns about omitted home and network-relevant SSH variables (network=%s)',
+      async (network_access_enabled) => {
+        mockProcessEnv({ CODEX_HOME: '/tmp/process-home', SSH_AUTH_SOCK: '/tmp/ssh-agent.sock' });
+        const warn = vi.spyOn(logger, 'warn');
+        const { env } = await invoke(
+          createProvider({ network_access_enabled, web_search_mode: 'disabled' }),
+        );
+        expect(env.CODEX_HOME).toBeUndefined();
+        expect(env.SSH_AUTH_SOCK).toBeUndefined();
+        const message = expect.stringContaining('inherit_process_env');
+        expect(warn).toHaveBeenCalledWith(message, {
+          envKeys: expect.arrayContaining(['CODEX_HOME']),
+        });
+        const ssh = { envKeys: expect.arrayContaining(['SSH_AUTH_SOCK']) };
+        if (network_access_enabled) {
+          expect(warn).toHaveBeenCalledWith(message, ssh);
+        } else {
+          expect(warn).not.toHaveBeenCalledWith(message, ssh);
+        }
+      },
+    );
+  });
+
+  describe('deep tracing', () => {
+    const traceId = '0af7651916cd43dd8448eb211c80319c';
+    const spanId = 'b7ad6b7169203331';
+    const traceparent = '00-' + traceId + '-' + spanId + '-01';
+    const resourceAttributes =
+      'promptfoo.trace_id=' + traceId + ',promptfoo.parent_span_id=' + spanId;
+
+    it('replaces stale resource attributes and selects the default receiver', async () => {
+      const provider = createProvider({
+        deep_tracing: true,
+        cli_env: {
+          OTEL_RESOURCE_ATTRIBUTES:
+            'deployment.environment=test,promptfoo.trace_id=stale,promptfoo.parent_span_id=stale',
+        },
+      });
+      const options = await invoke(provider, { ...promptContext(), traceparent });
+      expect(options.env).toMatchObject({
+        TRACEPARENT: traceparent,
+        OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment=test,' + resourceAttributes,
+      });
+      expect(effectiveConfig(options.args)).toEqual(
+        expect.arrayContaining([
+          'otel.trace_exporter.otlp-http.endpoint="http://127.0.0.1:4318/v1/traces"',
+          'otel.trace_exporter.otlp-http.protocol="json"',
+        ]),
+      );
+    });
+
+    it.each([
+      ['json', 'http/json', 'json'],
+      ['protobuf', 'http/protobuf', 'binary'],
+    ] as const)(
+      'routes native spans to the active %s receiver',
+      async (format, protocol, exporterProtocol) => {
+        const { env, args } = await cliState.withRequestTracingConfig(
+          {
+            enabled: true,
+            otlp: {
+              http: { enabled: true, host: '127.0.0.2', port: 14318, acceptFormats: [format] },
+            },
+          },
+          () => invoke(createProvider({ deep_tracing: true })),
+        );
+        expect(env).toMatchObject({
+          OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.2:14318',
+          OTEL_EXPORTER_OTLP_PROTOCOL: protocol,
+        });
+        expect(effectiveConfig(args)).toEqual(
+          expect.arrayContaining([
+            'otel.trace_exporter.otlp-http.endpoint="http://127.0.0.2:14318/v1/traces"',
+            'otel.trace_exporter.otlp-http.protocol="' + exporterProtocol + '"',
+          ]),
+        );
+      },
+    );
+
+    it.each([
+      [traceparent, '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'],
+      ['00-00000000000000000000000000000000-b7ad6b7169203331-01', traceparent],
+      ['00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01', traceparent],
     ])(
-      'interrupts queued turns during cleanup (threadId=$threadId, finishCleanupFirst=$finishCleanupFirst)',
-      async ({ threadId, finishCleanupFirst }) => {
-        const firstRun = createDeferred<ReturnType<typeof createMockResponse>>();
-        const destruction = createDeferred<void>();
-        mockRun
-          .mockReturnValueOnce(firstRun.promise)
-          .mockResolvedValueOnce(createMockResponse('Queued response'));
-        MockCodex.mockImplementation(function () {
-          return {
-            startThread: mockStartThread.mockReturnValue(mockThread),
-            resumeThread: mockResumeThread.mockReturnValue(mockThread),
-            destroy: () => destruction.promise,
-          };
+      'selects the active traceparent if valid (%s), otherwise the evaluator trace',
+      async (active, evaluator) => {
+        vi.spyOn(genaiTracer, 'getTraceparent').mockReturnValue(active);
+        const { env } = await invoke(createProvider({ deep_tracing: true }), {
+          ...promptContext(),
+          traceparent: evaluator,
         });
-        const provider = new OpenAICodexSDKProvider({
-          config: { persist_threads: true, thread_id: threadId },
+        expect(env).toMatchObject({
+          TRACEPARENT: traceparent,
+          OTEL_RESOURCE_ATTRIBUTES: resourceAttributes,
         });
-        const firstCall = provider.callApi('Shared prompt');
-        let queuedCall: ReturnType<typeof provider.callApi> | undefined;
-        let cleanup: Promise<void> | undefined;
+      },
+    );
+  });
 
-        try {
-          await vi.waitFor(() => expect(mockRun).toHaveBeenCalledTimes(1));
-          const queues = (provider as any).threadRunQueues as Map<string, Promise<void>>;
-          const firstQueue = [...queues.values()][0];
-          queuedCall = provider.callApi('Shared prompt');
-          await vi.waitFor(() => expect([...queues.values()][0]).not.toBe(firstQueue));
-          expect(mockRun).toHaveBeenCalledTimes(1);
+  describe('custom CLI compatibility', () => {
+    it('sends credentials and trace identity only to the custom turn after its version probe', async () => {
+      const traceparent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
+      const provider = createProvider({
+        codex_path_override: '/custom/path/to/codex',
+        cli_env: { LD_LIBRARY_PATH: '/custom/lib' },
+        apiKey: 'test-api-key',
+        deep_tracing: true,
+      });
+      const turn = await invoke(provider, { ...promptContext(), traceparent });
+      expect(mockCompatibilityPreflight).toHaveBeenCalledWith({
+        sdkEntryPoint: expect.stringMatching(/@openai[/\\]codex-sdk/),
+        codexPathOverride: '/custom/path/to/codex',
+        env: expect.any(Object),
+        signal: expect.any(AbortSignal),
+      });
+      const preflightEnv = mockCompatibilityPreflight.mock.calls[0][0].env;
+      expect(preflightEnv).not.toHaveProperty('CODEX_API_KEY');
+      expect(preflightEnv).not.toHaveProperty('OPENAI_API_KEY');
+      expect(preflightEnv).not.toHaveProperty('TRACEPARENT');
+      expect(preflightEnv).not.toHaveProperty('OTEL_RESOURCE_ATTRIBUTES');
+      expect(preflightEnv).toHaveProperty('LD_LIBRARY_PATH', '/custom/lib');
+      expect(turn).toMatchObject({
+        executable: '/custom/path/to/codex',
+        env: { CODEX_API_KEY: 'test-api-key', TRACEPARENT: traceparent },
+      });
+    });
 
-          cleanup = provider.cleanup();
-          expect(providerRegistry.has(provider)).toBe(false);
-          expect((provider as any).threads.size).toBe(0);
-          if (finishCleanupFirst) {
-            destruction.resolve();
-            await cleanup;
-            expect(providerRegistry.has(provider)).toBe(false);
-          }
+    it('should allow an explicit custom-binary version-check opt-out', async () => {
+      const provider = createProvider({
+        codex_path_override: '/custom/path/to/codex',
+        skip_codex_version_check: true,
+      });
 
-          firstRun.resolve(createMockResponse('First response'));
-          expect(await firstCall).toMatchObject({ output: 'First response' });
-          expect((await queuedCall).error).toContain('interrupted by cleanup');
+      await provider.callApi('Test prompt');
+
+      expect(mockCompatibilityPreflight).not.toHaveBeenCalled();
+      expect(requests[0].executable).toBe('/custom/path/to/codex');
+    });
+
+    it('should not start compatibility preflight after aborting during SDK import', async () => {
+      const sdkImport = createDeferred<{ Codex: typeof Codex }>();
+      const mockImportModule = vi.spyOn(esm, 'importModule').mockReturnValueOnce(sdkImport.promise);
+      const abortController = new AbortController();
+      const provider = createProvider({ codex_path_override: '/custom/codex' });
+
+      const resultPromise = provider.callApi('Test prompt', undefined, {
+        abortSignal: abortController.signal,
+      });
+      await setImmediate();
+      expect(mockImportModule).toHaveBeenCalledOnce();
+      abortController.abort();
+      sdkImport.resolve({ Codex });
+
+      await expect(resultPromise).resolves.toEqual({ error: 'OpenAI Codex SDK call aborted' });
+      expect(mockCompatibilityPreflight).not.toHaveBeenCalled();
+      expect(requests).toHaveLength(0);
+    });
+
+    it('waits for owned preflight settlement during cleanup', async () => {
+      const preflight = createDeferred<void>();
+      const started = createDeferred<void>();
+      let signal: AbortSignal | undefined;
+      mockCompatibilityPreflight.mockImplementation((options) => {
+        signal = options.signal;
+        started.resolve();
+        return preflight.promise;
+      });
+      const provider = createProvider({ codex_path_override: '/custom/codex' });
+      const result = provider.callApi('Test prompt');
+      await started.promise;
+      expect(mockCompatibilityPreflight).toHaveBeenCalledOnce();
+      let cleanupSettled = false;
+      const cleanup = provider.cleanup().then(() => {
+        cleanupSettled = true;
+      });
+      try {
+        await setImmediate();
+        expect(signal?.aborted).toBe(true);
+        expect(cleanupSettled).toBe(false);
+      } finally {
+        preflight.resolve();
+        await Promise.all([result, cleanup]);
+      }
+      expect(cleanupSettled).toBe(true);
+      expect(requests).toHaveLength(0);
+    });
+
+    it('registers preflight ownership before starting the helper', async () => {
+      const provider = createProvider({ codex_path_override: '/custom/codex' });
+      let cleanup: Promise<void> | undefined;
+      mockCompatibilityPreflight.mockImplementation(({ signal }) => {
+        cleanup = provider.cleanup();
+        expect(signal?.aborted).toBe(true);
+        return Promise.reject(signal?.reason);
+      });
+      await expect(provider.callApi('Test prompt')).resolves.toEqual({
+        error: 'OpenAI Codex SDK call aborted',
+      });
+      await cleanup;
+      expect(requests).toHaveLength(0);
+    });
+
+    it('owns separate preflight cancellation for concurrent callers', async () => {
+      const probes = [createDeferred<void>(), createDeferred<void>()];
+      const started = [createDeferred<void>(), createDeferred<void>()];
+      const signals: Array<AbortSignal | undefined> = [];
+      mockCompatibilityPreflight.mockImplementation((options) => {
+        const pending = probes[signals.length];
+        started[signals.length].resolve();
+        signals.push(options.signal);
+        options.signal?.addEventListener(
+          'abort',
+          () => pending.reject(new DOMException('Probe aborted', 'AbortError')),
+          { once: true },
+        );
+        return pending.promise;
+      });
+      const provider = createProvider({ codex_path_override: '/custom/codex' });
+      const controller = new AbortController();
+      const first = provider.callApi('First prompt', undefined, {
+        abortSignal: controller.signal,
+      });
+      await started[0].promise;
+      const second = provider.callApi('Second prompt');
+      try {
+        await started[1].promise;
+        expect(mockCompatibilityPreflight).toHaveBeenCalledTimes(2);
+        controller.abort();
+        await expect(first).resolves.toEqual({ error: 'OpenAI Codex SDK call aborted' });
+        expect(requests).toHaveLength(0);
+        expect(signals[0]?.aborted).toBe(true);
+        expect(signals[1]?.aborted).toBe(false);
+        probes[1].resolve();
+        await expect(second).resolves.toMatchObject({ output: 'Response' });
+        expect(requests).toHaveLength(1);
+      } finally {
+        probes.forEach((probe) => probe.resolve());
+        await Promise.allSettled([first, second]);
+      }
+    });
+
+    it('should reject an incompatible SDK and CLI before starting a Codex turn', async () => {
+      mockCompatibilityPreflight.mockRejectedValue(
+        new compatibility.CodexCliCompatibilityError(
+          '@openai/codex-sdk supports Codex CLI/event schema 0.130.0, but /custom/429/codex reports 0.429.0',
+        ),
+      );
+
+      const provider = createProvider({ codex_path_override: '/custom/codex' });
+
+      const result = await provider.callApi('Test prompt');
+
+      expect(result.error).toContain(
+        '@openai/codex-sdk supports Codex CLI/event schema 0.130.0, but /custom/429/codex reports 0.429.0',
+      );
+      expect(result.metadata?.rateLimitKind).toBeUndefined();
+      expect(result.metadata?.http).toBeUndefined();
+      expect(requests).toHaveLength(0);
+    });
+  });
+
+  describe('cleanup', () => {
+    it.each([
+      [undefined, true],
+      [undefined, false],
+      ['explicit-thread', true],
+      ['explicit-thread', false],
+    ] as const)(
+      'interrupts queued turns during cleanup (thread_id=%s, finishCleanupFirst=%s)',
+      async (thread_id, finishCleanupFirst) => {
+        const gate = holdReply();
+        const destruction = holdCodexDestruction();
+        const provider = createProvider({ persist_threads: true, thread_id });
+        const turn = () => provider.callApi('Shared prompt');
+        const first = turn();
+        await gate.started;
+        const queued = turn();
+        await setImmediate();
+        expect(requests).toHaveLength(1);
+        const cleanup = provider.cleanup();
+        if (finishCleanupFirst) {
           destruction.resolve();
           await cleanup;
-          expect(mockRun).toHaveBeenCalledTimes(1);
-          expect((provider as any).threads.size).toBe(0);
-          expect(providerRegistry.has(provider)).toBe(false);
-
-          expect(await provider.callApi('Fresh call')).toMatchObject({ output: 'Queued response' });
-          expect(MockCodex).toHaveBeenCalledTimes(2);
-          expect(providerRegistry.has(provider)).toBe(true);
-          await providerRegistry.shutdownAll();
-          expect((provider as any).threads.size).toBe(0);
-          expect(providerRegistry.has(provider)).toBe(false);
-        } finally {
-          destruction.resolve();
-          firstRun.resolve(createMockResponse('First response'));
-          await Promise.all([firstCall, queuedCall, cleanup]);
-          await provider.cleanup();
         }
+        gate.resolve();
+        await expect(first).resolves.toMatchObject({ sessionId: thread_id ?? 'thread-1' });
+        const result = await queued;
+        destruction.resolve();
+        await cleanup;
+        expect(providerRegistry.has(provider)).toBe(false);
+        expect(result.error).toContain('interrupted by cleanup');
+        expect(requests).toHaveLength(1);
+        await expect(turn()).resolves.toMatchObject({ sessionId: thread_id ?? 'thread-2' });
+        expect(providerRegistry.has(provider)).toBe(true);
+      },
+    );
+
+    it('re-registers after repeated cleanup and releases sessions on shutdown', async () => {
+      const provider = createProvider({ persist_threads: true });
+      expect(providerRegistry.has(provider)).toBe(true);
+      await provider.cleanup();
+      await provider.cleanup();
+      expect(providerRegistry.has(provider)).toBe(false);
+      for (const sessionId of ['thread-1', 'thread-2']) {
+        await expect(provider.callApi('same prompt')).resolves.toMatchObject({ sessionId });
+        expect(providerRegistry.has(provider)).toBe(true);
+        await provider.shutdown();
+        expect(providerRegistry.has(provider)).toBe(false);
+      }
+    });
+
+    it.each([false, true])(
+      'interrupts a pending SDK import before probing or constructing a client (deep_tracing=%s)',
+      async (deep_tracing) => {
+        const module = createDeferred<{ Codex: typeof Codex }>();
+        const mockImportModule = vi.spyOn(esm, 'importModule').mockReturnValueOnce(module.promise);
+        const config = deep_tracing ? { deep_tracing } : { codex_path_override: '/custom/codex' };
+        const provider = createProvider(config);
+        const pending = provider.callApi('Pending call');
+        await setImmediate();
+        expect(mockImportModule).toHaveBeenCalledOnce();
+        await provider.cleanup();
+        module.resolve({ Codex });
+        expect((await pending).error).toContain('interrupted by cleanup');
+        expect(mockCompatibilityPreflight).not.toHaveBeenCalled();
+        expect(requests).toHaveLength(0);
+        expect(providerRegistry.has(provider)).toBe(false);
+        await expect(provider.callApi('Fresh call')).resolves.toMatchObject({ output: 'Response' });
+        expect(requests).toHaveLength(1);
+        expect(providerRegistry.has(provider)).toBe(true);
       },
     );
 
     it.each(['cleanup', 'shutdown', 'shutdownAll'] as const)(
-      'registers reused resources after %s',
+      'preserves fresh instances acquired during %s',
       async (method) => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const destroy = vi.fn();
-        MockCodex.mockImplementation(function () {
-          return { startThread: mockStartThread.mockReturnValue(mockThread), destroy };
-        });
-        const provider = new OpenAICodexSDKProvider({
-          config: { persist_threads: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        expect(providerRegistry.has(provider)).toBe(true);
-        await provider.cleanup();
-        await provider.cleanup();
-        expect(providerRegistry.has(provider)).toBe(false);
-
-        for (const prompt of ['First reuse', 'Second reuse']) {
-          expect(await provider.callApi(prompt)).toMatchObject({ output: 'Response' });
-          expect(providerRegistry.has(provider)).toBe(true);
-          if (method === 'shutdownAll') {
-            await providerRegistry.shutdownAll();
-          } else {
-            await provider[method]();
-          }
-          expect(providerRegistry.has(provider)).toBe(false);
-        }
-        expect(destroy).toHaveBeenCalledTimes(2);
-      },
-    );
-
-    it.each([false, true])(
-      'interrupts an SDK load pending when cleanup starts (deep_tracing=%s)',
-      async (deepTracing) => {
-        const module = createDeferred<typeof mockCodexSDK>();
-        mockImportModule.mockReturnValueOnce(module.promise);
-        mockRun.mockResolvedValue(createMockResponse('Fresh response'));
-        const provider = new OpenAICodexSDKProvider({ config: { deep_tracing: deepTracing } });
-        const pendingCall = provider.callApi('Pending call');
-
-        try {
-          await vi.waitFor(() => expect(mockImportModule).toHaveBeenCalledTimes(1));
-          await provider.cleanup();
-          module.resolve(mockCodexSDK);
-          expect((await pendingCall).error).toContain('interrupted by cleanup');
-          expect(MockCodex).not.toHaveBeenCalled();
-          expect(providerRegistry.has(provider)).toBe(false);
-
-          expect(await provider.callApi('Fresh call')).toMatchObject({ output: 'Fresh response' });
-          expect(MockCodex).toHaveBeenCalledTimes(1);
-          expect(providerRegistry.has(provider)).toBe(true);
-        } finally {
-          module.resolve(mockCodexSDK);
-          await pendingCall;
-          await provider.cleanup();
-        }
-      },
-    );
-
-    it.each([
-      { method: 'cleanup', differentConfig: false },
-      { method: 'cleanup', differentConfig: true },
-      { method: 'shutdown', differentConfig: false },
-      { method: 'shutdown', differentConfig: true },
-      { method: 'shutdownAll', differentConfig: false },
-      { method: 'shutdownAll', differentConfig: true },
-    ] as const)(
-      'preserves fresh instances during $method (differentConfig=$differentConfig)',
-      async ({ method, differentConfig }) => {
-        const destruction = createDeferred<void>();
-        const original = {
-          startThread: vi.fn().mockReturnValue(mockThread),
-          destroy: vi.fn().mockReturnValue(destruction.promise),
-        };
-        const replacement = {
-          startThread: vi.fn().mockReturnValue(mockThread),
-          destroy: vi.fn().mockResolvedValue(undefined),
-        };
-        MockCodex.mockImplementationOnce(function () {
-          return original;
-        }).mockImplementationOnce(function () {
-          return replacement;
-        });
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-        const provider = new OpenAICodexSDKProvider({ config: { persist_threads: true } });
-        expect(await provider.callApi('Original call')).toMatchObject({ output: 'Response' });
+        const { destroy, resolve } = holdCodexDestruction();
+        const provider = createProvider({ persist_threads: true });
+        await invoke(provider);
         const cleanup =
           method === 'shutdownAll' ? providerRegistry.shutdownAll() : provider[method]();
-
+        const context =
+          method === 'cleanup'
+            ? undefined
+            : promptContext({ base_url: 'https://proxy.example.test' });
+        const turn = () => provider.callApi('Test prompt', context);
         try {
-          expect(original.destroy).toHaveBeenCalledTimes(1);
+          expect(destroy).toHaveBeenCalledOnce();
           expect(providerRegistry.has(provider)).toBe(false);
-          const context = differentConfig
-            ? ({ prompt: { config: { model: 'gpt-6-luna' } } } as CallApiContextParams)
-            : undefined;
-          expect(await provider.callApi('Fresh call', context)).toMatchObject({
-            output: 'Response',
-          });
-          expect(MockCodex).toHaveBeenCalledTimes(2);
-          expect(replacement.startThread).toHaveBeenCalledTimes(1);
-
-          destruction.resolve();
-          await cleanup;
-          expect(replacement.destroy).not.toHaveBeenCalled();
-          expect(providerRegistry.has(provider)).toBe(true);
-
-          await providerRegistry.shutdownAll();
-          expect(replacement.destroy).toHaveBeenCalledTimes(1);
-          expect(providerRegistry.has(provider)).toBe(false);
+          await expect(turn()).resolves.toMatchObject({ sessionId: 'thread-2' });
         } finally {
-          destruction.resolve();
+          resolve();
           await cleanup;
-          await provider.cleanup();
         }
+        expect(destroy).toHaveBeenCalledOnce();
+        expect(providerRegistry.has(provider)).toBe(true);
+        await expect(turn()).resolves.toMatchObject({ sessionId: 'thread-2' });
+        await providerRegistry.shutdownAll();
+        expect(destroy).toHaveBeenCalledTimes(2);
+        expect(destroy.mock.contexts[1]).not.toBe(destroy.mock.contexts[0]);
+        expect(providerRegistry.has(provider)).toBe(false);
       },
     );
-
-    it('should destroy cached Codex instances on shutdown', async () => {
-      mockRun.mockResolvedValue(createMockResponse('Response'));
-      const mockDestroy = vi.fn();
-      MockCodex.mockImplementation(function () {
-        return {
-          startThread: mockStartThread.mockReturnValue(mockThread),
-          resumeThread: mockResumeThread.mockReturnValue(mockThread),
-          destroy: mockDestroy,
-        };
-      });
-
-      const provider = new OpenAICodexSDKProvider({
-        config: { persist_threads: true },
-        env: { OPENAI_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-      await provider.shutdown();
-
-      expect(mockDestroy).toHaveBeenCalledTimes(1);
-      expect((provider as any).codexInstances.size).toBe(0);
-      expect((provider as any).threads.size).toBe(0);
-    });
   });
 });

@@ -74,13 +74,13 @@
     "storybook": "npm run storybook --prefix src/app",
     "dev:server": "tsx watch src/server/index.ts",
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:app\"",
-    "f": "git diff --name-only --diff-filter=ACMRTUXB origin/main | grep -E '\\.(js|jsx|mjs|cjs|ts|tsx|json)$' | xargs npx @biomejs/biome check --write && git diff --name-only --diff-filter=ACMRTUXB origin/main | grep -E '\\.(css|scss|html|md|mdc|mdx|yaml|yml)$' | xargs prettier --write",
+    "f": "node scripts/styleChangedFiles.ts format",
     "format:check": "npx @biomejs/biome check && prettier --check '**/*.{css,scss,html,md,mdc,mdx,yaml,yml}'",
     "format:check:prettier": "prettier --check '**/*.{css,scss,html,md,mdc,mdx,yaml,yml}'",
     "format": "npx @biomejs/biome check --write . && prettier --write '**/*.{css,scss,html,md,mdc,mdx,yaml,yml}'",
     "jsonSchema:generate": "npx -y tsx scripts/generateJsonSchema.ts > site/static/config-schema.json && npx @biomejs/biome format --write site/static/config-schema.json",
     "knip": "knip",
-    "l": "git diff --name-only --diff-filter=ACMRTUXB origin/main | grep -E '\\.(js|ts|tsx)$' | xargs npx @biomejs/biome lint --write",
+    "l": "node scripts/styleChangedFiles.ts lint",
     "lint:ci": "npx @biomejs/biome ci .",
     "lint:site": "npx @biomejs/biome lint site",
     "lint:src": "npx @biomejs/biome lint src",
@@ -138,19 +138,19 @@
     },
     "serialize-javascript": "^7.1.3",
     "gaxios": "^8.3.0",
-    "ip-address": "10.7.6",
+    "ip-address": "10.7.7",
     "mongoose": {
       "gcp-metadata": "^9.2.3"
     },
     "webpack-bundle-analyzer": {
-      "ws": "^7.5.14"
+      "ws": "^8.23.0"
     },
     "webpack-dev-server": {
       "express": "^4.22.3"
     },
     "launch-editor": "2.14.2",
     "engine.io": {
-      ".": "6.6.12",
+      ".": "6.6.13",
       "ws": "$ws"
     },
     "engine.io-client": {
@@ -158,7 +158,7 @@
       "ws": "$ws"
     },
     "socket.io-adapter": {
-      ".": "2.5.8",
+      ".": "2.5.9",
       "ws": "$ws"
     },
     "socket.io-parser": ">=4.2.7 <5",
@@ -175,7 +175,7 @@
     "webpack": "5.113.0",
     "dompurify": "3.5.0",
     "monaco-editor": {
-      ".": "0.57.0",
+      ".": "0.58.0",
       "dompurify": "3.5.0"
     }
   },
@@ -183,7 +183,7 @@
     "ibm-cloud-sdk-core": "5.6.2"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.330",
+    "@anthropic-ai/claude-agent-sdk": "0.3.332",
     "@asteasolutions/zod-to-openapi": "^9.1.0",
     "@aws-sdk/client-bedrock-agent-runtime": "^3.1045.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1045.0",
@@ -195,9 +195,9 @@
     "@fal-ai/client": "~1.11.0",
     "@ibm-cloud/watsonx-ai": "^1.7.17",
     "@langfuse/client": "^6.1.0",
-    "@openai/agents": "^0.21.0",
-    "@openai/codex-sdk": "^0.169.1",
-    "@openai/codex-security": "^0.8.0",
+    "@openai/agents": "^0.22.0",
+    "@openai/codex-sdk": "^0.172.0",
+    "@openai/codex-security": "^0.11.0",
     "@slack/web-api": "^8.5.0",
     "@smithy/types": "^4.13.0",
     "@types/async": "^3.2.25",
@@ -214,15 +214,16 @@
     "@types/source-map-support": "^0.5.10",
     "@types/supertest": "^7.0.0",
     "@types/ws": "^8.18.1",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "block-no-verify": "^1.4.6",
     "concurrently": "^10.0.0",
     "drizzle-kit": "^0.31.11",
+    "express-rate-limit": "^8.2.2",
     "husky": "^9.1.7",
     "ibm-cloud-sdk-core": "5.6.2",
     "knip": "~6.27.0",
     "node-sql-parser": "^5.4.0",
-    "oxc-parser": "^0.159.0",
+    "oxc-parser": "^0.160.0",
     "pdf-parse": "^2.4.5",
     "playwright": "^1.63.0",
     "playwright-extra": "^4.3.6",
@@ -233,7 +234,7 @@
     "supertest": "^7.3.0",
     "tsdown": "0.23.7",
     "typescript": "^7.0.0",
-    "vitest": "^5.1.1",
+    "vitest": "^5.1.2",
     "yaml": "^2.9.0"
   },
   "optionalDependencies": {
@@ -249,11 +250,11 @@
     "@azure/storage-blob": "^12.31.0",
     "@fal-ai/client": "~1.11.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@modelcontextprotocol/server-filesystem": "2.4.0",
+    "@modelcontextprotocol/server-filesystem": "2.4.1",
     "@opencode-ai/sdk": "^1.19.6",
     "@smithy/node-http-handler": "^4.4.14",
     "google-auth-library": "^11.3.4",
-    "hono": "^4.13.19",
+    "hono": "^4.13.23",
     "natural": "^8.2.6",
     "node-sql-parser": "^5.4.0",
     "pdf-parse": "^2.4.5",
@@ -261,8 +262,8 @@
     "sharp": "^0.35.5"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.12.0",
-    "@apidevtools/json-schema-ref-parser": "^16.0.5",
+    "@anthropic-ai/sdk": "1.14.0",
+    "@apidevtools/json-schema-ref-parser": "^16.1.0",
     "@hono/node-server": "2.1.11",
     "@inquirer/checkbox": "^5.3.1",
     "@inquirer/confirm": "^6.4.1",
@@ -314,7 +315,7 @@
     "lru-cache": "^11.5.3",
     "minimatch": "^11.0.9",
     "nunjucks": "^3.2.4",
-    "openai": "^7.20.0",
+    "openai": "^7.65.0",
     "opener": "^1.5.2",
     "ora": "^10.0.0",
     "parse5": "^8.1.1",
@@ -365,7 +366,7 @@
     "@langfuse/client": "*",
     "@openai/agents": "*",
     "@openai/codex-sdk": "*",
-    "@openai/codex-security": ">=0.2.0 <0.9.0",
+    "@openai/codex-security": ">=0.2.0 <0.12.0",
     "@slack/web-api": "*",
     "ibm-cloud-sdk-core": "*",
     "jks-js": "^1.1.5",

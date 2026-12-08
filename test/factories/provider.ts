@@ -141,3 +141,17 @@ export function resetMockProvider(
       .mockImplementation(!cleanup || cleanup === true ? async () => undefined : cleanup);
   }
 }
+
+// Give every grading role a distinct provider so a swapped reference is observable.
+export function gradingProvidersByRole<T>(provider: (role: string) => T) {
+  return {
+    text: provider('text'),
+    embedding: provider('embedding'),
+    classification: provider('classification'),
+    moderation: provider('moderation'),
+    label: 'grader group',
+    prompts: ['map setting'],
+    config: { prompts: ['map config'] },
+    application: { text: { prompts: ['application payload'] } },
+  };
+}
