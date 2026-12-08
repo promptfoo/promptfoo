@@ -56,12 +56,6 @@ export const createOtlpOptions = () => ({
   acceptFormats: ['json' as const],
 });
 
-export const createChatUsage = (prompt_tokens = 10, completion_tokens = 20, total_tokens = 30) => ({
-  prompt_tokens,
-  completion_tokens,
-  total_tokens,
-});
-
 export const createGetOptions = () => ({
   config: {
     method: 'GET',
@@ -101,11 +95,6 @@ export const createOAuthToken = (access_token: string) => ({
 export const createTextParts = (text: string, role: string) => ({
   parts: [{ text }],
   role,
-});
-
-export const createChatMessage = (role: string, content: string) => ({
-  role,
-  content,
 });
 
 export const createMcpServerConfig = (command = 'npm', arg = 'start') => ({
