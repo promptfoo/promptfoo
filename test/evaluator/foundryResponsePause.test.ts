@@ -12,6 +12,7 @@ import telemetry from '../../src/telemetry';
 import { ResultFailureReason } from '../../src/types/index';
 import { createResponseMessage } from '../factories/literalFixtures';
 import {
+  agent,
   createProvider,
   mockFoundry,
   projectUrl,
@@ -221,6 +222,193 @@ describeCancellationEvaluator('Foundry plain response pause accounting', () => {
     expect(respond).toHaveBeenCalledOnce();
     await resumeWithoutReplay(suite, record);
     expect(respond).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      status: 'incomplete',
+      output: 'paid partial answer',
+      error: null,
+      incomplete_details: { reason: 'max_output_tokens' },
+      diagnostic: 'Azure Foundry agent response status: incomplete (max_output_tokens)',
+    },
+    {
+      status: 'failed',
+      output: undefined,
+      error: { code: 'server_error', message: 'Model failed after consuming paid tokens' },
+      incomplete_details: null,
+      diagnostic: 'Model failed after consuming paid tokens',
+    },
+  ] as const)('retains a paid $status response and its error without replay', async (fixture) => {
+    const controller = new AbortController();
+    const data = {
+      ...plainResponse(),
+      output: fixture.output === undefined ? [] : [createResponseMessage(fixture.output)],
+      status: fixture.status,
+      error: fixture.error,
+      incomplete_details: fixture.incomplete_details,
+    };
+    respond.mockResolvedValueOnce(data);
+    const { observation, wasPendingAtPause } = pauseProcessing(controller, 'mid-normalization');
+    const suite = suiteFor(targetWithCost());
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    expect(observation).toHaveBeenCalledOnce();
+    expect(wasPendingAtPause()).toBe(true);
+    const rows = await record.getResults();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      success: false,
+      failureReason: ResultFailureReason.ERROR,
+      response: {
+        error: fixture.diagnostic,
+        cached: false,
+        cost: 0.25,
+        incurredCost: 0.25,
+        tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 1 },
+        raw: data,
+        metadata: { responseStatus: fixture.status, interruptedStrategy: true },
+      },
+    });
+    expect(rows[0].response?.output).toBe(fixture.output);
+    const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
+      response: ProviderResponse;
+    }[];
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].response).toMatchObject({
+      error: fixture.diagnostic,
+      cost: 0.25,
+      tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 1 },
+      raw: data,
+      metadata: { responseStatus: fixture.status },
+    });
+    expect(snapshots[0].response.output).toBe(fixture.output);
+    if (fixture.status === 'incomplete') {
+      expect(snapshots[0].response.metadata).toMatchObject({
+        responseId: 'response-plain',
+        model: 'gpt-6.2-astra',
+        incompleteReason: 'max_output_tokens',
+      });
+    } else {
+      // Parsing an empty output keeps identity in raw rather than normalizer metadata.
+      expect(snapshots[0].response.metadata?.responseId).toBeUndefined();
+      expect(snapshots[0].response.metadata?.model).toBeUndefined();
+    }
+    expect(respond).toHaveBeenCalledOnce();
+    await resumeWithoutReplay(suite, record);
+    expect(respond).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an in-band retry-only failure with no completed output or usage resumable', async () => {
+    const controller = new AbortController();
+    respond.mockResolvedValueOnce(
+      reply('response-retry', [], {
+        model: 'gpt-6.2-astra',
+        status: 'failed',
+        error: { code: 'rate_limit_exceeded', message: '429 retry without completed work' },
+        usage: null,
+      }),
+    );
+    const { observation } = pauseProcessing(controller, 'mid-normalization');
+    const suite = suiteFor(targetWithCost());
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    expect(observation).toHaveBeenCalledOnce();
+    expect(await record.getResults()).toHaveLength(0);
+    expect(respond).toHaveBeenCalledOnce();
+    cliState.resume = true;
+    await evaluate(suite, record, { maxConcurrency: 1 });
+    const rows = await record.getResults();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].success).toBe(true);
+    expect(rows[0].response?.output).toContain('paid plain answer');
+    expect(rows[0].response?.tokenUsage).toMatchObject({ total: 5, numRequests: 1 });
+    expect(rows[0].response?.metadata?.interruptedStrategy).toBeUndefined();
+    expect(respond).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains completed callbacks when a later retry-only response has no new work', async () => {
+    const controller = new AbortController();
+    const writes: string[] = [];
+    const callback = vi.fn(async (args: string) => {
+      writes.push(JSON.parse(args).value);
+      return 'record stored';
+    });
+    const target = Object.assign(
+      createProvider({
+        cost: 0.05,
+        retryOptions: { maxRetries: 0 },
+        functionToolCallbacks: { write_record: callback },
+      }),
+      { delay: 0 },
+    );
+    respond
+      .mockResolvedValueOnce(
+        reply(
+          'response-write',
+          [
+            {
+              type: 'function_call',
+              id: 'function-write',
+              call_id: 'call-write',
+              name: 'write_record',
+              arguments: '{"value":"stored"}',
+            },
+          ],
+          { usage: modelUsage, model: 'gpt-6.2-astra' },
+        ),
+      )
+      .mockResolvedValueOnce(
+        reply('response-retry', [], {
+          model: 'gpt-6.2-astra',
+          status: 'failed',
+          error: { code: 'rate_limit_exceeded', message: '429 retry without new completed work' },
+          usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        }),
+      );
+    pauseProcessing(controller, 'mid-normalization');
+    const suite = suiteFor(target);
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    const rows = await record.getResults();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      success: false,
+      failureReason: ResultFailureReason.ERROR,
+      response: {
+        output: 'record stored',
+        cost: 0.25,
+        incurredCost: 0.25,
+        tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 2 },
+        metadata: { interruptedStrategy: true },
+      },
+    });
+    const snapshots = rows[0].response?.metadata?.completedTargetResponses as {
+      response: ProviderResponse;
+    }[];
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].response.error).toBeUndefined();
+    expect(snapshots[0].response.metadata?.toolCalls).toEqual([
+      {
+        id: 'call-write',
+        name: 'write_record',
+        input: '{"value":"stored"}',
+        output: 'record stored',
+        threadId: 'response-write',
+        runId: 'response-write',
+        assistantId: agent.id,
+      },
+    ]);
+    expect(writes).toEqual(['stored']);
+    expect(callback).toHaveBeenCalledOnce();
+    expect(respond).toHaveBeenCalledTimes(2);
+    await resumeWithoutReplay(suite, record);
+    expect(writes).toEqual(['stored']);
+    expect(callback).toHaveBeenCalledOnce();
+    expect(respond).toHaveBeenCalledTimes(2);
   });
 
   it.each(['simulation', 'helper'] as const)(

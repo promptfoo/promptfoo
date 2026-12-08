@@ -1217,6 +1217,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     let costComplete = true;
     let usageComplete = true;
     let completedModelAccounting: ProviderResponse | undefined;
+    let responseHasAccounting = false;
     let completedResponse: ProviderResponse | undefined;
     let observingCallbacks = true;
     const completedCallbacks: Array<
@@ -1309,6 +1310,16 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
             knownCost += responseCost;
           }
           if (onCompletedTarget) {
+            // Earlier callback accounting does not make an empty retry response completed work.
+            const usage = responseUsage.tokenUsage;
+            responseHasAccounting = [
+              responseCost,
+              usage.total,
+              usage.prompt,
+              usage.completion,
+              usage.cached,
+              ...Object.values(usage.completionDetails ?? {}),
+            ].some((value) => (value ?? 0) > 0);
             // A pending continuation has not supplied another completed response.
             // Keep this independent of the mutable invocation counters and flags.
             completedModelAccounting = structuredClone(
@@ -1413,7 +1424,10 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
           ? await normalizeResponse()
           : await waitWithAbort(normalizeResponse, abortSignal),
       );
-      if (onCompletedTarget && !result.error) {
+      if (
+        onCompletedTarget &&
+        (!result.error || result.output !== undefined || responseHasAccounting)
+      ) {
         completedResponse = structuredClone(result);
       }
       throwIfAborted(abortSignal);
