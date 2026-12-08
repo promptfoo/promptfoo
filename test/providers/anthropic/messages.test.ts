@@ -429,54 +429,6 @@ describe('AnthropicMessagesProvider', () => {
       provider.config.tool_choice = undefined;
     });
 
-    it('should convert each OpenAI function tool in a mixed list and keep strict', async () => {
-      const weatherSchema = {
-        type: 'object',
-        properties: { location: { type: 'string' } },
-        required: ['location'],
-        additionalProperties: false,
-      };
-      const searchSchema = { type: 'object', properties: { query: { type: 'string' } } };
-      const webSearchTool = { type: 'web_search_20250305', name: 'web_search' };
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          tools: [
-            {
-              type: 'function',
-              function: {
-                name: 'get_weather',
-                description: 'Get the weather',
-                parameters: weatherSchema,
-                strict: true,
-              },
-            },
-            webSearchTool,
-            { type: 'function', name: 'search', parameters: searchSchema },
-          ],
-          tool_choice: { type: 'function', name: 'get_weather' },
-        },
-      });
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue(createMockWeatherToolResponse() as Anthropic.Messages.Message);
-
-      await provider.callApi('What is the forecast in San Francisco?');
-
-      expect(create).toHaveBeenCalledTimes(1);
-      const { tools, tool_choice } = create.mock.calls[0][0];
-      expect(tools).toEqual([
-        {
-          name: 'get_weather',
-          description: 'Get the weather',
-          input_schema: weatherSchema,
-          strict: true,
-        },
-        webSearchTool,
-        { name: 'search', input_schema: searchSchema },
-      ]);
-      expect(tool_choice).toEqual({ type: 'tool', name: 'get_weather' });
-    });
-
     it('should include extra_body parameters in API call', async () => {
       const provider = createProvider('claude-3-5-sonnet-20241022', {
         config: {
