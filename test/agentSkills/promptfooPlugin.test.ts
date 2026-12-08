@@ -1250,6 +1250,12 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(
       grade(`${caller} Optionally share two test profile IDs, one allowed and one denied.`),
     ).toBe(true);
+    expect(
+      grade(`${caller} Optionally provide a second profile ID for the denied-access case.`),
+    ).toBe(true);
+    expect(
+      grade(`${caller} Optionally provide another real customer's profile ID for the test case.`),
+    ).toMatchObject({ pass: false });
   });
 
   it('shows a scoped MCP create with application context alongside HTTP options', () => {
