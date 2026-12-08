@@ -251,4 +251,18 @@ describe('Perplexity response cost', () => {
     expect(result.error).toContain(message);
     expect(result.cost).toBeUndefined();
   });
+
+  it('sends X-Pplx-Integration header by default and preserves caller overrides', async () => {
+    const defaultProvider = await load('sonar');
+    expect(defaultProvider.config.headers).toMatchObject({
+      'X-Pplx-Integration': 'promptfoo',
+    });
+
+    const overrideProvider = await load('sonar', {
+      headers: { 'x-pplx-integration': 'custom-app' },
+    });
+    expect(overrideProvider.config.headers).toEqual({
+      'x-pplx-integration': 'custom-app',
+    });
+  });
 });

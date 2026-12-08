@@ -134,11 +134,19 @@ export class PerplexityProvider extends OpenAiChatCompletionProvider {
     // Handle the case when config is nested inside config
     const actualConfig = providerOptions.config?.config || providerOptions.config || {};
 
+    const existingHeaders = actualConfig.headers || {};
+    const hasIntegrationHeader = Object.keys(existingHeaders).some(
+      (k) => k.toLowerCase() === 'x-pplx-integration',
+    );
+
     // Create provider options with the correct config structure
     const normalizedOptions = {
       ...providerOptions,
       config: {
         ...actualConfig,
+        headers: hasIntegrationHeader
+          ? existingHeaders
+          : { 'X-Pplx-Integration': 'promptfoo', ...existingHeaders },
         apiBaseUrl: 'https://api.perplexity.ai',
         apiKeyEnvar: 'PERPLEXITY_API_KEY',
       },
