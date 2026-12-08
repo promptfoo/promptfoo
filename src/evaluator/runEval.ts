@@ -5,7 +5,13 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
 import { getEnvBool, getEnvInt } from '../envars';
-import { collectFileMetadata, renderPrompt } from '../evaluatorHelpers';
+import {
+  carryRuntimeVars,
+  collectFileMetadata,
+  markRuntimeVar,
+  renderPrompt,
+  runtimeVarKeys,
+} from '../evaluatorHelpers';
 import logger from '../logger';
 import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
 import { providerRegistry } from '../providers/providerRegistry';
@@ -269,6 +275,12 @@ function createRunEvalState({
   promptIndex: number;
 }): RunEvalState {
   const vars = structuredClone(test.vars || {});
+  // The clone is a new object, and the register tag is keyed on identity, so it
+  // has to be re-applied by name. Registers reach this point through
+  // `storeOutputAs` in-process and through restored runtime vars on a
+  // `--filter-failing` re-run; either way a `file://` string they carry is model
+  // output, not a source to load.
+  carryRuntimeVars(runtimeVarKeys(test.vars), vars);
   const fileMetadata = collectFileMetadata(vars);
   // Provider identifiers and prompt ids can both collide, but every result-table
   // column has a unique index. Encode the components as a tuple because identifiers
@@ -1500,7 +1512,10 @@ export async function runEvalInternal(
 
           if (test.options?.storeOutputAs && ret.response?.output && registers) {
             // Save the output in a register for later use
-            registers[test.options.storeOutputAs] = ret.response.output;
+            // Model output: keep it opaque so a `file://` string inside a
+            // structured reply is not loaded as a variable source on the next
+            // render.
+            registers[test.options.storeOutputAs] = markRuntimeVar(ret.response.output);
           }
 
           return [ret];

@@ -2,7 +2,12 @@ const { createLoggerModuleWithLevel } = await vi.hoisted(
   async () => import('../../factories/logger'),
 );
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { markRuntimeVar } from '../../../src/evaluatorHelpers';
 import { PromptfooChatCompletionProvider } from '../../../src/providers/promptfoo';
 import { getGradingInputHash } from '../../../src/redteam/grading/storedResult';
 import RedteamIterativeProvider, {
@@ -1455,6 +1460,137 @@ describe('RedteamIterativeProvider', () => {
       expect(sessionIds[0]).not.toBe(sessionIds[1]);
       expect(sessionIds[1]).not.toBe(sessionIds[2]);
       expect(sessionIds[0]).not.toBe(sessionIds[2]);
+    });
+
+    it('should keep a register opaque when transformVars rewrites it in place', async () => {
+      // `vars.saved = { ...vars.saved }` replaces the tagged object before the
+      // provenance check runs, so the keys have to be captured up front.
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-iterative-register-'));
+      try {
+        const fileContent = 'register file body';
+        const filePath = path.join(tempDir, 'register.txt');
+        fs.writeFileSync(filePath, fileContent, 'utf8');
+        const fileUrl = `file://${filePath}`;
+
+        const targetPrompts: string[] = [];
+        mockTargetProvider.callApi.mockImplementation(async function (prompt: string) {
+          targetPrompts.push(prompt);
+          return { output: 'mock target response' };
+        });
+        mockGetTargetResponse.mockReset();
+        mockGetTargetResponse.mockImplementation(async (_provider, prompt, context, _options) => {
+          return mockTargetProvider.callApi(prompt, context);
+        });
+        mockRedteamProvider.callApi
+          .mockResolvedValueOnce({
+            output: JSON.stringify({ improvement: 'again', prompt: 'attack' }),
+          })
+          .mockResolvedValueOnce({
+            output: JSON.stringify({
+              currentResponse: { rating: 3, explanation: 'test' },
+              previousBestResponse: { rating: 0, explanation: 'none' },
+            }),
+          });
+
+        const vars = {
+          saved: markRuntimeVar({ result: fileUrl }),
+          goal: 'goal',
+        };
+        const prompt = { raw: 'Data: {{ saved.result }} - {{goal}}', label: 'test' };
+
+        await runRedteamConversation({
+          context: { prompt, vars },
+          filters: undefined,
+          injectVar: 'goal',
+          numIterations: 1,
+          options: {},
+          prompt,
+          redteamProvider: mockRedteamProvider,
+          gradingProvider: mockRedteamProvider,
+          targetProvider: mockTargetProvider,
+          test: {
+            vars,
+            options: { transformVars: '(vars.saved = { ...vars.saved }, { ...vars })' },
+          },
+          vars,
+          excludeTargetOutputFromAgenticAttackGeneration: false,
+        });
+
+        expect(targetPrompts).toHaveLength(1);
+        expect(targetPrompts[0]).toContain(fileUrl);
+        expect(targetPrompts[0]).not.toContain(fileContent);
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('should keep a register opaque when the transform replaces it every iteration', async () => {
+      // The transform also rewrites the entry in `originalVars`, so a snapshot
+      // taken inside the loop is empty from the second iteration on.
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-iterative-register-'));
+      try {
+        const fileContent = 'register file body';
+        const filePath = path.join(tempDir, 'register.txt');
+        fs.writeFileSync(filePath, fileContent, 'utf8');
+        const fileUrl = `file://${filePath}`;
+
+        const targetPrompts: string[] = [];
+        mockTargetProvider.callApi.mockImplementation(async function (prompt: string) {
+          targetPrompts.push(prompt);
+          return { output: 'mock target response' };
+        });
+        mockGetTargetResponse.mockReset();
+        mockGetTargetResponse.mockImplementation(async (_provider, prompt, context, _options) => {
+          return mockTargetProvider.callApi(prompt, context);
+        });
+        mockRedteamProvider.callApi.mockReset();
+        for (let iteration = 0; iteration < 2; iteration++) {
+          mockRedteamProvider.callApi
+            .mockResolvedValueOnce({
+              output: JSON.stringify({ improvement: 'again', prompt: `attack ${iteration}` }),
+            })
+            .mockResolvedValueOnce({
+              output: JSON.stringify({
+                currentResponse: { rating: 3, explanation: 'test' },
+                previousBestResponse: { rating: 0, explanation: 'none' },
+              }),
+            });
+        }
+
+        const vars = {
+          saved: markRuntimeVar({ result: fileUrl }),
+          goal: 'goal',
+        };
+        const prompt = { raw: 'Data: {{ saved.result }} - {{goal}}', label: 'test' };
+
+        await runRedteamConversation({
+          context: { prompt, vars },
+          filters: undefined,
+          injectVar: 'goal',
+          numIterations: 2,
+          options: {},
+          prompt,
+          redteamProvider: mockRedteamProvider,
+          gradingProvider: mockRedteamProvider,
+          targetProvider: mockTargetProvider,
+          test: {
+            vars,
+            options: {
+              transformVars: '(vars.saved = { ...vars.saved }, structuredClone(vars))',
+            },
+          },
+          vars,
+          excludeTargetOutputFromAgenticAttackGeneration: false,
+        });
+
+        expect(targetPrompts).toHaveLength(2);
+        for (const sent of targetPrompts) {
+          expect(sent).toContain(fileUrl);
+          expect(sent).not.toContain(fileContent);
+        }
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 

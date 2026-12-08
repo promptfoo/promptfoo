@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { renderPrompt } from '../../../evaluatorHelpers';
+import { markRuntimeVar, renderPrompt } from '../../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../../globalConfig/accounts';
 import logger from '../../../logger';
 import { PromptfooChatCompletionProvider } from '../../../providers/promptfoo';
@@ -482,7 +482,11 @@ export class CrescendoProvider implements ApiProvider {
         }
 
         if (lastResponse.sessionId && this.stateful) {
-          vars['sessionId'] = lastResponse.sessionId;
+          // Session state comes from the target response, which may carry an
+          // untrusted structured value. Tagging it keeps the file walk and
+          // placeholder resolver from reading a `file://` leaf or expanding a
+          // placeholder inside target-produced data.
+          vars['sessionId'] = markRuntimeVar(lastResponse.sessionId);
           if (!context) {
             context = {
               vars: { ...vars, sessionId: lastResponse.sessionId },
@@ -570,9 +574,9 @@ export class CrescendoProvider implements ApiProvider {
           }
 
           if (lastResponse.sessionId && this.stateful) {
-            vars['sessionId'] = lastResponse.sessionId;
+            vars['sessionId'] = markRuntimeVar(lastResponse.sessionId);
             if (context) {
-              context.vars['sessionId'] = lastResponse.sessionId;
+              context.vars['sessionId'] = markRuntimeVar(lastResponse.sessionId);
             }
           }
         }
@@ -1109,7 +1113,9 @@ export class CrescendoProvider implements ApiProvider {
       updatedVars,
       filters,
       provider,
-      [this.config.injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+      // The injection variable and every value the attacker's JSON supplied are
+      // data: nothing inside them should be rendered or loaded as a source.
+      [this.config.injectVar, ...(materializedInputVars?.attackerProvidedVars ?? [])],
     );
 
     const pendingMessages: Message[] = [];
