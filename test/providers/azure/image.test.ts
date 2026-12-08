@@ -85,10 +85,10 @@ describe('Azure MAI images', () => {
     expect(result.cost).toBeCloseTo(0.016896, 12);
   });
 
-  it('reports usage for an unpriced deployment', async () => {
+  it('reports usage for an unpriced deployment at the minimum image size', async () => {
     http.mockResolvedValueOnce(Response.json({ ...image, usage: { num_output_tokens: 17 } }));
-    const result = await provider().callApi('cube');
-    expect(result.tokenUsage).toMatchObject({ total: 17, completion: 17 });
+    const result = await provider({ width: 768, height: 768 }).callApi('cube');
+    expect(result.tokenUsage, result.error).toMatchObject({ total: 17, completion: 17 });
     expect(result.cost).toBeUndefined();
   });
 
