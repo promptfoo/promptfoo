@@ -813,19 +813,38 @@ describe('Runtime Chat streaming', () => {
   const finish = (index = 0) => ({ choices: [{ index, delta: {}, finish_reason: 'tool_calls' }] });
   const initial = [toolDelta(0), accounting];
 
-  function chat(lookup: (args: string) => Promise<string>) {
-    return new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
-      config: {
-        apiKey: 'fixture',
-        stream: true,
-        inputCost: 0.01,
-        outputCost: 0.02,
-        functionToolCallbacks: { lookup },
-      },
+  function chat(config: Record<string, unknown> = {}) {
+    return new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
+      config: { apiKey: 'fixture', stream: true, ...config },
     }).callApi('hello');
   }
 
+  const failure = { error: { message: 'Service failed' } };
+  const billedFailure = { ...failure, usage, service_tier: 'default' };
   it.each([
+    ['billed JSON error', billedFailure, 'Service failed'],
+    ['billed SSE error', sse([toolDelta(0), finish(), billedFailure]), 'Service failed'],
+    [
+      'revised usage on error after billing',
+      sse([
+        toolDelta(0),
+        {
+          ...finish(),
+          usage: { prompt_tokens: 90, completion_tokens: 10, total_tokens: 100 },
+          service_tier: 'priority',
+        },
+        { ...billedFailure, usage: responsesReply.usage },
+      ]),
+      'Service failed',
+    ],
+    [
+      'partial usage on error after billing',
+      sse([
+        ...initial,
+        { ...billedFailure, usage: { completion_tokens: 20 }, service_tier: 'priority' },
+      ]),
+      'Service failed',
+    ],
     ['JSON missing finish reason', { choices: [toolChoice], usage }, incomplete],
     ['unfinished second text choice', { choices: [finished, unfinishedText], usage }, incomplete],
     ['empty choices', { choices: [], usage }, incomplete],
@@ -863,11 +882,7 @@ describe('Runtime Chat streaming', () => {
       sse([...initial, finish(), toolDelta(0)]),
       'received data after choice 0 finished',
     ],
-    [
-      'service error',
-      sse([...initial, { error: { message: 'Service failed' } }]),
-      'Service failed',
-    ],
+    ['service error', sse([...initial, failure]), 'Service failed'],
     [
       'error payload after finish',
       sse([...initial, finish(), { type: 'error', message: 'Late failure' }]),
@@ -883,7 +898,7 @@ describe('Runtime Chat streaming', () => {
   ] as const)('rejects %s before executing tools and preserves charges', async (_, data, error) => {
     const callback = vi.fn();
     serve(data);
-    const result = await chat(callback);
+    const result = await chat({ functionToolCallbacks: { lookup: callback } });
     expect(result.error).toContain(error);
     expect(result.error!.length).toBeLessThan(500);
     expect(result.output).toBeUndefined();
@@ -894,17 +909,236 @@ describe('Runtime Chat streaming', () => {
       completion: 20,
       completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 0 },
     });
-    expect(result.cost).toBeCloseTo(1.4);
+    expectCost(result.cost, 0.0007216);
   });
 
   it.each([
-    ['JSON', { choices: [partial] }],
-    ['SSE', sse([toolDelta(0), finish()], false)],
-  ] as const)('rejects incomplete %s without inventing usage or cost', async (_, data) => {
+    ['SSE', {}, 1.4],
+    ['JSON', { audio_prompt_tokens: 50, audio_input_tokens: 50 }, 2.4],
+    ['JSON', { audio_prompt_tokens: 0, audio_input_tokens: 50 }, undefined],
+    ['SSE', { audio_completion_tokens: 0, audio_output_tokens: 10 }, undefined],
+    ['JSON', { audio_input_tokens: 0, input_tokens_details: { audio_tokens: 50 } }, undefined],
+  ] as const)(
+    'checks audio counts %s %j before applying manual rates to failures',
+    async (format, audio, cost) => {
+      const stream = format === 'SSE';
+      const data = {
+        ...failure,
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, ...audio },
+      };
+      serve(stream ? sse([data]) : data);
+      const result = await chat({ stream, inputCost: 0.01, outputCost: 0.02, audioCost: 0.03 });
+      expect(result.error).toContain('Service failed');
+      expect(result.tokenUsage).toEqual({
+        numRequests: 1,
+        prompt: 100,
+        completion: 20,
+        total: 120,
+      });
+      expectCost(result.cost, cost);
+    },
+  );
+
+  it.each([
+    [
+      'an oversized prompt count in JSON',
+      {
+        ...billedFailure,
+        usage: { prompt_tokens: 1_000_000_001, input_tokens: 4, completion_tokens: 1 },
+      },
+      { prompt: 4, completion: 1 },
+    ],
+    [
+      'a positive total with zero input and output',
+      {
+        ...failure,
+        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 1_000_000_000 },
+      },
+      { prompt: 0, completion: 0, total: 1_000_000_000 },
+    ],
+    [
+      'a total with only an output count',
+      { ...failure, usage: { total_tokens: 120, output_tokens: 20 } },
+      { prompt: 0, completion: 20, total: 120 },
+    ],
+    [
+      'cache reads with only an output count',
+      { ...failure, usage: { output_tokens: 20, cached_tokens: 40 } },
+      { prompt: 0, completion: 20, completionDetails: { cacheReadInputTokens: 40 } },
+    ],
+    [
+      'more cache reads than the total less the output',
+      { ...billedFailure, usage: { total_tokens: 120, output_tokens: 20, cached_tokens: 101 } },
+      { prompt: 0, completion: 20, total: 120 },
+    ],
+    [
+      'a negative cache read count in revised SSE usage',
+      sse([
+        ...initial,
+        {
+          ...billedFailure,
+          usage: {
+            input_tokens: 4,
+            output_tokens: 1,
+            input_tokens_details: { cached_tokens: -1, cache_write_tokens: 2 },
+          },
+        },
+      ]),
+      { prompt: 4, completion: 1, completionDetails: { cacheCreationInputTokens: 2 } },
+    ],
+  ] as const)('keeps usable counts and omits the charge with %s', async (_, data, expected) => {
+    serve(data);
+    const result = await chat({
+      stream: typeof data === 'string',
+      inputCost: 0.01,
+      outputCost: 0.02,
+    });
+    expect(result.error).toContain('Service failed');
+    expect(result.tokenUsage).toEqual({ numRequests: 1, ...expected });
+    expect(result.cost).toBeUndefined();
+  });
+
+  it.each([
+    [1_000_000_000, 0, undefined],
+    [80, 40, undefined],
+    [80, 20, 0.0004389],
+  ] as const)(
+    'accounts for %i cache reads and %i writes on failure with 100 input tokens',
+    async (read, write, cost) => {
+      serve({
+        ...billedFailure,
+        usage: {
+          ...usage,
+          prompt_tokens_details: { cached_tokens: read, cache_write_tokens: write },
+          completion_tokens_details: { reasoning_tokens: 20 },
+        },
+      });
+      const result = await chat({ stream: false, passthrough: { model: 'us.moonshotai.kimi-k3' } });
+      expect(result.error).toContain('Service failed');
+      expectCost(result.cost, cost);
+      expect(result.tokenUsage).toEqual({
+        numRequests: 1,
+        prompt: 100,
+        completion: 20,
+        total: 120,
+        completionDetails:
+          cost === undefined
+            ? { reasoning: 20 }
+            : { reasoning: 20, cacheReadInputTokens: read, cacheCreationInputTokens: write },
+      });
+    },
+  );
+
+  it.each([
+    [
+      { text_tokens: 100, cached_tokens_details: { text_tokens: 40 } },
+      { text_tokens: 20, accepted_prediction_tokens: 10, rejected_prediction_tokens: 10 },
+      0.0007216,
+    ],
+    [{ cached_tokens_details: { text_tokens: 100 } }, {}, undefined],
+    [{ cached_tokens_details: { text_tokens: 30, image_tokens: 11 } }, {}, undefined],
+    [{ cached_tokens_details: { text_tokens: 39 } }, {}, undefined],
+    [
+      { cached_tokens_details: { text_tokens: 0, audio_tokens: 0, image_tokens: 0 } },
+      {},
+      undefined,
+    ],
+    [{ cached_tokens_details: {} }, {}, 0.0007216],
+    [{ cached_tokens_details: {} }, {}, undefined, { cached_tokens_details: { text_tokens: 100 } }],
+    [
+      { cached_tokens_details: { text_tokens: 40 } },
+      {},
+      undefined,
+      { cached_tokens_details: { text_tokens: 39 } },
+    ],
+    [{ cached_tokens_details: {} }, {}, 0.0007216, { cached_tokens_details: { text_tokens: 40 } }],
+    [
+      { cache_write_tokens_details: {} },
+      {},
+      undefined,
+      { cache_write_tokens_details: { ttl_12h_tokens: 1 } },
+    ],
+    [
+      { text_tokens: 20, image_tokens: 80, cached_tokens_details: { text_tokens: 40 } },
+      {},
+      undefined,
+    ],
+    [{ cache_write_tokens_details: { ttl_30m_tokens: 1 } }, {}, undefined],
+    [{ text_tokens: 80, image_tokens: 21 }, {}, undefined],
+    [{ text_tokens: 99 }, {}, undefined],
+    [{}, { text_tokens: 19 }, undefined],
+    [{}, { reasoning_tokens: 21 }, undefined],
+    [{}, { accepted_prediction_tokens: 10, rejected_prediction_tokens: 11 }, undefined],
+    [{}, { text_tokens: 1_000_000_000 }, undefined],
+  ] as const)(
+    'checks input %j and output %j before pricing a failure (case %#)',
+    async (input, output, cost, inputAlias?: Record<string, unknown>) => {
+      serve({
+        ...billedFailure,
+        usage: {
+          ...usage,
+          prompt_tokens_details: { ...usage.prompt_tokens_details, ...input },
+          input_tokens_details: inputAlias,
+          completion_tokens_details: output,
+        },
+      });
+      const result = await chat();
+      expect(result.error).toContain('Service failed');
+      expect(result.tokenUsage).toMatchObject({
+        prompt: 100,
+        completion: 20,
+        total: 120,
+        completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 0 },
+      });
+      expectCost(result.cost, cost);
+    },
+  );
+
+  it.each([
+    { input_token_details: { cached_tokens: 40, cache_write_tokens: 0 } },
+    { cached_input_tokens: 40, cache_write_input_tokens: 0 },
+    { cached_tokens: 40, cache_write_input_tokens: 0 },
+  ])('uses the same cache reads for pricing and reporting on failure with %j', async (cache) => {
+    serve({ ...failure, usage: { input_tokens: 100, output_tokens: 20, ...cache } });
+    for (const [model, cost] of [
+      ['us.openai.gpt-5.6-sol', 0.0007216],
+      ['us.moonshotai.kimi-k3', 0.0005412],
+    ] as const) {
+      const result = await chat({ passthrough: { model } });
+      expect(result.error).toContain('Service failed');
+      expectCost(result.cost, cost);
+      expect(result.tokenUsage?.completionDetails).toEqual({
+        cacheReadInputTokens: 40,
+        cacheCreationInputTokens: 0,
+      });
+    }
+  });
+
+  it('prices partial terminal usage with the tier reported by the stream', async () => {
+    const partial = { prompt_tokens: 100, prompt_tokens_details: usage.prompt_tokens_details };
+    serve(
+      sse([
+        { ...finish(), service_tier: 'default' },
+        { ...billedFailure, usage: partial, service_tier: 'priority' },
+      ]),
+    );
+    const result = await chat();
+    expect(result.error).toContain('Service failed');
+    expect(result.tokenUsage?.prompt).toBe(100);
+    expectCost(result.cost, 0.0002816);
+  });
+
+  it.each([
+    ['incomplete JSON', { choices: [partial] }, incomplete],
+    ['unfinished SSE', sse([toolDelta(0), finish()], false), incomplete],
+    ['error without usage', failure, 'Service failed'],
+    ['error with empty usage', { ...failure, usage: {} }, 'Service failed'],
+    ['error with invalid total', { ...failure, usage: { total_tokens: -1 } }, 'Service failed'],
+  ] as const)('rejects %s without inventing usage or cost', async (_, data, message) => {
     const callback = vi.fn();
     serve(data);
-    const result = await chat(callback);
-    expect(result.error).toContain(incomplete);
+    const result = await chat({ functionToolCallbacks: { lookup: callback } });
+    expect(result.error).toContain(message);
     expect(result.output).toBeUndefined();
     expect(result.tokenUsage).toBeUndefined();
     expect(result.cost).toBeUndefined();
@@ -923,17 +1157,10 @@ describe('Runtime Chat streaming', () => {
   ] as const)('accepts a complete %s JSON fallback', async (_, data, output, calls) => {
     const callback = vi.fn(async () => 'TOOL_OK');
     serve(data);
-    const result = await chat(callback);
+    const result = await chat({ functionToolCallbacks: { lookup: callback } });
     expect(result.output).toBe(output);
     expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
     expect(callback).toHaveBeenCalledTimes(calls);
-  });
-
-  it('surfaces an error-only JSON fallback', async () => {
-    serve({ error: { message: 'fixture service error' } });
-    const result = await chat(vi.fn());
-    expect(result.error).toContain('fixture service error');
-    expect(result.output).toBeUndefined();
   });
 
   it('collects reasoning, text, usage and actual service tier before shared normalization', async () => {
@@ -945,10 +1172,7 @@ describe('Runtime Chat streaming', () => {
         { choices: [], usage: chatReply.usage, service_tier: 'default' },
       ]),
     );
-    const provider = new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
-      config: { apiKey: 'fixture', stream: true, service_tier: 'priority' },
-    });
-    const result = await provider.callApi('hello');
+    const result = await chat({ service_tier: 'priority' });
     expect(result.error).toBeUndefined();
     expect(result.output).toBe('Thinking: Consider.\n\nREADY');
     expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20 });
@@ -979,7 +1203,7 @@ describe('Runtime Chat streaming', () => {
         finish(1),
       ]),
     );
-    const result = await chat(callback);
+    const result = await chat({ functionToolCallbacks: { lookup: callback } });
     expect(result.error).toBeUndefined();
     expect(result.output).toBe('Lima\nOslo');
     expect(callback.mock.calls.map(([args]) => JSON.parse(args).city)).toEqual(['Lima', 'Oslo']);
