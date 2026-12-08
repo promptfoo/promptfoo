@@ -246,6 +246,25 @@ describe('combineConfigs', () => {
     vi.restoreAllMocks();
   });
 
+  it('preserves a sharing restriction when combining configs', async () => {
+    const restricted = {
+      env: { PROMPTFOO_DISABLE_SHARING: 'yes', PROMPTFOO_SAMPLE: 'first' },
+    };
+    const later = {
+      env: { PROMPTFOO_DISABLE_SHARING: 'false', PROMPTFOO_SAMPLE: 'later' },
+    };
+    vi.mocked(fs.readFileSync)
+      .mockReturnValueOnce(JSON.stringify(restricted))
+      .mockReturnValueOnce(JSON.stringify(later));
+
+    const result = await combineConfigs(['restricted.json', 'later.json']);
+
+    expect(result.env).toEqual({
+      PROMPTFOO_DISABLE_SHARING: 'yes',
+      PROMPTFOO_SAMPLE: 'later',
+    });
+  });
+
   it('reads from existing configs', async () => {
     const config1 = {
       description: 'test1',

@@ -10,7 +10,7 @@ import Clone from 'rfdc';
 import { z } from 'zod';
 import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
-import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
+import { getEnvBool, isCI, isTemplateProcessEnvDisabled, parseEnvBool } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
 import logger from '../../logger';
 import { readPrompts } from '../../prompts/index';
@@ -20,6 +20,7 @@ import {
   type Assertion,
   type CommandLineOptions,
   CommandLineOptionsSchema,
+  type EnvOverrides,
   EvaluateOptionsSchema,
   type Prompt,
   type ProviderOptions,
@@ -573,6 +574,21 @@ async function readTestSources(
   return tests;
 }
 
+function mergeConfigEnvs(configs: { env?: EnvOverrides }[]): EnvOverrides {
+  const combinedEnv = configs.reduce<EnvOverrides>(
+    (env, config) => ({ ...env, ...config.env }),
+    {},
+  );
+  // YAML and JSON can supply booleans or numbers before suite env values are normalized.
+  const sharingRestriction = configs
+    .map(({ env }) => env?.PROMPTFOO_DISABLE_SHARING)
+    .find((value: unknown) => parseEnvBool(String(value ?? '')));
+  if (sharingRestriction !== undefined) {
+    combinedEnv.PROMPTFOO_DISABLE_SHARING = sharingRestriction;
+  }
+  return combinedEnv;
+}
+
 /** Combines declarative config and keeps each test source's directory for loading and watch. */
 async function prepareCombinedConfig(
   configPaths: string[],
@@ -597,7 +613,7 @@ async function prepareCombinedConfig(
   }
 
   const configs = configSources.map(({ config }) => config);
-  const combinedEnv = configs.reduce((env, config) => ({ ...env, ...config.env }), {});
+  const combinedEnv = mergeConfigEnvs(configs);
   const providers: UnifiedConfig['providers'] = [];
   const seenProviders = new Set<unknown>();
   const functionIds = new Map<Function, number>();
