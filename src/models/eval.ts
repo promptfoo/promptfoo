@@ -104,9 +104,34 @@ export function createEvalId(createdAt: Date = new Date()) {
   return `eval-${randomSequence(3)}-${createdAt.toISOString().slice(0, 19)}`;
 }
 
-type EvalRelationDb = Pick<Awaited<ReturnType<typeof getDb>>, 'insert'>;
+type EvalInsertDb = Pick<Awaited<ReturnType<typeof getDb>>, 'insert'>;
 
-export async function insertEvalPrompts(tx: EvalRelationDb, evalId: string, prompts: Prompt[]) {
+const MAX_EVAL_ID_ATTEMPTS = 8;
+
+export async function insertEval(
+  db: EvalInsertDb,
+  values: Omit<typeof evalsTable.$inferInsert, 'id'> & { id?: string; createdAt: number },
+): Promise<string> {
+  const insert = (id: string) => db.insert(evalsTable).values({ ...values, id });
+  if (values.id) {
+    await insert(values.id).run();
+    return values.id;
+  }
+
+  const createdAt = new Date(values.createdAt);
+  for (let attempt = 0; attempt < MAX_EVAL_ID_ATTEMPTS; attempt++) {
+    const id = createEvalId(createdAt);
+    const { rowsAffected } = await insert(id).onConflictDoNothing({ target: evalsTable.id });
+    if (rowsAffected !== 0) {
+      return id;
+    }
+  }
+  throw new Error(
+    `Could not generate a unique evaluation ID after ${MAX_EVAL_ID_ATTEMPTS} attempts`,
+  );
+}
+
+export async function insertEvalPrompts(tx: EvalInsertDb, evalId: string, prompts: Prompt[]) {
   for (const prompt of prompts) {
     const label = prompt.label || prompt.display || prompt.raw;
     const promptId = generateIdFromPrompt(prompt);
@@ -121,7 +146,7 @@ export async function insertEvalPrompts(tx: EvalRelationDb, evalId: string, prom
 }
 
 export async function insertEvalDatasetAndTags(
-  tx: EvalRelationDb,
+  tx: EvalInsertDb,
   evalId: string,
   dataset: typeof datasetsTable.$inferInsert,
   config: Pick<UnifiedConfig, 'tags'>,
@@ -134,13 +159,15 @@ export async function insertEvalDatasetAndTags(
     .run();
   logger.debug(`Inserting dataset ${dataset.id}`);
 
-  if (config.tags) {
-    for (const [name, value] of Object.entries(config.tags)) {
-      const tagId = sha256(`${name}:${value}`);
-      await tx.insert(tagsTable).values({ id: tagId, name, value }).onConflictDoNothing().run();
-      await tx.insert(evalsToTagsTable).values({ evalId, tagId }).onConflictDoNothing().run();
-      logger.debug(`Inserting tag ${tagId}`);
-    }
+  await insertEvalTags(tx, evalId, config.tags);
+}
+
+async function insertEvalTags(tx: EvalInsertDb, evalId: string, tags: UnifiedConfig['tags']) {
+  for (const [name, value] of Object.entries(tags ?? {})) {
+    const tagId = sha256(`${name}:${value}`);
+    await tx.insert(tagsTable).values({ id: tagId, name, value }).onConflictDoNothing().run();
+    await tx.insert(evalsToTagsTable).values({ evalId, tagId }).onConflictDoNothing().run();
+    logger.debug(`Inserting tag ${tagId}`);
   }
 }
 
@@ -515,7 +542,6 @@ export default class Eval {
     },
   ): Promise<Eval> {
     const createdAt = opts?.createdAt || new Date();
-    const evalId = opts?.id || createEvalId(createdAt);
     // Callers that resolve the author themselves (CLI/programmatic eval, import)
     // pass it explicitly — honor that value. Only fall back to the global
     // resolution chain when the caller did not provide one at all.
@@ -534,24 +560,21 @@ export default class Eval {
       }),
     };
 
-    await db.transaction(async (tx) => {
-      await tx
-        .insert(evalsTable)
-        .values({
-          id: evalId,
-          createdAt: createdAt.getTime(),
-          author,
-          description: config.description,
-          config: sanitizeTracingConfigForPersistence(config),
-          results: durationResults,
-          vars: opts?.vars || [],
-          runtimeOptions: sanitizeRuntimeOptions(opts?.runtimeOptions),
-          prompts: opts?.completedPrompts || [],
-          isRedteam: config.redteam !== undefined,
-        })
-        .run();
+    const evalId = await db.transaction(async (tx) => {
+      const id = await insertEval(tx, {
+        id: opts?.id,
+        createdAt: createdAt.getTime(),
+        author,
+        description: config.description,
+        config: sanitizeTracingConfigForPersistence(config),
+        results: durationResults,
+        vars: opts?.vars || [],
+        runtimeOptions: sanitizeRuntimeOptions(opts?.runtimeOptions),
+        prompts: opts?.completedPrompts || [],
+        isRedteam: config.redteam !== undefined,
+      });
 
-      await insertEvalPrompts(tx, evalId, renderedPrompts);
+      await insertEvalPrompts(tx, id, renderedPrompts);
 
       if (opts?.results && opts.results.length > 0) {
         const res = await tx
@@ -564,7 +587,7 @@ export default class Eval {
                 r.traceId,
                 r.evaluationId,
               ),
-              evalId,
+              evalId: id,
               id: crypto.randomUUID(),
             })),
           )
@@ -572,7 +595,8 @@ export default class Eval {
         logger.debug(`Inserted ${res.rowsAffected} eval results`);
       }
 
-      await insertEvalDatasetAndTags(tx, evalId, { id: datasetId, tests: config.tests }, config);
+      await insertEvalDatasetAndTags(tx, id, { id: datasetId, tests: config.tests }, config);
+      return id;
     });
 
     invalidateEvaluationCache(evalId);
@@ -840,7 +864,8 @@ export default class Eval {
 
   async getResultsCount(): Promise<number> {
     // Returns distinct test count (unique test cases) - used for UI display
-    return getCachedResultsCount(this.id);
+    const rows = this.oldResults?.table?.body;
+    return Array.isArray(rows) ? rows.length : getCachedResultsCount(this.id);
   }
 
   /**
@@ -1626,17 +1651,10 @@ export default class Eval {
    * @param distinctTestCount - Optional pre-computed test count to avoid duplicate query
    */
   async copy(description?: string, distinctTestCount?: number): Promise<Eval> {
-    const newEvalId = createEvalId(new Date());
     const copyDescription = description || `${this.description || 'Evaluation'} (Copy)`;
 
     // Get distinct test count for logging and progress tracking
     const testCount = distinctTestCount ?? (await this.getResultsCount());
-
-    logger.info('Starting eval copy', {
-      sourceEvalId: this.id,
-      targetEvalId: newEvalId,
-      distinctTestCount: testCount,
-    });
 
     // Deep clone to prevent mutation issues
     const newConfig = structuredClone(sanitizeTracingConfigForPersistence(this.config));
@@ -1650,90 +1668,39 @@ export default class Eval {
 
     // Copy eval, results, and relationships within transaction for atomicity
     let copiedCount = 0;
-    await db.transaction(async (tx) => {
+    const newEvalId = await db.transaction(async (tx) => {
       // Create the new eval record first
-      await tx
-        .insert(evalsTable)
-        .values({
-          id: newEvalId,
-          createdAt: Date.now(),
-          author,
-          description: copyDescription,
-          config: sanitizeTracingConfigForPersistence(newConfig),
-          results: {},
-          prompts: newPrompts,
-          vars: newVars,
-          runtimeOptions: sanitizeRuntimeOptions(this.runtimeOptions),
-          isRedteam: newConfig.redteam !== undefined,
-        })
-        .run();
+      const id = await insertEval(tx, {
+        createdAt: Date.now(),
+        author,
+        description: copyDescription,
+        config: sanitizeTracingConfigForPersistence(newConfig),
+        // The parent row stores the entire legacy summary, or duration metadata for newer runs.
+        results: this.persisted
+          ? sql`(SELECT ${evalsTable.results} FROM ${evalsTable} WHERE ${evalsTable.id} = ${this.id})`
+          : (this.oldResults ?? {}),
+        prompts: newPrompts,
+        vars: newVars,
+        runtimeOptions: sanitizeRuntimeOptions(this.runtimeOptions),
+        isRedteam: newConfig.redteam !== undefined,
+      });
+      logger.info('Starting eval copy', {
+        sourceEvalId: this.id,
+        targetEvalId: id,
+        distinctTestCount: testCount,
+      });
 
-      // Copy prompts relationships
-      // Note: prompts already exist in promptsTable from when the source eval was created
-      // We just need to create new relationships pointing to those same prompts
-      const promptRels = await tx
-        .select()
-        .from(evalsToPromptsTable)
-        .where(eq(evalsToPromptsTable.evalId, this.id))
-        .all();
-
-      if (promptRels.length > 0) {
-        await tx
-          .insert(evalsToPromptsTable)
-          .values(
-            promptRels.map((rel) => ({
-              evalId: newEvalId,
-              promptId: rel.promptId,
-            })),
-          )
-          .onConflictDoNothing()
-          .run();
-      }
-
-      // Copy tags relationships (from config.tags)
-      if (this.config.tags) {
-        for (const [tagKey, tagValue] of Object.entries(this.config.tags)) {
-          const tagId = sha256(`${tagKey}:${tagValue}`);
-
-          await tx
-            .insert(tagsTable)
-            .values({
-              id: tagId,
-              name: tagKey,
-              value: tagValue,
-            })
-            .onConflictDoNothing()
-            .run();
-
-          await tx
-            .insert(evalsToTagsTable)
-            .values({
-              evalId: newEvalId,
-              tagId,
-            })
-            .onConflictDoNothing()
-            .run();
-        }
-      }
-
-      // Copy dataset relationship
-      const datasetRel = await tx
-        .select()
-        .from(evalsToDatasetsTable)
-        .where(eq(evalsToDatasetsTable.evalId, this.id))
-        .limit(1)
-        .all();
-
-      if (datasetRel.length > 0) {
-        await tx
-          .insert(evalsToDatasetsTable)
-          .values({
-            evalId: newEvalId,
-            datasetId: datasetRel[0].datasetId,
-          })
-          .onConflictDoNothing()
-          .run();
-      }
+      await tx.run(sql`
+        INSERT INTO ${evalsToPromptsTable} (eval_id, prompt_id)
+        SELECT ${id}, prompt_id FROM ${evalsToPromptsTable} WHERE eval_id = ${this.id}
+        ON CONFLICT DO NOTHING
+      `);
+      await insertEvalTags(tx, id, this.config.tags);
+      await tx.run(sql`
+        INSERT INTO ${evalsToDatasetsTable} (eval_id, dataset_id)
+        SELECT ${id}, dataset_id FROM ${evalsToDatasetsTable} WHERE eval_id = ${this.id} LIMIT 1
+        ON CONFLICT DO NOTHING
+      `);
 
       // Copy results in batches to avoid memory exhaustion
       const BATCH_SIZE = 1000;
@@ -1759,7 +1726,7 @@ export default class Eval {
         const copiedResults = batch.map((result) => ({
           ...result,
           id: crypto.randomUUID(),
-          evalId: newEvalId,
+          evalId: id,
           createdAt: now,
           metadata: stripTraceLinkageFromMetadata(result.metadata),
           updatedAt: now,
@@ -1773,12 +1740,13 @@ export default class Eval {
 
         logger.debug('Copied batch of eval results', {
           sourceEvalId: this.id,
-          targetEvalId: newEvalId,
+          targetEvalId: id,
           batchSize: batch.length,
           rowsCopied: copiedCount,
           distinctTestCount: testCount,
         });
       }
+      return id;
     });
 
     notifyEvaluationChanged(newEvalId);
