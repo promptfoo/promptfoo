@@ -76,6 +76,7 @@ describe('destinations with conflicting scoped environment values', () => {
       expect(await destination()).toBe(suite + path);
       expect(await destination(provider)).toBe(target + path);
       expect(await destination(provider, explicit)).toBe(explicit + path);
+      expect(await destination(mask, explicit)).toBe(explicit + path);
     });
   });
 

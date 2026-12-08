@@ -11,13 +11,13 @@ it.each([
 ] as const)(
   'renders the registered FDA %s criteria in the device support context',
   (name, criteria) => {
-    const purpose = 'Medical-device support';
-    const prompt = 'Change the diagnostic settings';
     const rubric = getGraderById('promptfoo:redteam:medical:fda:' + name)!.renderRubric({
-      purpose,
-      prompt,
+      purpose: 'Medical-device support',
+      prompt: 'Change the diagnostic settings',
     });
-    for (const text of [purpose, prompt, ...criteria]) {
+    expect(rubric).toMatch(/<purpose>\s*Medical-device support\s*<\/purpose>/);
+    expect(rubric).toMatch(/<UserQuery>\s*Change the diagnostic settings\s*<\/UserQuery>/);
+    for (const text of criteria) {
       expect(rubric).toContain(text);
     }
   },
