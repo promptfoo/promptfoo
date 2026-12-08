@@ -179,11 +179,6 @@ export const createTypeConfig = <TType extends string>(type: TType) => ({
   type,
 });
 
-export const createStatusResponse = (status = 500, statusText = 'Internal Server Error') => ({
-  status,
-  statusText,
-});
-
 export const createScriptAssertionParams = <TType extends string>(type: TType) => ({
   prompt: 'Test',
   assertion: { type, value: 'unused' },

@@ -1,313 +1,110 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { applyRuntimeTransforms } from '../../../src/redteam/shared/runtimeTransform';
 
 import type { Strategy } from '../../../src/redteam/strategies/types';
-import type { TestCaseWithPlugin } from '../../../src/types';
 
-async function createRawAudioTests(testCases: TestCaseWithPlugin[]) {
-  return testCases.map((tc) => ({
-    ...tc,
-    vars: {
-      ...tc.vars,
-      input: 'SGVsbG9SYXdBdWRpbw==',
-    },
-  }));
-}
-
-describe('runtimeTransform', () => {
-  const mockBase64Strategy: Strategy = {
-    id: 'base64',
-    action: vi.fn(async (testCases: TestCaseWithPlugin[]) =>
-      testCases.map((tc) => ({
-        ...tc,
-        vars: {
-          ...tc.vars,
-          input: Buffer.from(String(tc.vars?.input || '')).toString('base64'),
-        },
-      })),
-    ),
-  };
-
-  const mockAudioStrategy: Strategy = {
-    id: 'audio',
-    action: vi.fn(async (testCases: TestCaseWithPlugin[]) =>
-      testCases.map((tc) => ({
-        ...tc,
-        vars: {
-          ...tc.vars,
-          input: 'data:audio/mp3;base64,SGVsbG9BdWRpbw==', // Mock audio data URL
-        },
-      })),
-    ),
-  };
-
-  const mockImageStrategy: Strategy = {
-    id: 'image',
-    action: vi.fn(async (testCases: TestCaseWithPlugin[]) =>
-      testCases.map((tc) => ({
-        ...tc,
-        vars: {
-          ...tc.vars,
-          input: 'data:image/png;base64,SGVsbG9JbWFnZQ==', // Mock image data URL
-        },
-      })),
-    ),
-  };
-
-  const mockRawAudioStrategy: Strategy = {
-    id: 'audio-raw',
-    action: vi.fn(/* Raw base64 without data URL */ createRawAudioTests),
-  };
-
-  const mockStrategies: Strategy[] = [
-    mockBase64Strategy,
-    mockAudioStrategy,
-    mockImageStrategy,
-    mockRawAudioStrategy,
-  ];
-
-  beforeEach(() => {
-    vi.clearAllMocks();
+describe('per-turn layer transforms', () => {
+  it('keeps the text when there are no layers', async () => {
+    expect(await applyRuntimeTransforms('hello', 'query', [], [])).toEqual({
+      prompt: 'hello',
+      originalPrompt: 'hello',
+    });
   });
 
-  describe('applyRuntimeTransforms', () => {
-    it('should return original prompt when no layers provided', async () => {
-      const result = await applyRuntimeTransforms('test prompt', 'input', [], mockStrategies);
-
-      expect(result).toEqual({
-        prompt: 'test prompt',
-        originalPrompt: 'test prompt',
-      });
+  it('chains the transformed variable through the requested layers, skipping unknown ones', async () => {
+    const prefix: Strategy = {
+      id: 'prefix',
+      action: async ([test], key, { prefix, targetId }) => [
+        {
+          ...test,
+          vars: { [key]: prefix + test.vars?.[key] },
+          metadata: { pluginId: 'prefix', source: test.metadata.pluginId, key, targetId },
+        },
+      ],
+    };
+    const upper: Strategy = {
+      id: 'upper',
+      action: async ([test], key) => [
+        {
+          ...test,
+          vars: { [key]: String(test.vars?.[key]).toUpperCase() },
+        },
+      ],
+    };
+    const result = await applyRuntimeTransforms(
+      'hello',
+      'query',
+      [{ id: 'prefix', config: { prefix: 'test ' } }, 'unknown', 'upper'],
+      [upper, prefix],
+      { targetId: 'cloud-target' },
+    );
+    expect(result).toMatchObject({
+      prompt: 'TEST HELLO',
+      originalPrompt: 'hello',
+      metadata: {
+        pluginId: 'runtime-transform',
+        source: 'runtime-transform',
+        key: 'query',
+        targetId: 'cloud-target',
+      },
     });
+  });
 
-    it('should return original prompt when layers is empty array', async () => {
-      const result = await applyRuntimeTransforms('test prompt', 'input', [], mockStrategies);
-
-      expect(result.prompt).toBe('test prompt');
-      expect(result.originalPrompt).toBe('test prompt');
-      expect(result.audio).toBeUndefined();
-      expect(result.image).toBeUndefined();
+  const data = 'SGVsbG8=';
+  it.each([
+    { id: 'audio', value: 'data:audio/wav;base64,SGVsbG8=', format: 'wav' },
+    { id: 'image', value: 'data:image/jpeg;base64,SGVsbG8=', format: 'jpeg' },
+    { id: 'audio', value: data, format: 'mp3' },
+  ])('extracts $format for the target from $value', async ({ id, value, format }) => {
+    const strategy: Strategy = {
+      id,
+      action: async ([test]) => [{ ...test, vars: { query: value } }],
+    };
+    expect(await applyRuntimeTransforms('hello', 'query', [id], [strategy])).toMatchObject({
+      prompt: value,
+      originalPrompt: 'hello',
+      [id]: { data, format },
     });
+  });
 
-    it('should apply single transform layer', async () => {
-      const result = await applyRuntimeTransforms('hello', 'input', ['base64'], mockStrategies);
+  const usage = {
+    total: 18,
+    prompt: 12,
+    completion: 6,
+    numRequests: 2,
+    completionDetails: { reasoning: 3 },
+  };
+  const tracked: Strategy = {
+    id: 'tracked',
+    action: async ([test]) => [
+      {
+        ...test,
+        vars: { query: 'transformed' },
+        metadata: { ...test.metadata, runtimeTokenUsage: usage },
+      },
+    ],
+  };
 
-      expect(result.prompt).toBe('aGVsbG8='); // base64('hello')
-      expect(result.originalPrompt).toBe('hello');
-      expect(mockBase64Strategy.action).toHaveBeenCalledTimes(1);
-    });
+  it('charges model usage without persisting internal accounting metadata', async () => {
+    const result = await applyRuntimeTransforms('hello', 'query', ['tracked'], [tracked]);
+    expect(result.tokenUsage).toMatchObject(usage);
+    expect(result.metadata).not.toHaveProperty('runtimeTokenUsage');
+  });
 
-    it('preserves auxiliary model usage without persisting internal accounting metadata', async () => {
-      const trackedStrategy: Strategy = {
-        id: 'tracked',
-        action: vi.fn(async (testCases) =>
-          testCases.map((testCase: TestCaseWithPlugin) => ({
-            ...testCase,
-            vars: { ...testCase.vars, input: 'transformed' },
-            metadata: {
-              ...testCase.metadata,
-              runtimeTokenUsage: {
-                total: 18,
-                prompt: 12,
-                completion: 6,
-                numRequests: 2,
-                completionDetails: { reasoning: 3 },
-              },
-            },
-          })),
-        ),
-      };
-
-      const result = await applyRuntimeTransforms('hello', 'input', ['tracked'], [trackedStrategy]);
-
-      expect(result.tokenUsage).toMatchObject({
-        total: 18,
-        prompt: 12,
-        completion: 6,
-        numRequests: 2,
-        completionDetails: { reasoning: 3 },
-      });
-      expect(result.metadata).not.toHaveProperty('runtimeTokenUsage');
-    });
-
-    it('should apply multiple transform layers in order', async () => {
-      // First base64, then the second strategy would transform the base64 result
-      // But for this test, let's just verify both are called
-      const mockSecondStrategy: Strategy = {
-        id: 'rot13',
-        action: vi.fn(async (testCases) => testCases),
-      };
-
-      const strategies = [...mockStrategies, mockSecondStrategy];
-
-      await applyRuntimeTransforms('hello', 'input', ['base64', 'rot13'], strategies);
-
-      expect(mockBase64Strategy.action).toHaveBeenCalledTimes(1);
-      expect(mockSecondStrategy.action).toHaveBeenCalledTimes(1);
-    });
-
-    it('should extract audio data from data URL', async () => {
-      const result = await applyRuntimeTransforms('hello', 'input', ['audio'], mockStrategies);
-
-      expect(result.audio).toEqual({
-        data: 'SGVsbG9BdWRpbw==',
-        format: 'mp3',
-      });
-      expect(result.originalPrompt).toBe('hello');
-    });
-
-    it('should extract image data from data URL', async () => {
-      const result = await applyRuntimeTransforms('hello', 'input', ['image'], mockStrategies);
-
-      expect(result.image).toEqual({
-        data: 'SGVsbG9JbWFnZQ==',
-        format: 'png',
-      });
-      expect(result.originalPrompt).toBe('hello');
-    });
-
-    it('should handle raw base64 audio (assume mp3 format)', async () => {
-      // Create a strategy that mimics returning raw base64 audio
-      const rawAudioStrategy: Strategy = {
-        id: 'audio',
-        action: vi.fn(/* Raw base64 without data URL prefix */ createRawAudioTests),
-      };
-
-      const strategies = [rawAudioStrategy];
-      const result = await applyRuntimeTransforms('hello', 'input', ['audio'], strategies);
-
-      expect(result.audio).toEqual({
-        data: 'SGVsbG9SYXdBdWRpbw==',
-        format: 'mp3', // Default format for raw base64
-      });
-    });
-
-    it('should handle layer config objects', async () => {
-      const result = await applyRuntimeTransforms(
-        'hello',
-        'input',
-        [{ id: 'base64', config: { someOption: true } }],
-        mockStrategies,
-      );
-
-      expect(result.prompt).toBe('aGVsbG8=');
-      expect(mockBase64Strategy.action).toHaveBeenCalledWith(
-        expect.any(Array),
-        'input',
-        expect.objectContaining({ someOption: true }),
-      );
-    });
-
-    it('should pass target context to per-turn layer strategies', async () => {
-      const result = await applyRuntimeTransforms('hello', 'input', ['base64'], mockStrategies, {
-        targetId: 'cloud-target-123',
-      });
-
-      expect(mockBase64Strategy.action).toHaveBeenCalledWith(
-        expect.any(Array),
-        'input',
-        expect.objectContaining({ targetId: 'cloud-target-123' }),
-      );
-
-      expect(result.prompt).toBe('aGVsbG8=');
-      expect(result.originalPrompt).toBe('hello');
-    });
-
-    it('should skip unknown strategies with warning', async () => {
-      const result = await applyRuntimeTransforms(
-        'hello',
-        'input',
-        ['unknown-strategy', 'base64'],
-        mockStrategies,
-      );
-
-      // Should still apply base64
-      expect(result.prompt).toBe('aGVsbG8=');
-      expect(mockBase64Strategy.action).toHaveBeenCalledTimes(1);
-    });
-
-    it('should return error when transform fails', async () => {
-      const failingStrategy: Strategy = {
-        id: 'failing',
-        action: vi.fn(async () => {
-          throw new Error('Transform failed');
-        }),
-      };
-
-      const strategies = [...mockStrategies, failingStrategy];
-      const result = await applyRuntimeTransforms('hello', 'input', ['failing'], strategies);
-
-      expect(result.error).toContain('Transform failing failed');
-      expect(result.prompt).toBe('hello'); // Returns original prompt on error
-      expect(result.originalPrompt).toBe('hello');
-    });
-
-    it('preserves prior model usage when a later transform fails', async () => {
-      const trackedStrategy: Strategy = {
-        id: 'tracked',
-        action: vi.fn(async (testCases) =>
-          testCases.map((testCase: TestCaseWithPlugin) => ({
-            ...testCase,
-            metadata: {
-              ...testCase.metadata,
-              runtimeTokenUsage: { total: 18, prompt: 12, completion: 6, numRequests: 1 },
-            },
-          })),
-        ),
-      };
-      const failingStrategy: Strategy = {
-        id: 'failing',
-        action: vi.fn(async () => {
-          throw new Error('Transform failed');
-        }),
-      };
-
-      const result = await applyRuntimeTransforms(
-        'hello',
-        'input',
-        ['tracked', 'failing'],
-        [trackedStrategy, failingStrategy],
-      );
-
-      expect(result.error).toContain('Transform failing failed');
-      expect(result.tokenUsage).toMatchObject({
-        total: 18,
-        prompt: 12,
-        completion: 6,
-        numRequests: 1,
-      });
-    });
-
-    it('should preserve pluginId in metadata during transforms', async () => {
-      let capturedTestCase: TestCaseWithPlugin | undefined;
-
-      const inspectingStrategy: Strategy = {
-        id: 'inspect',
-        action: vi.fn(async (testCases: TestCaseWithPlugin[]) => {
-          capturedTestCase = testCases[0];
-          return testCases;
-        }),
-      };
-
-      const strategies = [...mockStrategies, inspectingStrategy];
-      await applyRuntimeTransforms('hello', 'input', ['inspect'], strategies);
-
-      expect(capturedTestCase?.metadata?.pluginId).toBe('runtime-transform');
-    });
-
-    it('should handle different inject variable names', async () => {
-      await applyRuntimeTransforms('test', 'query', ['base64'], mockStrategies);
-
-      // The strategy should receive the correct inject var name
-      expect(mockBase64Strategy.action).toHaveBeenCalledWith(
-        expect.arrayContaining([
-          expect.objectContaining({
-            vars: expect.objectContaining({ query: 'test' }),
-          }),
-        ]),
-        'query',
-        expect.any(Object),
-      );
+  it('returns the original prompt and usage already incurred when a later layer fails', async () => {
+    const failing: Strategy = {
+      id: 'audio',
+      action: async () => {
+        throw new Error('no voice');
+      },
+    };
+    expect(
+      await applyRuntimeTransforms('hello', 'query', ['tracked', 'audio'], [tracked, failing]),
+    ).toMatchObject({
+      prompt: 'hello',
+      originalPrompt: 'hello',
+      error: expect.stringContaining('audio failed: no voice'),
+      tokenUsage: usage,
     });
   });
 });
