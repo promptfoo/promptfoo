@@ -405,11 +405,15 @@ describe.each(variants)('$name cancellation', ({ name, Provider, generate, outpu
     const signal = new AbortController().signal;
     for (const abortSignal of [undefined, signal]) {
       generate.mockImplementationOnce((_body, res) => {
+        // The SDK copies the HTTP reason phrase to Error.name.
         res.statusMessage = 'AbortError';
         return new Error('SDK timeout');
       });
       const result = await instance.callApi('question', undefined, { abortSignal });
-      expect(result).toMatchObject({ output: '', error: expect.stringContaining('SDK timeout') });
+      expect(result).toMatchObject({
+        output: '',
+        error: 'API call error: AbortError: Error: SDK timeout',
+      });
       expect(getEventListeners(signal, 'abort')).toEqual([]);
     }
     expect(
