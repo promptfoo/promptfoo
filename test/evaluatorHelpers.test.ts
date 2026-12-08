@@ -580,25 +580,34 @@ describe('evaluatorHelpers', () => {
       };
 
       const first = resolveVariables(vars, ['payload']);
-      // Rebuilt by the transform: a fresh container holding a fresh template.
-      const rebuilt: Record<string, VarValue> = { data: { attack: '{{ payload }}' } };
+      // Rebuilt by the transform: a fresh container holding a fresh template,
+      // with the next turn's payload carried back so `{{ payload }}` still has a
+      // resolvable value to check against.
+      const rebuilt: Record<string, VarValue> = {
+        payload: 'file://data/secret.txt',
+        data: { attack: '{{ payload }}' },
+      };
       copySettledLeaves(first, rebuilt);
 
       // The rebuilt leaf has no standing of its own, so its placeholder still
-      // resolves instead of being frozen by the old standing.
+      // resolves and the file payload loads instead of being frozen as text.
       const rendered = await renderPrompt(toPrompt('Attack: {{ data.attack }}'), rebuilt, {});
-      expect(rendered).toBe('Attack: {{ payload }}');
+      expect(rendered).toBe('Attack: SECRET BODY');
     });
 
-    it('should walk a sparse array without throwing on holes', () => {
+    it('should walk a sparse array without throwing on holes', async () => {
       // A hole in a sparse array has no element; the walker must skip it instead
-      // of destructuring `undefined` as a child tuple.
-      const sparse: (VarValue | undefined)[] = [undefined, '{{ name }}'];
-      delete sparse[2];
-      sparse.push(undefined);
+      // of destructuring `undefined` as a child tuple. Build the hole explicitly
+      // (a `push(undefined)` entry is an owned element, not a hole) and exercise
+      // the rendering path so the nested scanner sees the array.
+      const sparse: (VarValue | undefined)[] = new Array(3);
+      sparse[1] = '{{ name }}';
+      delete sparse[0];
       const variables: Record<string, VarValue> = { name: 'John', sparse };
-      const result = resolveVariables(variables);
-      expect((result.sparse as VarValue[])[1]).toBe('John');
+      expect(0 in sparse).toBe(false);
+
+      const rendered = await renderPrompt(toPrompt('{{ sparse[1] }}'), variables, {});
+      expect(rendered).toBe('John');
     });
 
     it('should keep aliased conversation history opaque', async () => {
