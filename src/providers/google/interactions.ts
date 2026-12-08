@@ -855,16 +855,6 @@ export class GoogleInteractionsProvider implements ApiProvider {
       ...providerPassthrough,
       ...promptPassthrough,
     };
-    if (
-      config.streaming ||
-      mergedPassthrough.stream === true ||
-      mergedPassthrough.background === true
-    ) {
-      return {
-        error:
-          'Promptfoo supports synchronous Gemini Interactions. For streaming on GenerateContent models, use a :chat: provider with streaming: true.',
-      };
-    }
     const passthroughModel = promptPassthrough.model ?? providerPassthrough.model;
     const effectiveModel = typeof passthroughModel === 'string' ? passthroughModel : this.modelName;
     // REST model resource names and short SDK names refer to the same catalog entry.
@@ -886,6 +876,17 @@ export class GoogleInteractionsProvider implements ApiProvider {
       'gemini-omni-1.1-flash',
       'gemini-omni-1.1-flash-preview',
     ].includes(capabilityModel);
+    // Video requests normalize passthrough stream and background flags to synchronous mode.
+    if (
+      config.streaming ||
+      (!isVideoModel &&
+        (mergedPassthrough.stream === true || mergedPassthrough.background === true))
+    ) {
+      return {
+        error:
+          'Promptfoo supports synchronous Gemini Interactions. For streaming on GenerateContent models, use a :chat: provider with streaming: true.',
+      };
+    }
     const allowSamplingControls = config.vertexai && isVideoModel;
     const {
       input: interactionInput,

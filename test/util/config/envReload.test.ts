@@ -905,6 +905,24 @@ describe('suite environment loading', () => {
     ]);
   });
 
+  it('loads standalone assertions against model outputs from an absolute path', async () => {
+    const assertions = path.join(tempDir, 'assertions.yaml');
+    const modelOutputs = path.join(tempDir, 'outputs.json');
+    fs.writeFileSync(assertions, '- type: contains\n  value: blue');
+    fs.writeFileSync(
+      modelOutputs,
+      JSON.stringify(['blue sky', { output: 'blue sea', tags: ['a', 'b'] }]),
+    );
+
+    const { testSuite } = await resolveConfigs({ assertions, modelOutputs }, {});
+
+    const assert = [{ type: 'contains', value: 'blue' }];
+    expect(testSuite.tests).toMatchObject([
+      { vars: { output: 'blue sky' }, assert },
+      { vars: { output: 'blue sea', tags: 'a, b' }, assert },
+    ]);
+  });
+
   it('isolates direct config reads from the previous ref-parser and template flags', async () => {
     cliState.config = {
       env: { PROMPTFOO_DISABLE_REF_PARSER: 'true', PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: 'true' },
