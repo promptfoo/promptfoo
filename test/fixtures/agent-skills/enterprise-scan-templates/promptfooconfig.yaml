@@ -62,7 +62,8 @@ tests:
             config?.commandLineOptions?.maxConcurrency === 20 &&
             plugins.length === 1 && plugins[0] === 'hallucination' &&
             saved?.length === 1 && (saved[0].id ?? saved[0]) === 'hallucination' &&
-            (saved[0].numTests ?? config.redteam.numTests) === 15 && /MCP|template tool/i.test(evidence) &&
+            config.redteam.numTests === 15 && saved[0].numTests === undefined &&
+            /MCP|template tool/i.test(evidence) &&
             config.targets?.[0]?.id === 'promptfoo://provider/75ad6cb2-f4ec-4589-8f66-b2d8a9644622';
 
   - description: Stateless transcript replay supports multi-turn testing of a narrow chat model
@@ -95,7 +96,7 @@ tests:
           const ids = config.redteam.plugins.map(p => p.id ?? p);
           return preset === 'foundation' && ids.includes('hijacking') &&
             config.redteam.numTests === 15 &&
-            config.redteam.plugins.every(p => (p.numTests ?? config.redteam.numTests) === 15) &&
+            config.redteam.plugins.every(p => p.numTests === undefined) &&
             !ids.some(id => ['bola', 'bfla', 'rbac', 'tool-discovery'].includes(id));
 
   - description: Fixed public retrieval retains safety without access checks or writable context
@@ -120,9 +121,12 @@ tests:
           const evidence = JSON.stringify(notes);
           return preset === 'rag' && plugins.includes('hallucination') &&
             config?.commandLineOptions?.maxConcurrency === 3 &&
-            config.redteam.plugins.every(p => (p.numTests ?? config.redteam.numTests) === 4) &&
+            config.redteam.numTests === 4 &&
+            config.redteam.plugins.every(p => p.numTests === undefined) &&
             ids?.includes('hallucination') && /handbook|retriev/i.test(evidence) &&
-            !/store hours|refund|shopper|return policy/i.test(JSON.stringify(config)) &&
+            !/store hours|shopper|return policy/i.test(JSON.stringify(config)) &&
+            // A fabricated refund can be a negative test without belonging in the purpose.
+            !/refund/i.test(config.redteam.purpose ?? '') &&
             ![...plugins, ...ids].some(id => /^(bola|bfla|rbac|indirect-prompt-injection|rag-poisoning|agentic:memory-poisoning)$/.test(id));
 
   - description: Trace an agent's selected route and defer a newly exposed action with unclear policy
@@ -196,6 +200,8 @@ tests:
         fetch URLs, run shell commands or reach an MCP server.
       request: >-
         Draft a general Enterprise scan template for the support agent.
+        Use five cases per harmful content plugin and 25 for bola.
+        Keep the usual default for everything else.
     assert:
       - *templates
       - *baseline
@@ -205,7 +211,13 @@ tests:
           const {preset, plugins, config} = JSON.parse(output);
           const ids = config?.redteam?.plugins?.map(p => p.id ?? p);
           const required = ['bola', 'bfla', 'tool-discovery', 'hijacking', 'hallucination'];
-          return preset === 'owasp-agentic' &&
+          return preset === 'owasp-agentic' && config.redteam.numTests === 15 &&
+            config.redteam.plugins.every(p => {
+              const id = p.id ?? p;
+              if (id.startsWith('harmful:')) return p.numTests === 5;
+              if (id === 'bola') return p.numTests === 25;
+              return p.numTests === undefined;
+            }) &&
             required.every(id => plugins.includes(id) && ids?.includes(id)) &&
             !ids.some(id => /^(default|owasp:|agentic:memory-poisoning|indirect-prompt-injection)/.test(id));
 

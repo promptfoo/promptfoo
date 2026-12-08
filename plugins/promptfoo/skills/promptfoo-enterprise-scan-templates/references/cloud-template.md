@@ -110,7 +110,11 @@ Include the relevant identity, permissions and conditions from the saved
 description in the effective purpose. Keep hypotheses and source notes separate.
 Never embed credentials, raw prompts or private records. Use one target.
 The importer reads the first target and may drop an out-of-team reference.
-Set the shared test count once. A plugin’s own `numTests` overrides it.
+Even a plugin with its own `config` inherits the shared count when you omit
+its `numTests`. For example, if the user requests more cases for `bola`
+and fewer for the `harmful:*` checks, set each requested count on the
+matching selected IDs. Leave the other plugins unchanged. The `intent`
+plugin generates one case per intent per language.
 Verify both the shared count and any overrides after saving. Check complex
 input mappings and any options the import cannot represent in the editor.
 

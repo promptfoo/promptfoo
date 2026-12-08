@@ -126,8 +126,10 @@ that need Basic, including `system-prompt-override`, and report the gap.
 If no checks remain, explain the conflict before saving.
 
 Default new templates to **15 test cases per plugin** before applying strategies.
-Set `numTests: 15` in MCP or `redteam.numTests: 15` in YAML. Honor explicit
-budgets and preserve existing counts on edits.
+Set the count once at `numTests` in MCP or `redteam.numTests` in YAML.
+Omit plugin-level `numTests` unless the user requests a different count
+for a specific plugin or type of plugin. Apply the override only to matching
+selected plugins. Honor explicit budgets and preserve existing counts on edits.
 Default new templates to **20 concurrent target requests**. Respect explicit
 limits and preserve existing settings on edits. Use one concurrent request
 when a nonzero delay is required. Concurrency controls how many requests can
