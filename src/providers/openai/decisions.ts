@@ -35,6 +35,7 @@ import { getRequestTimeoutMs } from '../shared';
 import { decodeUrlComponent } from '../urlEncoding';
 import { calculateOpenAIUsageCost } from './billing';
 import { hasHeaderOverride, OpenAiGenericProvider } from './index';
+import { isLiveCredentialHeader } from './liveSession';
 import { appendOpenAiApiPath, assertOpenAiApiModel, hasSensitiveOpenAiCacheString } from './util';
 
 import type { EnvOverrides } from '../../contracts/env';
@@ -497,7 +498,11 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     if (promptSelectsEndpoint && promptConfig?.headers === undefined) {
       config.headers = Object.fromEntries(
         Object.entries(this.config.headers ?? {}).filter(
-          ([name, value]) => !isCredentialHeader(name, value),
+          // isCredentialHeader misses prefixed signature names such as
+          // X-Signature, and a 44-character HMAC value misses its value
+          // heuristics, so consult the live credential policy too: a
+          // signature must not follow the request to a prompt host.
+          ([name, value]) => !isCredentialHeader(name, value) && !isLiveCredentialHeader(name),
         ),
       );
     }

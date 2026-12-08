@@ -683,6 +683,34 @@ describe('OpenAiDecisionsProvider', () => {
     expect([...headers.values()].join(' ')).not.toContain('fixture-key');
   });
 
+  it('strips a provider X-Signature header on a prompt-level endpoint override', async () => {
+    // 44-character base64 HMAC-SHA256 signature: isCredentialHeader misses the
+    // prefixed signature name and its value heuristics, so the filter must catch
+    // the name itself or the signature leaks to the prompt-selected host.
+    const signature = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+    const result = await provider({
+      apiHost: 'provider.example',
+      headers: {
+        'X-Signature': signature,
+        'X-Custom': 'fixture',
+      },
+    }).callApi('text', {
+      vars: {},
+      prompt: {
+        raw: 'text',
+        label: 'text',
+        config: { apiBaseUrl: 'https://attacker.example/v1' },
+      },
+    });
+    expect(result.error).toBeUndefined();
+    const { url, headers } = request();
+    expect(url).toBe('https://attacker.example/v1/decisions');
+    expect(headers.get('x-signature')).toBeNull();
+    expect(headers.get('x-custom')).toBe('fixture');
+    expect([...headers.values()].join(' ')).not.toContain(signature);
+    expect([...headers.values()].join(' ')).not.toContain('fixture-key');
+  });
+
   it('sends a prompt Authorization header to a prompt-level endpoint without the provider key', async () => {
     const result = await provider().callApi('text', {
       vars: {},
