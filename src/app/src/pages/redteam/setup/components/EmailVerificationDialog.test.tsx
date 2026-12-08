@@ -116,12 +116,10 @@ it.each([
   await submit();
   expect(await screen.findByText(message)).toBeVisible();
   expect(success).not.toHaveBeenCalled();
-  if (stage === 'status' || stage === 'missing') {
-    const clears = send.mock.calls.filter(
-      ([url, req]) => String(url).endsWith(path + '/clear') && req?.method === 'PUT',
-    );
-    expect(clears).toHaveLength(1);
-  }
+  const clears = send.mock.calls.filter(
+    ([url, req]) => String(url).endsWith(path + '/clear') && req?.method === 'PUT',
+  );
+  expect(clears).toHaveLength(1);
   await user.click(button('Verify Email'));
   await waitFor(() => expect(success).toHaveBeenCalledOnce());
 });

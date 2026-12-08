@@ -114,16 +114,20 @@ describe('rendering', () => {
     },
   );
 
-  it('passes resolved file variables and the provider to bare string and array prompt functions', async () => {
+  it('resolves file variables for prompt functions while keeping skipped references literal', async () => {
     await writeFile(path.join(dir, 'name.txt'), 'reader');
+    const ref = 'file://name.txt';
     const invoke = (fn: Prompt['function']) =>
       renderPrompt(
         { ...toPrompt('source'), function: fn },
-        { name: 'file://name.txt' },
+        { name: ref, input: ref },
         undefined,
         provider,
+        ['input'],
       );
-    expect(await invoke(async (ctx) => ctx.provider?.id() + ' {{name}}')).toBe('local reader');
+    expect(await invoke(async (ctx) => ctx.provider?.id() + ' {{name}} {{input}}')).toBe(
+      'local reader file://name.txt',
+    );
     const messages = await invoke(async (ctx) => [{ role: 'user', content: ctx.vars.name }]);
     expect(JSON.parse(messages)).toEqual([{ role: 'user', content: 'reader' }]);
   });
