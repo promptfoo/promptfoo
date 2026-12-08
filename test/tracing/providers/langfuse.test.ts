@@ -304,9 +304,15 @@ it('discards malformed, unrelated and temporally invalid observations', async ()
   expect((await read())?.spans).toMatchObject([{ spanId: 'model' }]);
 });
 
-it('applies the response size budget across pages', async () => {
-  const page = new Response('{}', { headers: { 'content-length': '10485760' } });
+it('cancels the second page when it exceeds the remaining response size budget', async () => {
+  const provider = createTraceProvider({ ...config, headers: { 'x-promptfoo-silent': 'true' } });
+  const cancel = vi.fn();
+  const body = new ReadableStream(
+    { cancel, pull: (stream) => stream.close() },
+    { highWaterMark: 0 },
+  );
+  const page = new Response(body, { headers: { 'content-length': '10485760' } });
   network([root], { page: 1, totalPages: 2 }).mockResolvedValueOnce(page);
-  await expect(read()).rejects.toThrow('maximum response size');
-  expect(page.bodyUsed).toBe(true);
+  await expect(provider.fetchTrace(traceId)).rejects.toThrow('maximum response size');
+  expect(cancel).toHaveBeenCalledOnce();
 });
