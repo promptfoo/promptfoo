@@ -122,11 +122,6 @@ export const createStringAssertion = <TType extends string>(type: TType, value: 
   value,
 });
 
-export const createThresholdAssertion = <TType extends string>(type: TType, threshold: number) => ({
-  type,
-  threshold,
-});
-
 export const createResponseMessage = (text: string) => ({
   type: 'message',
   role: 'assistant',
@@ -136,14 +131,6 @@ export const createResponseMessage = (text: string) => ({
       text,
     },
   ],
-});
-
-export const createQueryContext = (query: string, context: string) => ({
-  vars: {
-    query,
-    context,
-  },
-  options: {},
 });
 
 export const createSingleAssertionTest = <TType extends string>(type: TType, value: string) => ({
@@ -179,22 +166,10 @@ export const createTypeConfig = <TType extends string>(type: TType) => ({
   type,
 });
 
-export const createScriptAssertionParams = <TType extends string>(type: TType) => ({
-  prompt: 'Test',
-  assertion: { type, value: 'unused' },
-  test: {},
-  providerResponse: { output: 'Test output' },
-});
-
 export const createDebugContextFixture = (raw: string, label: string) => ({
   debug: true,
   prompt: { raw, label },
   vars: {},
-});
-
-export const createContentTypeResponse = (Content_Type = 'application/json') => ({
-  status: 200,
-  headers: { 'Content-Type': Content_Type },
 });
 
 export const createOAuthToken = (access_token: string) => ({

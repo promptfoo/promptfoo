@@ -4,8 +4,6 @@ import * as path from 'node:path';
 
 import { vi } from 'vitest';
 
-import type { ApiProvider, ProviderResponse } from '../../src/types/index';
-
 /**
  * Creates a deferred promise that can be resolved or rejected externally.
  * Useful for controlling async flow in tests.
@@ -22,19 +20,6 @@ export function createDeferred<T>(): {
     reject = promiseReject;
   });
   return { promise, resolve, reject };
-}
-
-export class TestGrader implements ApiProvider {
-  async callApi(): Promise<ProviderResponse> {
-    return {
-      output: JSON.stringify({ pass: true, reason: 'Test grading output' }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
-    };
-  }
-
-  id(): string {
-    return 'TestGradingProvider';
-  }
 }
 
 export function createMockResponse(

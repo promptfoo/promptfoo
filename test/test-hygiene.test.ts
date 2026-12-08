@@ -128,9 +128,6 @@ const legacySleepPromiseFiles = new Set<string>([
 ]);
 
 const legacyModuleScopePersistentMockFiles = new Set<string>([
-  'assertions/runAssertion.test.ts',
-  'external/assertions.test.ts',
-  'external/conversationRelevancy.test.ts',
   'providers/anthropic/completion.test.ts',
   'providers/anthropic/defaults.test.ts',
   'providers/bedrock/agents.test.ts',
@@ -149,8 +146,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'providers/registry.test.ts',
   'providers/sagemaker.test.ts',
   'providers/watsonx.test.ts',
-  'redteam/plugins/codingAgent.test.ts',
-  'redteam/plugins/intent.test.ts',
   'sagemaker.test.ts',
   'node/testProvider.test.ts',
 ]);
