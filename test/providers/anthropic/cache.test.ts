@@ -142,6 +142,7 @@ it('reuses reordered gateway options but distinguishes ordered events and their 
   expect((await ask(end, event)).output).toBe('reply 2');
   expect((await ask({ time: new Date('2027-06-15'), bytes }, end)).output).toBe('reply 3');
   expect((await ask({ time, bytes: { 0: 1 } }, end)).output).toBe('reply 4');
+  expect((await ask({ time, bytes: Buffer.from([2]) }, end)).output).toBe('reply 5');
   expect(await send.mock.calls[0][0].json()).toHaveProperty('events', [
     { time: '2026-01-01T00:00:00.000Z', bytes: { type: 'Buffer', data: [1] } },
     end,
