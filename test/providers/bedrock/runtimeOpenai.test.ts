@@ -852,6 +852,7 @@ describe('Runtime Chat streaming', () => {
       sse([toolDelta(0, 1), accounting, finish(1)]),
       'non-contiguous choice indexes',
     ],
+    ['small choice gap', sse([...initial, finish(), finish(2)]), 'non-contiguous choice indexes'],
     [
       'sparse choices',
       sse([...initial, finish(), finish(10_000)]),
