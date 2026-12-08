@@ -1439,7 +1439,7 @@ export function getReportedChatUsage(usage: unknown) {
   const limit = prompts.length ? Math.min(...prompts) : (total ?? Infinity) - (completion ?? 0);
   const cacheFits = Math.max(0, ...reads) + Math.max(0, ...writes) <= limit;
   const complete = prompt !== undefined && completion !== undefined;
-  const valid =
+  let valid =
     cacheFits &&
     (total === undefined || (complete && prompt + completion === total)) &&
     [prompts, completions, totals, reads, writes, audioInputs, audioOutputs].every(
@@ -1447,8 +1447,19 @@ export function getReportedChatUsage(usage: unknown) {
     ) &&
     hasValidChatTokenCounts(usage);
 
-  const merge = (rows: Record<string, unknown>[]) =>
-    rows.reduceRight((result, row) => ({ ...result, ...row }), {});
+  const mergeCounts = (rows: Record<string, unknown>[]) => {
+    const counts: Record<string, number> = {};
+    for (const row of rows) {
+      for (const [field, value] of Object.entries(row)) {
+        if (field.endsWith('_tokens') && isSafeTokenCount(value)) {
+          counts[field] ??= value;
+          valid &&= counts[field] === value;
+        }
+      }
+    }
+    return counts;
+  };
+  const cacheDetails = (key: string) => mergeCounts(inputs.map((row) => row[key]).filter(isRecord));
   const billingUsage = {
     total_tokens: total,
     input_tokens: prompt,
@@ -1456,11 +1467,13 @@ export function getReportedChatUsage(usage: unknown) {
     prompt_tokens: counts('prompt_tokens')[0],
     completion_tokens: completion,
     prompt_tokens_details: {
-      ...merge(inputs),
+      ...mergeCounts(inputs),
+      cached_tokens_details: cacheDetails('cached_tokens_details'),
+      cache_write_tokens_details: cacheDetails('cache_write_tokens_details'),
       cached_tokens: cacheFits ? reads[0] : undefined,
       cache_write_tokens: cacheFits ? writes[0] : undefined,
     },
-    completion_tokens_details: merge(outputs),
+    completion_tokens_details: mergeCounts(outputs),
     audio_prompt_tokens: audioInputs[0],
     audio_completion_tokens: audioOutputs[0],
   };

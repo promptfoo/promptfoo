@@ -1044,6 +1044,20 @@ describe('Runtime Chat streaming', () => {
       undefined,
     ],
     [{ cached_tokens_details: {} }, {}, 0.0007216],
+    [{ cached_tokens_details: {} }, {}, undefined, { cached_tokens_details: { text_tokens: 100 } }],
+    [
+      { cached_tokens_details: { text_tokens: 40 } },
+      {},
+      undefined,
+      { cached_tokens_details: { text_tokens: 39 } },
+    ],
+    [{ cached_tokens_details: {} }, {}, 0.0007216, { cached_tokens_details: { text_tokens: 40 } }],
+    [
+      { cache_write_tokens_details: {} },
+      {},
+      undefined,
+      { cache_write_tokens_details: { ttl_12h_tokens: 1 } },
+    ],
     [
       { text_tokens: 20, image_tokens: 80, cached_tokens_details: { text_tokens: 40 } },
       {},
@@ -1057,13 +1071,14 @@ describe('Runtime Chat streaming', () => {
     [{}, { accepted_prediction_tokens: 10, rejected_prediction_tokens: 11 }, undefined],
     [{}, { text_tokens: 1_000_000_000 }, undefined],
   ] as const)(
-    'checks input %j and output %j before pricing a failure',
-    async (input, output, cost) => {
+    'checks input %j and output %j before pricing a failure (case %#)',
+    async (input, output, cost, inputAlias?: Record<string, unknown>) => {
       serve({
         ...billedFailure,
         usage: {
           ...usage,
           prompt_tokens_details: { ...usage.prompt_tokens_details, ...input },
+          input_tokens_details: inputAlias,
           completion_tokens_details: output,
         },
       });
