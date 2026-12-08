@@ -78,6 +78,15 @@ const fixtures = [
     expectedIncurredCost: 0.35,
   },
   {
+    name: 'a new independent terminal error with the same accounting as its prefix',
+    prefix: true,
+    paidError: true,
+    unreportedError: true,
+    duplicateAccounting: true,
+    expectedCost: 0.5,
+    expectedIncurredCost: 0.5,
+  },
+  {
     name: 'a simulation nested inside Sequence',
     prefix: true,
     sequence: true,
@@ -120,9 +129,11 @@ describeCancellationEvaluator('simulated-user ordinary composite error prefixes'
     const error: ProviderResponse = {
       error: 'Independent terminal child failure',
       ...(fixture.paidError && {
-        output: 'Paid terminal diagnostic',
-        tokenUsage: { prompt: 1, completion: 1, total: 2, numRequests: 1 },
-        cost: 0.1,
+        output: fixture.duplicateAccounting ? paid.output : 'Paid terminal diagnostic',
+        tokenUsage: fixture.duplicateAccounting
+          ? { ...paid.tokenUsage }
+          : { prompt: 1, completion: 1, total: 2, numRequests: 1 },
+        cost: fixture.duplicateAccounting ? 0.25 : 0.1,
       }),
     };
     const leaf: ApiProvider = {
@@ -177,7 +188,8 @@ describeCancellationEvaluator('simulated-user ordinary composite error prefixes'
     expect(returnedBeforeCancellation).toBe(true);
     expect(returned?.error).toBe(error.error);
     expect(await compositeCall.mock.results[0].value).toBe(error);
-    const expectedTokens = (fixture.prefix ? 5 : 0) + (fixture.paidError ? 2 : 0);
+    const expectedTokens =
+      (fixture.prefix ? 5 : 0) + (fixture.paidError ? (fixture.duplicateAccounting ? 5 : 2) : 0);
     const rows = await record.getResults();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({

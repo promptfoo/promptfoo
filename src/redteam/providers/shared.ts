@@ -597,6 +597,101 @@ export function callTargetProvider(
   return invoke();
 }
 
+export interface TargetResponseAggregation {
+  /** Track one child invocation, then mark it included after accumulating its response. */
+  callTarget(call: () => Promise<ProviderResponse>): Promise<{
+    response: ProviderResponse;
+    include(): void;
+  }>;
+  /** Declare that this constructed response accounts for the included children. */
+  publish(response: ProviderResponse): ProviderResponse;
+}
+
+/** Scope the child work covered by an explicitly constructed target aggregate. */
+export async function withTargetResponseAggregation(
+  provider: ApiProvider,
+  prompt: string,
+  call: (aggregation: TargetResponseAggregation) => Promise<ProviderResponse>,
+): Promise<ProviderResponse> {
+  const executionContext = getProviderCallExecutionContext();
+  const onTargetResponse =
+    executionContext?.targetProvider === provider ? executionContext.onTargetResponse : undefined;
+  if (!onTargetResponse) {
+    return call({
+      callTarget: async (invoke) => ({ response: await invoke(), include: () => {} }),
+      publish: (response) => response,
+    });
+  }
+
+  const scope = {};
+  const unincludedScopes = new Set<object>();
+  const retainedScopes = new Set<object>();
+  let included = false;
+  let settled = false;
+  const aggregation: TargetResponseAggregation = {
+    async callTarget(invoke) {
+      const childScope = {};
+      const responseRetains = new WeakMap<ProviderResponse, readonly object[]>();
+      let childSettled = false;
+      unincludedScopes.add(childScope);
+      try {
+        const response = await withProviderCallExecutionContext(
+          {
+            ...executionContext,
+            onTargetResponse: (targetPrompt, response, metadata) => {
+              if (settled || childSettled) {
+                return;
+              }
+              if (metadata?.retains) {
+                responseRetains.set(response, metadata.retains);
+              } else {
+                responseRetains.delete(response);
+              }
+              onTargetResponse(targetPrompt, response, {
+                ...metadata,
+                scopes: [scope, childScope, ...(metadata?.scopes ?? [])],
+              });
+            },
+          },
+          invoke,
+        );
+        const childRetains = responseRetains.get(response) ?? [];
+        return {
+          response,
+          include() {
+            if (settled) {
+              return;
+            }
+            included = true;
+            unincludedScopes.delete(childScope);
+            for (const retained of childRetains) {
+              retainedScopes.add(retained);
+            }
+          },
+        };
+      } finally {
+        childSettled = true;
+      }
+    },
+    publish(response) {
+      if (!settled && included) {
+        const retains = [...unincludedScopes, ...retainedScopes];
+        onTargetResponse(prompt, response, {
+          scopes: [scope],
+          replaces: scope,
+          ...(retains.length > 0 && { retains }),
+        });
+      }
+      return response;
+    },
+  };
+  try {
+    return await call(aggregation);
+  } finally {
+    settled = true;
+  }
+}
+
 /** Preserve caller cancellation across target and strategy error accounting. */
 export function isTargetCallAbortError(error: unknown, signal?: AbortSignal): boolean {
   return (

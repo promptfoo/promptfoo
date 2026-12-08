@@ -1,9 +1,12 @@
 import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { OpenAiChatCompletionProvider } from '../openai/chat';
+import { getTokenUsage } from '../openai/util';
 import { serializeProvider } from '../serialization';
 
 import type { ApiProvider, ProviderOptions } from '../../types/index';
+import type { OpenAiChatCompletionCostData } from '../openai/chat';
+import type { OpenAiBillingConfig } from '../openai/config';
 import type { OpenAiCompletionOptions } from '../openai/types';
 
 type HyperbolicConfig = OpenAiCompletionOptions;
@@ -253,33 +256,29 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
     return serializeProvider(this, 'hyperbolic', () => this.apiKey);
   }
 
-  async callApi(prompt: string, context?: any, callApiOptions?: any): Promise<any> {
-    const response = await super.callApi(prompt, context, callApiOptions);
-
-    if (
-      !response ||
-      (response.error && (response.metadata?.errorOrigin !== 'tool' || !response.tokenUsage))
-    ) {
-      return response;
+  protected override calculateResponseCost(
+    data: OpenAiChatCompletionCostData,
+    config: OpenAiBillingConfig,
+    cached: boolean,
+  ): number | undefined {
+    const cost = super.calculateResponseCost(data, config, cached);
+    if (cached) {
+      return cost;
     }
 
     try {
-      if (response.tokenUsage && !response.cached) {
-        const reasoningTokens = response.tokenUsage.completionDetails?.reasoning || 0;
-
-        response.cost = calculateHyperbolicCost(
-          this.modelName,
-          this.config || {},
-          response.tokenUsage.prompt,
-          response.tokenUsage.completion,
-          reasoningTokens,
-        );
-      }
+      const tokenUsage = getTokenUsage(data, cached);
+      return calculateHyperbolicCost(
+        this.modelName,
+        this.config || {},
+        tokenUsage.prompt,
+        tokenUsage.completion,
+        tokenUsage.completionDetails?.reasoning || 0,
+      );
     } catch (err) {
       logger.error(`Error processing Hyperbolic response: ${err}`);
+      return cost;
     }
-
-    return response;
   }
 }
 

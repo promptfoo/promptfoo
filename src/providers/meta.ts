@@ -3,6 +3,7 @@ import { getAnthropicEnvHeaderSuppressions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiResponsesProvider } from './openai/responses';
+import { getTokenUsage } from './openai/util';
 import { serializeProvider } from './serialization';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
@@ -16,6 +17,8 @@ import type {
   ProviderResponse,
 } from '../types/index';
 import type { AnthropicMessageOptions } from './anthropic/types';
+import type { OpenAiChatCompletionCostData } from './openai/chat';
+import type { OpenAiBillingConfig } from './openai/config';
 import type { OpenAiCompletionOptions } from './openai/types';
 
 const META_API_BASE_URL = 'https://api.meta.ai/v1';
@@ -424,23 +427,23 @@ class MetaProvider extends OpenAiChatCompletionProvider {
     return result;
   }
 
-  override async callApi(
-    prompt: string,
-    context?: CallApiContextParams,
-    callApiOptions?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
-    const response = await super.callApi(prompt, context, callApiOptions);
-    if (
-      !response ||
-      (response.error && (response.metadata?.errorOrigin !== 'tool' || !response.tokenUsage))
-    ) {
-      return response;
+  protected override calculateResponseCost(
+    data: OpenAiChatCompletionCostData,
+    config: OpenAiBillingConfig & MetaCostConfig,
+    cached: boolean,
+  ): number | undefined {
+    const cost = super.calculateResponseCost(data, config, cached);
+    if (cached || cost !== undefined) {
+      return cost;
     }
-    const modelName = this.getBillingModelName({
-      ...this.config,
-      ...context?.prompt?.config,
-    });
-    return applyMetaCost(response, modelName, this.config, context);
+    const tokenUsage = getTokenUsage(data, cached);
+    return calculateMetaCost(
+      this.getBillingModelName(config),
+      config,
+      tokenUsage.prompt,
+      tokenUsage.completion,
+      tokenUsage.completionDetails?.cacheReadInputTokens ?? 0,
+    );
   }
 }
 
