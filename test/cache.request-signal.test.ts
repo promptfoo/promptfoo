@@ -92,15 +92,16 @@ describe('fetchWithCache Request ownership', () => {
     },
   );
 
-  it('honors the inherited signal during bypass and the replacement while disabled', async () => {
+  it.each(['bypassed', 'disabled'])('honors the replacement signal with cache %s', async (mode) => {
     const owner = new AbortController();
     const replacement = new AbortController();
     const request = new Request(url, { signal: owner.signal });
+    const bust = mode === 'bypassed';
     holdNextRequest();
     holdNextRequest();
     const inherited = fetchWithCache(request, {}, 1000, 'json', true, 0).catch((e) => e);
-    const replaced = withCacheEnabled(false, () =>
-      fetchWithCache(request, { signal: replacement.signal }, 1000, 'json', false, 0),
+    const replaced = withCacheEnabled(bust, () =>
+      fetchWithCache(request, { signal: replacement.signal }, 1000, 'json', bust, 0),
     ).catch((e) => e);
     await vi.advanceTimersByTimeAsync(0);
     owner.abort(new Error('inherited'));
