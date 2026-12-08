@@ -1,148 +1,213 @@
 import dns from 'node:dns/promises';
+import { once } from 'node:events';
 import fs from 'node:fs';
-import http, { createServer } from 'node:http';
+import http from 'node:http';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
+import { createConnection, isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import type { LookupAddress } from 'node:dns';
-import type { AddressInfo, LookupFunction, Socket } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dereferenceConfig } from '../../../src/util/config/load';
 import { loadTestsFromGlob } from '../../../src/util/testCaseReader';
 
 import type { UnifiedConfig } from '../../../src/types/index';
 
+async function prompts(refs: string[], definitions?: object) {
+  const config = { definitions, prompts: refs.map(($ref) => ({ $ref })), providers: ['echo'] };
+  return (await dereferenceConfig(config as unknown as UnifiedConfig)).prompts;
+}
+
+it('keeps literal percent escapes distinct from decoded pointer keys', async () => {
+  const definitions = { '%41': 'literal percent', A: 'letter', 'a/b': 'slash' };
+  expect(
+    await prompts(['#/definitions/%2541', '#/definitions/A', '#/definitions/a~1b'], definitions),
+  ).toEqual(['literal percent', 'letter', 'slash']);
+});
+
+it('resolves own properties and rejects inherited properties on the same object', async () => {
+  const definitions = Object.assign(Object.create({ inherited: 'wrong' }), { own: 'own prompt' });
+  expect(await prompts(['#/definitions/own'], definitions)).toEqual(['own prompt']);
+  await expect(prompts(['#/definitions/inherited'], definitions)).rejects.toMatchObject({
+    code: 'EMISSINGPOINTER',
+  });
+});
+
+const publicIp = '93.184.216.34';
+const local = { address: '127.0.0.1', family: 4 };
+const blocked = () => {
+  throw new Error('Unexpected outbound request');
+};
+
+function dnsAnswer(value: string) {
+  return value.split(',').map((address) => ({ address, family: isIP(address) }));
+}
+beforeEach(() => {
+  vi.spyOn(dns, 'lookup').mockResolvedValue(dnsAnswer(publicIp) as never);
+  vi.spyOn(http.Agent.prototype, 'createConnection').mockImplementation(blocked);
+  vi.spyOn(https.Agent.prototype, 'createConnection').mockImplementation(blocked);
+  vi.stubGlobal('fetch', vi.fn(blocked));
+  syncBuiltinESMExports();
+});
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   syncBuiltinESMExports();
 });
 
-describe('dereferenceConfig local references', () => {
-  it('resolves an own property without reading inherited properties', async () => {
-    const definitions = Object.assign(Object.create({ inherited: 'inherited prompt' }), {
-      own: 'own prompt',
-    });
-    const config = {
-      definitions,
-      prompts: [{ $ref: '#/definitions/own' }],
-      providers: ['echo'],
-      tests: [],
-    } as unknown as UnifiedConfig;
-
-    expect((await dereferenceConfig(config)).prompts).toEqual(['own prompt']);
-  });
-
-  it('keeps literal percent escapes distinct from decoded pointer keys', async () => {
-    const config = {
-      definitions: { '%41': 'literal percent prompt', A: 'letter prompt', 'a/b': 'slash prompt' },
-      prompts: [
-        { $ref: '#/definitions/%2541' },
-        { $ref: '#/definitions/A' },
-        { $ref: '#/definitions/a~1b' },
-      ],
-      providers: ['echo'],
-      tests: [],
-    } as unknown as UnifiedConfig;
-
-    expect((await dereferenceConfig(config)).prompts).toEqual([
-      'literal percent prompt',
-      'letter prompt',
-      'slash prompt',
-    ]);
-  });
-
-  it('rejects a reference to an inherited property', async () => {
-    const config = {
-      definitions: Object.create({ inherited: 'inherited prompt' }),
-      prompts: [{ $ref: '#/definitions/inherited' }],
-      providers: ['echo'],
-      tests: [],
-    } as unknown as UnifiedConfig;
-
-    await expect(dereferenceConfig(config)).rejects.toMatchObject({ code: 'EMISSINGPOINTER' });
-  });
-});
-
-async function startPinnedServer(handler: http.RequestListener) {
-  const server = createServer(handler);
-  const sockets = new Set<Socket>();
-  server.on('connection', (socket) => {
-    sockets.add(socket);
-    socket.once('close', () => sockets.delete(socket));
-  });
+async function serve(handler: http.RequestListener, substitutedHost?: string) {
+  const server = http.createServer(handler);
+  const sockets: Socket[] = [];
+  server.on('connection', (socket) => sockets.push(socket));
+  server.listen(0, local.address);
+  await once(server, 'listening');
   onTestFinished(async () => {
     for (const socket of sockets) {
       socket.destroy();
     }
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    server.close();
+    await once(server, 'close');
   });
 
-  const dnsLookup = vi
-    .spyOn(dns, 'lookup')
-    .mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never);
-  const realRequest = http.request;
-  const validatedLookups: Array<string | LookupAddress[]> = [];
-  const pinnedLookups: LookupFunction[] = [];
-  const request = vi.spyOn(http, 'request').mockImplementation(((
-    input: URL,
-    options: http.RequestOptions,
-    callback: (response: http.IncomingMessage) => void,
-  ) => {
-    const validatedLookup = options.lookup;
-    if (typeof validatedLookup !== 'function') {
-      throw new Error('Blocked an unpinned outbound HTTP request');
-    }
-    pinnedLookups.push(validatedLookup);
-    return realRequest(
-      input,
-      {
-        ...options,
-        // Exercise the actual pinned lookup, then route only its validated address to our server.
-        lookup: (hostname, lookupOptions, lookupCallback) => {
-          validatedLookup(hostname, lookupOptions, (error, address) => {
-            if (error) {
-              lookupCallback(error, '', 0);
-              return;
-            }
-            validatedLookups.push(address);
-            if (Array.isArray(address)) {
-              lookupCallback(null, [{ address: '127.0.0.1', family: 4 }]);
-            } else {
-              lookupCallback(null, '127.0.0.1', 4);
-            }
-          });
-        },
-      },
-      callback,
-    );
-  }) as typeof http.request);
-  syncBuiltinESMExports();
   const { port } = server.address() as AddressInfo;
-  const baseUrl = `http://schemas.example.com:${port}`;
+  const host = 'schemas.example.com:' + port;
+  const pins: { address: string; family?: number }[][] = [];
+  // Let Node request a socket address from the real pinned lookup. Route
+  // its answer to our local fixture after recording what would go on the wire.
+  vi.mocked(http.Agent.prototype.createConnection).mockImplementation((options) => {
+    const lookup = options.lookup;
+    if (!lookup || options.host !== 'schemas.example.com' || Number(options.port) !== port) {
+      return blocked();
+    }
+    return createConnection({
+      port,
+      host: options.host,
+      lookup(name, settings, done) {
+        lookup(substitutedHost ?? name, settings, (err, addresses, family) => {
+          if (err) {
+            return done(err, '', 0);
+          }
+          pins.push(Array.isArray(addresses) ? addresses : [{ address: addresses, family }]);
+          done(null, Array.isArray(addresses) ? [local] : local.address, local.family);
+        });
+      },
+    });
+  });
   return {
-    baseUrl,
-    dnsLookup,
-    request,
-    validatedLookups,
-    pinnedLookups,
-    resolve: (path = '/prompt.json#/prompt') =>
-      dereferenceConfig({
-        prompts: [{ $ref: `${baseUrl}${path}` }],
-        providers: ['echo'],
-        tests: [],
-      } as unknown as UnifiedConfig),
+    host,
+    pins,
+    read: (path = '/prompt.json#/prompt') => prompts(['http://' + host + path]),
   };
 }
+
+it('requests plain and compressed references at the address validated for each read', async () => {
+  const { host, read, pins } = await serve((req, res) => {
+    const encoded = req.url === '/gzip.json';
+    const body = JSON.stringify({ prompt: [req.method, req.headers.host, req.url].join(' ') });
+    res.setHeader('content-encoding', encoded ? 'gzip' : 'identity');
+    res.end(encoded ? gzipSync(body) : body);
+  });
+  expect(await read()).toEqual(['GET ' + host + ' /prompt.json']);
+  vi.mocked(dns.lookup).mockResolvedValueOnce(dnsAnswer('1.1.1.1') as never);
+  expect(await read('/gzip.json#/prompt')).toEqual(['GET ' + host + ' /gzip.json']);
+  expect(pins).toEqual([[{ address: publicIp, family: 4 }], [{ address: '1.1.1.1', family: 4 }]]);
+  const all = ['schemas.example.com', expect.objectContaining({ all: true })];
+  expect(vi.mocked(dns.lookup).mock.calls).toEqual([all, all]);
+});
+
+it('refuses to connect the validated socket to a substituted host', async () => {
+  const receive = vi.fn((_req, res) => res.end('{"prompt":"wrong host"}'));
+  const { read } = await serve(receive, 'attacker.example.com');
+  await expect(read()).rejects.toThrow(/No validated address.*attacker.example.com/);
+  expect(receive).not.toHaveBeenCalled();
+  expect(dns.lookup).toHaveBeenCalledOnce();
+});
+
+it('applies the 50 MiB limit to the expanded gzip body', async () => {
+  const limit = 50 * 1024 * 1024;
+  const body = gzipSync(Buffer.alloc(limit + 1, ' '));
+  const { read } = await serve((_req, res) => {
+    res.writeHead(200, { 'content-encoding': 'gzip', 'content-length': body.length });
+    res.end(body);
+  });
+  await expect(read()).rejects.toThrow('exceeds the maxContentLength of 52428800 bytes');
+});
+
+it('blocks a private redirect before dispatching the second request', async () => {
+  const { read } = await serve((req, res) => {
+    res.writeHead(302, {
+      location: 'http://private.example.com:' + req.socket.localPort + '/secret.json',
+    });
+    res.end();
+  });
+  vi.mocked(dns.lookup).mockImplementation(
+    async (host) => dnsAnswer(host === 'private.example.com' ? local.address : publicIp) as never,
+  );
+  await expect(read()).rejects.toThrow(/Unsafe URL blocked.*private.example.com/);
+  expect(http.Agent.prototype.createConnection).toHaveBeenCalledOnce();
+});
+
+it('resolves merged external pointers against their respective source documents', async () => {
+  const docs: Record<string, object> = {
+    '/schemas/root.json': {
+      prompt: { $ref: 'target/prompt.json', source: { $ref: 'value.json#/value' } },
+    },
+    '/schemas/target/prompt.json': { target: { $ref: 'value.json#/value' } },
+    '/schemas/value.json': { value: 'source scope' },
+    '/schemas/target/value.json': { value: 'target scope' },
+  };
+  const { read } = await serve((req, res) => {
+    const doc = docs[req.url!];
+    res.writeHead(doc ? 200 : 404);
+    res.end(JSON.stringify(doc));
+  });
+  expect(await read('/schemas/root.json#/prompt')).toEqual([
+    { source: 'source scope', target: 'target scope' },
+  ]);
+});
+
+it('rejects HTTP upgrades and closes the upgraded socket', async () => {
+  let socket: Socket | undefined;
+  const { read } = await serve((req, res) => {
+    socket = req.socket;
+    res.writeHead(101, { connection: 'Upgrade', upgrade: 'websocket' });
+    res.flushHeaders();
+  });
+  await expect(read()).rejects.toThrow('Unexpected HTTP protocol upgrade');
+  await expect.poll(() => socket?.destroyed).toBe(true);
+});
+
+it.each([
+  '169.254.169.254',
+  '10.0.0.10',
+  '172.16.0.10',
+  '192.168.1.10',
+  '100.64.0.10',
+  '127.0.0.1',
+  '::1',
+  'fc00::1',
+  'fd00::1',
+  'fe80::1',
+  'fd00:ec2::254',
+  '::ffff:169.254.169.254',
+  '::ffff:127.0.0.1',
+  '::ffff:10.0.0.10',
+  '::ffff:172.16.0.10',
+  '::ffff:192.168.1.10',
+  publicIp + ',::1',
+])('blocks a reference resolving to %s before opening a connection', async (addresses) => {
+  vi.mocked(dns.lookup).mockResolvedValue(dnsAnswer(addresses) as never);
+  await expect(prompts(['https://metadata.example.com/prompt.json#/prompt'])).rejects.toThrow(
+    'Unsafe URL blocked',
+  );
+  expect(http.Agent.prototype.createConnection).not.toHaveBeenCalled();
+  expect(https.Agent.prototype.createConnection).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 async function createLocalSchema(schema: object) {
   const directory = await fs.promises.mkdtemp(path.join(tmpdir(), 'promptfoo-reference-origin-'));
@@ -164,29 +229,29 @@ describe('reference document origins', () => {
   it('rejects local file access from a remote document before reading the file', async () => {
     const local = await createLocalSchema({ value: 'local file sentinel' });
     const readFile = vi.spyOn(fs.promises, 'readFile');
-    const fixture = await startPinnedServer((_request, response) => {
+    const fixture = await serve((_request, response) => {
       response.end(JSON.stringify({ prompt: { $ref: `${local.fileUrl}#/value` } }));
     });
 
-    await expect(fixture.resolve()).rejects.toMatchObject({
+    await expect(fixture.read()).rejects.toMatchObject({
       code: 'ERESOLVER',
-      source: `${fixture.baseUrl}/prompt.json`,
+      source: `http://${fixture.host}/prompt.json`,
       path: ['prompt'],
     });
     expect(readsOfFile(readFile.mock.calls, local.filePath)).toHaveLength(0);
-    expect(fixture.request).toHaveBeenCalledOnce();
+    expect(fixture.pins).toHaveLength(1);
   });
 
   it('checks remote access even when a local document is already cached', async () => {
     const local = await createLocalSchema({ value: 'cached local sentinel' });
-    const fixture = await startPinnedServer((_request, response) => {
+    const fixture = await serve((_request, response) => {
       response.end(JSON.stringify({ prompt: { $ref: `${local.fileUrl}#/value` } }));
     });
     await fs.promises.writeFile(
       local.filePath,
       JSON.stringify({
         value: 'cached local sentinel',
-        remote: { $ref: `${fixture.baseUrl}/prompt.json#/prompt` },
+        remote: { $ref: `http://${fixture.host}/prompt.json#/prompt` },
       }),
     );
     const readFile = vi.spyOn(fs.promises, 'readFile');
@@ -200,17 +265,17 @@ describe('reference document origins', () => {
       } as unknown as UnifiedConfig),
     ).rejects.toMatchObject({
       code: 'ERESOLVER',
-      source: `${fixture.baseUrl}/prompt.json`,
+      source: `http://${fixture.host}/prompt.json`,
       path: ['prompt'],
     });
     expect(readsOfFile(readFile.mock.calls, local.filePath)).toHaveLength(1);
-    expect(fixture.request).toHaveBeenCalledOnce();
+    expect(fixture.pins).toHaveLength(1);
   });
 
   it('does not let a remote document use a file identifier to gain local access', async () => {
     const local = await createLocalSchema({ value: 'local file sentinel' });
     const readFile = vi.spyOn(fs.promises, 'readFile');
-    const fixture = await startPinnedServer((_request, response) => {
+    const fixture = await serve((_request, response) => {
       response.end(
         JSON.stringify({
           $id: new URL('canonical.json', local.fileUrl).href,
@@ -219,9 +284,9 @@ describe('reference document origins', () => {
       );
     });
 
-    await expect(fixture.resolve()).rejects.toMatchObject({
+    await expect(fixture.read()).rejects.toMatchObject({
       code: 'ERESOLVER',
-      source: `${fixture.baseUrl}/prompt.json`,
+      source: `http://${fixture.host}/prompt.json`,
       path: ['prompt'],
     });
     expect(readsOfFile(readFile.mock.calls, local.filePath)).toHaveLength(0);
@@ -230,7 +295,7 @@ describe('reference document origins', () => {
   it('resolves an embedded file identifier without reading the matching local file', async () => {
     const local = await createLocalSchema({ value: 'physical file sentinel' });
     const readFile = vi.spyOn(fs.promises, 'readFile');
-    const fixture = await startPinnedServer((request, response) => {
+    const fixture = await serve((request, response) => {
       response.end(
         JSON.stringify({
           $id: `http://${request.headers.host}/prompt.json`,
@@ -240,9 +305,9 @@ describe('reference document origins', () => {
       );
     });
 
-    expect((await fixture.resolve()).prompts).toEqual(['embedded value']);
+    expect(await fixture.read()).toEqual(['embedded value']);
     expect(readsOfFile(readFile.mock.calls, local.filePath)).toHaveLength(0);
-    expect(fixture.request).toHaveBeenCalledOnce();
+    expect(fixture.pins).toHaveLength(1);
   });
 
   it('allows a local document with an HTTP identifier to reference another local file', async () => {
@@ -269,10 +334,10 @@ describe('reference document origins', () => {
     'rejects remote filesystem references in %s test files',
     async (extension) => {
       const local = await createLocalSchema({ value: 'local test sentinel' });
-      const fixture = await startPinnedServer((_request, response) => {
+      const fixture = await serve((_request, response) => {
         response.end(JSON.stringify({ prompt: { $ref: `${local.fileUrl}#/value` } }));
       });
-      const testCase = { vars: { value: { $ref: `${fixture.baseUrl}/prompt.json#/prompt` } } };
+      const testCase = { vars: { value: { $ref: `http://${fixture.host}/prompt.json#/prompt` } } };
       const testFile = path.join(local.directory, `tests.${extension}`);
       await fs.promises.writeFile(
         testFile,
@@ -282,175 +347,11 @@ describe('reference document origins', () => {
 
       await expect(loadTestsFromGlob(testFile)).rejects.toMatchObject({
         code: 'ERESOLVER',
-        source: `${fixture.baseUrl}/prompt.json`,
+        source: `http://${fixture.host}/prompt.json`,
         path: ['prompt'],
       });
       expect(readsOfFile(readFile.mock.calls, local.filePath)).toHaveLength(0);
-      expect(fixture.request).toHaveBeenCalledOnce();
+      expect(fixture.pins).toHaveLength(1);
     },
   );
-});
-
-describe('dereferenceConfig remote references', () => {
-  it.each(['identity', 'gzip'])('resolves a %s response with DNS pinning', async (encoding) => {
-    const fixture = await startPinnedServer((request, response) => {
-      const body = JSON.stringify({ prompt: `resolved ${request.headers.host}` });
-      response.writeHead(200, {
-        'content-type': 'application/json',
-        'content-encoding': encoding,
-      });
-      response.end(encoding === 'gzip' ? gzipSync(body) : body);
-    });
-    expect((await fixture.resolve()).prompts).toEqual([
-      `resolved ${new URL(fixture.baseUrl).host}`,
-    ]);
-    expect(fixture.dnsLookup).toHaveBeenCalledExactlyOnceWith('schemas.example.com', {
-      all: true,
-      verbatim: true,
-    });
-    expect(fixture.request).toHaveBeenCalledExactlyOnceWith(
-      expect.any(URL),
-      expect.objectContaining({ lookup: expect.any(Function), method: 'GET', agent: false }),
-      expect.any(Function),
-    );
-    expect(fixture.validatedLookups).toEqual([[{ address: '93.184.216.34', family: 4 }]]);
-
-    await expect(
-      new Promise((resolve, reject) => {
-        fixture.pinnedLookups[0](
-          'attacker.example.com',
-          { family: 4 },
-          (error, address, family) => {
-            if (error) {
-              reject(error);
-            } else {
-              resolve({ address, family });
-            }
-          },
-        );
-      }),
-    ).rejects.toThrow();
-    expect(fixture.dnsLookup).toHaveBeenCalledOnce();
-  });
-
-  it('rejects a gzip response whose decompressed body exceeds 50 MiB', async () => {
-    const body = gzipSync(Buffer.alloc(50 * 1024 * 1024 + 1, ' '));
-    expect(body.length).toBeLessThan(100 * 1024);
-    const fixture = await startPinnedServer((_request, response) => {
-      response.writeHead(200, {
-        'content-type': 'application/json',
-        'content-encoding': 'gzip',
-        'content-length': body.length,
-      });
-      response.end(body);
-    });
-    await expect(fixture.resolve()).rejects.toThrow(
-      'exceeds the maxContentLength of 52428800 bytes',
-    );
-    expect(fixture.request).toHaveBeenCalledOnce();
-  });
-
-  it('rejects a public-to-private redirect before opening the destination connection', async () => {
-    const received: string[] = [];
-    const fixture = await startPinnedServer((request, response) => {
-      received.push(request.url!);
-      response.writeHead(302, {
-        location: `http://private.example.com:${new URL(fixture.baseUrl).port}/secret.json`,
-      });
-      response.end();
-    });
-    fixture.dnsLookup.mockImplementation(
-      async (hostname) =>
-        [
-          {
-            address: hostname === 'private.example.com' ? '127.0.0.1' : '93.184.216.34',
-            family: 4,
-          },
-        ] as never,
-    );
-    await expect(fixture.resolve()).rejects.toThrow('Unsafe URL blocked');
-    expect(fixture.dnsLookup).toHaveBeenCalledWith('private.example.com', {
-      all: true,
-      verbatim: true,
-    });
-    expect(received).toEqual(['/prompt.json']);
-    expect(fixture.request).toHaveBeenCalledOnce();
-  });
-
-  it('preserves source and target document scopes when merging external references', async () => {
-    const received: string[] = [];
-    const documents: Record<string, object> = {
-      '/schemas/root.json': {
-        prompt: { $ref: 'target/prompt.json', source: { $ref: 'value.json#/value' } },
-      },
-      '/schemas/target/prompt.json': { target: { $ref: 'value.json#/value' } },
-      '/schemas/value.json': { value: 'source scope' },
-      '/schemas/target/value.json': { value: 'target scope' },
-    };
-    const fixture = await startPinnedServer((request, response) => {
-      received.push(request.url!);
-      response.writeHead(documents[request.url!] ? 200 : 404, {
-        'content-type': 'application/json',
-      });
-      response.end(JSON.stringify(documents[request.url!] ?? {}));
-    });
-    expect((await fixture.resolve('/schemas/root.json#/prompt')).prompts).toEqual([
-      { source: 'source scope', target: 'target scope' },
-    ]);
-    expect(received.sort()).toEqual(Object.keys(documents).sort());
-  });
-
-  it('rejects HTTP upgrades and closes the upgraded socket', async () => {
-    let upgradedSocket: Socket | undefined;
-    const fixture = await startPinnedServer((request, response) => {
-      upgradedSocket = request.socket;
-      response.writeHead(101, { connection: 'Upgrade', upgrade: 'websocket' });
-      response.flushHeaders();
-    });
-    await expect(fixture.resolve()).rejects.toThrow('Unexpected HTTP protocol upgrade');
-    expect(upgradedSocket).toBeDefined();
-    await expect.poll(() => upgradedSocket?.destroyed).toBe(true);
-  }, 5000);
-
-  it.each([
-    { address: '169.254.169.254', family: 4, description: 'cloud metadata' },
-    { address: '10.0.0.10', family: 4, description: 'RFC1918 private IPv4' },
-    { address: '172.16.0.10', family: 4, description: 'RFC1918 172/12 private IPv4' },
-    { address: '192.168.1.10', family: 4, description: 'RFC1918 local IPv4' },
-    { address: '100.64.0.10', family: 4, description: 'RFC6598 carrier-grade IPv4' },
-    { address: '127.0.0.1', family: 4, description: 'IPv4 loopback' },
-    { address: '::1', family: 6, description: 'IPv6 loopback' },
-    { address: 'fc00::1', family: 6, description: 'IPv6 fc00 unique-local' },
-    { address: 'fd00::1', family: 6, description: 'IPv6 unique-local' },
-    { address: 'fe80::1', family: 6, description: 'IPv6 link-local' },
-    { address: 'fd00:ec2::254', family: 6, description: 'IPv6 cloud metadata' },
-    {
-      address: '::ffff:169.254.169.254',
-      family: 6,
-      description: 'IPv4-mapped IPv6 cloud metadata',
-    },
-    { address: '::ffff:127.0.0.1', family: 6, description: 'IPv4-mapped IPv6 loopback' },
-    { address: '::ffff:10.0.0.10', family: 6, description: 'IPv4-mapped RFC1918 10/8' },
-    { address: '::ffff:172.16.0.10', family: 6, description: 'IPv4-mapped RFC1918 172/12' },
-    { address: '::ffff:192.168.1.10', family: 6, description: 'IPv4-mapped RFC1918 192.168/16' },
-  ])('refuses a remote reference resolving to $description', async ({ address, family }) => {
-    vi.spyOn(dns, 'lookup').mockResolvedValue([{ address, family }] as never);
-    const httpRequest = vi.spyOn(http, 'request').mockImplementation(() => {
-      throw new Error('unexpected outbound HTTP request');
-    });
-    const httpsRequest = vi.spyOn(https, 'request').mockImplementation(() => {
-      throw new Error('unexpected outbound HTTPS request');
-    });
-    syncBuiltinESMExports();
-
-    await expect(
-      dereferenceConfig({
-        prompts: [{ $ref: 'https://metadata.example.com/prompt.json#/prompt' }],
-        providers: ['echo'],
-        tests: [],
-      } as unknown as UnifiedConfig),
-    ).rejects.toThrow();
-    expect(httpRequest).not.toHaveBeenCalled();
-    expect(httpsRequest).not.toHaveBeenCalled();
-  });
 });
