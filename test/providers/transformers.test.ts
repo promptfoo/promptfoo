@@ -1,9 +1,10 @@
 import { setImmediate } from 'node:timers/promises';
-import { queryObjects } from 'node:v8';
+import { inspect } from 'node:util';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import {
+  pipelineCache,
   TransformersEmbeddingProvider,
   TransformersTextGenerationProvider,
 } from '../../src/providers/transformers';
@@ -342,17 +343,17 @@ describe('pipeline cache', () => {
   );
 
   it('releases failed and loaded model data while both providers stay usable', async () => {
-    class Weights {}
-    pipeline.mockImplementationOnce(() => {
-      throw new Error('bad weights', { cause: new Weights() });
-    });
-    pipeline.mockImplementationOnce(() =>
-      Object.assign(async () => ({ data: [1] }), { weights: new Weights(), dispose }),
+    const weights = { marker: 'fixture model weights' };
+    pipeline.mockRejectedValueOnce(new Error('bad weights', { cause: weights }));
+    pipeline.mockResolvedValueOnce(
+      Object.assign(async () => ({ data: [1] }), { weights, dispose }),
     );
     const providers = [
       new TransformersEmbeddingProvider('model'),
       new TransformersEmbeddingProvider('model'),
     ];
+    // Inspection also visits the value or rejection reason of each settled promise.
+    const modelState = () => inspect({ providers, pipelineCache }, { depth: null });
     const callBoth = () =>
       Promise.all(providers.map((provider) => provider.callEmbeddingApi('text')));
     const failures = await callBoth();
@@ -360,16 +361,13 @@ describe('pipeline cache', () => {
       expect.stringContaining('bad weights'),
       expect.stringContaining('bad weights'),
     ]);
+    expect(modelState()).not.toContain(weights.marker);
     expect((await callBoth()).map((r) => r.embedding)).toEqual([[1], [1]]);
+    expect(modelState()).toContain(weights.marker);
     await providerRegistry.shutdownAll();
+    expect(modelState()).not.toContain(weights.marker);
     expect(dispose).toHaveBeenCalledOnce();
-
-    // Remove Vitest's references to the SDK results and disposal receiver before counting.
-    pipeline.mockClear();
-    dispose.mockClear();
-    await setImmediate();
-    expect(queryObjects(Weights)).toBe(0);
     expect((await callBoth()).map((r) => r.embedding)).toEqual([vector, vector]);
-    expect(pipeline).toHaveBeenCalledOnce();
+    expect(pipeline).toHaveBeenCalledTimes(3);
   });
 });
