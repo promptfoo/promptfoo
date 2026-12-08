@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import { generateShortProviderHash, getProviderId } from '../canary';
 import logger from '../logger';
-import { REQUEST_TIMEOUT_MS } from '../providers/shared';
+import { getRequestTimeoutMs } from '../providers/shared';
 import {
   getRemoteGenerationUrl,
   neverGenerateRemoteForRegularEvals,
@@ -69,7 +69,7 @@ async function requestCanaryTask<T>(payload: Record<string, unknown>): Promise<T
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     },
-    AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    AbortSignal.timeout(getRequestTimeoutMs()),
   );
 
   if (!response.ok) {
@@ -302,7 +302,7 @@ async function sendCanary(
   for (const provider of providers) {
     const providerId = getProviderId(provider);
 
-    logger.info(`Sending canary to provider: ${chalk.bold(String(providerId))}`);
+    logger.info(`Sending canary to provider: ${chalk.bold(providerId)}`);
     try {
       const result = await sendCanaryToSingleProvider(provider, customMessage, repeat);
       results.push(result);
@@ -433,7 +433,7 @@ async function checkCanary(
   for (const provider of providers) {
     const providerId = getProviderId(provider);
 
-    logger.info(`Checking canary for provider: ${chalk.bold(String(providerId))}`);
+    logger.info(`Checking canary for provider: ${chalk.bold(providerId)}`);
     try {
       const result = await checkCanaryForSingleProvider(provider, checkMode);
       results.push(result);
