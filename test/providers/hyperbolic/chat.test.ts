@@ -1,5 +1,6 @@
 import { aroundEach, expect, it } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
+import { HYPERBOLIC_CHAT_MODELS } from '../../../src/providers/hyperbolic/chat';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache } from '../openai/shared';
 
@@ -34,6 +35,11 @@ it('serializes the selected model and redacts its inline credential', async () =
 
 const details = { reasoning: 100, acceptedPrediction: 50, rejectedPrediction: 25 };
 const zero = { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 };
+
+it('keeps mutable prices independent across model aliases', () => {
+  const costs = HYPERBOLIC_CHAT_MODELS.map(({ cost }) => cost);
+  expect(new Set(costs).size).toBe(costs.length);
+});
 
 it.each([
   [deepseek, undefined, 84, 0.00159, details],
