@@ -1,10 +1,10 @@
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
 
 import chalk from 'chalk';
 import dedent from 'dedent';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { z } from 'zod';
 import { withCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
@@ -42,11 +42,14 @@ import { printBorder, renderVarsInObject, setupEnv } from '../../util/index';
 import invariant from '../../util/invariant';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { checkRedteamProbeLimit, MONTHLY_PROBE_LIMIT } from '../../util/redteamProbeLimit';
+import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
 import { isUuid } from '../../util/uuid';
+import { loadYaml } from '../../util/yamlLoad';
 import { RedteamConfigSchema, RedteamGenerateOptionsSchema } from '../../validators/redteam';
 import {
   ADDITIONAL_STRATEGIES,
   DEFAULT_STRATEGIES,
+  FRAMEWORK_COMPLIANCE_IDS,
   type Plugin,
   ADDITIONAL_PLUGINS as REDTEAM_ADDITIONAL_PLUGINS,
   DEFAULT_PLUGINS as REDTEAM_DEFAULT_PLUGINS,
@@ -62,7 +65,7 @@ import { getRedteamGenerationContextFromProviders } from '../remoteGenerationCon
 import { PartialGenerationError, ProbeLimitExceededError } from '../types';
 import type { Command } from 'commander';
 
-import type { ApiProvider, TestSuite, UnifiedConfig } from '../../types/index';
+import type { ApiProvider, TestSuite, TokenUsage, UnifiedConfig } from '../../types/index';
 import type {
   FailedPluginInfo,
   PolicyObject,
@@ -214,7 +217,7 @@ async function getConfigHash(
     Object.keys(filters).length > 0
       ? JSON.stringify({ version: VERSION, content, filters })
       : `${VERSION}:${content}`;
-  return createHash('md5').update(hashInput).digest('hex');
+  return createHash('sha256').update(hashInput).digest('hex');
 }
 
 function createHeaderComments({
@@ -327,7 +330,7 @@ async function doGenerateRedteamInternal(
     configPath &&
     (await pathExists(configPath))
   ) {
-    const redteamContent = yaml.load(
+    const redteamContent = loadYaml(
       await fs.readFile(outputPath, 'utf8'),
     ) as Partial<UnifiedConfig>;
     const storedHash = redteamContent.metadata?.configHash;
@@ -491,13 +494,19 @@ async function doGenerateRedteamInternal(
 
   // override plugins with command line options
   if (Array.isArray(options.plugins) && options.plugins.length > 0) {
-    plugins = options.plugins.map((plugin) => {
-      const pluginConfig = {
-        id: plugin.id,
-        numTests: plugin.numTests || options.numTests || redteamConfig?.numTests,
-        ...(plugin.config && { config: plugin.config }),
-      };
-      return pluginConfig;
+    // --plugins has already been expanded by the CLI. Match against concrete
+    // file plugins too, including overrides supplied on a control or collection.
+    const filePlugins =
+      RedteamConfigSchema.safeParse({ plugins, strategies: [] }).data?.plugins ?? plugins;
+    plugins = options.plugins.flatMap((plugin) => {
+      // Selecting a plugin by ID (including via a CLI preset) must not discard
+      // its fixture, severity or configured variants from the file.
+      const matches = plugin.config ? [] : filePlugins.filter((entry) => entry.id === plugin.id);
+      return (matches.length ? matches : [plugin]).map((entry) => ({
+        ...entry,
+        ...plugin,
+        numTests: plugin.numTests ?? options.numTests ?? entry.numTests ?? redteamConfig?.numTests,
+      }));
     });
   }
   invariant(plugins && Array.isArray(plugins) && plugins.length > 0, 'No plugins found');
@@ -586,6 +595,7 @@ async function doGenerateRedteamInternal(
     resolvedConfig?.evaluateOptions?.maxConcurrency;
 
   const config = {
+    frameworks: options.frameworks ?? redteamConfig?.frameworks,
     injectVar: redteamConfig?.injectVar || options.injectVar,
     // Multi-variable inputs for test case generation (read from target)
     inputs: targetInputs,
@@ -666,6 +676,13 @@ async function doGenerateRedteamInternal(
   let entities: string[] = [];
   let finalInjectVar: string = '';
   let failedPlugins: { pluginId: string; requested: number }[] = [];
+  const generationTokenUsage: TokenUsage = {
+    cached: 0,
+    completion: 0,
+    numRequests: 0,
+    prompt: 0,
+    total: 0,
+  };
 
   if (contexts && contexts.length > 0) {
     // Multi-context mode: generate tests for each context
@@ -711,6 +728,7 @@ async function doGenerateRedteamInternal(
       if (contextResult.failedPlugins.length > 0) {
         allFailedPlugins.push(...contextResult.failedPlugins);
       }
+      accumulateTokenUsage(generationTokenUsage, contextResult.generationTokenUsage);
       firstContextPurpose ??= contextResult.purpose;
 
       // Tag each test with context metadata and merge context vars
@@ -778,6 +796,7 @@ async function doGenerateRedteamInternal(
     entities = result.entities;
     finalInjectVar = result.injectVar;
     failedPlugins = result.failedPlugins;
+    accumulateTokenUsage(generationTokenUsage, result.generationTokenUsage);
   }
 
   /**
@@ -819,6 +838,7 @@ async function doGenerateRedteamInternal(
           ? options.purpose
           : undefined;
     const updatedRedteamConfig = {
+      ...(parsedConfig.data.frameworks && { frameworks: parsedConfig.data.frameworks }),
       purpose: authoredPurpose ?? purpose,
       entities,
       strategies: strategyObjs || [],
@@ -826,6 +846,27 @@ async function doGenerateRedteamInternal(
       sharing: config.sharing,
       ...(contexts && contexts.length > 0 ? { contexts } : {}),
     };
+    const generationRequestCount = generationTokenUsage.numRequests ?? 0;
+    const generation = {
+      id: options.generationRunId ?? randomUUID(),
+      generatedAt: new Date().toISOString(),
+      ...(generationRequestCount > 0 ? { tokenUsage: generationTokenUsage } : {}),
+    };
+    if (generationRequestCount > 0) {
+      const hasReportedGenerationTokens =
+        (generationTokenUsage.total ?? 0) > 0 ||
+        (generationTokenUsage.prompt ?? 0) > 0 ||
+        (generationTokenUsage.completion ?? 0) > 0 ||
+        (generationTokenUsage.cached ?? 0) > 0;
+      logger.info(
+        hasReportedGenerationTokens
+          ? `Observed generation token usage: ${(generationTokenUsage.total ?? 0).toLocaleString()} total ` +
+              `(${(generationTokenUsage.prompt ?? 0).toLocaleString()} input, ` +
+              `${(generationTokenUsage.completion ?? 0).toLocaleString()} output) across ` +
+              `${generationRequestCount.toLocaleString()} request(s)`
+          : `Observed generation requests: ${generationRequestCount.toLocaleString()} (provider did not report token usage)`,
+      );
+    }
 
     let ret: Partial<UnifiedConfig> | undefined;
     if (options.output && options.output.endsWith('.burp')) {
@@ -848,10 +889,14 @@ async function doGenerateRedteamInternal(
       return {};
     } else if (options.output) {
       const existingYaml = configPath
-        ? (yaml.load(await fs.readFile(configPath, 'utf8')) as Partial<UnifiedConfig>)
+        ? (loadYaml(await fs.readFile(configPath, 'utf8')) as Partial<UnifiedConfig>)
         : {};
       const existingDefaultTest =
         typeof existingYaml.defaultTest === 'object' ? existingYaml.defaultTest : {};
+      const existingMetadata = { ...(existingYaml.metadata || {}) };
+      delete existingMetadata.generationTokenUsage;
+      delete existingMetadata.generation;
+      delete existingMetadata.generationAccounting;
       const updatedYaml: Partial<UnifiedConfig> = {
         ...existingYaml,
         ...(options.description ? { description: options.description } : {}),
@@ -866,10 +911,12 @@ async function doGenerateRedteamInternal(
         tests: redteamTests,
         redteam: { ...(existingYaml.redteam || {}), ...updatedRedteamConfig },
         metadata: {
-          ...(existingYaml.metadata || {}),
+          ...existingMetadata,
           ...(configPath && redteamTests.length > 0
             ? { configHash: await getConfigHash(configPath, options) }
             : { configHash: 'force-regenerate' }),
+          ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
+          generation,
           ...(pluginSeverityOverridesId ? { pluginSeverityOverridesId } : {}),
         },
       };
@@ -905,7 +952,7 @@ async function doGenerateRedteamInternal(
       }
       printBorder();
     } else if (options.write && configPath) {
-      const existingConfig = yaml.load(
+      const existingConfig = loadYaml(
         await fs.readFile(configPath, 'utf8'),
       ) as Partial<UnifiedConfig>;
       const existingTests = existingConfig.tests;
@@ -930,10 +977,16 @@ async function doGenerateRedteamInternal(
       }
       existingConfig.tests = [...testsArray, ...redteamTests];
       existingConfig.redteam = { ...(existingConfig.redteam || {}), ...updatedRedteamConfig };
+      const existingMetadata = { ...(existingConfig.metadata || {}) };
+      delete existingMetadata.generationTokenUsage;
+      delete existingMetadata.generation;
+      delete existingMetadata.generationAccounting;
       // Add the config hash to metadata
       existingConfig.metadata = {
-        ...(existingConfig.metadata || {}),
+        ...existingMetadata,
         configHash: await getConfigHash(configPath, options),
+        ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
+        generation,
       };
       const author = getAuthor();
       const userEmail = getUserEmail();
@@ -974,6 +1027,11 @@ async function doGenerateRedteamInternal(
       ret = writePromptfooConfig(
         {
           ...(options.description ? { description: options.description } : {}),
+          ...(parsedConfig.data.frameworks && { redteam: updatedRedteamConfig }),
+          metadata: {
+            ...((generationTokenUsage.numRequests ?? 0) > 0 ? { generationTokenUsage } : {}),
+            generation,
+          },
           tests: redteamTests,
         },
         'redteam.yaml',
@@ -1046,6 +1104,9 @@ export function redteamGenerateCommand(
 
         Optional:
         - ${Array.from(REDTEAM_ADDITIONAL_PLUGINS).sort().join(', ')}
+
+        Framework presets:
+        - ${FRAMEWORK_COMPLIANCE_IDS.join(', ')}
       `,
       (val) => val.split(',').map((x) => x.trim()),
     )
@@ -1132,7 +1193,7 @@ export function redteamGenerateCommand(
         if (opts.plugins && opts.plugins.length > 0) {
           const parsed = RedteamConfigSchema.safeParse({
             plugins: opts.plugins,
-            strategies: opts.strategies,
+            strategies: opts.strategies ?? [],
             numTests: opts.numTests,
           });
           if (!parsed.success) {
@@ -1144,6 +1205,12 @@ export function redteamGenerateCommand(
             return;
           }
           overrides = parsed.data;
+          // If the alias adds no strategies, inherit the file's selection.
+          if (!opts.strategies) {
+            overrides.strategies = overrides.strategies?.length
+              ? [...DEFAULT_STRATEGIES, ...overrides.strategies]
+              : undefined;
+          }
         }
         if (!opts.write && !opts.output) {
           logger.info('No output file specified, writing to redteam.yaml in the current directory');
@@ -1155,7 +1222,12 @@ export function redteamGenerateCommand(
           defaultConfig,
           defaultConfigPath,
         });
-        await doGenerateRedteam(validatedOpts);
+        // Use the already validated counts, so an omitted -n inherits the file's
+        // numTests rather than the standalone plugin-object schema default.
+        await doGenerateRedteam({
+          ...validatedOpts,
+          plugins: overrides.plugins ?? validatedOpts.plugins,
+        });
       } catch (error) {
         if (error instanceof z.ZodError) {
           logger.error('Invalid options:');

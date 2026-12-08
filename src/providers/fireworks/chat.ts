@@ -103,12 +103,6 @@ export class FireworksProvider extends OpenAiChatCompletionProvider {
     return resolveFireworksApiKey(this.config, this.env);
   }
 
-  // OpenAI-Organization is OpenAI-specific; it must not leak onto requests
-  // sent to api.fireworks.ai.
-  override getOrganization(): string | undefined {
-    return undefined;
-  }
-
   override getApiUrl(): string {
     return resolveFireworksApiUrl(this.config);
   }
@@ -119,7 +113,7 @@ export class FireworksProvider extends OpenAiChatCompletionProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const response = await super.callApi(prompt, context, callApiOptions);
-    if (response.error) {
+    if (response.error && (response.metadata?.errorOrigin !== 'tool' || !response.tokenUsage)) {
       return response;
     }
 

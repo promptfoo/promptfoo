@@ -1,482 +1,417 @@
-import { describe, expect, it } from 'vitest';
-import { handleToolCallF1 } from '../../src/assertions/toolCallF1';
-import { createMockProvider, createProviderResponse } from '../factories/provider';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-import type { AssertionParams, AtomicTestCase } from '../../src/types/index';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion, runAssertions } from '../../src/assertions/index';
+import { withCacheEnabled } from '../../src/cache';
+import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
+import { mockHttp } from '../providers/mockHttp';
 
-const mockProvider = createMockProvider({
-  id: 'mock',
-  response: createProviderResponse({ output: 'mock' }),
-});
+import type { ProviderResponse } from '../../src/types/index';
 
-const createParams = (
-  output: unknown,
-  expectedTools: string | string[],
-  options: { threshold?: number; inverse?: boolean } = {},
-): AssertionParams => ({
-  baseType: 'tool-call-f1' as const,
-  assertionValueContext: {
-    vars: {},
-    test: {} as AtomicTestCase,
-    prompt: 'test prompt',
-    logProbs: undefined,
-    provider: mockProvider,
-    providerResponse: { output: output as string | object },
-  },
-  output: output as string | object,
-  outputString: typeof output === 'string' ? output : JSON.stringify(output),
-  providerResponse: { output: output as string | object },
-  test: {} as AtomicTestCase,
-  assertion: { type: 'tool-call-f1', value: expectedTools, threshold: options.threshold },
-  renderedValue: expectedTools,
-  inverse: options.inverse ?? false,
-});
+function grade(
+  output: ProviderResponse['output'],
+  value?: string | string[],
+  { threshold, inverse }: { threshold?: number; inverse?: boolean } = {},
+) {
+  return runAssertion({
+    assertion: { type: inverse ? 'not-tool-call-f1' : 'tool-call-f1', value, threshold },
+    test: {},
+    providerResponse: { output },
+  });
+}
 
-describe('handleToolCallF1', () => {
-  describe('F1 score calculation', () => {
-    it('should return F1=1.0 when actual tools exactly match expected tools', () => {
-      const output = {
-        tool_calls: [
-          { function: { name: 'get_weather', arguments: '{}' } },
-          { function: { name: 'book_flight', arguments: '{}' } },
-        ],
-      };
-      const params = createParams(output, ['get_weather', 'book_flight']);
+const weather = {
+  type: 'function',
+  function: { name: 'get_weather', arguments: '{"city":"NYC"}' },
+};
+const flight = { type: 'function', function: { name: 'book_flight', arguments: '{}' } };
+const both = ['get_weather', 'book_flight'];
 
-      const result = handleToolCallF1(params);
+describe('tool-call-f1', () => {
+  it('compares sets of names across argument differences and call order', async () => {
+    const secondWeather = { function: { name: 'get_weather', arguments: '{"city":"LA"}' } };
+    const result = await grade(JSON.stringify({ tool_calls: [flight, weather, secondWeather] }), [
+      'get_weather',
+      'book_flight',
+      'book_flight',
+    ]);
+    expect(result).toMatchObject({ pass: true, score: 1 });
+    expect(result.reason).toContain('precision=1.000, recall=1.000');
+  });
 
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-      expect(result.reason).toContain('precision=1.000');
-      expect(result.reason).toContain('recall=1.000');
+  it('penalizes additional calls through precision', async () => {
+    const output = { tool_calls: [weather, flight, { function: { name: 'unexpected' } }] };
+    const result = await grade(output, both);
+    expect(result).toMatchObject({
+      pass: false,
+      reason: expect.stringContaining('0.800 is below threshold 1'),
     });
+    expect(result.score).toBeCloseTo(0.8, 3);
+    expect(result.reason).toContain('Precision=0.667, Recall=1.000');
+    expect((await grade(output, both, { threshold: 0.8 })).pass).toBe(true);
+  });
 
-    it('should return F1=0 when no tools match', () => {
-      const output = {
-        tool_calls: [{ function: { name: 'search_web', arguments: '{}' } }],
-      };
-      const params = createParams(output, ['get_weather', 'book_flight']);
+  it('trims comma-separated names and penalizes missing calls through recall', async () => {
+    const expected = '  get_weather  ,  book_flight  ';
+    const result = await grade({ tool_calls: [weather] }, expected);
+    expect(result.score).toBeCloseTo(2 / 3, 3);
+    expect(result.reason).toContain('Precision=1.000, Recall=0.500');
+  });
 
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(0);
-      expect(result.reason).toContain('Precision=0.000');
-      expect(result.reason).toContain('Recall=0.000');
-    });
-
-    it('should calculate partial F1 when some tools match (over-calling)', () => {
-      // Agent calls 3 tools, but only 2 were expected
-      // Precision = 2/3, Recall = 2/2 = 1
-      // F1 = 2 * (2/3 * 1) / (2/3 + 1) = 2 * (2/3) / (5/3) = 4/5 = 0.8
-      const output = {
-        tool_calls: [
-          { function: { name: 'get_weather', arguments: '{}' } },
-          { function: { name: 'book_flight', arguments: '{}' } },
-          { function: { name: 'extra_tool', arguments: '{}' } },
-        ],
-      };
-      const params = createParams(output, ['get_weather', 'book_flight']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.score).toBeCloseTo(0.8, 3);
-      expect(result.reason).toContain('Precision=0.667');
-      expect(result.reason).toContain('Recall=1.000');
-    });
-
-    it('should calculate partial F1 when some tools match (under-calling)', () => {
-      // Agent calls 1 tool, but 2 were expected
-      // Precision = 1/1 = 1, Recall = 1/2 = 0.5
-      // F1 = 2 * (1 * 0.5) / (1 + 0.5) = 2 * 0.5 / 1.5 = 2/3 ≈ 0.667
-      const output = {
-        tool_calls: [{ function: { name: 'get_weather', arguments: '{}' } }],
-      };
-      const params = createParams(output, ['get_weather', 'book_flight']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.score).toBeCloseTo(0.667, 3);
-      expect(result.reason).toContain('Precision=1.000');
-      expect(result.reason).toContain('Recall=0.500');
-    });
-
-    it('should return F1=0 when no tools are called but some were expected', () => {
-      const output = { tool_calls: [] };
-      const params = createParams(output, ['get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(0);
-    });
-
-    it('should return F1=0 for null output', () => {
-      const params = createParams(null, ['get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(0);
+  it('returns zero for disjoint sets and applies an explicit zero threshold', async () => {
+    const output = { tool_calls: [flight] };
+    const result = await grade(output, 'get_weather');
+    expect(result).toMatchObject({ pass: false, score: 0 });
+    expect(result.reason).toContain('Precision=0.000, Recall=0.000');
+    expect(await grade(output, 'get_weather', { threshold: 0 })).toMatchObject({
+      pass: true,
+      score: 0,
     });
   });
 
-  describe('output format handling', () => {
-    it('should handle OpenAI tool_calls format', () => {
-      const output = {
-        tool_calls: [
-          { type: 'function', function: { name: 'get_weather', arguments: '{"city":"NYC"}' } },
-        ],
-      };
-      const params = createParams(output, ['get_weather']);
+  it('counts both an extra and two missing tools when negating an F1 threshold', async () => {
+    const output = { tool_calls: [weather, flight] };
+    const expected = ['call_taxi', 'get_weather', 'plan_route'];
+    const inverse = await grade(output, expected, { threshold: 0.4, inverse: true });
+    expect(inverse).toMatchObject({ pass: false, score: 0.4 });
+    expect(inverse.reason).toContain(
+      'Expected: [call_taxi, get_weather, plan_route], Called: [book_flight, get_weather]',
+    );
+    expect(inverse.reason).toContain('Precision=0.500, Recall=0.333');
+    expect(await grade(output, expected, { threshold: 0.41, inverse: true })).toMatchObject({
+      pass: true,
+      score: 0.4,
+    });
+  });
 
-      const result = handleToolCallF1(params);
+  it('requires expected tools', async () => {
+    await expect(grade('')).rejects.toThrow('requires a value');
+  });
 
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
+  it.each([{ value: [] }, { value: [' ', ''] }, { value: ' , , ' }])(
+    'rejects blank expected tools %j',
+    async ({ value }) => {
+      await expect(grade('', value)).rejects.toThrow('requires at least one expected tool name');
+    },
+  );
+
+  describe('provider formats', () => {
+    const weatherBlock = {
+      type: 'tool_use',
+      id: 'toolu_01',
+      name: 'get_weather',
+      input: { city: 'NYC' },
+    };
+    const flightBlock = { type: 'tool_use', id: 'toolu_02', name: 'book_flight', input: {} };
+    const weatherCall = { functionCall: { name: 'get_weather', args: { city: 'NYC' } } };
+    const flightCall = { functionCall: { name: 'book_flight', args: {} } };
+
+    it.each([
+      ['OpenAI function calls and simple names', [weather, { name: 'book_flight' }], both],
+      [
+        'Responses item',
+        { type: 'function_call', name: 'get_weather', arguments: '{}' },
+        ['get_weather'],
+      ],
+      ['Anthropic single block', weatherBlock, ['get_weather']],
+      [
+        'Anthropic content blocks',
+        JSON.stringify([{ type: 'text', text: 'Looking up' }, weatherBlock, flightBlock]),
+        both,
+      ],
+      [
+        'Anthropic blocks joined with text',
+        `Looking up\n\n${JSON.stringify(weatherBlock)}\n\n${JSON.stringify(flightBlock)}`,
+        both,
+      ],
+      ['Google function call', JSON.stringify(weatherCall), ['get_weather']],
+      ['Google function calls', [weatherCall, flightCall], both],
+      [
+        'Google Live calls',
+        { toolCall: { functionCalls: [weatherCall.functionCall, flightCall.functionCall] } },
+        both,
+      ],
+    ])('extracts tool names from %s', async (_, output, expected) => {
+      expect(await grade(output, expected)).toMatchObject({ pass: true, score: 1 });
     });
 
-    it('should handle direct array of tool calls', () => {
+    it.each([
+      null,
+      { tool_calls: [] },
+      { type: 'message', name: 'get_weather' },
+      { name: 'get_weather' },
+      { type: 'function_call' },
+      { type: 'function_call', name: 42 },
+      '{"type":"function_call","name":',
+      '{"type":"response_metadata","name":"get_weather"}',
+    ])('finds no tool in %j', async (output) => {
+      const result = await grade(output, 'get_weather');
+      expect(result).toMatchObject({ pass: false, score: 0 });
+      expect(result.reason).toContain('Called: [(none)]');
+    });
+  });
+
+  describe('OpenAI Responses without callbacks', () => {
+    const http = mockHttp('OPENAI_');
+    const call = (name: string) => ({
+      type: 'function_call',
+      id: `fc_${name}`,
+      call_id: `call_${name}`,
+      name,
+      arguments: '{"city":"NYC"}',
+      status: 'completed',
+    });
+    const forecast = call('get_weather');
+    const booking = call('book_flight');
+    const text = 'Checking flights next.';
+    const message = {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text }],
+    };
+
+    it.each([
+      ['one call', [forecast], [forecast], ['get_weather'], 'book_flight', 0],
+      [
+        'calls with assistant text',
+        [forecast, forecast, message, booking],
+        [forecast, forecast, text, booking],
+        both,
+        'get_weather',
+        2 / 3,
+      ],
+    ] as const)(
+      'grades %s from the provider',
+      async (_, items, blocks, expected, other, partialScore) => {
+        http.mockResolvedValueOnce(
+          Response.json({ object: 'response', id: 'resp_fixture', output: items }),
+        );
+        const provider = new OpenAiResponsesProvider('gpt-4o', { config: { apiKey: 'test-key' } });
+        const providerResponse = await withCacheEnabled(false, () => provider.callApi('Weather?'));
+        expect(providerResponse.error).toBeUndefined();
+        const lines = (providerResponse.output as string).split('\n');
+        expect(lines.map((line) => (line === text ? line : JSON.parse(line)))).toEqual(blocks);
+        const result = await runAssertions({
+          test: {
+            assert: [
+              { type: 'tool-call-f1', value: [...expected] },
+              { type: 'tool-call-f1', value: other },
+            ],
+          },
+          providerResponse,
+        });
+        expect(result.componentResults).toMatchObject([
+          { pass: true, score: 1 },
+          { pass: false, score: partialScore },
+        ]);
+      },
+    );
+  });
+
+  describe('embedded calls and parser limits', () => {
+    afterEach(() => vi.restoreAllMocks());
+    const forecast = '{"type":"tool_use","name":"get_weather"}';
+    const deletion = '{"type":"tool_use","name":"delete_account"}';
+    const prettyForecast = JSON.stringify(
+      { type: 'tool_use', name: 'get_weather', input: { city: 'NYC' } },
+      null,
+      2,
+    );
+
+    async function expectOnlyForecast(output: string) {
+      expect(await grade(output, ['get_weather'])).toMatchObject({ pass: true, score: 1 });
+    }
+    async function expectBothCalls(output: string) {
+      expect(await grade(output, ['get_weather'])).toMatchObject({
+        pass: false,
+        score: 2 / 3,
+        reason: expect.stringContaining('Called: [delete_account, get_weather]'),
+      });
+    }
+
+    it('extracts complete pretty-printed JSON blocks after text', async () => {
       const output = [
-        { function: { name: 'get_weather', arguments: '{}' } },
-        { function: { name: 'book_flight', arguments: '{}' } },
-      ];
-      const params = createParams(output, ['get_weather', 'book_flight']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
+        'Let me check that. Braces in prose {not JSON} are ignored.',
+        JSON.stringify(
+          { type: 'tool_use', name: 'get_weather', input: { query: 'a } b' } },
+          null,
+          2,
+        ),
+        'And then book the flight.',
+        JSON.stringify(
+          [{ type: 'tool_use', name: 'book_flight', input: { destination: 'LA' } }],
+          null,
+          2,
+        ),
+      ].join('\n\n');
+      expect(await grade(output, both)).toMatchObject({ pass: true, score: 1 });
     });
 
-    it('should handle simple format with name property directly', () => {
-      const output = [{ name: 'get_weather' }, { name: 'book_flight' }];
-      const params = createParams(output, ['get_weather', 'book_flight']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
+    it('does not count an incomplete JSON tool block', async () => {
+      const output = 'Here is a partial call: {"type":"tool_use","name":"get_weather"';
+      expect((await grade(output, ['get_weather'])).score).toBe(0);
     });
 
-    it('should handle mixed format (function.name and name)', () => {
-      const output = [
-        { function: { name: 'get_weather', arguments: '{}' } },
-        { name: 'book_flight' },
-      ];
-      const params = createParams(output, ['get_weather', 'book_flight']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
+    it.each([
+      `The tool payload would be ${deletion}`,
+      `${deletion} is an example payload.`,
+      `{\n"input":\n${deletion}\n} is an example payload.`,
+      'Example:\n```json\n' + deletion,
+    ])('does not count an example in %s', async (output) => {
+      expect(await grade(output, ['delete_account'])).toMatchObject({ pass: false, score: 0 });
     });
 
-    it('should handle Anthropic single tool_use format', () => {
-      const output = {
+    it.each(['{', '[', '{"broken":', '{]', '{"broken":"unfinished\\'])(
+      'recovers a complete call after an unfinished or invalid candidate %s',
+      async (prefix) => expectOnlyForecast(`${prefix}\n${prettyForecast}`),
+    );
+
+    it('keeps unindented nested tool-shaped arguments inside their enclosing call', async () => {
+      const call = {
         type: 'tool_use',
-        id: 'toolu_01ABC123',
         name: 'get_weather',
-        input: { city: 'NYC' },
+        input: [{ type: 'tool_use', name: 'delete_account', query: 'a \\" } [ b' }],
       };
-      const params = createParams(output, ['get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle Anthropic content blocks array', () => {
-      // Anthropic returns an array of content blocks
-      const output = [
-        { type: 'text', text: 'Let me check the weather for you.' },
-        { type: 'tool_use', id: 'toolu_01ABC123', name: 'get_weather', input: { city: 'NYC' } },
-        { type: 'tool_use', id: 'toolu_01DEF456', name: 'book_flight', input: { dest: 'LA' } },
-      ];
-      const params = createParams(output, ['get_weather', 'book_flight']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle Google/Vertex single functionCall format', () => {
-      const output = {
-        functionCall: {
-          name: 'get_weather',
-          args: { city: 'NYC' },
-        },
-      };
-      const params = createParams(output, ['get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle Google/Vertex array of functionCalls', () => {
-      const output = [
-        { functionCall: { name: 'get_weather', args: { city: 'NYC' } } },
-        { functionCall: { name: 'book_flight', args: { dest: 'LA' } } },
-      ];
-      const params = createParams(output, ['get_weather', 'book_flight']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle Google Live toolCall format', () => {
-      const output = {
-        toolCall: {
-          functionCalls: [{ name: 'get_weather', args: { city: 'NYC' } }, { name: 'book_flight' }],
-        },
-      };
-      const params = createParams(output, ['get_weather', 'book_flight']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle JSON stringified OpenAI output', () => {
-      const output = JSON.stringify({
-        tool_calls: [{ function: { name: 'get_weather', arguments: '{}' } }],
-      });
-      const params = createParams(output, ['get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle JSON stringified Anthropic output', () => {
-      const output = JSON.stringify([
-        { type: 'tool_use', id: 'toolu_01ABC123', name: 'get_weather', input: { city: 'NYC' } },
-      ]);
-      const params = createParams(output, ['get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle JSON stringified Google output', () => {
-      const output = JSON.stringify({
-        functionCall: { name: 'get_weather', args: {} },
-      });
-      const params = createParams(output, ['get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should return empty set for non-JSON string output', () => {
-      const output = 'This is just a text response with no tool calls';
-      const params = createParams(output, ['get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(0);
-    });
-
-    it('should handle Anthropic mixed text and JSON string output', () => {
-      // Anthropic returns text and tool_use blocks joined by \n\n
-      const output = `Let me check the weather for you.
-
-{"type":"tool_use","id":"toolu_01ABC123","name":"get_weather","input":{"city":"NYC"}}
-
-{"type":"tool_use","id":"toolu_01DEF456","name":"book_flight","input":{"dest":"LA"}}`;
-      const params = createParams(output, ['get_weather', 'book_flight']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle Anthropic output with only one tool call in string', () => {
-      const output = `I'll help you with that.
-
-{"type":"tool_use","id":"toolu_123","name":"search_web","input":{"query":"test"}}`;
-      const params = createParams(output, ['search_web']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle partial matches across providers', () => {
-      // Anthropic-style output with 3 tools, but only 2 expected
-      const output = [
-        { type: 'tool_use', name: 'get_weather', input: {} },
-        { type: 'tool_use', name: 'book_flight', input: {} },
-        { type: 'tool_use', name: 'search_web', input: {} },
-      ];
-      const params = createParams(output, ['get_weather', 'book_flight']);
-
-      const result = handleToolCallF1(params);
-
-      // Precision = 2/3, Recall = 2/2 = 1, F1 = 0.8
-      expect(result.score).toBeCloseTo(0.8, 3);
-    });
-  });
-
-  describe('expected tools input format', () => {
-    it('should accept array of tool names', () => {
-      const output = { tool_calls: [{ function: { name: 'get_weather', arguments: '{}' } }] };
-      const params = createParams(output, ['get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should accept comma-separated string of tool names', () => {
-      const output = {
-        tool_calls: [
-          { function: { name: 'get_weather', arguments: '{}' } },
-          { function: { name: 'book_flight', arguments: '{}' } },
-        ],
-      };
-      const params = createParams(output, 'get_weather, book_flight');
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should trim whitespace from comma-separated tool names', () => {
-      const output = { tool_calls: [{ function: { name: 'get_weather', arguments: '{}' } }] };
-      const params = createParams(output, '  get_weather  ,  book_flight  ');
-
-      const result = handleToolCallF1(params);
-
-      // Only get_weather matches, book_flight is missing
-      expect(result.score).toBeCloseTo(0.667, 3);
-    });
-  });
-
-  describe('threshold handling', () => {
-    it('should use default threshold of 1.0', () => {
-      const output = {
-        tool_calls: [
-          { function: { name: 'get_weather', arguments: '{}' } },
-          { function: { name: 'extra_tool', arguments: '{}' } },
-        ],
-      };
-      const params = createParams(output, ['get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      // F1 = 0.667 (precision=0.5, recall=1.0), below default threshold of 1.0
-      expect(result.pass).toBe(false);
-    });
-
-    it('should respect custom threshold', () => {
-      const output = {
-        tool_calls: [
-          { function: { name: 'get_weather', arguments: '{}' } },
-          { function: { name: 'extra_tool', arguments: '{}' } },
-        ],
-      };
-      const params = createParams(output, ['get_weather'], { threshold: 0.5 });
-
-      const result = handleToolCallF1(params);
-
-      // F1 = 0.667 (precision=0.5, recall=1.0), above threshold of 0.5
-      expect(result.pass).toBe(true);
-    });
-  });
-
-  describe('inverse assertion (not-tool-call-f1)', () => {
-    it('should invert pass result when inverse is true', () => {
-      const output = {
-        tool_calls: [{ function: { name: 'get_weather', arguments: '{}' } }],
-      };
-      const params = createParams(output, ['get_weather'], { inverse: true });
-
-      const result = handleToolCallF1(params);
-
-      // F1=1.0 would normally pass, but inverse makes it fail
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(1);
-    });
-
-    it('should pass inverse assertion when F1 is below threshold', () => {
-      const output = {
-        tool_calls: [{ function: { name: 'wrong_tool', arguments: '{}' } }],
-      };
-      const params = createParams(output, ['get_weather'], { inverse: true });
-
-      const result = handleToolCallF1(params);
-
-      // F1=0 would normally fail, but inverse makes it pass
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(0);
-    });
-  });
-
-  describe('error handling', () => {
-    it('should throw error when no expected tools provided', () => {
-      const output = { tool_calls: [{ function: { name: 'get_weather', arguments: '{}' } }] };
-      const params = createParams(output, []);
-
-      expect(() => handleToolCallF1(params)).toThrow(
-        '"tool-call-f1" assertion requires at least one expected tool name',
+      await expectOnlyForecast(
+        `Calling the weather tool.\n${JSON.stringify(call, null, 2).replace(/^ +/gm, '')}`,
       );
     });
 
-    it('should throw error when value is undefined', () => {
-      const output = { tool_calls: [{ function: { name: 'get_weather', arguments: '{}' } }] };
-      const params: AssertionParams = {
-        ...createParams(output, ['placeholder']),
-        renderedValue: undefined,
-      };
-
-      expect(() => handleToolCallF1(params)).toThrow('"tool-call-f1" assertion requires a value');
+    it('recovers a nested call when its balanced enclosing candidate is invalid', async () => {
+      await expectOnlyForecast(`{\nnot_json\n${forecast}\n}`);
     });
-  });
 
-  describe('set-based comparison (no duplicates)', () => {
-    it('should treat duplicate tool calls as single tool', () => {
-      // Agent calls get_weather twice, but it only counts as one unique tool
-      const output = {
-        tool_calls: [
-          { function: { name: 'get_weather', arguments: '{"city":"NYC"}' } },
-          { function: { name: 'get_weather', arguments: '{"city":"LA"}' } },
+    it.each([
+      ['```json', '```'],
+      ['~~~json', '~~~'],
+      ['```json', ' ```'],
+      ['   ```json', '   ````'],
+      ['   ```json', '```'],
+      ['````json', '```\n~~~\n````'],
+      ['```json', '~~~\n```'],
+      ['```json', '```json\n```'],
+    ])('skips the example between %j and %j', async (open, close) => {
+      await expectOnlyForecast(['Example:', open, deletion, close, forecast].join('\r\n'));
+    });
+
+    it.each(['```json {"example":true} ```', '```info`invalid', '- ```info`invalid'])(
+      'recovers both calls around an invalid backtick opener %s',
+      async (invalid) => expectBothCalls([forecast, invalid, deletion].join('\n')),
+    );
+
+    it.each([
+      ['Example: {\n"payload":', '}'],
+      ['Example: [', ']'],
+    ])('skips calls inside an inline wrapper %s', async (open, close) => {
+      await expectOnlyForecast([forecast, open, deletion, close].join('\n'));
+    });
+
+    it.each([
+      ['  - Example:\n    ```json', '    '],
+      ['  - Example:\n      ```json', '      '],
+      ['  - Example:\n\t```json', '\t'],
+      ['```json\n    ```', ''],
+      ['  - Example:\n    ```json\n        ```', '    '],
+      ['- ```json', '  '],
+      ['12. ```json', '    '],
+    ])('skips a fenced example after %j', async (open, indent) => {
+      await expectOnlyForecast([open, indent + deletion, indent + '```', forecast].join('\n'));
+    });
+
+    it.each([
+      ['inline object', 'Actual call: {', '}'],
+      ['inline array', 'Actual call: [\ninvalid', ']'],
+      ['long object', '{\n' + 'x'.repeat(2_000), '}'],
+    ])('recovers both calls from a malformed %s', async (_, open, close) => {
+      await expectBothCalls([open, deletion, close, forecast].join('\n'));
+    });
+
+    it('bounds parsing work for large nested invalid JSON candidates', async () => {
+      const output = `${'{\n'.repeat(1_000)}${'}\n'.repeat(1_000)}`;
+      const parse = vi.spyOn(JSON, 'parse');
+      const result = await grade(output, ['get_weather']);
+
+      expect(result.score).toBe(0);
+      // One whole-output attempt plus a linear budget for embedded candidates.
+      const parsedCharacters = parse.mock.calls.reduce((total, [value]) => total + value.length, 0);
+      expect(parsedCharacters).toBeLessThanOrEqual(5 * output.length);
+      expect(result).toMatchObject({ pass: false, reason: expect.stringContaining('work limit') });
+    });
+
+    it('fails on exhausted work after finding a tool, including in negated assertions', async () => {
+      const output = forecast + '\n' + '{\n'.repeat(1_000) + '}\n'.repeat(1_000);
+      const failure = { pass: false, score: 0, reason: expect.stringContaining('work limit') };
+      expect(await grade(output, 'get_weather', { threshold: 0 })).toMatchObject(failure);
+      expect(await grade(JSON.stringify(output), 'get_weather', { inverse: true })).toMatchObject(
+        failure,
+      );
+    });
+
+    it.each(['{', '[', '}', ']'])(
+      'fails explicitly when unmatched %s delimiters exceed the recovery limit',
+      async (delimiter) => {
+        const output = forecast + '\n' + delimiter.repeat(200_000);
+        expect(await grade(output, 'get_weather', { threshold: 0 })).toMatchObject({
+          pass: false,
+          score: 0,
+          reason: expect.stringContaining('delimiter limit'),
+        });
+      },
+    );
+
+    it('preserves delimiter failures in negated assertions on serialized text', async () => {
+      const output = forecast + '\n' + '}'.repeat(200_000);
+      expect(await grade(JSON.stringify(output), 'get_weather', { inverse: true })).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining('delimiter limit'),
+      });
+    });
+
+    it('recovers a call after many unmatched opening braces', async () => {
+      const output = `${'{\n'.repeat(10_000)}${forecast}`;
+      const result = await grade(output, ['get_weather']);
+
+      expect(result).toMatchObject({ pass: true, score: 1 });
+    });
+
+    it('streams many JSON blocks within a small heap', () => {
+      const result = spawnSync(
+        process.execPath,
+        [
+          '--max-old-space-size=128',
+          '--import',
+          'tsx',
+          '--input-type=module',
+          '--eval',
+          String.raw`
+            import { handleToolCallF1 } from './src/assertions/toolCallF1.ts';
+            for (const prefix of ['', '{\n']) {
+              const output = prefix + '{"type":"tool_use","name":"book_flight"}\n' +
+                '{}\n'.repeat(1_250_000) +
+                '{"type":"tool_use","name":"get_weather"}';
+              const result = handleToolCallF1({
+                assertion: { type: 'tool-call-f1' },
+                output,
+                renderedValue: ['book_flight', 'get_weather'],
+                inverse: false,
+              });
+              if (!result.pass || result.score !== 1) {
+                throw new Error('Lost an early or late tool call');
+              }
+            }
+          `,
         ],
-      };
-      const params = createParams(output, ['get_weather']);
+        {
+          cwd: fileURLToPath(new URL('../..', import.meta.url)),
+          encoding: 'utf8',
+          timeout: 20_000,
+        },
+      );
 
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should treat duplicate expected tools as single tool', () => {
-      const output = {
-        tool_calls: [{ function: { name: 'get_weather', arguments: '{}' } }],
-      };
-      const params = createParams(output, ['get_weather', 'get_weather']);
-
-      const result = handleToolCallF1(params);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
     });
   });
 });

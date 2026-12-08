@@ -1,436 +1,232 @@
-import fs from 'fs/promises';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import files from 'node:fs/promises';
+import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
+import chalk from 'chalk';
 import { Command } from 'commander';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { logsCommand } from '../../src/commands/logs';
 import logger from '../../src/logger';
-import * as logsUtil from '../../src/util/logs';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
-vi.mock('fs/promises');
-vi.mock('fs');
-vi.mock('../../src/logger', () => ({
-  default: {
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
+vi.mock('../../src/logger');
+vi.mock('../../src/telemetry');
+let dir: string;
+const debug = 'promptfoo-debug-a.log';
+const error = 'promptfoo-error-b.log';
+const file = (filename: string) => path.join(dir, filename);
+function save(filename: string, text: string, time = 100) {
+  fs.writeFileSync(file(filename), text);
+  fs.utimesSync(file(filename), time, time);
+  return file(filename);
+}
+
+beforeEach(() => {
+  dir = createTempDir();
+  const { debugLogFile, errorLogFile } = cliState;
+  const code = process.exitCode;
+  onTestFinished(mockProcessEnv({ PROMPTFOO_LOG_DIR: dir }));
+  onTestFinished(() => {
+    cliState.debugLogFile = debugLogFile;
+    cliState.errorLogFile = errorLogFile;
+    process.exitCode = code;
+    vi.restoreAllMocks();
+    removeTempDir(dir);
+  });
+  cliState.debugLogFile = undefined;
+  cliState.errorLogFile = undefined;
+});
+
+async function run(...args: string[]) {
+  const cmd = new Command().enablePositionalOptions();
+  logsCommand(cmd);
+  process.exitCode = 0;
+  const info = vi.mocked(logger.info).mockClear();
+  const warning = vi.mocked(logger.warn).mockClear();
+  const errors = vi.mocked(logger.error).mockClear();
+  await cmd.parseAsync(['logs', ...args], { from: 'user' });
+  const lines = info.mock.calls.map(([msg]) => stripVTControlCharacters(String(msg)));
+  return {
+    code: process.exitCode,
+    stdout: lines.join('\n'),
+    content: lines.at(-1),
+    warning: warning.mock.calls.map(([text]) => text).join('\n'),
+    error: errors.mock.calls.map(([text]) => text).join('\n'),
+  };
+}
+
+it.each(['--list', 'list'])(
+  'shows the newest logs first and filters the %s listing by type',
+  async (flag) => {
+    save(debug, 'hello');
+    save(error, 'x'.repeat(1536), 200);
+    save('unrelated-debug.log', 'ignore');
+    save('promptfoo-error-b.txt', 'ignore');
+    const all = (await run(flag)).stdout;
+    expect(all).toMatch(/promptfoo-debug-a\.log.*debug.*5 B/);
+    expect(all).toMatch(/promptfoo-error-b\.log.*error.*1\.5 KB/);
+    expect(all.indexOf(error)).toBeLessThan(all.indexOf(debug));
+    expect(all).not.toMatch(/unrelated|\.txt/);
+    const filtered = (await run(flag, '--type', 'error')).stdout;
+    expect(filtered).toContain(error);
+    expect(filtered).not.toContain(debug);
   },
-}));
-vi.mock('../../src/telemetry', () => ({
-  default: {
-    record: vi.fn(),
-    send: vi.fn(),
-  },
-}));
-vi.mock('../../src/cliState', () => ({
-  default: {
-    debugLogFile: undefined,
-    errorLogFile: undefined,
-  },
-}));
-vi.mock('../../src/util/logs', () => ({
-  getLogDirectory: vi.fn().mockReturnValue('/home/user/.promptfoo/logs'),
-  getLogFiles: vi.fn().mockResolvedValue([]),
-  getLogFilesSync: vi.fn().mockReturnValue([]),
-  findLogFile: vi.fn().mockReturnValue(null),
-  formatFileSize: vi.fn((bytes: number) => `${bytes} B`),
-  readLastLines: vi.fn().mockResolvedValue([]),
-  readFirstLines: vi.fn().mockResolvedValue([]),
-}));
-vi.mock('../../src/util/index', () => ({
-  printBorder: vi.fn(),
-}));
-vi.mock('../../src/table', () => ({
-  wrapTable: vi.fn().mockReturnValue('mocked table'),
-}));
+);
 
-describe('logs command', () => {
-  let program: Command;
-  const mockFs = vi.mocked(fs);
-  const mockLogsUtil = vi.mocked(logsUtil);
-  const mockCliState = vi.mocked(cliState);
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    program = new Command();
-    program.enablePositionalOptions(); // Required for passThroughOptions() in logs command
-    logsCommand(program);
-    process.exitCode = 0;
-
-    // Reset cliState
-    mockCliState.debugLogFile = undefined;
-    mockCliState.errorLogFile = undefined;
+it('falls back from the requested session to its newest file', async () => {
+  save(error, 'recent error', 300);
+  save(debug, 'recent debug', 200);
+  cliState.errorLogFile = save('promptfoo-error-old.log', 'session error');
+  cliState.debugLogFile = save('promptfoo-debug-old.log', 'session debug');
+  expect(await run()).toMatchObject({
+    content: 'session debug',
+    stdout: expect.stringContaining('current CLI session'),
   });
+  expect((await run('--type', 'error')).content).toBe('session error');
+  fs.unlinkSync(cliState.debugLogFile);
+  expect((await run()).content).toBe('session error');
+  expect((await run('--type', 'debug')).content).toBe('recent debug');
+  fs.unlinkSync(cliState.errorLogFile);
+  const result = await run();
+  expect(result.content).toBe('recent error');
+  expect(result.stdout).not.toContain('current CLI session');
+});
 
-  afterEach(() => {
-    vi.resetAllMocks();
-    process.exitCode = 0;
+it('reads named and absolute log files and finds the latest partial match of the requested type', async () => {
+  const first = save('promptfoo-error-mark-a.log', 'first');
+  save('promptfoo-error-mark-b.log', 'second', 200);
+  cliState.debugLogFile = save('promptfoo-debug-mark-c.log', 'current', 300);
+  save('other-error-mark.log', 'not a log', 400);
+  save('promptfoo-error-mark.txt', 'not a log', 500);
+  expect((await run(first)).content).toBe('first');
+  expect((await run(path.basename(first))).content).toBe('first');
+  expect((await run('--type', 'error', 'mark')).content).toBe('second');
+});
+
+it('applies the case-insensitive expression to the selected tail and retains matching text', async () => {
+  const level = chalk.level;
+  onTestFinished(() => {
+    chalk.level = level;
   });
+  chalk.level = 1;
+  const matching = '[ERROR] 2\n  error 3';
+  save(debug, 'error 1\n' + matching + '\nother\n');
+  const args = ['--lines', '3', '--grep', 'error.? [0-9]'];
+  await run(...args);
+  expect(logger.info).toHaveBeenCalledWith(chalk.red(matching));
+  await run(...args, '--no-color');
+  expect(logger.info).toHaveBeenCalledWith(matching);
+  expect((await run('--grep', 'absent')).content).toContain('No lines matching');
+});
 
-  describe('command registration', () => {
-    it('should register logs command with correct options', () => {
-      const cmd = program.commands.find((c) => c.name() === 'logs');
+it('warns only on a full large read and selects complete first and last lines', async () => {
+  save(debug, 'first\n' + 'middle'.repeat(180_000) + '\nlast-1\nlast-2\n');
+  expect((await run()).warning).toContain('Log file is large');
+  expect(await run('--head', '1')).toMatchObject({ content: 'first', warning: '' });
+  expect(await run('-n', '2')).toMatchObject({ content: 'last-1\nlast-2', warning: '' });
+});
 
-      expect(cmd).toBeDefined();
-      expect(cmd?.description()).toContain('View promptfoo log files');
-
-      const options = cmd?.options;
-      expect(options?.find((o) => o.long === '--type')).toBeDefined();
-      expect(options?.find((o) => o.long === '--lines')).toBeDefined();
-      expect(options?.find((o) => o.long === '--head')).toBeDefined();
-      expect(options?.find((o) => o.long === '--follow')).toBeDefined();
-      expect(options?.find((o) => o.long === '--list')).toBeDefined();
-      expect(options?.find((o) => o.long === '--grep')).toBeDefined();
-      expect(options?.find((o) => o.long === '--no-color')).toBeDefined();
-    });
-
-    it('should register list subcommand', () => {
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      const listCmd = logsCmd?.commands.find((c) => c.name() === 'list');
-
-      expect(listCmd).toBeDefined();
-      expect(listCmd?.description()).toContain('List available log files');
-    });
+it('distinguishes an empty listing, a failed lookup and a readable empty file', async () => {
+  expect(await run('list')).toMatchObject({
+    code: 0,
+    stdout: expect.stringContaining('No log files'),
   });
-
-  describe('--list option', () => {
-    it('should display message when no log files found', async () => {
-      mockLogsUtil.getLogFiles.mockResolvedValue([]);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '--list']);
-
-      expect(mockLogsUtil.getLogFiles).toHaveBeenCalledWith('all');
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('No log files found'));
-    });
-
-    it('should display table when log files exist', async () => {
-      mockLogsUtil.getLogFiles.mockResolvedValue([
-        {
-          name: 'promptfoo-debug-2024-01-01_10-00-00.log',
-          path: '/home/user/.promptfoo/logs/promptfoo-debug-2024-01-01_10-00-00.log',
-          mtime: new Date('2024-01-01T10:00:00Z'),
-          type: 'debug',
-          size: 1024,
-        },
-      ]);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '--list']);
-
-      // wrapTable is called and result is logged
-      expect(logger.info).toHaveBeenCalled();
-      expect(logger.info).toHaveBeenCalledWith(
-        expect.stringContaining('promptfoo logs <filename>'),
-      );
-    });
-
-    it('should filter by type when specified', async () => {
-      mockLogsUtil.getLogFiles.mockResolvedValue([]);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '--list', '--type', 'error']);
-
-      expect(mockLogsUtil.getLogFiles).toHaveBeenCalledWith('error');
-    });
-
-    it('should default to all log types', async () => {
-      mockLogsUtil.getLogFiles.mockResolvedValue([]);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '--list']);
-
-      expect(mockLogsUtil.getLogFiles).toHaveBeenCalledWith('all');
-    });
+  expect(await run()).toMatchObject({ code: 1, error: expect.stringContaining(dir) });
+  save(debug, '');
+  expect(await run('unknown')).toMatchObject({
+    code: 1,
+    error: expect.stringContaining('unknown'),
   });
+  expect(await run()).toMatchObject({ code: 0, content: expect.stringContaining('empty') });
+});
 
-  describe('viewing log files', () => {
-    const mockLogPath = '/home/user/.promptfoo/logs/promptfoo-debug-2024-01-01_10-00-00.log';
-    const mockLogContent = `2024-01-01T10:00:00.000Z [INFO]: Test message 1
-2024-01-01T10:00:01.000Z [DEBUG]: Test debug message
-2024-01-01T10:00:02.000Z [ERROR]: Test error message
-2024-01-01T10:00:03.000Z [WARN]: Test warning message`;
-
-    beforeEach(() => {
-      mockLogsUtil.findLogFile.mockReturnValue(null);
-      mockLogsUtil.getLogFiles.mockResolvedValue([
-        {
-          name: 'promptfoo-debug-2024-01-01_10-00-00.log',
-          path: mockLogPath,
-          mtime: new Date('2024-01-01T10:00:00Z'),
-          type: 'debug',
-          size: mockLogContent.length,
-        },
-      ]);
-      mockFs.access.mockResolvedValue(undefined);
-      mockFs.stat.mockResolvedValue({
-        size: mockLogContent.length,
-        mtime: new Date('2024-01-01T10:00:00Z'),
-      } as any);
-      mockFs.readFile.mockResolvedValue(mockLogContent);
-    });
-
-    it('should show error when no log files available', async () => {
-      mockLogsUtil.getLogFiles.mockResolvedValue([]);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('No log files found'));
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should show error when specified file not found', async () => {
-      mockLogsUtil.findLogFile.mockReturnValue(null);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', 'nonexistent.log']);
-
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Log file not found'));
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should display most recent log file by default', async () => {
-      mockFs.access.mockResolvedValue(undefined);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('promptfoo-debug'));
-      expect(mockFs.readFile).toHaveBeenCalledWith(mockLogPath, 'utf-8');
-    });
-
-    it('should use current session log file when available', async () => {
-      const sessionLogPath = '/session/log/path.log';
-      mockCliState.debugLogFile = sessionLogPath;
-      mockFs.access.mockImplementation(async (p) => {
-        if (p !== sessionLogPath) {
-          throw new Error('Not found');
-        }
-      });
-      mockFs.stat.mockResolvedValue({
-        size: mockLogContent.length,
-        mtime: new Date(),
-      } as any);
-      mockFs.readFile.mockResolvedValue(mockLogContent);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test']);
-
-      expect(mockFs.readFile).toHaveBeenCalledWith(sessionLogPath, 'utf-8');
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('current CLI session'));
-    });
-
-    it('should display specific file when provided', async () => {
-      mockLogsUtil.findLogFile.mockReturnValue(mockLogPath);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', 'promptfoo-debug-2024-01-01_10-00-00.log']);
-
-      expect(mockLogsUtil.findLogFile).toHaveBeenCalledWith(
-        'promptfoo-debug-2024-01-01_10-00-00.log',
-        'all',
-      );
-      expect(mockFs.readFile).toHaveBeenCalledWith(mockLogPath, 'utf-8');
-    });
-
-    it('should limit output with --lines option', async () => {
-      mockLogsUtil.findLogFile.mockReturnValue(mockLogPath);
-      mockLogsUtil.readLastLines.mockResolvedValue(['line 1', 'line 2']);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '-n', '2']);
-
-      expect(mockLogsUtil.readLastLines).toHaveBeenCalledWith(mockLogPath, 2);
-    });
-
-    it('should handle permission errors', async () => {
-      mockLogsUtil.getLogFiles.mockResolvedValue([
-        {
-          name: 'test.log',
-          path: mockLogPath,
-          mtime: new Date(),
-          type: 'debug',
-          size: 100,
-        },
-      ]);
-      mockFs.access.mockRejectedValue(new Error('Permission denied'));
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Permission denied'));
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should handle empty log files', async () => {
-      mockLogsUtil.getLogFiles.mockResolvedValue([
-        {
-          name: 'empty.log',
-          path: mockLogPath,
-          mtime: new Date(),
-          type: 'debug',
-          size: 0,
-        },
-      ]);
-      mockFs.stat.mockResolvedValue({
-        size: 0,
-        mtime: new Date(),
-      } as any);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Log file is empty'));
-    });
-
-    it('should warn about large files', async () => {
-      const largeSize = 2 * 1024 * 1024; // 2MB
-      mockLogsUtil.getLogFiles.mockResolvedValue([
-        {
-          name: 'large.log',
-          path: mockLogPath,
-          mtime: new Date(),
-          type: 'debug',
-          size: largeSize,
-        },
-      ]);
-      mockFs.stat.mockResolvedValue({
-        size: largeSize,
-        mtime: new Date(),
-      } as any);
-      mockFs.readFile.mockResolvedValue('a'.repeat(largeSize));
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('large'));
-    });
-
-    it('should filter output with --grep option', async () => {
-      const logContentWithErrors = `2024-01-01T10:00:00.000Z [INFO]: Starting application
-2024-01-01T10:00:01.000Z [ERROR]: Connection failed
-2024-01-01T10:00:02.000Z [INFO]: Retrying connection
-2024-01-01T10:00:03.000Z [ERROR]: Connection timeout`;
-
-      mockLogsUtil.getLogFiles.mockResolvedValue([
-        {
-          name: 'test.log',
-          path: mockLogPath,
-          mtime: new Date(),
-          type: 'debug',
-          size: logContentWithErrors.length,
-        },
-      ]);
-      mockFs.stat.mockResolvedValue({
-        size: logContentWithErrors.length,
-        mtime: new Date(),
-      } as any);
-      mockFs.readFile.mockResolvedValue(logContentWithErrors);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '--grep', 'ERROR']);
-
-      // Should have logged content containing ERROR lines
-      expect(logger.info).toHaveBeenCalled();
-      const calls = vi.mocked(logger.info).mock.calls;
-      const outputCall = calls.find((call) => String(call[0]).includes('Connection'));
-      expect(outputCall).toBeDefined();
-    });
-
-    it('should show message when grep finds no matches', async () => {
-      mockLogsUtil.getLogFiles.mockResolvedValue([
-        {
-          name: 'test.log',
-          path: mockLogPath,
-          mtime: new Date(),
-          type: 'debug',
-          size: mockLogContent.length,
-        },
-      ]);
-      mockFs.stat.mockResolvedValue({
-        size: mockLogContent.length,
-        mtime: new Date(),
-      } as any);
-      mockFs.readFile.mockResolvedValue(mockLogContent);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '--grep', 'NONEXISTENT_PATTERN']);
-
-      expect(logger.info).toHaveBeenCalledWith(
-        expect.stringContaining('No lines matching pattern found'),
-      );
-    });
-
-    it('should handle invalid regex patterns gracefully', async () => {
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '--grep', '[invalid']);
-
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Invalid grep pattern'));
-      expect(process.exitCode).toBe(1);
-    });
+it('reports the path when reading is forbidden and the underlying cause when reading fails', async () => {
+  const filename = save(debug, 'private value');
+  vi.spyOn(files, 'access').mockRejectedValueOnce(new Error('EACCES'));
+  const denied = await run(filename);
+  expect(denied).toMatchObject({ code: 1, error: expect.stringContaining(filename) });
+  expect(denied.error).toContain('Permission denied');
+  expect(denied.stdout).not.toContain('private value');
+  vi.spyOn(files, 'readFile').mockRejectedValueOnce(new Error('disconnected'));
+  expect(await run(filename)).toMatchObject({
+    code: 1,
+    error: expect.stringContaining('disconnected'),
   });
+});
 
-  describe('list subcommand', () => {
-    it('should list all log types by default', async () => {
-      mockLogsUtil.getLogFiles.mockResolvedValue([]);
+it.each([
+  [['--type', 'invalid'], 'Invalid log type'],
+  [['list', '--type', 'invalid'], 'Invalid log type'],
+  [['--lines', '0'], '--lines'],
+  [['--head', 'invalid'], '--head'],
+  [['--grep', '['], 'Invalid grep'],
+] as const)('rejects invalid log options %j before displaying the file', async (args, reason) => {
+  save(debug, 'readable');
+  const result = await run(...args);
+  expect(result).toMatchObject({ code: 1, error: expect.stringContaining(reason) });
+  expect(result.stdout).not.toContain('readable');
+});
 
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      const listCmd = logsCmd?.commands.find((c) => c.name() === 'list');
-      await listCmd?.parseAsync(['node', 'test']);
-
-      expect(mockLogsUtil.getLogFiles).toHaveBeenCalledWith('all');
-    });
-
-    it('should filter by type when specified', async () => {
-      mockLogsUtil.getLogFiles.mockResolvedValue([]);
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      const listCmd = logsCmd?.commands.find((c) => c.name() === 'list');
-      await listCmd?.parseAsync(['node', 'test', '--type', 'error']);
-
-      expect(mockLogsUtil.getLogFiles).toHaveBeenCalledWith('error');
-    });
+async function follow() {
+  save(debug, 'before\n');
+  const watcher = Object.assign(new EventEmitter(), { close: vi.fn() });
+  vi.spyOn(fs, 'watch').mockReturnValue(watcher as unknown as fs.FSWatcher);
+  const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
   });
-
-  describe('error handling', () => {
-    it('should handle general errors gracefully', async () => {
-      mockLogsUtil.getLogFiles.mockRejectedValue(new Error('Unexpected error'));
-
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test']);
-
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Failed to read logs'));
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should reject invalid --type values', async () => {
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '--type', 'invalid']);
-
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Invalid log type'));
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should reject invalid --lines values', async () => {
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '--lines', '-5']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining('--lines must be a positive number'),
-      );
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should reject invalid --head values', async () => {
-      const logsCmd = program.commands.find((c) => c.name() === 'logs');
-      await logsCmd?.parseAsync(['node', 'test', '--head', 'abc']);
-
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining('--head must be a positive number'),
-      );
-      expect(process.exitCode).toBe(1);
-    });
+  const previous = new Set(process.listeners('SIGINT'));
+  const following = run('--follow', '--no-color', debug);
+  const signal = () => process.listeners('SIGINT').find((handler) => !previous.has(handler));
+  async function stop() {
+    signal()?.('SIGINT');
+    await vi.advanceTimersByTimeAsync(100);
+    return following;
+  }
+  await vi.waitFor(() => expect(signal()).toBeDefined());
+  onTestFinished(async () => {
+    if (signal()) {
+      await stop();
+    }
   });
+  function append(text: string) {
+    fs.appendFileSync(file(debug), text);
+    watcher.emit('change');
+  }
+  return { watcher, output, stop, append };
+}
+
+it('coalesces appends into one read and cancels the queued update at shutdown', async () => {
+  const { watcher, output, stop, append } = await follow();
+  const open = vi.spyOn(files, 'open');
+  append('more\n');
+  await vi.advanceTimersByTimeAsync(50);
+  append('é\n');
+  await vi.advanceTimersByTimeAsync(100);
+  await vi.waitFor(() => expect(output).toHaveBeenCalledExactlyOnceWith('more\né\n'));
+  const handle = await open.mock.results[0].value;
+  await vi.waitFor(() => expect(handle.fd).toBe(-1));
+  append('cancelled\n');
+  const initial = await stop();
+  expect(initial.content).toBe('before');
+  expect(output).toHaveBeenCalledExactlyOnceWith('more\né\n');
+  expect(open).toHaveBeenCalledOnce();
+  expect(watcher.close).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('continues following after a transient read failure without dropping the missed bytes', async () => {
+  const { output, stop, append } = await follow();
+  vi.spyOn(files, 'stat').mockRejectedValueOnce(new Error('file removed'));
+  append('one\n');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('file removed'));
+  append('two\n');
+  await vi.advanceTimersByTimeAsync(100);
+  await vi.waitFor(() => expect(output).toHaveBeenCalledExactlyOnceWith('one\ntwo\n'));
+  await stop();
 });

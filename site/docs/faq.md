@@ -13,7 +13,7 @@ Promptfoo is a local-first, open-source tool designed to help evaluate (eval) la
 2. Evaluate LLM outputs using various assertion types.
 3. Calculate metrics like accuracy, safety, and performance.
 4. Generate adversarial tests for LLM red teaming.
-5. Run as a command-line tool, a library, integrate with testing frameworks, run in your ci/cd pipeline, and view results in the browser.
+5. Run as a command-line tool, a library, integrate with testing frameworks, run in your CI/CD pipeline, and view results in the browser.
 
 ### What is LLM red teaming, and how does Promptfoo support it?
 
@@ -84,6 +84,8 @@ export NO_PROXY=localhost,127.0.0.1,internal.domain.com
 
 Note: Environment variables are specific to your terminal/shell instance. If you need them permanently, add them to your shell's startup file (e.g., `~/.bashrc`, `~/.zshrc`).
 
+If you see `FTP-hosted PAC files are temporarily unsupported`, switch to an HTTP(S) proxy or serve the proxy auto-configuration file over HTTPS (`pac+https`). GPT-Live's WebSocket upgrade and Bedrock's HTTP/1.1 proxy handler reject `pac+ftp` after applying `NO_PROXY` because a failed FTP transfer can terminate the process. Bedrock's OpenAI-compatible routes, Nova Sonic, Nova Reel and Luma Ray use different transports. Do not rely on PAC to proxy those requests.
+
 ### How do I configure SSL certificates and security?
 
 For environments with custom certificate authorities (like corporate environments), configure SSL/TLS settings using these environment variables:
@@ -127,12 +129,12 @@ These settings are not a network firewall. For strict offline or air-gapped use,
 
 ### Do you publish an LLMs.txt?
 
-Yes. The documentation website follows the [LLMs.txt specification](https://llmspec.ai/) so automated tools can easily index our content. You can access the files at:
+Yes. The documentation website follows the [LLMs.txt specification](https://llmstxt.org/) so automated tools can easily index our content. You can access the files at:
 
 - [llms.txt](https://www.promptfoo.dev/llms.txt) - Navigation and structure
 - [llms-full.txt](https://www.promptfoo.dev/llms-full.txt) - Complete documentation content
 
-**Usage with AI assistants:** Copy the llms-full.txt content into your AI assistant (ChatGPT, Claude, etc.) for comprehensive promptfoo context when working on LLM evaluations, red-teaming, or configuration questions.
+**Usage with AI assistants:** Copy the llms-full.txt content into your AI assistant (ChatGPT, Claude, etc.) as a reference for Promptfoo evals, red teaming, and configuration.
 
 ### Further Reading
 

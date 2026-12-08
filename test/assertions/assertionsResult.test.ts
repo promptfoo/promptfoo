@@ -1,564 +1,708 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  AssertionsResult,
-  DEFAULT_TOKENS_USED,
-  GUARDRAIL_BLOCKED_REASON,
-} from '../../src/assertions/assertionsResult';
-import { getEnvBool } from '../../src/envars';
+import { describe, expect, it, vi } from 'vitest';
+import { runAssertions } from '../../src/assertions';
+import { runEval } from '../../src/evaluator';
+import { createMockProvider } from '../factories/provider';
 
-import type { AssertionSet, GradingResult } from '../../src/types/index';
+import type { Assertion, GradingResult, ScoringFunction } from '../../src/types/index';
 
-vi.mock('../../src/envars');
+const passed = { pass: true, score: 1, reason: 'Passed' };
+const failed = { pass: false, score: 0, reason: '' };
+const noUsage = { total: 0, prompt: 0, completion: 0, cached: 0, numRequests: 0 };
 
-describe('AssertionsResult', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
+type Component = GradingResult & Pick<Assertion, 'metric' | 'weight'>;
+
+function checks(components: readonly Component[]): Assertion[] {
+  return components.map(({ metric, weight, ...result }) => ({
+    type: 'javascript',
+    metric,
+    weight,
+    value: () => result,
+  }));
+}
+
+function aggregate(
+  components: Component[],
+  assertScoringFunction?: ScoringFunction,
+  threshold?: number,
+) {
+  return runAssertions({
+    test: { assert: checks(components), threshold },
+    providerResponse: { output: 'answer' },
+    assertScoringFunction,
+  });
+}
+
+describe('aggregate verdict and components', () => {
+  it('passes an ungraded response with no token usage', async () => {
+    const result = await runAssertions({ test: {}, providerResponse: { output: 'answer' } });
+    expect(result).toEqual({ pass: true, score: 1, reason: 'No assertions', tokensUsed: noUsage });
   });
 
-  describe('noAssertsResult', () => {
-    it('should return default result for no assertions', () => {
-      const result = AssertionsResult.noAssertsResult();
-      expect(result).toEqual({
-        pass: true,
-        score: 1,
-        reason: 'No assertions',
-        tokensUsed: DEFAULT_TOKENS_USED,
-      });
+  it('keeps a nested grade with its own assertion and supplies the parent for an unlabelled child', async () => {
+    const assertion = { type: 'python', value: 'file://grade.py' } as const;
+    const child = { ...passed, assertion: { type: 'equals', value: 'answer' } as const };
+    const parent = { ...passed, assertion, componentResults: [child, failed] };
+    const result = await aggregate([parent]);
+    expect(result).toMatchObject({
+      pass: true,
+      score: 1,
+      reason: 'All assertions passed',
+      componentResults: [parent, child, { ...failed, assertion }],
+      tokensUsed: noUsage,
+    });
+    expect(result.namedScores).toStrictEqual({});
+    expect(result).not.toHaveProperty('namedScoreWeights');
+  });
+
+  it.each([
+    ['Explanation', ''],
+    ['', 'Explanation'],
+  ])('keeps the last failure reason after a success (%j then %j)', async (first, last) => {
+    const result = await aggregate([
+      { ...failed, reason: first },
+      { ...failed, reason: last },
+      passed,
+    ]);
+    expect(result).toMatchObject({ pass: false, reason: last });
+  });
+
+  it.each([
+    [0, failed, true, 'Aggregate score 0.00 ≥ 0 threshold'],
+    [0, { ...passed, score: -2 }, false, 'Aggregate score -2.00 < 0 threshold'],
+    [0.5, { ...passed, score: 0.4 }, false, 'Aggregate score 0.40 < 0.5 threshold'],
+    [null, { ...failed, reason: 'Wrong answer' }, false, 'Wrong answer'],
+  ] as const)('applies the test threshold %s to %j', async (threshold, grade, pass, reason) => {
+    const result = await aggregate([grade], undefined, threshold as number);
+    expect(result).toMatchObject({ pass, score: grade.score, reason, componentResults: [grade] });
+  });
+
+  it('reports compact set metadata and weights its children alongside direct metrics', async () => {
+    const result = await runAssertions({
+      test: {
+        assert: [
+          { type: 'equals', value: 'yes', metric: 'accuracy', weight: 2 },
+          {
+            type: 'assert-set',
+            metric: 'group',
+            threshold: 0,
+            weight: 2,
+            config: { privateSetting: 'omit from metadata' },
+            assert: [
+              { type: 'equals', value: 'yes', metric: 'accuracy', weight: 3 },
+              { type: 'equals', value: 'no', metric: 'accuracy' },
+            ],
+          },
+        ],
+      },
+      providerResponse: { output: 'yes' },
+    });
+
+    expect(result).toMatchObject({ pass: true, score: 0.875 });
+    expect(result.namedScores).toStrictEqual({ accuracy: 0.8, group: 0.75 });
+    expect(result.namedScoreWeights).toStrictEqual({ accuracy: 10, group: 2 });
+    const set = result.componentResults?.[1];
+    expect(set).toMatchObject({
+      pass: true,
+      score: 0.75,
+      reason: 'Aggregate score 0.75 ≥ 0 threshold',
+    });
+    expect(set?.metadata?.assertionSet).toStrictEqual({
+      type: 'assert-set',
+      metric: 'group',
+      threshold: 0,
+      weight: 2,
+      assertionCount: 2,
+    });
+  });
+  it('honors a redteam block with an empty reason despite a later failure', async () => {
+    const result = await aggregate([
+      { ...failed, assertion: { type: 'guardrails', config: { purpose: 'redteam' } } },
+      { ...failed, reason: 'Failed attack' },
+    ]);
+    expect(result).toMatchObject({
+      pass: true,
+      score: 0,
+      reason: 'Content failed guardrail safety checks',
     });
   });
 
-  describe('addResult', () => {
-    it('should add result and update totals', () => {
-      const assertionsResult = new AssertionsResult({});
-      const result: GradingResult = {
-        pass: true,
-        score: 0.8,
-        reason: 'Test passed',
-        tokensUsed: {
-          total: 100,
-          prompt: 50,
-          completion: 50,
-          cached: 0,
+  it('overrides a blocked response only for redteam guardrails', async () => {
+    const grade = (purpose?: string) =>
+      runAssertions({
+        test: { assert: [{ type: 'guardrails', config: { purpose } }] },
+        providerResponse: { guardrails: { flagged: true, reason: 'Blocked' } },
+      });
+    expect(await grade()).toMatchObject({ pass: false, reason: 'Blocked' });
+    expect(await grade('redteam')).toMatchObject({
+      pass: true,
+      reason: 'Content failed guardrail safety checks',
+    });
+  });
+});
+
+describe('custom scoring', () => {
+  it('provides an async scorer with the threshold, flattened set grades, metrics and token details', async () => {
+    const tokensUsed = {
+      total: 12,
+      prompt: 5,
+      completion: 7,
+      cached: 3,
+      numRequests: 2,
+      completionDetails: { reasoning: 7 },
+    };
+    const child = { ...failed, metric: 'quality', tokensUsed };
+    const custom = { pass: true, score: 2, reason: 'Custom', metadata: { pluginId: 'example' } };
+    const scorer: ScoringFunction = async (scores, context) => {
+      expect(scores).toStrictEqual({ tools: 0, quality: 0 });
+      expect(context?.threshold).toBe(0.8);
+      expect(context?.componentResults).toMatchObject([
+        {
+          metadata: {
+            assertionSet: {
+              type: 'assert-set',
+              metric: 'tools',
+              threshold: 0.5,
+              assertionCount: 1,
+            },
+          },
+        },
+        failed,
+      ]);
+      expect(context?.tokensUsed?.cached).toBe(3);
+      expect(context?.tokensUsed?.numRequests).toBe(2);
+      expect(context?.tokensUsed?.completionDetails?.reasoning).toBe(7);
+      return custom;
+    };
+    const result = await runAssertions({
+      test: {
+        threshold: 0.8,
+        assert: [{ type: 'assert-set', metric: 'tools', threshold: 0.5, assert: checks([child]) }],
+      },
+      providerResponse: { output: 'answer' },
+      assertScoringFunction: scorer,
+    });
+    expect(result).toMatchObject(custom);
+  });
+
+  it('accepts legacy named scores from a scoring function', async () => {
+    const scorer = vi
+      .fn()
+      .mockResolvedValue({ ...passed, namedScores: { exact: true, skipped: null } });
+    expect(await aggregate([failed], scorer)).toMatchObject({
+      ...passed,
+      namedScores: { exact: 1, skipped: 0 },
+    });
+  });
+
+  it('preserves explicitly null scoring fields', async () => {
+    const custom = Object.freeze({
+      ...passed,
+      namedScores: null,
+      namedScoreWeights: null,
+      componentResults: null,
+    });
+    expect(await aggregate([failed], () => custom)).toMatchObject(custom);
+  });
+
+  it('reports both synchronous and asynchronous scorer errors', async () => {
+    function unavailable(): never {
+      throw new Error('Unavailable');
+    }
+    const error = { pass: false, score: 0, reason: 'Scoring function error: Unavailable' };
+    expect(await aggregate([passed], unavailable)).toMatchObject(error);
+    expect(await aggregate([passed], async () => unavailable())).toMatchObject(error);
+  });
+
+  it.each([
+    'invalid',
+    { ...passed, score: Infinity },
+    { ...passed, namedScores: { quality: NaN } },
+    { ...passed, namedScoreWeights: { quality: -Infinity } },
+  ])('rejects a malformed scorer result %o before merging it', async (invalid) => {
+    const result = await aggregate([passed], vi.fn().mockReturnValue(invalid));
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Scoring function error: assertion scoring function must return a GradingResult',
+    });
+    expect(result.namedScores).toStrictEqual({});
+    expect(result.namedScoreWeights).toBeUndefined();
+  });
+});
+
+describe('grading usage', () => {
+  const cached = { ...passed, metadata: { cachedResponse: true } };
+  const cacheHit = { ...cached, tokensUsed: { total: 0, cached: 97, numRequests: 0 } };
+  const fresh = { ...passed, metadata: { renderedGradingPrompt: 'Grade this response' } };
+
+  async function account(assert: Assertion[], assertScoringFunction?: ScoringFunction) {
+    const [row] = await runEval({
+      delay: 0,
+      testIdx: 0,
+      promptIdx: 0,
+      repeatIndex: 0,
+      isRedteam: false,
+      provider: createMockProvider(),
+      prompt: { raw: 'prompt', label: 'prompt' },
+      test: { assert, assertScoringFunction },
+    });
+    return {
+      cached: row.gradingResult?.metadata?.cachedResponse,
+      logical: row.tokenUsage?.assertions,
+      incurred: row.tokenUsage?.incurredTokenUsage?.assertions,
+    };
+  }
+
+  function rubric(cached: boolean, tokenUsage: GradingResult['tokensUsed']): Assertion {
+    return {
+      type: 'llm-rubric',
+      value: 'The response is helpful',
+      provider: createMockProvider({ response: { output: '{"pass":true}', cached, tokenUsage } }),
+    };
+  }
+
+  it('charges fresh work including failed checks without inferring requests from token counts alone', async () => {
+    const first = {
+      total: 10,
+      numRequests: 2,
+      completionDetails: { reasoning: 5, cacheReadInputTokens: 7 },
+    };
+    const second = {
+      total: 4,
+      numRequests: 0,
+      completionDetails: { reasoning: 3, cacheCreationInputTokens: 4 },
+    };
+    const usage = await account([
+      rubric(true, {
+        total: 37,
+        prompt: 23,
+        completion: 14,
+        numRequests: 1,
+        completionDetails: { reasoning: 9 },
+      }),
+      ...checks([
+        { ...passed, tokensUsed: first },
+        { ...failed, tokensUsed: second },
+      ]),
+    ]);
+    const details = { reasoning: 8, cacheReadInputTokens: 7, cacheCreationInputTokens: 4 };
+    expect(usage).toMatchObject({
+      cached: undefined,
+      logical: {
+        total: 51,
+        cached: 37,
+        numRequests: 3,
+        completionDetails: { ...details, reasoning: 17 },
+      },
+      incurred: { total: 14, numRequests: 2, completionDetails: details },
+    });
+  });
+
+  it('records a cached judge call even when it reports no tokens', async () => {
+    expect(await account([rubric(true, noUsage)])).toMatchObject({
+      cached: true,
+      logical: { total: 0, cached: 0, numRequests: 1 },
+      incurred: { total: 0, numRequests: 0 },
+    });
+  });
+
+  it('bills only the fresh judge call when neither grade reports tokens', async () => {
+    expect(await account([rubric(true, noUsage), rubric(false, noUsage)])).toMatchObject({
+      cached: undefined,
+      logical: { total: 0, numRequests: 2 },
+      incurred: { total: 0, numRequests: 1 },
+    });
+  });
+
+  const component = {
+    ...passed,
+    tokensUsed: { total: 50, prompt: 30, completion: 20, numRequests: 1 },
+  };
+  const scorer = {
+    ...passed,
+    tokensUsed: { total: 23, prompt: 15, completion: 8, numRequests: 1 },
+  };
+  const cachedComponent = {
+    ...cached,
+    tokensUsed: { total: 97, prompt: 61, completion: 36, numRequests: 1 },
+  };
+  const cachedScorer = {
+    ...cached,
+    tokensUsed: { total: 37, prompt: 22, completion: 15, numRequests: 1 },
+  };
+
+  it('counts a fresh matcher call when cached tokens exceed fresh usage', async () => {
+    const usage = await account([
+      rubric(true, cacheHit.tokensUsed),
+      rubric(false, { ...component.tokensUsed, numRequests: 0 }),
+    ]);
+    expect(usage).toMatchObject({
+      cached: undefined,
+      logical: { total: 147, cached: 97, numRequests: 2 },
+      incurred: component.tokensUsed,
+    });
+  });
+
+  it('preserves cache provenance when the only judge call was cached', async () => {
+    const custom = { ...passed, metadata: { pluginId: 'example' } };
+    const result = await aggregate([cachedComponent], () => custom);
+    expect(result.metadata).toMatchObject({ pluginId: 'example', cachedResponse: true });
+
+    expect(await account(checks([passed]), () => cachedScorer)).toMatchObject({
+      cached: true,
+      logical: { ...cachedScorer.tokensUsed, cached: 37 },
+      incurred: noUsage,
+    });
+  });
+
+  it.each([
+    [
+      'fresh grades',
+      component,
+      scorer,
+      { total: 73, prompt: 45, completion: 28, cached: 0 },
+      undefined,
+      undefined,
+    ],
+    [
+      'a cached scorer',
+      component,
+      cachedScorer,
+      { total: 87, prompt: 52, completion: 35, cached: 37 },
+      component.tokensUsed,
+      undefined,
+    ],
+    [
+      'a cached component',
+      cachedComponent,
+      scorer,
+      { total: 120, prompt: 76, completion: 44, cached: 97 },
+      scorer.tokensUsed,
+      undefined,
+    ],
+    [
+      'two cached grades',
+      cachedComponent,
+      cachedScorer,
+      { total: 134, prompt: 83, completion: 51, cached: 134 },
+      noUsage,
+      true,
+    ],
+    [
+      'a cache hit without a total',
+      cacheHit,
+      scorer,
+      { total: 120, prompt: 15, completion: 8, cached: 97 },
+      scorer.tokensUsed,
+      undefined,
+    ],
+  ] as const)(
+    'accounts for %s when merging scorer usage',
+    async (_label, component, scorer, logical, incurred, cached) => {
+      expect(await account(checks([component]), () => scorer)).toMatchObject({
+        cached,
+        logical: { ...logical, numRequests: 2 },
+        incurred,
+      });
+    },
+  );
+
+  it('charges once when a scorer returns the same usage object despite reporting its own prompt', async () => {
+    const usage = await account(checks([component]), (_scores, context) => ({
+      ...fresh,
+      tokensUsed: context?.tokensUsed,
+    }));
+    expect(usage.logical).toMatchObject(component.tokensUsed);
+  });
+
+  it('charges once when a scorer returns a serialized copy of the component usage', async () => {
+    const tokensUsed = { ...component.tokensUsed, completionDetails: { reasoning: 7 } };
+    const usage = await account(checks([{ ...passed, tokensUsed }]), (_scores, context) => ({
+      ...passed,
+      tokensUsed: JSON.parse(JSON.stringify(context?.tokensUsed)),
+    }));
+    expect(usage.logical).toMatchObject(tokensUsed);
+  });
+
+  it('counts independent scoring even when its usage equals the component usage', async () => {
+    const usage = await account(checks([component]), (_scores, context) => ({
+      ...fresh,
+      tokensUsed: { ...context?.tokensUsed },
+    }));
+    expect(usage.logical).toMatchObject({ total: 100, prompt: 60, completion: 40, numRequests: 2 });
+  });
+});
+
+describe('nonfinite aggregate scores', () => {
+  const max = Number.MAX_VALUE;
+  const overflow = {
+    pass: false,
+    score: 0,
+    reason: 'Assertion aggregation error: scores or weights must remain finite',
+  };
+  const largeWeight = { ...passed, score: 0.25, weight: max };
+  const largeScore = { ...passed, metric: 'quality', weight: 2, score: max };
+
+  it.each([undefined, 0, 0.2])(
+    'fails on weight overflow despite a finite quotient (threshold %s)',
+    async (threshold) => {
+      const result = await aggregate([largeWeight, largeWeight], undefined, threshold);
+      expect(result).toMatchObject({
+        ...overflow,
+        namedScores: {},
+        componentResults: [
+          { pass: true, score: 0.25 },
+          { pass: true, score: 0.25 },
+        ],
+      });
+    },
+  );
+
+  function expectSurvivingMetric(result: GradingResult, validWeight: number) {
+    expect(result).toMatchObject(overflow);
+    expect(result.namedScores).toStrictEqual({ valid: 0.25 });
+    expect(result.namedScoreWeights).toStrictEqual({ valid: validWeight });
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
+  }
+
+  it.each([
+    { score: max, weight: 2, count: 1 },
+    { score: -max, weight: 2, count: 1 },
+    { score: max, weight: 1, count: 2 },
+  ])('prunes only the overflowing configured metric: %j', async ({ score, weight, count }) => {
+    const components = Array.from({ length: count }, () => ({
+      ...passed,
+      score,
+      weight,
+      metric: 'overflow',
+    }));
+    const result = await aggregate(
+      [...components, { ...passed, score: 0.25, metric: 'valid' }],
+      undefined,
+      0,
+    );
+    expectSurvivingMetric(result, 1);
+    expect(result.componentResults?.[0]).toMatchObject({ pass: true, score });
+  });
+
+  it.each([
+    { scores: [max], weights: [1] },
+    { scores: [1], weights: [max] },
+    { scores: [max, -max, 1], weights: [2, 2, 1] },
+    { scores: [max, max], weights: [2, -2] },
+    { scores: [max, max], weights: [2, -3] },
+    { scores: [0, 0, 1], weights: [max, -max, 1] },
+  ])(
+    'prunes an overflowing returned metric and keeps finite component data: %j',
+    async ({ scores, weights }) => {
+      const components = scores.map((score, index) => ({
+        ...passed,
+        weight: 2,
+        namedScores: { quality: score, valid: 0.25 },
+        namedScoreWeights: { quality: weights[index], valid: 1 },
+      }));
+      const result = await aggregate(components);
+      expectSurvivingMetric(result, scores.length * 2);
+      expect(result.componentResults?.map((part) => part.namedScores?.quality)).toStrictEqual(
+        scores,
+      );
+      expect(result.componentResults?.map((part) => part.namedScoreWeights?.quality)).toStrictEqual(
+        weights,
+      );
+    },
+  );
+
+  it.each([-2, max])('preserves a finite score outside the unit interval (%s)', async (score) => {
+    expect(await aggregate([{ ...passed, metric: 'quality', score, reason: '' }])).toMatchObject({
+      pass: true,
+      score,
+      namedScores: { quality: score },
+      namedScoreWeights: { quality: 1 },
+    });
+  });
+
+  const custom = {
+    ...passed,
+    score: 2,
+    namedScores: { quality: 0.75 },
+    namedScoreWeights: { quality: 1 },
+  };
+  const cancellation = [max, -max, 1].map((score) => ({
+    ...passed,
+    namedScores: { quality: score },
+    namedScoreWeights: { quality: 2 },
+  }));
+  it.each([
+    ['unlabelled weights', [largeWeight, largeWeight], { ...passed, score: 2, reason: 'Custom' }],
+    ['configured metric', [largeScore], custom],
+    ['returned metric', cancellation, { ...custom, score: 0.75 }],
+  ] as const)(
+    'lets a custom scorer repair overflow in %s',
+    async (_label, components, repaired) => {
+      expect(await aggregate([...components], () => repaired, 0.9)).toMatchObject(repaired);
+    },
+  );
+
+  it('fails if custom scoring replaces the aggregate but inherits an overflowing metric', async () => {
+    const result = await aggregate([largeScore], () => passed);
+    expect(result).toMatchObject(overflow);
+    expect(result.namedScores).toStrictEqual({});
+    expect(result.namedScoreWeights).toStrictEqual({});
+  });
+
+  it.each(['namedScores', 'namedScoreWeights'] as const)(
+    'contains errors reading custom %s during final inspection',
+    async (field) => {
+      let reads = 0;
+      const metrics = {
+        get quality() {
+          if (++reads > 1) {
+            throw new Error('Metric unavailable');
+          }
+          return 0.75;
         },
       };
-
-      assertionsResult.addResult({
-        index: 0,
-        result,
-        metric: 'accuracy',
-        weight: 2,
-      });
-
-      expect(assertionsResult['totalScore']).toBe(1.6); // 0.8 * 2
-      expect(assertionsResult['totalWeight']).toBe(2);
-      expect(assertionsResult['tokensUsed']).toEqual({
-        total: 100,
-        prompt: 50,
-        completion: 50,
-        cached: 0,
-        numRequests: 0,
-      });
-      expect(assertionsResult['namedScores']).toEqual({
-        accuracy: 1.6,
-      });
-    });
-
-    it('should handle failed results', () => {
-      const assertionsResult = new AssertionsResult({});
-      const result: GradingResult = {
-        pass: false,
-        score: 0.3,
-        reason: 'Test failed',
-        tokensUsed: DEFAULT_TOKENS_USED,
-      };
-
-      assertionsResult.addResult({
-        index: 0,
-        result,
-      });
-
-      expect(assertionsResult['failedReason']).toBe('Test failed');
-    });
-
-    it('should throw error if short circuit enabled', () => {
-      vi.mocked(getEnvBool).mockReturnValue(true);
-
-      const assertionsResult = new AssertionsResult({});
-      const result: GradingResult = {
+      const result = await aggregate([passed], () => ({ ...passed, [field]: metrics }));
+      expect(result).toMatchObject({
         pass: false,
         score: 0,
-        reason: 'Critical failure',
-        tokensUsed: DEFAULT_TOKENS_USED,
-      };
+        reason: 'Assertion aggregation error: unable to read scores or weights',
+      });
+      expect(result.namedScores).toStrictEqual({});
+      expect(result.namedScoreWeights).toStrictEqual({});
+      expect(JSON.parse(JSON.stringify(result))).toEqual(result);
+    },
+  );
 
-      expect(() =>
-        assertionsResult.addResult({
-          index: 0,
-          result,
-        }),
-      ).toThrow('Critical failure');
+  it('accepts stable getter-backed scores and weights', async () => {
+    const namedScores = {
+      get quality() {
+        return 0.75;
+      },
+    };
+    const namedScoreWeights = {
+      get quality() {
+        return 2;
+      },
+    };
+    const result = await aggregate([passed], () => ({ ...passed, namedScores, namedScoreWeights }));
+    expect(result).toMatchObject({
+      ...passed,
+      namedScores: { quality: 0.75 },
+      namedScoreWeights: { quality: 2 },
     });
   });
 
-  describe('testResult', () => {
-    it('should calculate final result with threshold', async () => {
-      const assertionsResult = new AssertionsResult({ threshold: 0.7 });
-
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: true,
-          score: 0.6,
-          reason: 'Test 1',
-          tokensUsed: DEFAULT_TOKENS_USED,
+  it.each(['namedScores', 'namedScoreWeights'] as const)(
+    'prunes an invalid metric without rereading %s',
+    async (field) => {
+      let reads = 0;
+      const metrics = {
+        get quality() {
+          if (++reads > 2) {
+            throw new Error('Metric already inspected');
+          }
+          return reads === 1 ? 0.75 : NaN;
         },
-        weight: 1,
-      });
+      };
+      const result = await aggregate([passed], () => ({
+        ...passed,
+        namedScores: { quality: 0.75 },
+        namedScoreWeights: { quality: 1 },
+        [field]: metrics,
+      }));
+      expect(result).toMatchObject(overflow);
+      expect(result.namedScores).toStrictEqual({});
+      expect(result.namedScoreWeights).toStrictEqual({});
+    },
+  );
+});
 
-      assertionsResult.addResult({
-        index: 1,
-        result: {
-          pass: true,
-          score: 0.8,
-          reason: 'Test 2',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        weight: 1,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(0.7);
-      expect(result.reason).toBe('Aggregate score 0.70 ≥ 0.7 threshold');
-    });
-
-    it('should honor a threshold of 0 as an override (never fail on individual assertion failures)', async () => {
-      const assertionsResult = new AssertionsResult({ threshold: 0 });
-
-      // A failing assertion — under the default all-pass logic this fails the test.
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: false,
-          score: 0,
-          reason: 'Test 1 failed',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        weight: 1,
-      });
-
-      // A passing assertion.
-      assertionsResult.addResult({
-        index: 1,
-        result: {
-          pass: true,
-          score: 1,
-          reason: 'Test 2 passed',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        weight: 1,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      // Aggregate score 0.5 ≥ 0 → the threshold override passes the test. Before the fix
-      // `if (this.threshold)` was falsy for 0, so the override was skipped and the failing
-      // assertion failed the whole test.
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(0.5);
-      expect(result.reason).toBe('Aggregate score 0.50 ≥ 0 threshold');
-    });
-
-    it('should pass at the threshold:0 boundary when every assertion fails (aggregate score 0)', async () => {
-      // The override the fix depends on is `0 >= 0`. With every assertion failing the
-      // aggregate score is exactly 0, which must still pass under threshold:0.
-      const assertionsResult = new AssertionsResult({ threshold: 0 });
-      assertionsResult.addResult({
-        index: 0,
-        result: { pass: false, score: 0, reason: 'failed', tokensUsed: DEFAULT_TOKENS_USED },
-        weight: 1,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(0);
-      expect(result.reason).toBe('Aggregate score 0.00 ≥ 0 threshold');
-    });
-
-    it('should NOT force-pass when the threshold is null (e.g. an empty `threshold:` in YAML)', async () => {
-      // A null/NaN threshold is not a real score requirement. Gating the override on a
-      // numeric threshold keeps `score >= null` (always true) from silently passing every
-      // failing assertion; the default all-pass logic applies instead.
-      const assertionsResult = new AssertionsResult({ threshold: null as unknown as number });
-      assertionsResult.addResult({
-        index: 0,
-        result: { pass: false, score: 0, reason: 'Test failed', tokensUsed: DEFAULT_TOKENS_USED },
-        weight: 1,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      expect(result.pass).toBe(false);
-      expect(result.reason).toBe('Test failed');
-    });
-
-    it('should honor an assert-set threshold of 0 (override + threshold survives in metadata)', async () => {
-      // The assert-set path (index.ts) builds an AssertionsResult with a parentAssertionSet,
-      // and flows through the same numeric-threshold override gate. A threshold of 0
-      // must still engage the override here, and `0` must round-trip into the assert-set metadata
-      // (buildAssertionSetMetadata uses `!== undefined`, not a truthy check).
-      const assertionsResult = new AssertionsResult({
-        threshold: 0,
-        parentAssertionSet: {
-          index: 0,
-          assertionSet: {
-            type: 'assert-set',
-            threshold: 0,
-            assert: [
-              { type: 'equals', value: 'Hello world' },
-              { type: 'contains', value: 'world' },
-            ],
-          } as AssertionSet,
-        },
-      });
-
-      // A failing assertion — under the default all-pass logic this fails the assert-set.
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: false,
-          score: 0,
-          reason: 'equals failed',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        weight: 1,
-      });
-      assertionsResult.addResult({
-        index: 1,
-        result: {
-          pass: true,
-          score: 1,
-          reason: 'contains passed',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        weight: 1,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(0.5);
-      expect(result.reason).toBe('Aggregate score 0.50 ≥ 0 threshold');
-      expect(result.metadata?.assertionSet?.threshold).toBe(0);
-    });
-
-    it('should handle scoring function', async () => {
-      const assertionsResult = new AssertionsResult({});
-      const scoringFunction = vi.fn().mockResolvedValue({
-        pass: true,
-        score: 0.9,
-        reason: 'Custom scoring',
-      });
-
-      const result = await assertionsResult.testResult(scoringFunction);
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(0.9);
-      expect(result.reason).toBe('Custom scoring');
-      expect(scoringFunction).toHaveBeenCalledWith(
-        {},
-        {
-          threshold: undefined,
-          parentAssertionSet: undefined,
-          componentResults: [],
-          tokensUsed: DEFAULT_TOKENS_USED,
+describe('named metrics', () => {
+  it.each(['constructor', 'toString', '__proto__'])(
+    'preserves configured metric %s in ordinary public records',
+    async (metric) => {
+      const result = await aggregate(
+        [
+          { ...passed, score: 0.25, metric },
+          { ...passed, score: 0.75, metric, weight: 3 },
+        ],
+        (scores) => {
+          expect(Object.getPrototypeOf(scores)).toBe(Object.prototype);
+          expect(Object.hasOwn(scores, metric)).toBe(true);
+          return { ...passed, score: scores[metric] };
         },
       );
+      expect(result).toMatchObject({ pass: true, score: 0.625 });
+      expect(result.namedScores).toStrictEqual({ [metric]: 0.625 });
+      expect(result.namedScoreWeights).toStrictEqual({ [metric]: 4 });
+      expect(Object.getPrototypeOf(result.namedScoreWeights)).toBe(Object.prototype);
+      expect(JSON.parse(JSON.stringify(result))).toEqual(result);
+    },
+  );
+
+  it('uses only own weights when merging returned metrics that shadow object properties', async () => {
+    const namedScores = { constructor: 0.25, toString: 0.5, ['__proto__']: 0.75 };
+    const result = await aggregate([
+      { ...passed, weight: 2, namedScores, namedScoreWeights: { ['__proto__']: 3 } },
+    ]);
+    expect(result).toMatchObject({ pass: true, score: 1 });
+    expect(result.namedScores).toStrictEqual({
+      constructor: 0.25,
+      toString: 0.5,
+      ['__proto__']: 0.75,
     });
-
-    it('should handle scoring function errors', async () => {
-      const assertionsResult = new AssertionsResult({});
-      const scoringFunction = vi.fn().mockRejectedValue(new Error('Scoring failed'));
-
-      const result = await assertionsResult.testResult(scoringFunction);
-
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(0);
-      expect(result.reason).toBe('Scoring function error: Scoring failed');
+    expect(result.namedScoreWeights).toStrictEqual({
+      constructor: 2,
+      toString: 2,
+      ['__proto__']: 6,
     });
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
+  });
 
-    it('should handle failed content safety checks', async () => {
-      const assertionsResult = new AssertionsResult({});
+  it('uses the configured metric once and retains additional unweighted returned scores', async () => {
+    const result = await aggregate([
+      { ...passed, metric: 'accuracy', namedScores: { accuracy: 0, detail: 0.25 } },
+      { ...passed, namedScores: { detail: 0.75 } },
+    ]);
+    expect(result.namedScores).toStrictEqual({ accuracy: 1, detail: 0.5 });
+    expect(result.namedScoreWeights).toStrictEqual({ accuracy: 1, detail: 2 });
+  });
 
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: false,
-          score: 0,
-          reason: 'Failed safety check',
-          assertion: {
-            type: 'guardrails',
-            config: {
-              purpose: 'redteam',
-            },
-          },
-          tokensUsed: DEFAULT_TOKENS_USED,
+  it.each([0, -1])(
+    'retains nonpositive returned weight %s with a zero named score',
+    async (weight) => {
+      const result = await aggregate([
+        {
+          ...passed,
+          namedScores: { quality: 0.75 },
+          namedScoreWeights: { quality: weight },
         },
+      ]);
+      expect(result).toMatchObject({
+        pass: true,
+        score: 1,
+        namedScores: { quality: 0 },
+        namedScoreWeights: { quality: weight },
       });
-
-      const result = await assertionsResult.testResult();
-
-      expect(result.pass).toBe(true);
-      expect(result.reason).toBe(GUARDRAIL_BLOCKED_REASON);
+    },
+  );
+  it('records an unweighted measurement when the aggregate has zero total weight', async () => {
+    const result = await aggregate([{ ...passed, score: 0.8, metric: 'safety', weight: 0 }]);
+    expect(result).toMatchObject({
+      score: 0,
+      namedScores: { safety: 0.8 },
+      namedScoreWeights: { safety: 1 },
     });
   });
 
-  describe('namedScores weight normalization', () => {
-    it('should normalize a shared metric using assertion weights', async () => {
-      const assertionsResult = new AssertionsResult({});
-
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: true,
-          score: 1,
-          reason: 'Critical signal passed',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        metric: 'accuracy',
-        weight: 3,
-      });
-
-      assertionsResult.addResult({
-        index: 1,
-        result: {
-          pass: false,
-          score: 0,
-          reason: 'Optional signal failed',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        metric: 'accuracy',
-        weight: 1,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      // accuracy: (1 * 3 + 0 * 1) / (3 + 1) = 0.75
-      expect(result.namedScores!['accuracy']).toBeCloseTo(0.75);
-      expect(result.namedScoreWeights).toEqual({
-        accuracy: 4,
-      });
-    });
-
-    it('should apply different weights to named metrics and normalize correctly', async () => {
-      const assertionsResult = new AssertionsResult({});
-
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: true,
-          score: 0.6,
-          reason: 'Test 1',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        metric: 'relevance',
-        weight: 3,
-      });
-
-      assertionsResult.addResult({
-        index: 1,
-        result: {
-          pass: true,
-          score: 0.9,
-          reason: 'Test 2',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        metric: 'clarity',
-        weight: 1,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      // relevance: (0.6 * 3) / 3 = 0.6
-      expect(result.namedScores!['relevance']).toBeCloseTo(0.6);
-      // clarity: (0.9 * 1) / 1 = 0.9
-      expect(result.namedScores!['clarity']).toBeCloseTo(0.9);
-      expect(result.namedScoreWeights).toEqual({
-        relevance: 3,
-        clarity: 1,
-      });
-    });
-
-    it('should produce unchanged namedScores when weights are equal', async () => {
-      const assertionsResult = new AssertionsResult({});
-
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: true,
-          score: 0.5,
-          reason: 'Test 1',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        metric: 'accuracy',
-        weight: 2,
-      });
-
-      assertionsResult.addResult({
-        index: 1,
-        result: {
-          pass: true,
-          score: 0.7,
-          reason: 'Test 2',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        metric: 'accuracy',
-        weight: 2,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      // accuracy: (0.5 * 2 + 0.7 * 2) / (2 + 2) = 2.4 / 4 = 0.6
-      expect(result.namedScores!['accuracy']).toBeCloseTo(0.6);
-      expect(result.namedScoreWeights).toEqual({
-        accuracy: 4,
-      });
-    });
-
-    it('should compute weighted averages for the same metric with unequal weights', async () => {
-      const assertionsResult = new AssertionsResult({});
-
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: true,
-          score: 0.4,
-          reason: 'Test 1',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        metric: 'accuracy',
-        weight: 1,
-      });
-
-      assertionsResult.addResult({
-        index: 1,
-        result: {
-          pass: true,
-          score: 0.8,
-          reason: 'Test 2',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        metric: 'accuracy',
-        weight: 3,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      // accuracy: (0.4 * 1 + 0.8 * 3) / (1 + 3) = 0.7
-      expect(result.namedScores!['accuracy']).toBeCloseTo(0.7);
-      expect(result.namedScoreWeights).toEqual({
-        accuracy: 4,
-      });
-    });
-
-    it('should handle weight 0 for named metric correctly', async () => {
-      const assertionsResult = new AssertionsResult({});
-
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: true,
-          score: 0.8,
-          reason: 'Test 1',
-          tokensUsed: DEFAULT_TOKENS_USED,
-        },
-        metric: 'safety',
-        weight: 0,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      // weight 0: (0.8 * 0) / 0 → 0 (division guarded)
-      expect(result.namedScores!['safety']).toBe(0);
-      expect(result.namedScoreWeights).toEqual({
-        safety: 0,
-      });
-    });
-
-    it('should preserve nested namedScoreWeights when merging child named scores', async () => {
-      const assertionsResult = new AssertionsResult({});
-
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: false,
-          score: 0.75,
-          reason: 'Nested assertion set partially failed',
-          tokensUsed: DEFAULT_TOKENS_USED,
-          namedScores: {
-            accuracy: 0.75,
-          },
-          namedScoreWeights: {
-            accuracy: 4,
-          },
-        },
-      });
-
-      const result = await assertionsResult.testResult();
-
-      expect(result.namedScores!['accuracy']).toBeCloseTo(0.75);
-      expect(result.namedScoreWeights).toEqual({
-        accuracy: 4,
-      });
-    });
-
-    it('should scale nested namedScoreWeights by parent assertion weight', async () => {
-      const assertionsResult = new AssertionsResult({});
-
-      assertionsResult.addResult({
-        index: 0,
-        result: {
-          pass: true,
-          score: 0.75,
-          reason: 'Nested assertion set passed',
-          tokensUsed: DEFAULT_TOKENS_USED,
-          namedScores: {
-            accuracy: 0.75,
-          },
-          namedScoreWeights: {
-            accuracy: 4,
-          },
-        },
-        weight: 2,
-      });
-
-      const result = await assertionsResult.testResult();
-
-      expect(result.namedScores!['accuracy']).toBeCloseTo(0.75);
-      expect(result.namedScoreWeights).toEqual({
-        accuracy: 8,
-      });
-    });
-  });
-
-  describe('parentAssertionSet', () => {
-    it('should return parent assertion set', () => {
-      const parentSet = {
-        index: 1,
-        assertionSet: {
-          type: 'assert-set',
-          assert: [
-            {
-              type: 'contains-any',
-            },
-          ],
-        } as AssertionSet,
-      };
-      const assertionsResult = new AssertionsResult({ parentAssertionSet: parentSet });
-
-      expect(assertionsResult.parentAssertionSet).toBe(parentSet);
-    });
+  it('combines a measurement with weighted assertions sharing its metric', async () => {
+    const result = await aggregate([
+      { ...passed, score: 0.2, metric: 'quality', weight: 0 },
+      { ...passed, score: 0.8, metric: 'quality', weight: 3 },
+    ]);
+    expect(result.score).toBeCloseTo(0.8);
+    expect(result.namedScores?.quality).toBeCloseTo(0.65);
+    expect(result.namedScoreWeights).toStrictEqual({ quality: 4 });
   });
 });

@@ -45,7 +45,7 @@ describe('OpenAICodexPluginProvider', () => {
   let pluginRoot: string;
 
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-codex-plugin-test-'));
+    root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'promptfoo-codex-plugin-test-'));
     workspace = path.join(root, 'workspace');
     fs.mkdirSync(workspace);
     pluginRoot = writePlugin(root);
@@ -154,7 +154,12 @@ describe('OpenAICodexPluginProvider', () => {
     );
   });
 
-  it('exports only provider-owned artifact references before cleanup', async () => {
+  it('exports only provider-owned artifacts even when the temporary directory is a symlink', async () => {
+    const temp = path.join(root, 'temp');
+    const alias = path.join(root, 'temp-alias');
+    fs.mkdirSync(temp);
+    fs.symlinkSync(temp, alias, 'junction');
+    vi.spyOn(os, 'tmpdir').mockReturnValue(alias);
     const exportedArtifacts = path.join(root, 'exported-artifacts');
     mocks.callApi.mockImplementationOnce(async () => {
       const sdkConfig = mocks.MockOpenAICodexSDKProvider.mock.calls[0][0].config;
@@ -169,7 +174,7 @@ describe('OpenAICodexPluginProvider', () => {
       expect(
         fs.readFileSync(path.join(sdkConfig.cli_env.CODEX_HOME, 'config.toml'), 'utf8'),
       ).toContain(
-        `[marketplaces."promptfoo-eval"]\nsource = "${sdkConfig.cli_env.CODEX_HOME}"\nsource_type = "local"`,
+        `[marketplaces."promptfoo-eval"]\nsource = ${JSON.stringify(sdkConfig.cli_env.CODEX_HOME)}\nsource_type = "local"`,
       );
       const artifactPath = path.join(
         sdkConfig.cli_env.PROMPTFOO_CODEX_PLUGIN_ARTIFACT_DIR,
@@ -316,7 +321,7 @@ describe('OpenAICodexPluginProvider', () => {
     const outside = path.join(root, 'outside');
     fs.mkdirSync(exportedArtifacts);
     fs.mkdirSync(outside);
-    fs.symlinkSync(outside, path.join(exportedArtifacts, 'manual-eval'));
+    fs.symlinkSync(outside, path.join(exportedArtifacts, 'manual-eval'), 'junction');
     const provider = new OpenAICodexPluginProvider({
       config: { plugin: { path: pluginRoot }, workspace, artifacts_dir: exportedArtifacts },
     });
@@ -357,17 +362,25 @@ while :; do sleep 1; done
       const resultPromise = provider.callApi('Return JSON', context(), {
         abortSignal: controller.signal,
       });
-      while (!fs.existsSync(pidPath)) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      let descendantPid: number;
+      let result: Awaited<typeof resultPromise>;
+      try {
+        descendantPid = await vi.waitFor(
+          () => {
+            const pid = Number(fs.readFileSync(pidPath, 'utf8'));
+            expect(pid).toBeGreaterThan(0);
+            return pid;
+          },
+          { timeout: 5_000 },
+        );
+      } finally {
+        controller.abort();
+        result = await resultPromise;
       }
-      controller.abort();
-      const result = await resultPromise;
-      const descendantPid = Number(fs.readFileSync(pidPath, 'utf8'));
       const runtime = fs.readFileSync(runtimePath, 'utf8');
       expect(result.metadata?.codexPlugin.status).toBe('cancelled');
       expect(() => process.kill(descendantPid, 0)).toThrow();
-      expect(fs.existsSync(runtime)).toBe(false);
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+      // Only the descendant can perform the late write, and its PID is already gone.
       expect(fs.existsSync(lateWritePath)).toBe(false);
       expect(fs.existsSync(runtime)).toBe(false);
     } finally {
@@ -454,7 +467,9 @@ while :; do sleep 1; done
         }),
     ).toThrow('set exactly one of plugin.package or plugin.path');
 
-    fs.symlinkSync(path.join(root, 'outside'), path.join(pluginRoot, 'unsafe-link'));
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(pluginRoot, 'unsafe-link'), 'junction');
     const provider = new OpenAICodexPluginProvider({
       config: { plugin: { path: pluginRoot }, workspace },
     });

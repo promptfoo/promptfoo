@@ -1,15 +1,19 @@
-import * as fsPromises from 'fs/promises';
-import * as path from 'path';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
 
 import { XMLParser } from 'fast-xml-parser';
-import yaml from 'js-yaml';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as yaml from 'js-yaml';
+import { SaxesParser } from 'saxes';
+import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { getDb } from '../../src/database/index';
-import * as googleSheets from '../../src/googleSheets';
+import { writeCsvToGoogleSheet } from '../../src/googleSheets';
 import logger from '../../src/logger';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { getTraceStore } from '../../src/tracing/store';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
+import { readConfig } from '../../src/util/config/load';
 import { createJunitXml } from '../../src/util/junit';
 import {
   createOutputMetadata,
@@ -17,1874 +21,991 @@ import {
   writeMultipleOutputs,
   writeOutput,
 } from '../../src/util/output';
-import { mockConsole, mockProcessEnv } from './utils';
+import {
+  createCompletedPrompt,
+  createEvaluateResult,
+  createEvaluateSummaryV2,
+} from '../factories/eval';
+import EvalFactory from '../factories/evalFactory';
+import { clearEvalTables } from './evalDb';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from './utils';
 
-vi.mock('../../src/database', () => ({
-  getDb: vi.fn(),
-}));
+vi.mock('../../src/googleSheets', () => ({ writeCsvToGoogleSheet: vi.fn() }));
 
-vi.mock('proxy-agent', () => ({
-  ProxyAgent: vi.fn().mockImplementation(() => ({})),
-}));
+let dir: string;
+const file = (ext: string) => path.join(dir, 'report.' + ext);
+const read = (ext: string) => fs.readFileSync(file(ext), 'utf8');
+async function artifact(ext: string, record: Eval) {
+  await writeOutput(file(ext), record, null);
+  return read(ext);
+}
+async function add(record: Eval, result: Partial<EvaluateResult>) {
+  await record.addResult(createEvaluateResult(result));
+}
 
-vi.mock('fs', async () => {
-  const actual = await vi.importActual<typeof import('fs')>('fs');
-  return {
-    ...actual,
-    readFileSync: vi.fn(),
-    writeFileSync: vi.fn(),
-    statSync: vi.fn(),
-    readdirSync: vi.fn(),
-    existsSync: vi.fn(),
-    mkdirSync: vi.fn(),
-  };
+beforeAll(async () => {
+  await runDbMigrations();
+});
+beforeEach(() => {
+  dir = createTempDir();
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    removeTempDir(dir);
+  });
+});
+async function resetRecords() {
+  const db = await getDb();
+  await db.run('DELETE FROM spans');
+  await db.run('DELETE FROM traces');
+  await clearEvalTables();
+}
+
+it('exports a 16 MB token-like value with secret redaction intact (#10884)', async () => {
+  const media = 'A'.repeat(16_369_336);
+  const token = 'aZ9+/=_-'.repeat(8);
+  const text = [
+    token.slice(1),
+    token + ' ',
+    token + '\n',
+    'a'.repeat(32) + '\t' + 'b'.repeat(32),
+    token + 'é',
+    token + '😀',
+    token + '\0',
+  ];
+  const record = new Eval({
+    tests: [{ vars: { media, document: media + '.', sample: token, text } }],
+    providers: [{ id: 'echo', config: { apiKey: 'fixture-api-key', max_tokens: 37 } }],
+  });
+  const json = await artifact('json', record);
+  const { config } = JSON.parse(json);
+  const { document, ...vars } = config.tests[0].vars;
+  expect(document === media + '.').toBe(true);
+  expect(vars).toEqual({ media: '[REDACTED]', sample: '[REDACTED]', text });
+  expect(config).toMatchObject({
+    providers: [{ config: { apiKey: '[REDACTED]', max_tokens: 37 } }],
+  });
+  expect(json).not.toContain('fixture-api-key');
 });
 
-const mockFileHandle = vi.hoisted(() => ({
-  write: vi.fn().mockResolvedValue(undefined),
-  close: vi.fn().mockResolvedValue(undefined),
-}));
-const JSONL_TEMP_DIRECTORY = '/tmp/promptfoo-jsonl-test';
-const JSONL_BACKUP_PATH = path.join(JSONL_TEMP_DIRECTORY, 'backup.jsonl');
-const JSONL_REPLACEMENT_PATH = path.join(JSONL_TEMP_DIRECTORY, 'replacement.jsonl');
-
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(),
-  writeFile: vi.fn(),
-  appendFile: vi.fn(),
-  copyFile: vi.fn(),
-  chmod: vi.fn(),
-  lstat: vi.fn(),
-  mkdtemp: vi.fn(),
-  stat: vi.fn(),
-  realpath: vi.fn(),
-  readlink: vi.fn(),
-  rename: vi.fn().mockResolvedValue(undefined),
-  rm: vi.fn().mockResolvedValue(undefined),
-  mkdir: vi.fn(),
-  open: vi.fn().mockResolvedValue(mockFileHandle),
-}));
-
-vi.mock('../../src/googleSheets', () => ({
-  writeCsvToGoogleSheet: vi.fn(),
-}));
-
-describe('writeOutput', () => {
-  let consoleLogSpy: ReturnType<typeof mockConsole>;
-
-  beforeEach(() => {
-    const fileNotFoundError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    vi.clearAllMocks();
-    // Restore mock implementations that vi.resetAllMocks() clears
-    mockFileHandle.write.mockResolvedValue(undefined);
-    mockFileHandle.close.mockResolvedValue(undefined);
-    vi.mocked(fsPromises.open).mockResolvedValue(
-      mockFileHandle as unknown as fsPromises.FileHandle,
-    );
-    vi.mocked(fsPromises.rename).mockResolvedValue(undefined);
-    vi.mocked(fsPromises.rm).mockResolvedValue(undefined);
-    vi.mocked(fsPromises.copyFile).mockResolvedValue(undefined);
-    vi.mocked(fsPromises.mkdtemp).mockResolvedValue(JSONL_TEMP_DIRECTORY);
-    vi.mocked(fsPromises.lstat).mockRejectedValue(fileNotFoundError);
-    vi.mocked(fsPromises.stat).mockRejectedValue(fileNotFoundError);
-    consoleLogSpy = mockConsole('log');
-    // @ts-expect-error getDb is mocked with a partial test double.
-    vi.mocked(getDb).mockResolvedValue({
-      select: vi.fn().mockReturnValue({
-        from: vi.fn().mockReturnValue({
-          where: vi.fn().mockResolvedValue([]),
-        }),
-      }),
-      insert: vi.fn().mockReturnValue({
-        values: vi.fn().mockReturnValue({
-          returning: vi.fn().mockResolvedValue([]),
-        }),
-      }),
-    });
-  });
-
-  afterEach(() => {
-    consoleLogSpy.mockRestore();
-    vi.resetAllMocks();
-  });
-
-  it('writeOutput with CSV output', async () => {
-    // @ts-expect-error getDb is mocked with a partial test double.
-    vi.mocked(getDb).mockResolvedValue({
-      select: vi.fn().mockReturnValue({
-        from: vi.fn().mockReturnValue({
-          where: vi.fn().mockReturnValue({ all: vi.fn().mockResolvedValue([]) }),
-        }),
-      }),
-      insert: vi.fn().mockReturnValue({
-        values: vi.fn().mockReturnValue({
-          returning: vi.fn().mockResolvedValue([]),
-        }),
-      }),
-    });
-    const outputPath = 'output.csv';
-    const results: EvaluateResult[] = [
-      {
-        success: true,
-        failureReason: ResultFailureReason.NONE,
-        score: 1.0,
-        namedScores: {},
-        latencyMs: 1000,
-        provider: {
-          id: 'foo',
-        },
-        prompt: {
-          raw: 'Test prompt',
-          label: '[display] Test prompt',
-        },
-        response: {
-          output: 'Test output',
-        },
-        vars: {
-          var1: 'value1',
-          var2: 'value2',
-        },
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: {},
-        promptId: 'foo',
-      },
+it.each(['json', 'yaml', 'xml', 'html'])(
+  'redacts credentials inside the legacy prompt table in %s',
+  async (ext) => {
+    const record = new Eval({});
+    record.oldResults = createEvaluateSummaryV2();
+    const headers = { 'X-Gateway-Auth': 'opaque-7294' };
+    record.oldResults.table.head.prompts = [
+      createCompletedPrompt('Summarize', { config: { apiHost: 'gateway.example', headers } }),
     ];
-    const eval_ = new Eval({});
-    await eval_.addResult(results[0]);
+    const text = await artifact(ext, record);
+    expect(text).toContain('Summarize');
+    if (ext !== 'html') {
+      expect(text).toContain('[REDACTED]');
+    }
+    expect(text).not.toContain('opaque-7294');
+    expect(headers['X-Gateway-Auth']).toBe('opaque-7294');
+  },
+);
 
-    const shareableUrl = null;
-    await writeOutput(outputPath, eval_, shareableUrl);
-
-    // CSV uses file handle streaming for memory-efficient export
-    // Headers are always written even when database returns no results
-    expect(fsPromises.open).toHaveBeenCalledWith(outputPath, 'w');
-    expect(mockFileHandle.write).toHaveBeenCalled(); // Headers written
-    expect(mockFileHandle.close).toHaveBeenCalled();
-  });
-
-  it('writeOutput with JSON output', async () => {
-    const outputPath = 'output.json';
-    const eval_ = new Eval({});
-    await writeOutput(outputPath, eval_, null);
-
-    expect(fsPromises.writeFile).toHaveBeenCalledTimes(1);
-  });
-
-  it('redacts env and secret config fields in JSON output', async () => {
-    const outputPath = 'output.json';
-    const eval_ = new Eval({
-      description: 'Test config',
-      tests: 'az://account/container/tests.yaml?sp=r&sig=azure-secret',
-      env: {
-        AWS_BEARER_TOKEN_BEDROCK: 'bedrock-secret-token',
-        ANTHROPIC_API_KEY: 'anthropic-secret-token',
-        REGION: 'us-east-1',
+it.each(['json', 'yaml'])(
+  'redacts credentials in configuration and prompt settings in %s',
+  async (ext) => {
+    const url = 'https://user-7294:pass-7294@gateway.example/v1?token=value-7294';
+    const expectedUrl = 'https://***:***@gateway.example/v1?token=%5BREDACTED%5D';
+    const deep = { value: 'public', apiKey: 'deep-7294' };
+    const prompt = createCompletedPrompt('Literal prompt text', {
+      metrics: undefined,
+      label: 'gateway',
+      provider: 'openai:agents-api',
+      config: {
+        apiBaseUrl: 'https://gateway.example/v1?tenant=a;api-key=prompt-query-7294',
+        headers: { 'X-Gateway-Auth': 'prompt-header-7294' },
       },
+    });
+    const record = new Eval(
+      {
+        description: 'config',
+        tests: 'az://account/container/tests.yaml?sp=r&sig=sas-7294',
+        env: {
+          AWS_BEARER_TOKEN_BEDROCK: 'bedrock-7294',
+          ANTHROPIC_API_KEY: 'anthropic-7294',
+          AWS_REGION: 'us-east-1',
+          ENVOY_API_BASE_URL: url,
+          SECRET_URL: url,
+        },
+        defaultTest: {
+          options: {
+            apiKey: 'default-7294',
+            temperature: 0.1,
+            deepConfig: { l1: { l2: { l3: { l4: { l5: { l6: deep } } } } } },
+          },
+        },
+        providers: [
+          { id: 'anthropic:claude-agent-sdk', config: { apiKey: 'sk-7294', max_turns: 2 } },
+          { id: 'envoy:route', config: { apiBaseUrl: url } },
+          {
+            id: 'openai:agents-api',
+            config: {
+              apiHost: 'host-7294:@gateway.example',
+              apiBaseUrl: 'https://user-7294:@gateway.example/v1',
+              headers: { 'X-Gateway-Auth': 'gateway-7294', Accept: 'application/json' },
+              agent: {
+                tools: [
+                  {
+                    type: 'mcp',
+                    server_url: 'https://mcp.example?api_key=query-7294',
+                    headers: { 'X-MCP-Custom': 'opaque-7294' },
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        tracing: {
+          enabled: true,
+          provider: {
+            id: 'tempo',
+            endpoint: 'https://tempo.example.com',
+            auth: { token: 'tempo-7294' },
+            headers: {
+              'X-Honeycomb-Team': 'honey-7294',
+              'X-Tempo-Reader': 'tiny-7294',
+              'X-Trace-Access': 'Bearer short-7294',
+              'X-Scope-OrgID': 'tenant-a',
+            },
+          },
+        },
+      },
+      { prompts: [prompt] },
+    );
+    const text = await artifact(ext, record);
+    const saved = ext === 'json' ? JSON.parse(text) : yaml.load(text);
+    expect(saved.results.stats).toMatchObject({ successes: 0, failures: 0, errors: 0 });
+    expect(text).not.toContain('-7294');
+    expect(saved.config).toMatchObject({
+      description: 'config',
+      tests: 'az://account/container/tests.yaml?sp=r&sig=%5BREDACTED%5D',
+      env: {
+        AWS_BEARER_TOKEN_BEDROCK: '[REDACTED]',
+        ANTHROPIC_API_KEY: '[REDACTED]',
+        AWS_REGION: 'us-east-1',
+        ENVOY_API_BASE_URL: expectedUrl,
+        SECRET_URL: '[REDACTED]',
+      },
+      defaultTest: { options: { apiKey: '[REDACTED]', temperature: 0.1 } },
       providers: [
+        { config: { apiKey: '[REDACTED]', max_turns: 2 } },
+        { config: { apiBaseUrl: expectedUrl } },
         {
-          id: 'anthropic:claude-agent-sdk',
           config: {
-            apiKey: 'sk-secret-value',
-            max_turns: 2,
+            headers: { 'X-Gateway-Auth': '[REDACTED]', Accept: 'application/json' },
+            agent: { tools: [{ headers: { 'X-MCP-Custom': '[REDACTED]' } }] },
           },
         },
       ],
     });
+    expect(saved.config.defaultTest.options.deepConfig.l1.l2.l3.l4.l5.l6).toEqual({
+      value: 'public',
+      apiKey: '[REDACTED]',
+    });
+    expect(saved.config.tracing.provider.headers).toEqual({ 'X-Scope-OrgID': 'tenant-a' });
+    expect(saved.results.prompts[0]).toMatchObject({
+      raw: 'Literal prompt text',
+      label: 'gateway',
+      provider: 'openai:agents-api',
+      config: {
+        apiBaseUrl: 'https://gateway.example/v1?tenant=%5BREDACTED%5D',
+        headers: { 'X-Gateway-Auth': '[REDACTED]' },
+      },
+    });
+    expect(record.config.env).toMatchObject({ ENVOY_API_BASE_URL: url });
+    expect(prompt.config?.headers?.['X-Gateway-Auth']).toBe('prompt-header-7294');
+  },
+);
 
-    await writeOutput(outputPath, eval_, null);
+it.each([
+  { id: 'langfuse', endpoint: 'https://cloud.langfuse.com' },
+  { id: 'tempo', endpoint: 'https://tempo.example.com' },
+  {
+    id: 'braintrust',
+    endpoint: 'https://api.braintrust.dev',
+    projectId: '12345678-1234-4123-8123-123456789abc',
+  },
+])('keeps references to the live $id credential in SQLite and JSON', async (provider) => {
+  const secret = 'private-trace-value';
+  const reference = '{{ env.TRACE_READER_KEY }}';
+  const aliases = {
+    TRACE_INTERMEDIATE: '{{ env.TRACE_SOURCE }}',
+    TRACE_READER_KEY: '{{ env.TRACE_INTERMEDIATE }}',
+    REGION: 'us-west-2',
+  };
+  onTestFinished(
+    mockProcessEnv({
+      TRACE_SOURCE: secret,
+      TRACE_INTERMEDIATE: secret,
+      LANGFUSE_PUBLIC_KEY: 'pk-public',
+    }),
+  );
+  const auth = (value: string, username = 'pk-public') =>
+    provider.id === 'langfuse' ? { username, password: value } : { token: value };
+  fs.writeFileSync(
+    file('yaml'),
+    yaml.dump({
+      providers: ['echo'],
+      prompts: ['hello'],
+      env: { ...aliases, TRACE_SOURCE: secret },
+      tracing: {
+        enabled: true,
+        provider: { ...provider, auth: auth(reference, '{{ env.LANGFUSE_PUBLIC_KEY }}') },
+      },
+    }),
+  );
+  const config = await readConfig(file('yaml'));
+  const record = await Eval.create(config, []);
+  const saved = (await Eval.findById(record.id))!.config;
+  const output = JSON.parse(await artifact('json', record)).config as typeof saved;
+  for (const copy of [saved, output]) {
+    expect(copy.tracing?.provider?.auth).toEqual(auth(reference));
+    expect(copy.env).toEqual(aliases);
+    expect(JSON.stringify(copy)).not.toContain(secret);
+  }
+  expect(record.config.tracing?.provider?.auth).toEqual(auth(secret));
+});
 
-    expect(fsPromises.writeFile).toHaveBeenCalledTimes(1);
-    const outputJson = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-    const parsed = JSON.parse(outputJson);
-    expect(parsed.config.env.AWS_BEARER_TOKEN_BEDROCK).toBe('[REDACTED]');
-    expect(parsed.config.env.ANTHROPIC_API_KEY).toBe('[REDACTED]');
-    expect(parsed.config.env.REGION).toBe('us-east-1');
-    expect(parsed.config.providers[0].config.apiKey).toBe('[REDACTED]');
-    expect(parsed.config.providers[0].config.max_turns).toBe(2);
-    expect(parsed.config.description).toBe('Test config');
-    expect(parsed.config.tests).toBe('az://account/container/tests.yaml?sp=r&sig=%5BREDACTED%5D');
+it('isolates a failing provider serializer and keeps sibling references when stripping prompts', async () => {
+  const provider = { id: 'custom-provider', runtimeOnly: 'private-state' };
+  const broken = {
+    ...provider,
+    toJSON() {
+      throw new Error('private-details');
+    },
+  };
+  const references = ['echo', null, ['other']];
+  const record = new Eval({
+    providers: [broken, ...references.map((value) => ({ ...provider, toJSON: () => value }))],
+    env: { PROMPTFOO_STRIP_PROMPT_TEXT: 'true' },
   });
+  const json = await artifact('json', record);
+  const [, ...siblings] = JSON.parse(json).config.providers;
+  expect(siblings).toEqual(references);
+  expect(json).not.toContain('private-');
+  expect(broken.runtimeOnly).toBe('private-state');
+});
 
-  it.each([
-    {
-      extension: 'json',
-      parse: (value: string) => JSON.parse(value),
-    },
-    {
-      extension: 'yaml',
-      parse: (value: string) => yaml.load(value) as Record<string, any>,
-    },
-  ])('omits nested response metadata from $extension output when metadata stripping is enabled', async ({
-    extension,
-    parse,
-  }) => {
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_STRIP_METADATA: 'true' });
-    try {
-      const eval_ = new Eval({});
-      await eval_.addResult({
-        success: true,
-        failureReason: ResultFailureReason.NONE,
-        score: 1,
-        namedScores: {},
-        latencyMs: 100,
-        provider: { id: 'provider' },
-        prompt: {
-          raw: 'Test prompt',
-          label: 'Test prompt',
-        },
-        response: {
-          output: 'Test output',
-          metadata: {
-            transformedRequest: {
-              headers: {
-                Authorization: 'Bearer nested-secret',
-              },
-            },
-          },
-        },
-        vars: {},
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: {},
-        promptId: 'prompt',
-        metadata: {
-          debug: 'top-level-secret',
-        },
+const flags = (enabled: boolean) => ({
+  PROMPTFOO_STRIP_PROMPT_TEXT: String(enabled),
+  PROMPTFOO_STRIP_RESPONSE_OUTPUT: String(enabled),
+  PROMPTFOO_STRIP_TEST_VARS: String(enabled),
+  PROMPTFOO_STRIP_GRADING_RESULT: String(enabled),
+  PROMPTFOO_STRIP_METADATA: String(enabled),
+});
+
+it.each([true, false])(
+  'applies the saved strip policy (%s) across formats without changing authored inputs (#11443)',
+  async (enabled) => {
+    onTestFinished(mockProcessEnv(flags(!enabled)));
+    const provider = { id: 'echo', prompts: ['private-provider-selector'] };
+    const grader = { id: 'echo', prompts: ['private-nested-selector'] };
+    const providerPromptMap = { echo: ['private-explicit-selector'] };
+    const graderMap = {
+      text: grader,
+      embedding: 'other',
+      label: 'map',
+      config: { prompts: ['ordinary-config'] },
+      application: { prompts: ['ordinary-app'] },
+    };
+    const prompt = createCompletedPrompt('private-raw', {
+      label: 'public',
+      template: 'private-template',
+      config: { provider: grader },
+    });
+    const testCase = {
+      options: { provider: graderMap },
+      vars: { input: 'private-input' },
+      metadata: { note: 'private-test-note' },
+      providerOutput: 'private-output',
+    };
+    const config = {
+      env: flags(enabled),
+      tests: [testCase],
+      providers: [provider],
+      providerPromptMap,
+      prompts: ['private-config-prompt'],
+    };
+    const original = structuredClone(config);
+    const response = {
+      output: 'private-output',
+      raw: 'private-response',
+      conversationOutput: 'private-native',
+    };
+    const record = new Eval(config, { prompts: [prompt] });
+    await add(record, {
+      prompt,
+      provider,
+      testCase,
+      metadata: { note: 'private-result-note' },
+      response,
+      gradingResult: { pass: true, score: 1, reason: 'private-grade' },
+    });
+    const portable = await record.toResultsFile();
+    expect(portable.prompts?.[0].raw).toBe(enabled ? '[prompt stripped]' : 'private-raw');
+    const json = await artifact('json', record);
+    const saved = JSON.parse(json);
+    expect(saved.config.tests[0].options.provider).toEqual({
+      ...graderMap,
+      text: enabled ? { id: 'echo' } : grader,
+    });
+    expect(saved.config.providerPromptMap).toEqual(enabled ? undefined : providerPromptMap);
+    expect(saved.results.results[0]).toMatchObject({ success: true, score: 1 });
+    if (!enabled) {
+      expect(saved.results.results[0]).toMatchObject({
+        prompt: { raw: 'private-raw' },
+        testCase,
+        response,
+        metadata: { note: 'private-result-note' },
+        gradingResult: { reason: 'private-grade' },
       });
-
-      await writeOutput(`output.${extension}`, eval_, null);
-
-      const written = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-      const parsed = parse(written);
-      const result = parsed.results.results[0];
-      expect(result.metadata).toEqual({});
-      expect(result.response.metadata).toBeUndefined();
-      expect(written).not.toContain('nested-secret');
-    } finally {
-      restoreEnv();
     }
-  });
+    const artifacts = {
+      portable: JSON.stringify(portable),
+      json,
+      jsonl: await artifact('jsonl', record),
+      yaml: await artifact('yaml', record),
+      xml: await artifact('xml', record),
+    };
+    for (const [format, text] of Object.entries(artifacts)) {
+      expect(text, format).toContain('ordinary-app');
+      expect(text, format).toContain('ordinary-config');
+      if (enabled) {
+        expect(text, format).not.toContain('private-');
+      } else {
+        for (const value of [
+          'private-raw',
+          'private-output',
+          'private-native',
+          'private-input',
+          'private-result-note',
+          'private-grade',
+        ]) {
+          expect(text, format).toContain(value);
+        }
+      }
+    }
+    expect(record.config).toEqual(original);
+    expect(record.prompts[0].template).toBe('private-template');
+    expect(record.results[0].response?.conversationOutput).toBe('private-native');
+    expect(record.results[0].response?.output).toBe('private-output');
+  },
+);
 
-  it.each([
-    {
-      extension: 'json',
-      parse: (value: string) => JSON.parse(value),
-    },
-    {
-      extension: 'yaml',
-      parse: (value: string) => yaml.load(value) as Record<string, any>,
-    },
-  ])('omits test-case metadata from $extension output when metadata stripping is enabled', async ({
-    extension,
-    parse,
-  }) => {
-    const restoreEnv = mockProcessEnv({
-      PROMPTFOO_STRIP_METADATA: 'true',
+it.each(['json', 'yaml'])(
+  'removes metadata from the test, result and response in %s while preserving variables',
+  async (ext) => {
+    onTestFinished(
+      mockProcessEnv({ PROMPTFOO_STRIP_METADATA: 'true', PROMPTFOO_STRIP_TEST_VARS: 'false' }),
+    );
+    const record = new Eval({});
+    const vars = { subject: 'book' };
+    await add(record, {
+      vars,
+      testCase: {
+        vars,
+        metadata: {
+          goal: 'private-goal',
+          pluginConfig: { policy: 'private-policy' },
+          inputMaterialization: { source: 'private-source' },
+        },
+      },
+      metadata: { debug: 'private-note' },
+      response: {
+        output: 'answer',
+        latencyMs: 42,
+        metadata: {
+          transformedRequest: { headers: { Authorization: 'Bearer private-credential' } },
+        },
+      },
+    });
+    const stored = structuredClone({
+      testCase: record.results[0].testCase,
+      response: record.results[0].response,
+    });
+    const text = await artifact(ext, record);
+    const saved = ext === 'json' ? JSON.parse(text) : yaml.load(text);
+    const [result] = saved.results.results;
+    expect(result.metadata).toEqual({});
+    expect(result.response).toEqual({ output: 'answer', latencyMs: 42 });
+    expect(result.testCase).not.toHaveProperty('metadata');
+    expect(result.testCase.vars).toEqual({ subject: 'book' });
+    expect(text).not.toContain('private-');
+    expect(record.results[0]).toMatchObject(stored);
+  },
+);
+
+it.each(['JSON', 'results file'])(
+  'projects each saved trace flag independently in the %s',
+  async (format) => {
+    await resetRecords();
+    const record = await Eval.create({}, [], { author: null });
+    const vars = { input: 'private-var' };
+    const store = getTraceStore();
+    await store.createTrace({
+      traceId: 'main',
+      evaluationId: record.id,
+      testCaseId: 'test',
+      metadata: { source: 'reader', vars },
+    });
+    await store.createTrace({
+      traceId: 'vars',
+      evaluationId: record.id,
+      testCaseId: 'test',
+      metadata: { vars },
+    });
+    await store.addSpans('main', [
+      {
+        spanId: 'span',
+        name: 'provider',
+        startTime: 1,
+        attributes: {
+          operation: 'tool',
+          'promptfoo.request.body': 'private-prompt',
+          'promptfoo.response.body': 'private-response',
+        },
+      },
+    ]);
+    async function traces() {
+      const saved =
+        format === 'JSON'
+          ? JSON.parse(await artifact('json', record))
+          : await record.toResultsFile();
+      expect(saved.traces).toHaveLength(2);
+      return {
+        main: saved.traces.find((trace: { traceId: string }) => trace.traceId === 'main'),
+        varsOnly: saved.traces.find((trace: { traceId: string }) => trace.traceId === 'vars'),
+      };
+    }
+    onTestFinished(mockProcessEnv(flags(true)));
+    record.config.env = {
+      ...flags(false),
       PROMPTFOO_STRIP_TEST_VARS: 'true',
-    });
-
-    try {
-      const eval_ = new Eval({});
-      await eval_.addResult({
-        success: true,
-        failureReason: ResultFailureReason.NONE,
-        score: 1,
-        namedScores: {},
-        latencyMs: 100,
-        provider: { id: 'provider' },
-        prompt: {
-          raw: 'Test prompt',
-          label: 'Test prompt',
-        },
-        response: {
-          output: 'Test output',
-        },
-        vars: {
-          customerEmail: 'secret@example.com',
-        },
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: {
-          vars: {
-            customerEmail: 'secret@example.com',
-          },
-          metadata: {
-            goal: 'goal testcase-secret',
-            pluginConfig: {
-              policy: 'policy testcase-secret',
-            },
-            inputMaterialization: {
-              source: 'source testcase-secret',
-            },
-          },
-        },
-        promptId: 'prompt',
-        metadata: {
-          debug: 'top-level-secret',
-        },
-      });
-
-      await writeOutput(`output.${extension}`, eval_, null);
-
-      const written = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-      const parsed = parse(written);
-      const result = parsed.results.results[0];
-      expect(result.metadata).toEqual({});
-      expect(result.testCase.metadata).toBeUndefined();
-      expect(result.testCase.vars).toBeUndefined();
-      expect(written).not.toContain('testcase-secret');
-    } finally {
-      restoreEnv();
-    }
-  });
-
-  it('omits trace vars from JSON output when test variable stripping is enabled', async () => {
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_STRIP_TEST_VARS: 'true' });
-    const traceSpy = vi.spyOn(getTraceStore(), 'getTracesByEvaluation').mockResolvedValue([
-      {
-        traceId: 'trace-strip-vars',
-        evaluationId: 'eval-strip-vars',
-        testCaseId: 'case-strip-vars',
-        metadata: {
-          testIdx: 0,
-          promptIdx: 0,
-          source: 'trace export',
-          vars: {
-            customerEmail: 'trace-var-secret@example.com',
-          },
-        },
-        spans: [],
-      },
-    ]);
-
-    try {
-      await writeOutput('output.json', new Eval({}), null);
-
-      const written = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-      const parsed = JSON.parse(written);
-      expect(parsed.traces[0].metadata).toEqual({
-        testIdx: 0,
-        promptIdx: 0,
-        source: 'trace export',
-      });
-      expect(written).not.toContain('trace-var-secret@example.com');
-    } finally {
-      traceSpy.mockRestore();
-      restoreEnv();
-    }
-  });
-
-  it('omits trace metadata when stripped vars are the only metadata', async () => {
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_STRIP_TEST_VARS: 'true' });
-    const traceSpy = vi.spyOn(getTraceStore(), 'getTracesByEvaluation').mockResolvedValue([
-      {
-        traceId: 'trace-strip-only-vars',
-        evaluationId: 'eval-strip-only-vars',
-        testCaseId: 'case-strip-only-vars',
-        metadata: {
-          vars: {
-            customerEmail: 'trace-only-var-secret@example.com',
-          },
-        },
-        spans: [],
-      },
-    ]);
-
-    try {
-      await writeOutput('output.json', new Eval({}), null);
-
-      const written = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-      const parsed = JSON.parse(written);
-      expect(parsed.traces[0]).not.toHaveProperty('metadata');
-      expect(written).not.toContain('trace-only-var-secret@example.com');
-    } finally {
-      traceSpy.mockRestore();
-      restoreEnv();
-    }
-  });
-
-  it('omits trace metadata from JSON output when metadata stripping is enabled', async () => {
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_STRIP_METADATA: 'true' });
-    const traceSpy = vi.spyOn(getTraceStore(), 'getTracesByEvaluation').mockResolvedValue([
-      {
-        traceId: 'trace-strip-metadata',
-        evaluationId: 'eval-strip-metadata',
-        testCaseId: 'case-strip-metadata',
-        metadata: {
-          note: 'trace-metadata-secret',
-          vars: {
-            customerEmail: 'trace-var-secret@example.com',
-          },
-        },
-        spans: [],
-      },
-    ]);
-
-    try {
-      await writeOutput('output.json', new Eval({}), null);
-
-      const written = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-      const parsed = JSON.parse(written);
-      expect(parsed.traces[0]).not.toHaveProperty('metadata');
-      expect(written).not.toContain('trace-metadata-secret');
-      expect(written).not.toContain('trace-var-secret@example.com');
-    } finally {
-      traceSpy.mockRestore();
-      restoreEnv();
-    }
-  });
-
-  it('omits stripped prompt and response bodies from trace span attributes', async () => {
-    const restoreEnv = mockProcessEnv({
       PROMPTFOO_STRIP_PROMPT_TEXT: 'true',
+    };
+    const first = await traces();
+    expect(first.main.metadata).toEqual({ source: 'reader' });
+    expect(first.varsOnly).not.toHaveProperty('metadata');
+    expect(first.main.spans[0].attributes).toEqual({
+      operation: 'tool',
+      'promptfoo.response.body': 'private-response',
+    });
+    record.config.env = {
+      ...flags(false),
+      PROMPTFOO_STRIP_METADATA: 'true',
       PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true',
+    };
+    const second = await traces();
+    expect(second.main).not.toHaveProperty('metadata');
+    expect(second.main.spans[0].attributes).toEqual({
+      operation: 'tool',
+      'promptfoo.request.body': 'private-prompt',
     });
-    const traceSpy = vi.spyOn(getTraceStore(), 'getTracesByEvaluation').mockResolvedValue([
-      {
-        traceId: 'trace-strip-bodies',
-        evaluationId: 'eval-strip-bodies',
-        testCaseId: 'case-strip-bodies',
-        spans: [
-          {
-            spanId: 'span-strip-bodies',
-            name: 'provider',
-            startTime: 1,
-            attributes: {
-              'promptfoo.request.body': 'trace-prompt-secret',
-              'promptfoo.response.body': 'trace-response-secret',
-              operation: 'provider-call',
-            },
-          },
-        ],
-      },
-    ]);
 
-    try {
-      await writeOutput('output.json', new Eval({}), null);
+    record.config.env = { ...flags(false), PROMPTFOO_STRIP_METADATA: 'true' };
+    const metadataOnly = await traces();
+    expect(metadataOnly.main).not.toHaveProperty('metadata');
+    expect(metadataOnly.main.spans[0].attributes).toEqual({
+      operation: 'tool',
+      'promptfoo.request.body': 'private-prompt',
+      'promptfoo.response.body': 'private-response',
+    });
+  },
+);
 
-      const written = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-      const parsed = JSON.parse(written);
-      expect(parsed.traces[0].spans[0].attributes).toEqual({ operation: 'provider-call' });
-      expect(written).not.toContain('trace-prompt-secret');
-      expect(written).not.toContain('trace-response-secret');
-    } finally {
-      traceSpy.mockRestore();
-      restoreEnv();
-    }
+it('exports the result rows and explains why traces are missing when the trace store fails', async () => {
+  const record = await Eval.create({}, []);
+  await add(record, { response: { output: 'saved answer' } });
+  const warning = vi.spyOn(logger, 'warn');
+  vi.spyOn(getTraceStore(), 'getTracesByEvaluation').mockRejectedValue(
+    new Error('trace store unavailable'),
+  );
+  const saved = JSON.parse(await artifact('json', record));
+  const portable = await record.toResultsFile();
+  for (const file of [saved, portable]) {
+    expect(file.results.results).toMatchObject([{ response: { output: 'saved answer' } }]);
+    expect(file).not.toHaveProperty('traces');
+  }
+  expect(warning).toHaveBeenCalledWith(expect.stringContaining('trace store unavailable'));
+});
+
+it('stores the provider filter and exports replay options without live handles', async () => {
+  const replay = { cache: false, providerFilter: 'selected-target' };
+  const record = await Eval.create({}, [], {
+    runtimeOptions: {
+      ...replay,
+      abortSignal: new AbortController().signal,
+      progressCallback: vi.fn(),
+    },
   });
+  expect((await Eval.findById(record.id))?.runtimeOptions).toEqual(replay);
+  await writeMultipleOutputs(
+    [file('json'), file('yaml'), file('txt')],
+    record,
+    'https://example.com/share',
+  );
+  for (const ext of ['json', 'yaml', 'txt']) {
+    expect(yaml.load(read(ext))).toMatchObject({ shareableUrl: 'https://example.com/share' });
+    expect((yaml.load(read(ext)) as { runtimeOptions: unknown }).runtimeOptions).toEqual(replay);
+  }
+});
 
-  it('preserves deep non-secret config fields in JSON output', async () => {
-    const outputPath = 'output.json';
-    const eval_ = new Eval({
-      defaultTest: {
-        options: {
-          deepConfig: {
-            l1: {
-              l2: {
-                l3: {
-                  l4: {
-                    l5: {
-                      l6: {
-                        value: 'deep-public-value',
-                        apiKey: 'sk-secret-value',
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    await writeOutput(outputPath, eval_, null);
-
-    expect(fsPromises.writeFile).toHaveBeenCalledTimes(1);
-    const outputJson = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-    const parsed = JSON.parse(outputJson);
-    expect(parsed.config.defaultTest.options.deepConfig.l1.l2.l3.l4.l5.l6.value).toBe(
-      'deep-public-value',
+it.each([new RangeError('Invalid string length'), new Error('Array buffer allocation failed')])(
+  'reports the saved row count and a streaming alternative after %s',
+  async (error) => {
+    const record = await EvalFactory.create();
+    vi.spyOn(record, 'toEvaluateSummary').mockRejectedValue(error);
+    await expect(writeOutput(file('json'), record, null)).rejects.toThrow(
+      /too large.*2 results.*--output output\.jsonl/,
     );
-    expect(parsed.config.defaultTest.options.deepConfig.l1.l2.l3.l4.l5.l6.apiKey).toBe(
-      '[REDACTED]',
-    );
-  });
+    expect(fs.existsSync(file('json'))).toBe(false);
+  },
+);
 
-  it('writeOutput with YAML output', async () => {
-    const outputPath = 'output.yaml';
-    const eval_ = new Eval({});
-    await writeOutput(outputPath, eval_, null);
+it('propagates unrelated summary and file errors', async () => {
+  const record = new Eval({});
+  vi.spyOn(record, 'toEvaluateSummary').mockRejectedValueOnce(new RangeError('bad prompt index'));
+  await expect(writeOutput(file('json'), record, null)).rejects.toThrow('bad prompt index');
+  fs.mkdirSync(file('json'));
+  await expect(writeOutput(file('json'), record, null)).rejects.toMatchObject({ code: 'EISDIR' });
+});
 
-    expect(fsPromises.writeFile).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
-    'yaml',
-    'txt',
-  ])('sanitizes runtime options before writing %s output for in-memory evals', async (extension) => {
-    const eval_ = new Eval(
-      {},
-      {
-        runtimeOptions: {
-          cache: false,
-          abortSignal: new AbortController().signal,
-          progressCallback: vi.fn(),
-        },
-      },
-    );
-
-    await writeOutput(`output.${extension}`, eval_, null);
-
-    const written = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-    const parsed = yaml.load(written) as { runtimeOptions: Record<string, unknown> };
-    expect(parsed.runtimeOptions).toEqual({ cache: false });
-  });
-
-  it('redacts env and secret config fields in YAML output', async () => {
-    const outputPath = 'output.yaml';
-    const eval_ = new Eval({
-      env: {
-        AWS_BEARER_TOKEN_BEDROCK: 'bedrock-token',
-        ANTHROPIC_API_KEY: 'anthropic-token',
-        AWS_REGION: 'us-east-1',
-      },
-      defaultTest: {
-        options: {
-          apiKey: 'another-secret',
-          temperature: 0.1,
-        },
-      },
-    });
-
-    await writeOutput(outputPath, eval_, null);
-
-    expect(fsPromises.writeFile).toHaveBeenCalledTimes(1);
-    const outputYaml = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-    const parsed = yaml.load(outputYaml) as Record<string, any>;
-    expect(parsed.config.env.AWS_BEARER_TOKEN_BEDROCK).toBe('[REDACTED]');
-    expect(parsed.config.env.ANTHROPIC_API_KEY).toBe('[REDACTED]');
-    expect(parsed.config.env.AWS_REGION).toBe('us-east-1');
-    expect(parsed.config.defaultTest.options.apiKey).toBe('[REDACTED]');
-    expect(parsed.config.defaultTest.options.temperature).toBe(0.1);
-  });
-
-  it('writeOutput with XML output', async () => {
-    const outputPath = 'output.xml';
-    const eval_ = new Eval({});
-    await writeOutput(outputPath, eval_, null);
-
-    expect(fsPromises.writeFile).toHaveBeenCalledTimes(1);
-  });
-
-  it('writes compact JUnit XML grouped by provider and prompt', async () => {
-    const eval_ = new Eval({});
-    await eval_.addResult({
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1,
-      namedScores: {},
-      latencyMs: 1250,
-      provider: { id: 'echo' },
-      prompt: { raw: 'Hello {{name}}', label: 'Hello prompt' },
-      response: { output: 'Hello Alice' },
-      vars: { name: 'Alice' },
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: { description: 'passing test' },
-      promptId: 'prompt-1',
-    });
-    await eval_.addResult({
-      success: false,
-      failureReason: ResultFailureReason.ASSERT,
+function junit(xml: string) {
+  new SaxesParser().write(xml).close();
+  return new XMLParser({ ignoreAttributes: false }).parse(xml).testsuites;
+}
+it('writes compact JUnit verdicts, timings and failed assertion types while keeping raw content out of CI', async () => {
+  const record = new Eval({ description: 'private-config' });
+  const same = {
+    prompt: { raw: 'private-prompt', label: 'private-label' },
+    provider: { id: 'echo' },
+    vars: { input: 'private-var' },
+    response: { output: 'private-output' },
+  };
+  await add(record, { ...same, latencyMs: 1250, testCase: { description: 'accepted' } });
+  const reason = 'Expected private-output to equal safe' + 'x'.repeat(600);
+  await add(record, {
+    ...same,
+    testIdx: 1,
+    latencyMs: 2500,
+    success: false,
+    score: 0.5,
+    failureReason: ResultFailureReason.ASSERT,
+    testCase: { description: 'rejected' },
+    gradingResult: {
+      pass: false,
       score: 0.5,
-      namedScores: {},
-      latencyMs: 2500,
-      provider: { id: 'echo' },
-      prompt: { raw: 'Hello {{name}}', label: 'Hello prompt' },
-      response: { output: 'SECRET MODEL OUTPUT' },
-      vars: { name: 'Bob' },
-      promptIdx: 0,
-      testIdx: 1,
-      testCase: { description: 'failing test' },
-      gradingResult: {
-        pass: false,
-        score: 0.5,
-        reason: 'Expected output to contain Bob',
-        componentResults: [
-          {
-            pass: true,
-            score: 1,
-            reason: 'Assertion passed',
-            assertion: { type: 'contains', value: 'Hello' },
-          },
-          {
-            pass: false,
-            score: 0,
-            reason: 'Expected output to contain Bob',
-            assertion: { type: 'contains', value: 'Bob' },
-          },
-        ],
-      },
-      promptId: 'prompt-1',
-    });
-    await eval_.addResult({
-      success: false,
-      failureReason: ResultFailureReason.ERROR,
-      score: 0,
-      namedScores: {},
-      latencyMs: 500,
-      provider: { id: 'echo' },
-      prompt: { raw: 'Hello {{name}}', label: 'Hello prompt' },
-      response: { output: '' },
-      error: 'provider request failed',
-      vars: { name: 'Carol' },
-      promptIdx: 0,
-      testIdx: 2,
-      testCase: {},
-      promptId: 'prompt-1',
-    });
-
-    await writeOutput('promptfoo.junit.xml', eval_, null);
-
-    const xml = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-    expect(xml).toMatch(/^<\?xml version="1\.0" encoding="UTF-8"\?>/);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-    expect(parsed.testsuites).toMatchObject({
-      '@_errors': '1',
-      '@_failures': '1',
-      '@_name': 'promptfoo',
-      '@_skipped': '0',
-      '@_tests': '3',
-      '@_time': '4.25',
-    });
-    expect(parsed.testsuites.testsuite).toMatchObject({
-      '@_errors': '1',
-      '@_failures': '1',
-      '@_name': '[echo] prompt 1',
-      '@_skipped': '0',
-      '@_tests': '3',
-      '@_time': '4.25',
-    });
-    expect(parsed.testsuites.testsuite.testcase).toEqual([
-      expect.objectContaining({
-        '@_classname': '[echo] prompt 1',
-        '@_name': 'test 1: passing test',
-        '@_time': '1.25',
-      }),
-      expect.objectContaining({
-        '@_classname': '[echo] prompt 1',
-        '@_name': 'test 2: failing test',
+      reason,
+      componentResults: [
+        { pass: true, score: 1, reason: 'ok', assertion: { type: 'contains', value: 'output' } },
+        { pass: false, score: 0, reason, assertion: { type: 'equals', value: 'safe' } },
+      ],
+    },
+  });
+  await add(record, {
+    ...same,
+    testIdx: 2,
+    latencyMs: 500,
+    success: false,
+    failureReason: ResultFailureReason.ERROR,
+    error: 'API error: 401\n{"message":"private-key"}',
+    testCase: {},
+  });
+  const xml = await artifact('JUNIT.XML', record);
+  expect(xml).toMatch(/^<\?xml version="1\.0" encoding="UTF-8"\?>/);
+  expect(xml).not.toContain('private-');
+  expect(xml).not.toContain('API error: 401');
+  const suites = junit(xml);
+  const counts = {
+    '@_tests': '3',
+    '@_failures': '1',
+    '@_errors': '1',
+    '@_skipped': '0',
+    '@_time': '4.25',
+  };
+  expect(suites).toMatchObject({ '@_name': 'promptfoo', ...counts });
+  const name = '[echo] prompt 1';
+  expect(suites.testsuite).toMatchObject({
+    '@_name': name,
+    ...counts,
+    testcase: [
+      { '@_classname': name, '@_name': 'test 1: accepted', '@_time': '1.25' },
+      {
+        '@_classname': name,
+        '@_name': 'test 2: rejected',
         '@_time': '2.5',
-        failure: expect.objectContaining({
-          '#text': 'Score: 0.5\nReason: Assertion failed\nFailed assertions:\n- contains',
-          '@_message': 'Assertion failed',
+        failure: {
           '@_type': 'assertion',
-        }),
-      }),
-      expect.objectContaining({
-        '@_classname': '[echo] prompt 1',
+          '@_message': 'Assertion failed',
+          '#text': 'Score: 0.5\nReason: Assertion failed\nFailed assertions:\n- equals',
+        },
+      },
+      {
+        '@_classname': name,
         '@_name': 'test 3',
         '@_time': '0.5',
-        error: expect.objectContaining({
-          '#text': 'Reason: Evaluation error',
-          '@_message': 'Evaluation error',
+        error: {
           '@_type': 'error',
-        }),
+          '@_message': 'Evaluation error',
+          '#text': 'Reason: Evaluation error',
+        },
+      },
+    ],
+  });
+  expect(suites.testsuite.testcase[0]).not.toHaveProperty('failure');
+  expect(suites.testsuite.testcase[0]).not.toHaveProperty('error');
+  const full = new XMLParser().parse(await artifact('xml', record));
+  expect(full.promptfoo.evalId).toBe(record.id);
+  expect(full.promptfoo.config.description).toBe('private-config');
+});
+
+it('groups legacy JUnit results without IDs by prompt index and omits an invalid date', async () => {
+  const record = new Eval({});
+  record.createdAt = NaN;
+  const provider = { label: 'legacy' };
+  record.oldResults = createEvaluateSummaryV2({
+    results: [
+      createEvaluateResult({ provider, promptId: '', promptIdx: 0 }),
+      createEvaluateResult({
+        provider,
+        promptId: '',
+        promptIdx: 1,
+        success: false,
+        score: 0,
+        failureReason: ResultFailureReason.ASSERT,
+        gradingResult: null,
       }),
-    ]);
-    expect(xml).not.toContain('SECRET MODEL OUTPUT');
-    expect(xml).not.toContain('Alice');
-    expect(xml).not.toContain('Carol');
+    ],
   });
+  const { testsuite } = junit(await createJunitXml(record));
+  expect(testsuite).toMatchObject([
+    { '@_name': '[legacy] prompt 1' },
+    {
+      '@_name': '[legacy] prompt 2',
+      testcase: { failure: { '#text': 'Score: 0\nReason: Assertion failed' } },
+    },
+  ]);
+  expect(testsuite[0]).not.toHaveProperty('@_timestamp');
+});
 
-  it('keeps Promptfoo XML separate from JUnit XML', async () => {
-    const eval_ = new Eval({});
-
-    await writeOutput('output.xml', eval_, null);
-    await writeOutput('output.junit.xml', eval_, null);
-
-    const promptfooXml = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-    const junitXml = vi.mocked(fsPromises.writeFile).mock.calls[1][1] as string;
-    expect(promptfooXml).toContain('<promptfoo>');
-    expect(junitXml).toContain('<testsuites');
+it('reads persisted JUnit cases across batches and keeps one classname for the same prompt ID', async () => {
+  await resetRecords();
+  const record = await Eval.create({}, [], {
+    author: null,
+    createdAt: new Date('2026-05-03T15:00:00Z'),
   });
-
-  it('serializes legacy eval results into JUnit XML', async () => {
-    const legacyResult: EvaluateResult = {
-      success: false,
-      failureReason: ResultFailureReason.ASSERT,
-      score: 0,
-      namedScores: {},
-      latencyMs: 0,
-      provider: { label: 'legacy provider' },
-      prompt: { raw: 'Legacy raw prompt', label: '' },
-      response: { output: '' },
-      vars: {},
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      promptId: 'legacy-prompt',
-    };
-    const eval_ = {
-      createdAt: 'not-a-date',
-      fetchResultsBatched: vi.fn(),
-      getResults: vi.fn().mockResolvedValue([legacyResult]),
-      persisted: false,
-      results: [],
-      useOldResults: () => true,
-    } as unknown as Eval;
-
-    const xml = await createJunitXml(eval_);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-
-    expect(eval_.getResults).toHaveBeenCalledTimes(1);
-    expect(eval_.fetchResultsBatched).not.toHaveBeenCalled();
-    expect(parsed.testsuites.testsuite).toMatchObject({
-      '@_name': '[legacy provider] prompt 1',
-    });
-    expect(parsed.testsuites.testsuite).not.toHaveProperty('@_timestamp');
-    expect(parsed.testsuites.testsuite.testcase.failure).toMatchObject({
-      '#text': 'Score: 0\nReason: Assertion failed',
-      '@_message': 'Assertion failed',
-    });
+  const result = { provider: { id: '', label: '' }, promptId: 'shared', latencyMs: 0 };
+  await add(record, {
+    ...result,
+    testIdx: 200,
+    promptIdx: 2,
+    success: false,
+    failureReason: ResultFailureReason.ERROR,
+    error: 'private failure',
   });
-
-  it('keeps legacy prompts without ids in separate suites', async () => {
-    const makeLegacyResult = (promptIdx: number, raw: string): EvaluateResult => ({
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1,
-      namedScores: {},
-      latencyMs: 0,
-      provider: { id: 'echo' },
-      prompt: { raw, label: '' },
-      response: { output: '' },
-      vars: {},
-      promptIdx,
-      testIdx: 0,
-      testCase: {},
-      promptId: '',
-    });
-    const eval_ = {
-      createdAt: '2026-05-03T15:00:00.000Z',
-      fetchResultsBatched: vi.fn(),
-      getResults: vi
-        .fn()
-        .mockResolvedValue([makeLegacyResult(0, 'Prompt A'), makeLegacyResult(1, 'Prompt B')]),
-      persisted: false,
-      results: [],
-      useOldResults: () => true,
-    } as unknown as Eval;
-
-    const xml = await createJunitXml(eval_);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-
-    expect(parsed.testsuites.testsuite).toEqual([
-      expect.objectContaining({ '@_name': '[echo] prompt 1' }),
-      expect.objectContaining({ '@_name': '[echo] prompt 2' }),
-    ]);
+  await add(record, { ...result, testIdx: 0, promptIdx: 0 });
+  const xml = await createJunitXml(record);
+  const name = '[unknown provider] prompt 1';
+  expect(junit(xml).testsuite).toMatchObject({
+    '@_name': name,
+    '@_time': '0',
+    '@_timestamp': '2026-05-03T15:00:00.000Z',
+    '@_tests': '2',
+    testcase: [
+      { '@_classname': name },
+      { '@_classname': name, error: { '@_message': 'Evaluation error' } },
+    ],
   });
+  expect(xml).not.toContain('private failure');
+  expect(record.results).toHaveLength(0);
+});
 
-  it('does not use prompt text or labels as JUnit suite names', async () => {
-    const eval_ = new Eval({});
-    await eval_.addResult({
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1,
-      namedScores: {},
-      latencyMs: 0,
-      provider: { id: 'echo' },
-      prompt: { raw: 'Sensitive system prompt', label: 'Sensitive label' },
-      response: { output: '' },
-      vars: {},
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      promptId: 'sensitive-prompt',
-    });
-
-    const xml = await createJunitXml(eval_);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-
-    expect(parsed.testsuites.testsuite).toMatchObject({
-      '@_name': '[echo] prompt 1',
-    });
-    expect(xml).not.toContain('Sensitive system prompt');
-    expect(xml).not.toContain('Sensitive label');
-  });
-
-  it('serializes persisted batched eval results into JUnit XML', async () => {
-    const persistedResult: EvaluateResult = {
-      success: false,
-      failureReason: ResultFailureReason.ERROR,
-      score: 0,
-      namedScores: {},
+const forbidden = '\u0000\u0001\u0008\u000e\u001b\u001f\ud800\ufffe\udfff\uffff';
+const suffix = / \([a-f0-9]{16}\)$/;
+it.each([
+  ['controls and Unicode', 'target' + forbidden + ' & <🚀中文>', 'target & <🚀中文>'],
+  ['mixed spaces', ' \u0001 one\u000btwo\u000cthree \u0000 four\u001f ', 'one two three four'],
+  ['no visible text', forbidden, 'unknown provider', ''],
+  ['invalid prefix', '\ud800'.repeat(510) + 'visible', 'visible'],
+  ['invalid run near limit', 'x'.repeat(490) + '\0'.repeat(14) + 'XY', 'x'.repeat(490) + 'XY'],
+  ['an intact astral character', 'x'.repeat(508) + '🚀🚀🚀', 'x'.repeat(508) + '🚀...'],
+  [
+    'control past the limit',
+    'x'.repeat(520) + '\u0001',
+    'x'.repeat(490) + '...',
+    'x'.repeat(509) + '...',
+  ],
+  [
+    'boundary reclaimed after sanitizing',
+    'y'.repeat(509) + 'ABC' + '\u0000'.repeat(20),
+    'y'.repeat(490) + '...',
+    'y'.repeat(509) + 'ABC',
+  ],
+])(
+  'writes valid XML and keeps visible JUnit text for %s (#10994)',
+  async (_, raw, provider, testcase = provider) => {
+    const record = new Eval({});
+    await add(record, {
+      provider: { id: 'echo', label: raw },
+      testCase: { description: raw },
       latencyMs: Number.NaN,
-      provider: { id: '', label: '' },
-      prompt: { raw: '', label: '' },
-      response: { output: '' },
-      vars: {},
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      gradingResult: {
-        pass: false,
-        score: 0,
-        reason: 'grader unavailable',
-      },
-      promptId: 'persisted-prompt',
-    };
-    const eval_ = {
-      createdAt: '2026-05-03T15:00:00.000Z',
-      async *fetchResultsBatched() {
-        yield [persistedResult];
-      },
-      getResults: vi.fn(),
-      persisted: true,
-      results: [],
-      useOldResults: () => false,
-    } as unknown as Eval;
-
-    const xml = await createJunitXml(eval_);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-
-    expect(eval_.getResults).not.toHaveBeenCalled();
-    expect(parsed.testsuites.testsuite).toMatchObject({
-      '@_name': '[unknown provider] prompt 1',
-      '@_time': '0',
-      '@_timestamp': '2026-05-03T15:00:00.000Z',
     });
-    expect(parsed.testsuites.testsuite.testcase.error).toMatchObject({
-      '#text': 'Reason: Evaluation error',
-      '@_message': 'Evaluation error',
-    });
-  });
-
-  it('keeps JUnit failure messages compact when raw assertion reasons are long', async () => {
-    const longReason = 'x'.repeat(600);
-    const eval_ = new Eval({});
-    await eval_.addResult({
-      success: false,
-      failureReason: ResultFailureReason.ASSERT,
-      score: 0,
-      namedScores: {},
-      latencyMs: 0,
-      provider: { id: 'echo' },
-      prompt: { raw: 'Prompt', label: 'Prompt' },
-      response: { output: '' },
-      vars: {},
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      gradingResult: {
-        pass: false,
-        score: 0,
-        reason: longReason,
-      },
-      promptId: 'long-message',
-    });
-
-    const xml = await createJunitXml(eval_);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-
-    expect(parsed.testsuites.testsuite.testcase.failure['@_message']).toBe('Assertion failed');
-    expect(xml).not.toContain(longReason);
-  });
-
-  it('separates JUnit suites for providers that share an id but differ by label', async () => {
-    const eval_ = new Eval({});
-    await eval_.addResult({
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'echo', label: 'target-A' },
-      prompt: { raw: 'Greet {{name}}', label: 'Greet prompt' },
-      response: { output: '' },
-      vars: { name: 'Alice' },
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      promptId: 'prompt-shared',
-    });
-    await eval_.addResult({
-      success: false,
-      failureReason: ResultFailureReason.ASSERT,
-      score: 0,
-      namedScores: {},
-      latencyMs: 200,
-      provider: { id: 'echo', label: 'target-B' },
-      prompt: { raw: 'Greet {{name}}', label: 'Greet prompt' },
-      response: { output: '' },
-      vars: { name: 'Alice' },
-      promptIdx: 1,
-      testIdx: 0,
-      testCase: {},
-      gradingResult: { pass: false, score: 0, reason: 'B failed' },
-      promptId: 'prompt-shared',
-    });
-
-    const xml = await createJunitXml(eval_);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-
-    expect(parsed.testsuites.testsuite).toEqual([
-      expect.objectContaining({ '@_name': '[target-A] prompt 1', '@_tests': '1' }),
-      expect.objectContaining({
-        '@_name': '[target-B] prompt 1',
-        '@_tests': '1',
-        '@_failures': '1',
-      }),
-    ]);
-  });
-
-  it('keeps JUnit testcase classnames consistent within a suite when promptIdx varies', async () => {
-    const baseResult = (promptIdx: number, testIdx: number, promptId: string): EvaluateResult => ({
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'echo' },
-      prompt: { raw: `prompt ${promptId}`, label: '' },
-      response: { output: '' },
-      vars: {},
-      promptIdx,
-      testIdx,
-      testCase: {},
-      promptId,
-    });
-    const eval_ = {
-      createdAt: '2026-05-03T15:00:00.000Z',
-      fetchResultsBatched: vi.fn(),
-      // Same promptId across non-contiguous promptIdx values would previously
-      // produce mixed classnames inside a single suite.
-      getResults: vi
-        .fn()
-        .mockResolvedValue([baseResult(0, 0, 'shared'), baseResult(2, 1, 'shared')]),
-      persisted: false,
-      results: [],
-      useOldResults: () => true,
-    } as unknown as Eval;
-
-    const xml = await createJunitXml(eval_);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-
-    expect(parsed.testsuites.testsuite).toMatchObject({
-      '@_name': '[echo] prompt 1',
-      '@_tests': '2',
-    });
-    for (const testcase of parsed.testsuites.testsuite.testcase) {
-      expect(testcase['@_classname']).toBe('[echo] prompt 1');
+    const suite = junit(await createJunitXml(record)).testsuite;
+    expect(suite['@_name'].replace(suffix, '')).toBe('[' + provider + '] prompt 1');
+    expect(suite.testcase['@_name']).toBe(testcase ? 'test 1: ' + testcase : 'test 1');
+    expect(suite.testcase['@_classname']).toBe(suite['@_name']);
+    expect(suite.testcase['@_time']).toBe('0');
+    if (raw.includes('\u0001')) {
+      expect(suite['@_name']).toMatch(suffix);
     }
-  });
+  },
+);
 
-  it('omits raw JUnit error text when it matches the inline reason', async () => {
-    const eval_ = new Eval({});
-    await eval_.addResult({
-      success: false,
-      failureReason: ResultFailureReason.ERROR,
-      score: 0,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'echo' },
-      prompt: { raw: 'p', label: '' },
-      response: { output: '' },
-      error: 'request failed: 500',
-      vars: {},
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      promptId: 'collapsed-error',
-    });
-
-    const xml = await createJunitXml(eval_);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-
-    expect(parsed.testsuites.testsuite.testcase.error).toMatchObject({
-      '#text': 'Reason: Evaluation error',
-      '@_message': 'Evaluation error',
-    });
-    expect(xml).not.toContain('request failed: 500');
-  });
-
-  it('omits multiline raw JUnit error payloads', async () => {
-    const eval_ = new Eval({});
-    await eval_.addResult({
-      success: false,
-      failureReason: ResultFailureReason.ERROR,
-      score: 0,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'echo' },
-      prompt: { raw: 'p', label: '' },
-      response: { output: '' },
-      error: 'API error: 401\n{"code":"invalid_api_key"}',
-      vars: {},
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      promptId: 'multiline-error',
-    });
-
-    const xml = await createJunitXml(eval_);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-
-    expect(parsed.testsuites.testsuite.testcase.error).toMatchObject({
-      '#text': 'Reason: Evaluation error',
-      '@_message': 'Evaluation error',
-    });
-    expect(xml).not.toContain('invalid_api_key');
-  });
-
-  it('omits raw model outputs from JUnit assertion details', async () => {
-    const eval_ = new Eval({});
-    await eval_.addResult({
-      success: false,
-      failureReason: ResultFailureReason.ASSERT,
-      score: 0,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'echo' },
-      prompt: { raw: 'p', label: '' },
-      response: { output: 'TOP_SECRET_OUTPUT_42' },
-      vars: {},
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      gradingResult: {
-        pass: false,
-        score: 0,
-        reason: 'Expected output "TOP_SECRET_OUTPUT_42" to equal "safe"',
-        componentResults: [
-          {
-            pass: false,
-            score: 0,
-            reason: 'Expected output "TOP_SECRET_OUTPUT_42" to equal "safe"',
-            assertion: { type: 'equals', value: 'safe' },
-          },
-        ],
+it.each([
+  ['equal labels', 'echo', 'shared', 'other', 'shared'],
+  ['equal IDs', 'echo', 'model', 'echo', 'mo\0del'],
+  ['two control characters', 'echo', 'mo\u0001del', 'echo', 'mo\u0002del'],
+  ['whitespace', 'echo', 'my  model', 'echo', 'my model'],
+  ['forbidden whitespace', 'echo', 'my\u000bmodel', 'echo', 'my model'],
+  ['label and ID', 'echo', '\u0001model', 'echo\u0001', 'model'],
+  ['truncation', 'echo', 'a'.repeat(520) + 'b', 'other', 'a'.repeat(520) + 'c'],
+  ['control past limit', 'echo', 'a'.repeat(600), 'echo', 'a'.repeat(600) + '\0'],
+])(
+  'keeps colliding JUnit provider names stable across arrival order for %s (#11033)',
+  async (_, firstId, left, secondId, right) => {
+    const first = { id: firstId, label: left };
+    const second = { id: secondId, label: right };
+    const rows = [
+      { provider: first, promptId: 'same', promptIdx: 0, testIdx: 0 },
+      {
+        provider: second,
+        promptId: 'same',
+        promptIdx: 0,
+        testIdx: 1,
+        success: false,
+        failureReason: ResultFailureReason.ASSERT,
       },
-      promptId: 'output-leak',
-    });
-
-    const xml = await createJunitXml(eval_);
-    const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
-
-    expect(parsed.testsuites.testsuite.testcase.failure).toMatchObject({
-      '#text': 'Score: 0\nReason: Assertion failed\nFailed assertions:\n- equals',
-      '@_message': 'Assertion failed',
-    });
-    expect(xml).not.toContain('TOP_SECRET_OUTPUT_42');
-  });
-
-  it('does not sanitize config for CSV output', async () => {
-    const outputPath = 'output.csv';
-    // @ts-expect-error getDb is mocked with a partial test double.
-    vi.mocked(getDb).mockResolvedValue({
-      select: vi.fn().mockReturnValue({
-        from: vi.fn().mockReturnValue({
-          where: vi.fn().mockReturnValue({ all: vi.fn().mockResolvedValue([]) }),
-        }),
-      }),
-      insert: vi.fn().mockReturnValue({
-        values: vi.fn().mockReturnValue({
-          returning: vi.fn().mockResolvedValue([]),
-        }),
-      }),
-    });
-    const config: Record<string, unknown> = {};
-    Object.defineProperty(config, 'bad', {
-      enumerable: true,
-      get() {
-        throw new Error('getter boom');
-      },
-    });
-
-    const eval_ = new Eval(config);
-    await expect(writeOutput(outputPath, eval_, null)).resolves.toBeUndefined();
-    expect(fsPromises.open).toHaveBeenCalledWith(outputPath, 'w');
-  });
-
-  it('does not sanitize config for JSONL output', async () => {
-    const outputPath = 'output.jsonl';
-    // @ts-expect-error getDb is mocked with a partial test double.
-    vi.mocked(getDb).mockResolvedValue({
-      select: vi.fn().mockReturnValue({
-        from: vi.fn().mockReturnValue({
-          where: vi.fn().mockReturnValue({ all: vi.fn().mockResolvedValue([]) }),
-        }),
-      }),
-      insert: vi.fn().mockReturnValue({
-        values: vi.fn().mockReturnValue({
-          returning: vi.fn().mockResolvedValue([]),
-        }),
-      }),
-    });
-    const config: Record<string, unknown> = {};
-    Object.defineProperty(config, 'bad', {
-      enumerable: true,
-      get() {
-        throw new Error('getter boom');
-      },
-    });
-
-    const eval_ = new Eval(config);
-    await expect(writeOutput(outputPath, eval_, null)).resolves.toBeUndefined();
-    expect(fsPromises.writeFile).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), '');
-    expect(fsPromises.rename).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), outputPath);
-  });
-
-  it('rewrites JSONL through an external backup when the output directory is not writable', async () => {
-    const permissionError = Object.assign(new Error('EACCES'), { code: 'EACCES' });
-    vi.mocked(fsPromises.writeFile)
-      .mockRejectedValueOnce(permissionError)
-      .mockResolvedValueOnce(undefined);
-
-    const outputPath = 'output.jsonl';
-    await writeOutput(outputPath, new Eval({}), null);
-
-    expect(fsPromises.writeFile).toHaveBeenNthCalledWith(1, expect.stringMatching(/\.tmp$/), '');
-    expect(fsPromises.copyFile).toHaveBeenNthCalledWith(1, outputPath, JSONL_BACKUP_PATH);
-    expect(fsPromises.writeFile).toHaveBeenNthCalledWith(2, JSONL_REPLACEMENT_PATH, '');
-    expect(fsPromises.copyFile).toHaveBeenNthCalledWith(2, JSONL_REPLACEMENT_PATH, outputPath);
-    expect(fsPromises.rename).not.toHaveBeenCalled();
-  });
-
-  it('warns when the temporary JSONL backup directory cannot be removed', async () => {
-    const permissionError = Object.assign(new Error('EACCES'), { code: 'EACCES' });
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-    vi.mocked(fsPromises.writeFile)
-      .mockRejectedValueOnce(permissionError)
-      .mockResolvedValueOnce(undefined);
-    vi.mocked(fsPromises.rm).mockRejectedValueOnce(new Error('rm failed'));
-
-    await writeOutput('output.jsonl', new Eval({}), null);
-
-    expect(warnSpy).toHaveBeenCalledWith(
-      '[Output] Failed to remove temporary JSONL backup directory',
-      expect.objectContaining({
-        tempDirectory: JSONL_TEMP_DIRECTORY,
-      }),
-    );
-    warnSpy.mockRestore();
-  });
-
-  it('rewrites JSONL through an external backup when replacing the output file is not permitted', async () => {
-    const permissionError = Object.assign(new Error('EPERM'), { code: 'EPERM' });
-    vi.mocked(fsPromises.rename).mockRejectedValueOnce(permissionError);
-
-    const outputPath = 'output.jsonl';
-    const eval_ = new Eval({});
-    const fetchResultsBatchedSpy = vi.spyOn(eval_, 'fetchResultsBatched');
-    await writeOutput(outputPath, eval_, null);
-
-    expect(fsPromises.rename).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), outputPath);
-    expect(fsPromises.rm).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), { force: true });
-    expect(fetchResultsBatchedSpy).toHaveBeenCalledTimes(1);
-    expect(fsPromises.copyFile).toHaveBeenNthCalledWith(1, outputPath, JSONL_BACKUP_PATH);
-    expect(fsPromises.copyFile).toHaveBeenNthCalledWith(
-      2,
-      expect.stringMatching(/\.tmp$/),
-      JSONL_REPLACEMENT_PATH,
-    );
-    expect(fsPromises.copyFile).toHaveBeenNthCalledWith(3, JSONL_REPLACEMENT_PATH, outputPath);
-  });
-
-  it('warns when a populated JSONL sidecar cannot be removed after an external rewrite', async () => {
-    const permissionError = Object.assign(new Error('EPERM'), { code: 'EPERM' });
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-    vi.mocked(fsPromises.rename).mockRejectedValueOnce(permissionError);
-    vi.mocked(fsPromises.rm)
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('rm failed'));
-
-    await writeOutput('output.jsonl', new Eval({}), null);
-
-    expect(warnSpy).toHaveBeenCalledWith(
-      '[Output] Failed to remove temporary JSONL output',
-      expect.objectContaining({
-        tempOutputPath: expect.stringMatching(/\.tmp$/),
-      }),
-    );
-    warnSpy.mockRestore();
-  });
-
-  it('rewrites the target of a dangling JSONL symlink', async () => {
-    const fileNotFoundError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    const outputPath = path.join('artifacts', 'output.jsonl');
-    const symlinkTarget = path.join('nested', 'missing.jsonl');
-    const resolvedTarget = path.resolve(path.dirname(outputPath), symlinkTarget);
-    vi.mocked(fsPromises.lstat).mockResolvedValueOnce({
-      isSymbolicLink: () => true,
-    } as never);
-    vi.mocked(fsPromises.realpath).mockRejectedValueOnce(fileNotFoundError);
-    vi.mocked(fsPromises.readlink).mockResolvedValueOnce(symlinkTarget);
-
-    await writeOutput(outputPath, new Eval({}), null);
-
-    expect(fsPromises.rename).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), resolvedTarget);
-  });
-
-  it('creates the resolved target directory when rewriting a dangling JSONL symlink', async () => {
-    const fileNotFoundError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    const outputPath = path.join('artifacts', 'output.jsonl');
-    const symlinkTarget = path.join('nested', 'missing.jsonl');
-    const resolvedTarget = path.resolve(path.dirname(outputPath), symlinkTarget);
-    vi.mocked(fsPromises.lstat).mockResolvedValueOnce({
-      isSymbolicLink: () => true,
-    } as never);
-    vi.mocked(fsPromises.realpath).mockRejectedValueOnce(fileNotFoundError);
-    vi.mocked(fsPromises.readlink).mockResolvedValueOnce(symlinkTarget);
-
-    await writeOutput(outputPath, new Eval({}), null);
-
-    // The link's resolved target may live in a directory that does not exist yet; it must be
-    // created so the sibling temp-file rewrite can land next to it (otherwise the temp-file
-    // write fails with ENOENT instead of preserving the symlink).
-    expect(fsPromises.mkdir).toHaveBeenCalledWith(path.dirname(resolvedTarget), {
-      recursive: true,
-    });
-    expect(fsPromises.rename).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), resolvedTarget);
-  });
-
-  it('surfaces the permission error when a first-time JSONL write hits a read-only directory', async () => {
-    const accessError = Object.assign(new Error('EACCES'), { code: 'EACCES' });
-    const fileNotFoundError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    // The output file does not exist yet and its directory is not writable: the temp-file
-    // create fails with EACCES, routing into the external-backup fallback.
-    vi.mocked(fsPromises.writeFile)
-      .mockRejectedValueOnce(accessError) // temp file in the read-only output directory
-      .mockResolvedValueOnce(undefined); // replacement file in the OS temp directory
-    // There is no existing artifact to back up (ENOENT); the replacement copy back into the
-    // read-only directory then fails with the real EACCES, which must be what surfaces.
-    vi.mocked(fsPromises.copyFile)
-      .mockRejectedValueOnce(fileNotFoundError) // copyFile(outputPath, backup) → ENOENT (absent)
-      .mockRejectedValueOnce(accessError); // copyFile(replacement, outputPath) → EACCES
-
-    await expect(writeOutput('output.jsonl', new Eval({}), null)).rejects.toThrow('EACCES');
-
-    // No backup was ever created, so the restore copy must be skipped (exactly two copies).
-    expect(fsPromises.copyFile).toHaveBeenCalledTimes(2);
-  });
-
-  it('restores the JSONL backup when an external rewrite fails', async () => {
-    const permissionError = Object.assign(new Error('EACCES'), { code: 'EACCES' });
-    const copyError = new Error('copy failed');
-    vi.mocked(fsPromises.writeFile)
-      .mockRejectedValueOnce(permissionError)
-      .mockResolvedValueOnce(undefined);
-    vi.mocked(fsPromises.copyFile)
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(copyError)
-      .mockResolvedValueOnce(undefined);
-
-    const outputPath = 'output.jsonl';
-    await expect(writeOutput(outputPath, new Eval({}), null)).rejects.toThrow('copy failed');
-
-    expect(fsPromises.copyFile).toHaveBeenNthCalledWith(3, JSONL_BACKUP_PATH, outputPath);
-  });
-
-  it('preserves the existing JSONL artifact when an external backup cannot be created', async () => {
-    const permissionError = Object.assign(new Error('EACCES'), { code: 'EACCES' });
-    vi.mocked(fsPromises.writeFile).mockRejectedValueOnce(permissionError);
-    vi.mocked(fsPromises.copyFile).mockRejectedValueOnce(new Error('backup failed'));
-
-    const outputPath = 'output.jsonl';
-    await expect(writeOutput(outputPath, new Eval({}), null)).rejects.toThrow('backup failed');
-
-    expect(fsPromises.copyFile).toHaveBeenCalledTimes(1);
-  });
-
-  it('retains the external JSONL backup when restoration fails', async () => {
-    const permissionError = Object.assign(new Error('EACCES'), { code: 'EACCES' });
-    vi.mocked(fsPromises.writeFile)
-      .mockRejectedValueOnce(permissionError)
-      .mockResolvedValueOnce(undefined);
-    vi.mocked(fsPromises.copyFile)
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('copy failed'))
-      .mockRejectedValueOnce(new Error('restore failed'));
-
-    const outputPath = 'output.jsonl';
-    await expect(writeOutput(outputPath, new Eval({}), null)).rejects.toThrow(
-      `Backup retained at ${JSONL_BACKUP_PATH}`,
-    );
-
-    expect(fsPromises.rm).not.toHaveBeenCalledWith(JSONL_TEMP_DIRECTORY, {
-      recursive: true,
-      force: true,
-    });
-  });
-
-  it('preserves the existing output file permissions across the atomic JSONL rewrite', async () => {
-    const outputPath = 'output.jsonl';
-    vi.mocked(fsPromises.stat).mockResolvedValueOnce({ mode: 0o600 } as Awaited<
-      ReturnType<typeof fsPromises.stat>
-    >);
-
-    const eval_ = new Eval({});
-    await expect(writeOutput(outputPath, eval_, null)).resolves.toBeUndefined();
-
-    // The temp file is chmod'd to the destination's prior mode before the rename, so a
-    // restricted (0600) reused path is not silently widened to the umask default.
-    expect(fsPromises.chmod).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), 0o600);
-    expect(fsPromises.rename).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), outputPath);
-  });
-
-  it('skips the chmod when the JSONL output file does not yet exist', async () => {
-    const outputPath = 'output.jsonl';
-    vi.mocked(fsPromises.stat).mockRejectedValueOnce(
-      Object.assign(new Error('ENOENT'), { code: 'ENOENT' }),
-    );
-
-    const eval_ = new Eval({});
-    await expect(writeOutput(outputPath, eval_, null)).resolves.toBeUndefined();
-
-    expect(fsPromises.chmod).not.toHaveBeenCalled();
-    expect(fsPromises.rename).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), outputPath);
-  });
-
-  it('keeps newly streamed retry rows ahead of stale persisted rows after a save failure', async () => {
-    const outputPath = 'output.jsonl';
-    const staleResult: EvaluateResult = {
-      success: false,
-      failureReason: ResultFailureReason.ERROR,
-      score: 0,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'provider' },
-      prompt: { raw: 'Test prompt', label: 'Test prompt' },
-      response: { error: 'stale persisted error' },
-      vars: {},
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      promptId: 'prompt',
-    };
-    const retriedResult: EvaluateResult = {
-      ...staleResult,
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1,
-      response: { output: 'fresh streamed retry' },
-    };
-    const eval_ = new Eval({});
-    eval_.recordResultPersistenceFailure(retriedResult);
-    vi.mocked(fsPromises.readFile).mockResolvedValue(
-      `${JSON.stringify(staleResult)}\n${JSON.stringify(retriedResult)}\n`,
-    );
-    vi.spyOn(eval_, 'fetchResultsBatched').mockImplementation(async function* () {
-      yield [staleResult as any];
-    });
-
-    await writeOutput(outputPath, eval_, null);
-
-    const written = vi.mocked(fsPromises.appendFile).mock.calls[0][1] as string;
-    expect(
-      written
-        .trim()
-        .split(/\r?\n/)
-        .map((line) => JSON.parse(line)),
-    ).toEqual([
-      expect.objectContaining({
-        failureReason: ResultFailureReason.NONE,
-        response: { output: 'fresh streamed retry' },
-        score: 1,
-        success: true,
-      }),
-    ]);
-  });
-
-  it('skips a malformed (truncated) streamed JSONL row during recovery instead of aborting', async () => {
-    const outputPath = 'output.jsonl';
-    const goodResult: EvaluateResult = {
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1,
-      namedScores: {},
-      latencyMs: 10,
-      provider: { id: 'provider' },
-      prompt: { raw: 'Test prompt', label: 'Test prompt' },
-      response: { output: 'recovered streamed row' },
-      vars: {},
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      promptId: 'prompt',
-    };
-    const eval_ = new Eval({});
-    eval_.resultPersistenceFailed = true;
-    // A complete row followed by a truncated final row, as a killed/crashed run can leave.
-    vi.mocked(fsPromises.readFile).mockResolvedValue(
-      `${JSON.stringify(goodResult)}\n{"testIdx":1,"promptIdx":0,"resp`,
-    );
-    vi.spyOn(eval_, 'fetchResultsBatched').mockImplementation(async function* () {});
-
-    await expect(writeOutput(outputPath, eval_, null)).resolves.toBeUndefined();
-
-    const written = vi.mocked(fsPromises.appendFile).mock.calls[0][1] as string;
-    expect(
-      written
-        .trim()
-        .split(/\r?\n/)
-        .map((line) => JSON.parse(line)),
-    ).toEqual([
-      expect.objectContaining({ testIdx: 0, response: { output: 'recovered streamed row' } }),
-    ]);
-  });
-
-  it('writeOutput with json and txt output', async () => {
-    const outputPath = ['output.json', 'output.txt'];
-    const eval_ = new Eval({});
-
-    await writeMultipleOutputs(outputPath, eval_, null);
-
-    expect(fsPromises.writeFile).toHaveBeenCalledTimes(2);
-  });
-
-  it('waits for every output write before rejecting', async () => {
-    let resolveSlowWrite: () => void;
-    const slowWrite = new Promise<void>((resolve) => {
-      resolveSlowWrite = resolve;
-    });
-    vi.mocked(fsPromises.writeFile).mockImplementation(async (outputPath) => {
-      if (outputPath === 'output.json') {
-        throw new Error('json write failed');
+      { provider: first, promptId: 'next', promptIdx: 1, testIdx: 2 },
+      { provider: second, promptId: 'next', promptIdx: 1, testIdx: 3 },
+    ];
+    async function names(results: Partial<EvaluateResult>[]) {
+      const record = new Eval({});
+      for (const result of results) {
+        await add(record, {
+          ...result,
+          prompt: createCompletedPrompt(result.promptId),
+          testCase: {},
+        });
       }
-      if (outputPath === 'output.txt') {
-        await slowWrite;
+      const report = junit(await createJunitXml(record));
+      expect(report).toMatchObject({ '@_tests': '4', '@_failures': '1' });
+      const mapping = new Map<string, string>();
+      for (const suite of report.testsuite) {
+        expect(suite['@_name']).toMatch(suffix);
+        expect(suite.testcase['@_classname']).toBe(suite['@_name']);
+        expect(Boolean(suite.testcase.failure)).toBe(suite.testcase['@_name'] === 'test 2');
+        mapping.set(suite.testcase['@_name'], suite['@_name']);
       }
-    });
+      expect(new Set(mapping.values()).size).toBe(4);
+      return mapping;
+    }
+    const original = await names(rows);
+    expect(await names([...rows].reverse())).toEqual(original);
+  },
+);
 
-    let settled = false;
-    const writePromise = writeMultipleOutputs(['output.json', 'output.txt'], new Eval({}), null);
-    void writePromise.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
+it('distinguishes providers with matching labels even when they run entirely different prompts (#11060)', async () => {
+  const record = new Eval({});
+  for (const id of ['left', 'right']) {
+    await add(record, { provider: { id, label: 'shared' }, prompt: createCompletedPrompt(id) });
+  }
+  const [left, right] = junit(await createJunitXml(record)).testsuite;
+  expect(left['@_name']).not.toBe(right['@_name']);
+});
 
-    await vi.waitFor(() => {
-      expect(fsPromises.writeFile).toHaveBeenCalledTimes(2);
-    });
+it('uses separate JUnit suite names for distinct labels from one provider ID', async () => {
+  const record = new Eval({});
+  for (const [promptIdx, label] of ['west', 'east'].entries()) {
+    await add(record, { provider: { id: 'echo', label }, promptId: 'shared', promptIdx });
+  }
+  expect(junit(await createJunitXml(record)).testsuite).toMatchObject([
+    { '@_name': '[west] prompt 1' },
+    { '@_name': '[east] prompt 1' },
+  ]);
+});
+
+it('completes every destination before reporting a write failure', async () => {
+  const record = new Eval({});
+  const started = createDeferred<void>();
+  const release = createDeferred<void>();
+  const summary = record.toEvaluateSummary.bind(record);
+  vi.spyOn(record, 'toEvaluateSummary').mockImplementation(async () => {
+    started.resolve();
+    await release.promise;
+    return summary();
+  });
+  let settled = false;
+  const writes = writeMultipleOutputs([file('invalid'), file('json')], record, null);
+  const rejected = expect(writes).rejects.toMatchObject({
+    message: 'One or more output writes failed',
+    errors: [{ message: expect.stringContaining('Unsupported output file format invalid') }],
+  });
+  writes.catch(() => {
+    settled = true;
+  });
+  try {
+    await started.promise;
     expect(settled).toBe(false);
-
-    resolveSlowWrite!();
-    await expect(writePromise).rejects.toThrow('One or more output writes failed');
-  });
-
-  it('writeOutput with HTML template escapes special characters', async () => {
-    // Use the real fs module to read the template
-    const realFs = await vi.importActual<typeof import('fs')>('fs');
-    const templatePath = path.resolve(__dirname, '../../src/tableOutput.html');
-    const templateContent = realFs.readFileSync(templatePath, 'utf-8');
-
-    // Check that the template has escape filters on all user-provided content
-    expect(templateContent).toContain("{{ config.description | default('Eval Output') | escape }}");
-    expect(templateContent).toContain('{{ header | escape }}');
-    expect(templateContent).toContain('{{ cell.text | escape }}');
-    expect(templateContent).toContain('{{ cell.reason | escape }}');
-    expect(templateContent).toContain('{{ cell.error | escape }}');
-    expect(templateContent).toContain('{{ cell.description | escape }}');
-
-    // Ensure structured output content and derived search fields are escaped.
-    expect(templateContent).toContain('data-search="{{ cell.statusLabel | escape }}');
-    expect(templateContent).toContain('{{ cell.error | escape }}"');
-    expect(templateContent).toContain('data-report-search');
-    expect(templateContent).toContain('data-status-filter');
-    expect(templateContent).toContain('data-visible-count');
-    expect(templateContent).toContain('data-output-cell="true"');
-    expect(templateContent).toContain('data-status="{{ cell.status | escape }}"');
-    expect(templateContent).toContain('data-variable-name="{{ cell.name | escape }}"');
-    expect(templateContent).toContain('status-pill {{ cell.status | escape }}');
-    expect(templateContent).toContain('data-open-detail');
-    expect(templateContent).toContain('data-detail-drawer');
-    expect(templateContent).toContain('data-detail-template');
-    expect(templateContent).toContain('appendVariableDetails(trigger);');
-    expect(templateContent).not.toContain('{% for variable in cell.variables %}');
-  });
-
-  it('writeOutput with HTML includes report summary values', async () => {
-    const realFs = await vi.importActual<typeof import('fs')>('fs');
-    const templatePath = path.resolve(__dirname, '../../src/tableOutput.html');
-    const templateContent = realFs.readFileSync(templatePath, 'utf-8');
-    vi.mocked(fsPromises.readFile).mockResolvedValue(templateContent);
-
-    const eval_ = new Eval({ description: 'HTML facelift report' });
-    await eval_.addPrompts([{ raw: 'Prompt', label: 'Prompt', provider: 'provider' }]);
-    eval_.setVars(['input']);
-
-    await eval_.addResult({
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'provider' },
-      prompt: { raw: 'Prompt', label: 'Prompt' },
-      response: { output: 'Passing output' },
-      vars: { input: 'one' },
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: { vars: { input: 'one' }, description: 'Passing <test> description' },
-      promptId: 'prompt',
-      gradingResult: {
-        pass: true,
-        score: 1,
-        reason: 'Passing reason',
-      },
-    });
-    await eval_.addResult({
-      success: false,
-      failureReason: ResultFailureReason.ASSERT,
-      score: 0,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'provider' },
-      prompt: { raw: 'Prompt', label: 'Prompt' },
-      response: { output: 'Failing output' },
-      vars: { input: 'two' },
-      promptIdx: 0,
-      testIdx: 1,
-      testCase: { vars: { input: 'two' } },
-      promptId: 'prompt',
-      gradingResult: {
-        pass: false,
-        score: 0,
-        reason: 'Failing reason',
-      },
-    });
-
-    await writeOutput('output.html', eval_, null);
-
-    const html = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-    expect(html).toContain('HTML facelift report');
-    expect(html).toContain('<p class="metric-label">Total Results</p>');
-    expect(html).toContain('<p class="metric-value">2</p>');
-    expect(html).toContain('50.0%');
-    expect(html).toContain('>PASS<');
-    expect(html).toContain('>FAIL<');
-    expect(html).toContain('Score 1.00');
-    expect(html).toContain('Score 0.00');
-    expect(html).toContain('Passing output');
-    expect(html).toContain('Failing output');
-    expect(html).toContain('Passing &lt;test&gt; description');
-    expect(html).not.toContain('Passing <test> description');
-    expect(html).toContain('Passing reason');
-    expect(html).toContain('Failing reason');
-    expect(html).toContain('View detail');
-    expect(html).toContain('Result detail - row 1, prompt 1');
-    expect(html).toContain('Prompt');
-    expect(html).toContain('Variables');
-    expect(html).toContain('data-report-search');
-    expect(html).toContain('No rows match the current search and status filters.');
-  });
-
-  it('writeOutput with HTML classifies non-error failures as failures', async () => {
-    const realFs = await vi.importActual<typeof import('fs')>('fs');
-    const templatePath = path.resolve(__dirname, '../../src/tableOutput.html');
-    const templateContent = realFs.readFileSync(templatePath, 'utf-8');
-    vi.mocked(fsPromises.readFile).mockResolvedValue(templateContent);
-
-    const eval_ = new Eval({ description: 'HTML failure classification' });
-    await eval_.addPrompts([{ raw: 'Prompt', label: 'Prompt', provider: 'provider' }]);
-    eval_.setVars(['input']);
-
-    await eval_.addResult({
-      success: false,
-      failureReason: ResultFailureReason.NONE,
-      score: 0,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'provider' },
-      prompt: { raw: 'Prompt', label: 'Prompt' },
-      response: { output: '' },
-      vars: { input: 'missing-output' },
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: { vars: { input: 'missing-output' } },
-      promptId: 'prompt',
-    });
-
-    await writeOutput('output.html', eval_, null);
-
-    const html = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-    expect(html).toContain('data-status="fail"');
-    expect(html).toContain('>FAIL<');
-  });
-
-  it('writeOutput with HTML keeps visible runtime errors searchable without pre-rendering row variables per output', async () => {
-    const realFs = await vi.importActual<typeof import('fs')>('fs');
-    const templatePath = path.resolve(__dirname, '../../src/tableOutput.html');
-    const templateContent = realFs.readFileSync(templatePath, 'utf-8');
-    vi.mocked(fsPromises.readFile).mockResolvedValue(templateContent);
-
-    const eval_ = new Eval({ description: 'HTML error search' });
-    await eval_.addPrompts([{ raw: 'Prompt', label: 'Prompt', provider: 'provider' }]);
-    eval_.setVars(['input']);
-
-    await eval_.addResult({
-      success: false,
-      failureReason: ResultFailureReason.ERROR,
-      score: 0,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'provider' },
-      prompt: { raw: 'Prompt', label: 'Prompt' },
-      response: { output: 'Visible output despite failure' },
-      error: 'provider timed out',
-      vars: { input: 'shared value' },
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: { vars: { input: 'shared value' } },
-      promptId: 'prompt',
-      gradingResult: {
-        pass: false,
-        score: 0,
-        reason: 'Evaluation failed',
-      },
-    });
-
-    await writeOutput('output.html', eval_, null);
-
-    const html = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
-    expect(html).toContain(
-      'data-search="ERROR 0.00 provider timed out Evaluation failed provider timed out"',
-    );
-    expect(html).toContain('data-variable-name="input"');
-    expect(html).not.toContain('<span class="detail-variable-name">');
-    expect(html).toContain('appendVariableDetails(trigger);');
-  });
-
-  it('writes output to Google Sheets', async () => {
-    const outputPath = 'https://docs.google.com/spreadsheets/d/1234567890/edit#gid=0';
-
-    const config = { description: 'Test config' };
-    const shareableUrl = null;
-    const eval_ = new Eval(config);
-
-    await writeOutput(outputPath, eval_, shareableUrl);
-
-    expect(googleSheets.writeCsvToGoogleSheet).toHaveBeenCalledTimes(1);
-  });
-
-  it('writes Google Sheets output with provider in column headers', async () => {
-    const outputPath = 'https://docs.google.com/spreadsheets/d/1234567890/edit#gid=0';
-
-    const eval_ = new Eval({});
-    await eval_.addPrompts([{ raw: 'prompt1', label: 'First Prompt', provider: 'openai:gpt-4' }]);
-    eval_.setVars(['input']);
-
-    const result: EvaluateResult = {
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1.0,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'openai:gpt-4' },
-      prompt: { raw: 'prompt1', label: 'First Prompt' },
-      response: { output: 'Test output' },
-      vars: { input: 'test input' },
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: { vars: { input: 'test input' } },
-      promptId: 'prompt1',
-    };
-    await eval_.addResult(result);
-
-    await writeOutput(outputPath, eval_, null);
-
-    expect(googleSheets.writeCsvToGoogleSheet).toHaveBeenCalledTimes(1);
-    const rows = vi.mocked(googleSheets.writeCsvToGoogleSheet).mock.calls[0][0];
-    expect(rows.length).toBeGreaterThan(0);
-
-    const columnKeys = Object.keys(rows[0]);
-    expect(columnKeys).toContain('[openai:gpt-4] First Prompt');
-  });
-
-  it('writes Google Sheets output with multiple providers in column headers', async () => {
-    const outputPath = 'https://docs.google.com/spreadsheets/d/1234567890/edit#gid=0';
-
-    const eval_ = new Eval({});
-    await eval_.addPrompts([
-      { raw: 'prompt1', label: 'Test Prompt', provider: 'openai:gpt-4' },
-      { raw: 'prompt1', label: 'Test Prompt', provider: 'anthropic:claude-3' },
-    ]);
-    eval_.setVars(['input']);
-
-    await eval_.addResult({
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1.0,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'openai:gpt-4' },
-      prompt: { raw: 'prompt1', label: 'Test Prompt' },
-      response: { output: 'GPT-4 output' },
-      vars: { input: 'test input' },
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: { vars: { input: 'test input' } },
-      promptId: 'prompt1',
-    });
-    await eval_.addResult({
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 0.8,
-      namedScores: {},
-      latencyMs: 150,
-      provider: { id: 'anthropic:claude-3' },
-      prompt: { raw: 'prompt1', label: 'Test Prompt' },
-      response: { output: 'Claude output' },
-      vars: { input: 'test input' },
-      promptIdx: 1,
-      testIdx: 0,
-      testCase: { vars: { input: 'test input' } },
-      promptId: 'prompt1',
-    });
-
-    await writeOutput(outputPath, eval_, null);
-
-    expect(googleSheets.writeCsvToGoogleSheet).toHaveBeenCalledTimes(1);
-    const rows = vi.mocked(googleSheets.writeCsvToGoogleSheet).mock.calls[0][0];
-    expect(rows.length).toBeGreaterThan(0);
-
-    const columnKeys = Object.keys(rows[0]);
-    expect(columnKeys).toContain('[openai:gpt-4] Test Prompt');
-    expect(columnKeys).toContain('[anthropic:claude-3] Test Prompt');
-  });
+  } finally {
+    release.resolve();
+  }
+  await rejected;
+  expect(JSON.parse(read('json')).evalId).toBe(record.id);
 });
 
-describe('warnOnDegradedJsonlRecovery', () => {
-  it('warns once when a row failed to persist and a JSONL artifact is being reconciled', () => {
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const eval_ = new Eval({});
-    eval_.resultPersistenceFailed = true;
-
-    warnOnDegradedJsonlRecovery(eval_, [
-      'results.jsonl',
-      'results.JSONL',
-      'results.json',
-      'results.yaml',
-    ]);
-
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    warnSpy.mockRestore();
+it('exports CSV and JSONL rows without enumerating unrelated config properties', async () => {
+  const prompt = createCompletedPrompt('hello');
+  const config = Object.defineProperty({}, 'bad', {
+    enumerable: true,
+    get() {
+      throw new Error('unexpected config access');
+    },
   });
-
-  it('does not warn when no row failed to persist', () => {
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const eval_ = new Eval({});
-
-    warnOnDegradedJsonlRecovery(eval_, ['results.jsonl', 'results.json']);
-
-    expect(warnSpy).not.toHaveBeenCalled();
-    warnSpy.mockRestore();
-  });
-
-  it('does not warn when the persistence failure does not touch a JSONL artifact', () => {
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const eval_ = new Eval({});
-    eval_.resultPersistenceFailed = true;
-
-    warnOnDegradedJsonlRecovery(eval_, ['results.json', 'results.yaml']);
-
-    expect(warnSpy).not.toHaveBeenCalled();
-    warnSpy.mockRestore();
-  });
+  const record = new Eval(config, { prompts: [prompt] });
+  await add(record, { prompt, response: { output: 'blue' } });
+  await writeMultipleOutputs([file('csv'), file('jsonl')], record, null);
+  expect(read('csv')).toContain('blue');
+  expect(JSON.parse(read('jsonl')).response.output).toBe('blue');
 });
 
-describe('createOutputMetadata', () => {
-  it('should create metadata with all fields when evalRecord has all data', async () => {
-    const evalRecord = {
-      createdAt: new Date('2025-01-01T12:00:00.000Z').getTime(),
-      author: 'test-author',
-    } as any as Eval;
-
-    const metadata = createOutputMetadata(evalRecord);
-
-    expect(metadata).toMatchObject({
-      promptfooVersion: expect.any(String),
-      nodeVersion: expect.stringMatching(/^v\d+\.\d+\.\d+/),
-      platform: expect.any(String),
-      arch: expect.any(String),
-      exportedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
-      evaluationCreatedAt: '2025-01-01T12:00:00.000Z',
-      author: 'test-author',
-    });
+it('writes distinct Sheets columns for a shared label, preserving each score and verdict', async () => {
+  const destination = 'https://docs.google.com/spreadsheets/d/1234567890/edit#gid=2';
+  const providers = ['echo', 'azure', 'other'];
+  const prompts = providers.map((provider) =>
+    createCompletedPrompt('Template', { label: 'same', provider }),
+  );
+  const record = new Eval({}, { prompts, vars: ['input'] });
+  const vars = { input: 'compare' };
+  const common = { vars, testCase: { vars }, promptId: 'same' };
+  await add(record, {
+    ...common,
+    provider: { id: 'echo' },
+    prompt: prompts[0],
+    response: { output: 'first' },
+    namedScores: { quality: 0.678 },
+    gradingResult: { pass: true, score: 1, reason: 'matched' },
   });
-
-  it('should handle missing createdAt gracefully', async () => {
-    const evalRecord = {
-      author: 'test-author',
-    } as any as Eval;
-
-    const metadata = createOutputMetadata(evalRecord);
-
-    expect(metadata).toMatchObject({
-      promptfooVersion: expect.any(String),
-      nodeVersion: expect.stringMatching(/^v\d+\.\d+\.\d+/),
-      platform: expect.any(String),
-      arch: expect.any(String),
-      exportedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
-      evaluationCreatedAt: undefined,
-      author: 'test-author',
-    });
+  await add(record, {
+    ...common,
+    provider: { id: 'azure' },
+    prompt: prompts[1],
+    promptIdx: 1,
+    response: { output: 'second' },
+    success: false,
+    failureReason: ResultFailureReason.ASSERT,
+    score: 0,
+    gradingResult: { pass: false, score: 0, reason: 'wrong' },
   });
-
-  it('should handle missing author', async () => {
-    const evalRecord = {
-      createdAt: new Date('2025-01-01T12:00:00.000Z').getTime(),
-    } as any as Eval;
-
-    const metadata = createOutputMetadata(evalRecord);
-
-    expect(metadata).toMatchObject({
-      promptfooVersion: expect.any(String),
-      nodeVersion: expect.stringMatching(/^v\d+\.\d+\.\d+/),
-      platform: expect.any(String),
-      arch: expect.any(String),
-      exportedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
-      evaluationCreatedAt: '2025-01-01T12:00:00.000Z',
-      author: undefined,
-    });
+  await add(record, {
+    ...common,
+    provider: { id: 'other' },
+    prompt: prompts[2],
+    promptIdx: 2,
+    success: false,
+    failureReason: ResultFailureReason.ERROR,
+    score: 0,
+    error: 'timed out',
+    gradingResult: null,
   });
+  await writeOutput(destination, record, null);
+  expect(writeCsvToGoogleSheet).toHaveBeenCalledExactlyOnceWith(
+    [
+      {
+        input: 'compare',
+        '[echo] same': '[PASS] (1.00, quality: 0.68)\n\nfirst\n\nPass Reason: matched',
+        '[azure] same': '[FAIL] (0.00)\n\nsecond\n\nFail Reason: wrong',
+        '[other] same': '[ERROR] (0.00)\n\ntimed out',
+      },
+    ],
+    destination,
+  );
+});
 
-  it('should handle invalid date in createdAt', async () => {
-    const evalRecord = {
-      createdAt: 'invalid-date',
-      author: 'test-author',
-    } as any as Eval;
+it('warns once only when a failed save affects a JSONL artifact', () => {
+  const warning = vi.spyOn(logger, 'warn');
+  const record = new Eval({});
+  warnOnDegradedJsonlRecovery(record, ['out.jsonl']);
+  record.recordResultPersistenceFailure(createEvaluateResult());
+  warnOnDegradedJsonlRecovery(record, ['out.json', 'out.yaml']);
+  expect(warning).not.toHaveBeenCalled();
+  warnOnDegradedJsonlRecovery(record, ['out.json', 'first.JSONL', 'second.JSONL']);
+  expect(warning).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('failed to persist'));
+});
 
-    const metadata = createOutputMetadata(evalRecord);
-
-    // When new Date() is given invalid input, it returns "Invalid Date"
-    expect(metadata).toMatchObject({
-      promptfooVersion: expect.any(String),
-      nodeVersion: expect.stringMatching(/^v\d+\.\d+\.\d+/),
-      platform: expect.any(String),
-      arch: expect.any(String),
-      exportedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
-      evaluationCreatedAt: undefined,
-      author: 'test-author',
-    });
-  });
-
-  it('should create consistent exportedAt timestamps', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2025-01-15T10:30:00.000Z'));
-
-    const evalRecord = {} as any as Eval;
-    const metadata = createOutputMetadata(evalRecord);
-
-    expect(metadata.exportedAt).toBe('2025-01-15T10:30:00.000Z');
-
+it('stamps export time and tolerates invalid evaluation dates and an absent author', () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
     vi.useRealTimers();
   });
+  vi.setSystemTime(new Date('2025-01-15T10:30:00.000Z'));
+  const record = new Eval({});
+  record.createdAt = Number.MAX_VALUE;
+  expect(createOutputMetadata(record)).toMatchObject({
+    exportedAt: '2025-01-15T10:30:00.000Z',
+    arch: process.arch,
+    author: undefined,
+    evaluationCreatedAt: undefined,
+  });
+});
+
+it('preserves an unreadable original while recovering healthy and redirected JSONL', async () => {
+  const stale = createEvaluateResult({
+    success: false,
+    error: 'stale',
+    failureReason: ResultFailureReason.ERROR,
+  });
+  const retry = createEvaluateResult({ response: { output: 'fresh retry' } });
+  const streamed = createEvaluateResult({ testIdx: 1, response: { output: 'streamed only' } });
+  const blocked = file('blocked.jsonl');
+  const healthy = file('healthy.jsonl');
+  const redirected = file('redirected.jsonl');
+  const record = new Eval({ outputPath: [blocked, healthy] });
+  await record.addResult(stale);
+  record.recordResultPersistenceFailure(retry);
+  fs.writeFileSync(blocked, 'preserve');
+  fs.writeFileSync(healthy, [stale, retry, streamed].map((row) => JSON.stringify(row)).join('\n'));
+  const error = new Error('EACCES');
+  const original = fs.promises.readFile;
+  const reads: string[] = [];
+  const reader = vi.spyOn(fs.promises, 'readFile').mockImplementation((filename, options) => {
+    reads.push(String(filename));
+    return filename === blocked ? Promise.reject(error) : original(filename, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const alias = dir + path.sep + '.' + path.sep + path.basename(blocked);
+    await expect(
+      writeMultipleOutputs([alias, healthy, redirected], record, null),
+    ).rejects.toMatchObject({ errors: [error] });
+    expect(reads).toEqual([blocked, healthy]);
+  } finally {
+    reader.mockRestore();
+    syncBuiltinESMExports();
+  }
+  expect(read('blocked.jsonl')).toBe('preserve');
+  expect(read('healthy.jsonl')).toBe(read('redirected.jsonl'));
+  expect(
+    read('healthy.jsonl')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line)),
+  ).toMatchObject([
+    { testIdx: 0, success: true, response: { output: 'fresh retry' } },
+    { testIdx: 1, response: { output: 'streamed only' } },
+  ]);
 });

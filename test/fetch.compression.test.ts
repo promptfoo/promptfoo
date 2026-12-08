@@ -1,272 +1,211 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, type RequestListener, type Server } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
+import path from 'node:path';
+import { buffer } from 'node:stream/consumers';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import cliState from '../src/cliState';
+import logger from '../src/logger';
 import { HttpProvider } from '../src/providers/http';
 import { clearAgentCache, fetchWithProxy } from '../src/util/fetch/index';
+import identity from './fixtures/package-artifact/jks-test-identity.json';
+import { configDirectory, listen } from './providers/http/receiver';
 import { mockProcessEnv, PROXY_ENV_KEYS } from './util/utils';
 
-type SupportedEncoding = 'br' | 'deflate' | 'gzip';
-type SupportedStatus = 200 | 500;
+const payload = { message: 'compressed response '.repeat(24) };
+const json = Buffer.from(JSON.stringify(payload));
+const gzip = gzipSync(json);
 
-const payload = {
-  ok: true,
-  message: 'compressed response '.repeat(24),
-};
+beforeEach(() => mockProcessEnv({}, { clearPrefixes: PROXY_ENV_KEYS }));
 
-function compress(encoding: SupportedEncoding, raw: Buffer): Buffer {
-  switch (encoding) {
-    case 'br':
-      return brotliCompressSync(raw);
-    case 'deflate':
-      return deflateSync(raw);
-    case 'gzip':
-      return gzipSync(raw);
-  }
-}
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  clearAgentCache();
+});
 
-let restoreProxyEnv = () => {};
-let server: Server | undefined;
-
-async function startServer(
-  handler: (req: IncomingMessage, res: ServerResponse) => void,
-): Promise<string> {
-  server = createServer(handler);
-  await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  if (!address || typeof address === 'string') {
-    throw new Error('Failed to bind test server');
-  }
-  return `http://127.0.0.1:${address.port}/compressed`;
-}
-
-async function startCompressedServer(
-  encoding: SupportedEncoding,
-  statusCode: SupportedStatus,
-  options: { chunked?: boolean } = {},
-): Promise<string> {
-  const body = compress(encoding, Buffer.from(JSON.stringify(payload)));
-  return startServer((_req, res) => {
-    const headers: Record<string, string> = {
-      'content-encoding': encoding,
-      'content-type': 'application/json',
-    };
-    if (!options.chunked) {
-      headers['content-length'] = String(body.length);
+function reply(body: Buffer, encoding?: string, status = 200, chunked = false): RequestListener {
+  return (_req, res) => {
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('X-Request-Id', 'receipt');
+    if (encoding) {
+      res.setHeader('Content-Encoding', encoding);
     }
-    res.writeHead(statusCode, headers);
-
-    if (options.chunked) {
-      // Force chunked transfer-encoding by emitting in two writes without content-length.
-      const mid = Math.max(1, Math.floor(body.length / 2));
-      res.write(body.subarray(0, mid));
-      res.end(body.subarray(mid));
+    if (chunked) {
+      res.write(body.subarray(0, 1));
+      res.end(body.subarray(1));
     } else {
+      res.setHeader('Content-Length', body.length);
       res.end(body);
     }
-  });
+  };
 }
 
-describe('fetchWithProxy compressed responses', () => {
-  beforeEach(() => {
-    restoreProxyEnv = mockProcessEnv(
-      Object.fromEntries(PROXY_ENV_KEYS.map((key) => [key, undefined])),
-    );
-  });
-
-  afterEach(async () => {
-    restoreProxyEnv();
-    clearAgentCache();
-
-    if (server) {
-      await new Promise<void>((resolve, reject) => {
-        server?.close((error) => (error ? reject(error) : resolve()));
-      });
-      server = undefined;
-    }
-  });
-
-  it.each([
-    ['gzip', 200],
-    ['br', 200],
-    ['deflate', 200],
-    ['gzip', 500],
-    ['br', 500],
-    ['deflate', 500],
-  ] as const)('decodes %s responses with HTTP %s', async (encoding, statusCode) => {
-    const url = await startCompressedServer(encoding, statusCode);
+it.each([
+  ['gzip', 200, false, gzip],
+  ['gzip, br', 200, false, brotliCompressSync(gzip)],
+  ['deflate', 200, true, deflateSync(json)],
+  ['br', 500, false, brotliCompressSync(json)],
+] as const)(
+  'decodes %s at HTTP %i (chunked=%s) exactly once',
+  async (encoding, status, chunked, body) => {
+    const url = await listen(createServer(reply(body, encoding, status, chunked)));
     const response = await fetchWithProxy(url);
-    const ceHeader = response.headers.get('content-encoding');
-    const text = await response.text();
-    expect(response.status).toBe(statusCode);
+    expect(response.status).toBe(status);
+    expect(response.headers.get('x-request-id')).toBe('receipt');
+    expect(await response.json()).toEqual(payload);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(response.headers.has('content-encoding')).toBe(false);
+    expect(response.headers.has('content-length')).toBe(false);
+  },
+);
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch (error) {
-      // Surface enough state when this fails on a future Node version for the
-      // monkeyPatchFetch fallback to be diagnosed.
-      const head = Buffer.from(text).subarray(0, 16).toString('hex');
-      throw new Error(
-        `JSON.parse failed for ${encoding}/${statusCode}: ${(error as Error).message}. ` +
-          `content-encoding-after-fetch=${ceHeader}, first-16-bytes=${head}, text-length=${text.length}`,
-      );
-    }
-    expect(parsed).toEqual(payload);
-  });
-
-  it.each([
-    'gzip',
-    'br',
-    'deflate',
-  ] as const)('strips Content-Encoding after decoding successful %s responses', async (encoding) => {
-    // For 2xx responses the decompress interceptor decodes the body and
-    // removes the Content-Encoding header so downstream code does not
-    // double-decode. (Non-2xx responses are decoded by Node's fetch and may
-    // retain the header — body decoding is still correct.)
-    const url = await startCompressedServer(encoding, 200);
-    const response = await fetchWithProxy(url);
-    await response.text();
-    expect(response.headers.get('content-encoding')).toBeNull();
-  });
-
-  it.each([
-    'gzip',
-    'br',
-    'deflate',
-  ] as const)('decodes chunked %s responses (no Content-Length)', async (encoding) => {
-    const url = await startCompressedServer(encoding, 200, { chunked: true });
-    const response = await fetchWithProxy(url);
-    const text = await response.text();
-
-    expect(response.status).toBe(200);
-    expect(JSON.parse(text)).toEqual(payload);
-    expect(response.headers.get('content-encoding')).toBeNull();
-  });
-
-  it('preserves Content-Length on uncompressed responses', async () => {
-    // Regression: the strip interceptor must only remove headers when the
-    // decompress interceptor actually decoded the body. A plain response keeps
-    // its Content-Length so callers (HEAD probes, response transforms) see it.
-    const body = Buffer.from(JSON.stringify(payload));
-    const url = await startServer((_req, res) => {
-      res.writeHead(200, {
-        'content-type': 'application/json',
-        'content-length': String(body.length),
-      });
-      res.end(body);
-    });
-
-    const response = await fetchWithProxy(url);
-    const text = await response.text();
-
-    expect(response.status).toBe(200);
-    expect(JSON.parse(text)).toEqual(payload);
-    expect(response.headers.get('content-length')).toBe(String(body.length));
-  });
-
-  it('preserves Content-Length on uncompressed HEAD responses', async () => {
-    // Note: HEAD responses that carry Content-Encoding take the decompress
-    // interceptor's decode path (it does not consult the request method) and
-    // fail upstream on the zero-byte body — a pre-existing undici composition
-    // limitation independent of the header strip. Only the uncompressed case
-    // is covered here.
-    const url = await startServer((_req, res) => {
-      res.writeHead(200, {
-        'content-type': 'application/octet-stream',
-        'content-length': '1048576',
-      });
-      res.end();
-    });
-
-    const response = await fetchWithProxy(url, { method: 'HEAD' });
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('content-length')).toBe('1048576');
-  });
-
-  it('passes through unsupported content-encodings with the header intact', async () => {
-    // The decompress interceptor cannot decode this encoding, so the body
-    // arrives still encoded. The Content-Encoding header must survive so the
-    // caller can tell the bytes are not plaintext.
-    const encoded = gzipSync(Buffer.from(JSON.stringify(payload)));
-    const url = await startServer((_req, res) => {
-      res.writeHead(200, {
-        'content-type': 'application/json',
-        'content-encoding': 'x-snappy',
-        'content-length': String(encoded.length),
-      });
-      res.end(encoded);
-    });
-
-    const response = await fetchWithProxy(url);
-    const buf = Buffer.from(await response.arrayBuffer());
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('content-encoding')).toBe('x-snappy');
-    expect(buf.equals(encoded)).toBe(true);
-  });
-
-  it('decodes responses when the caller passes a native Request', async () => {
-    const url = await startCompressedServer('gzip', 200);
-    const response = await fetchWithProxy(new Request(url));
-
-    expect(response.status).toBe(200);
-    expect(JSON.parse(await response.text())).toEqual(payload);
-  });
-
-  it('preserves streamed native Request bodies on the pooled dispatcher path', async () => {
-    let resolveReceived!: (value: string) => void;
-    const receivedPromise = new Promise<string>((resolve) => {
-      resolveReceived = resolve;
-    });
-
-    const url = await startServer((req, res) => {
-      const chunks: Buffer[] = [];
-      req.on('data', (chunk) => chunks.push(chunk));
-      req.on('end', () => {
-        resolveReceived(Buffer.concat(chunks).toString('utf8'));
-        const body = gzipSync(Buffer.from(JSON.stringify(payload)));
-        res.writeHead(200, {
-          'content-encoding': 'gzip',
-          'content-length': String(body.length),
-          'content-type': 'application/json',
-        });
-        res.end(body);
-      });
-    });
-
-    const response = await fetchWithProxy(
-      new Request(url, { method: 'POST', body: 'hello-streamed' }),
-    );
-
-    expect(response.status).toBe(200);
-    expect(JSON.parse(await response.text())).toEqual(payload);
-    expect(await receivedPromise).toBe('hello-streamed');
-  });
-
-  it('lets callers clear an inherited aborted signal with signal: null', async () => {
-    const url = await startCompressedServer('gzip', 200);
-    const controller = new AbortController();
-    controller.abort();
-
-    const response = await fetchWithProxy(new Request(url, { signal: controller.signal }), {
-      signal: null,
-    });
-
-    expect(response.status).toBe(200);
-    expect(JSON.parse(await response.text())).toEqual(payload);
-  });
-
-  it('decodes HttpProvider responses when TLS config supplies the dispatcher', async () => {
-    const url = await startCompressedServer('gzip', 200);
-    const provider = new HttpProvider(url, {
-      config: {
-        method: 'GET',
-        tls: { rejectUnauthorized: false },
-      },
-    });
-
-    await expect(provider.callApi('unused')).resolves.toMatchObject({ output: payload });
+it('rejects responses that expand past 64 MiB', async () => {
+  const oversized = gzipSync(Buffer.alloc(64 * 1024 * 1024 + 1));
+  const url = await listen(createServer(reply(oversized, 'gzip')));
+  await expect(
+    fetchWithProxy(url).then((response) => response.arrayBuffer()),
+  ).rejects.toMatchObject({
+    cause: { code: 'UND_ERR_RES_EXCEEDED_MAX_SIZE' },
   });
 });
+
+it.each(['GET', 'HEAD'])('preserves the uncompressed length on %s', async (method) => {
+  const url = await listen(createServer(reply(json)));
+  const response = await fetchWithProxy(url, { method });
+  expect(response.headers.get('content-length')).toBe(String(json.length));
+  expect(await response.text()).toBe(method === 'HEAD' ? '' : json.toString());
+});
+
+it('returns original bytes, encoding and length when decoding is unsupported', async () => {
+  const url = await listen(createServer(reply(gzip, 'x-snappy')));
+  const response = await fetchWithProxy(url);
+  expect(response.headers.get('content-encoding')).toBe('x-snappy');
+  expect(response.headers.get('content-length')).toBe(String(gzip.length));
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(gzip);
+});
+
+it('sends the native POST Request body when signal: null clears an inherited abort', async () => {
+  const url = await listen(
+    createServer(async (req, res) => {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.end(gzipSync(await buffer(req)));
+    }),
+  );
+  const request = new Request(url, {
+    method: 'POST',
+    body: 'hello-streamed',
+    signal: AbortSignal.abort(),
+  });
+  const response = await fetchWithProxy(request, { signal: null });
+  expect(await response.text()).toBe('hello-streamed');
+});
+
+const { cert, key } = identity;
+const secure = (name: string) => createSecureServer({ cert, key }, reply(Buffer.from(name)));
+
+it('decodes gzip and strips compressed headers through the HTTP provider TLS dispatcher', async () => {
+  const url = await listen(createSecureServer({ cert, key }, reply(gzip, 'gzip')), 'https');
+  const provider = new HttpProvider(url, {
+    config: { method: 'GET', tls: { ca: cert }, maxRetries: 0 },
+  });
+  const result = await provider.callApi('unused');
+
+  expect(result.output).toEqual(payload);
+  expect(result.metadata).toHaveProperty('http.headers.x-request-id', 'receipt');
+  expect(result.metadata).not.toHaveProperty('http.headers.content-encoding');
+  expect(result.metadata).not.toHaveProperty('http.headers.content-length');
+});
+
+async function tunnel(target: Server, encrypted = false) {
+  const authorizations: (string | undefined)[] = [];
+  const proxy = encrypted ? createSecureServer({ cert, key }) : createServer();
+  proxy.on('connect', (req, socket) => {
+    authorizations.push(req.headers['proxy-authorization']);
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    target.emit('connection', socket);
+  });
+  const url = await listen(proxy, encrypted ? 'https' : 'http');
+  return { url: encrypted ? url.replace('127.0.0.1', 'localhost') : url, authorizations };
+}
+
+it('selects the proxy per request using its scheme and NO_PROXY', async () => {
+  const direct = new URL(await listen(secure('direct'), 'https'));
+  direct.username = 'user';
+  direct.password = 'pass';
+  const http = await tunnel(createServer(reply(gzip, 'gzip')));
+  const https = await tunnel(secure('https proxy'));
+  const fallback = await tunnel(secure('fallback'));
+  const auth = new URL(http.url);
+  auth.username = 'proxy-user';
+  auth.password = 'proxy-secret';
+  vi.stubEnv('NO_PROXY', 'dev.invalid,*.0.0.1');
+  vi.stubEnv('http_proxy', auth.href);
+  vi.stubEnv('HTTPS_PROXY', https.url);
+  vi.stubEnv('ALL_PROXY', fallback.url);
+  vi.stubEnv('PROMPTFOO_INSECURE_SSL', 'true');
+  const debug = vi.spyOn(logger, 'debug');
+
+  expect(await (await fetchWithProxy(direct.href)).text()).toBe('direct');
+  const url = 'http://127.0.0.2/compressed';
+  const response = await fetchWithProxy(new Request(url));
+  expect(await response.json()).toEqual(payload);
+  expect(response.headers.has('content-encoding')).toBe(false);
+  expect(http.authorizations).toEqual([
+    'Basic ' + Buffer.from('proxy-user:proxy-secret').toString('base64'),
+  ]);
+  const logs = JSON.stringify(debug.mock.calls);
+  expect(logs).toContain(auth.host);
+  expect(logs).not.toContain('proxy-user');
+  expect(logs).not.toContain('proxy-secret');
+  const provider = new HttpProvider(url, { config: { method: 'GET', maxRetries: 0 } });
+  await expect(provider.callApi('unused')).resolves.toMatchObject({ output: payload });
+
+  const upstream = 'https://localhost/';
+  expect(await (await fetchWithProxy(upstream)).text()).toBe('https proxy');
+  vi.stubEnv('HTTPS_PROXY', undefined);
+  const response2 = await fetchWithProxy(new URL(upstream) as unknown as RequestInfo);
+  expect(await response2.text()).toBe('fallback');
+});
+
+it.each(['relative CA', 'absolute CA', 'verification disabled'])(
+  'reaches a TLS origin through a TLS proxy with %s',
+  async (mode) => {
+    const { url } = await tunnel(secure('origin'), true);
+    const dir = configDirectory({ 'root.pem': cert });
+    vi.stubEnv('HTTPS_PROXY', url);
+    vi.stubEnv('PROMPTFOO_INSECURE_SSL', mode === 'verification disabled' ? 'true' : 'false');
+    vi.stubEnv(
+      'PROMPTFOO_CA_CERT_PATH',
+      mode === 'verification disabled'
+        ? undefined
+        : mode === 'relative CA'
+          ? 'root.pem'
+          : path.join(dir, 'root.pem'),
+    );
+    const response = await cliState.withBasePath(mode === 'relative CA' ? dir : undefined, () =>
+      fetchWithProxy('https://localhost/'),
+    );
+    expect(await response.text()).toBe('origin');
+  },
+);
+
+it.each([true, false])(
+  'rejects an untrusted certificate with a missing CA (TLS proxy=%s)',
+  async (encrypted) => {
+    const { url, authorizations } = await tunnel(secure('origin'), encrypted);
+    const dir = configDirectory({});
+    const missing = path.join(dir, 'missing.pem');
+    vi.stubEnv('HTTPS_PROXY', url);
+    vi.stubEnv('PROMPTFOO_INSECURE_SSL', 'false');
+    vi.stubEnv('PROMPTFOO_CA_CERT_PATH', missing);
+    const warn = vi.spyOn(logger, 'warn');
+    await expect(
+      cliState.withBasePath(dir, () => fetchWithProxy('https://localhost/')),
+    ).rejects.toThrow('fetch failed');
+    expect(authorizations).toHaveLength(encrypted ? 0 : 1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(missing));
+  },
+);

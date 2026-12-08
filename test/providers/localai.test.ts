@@ -1,119 +1,71 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { aroundEach, describe, expect, it } from 'vitest';
+import { loadApiProvider } from '../../src/providers';
 import { LocalAiChatProvider, LocalAiCompletionProvider } from '../../src/providers/localai';
+import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 
-vi.mock('../../src/cache', () => ({
-  fetchWithCache: vi.fn(),
-}));
+const http = mockHttp('LOCALAI_');
+const request = () => http.mock.lastCall![0];
+const host = 'http://localhost:1234/v1';
+const model = 'served-model:q4:latest';
+const messages = [{ role: 'user', content: 'hi' }];
+const chat = { message: { content: 'answer' } };
 
-import { fetchWithCache } from '../../src/cache';
+aroundEach(withCompletedCache);
+async function load(prefix: string, temperature?: number, scoped?: string) {
+  const provider = await loadApiProvider('localai:' + prefix + model, {
+    options: {
+      id: 'custom-local-id',
+      config: { temperature },
+      env: { LOCALAI_BASE_URL: host, LOCALAI_TEMPERATURE: scoped },
+    },
+  });
+  expect(provider.id()).toBe('custom-local-id');
+  return provider;
+}
 
-describe('LocalAI temperature handling', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
+describe.each([
+  ['chat:', 'chat/completions', { messages }, chat, LocalAiChatProvider],
+  ['completion:', 'completions', { prompt: 'hi' }, { text: 'answer' }, LocalAiCompletionProvider],
+] as const)('LocalAI %s', (prefix, endpoint, prompt, choice, Provider) => {
+  it('routes the full model name and favors explicit zero over a scoped temperature', async () => {
+    http.mockResolvedValueOnce(Response.json({ choices: [choice] }));
+    const provider = await load(prefix, 0, '0.9');
+    expect((await provider.callApi('hi')).output).toBe('answer');
+    expect(request().url).toBe(host + '/' + endpoint);
+    expect(await request().json()).toEqual({ model, ...prompt, temperature: 0 });
   });
 
-  it('should send temperature: 0 to the API when explicitly configured (chat)', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { choices: [{ message: { content: 'Test output' } }] },
-    } as any);
-
-    const provider = new LocalAiChatProvider('test-model', {
-      config: { temperature: 0 },
-    });
-
-    await provider.callApi('Test prompt');
-
-    const callBody = JSON.parse(
-      (vi.mocked(fetchWithCache).mock.calls[0][1] as RequestInit).body as string,
-    );
-    expect(callBody.temperature).toBe(0);
-  });
-
-  it('should send temperature: 0 to the API when explicitly configured (completion)', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { choices: [{ text: 'Test output' }] },
-    } as any);
-
-    const provider = new LocalAiCompletionProvider('test-model', {
-      config: { temperature: 0 },
-    });
-
-    await provider.callApi('Test prompt');
-
-    const callBody = JSON.parse(
-      (vi.mocked(fetchWithCache).mock.calls[0][1] as RequestInit).body as string,
-    );
-    expect(callBody.temperature).toBe(0);
-  });
-
-  it('should use provider-scoped env temperature when config temperature is not set (chat)', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { choices: [{ message: { content: 'Test output' } }] },
-    } as any);
-
-    const provider = new LocalAiChatProvider('test-model', {
-      config: {},
-      env: { LOCALAI_TEMPERATURE: '0.42' },
-    });
-
-    await provider.callApi('Test prompt');
-
-    const callBody = JSON.parse(
-      (vi.mocked(fetchWithCache).mock.calls[0][1] as RequestInit).body as string,
-    );
-    expect(callBody.temperature).toBe(0.42);
-  });
-
-  it('should use provider-scoped env temperature: 0 when config temperature is not set (chat)', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { choices: [{ message: { content: 'Test output' } }] },
-    } as any);
-
-    const provider = new LocalAiChatProvider('test-model', {
-      config: {},
-      env: { LOCALAI_TEMPERATURE: '0' },
-    });
-
-    await provider.callApi('Test prompt');
-
-    const callBody = JSON.parse(
-      (vi.mocked(fetchWithCache).mock.calls[0][1] as RequestInit).body as string,
-    );
-    expect(callBody.temperature).toBe(0);
-  });
-
-  it('should prefer config temperature over provider-scoped env', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { choices: [{ message: { content: 'Test output' } }] },
-    } as any);
-
-    const provider = new LocalAiChatProvider('test-model', {
-      config: { temperature: 0.1 },
-      env: { LOCALAI_TEMPERATURE: '0.9' },
-    });
-
-    await provider.callApi('Test prompt');
-
-    const callBody = JSON.parse(
-      (vi.mocked(fetchWithCache).mock.calls[0][1] as RequestInit).body as string,
-    );
-    expect(callBody.temperature).toBe(0.1);
-  });
-
-  it('should fall back to 0.7 when temperature is not configured', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { choices: [{ message: { content: 'Test output' } }] },
-    } as any);
-
-    const provider = new LocalAiChatProvider('test-model', {
-      config: {},
-    });
-
-    await provider.callApi('Test prompt');
-
-    const callBody = JSON.parse(
-      (vi.mocked(fetchWithCache).mock.calls[0][1] as RequestInit).body as string,
-    );
-    expect(callBody.temperature).toBe(0.7);
-  });
+  it.each([{ choices: [] }, null])(
+    'returns a malformed-response diagnostic for %j',
+    async (data) => {
+      http.mockResolvedValueOnce(Response.json(data));
+      const result = await new Provider(model).callApi('hi');
+      expect(request().url).toBe('http://localhost:8080/v1/' + endpoint);
+      expect(result.error).toContain('Malformed response data');
+    },
+  );
 });
+
+it.each([
+  ['0.42', 0.42],
+  ['0', 0],
+  [undefined, 0.7],
+] as const)('defaults to chat with scoped LOCALAI_TEMPERATURE=%s', async (value, temperature) => {
+  http.mockResolvedValueOnce(Response.json({ choices: [chat] }));
+  const provider = await load('', undefined, value);
+  expect((await provider.callApi('hi')).output).toBe('answer');
+  expect(request().url).toBe(host + '/chat/completions');
+  expect(await request().json()).toEqual({ model, messages, temperature });
+});
+
+it.each(['embedding:', 'embeddings:'])(
+  'routes %s to the scoped vector endpoint',
+  async (prefix) => {
+    http.mockResolvedValueOnce(Response.json({ data: [{ embedding: [0.1, 0.2] }] }));
+    const provider = await load(prefix);
+    expect(await provider.callEmbeddingApi!('hi')).toEqual({ embedding: [0.1, 0.2] });
+    expect(request().url).toBe(host + '/embeddings');
+    expect(await request().json()).toEqual({ model, input: 'hi' });
+  },
+);

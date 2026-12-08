@@ -1,274 +1,362 @@
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import cliState from '../../src/cliState';
 import {
   closeDb,
-  DrizzleLogWriter,
+  closeDbIfOpen,
   getDb,
   getDbPath,
   getDbSignalPath,
   isDbOpen,
 } from '../../src/database/index';
-import { getEnvBool } from '../../src/envars';
 import logger from '../../src/logger';
-import { getConfigDirectoryPath } from '../../src/util/config/manage';
+import { setConfigDirectoryPath } from '../../src/util/config/manage';
+import { createDeferred, createTempDir, mockProcessEnv } from '../util/utils';
 
-vi.mock('../../src/envars');
-vi.mock('../../src/logger');
-vi.mock('../../src/util/config/manage');
+vi.mock('os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('os')>();
+  return { ...actual, homedir: vi.fn(actual.homedir) };
+});
 
-describe('database', () => {
-  let tempConfigDir: string;
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  return { ...actual, statSync: vi.fn(actual.statSync) };
+});
 
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    vi.mocked(getConfigDirectoryPath).mockReset();
-    vi.mocked(getEnvBool).mockReset();
-    await closeDb();
-    tempConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-db-index-'));
-    vi.mocked(getConfigDirectoryPath).mockReturnValue(tempConfigDir);
-    vi.mocked(getEnvBool).mockImplementation((key) => {
-      if (key === 'IS_TESTING') {
-        return true;
+function pathOutsideVitestWorker() {
+  const key = '__vitest_worker__';
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+  Reflect.deleteProperty(globalThis, key);
+  try {
+    return getDbPath();
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(globalThis, key, descriptor);
+    }
+  }
+}
+
+let tempConfigDir: string;
+let fakeHomeDir: string;
+let defaultConfigDir: string;
+let defaultDbPath: string;
+let aliasDbPath: string;
+const refusal = 'Refusing to open the default Promptfoo database while running tests';
+const dirLink = process.platform === 'win32' ? 'junction' : 'dir';
+beforeEach(async () => {
+  await closeDb();
+  cliState.config = undefined;
+  tempConfigDir = createTempDir();
+  setConfigDirectoryPath(tempConfigDir);
+  vi.stubEnv('IS_TESTING', 'true');
+  fakeHomeDir = path.join(tempConfigDir, 'home');
+  defaultConfigDir = path.join(fakeHomeDir, '.promptfoo');
+  defaultDbPath = path.join(defaultConfigDir, 'promptfoo.db');
+  aliasDbPath = path.join(tempConfigDir, 'promptfoo.db');
+  vi.mocked(os.homedir).mockReset().mockReturnValue(fakeHomeDir);
+});
+afterEach(async () => {
+  vi.mocked(fs.statSync).mockReset();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  await closeDb();
+  cliState.config = undefined;
+  vi.unstubAllEnvs();
+  setConfigDirectoryPath(undefined);
+  await fs.promises.rm(tempConfigDir, { recursive: true, force: true, maxRetries: 6 });
+});
+
+describe('runner detection', () => {
+  beforeEach(() => setConfigDirectoryPath(defaultConfigDir));
+  it('protects the default database before directory creation when VITEST is set', () => {
+    vi.stubEnv('VITEST', 'true');
+    cliState.config = { env: { VITEST: 'false' } };
+    expect(pathOutsideVitestWorker).toThrow(refusal);
+    expect(fs.existsSync(defaultConfigDir)).toBe(false);
+    expect(getDbSignalPath()).toBe(path.join(defaultConfigDir, 'evalLastWritten'));
+  });
+  it.each(['Vitest', 'Jest'])('detects %s even when process.env is cleared', (runner) => {
+    const restore = mockProcessEnv({}, { clear: true });
+    try {
+      if (runner === 'Jest') {
+        vi.stubGlobal(Symbol.for('jest-native-promise'), Promise);
       }
-      return false;
+      expect(runner === 'Vitest' ? getDbPath : pathOutsideVitestWorker).toThrow(refusal);
+    } finally {
+      restore();
+    }
+  });
+  it.each([undefined, '', '0', 'false'])(
+    'permits VITEST=%j with application config and generic worker markers',
+    (value) => {
+      cliState.config = { env: { VITEST: 'true' } };
+      vi.stubEnv('NODE_ENV', 'test');
+      vi.stubEnv('VITEST', value);
+      vi.stubEnv('JEST_WORKER_ID', '1');
+      expect(pathOutsideVitestWorker()).toBe(defaultDbPath);
+    },
+  );
+});
+
+describe('database path aliases', () => {
+  beforeEach(() => {
+    fs.mkdirSync(defaultConfigDir, { recursive: true });
+  });
+  it('refuses a directory alias to the default config', () => {
+    const alias = path.join(tempConfigDir, 'alias');
+    fs.symlinkSync(defaultConfigDir, alias, dirLink);
+    setConfigDirectoryPath(alias);
+    expect(getDbPath).toThrow(refusal);
+    vi.spyOn(fs.realpathSync, 'native').mockImplementation(() => {
+      throw Object.assign(new Error('ESTALE'), { code: 'ESTALE' });
     });
+    expect(getDbPath).toThrow('ESTALE');
+  });
+  it('refuses to open a missing default database via an alias, then accepts an isolated path', async () => {
+    fs.rmdirSync(defaultConfigDir);
+    const alias = path.join(tempConfigDir, 'alias');
+    fs.symlinkSync(fakeHomeDir, alias, dirLink);
+    setConfigDirectoryPath(path.join(alias, '.promptfoo'));
+    vi.stubEnv('IS_TESTING', 'false');
+    await expect(getDb()).rejects.toThrow(refusal);
+    expect(fs.existsSync(defaultDbPath)).toBe(false);
+
+    const isolated = path.join(tempConfigDir, 'isolated');
+    setConfigDirectoryPath(isolated);
+    const isolatedDbPath = path.join(isolated, 'promptfoo.db');
+    expect(getDbPath()).toBe(isolatedDbPath);
+    await runProbe(shutdownQueueProbe, 'wal-enabled', isolated);
+    expect(fs.existsSync(isolatedDbPath)).toBe(true);
+  });
+  it('refuses a hard link to the database', () => {
+    fs.writeFileSync(defaultDbPath, 'db');
+    fs.linkSync(defaultDbPath, aliasDbPath);
+    expect(getDbPath).toThrow(refusal);
+    vi.mocked(fs.statSync).mockImplementation(() => {
+      throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    });
+    expect(getDbPath).toThrow('EIO');
+  });
+  it('refuses a dangling file symlink to the default path', () => {
+    fs.symlinkSync(defaultDbPath, aliasDbPath, 'file');
+    expect(getDbPath).toThrow(refusal);
+  });
+  it('resolves a relative dangling link through a second symlink', () => {
+    const hop = path.join(tempConfigDir, 'hop');
+    fs.mkdirSync(hop);
+    const next = path.join(hop, 'promptfoo.db');
+    fs.symlinkSync(path.relative(hop, defaultDbPath), next, 'file');
+    fs.symlinkSync(path.relative(tempConfigDir, next), aliasDbPath, 'file');
+    expect(getDbPath).toThrow(refusal);
+  });
+  it('resolves dot-dot after the pivot using filesystem semantics', () => {
+    const pivotTarget = path.join(fakeHomeDir, 'subdir');
+    fs.mkdirSync(pivotTarget);
+    fs.mkdirSync(path.join(tempConfigDir, '.promptfoo'));
+    fs.symlinkSync(pivotTarget, path.join(tempConfigDir, 'pivot'), dirLink);
+    fs.symlinkSync(
+      ['pivot', '..', '.promptfoo', 'promptfoo.db'].join(path.sep),
+      aliasDbPath,
+      'file',
+    );
+
+    // Discover where the OS resolves the dangling link independently of getDbPath.
+    fs.writeFileSync(defaultDbPath, 'probe');
+    const reachesDefault = fs.existsSync(aliasDbPath);
+    fs.unlinkSync(defaultDbPath);
+    if (reachesDefault) {
+      expect(getDbPath).toThrow(refusal);
+    } else {
+      expect(getDbPath()).toBe(aliasDbPath);
+    }
   });
 
-  afterEach(async () => {
-    await closeDb();
-    fs.rmSync(tempConfigDir, { force: true, recursive: true });
-  });
+  it('respects filesystem case sensitivity for existing databases', () => {
+    const differentlyCasedConfigDir = path.join(fakeHomeDir, '.PROMPTFOO');
+    fs.writeFileSync(defaultDbPath, 'default database');
+    const isCaseInsensitive = fs.existsSync(differentlyCasedConfigDir);
+    if (!isCaseInsensitive) {
+      fs.mkdirSync(differentlyCasedConfigDir);
+      fs.writeFileSync(path.join(differentlyCasedConfigDir, 'promptfoo.db'), 'other database');
+    }
 
-  describe('getDbPath', () => {
-    it('should return path in config directory', () => {
-      const configPath = '/test/config/path';
-      vi.mocked(getConfigDirectoryPath).mockReturnValue(configPath);
+    setConfigDirectoryPath(differentlyCasedConfigDir);
 
-      expect(getDbPath()).toBe(path.resolve(configPath, 'promptfoo.db'));
-    });
-  });
-
-  describe('getDbSignalPath', () => {
-    it('should return evalLastWritten path in config directory', () => {
-      const configPath = '/test/config/path';
-      vi.mocked(getConfigDirectoryPath).mockReturnValue(configPath);
-
-      expect(getDbSignalPath()).toBe(path.resolve(configPath, 'evalLastWritten'));
-    });
-  });
-
-  describe('getDb', () => {
-    beforeEach(() => {
-      vi.mocked(getEnvBool).mockImplementation((key) => {
-        if (key === 'IS_TESTING') {
-          return true;
-        }
-        return false;
-      });
-    });
-
-    it('should return a database when testing', async () => {
-      const db = await getDb();
-      expect(db).toBeDefined();
-    });
-
-    it('should use an in-memory database when testing', async () => {
-      await getDb();
-
-      expect(fs.existsSync(getDbPath())).toBe(false);
-    });
-
-    it('should initialize database with WAL mode', async () => {
-      const db = await getDb();
-      expect(db).toBeDefined();
-    });
-
-    it('should return same instance on subsequent calls', async () => {
-      const db1 = await getDb();
-      const db2 = await getDb();
-      expect(db1).toBe(db2);
-    });
-
-    it('should serialize concurrent top-level transactions', async () => {
-      const db = await getDb();
-      await db.run('CREATE TABLE transaction_queue_test (id TEXT PRIMARY KEY)');
-
-      await Promise.all([
-        db.transaction(async (tx) => {
-          await tx.run("INSERT INTO transaction_queue_test (id) VALUES ('a')");
-        }),
-        db.transaction(async (tx) => {
-          await tx.run("INSERT INTO transaction_queue_test (id) VALUES ('b')");
-        }),
-      ]);
-
-      await expect(
-        db.all<{ id: string }>('SELECT id FROM transaction_queue_test ORDER BY id'),
-      ).resolves.toEqual([{ id: 'a' }, { id: 'b' }]);
-    });
-
-    it('should serialize plain statements with top-level transactions', async () => {
-      const db = await getDb();
-      await db.run('CREATE TABLE transaction_plain_statement_test (id TEXT PRIMARY KEY)');
-
-      let markTransactionStarted: () => void;
-      const transactionStarted = new Promise<void>((resolve) => {
-        markTransactionStarted = resolve;
-      });
-      let releaseTransaction!: () => void;
-      const transactionRelease = new Promise<void>((resolve) => {
-        releaseTransaction = resolve;
-      });
-
-      const transactionPromise = db.transaction(async (tx) => {
-        await tx.run("INSERT INTO transaction_plain_statement_test (id) VALUES ('transaction')");
-        markTransactionStarted();
-        await transactionRelease;
-      });
-
-      await transactionStarted;
-      const statementPromise = db.run(
-        "INSERT INTO transaction_plain_statement_test (id) VALUES ('statement')",
-      );
-      releaseTransaction();
-
-      await Promise.all([transactionPromise, statementPromise]);
-      await expect(
-        db.all<{ id: string }>('SELECT id FROM transaction_plain_statement_test ORDER BY id'),
-      ).resolves.toEqual([{ id: 'statement' }, { id: 'transaction' }]);
-    });
-
-    it('should reuse the active transaction for nested root transactions', async () => {
-      const db = await getDb();
-      await db.run('CREATE TABLE nested_transaction_test (id TEXT PRIMARY KEY)');
-
-      await expect(
-        Promise.race([
-          db.transaction(async (tx) => {
-            await tx.run("INSERT INTO nested_transaction_test (id) VALUES ('outer')");
-            await db.transaction(async (nestedTx) => {
-              await nestedTx.run("INSERT INTO nested_transaction_test (id) VALUES ('inner')");
-            });
-          }),
-          new Promise((_, reject) => {
-            setTimeout(() => reject(new Error('nested transaction timed out')), 1_000);
-          }),
-        ]),
-      ).resolves.toBeUndefined();
-
-      await expect(
-        db.all<{ id: string }>('SELECT id FROM nested_transaction_test ORDER BY id'),
-      ).resolves.toEqual([{ id: 'inner' }, { id: 'outer' }]);
-    });
-
-    it('does not deadlock when a transaction callback calls root db.* helpers', async () => {
-      const db = await getDb();
-      await db.run('CREATE TABLE root_call_inside_tx_test (id INTEGER PRIMARY KEY, val TEXT)');
-
-      await expect(
-        Promise.race([
-          db.transaction(async (tx) => {
-            await tx.run("INSERT INTO root_call_inside_tx_test (id, val) VALUES (1, 'in-tx')");
-            const rows = await db.all<{ value: number }>('SELECT 1 AS value');
-            expect(rows[0]?.value).toBe(1);
-          }),
-          new Promise((_, reject) => {
-            setTimeout(
-              () => reject(new Error('root db call inside transaction deadlocked')),
-              1_000,
-            );
-          }),
-        ]),
-      ).resolves.toBeUndefined();
-    });
-
-    it('should enforce foreign keys inside top-level transactions', async () => {
-      const db = await getDb();
-      await db.run('CREATE TABLE transaction_fk_parent (id TEXT PRIMARY KEY)');
-      await db.run(`
-        CREATE TABLE transaction_fk_child (
-          id TEXT PRIMARY KEY,
-          parent_id TEXT NOT NULL REFERENCES transaction_fk_parent(id)
-        )
-      `);
-
-      await expect(
-        db.transaction(async (tx) => {
-          await tx.run(
-            "INSERT INTO transaction_fk_child (id, parent_id) VALUES ('child', 'missing')",
-          );
-        }),
-      ).rejects.toThrow();
-    });
-  });
-
-  describe('DrizzleLogWriter', () => {
-    it('should log debug message when database logs enabled', () => {
-      vi.mocked(getEnvBool).mockImplementation((key) => {
-        if (key === 'PROMPTFOO_ENABLE_DATABASE_LOGS') {
-          return true;
-        }
-        return false;
-      });
-      const writer = new DrizzleLogWriter();
-      writer.write('test message');
-      expect(logger.debug).toHaveBeenCalledWith('Drizzle: test message');
-    });
-
-    it('should not log debug message when database logs disabled', () => {
-      vi.mocked(getEnvBool).mockReturnValue(false);
-      const writer = new DrizzleLogWriter();
-      writer.write('test message');
-      expect(logger.debug).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('closeDb', () => {
-    it('should close database connection and reset instances', async () => {
-      const _db = await getDb();
-      expect(isDbOpen()).toBe(true);
-      await closeDb();
-      expect(isDbOpen()).toBe(false);
-      const newDb = await getDb();
-      expect(newDb).toBeDefined();
-      expect(isDbOpen()).toBe(true);
-    });
-
-    it('should handle errors when closing database', async () => {
-      const _db = await getDb();
-      await closeDb();
-      await closeDb(); // Second close should be handled gracefully
-      expect(logger.error).not.toHaveBeenCalled();
-    });
-
-    it('should handle close errors gracefully', async () => {
-      const _db = await getDb();
-      // Force an error by closing twice
-      await closeDb();
-      await closeDb();
-      expect(logger.error).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('isDbOpen', () => {
-    it('should return false when database is not initialized', async () => {
-      await closeDb(); // Ensure clean state
-      expect(isDbOpen()).toBe(false);
-    });
-
-    it('should return true when database is open', async () => {
-      const _db = await getDb();
-      expect(isDbOpen()).toBe(true);
-    });
-
-    it('should return false after closing database', async () => {
-      const _db = await getDb();
-      expect(isDbOpen()).toBe(true);
-      await closeDb();
-      expect(isDbOpen()).toBe(false);
-    });
+    if (isCaseInsensitive) {
+      expect(getDbPath).toThrow(refusal);
+    } else {
+      expect(getDbPath()).toBe(path.join(differentlyCasedConfigDir, 'promptfoo.db'));
+    }
   });
 });
+
+it('logs SQL when enabled and excludes queries when disabled', async () => {
+  const db = await getDb();
+  const log = vi.spyOn(logger, 'debug');
+  vi.stubEnv('PROMPTFOO_ENABLE_DATABASE_LOGS', 'true');
+  await db.get('SELECT 13');
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('SELECT 13'));
+  vi.stubEnv('PROMPTFOO_ENABLE_DATABASE_LOGS', 'false');
+  await db.get('SELECT 14');
+  expect(log).not.toHaveBeenCalledWith(expect.stringContaining('SELECT 14'));
+});
+
+describe('transaction isolation', () => {
+  beforeEach(async () => {
+    await (await getDb()).run('CREATE TABLE writes (id INTEGER PRIMARY KEY)');
+  });
+  it('runs competing statements and transactions after the open transaction rolls back', async () => {
+    const db = await getDb();
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    const tx = db.transaction(async (inner) => {
+      await inner.run('INSERT INTO writes VALUES (1)');
+      started.resolve();
+      await release.promise;
+      throw new Error('rollback');
+    });
+    const failure = expect(tx).rejects.toThrow('rollback');
+    await started.promise;
+    const statement = db.run('INSERT INTO writes VALUES (2)').execute();
+    const next = db.transaction(async (inner) => {
+      await inner.run('INSERT INTO writes SELECT id + 1 FROM writes');
+    });
+    release.resolve();
+    await Promise.all([failure, statement, next]);
+    expect(await db.all('SELECT id FROM writes ORDER BY id')).toEqual([{ id: 2 }, { id: 3 }]);
+  });
+  it('makes outer writes visible inside nested root transactions', async () => {
+    const db = await getDb();
+    await db.transaction(async (tx) => {
+      await tx.run('INSERT INTO writes VALUES (1)');
+      await db.transaction(async (nested) => {
+        await nested.run('INSERT INTO writes SELECT id + 1 FROM writes');
+      });
+    });
+    expect(await db.all('SELECT id FROM writes ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
+  });
+  const rootCallError = { cause: { message: expect.stringMatching(/transaction handle/) } };
+
+  it('rejects root reads, writes and close without aborting the active transaction', async () => {
+    const db = await getDb();
+    await db.transaction(async (tx) => {
+      await tx.run('INSERT INTO writes VALUES (1)');
+      await expect(db.all('SELECT id FROM writes')).rejects.toMatchObject(rootCallError);
+      await expect(db.run('INSERT INTO writes VALUES (2)')).rejects.toMatchObject(rootCallError);
+      await expect(closeDb()).rejects.toThrow('inside a transaction');
+      await tx.run('INSERT INTO writes VALUES (3)');
+    });
+    expect(await db.all('SELECT id FROM writes ORDER BY id')).toEqual([{ id: 1 }, { id: 3 }]);
+  });
+
+  it.each(['commit', 'rollback'])(
+    'expires inherited transaction contexts after %s',
+    async (outcome) => {
+      const db = await getDb();
+      const release = createDeferred<void>();
+      let later: Promise<void> | undefined;
+      const outer = db.transaction(async (tx) => {
+        await tx.run('INSERT INTO writes VALUES (1)');
+        later = release.promise.then(async () => {
+          await db.run('INSERT INTO writes VALUES (2)');
+          await db.transaction(async (next) => {
+            await next.run('INSERT INTO writes VALUES (3)');
+          });
+        });
+        if (outcome === 'rollback') {
+          await db.run('INSERT INTO writes VALUES (4)');
+        }
+      });
+      if (outcome === 'rollback') {
+        await expect(outer).rejects.toMatchObject(rootCallError);
+      } else {
+        await outer;
+      }
+      release.resolve();
+      await later;
+      expect(await db.all('SELECT id FROM writes ORDER BY id')).toEqual(
+        outcome === 'commit' ? [{ id: 1 }, { id: 2 }, { id: 3 }] : [{ id: 2 }, { id: 3 }],
+      );
+    },
+  );
+
+  it('enforces foreign keys on the transaction connection', async () => {
+    const db = await getDb();
+    await db.run('CREATE TABLE children (parent_id INTEGER REFERENCES writes(id))');
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.run('INSERT INTO children VALUES (42)');
+      }),
+    ).rejects.toMatchObject({ cause: { message: expect.stringMatching(/foreign key/i) } });
+  });
+});
+
+it('closes once shared initialization settles and opens a fresh database on demand', async () => {
+  const pending = Promise.all([getDb(), getDb()]);
+  await closeDbIfOpen();
+  await closeDbIfOpen();
+  expect(isDbOpen()).toBe(false);
+  for (const db of await pending) {
+    await expect(db.get('SELECT 1')).rejects.toMatchObject({
+      cause: { message: expect.stringMatching(/closing|closed/i) },
+    });
+  }
+  const reopened = await getDb();
+  expect(await reopened.get('PRAGMA journal_mode')).toEqual({ journal_mode: 'memory' });
+  expect(fs.existsSync(aliasDbPath)).toBe(false);
+});
+
+// Separate processes release native statement handles before Windows removes
+// the database and let the shutdown probe exercise the real exit watchdog.
+const walCheckpointProbe = new URL('./fixtures/walCheckpointProbe.ts', import.meta.url);
+const shutdownQueueProbe = new URL('./fixtures/shutdownQueueProbe.ts', import.meta.url);
+const lockRecoveryProbe = new URL('./fixtures/lockRecoveryProbe.ts', import.meta.url);
+async function runProbe(fixture: URL, mode: string, directory = tempConfigDir) {
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ['--import', 'tsx', fileURLToPath(fixture), mode],
+    {
+      env: {
+        ...process.env,
+        IS_TESTING: 'false',
+        LOG_LEVEL: 'error',
+        PROMPTFOO_CONFIG_DIR: directory,
+        PROMPTFOO_DISABLE_WAL_MODE: mode === 'wal-disabled' ? 'true' : 'false',
+        PROMPTFOO_DISABLE_TELEMETRY: 'true',
+        PROMPTFOO_DISABLE_UPDATE_CHECK: 'true',
+      },
+    },
+  );
+  expect(stdout).toContain('database probe passed');
+}
+
+it.each(['wal-enabled', 'wal-disabled'])('drains accepted work before closing with %s', (mode) =>
+  runProbe(shutdownQueueProbe, mode, path.join(tempConfigDir, 'promptfoo-db#')),
+);
+
+it('retries a contended write and truncates the WAL after the write commits', () =>
+  runProbe(walCheckpointProbe, 'writer'));
+
+it('warns about an incomplete checkpoint and exits below the watchdog with a reader holding the WAL', () =>
+  runProbe(walCheckpointProbe, 'reader'));
+
+it.each(['wal-failure', 'wal-refused'])(
+  'preserves FULL synchronization at startup and after lock recovery with %s',
+  (mode) => runProbe(lockRecoveryProbe, mode),
+);
+
+it.each(['terminal', 'begin', 'callback', 'script'])(
+  'preserves later writes without replaying partial work after a %s lock failure',
+  (mode) => runProbe(lockRecoveryProbe, mode),
+);
+
+it.each(['reconnect-failure', 'configuration-failure'])(
+  'rejects later statements and transactions after %s',
+  (mode) => runProbe(lockRecoveryProbe, mode),
+);

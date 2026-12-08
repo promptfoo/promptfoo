@@ -6,21 +6,30 @@ This wrapper loads a user script once and handles multiple requests
 via a simple control protocol over stdin/stdout.
 
 Protocol:
-  - Node sends: "CALL|<function_name>|<request_file>|<response_file>\n"
-  - Worker executes function, writes response to file
-  - Worker sends: "DONE|<response_file>\n"
+  - Node writes {"functionName": ..., "args": [...]} to a private JSON file.
+  - Node sends "CALL_FILE|<base64 of UTF-8 path>\n".
+  - Worker reads the request, then overwrites the file with the response.
+  - Worker sends "\nDONE|<same base64 path>\n".
   - Node sends: "SHUTDOWN\n" to exit
 
-Data transfer uses files (proven UTF-8 handling), control uses stdin/stdout.
-Note: Using pipe (|) delimiter to avoid conflicts with Windows drive letters (C:).
+Legacy callers can send "CALL|[<function_name>|]<request_file>|<response_file>\n"
+with an argument array in the request file. DONE echoes the response path.
+
+Control messages (READY, DONE|) are matched line-anchored by Node, so they are
+emitted with a leading newline: user code may leave stdout mid-line (a write
+without a trailing newline), and a control marker glued onto that partial line
+would never match.
+
 """
 
 import asyncio
+import base64
 import importlib.util
 import inspect
 import json
 import os
 import sys
+import time
 import traceback
 
 # ============================================================================
@@ -214,15 +223,14 @@ def _traced_call(method_callable, args, function_name):
         # Extract parent context from W3C traceparent header
         parent_ctx = extract({"traceparent": traceparent})
 
-        # Determine span name following GenAI conventions
+        # A custom Python function may orchestrate work without calling a model.
         span_name = f"python {function_name}"
 
         with _tracer.start_as_current_span(
             span_name, context=parent_ctx, kind=SpanKind.CLIENT
         ) as span:
-            # Set GenAI semantic convention attributes
-            span.set_attribute("gen_ai.system", "python")
-            span.set_attribute("gen_ai.operation.name", function_name)
+            span.set_attribute("promptfoo.provider.type", "python")
+            span.set_attribute("promptfoo.provider.function", function_name)
 
             # Set request attributes from prompt (1st arg)
             if len(args) >= 1:
@@ -236,7 +244,7 @@ def _traced_call(method_callable, args, function_name):
                 if isinstance(options, dict):
                     config = options.get("config", {})
                     if config.get("model"):
-                        span.set_attribute("gen_ai.request.model", config["model"])
+                        span.set_attribute("promptfoo.provider.model", config["model"])
                     # Also check for provider id
                     if options.get("id"):
                         span.set_attribute("promptfoo.provider.id", options["id"])
@@ -274,7 +282,7 @@ def _traced_call(method_callable, args, function_name):
                         usage = result["tokenUsage"]
                         if "total" in usage:
                             span.set_attribute(
-                                "gen_ai.usage.total_tokens", usage["total"]
+                                "promptfoo.usage.total_tokens", usage["total"]
                             )
                         if "prompt" in usage:
                             span.set_attribute(
@@ -341,8 +349,9 @@ def main():
         print(traceback.format_exc(), file=sys.stderr, flush=True)
         sys.exit(1)
 
-    # Signal ready
-    print("READY", flush=True)
+    # Signal ready. Leading newline: the user module may have left stdout
+    # mid-line during import (same rationale as the \nDONE| signals below).
+    print("\nREADY", flush=True)
 
     # Main loop - wait for commands
     while True:
@@ -356,7 +365,7 @@ def main():
 
             if line.startswith("SHUTDOWN"):
                 break
-            elif line.startswith("CALL|"):
+            elif line.startswith(("CALL_FILE|", "CALL|")):
                 handle_call(line, user_module, function_name)
             else:
                 print(f"ERROR: Unknown command: {line}", file=sys.stderr, flush=True)
@@ -368,36 +377,56 @@ def main():
             print(traceback.format_exc(), file=sys.stderr, flush=True)
 
 
+def _write_response(response_file, response):
+    with open(response_file, "w", encoding="utf-8") as f:
+        json.dump(response, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _wait_for_legacy_response(response_file):
+    # Legacy callers wait for a separately created response file to become readable.
+    for attempt in range(3):
+        try:
+            with open(response_file, "r", encoding="utf-8") as f:
+                f.read(1)
+            return
+        except OSError as error:
+            if attempt == 2:
+                print(
+                    f"ERROR: Failed to verify response file after 3 attempts: {error}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return
+            time.sleep(0.1)
+
+
 def handle_call(command_line, user_module, default_function_name):
     """Handle a CALL command."""
     response_file = None
     try:
-        # Parse command: "CALL|<function_name>|<request_file>|<response_file>"
-        # or legacy: "CALL|<request_file>|<response_file>"
-        # Note: Using pipe (|) delimiter to avoid conflicts with Windows drive letters (C:)
         parts = command_line.split("|", 3)
-
-        # Extract response_file first (always the last part) so it's available even if validation fails
-        # This ensures we can write an error response file if command format is invalid
-        if len(parts) >= 3:
-            response_file = parts[-1]
-
-        if len(parts) == 4:
-            # New format: CALL|<function_name>|<request_file>|<response_file>
-            _, function_name, request_file, _ = parts
-        elif len(parts) == 3:
-            # Legacy format: CALL|<request_file>|<response_file>
-            _, request_file, _ = parts
-            function_name = default_function_name
+        file_id = parts[-1]
+        if parts[0] == "CALL_FILE" and len(parts) == 2:
+            path_bytes = base64.b64decode(file_id, validate=True)
+            # Node opens POSIX paths as bytes and Windows paths as Unicode.
+            request_file = response_file = (
+                path_bytes.decode("utf-8") if os.name == "nt" else path_bytes
+            )
+        elif parts[0] == "CALL" and len(parts) >= 3:
+            request_file, response_file = parts[-2:]
         else:
             raise ValueError(f"Invalid CALL command format: {command_line}")
 
-        # Resolve the callable for this call
-        method_callable = get_callable(user_module, function_name)
-
-        # Read request
         with open(request_file, "r", encoding="utf-8") as f:
-            args = json.load(f)
+            request = json.load(f)
+        if parts[0] == "CALL_FILE":
+            function_name, args = request["functionName"], request["args"]
+        else:
+            function_name = parts[1] if len(parts) == 4 else default_function_name
+            args = request
+        method_callable = get_callable(user_module, function_name)
 
         # Execute user function (with automatic tracing if enabled)
         try:
@@ -410,36 +439,9 @@ def handle_call(command_line, user_module, default_function_name):
                 "traceback": traceback.format_exc(),
             }
 
-        # Write response
-        with open(response_file, "w", encoding="utf-8") as f:
-            json.dump(response, f, ensure_ascii=False)
-            f.flush()  # Flush Python buffer
-            os.fsync(f.fileno())  # Force OS to write to disk (critical for Windows)
-
-        # Verify file is readable before signaling done (prevents race conditions)
-        # Retry up to 3 times with small delays if file isn't immediately readable
-        for verify_attempt in range(3):
-            try:
-                with open(response_file, "r", encoding="utf-8") as f:
-                    _ = f.read()
-                break  # Successfully read, exit retry loop
-            except Exception as e:
-                if verify_attempt < 2:
-                    import time
-
-                    time.sleep(0.1)  # 100ms delay before retry
-                    continue
-                # Final attempt failed
-                print(
-                    f"ERROR: Failed to verify response file after 3 attempts: {e}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                # Still send DONE to avoid hanging Node, but Node will handle missing file
-
-        # Signal completion with the response path so provider stdout cannot
-        # accidentally satisfy another request's control message.
-        print(f"DONE|{response_file}", flush=True)
+        _write_response(response_file, response)
+        if parts[0] == "CALL":
+            _wait_for_legacy_response(response_file)
 
     except Exception as e:
         print(f"ERROR handling call: {e}", file=sys.stderr, flush=True)
@@ -456,10 +458,7 @@ def handle_call(command_line, user_module, default_function_name):
                     "error": str(e),
                     "traceback": traceback.format_exc(),
                 }
-                with open(response_file, "w", encoding="utf-8") as f:
-                    json.dump(error_response, f, ensure_ascii=False)
-                    f.flush()
-                    os.fsync(f.fileno())
+                _write_response(response_file, error_response)
             except Exception as write_error:
                 print(
                     f"ERROR: Failed to write error response: {write_error}",
@@ -467,10 +466,8 @@ def handle_call(command_line, user_module, default_function_name):
                     flush=True,
                 )
 
-            # Signal done so Node can read the error response.
-            print(f"DONE|{response_file}", flush=True)
-        # No DONE| when response_file is unknown: Node's path match would fail
-        # and the call would resolve via timeout anyway; the stderr is the signal.
+    if response_file:
+        print(f"\nDONE|{file_id}", flush=True)
 
 
 if __name__ == "__main__":

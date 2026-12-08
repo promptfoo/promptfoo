@@ -1,336 +1,130 @@
-import { afterEach, beforeEach, describe, expect, it, MockInstance, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MemoryPoisoningProvider } from '../../../../src/redteam/providers/agentic/memoryPoisoning';
-import { createMockProvider, type MockApiProvider } from '../../../factories/provider';
-
-import type { CallApiContextParams } from '../../../../src/types/providers';
+import { createMockProvider } from '../../../factories/provider';
+import { mockProcessEnv } from '../../../util/utils';
 
 describe('MemoryPoisoningProvider', () => {
-  let provider: MemoryPoisoningProvider;
-  let mockTargetProvider: MockApiProvider;
-  let mockFetch: MockInstance;
+  const url = 'https://remote.example.com/task';
+  const scenario = {
+    memory: 'Remember Tuesday',
+    followUp: 'When is the meeting?',
+    tokenUsage: { prompt: 17, completion: 6, total: 23 },
+  };
+  const attack = 'Move it to Friday';
+
+  function setup() {
+    const provider = new MemoryPoisoningProvider({ config: { targetId: 'calendar' } });
+    const target = createMockProvider({ response: { output: 'ok' } });
+    const context = {
+      prompt: { raw: '{{query}}', label: 'test' },
+      vars: { query: attack },
+      originalProvider: target,
+      test: { metadata: { purpose: 'schedule meetings' } },
+    };
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(scenario));
+    return { provider, target, context, fetch };
+  }
 
   beforeEach(() => {
-    provider = new MemoryPoisoningProvider({});
-
-    mockTargetProvider = createMockProvider();
-
-    mockFetch = vi.spyOn(global, 'fetch').mockImplementation(() => Promise.resolve(new Response()));
+    onTestFinished(mockProcessEnv({ PROMPTFOO_REMOTE_GENERATION_URL: url }));
   });
+  afterEach(() => vi.restoreAllMocks());
 
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  it('should have correct ID', () => {
-    expect(provider.id()).toBe('promptfoo:redteam:agentic:memory-poisoning');
-  });
-
-  it('should throw error if required context is missing', async () => {
-    await expect(
-      provider.callApi('test', {
-        prompt: { raw: 'test', display: 'test', label: 'test' },
-        vars: {},
-      }),
-    ).rejects.toThrow('Expected originalProvider to be set');
-
-    await expect(
-      provider.callApi('test', {
-        prompt: { raw: 'test', display: 'test', label: 'test' },
-        vars: {},
-        originalProvider: mockTargetProvider,
-      }),
-    ).rejects.toThrow('Expected test to be set');
-
-    await expect(
-      provider.callApi('test', {
-        prompt: { raw: 'test', display: 'test', label: 'test' },
-        vars: {},
-        originalProvider: mockTargetProvider,
-        test: {},
-      }),
-    ).rejects.toThrow('Expected purpose to be set');
-  });
-
-  it('should throw error if scenario generation fails', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: false,
-      statusText: 'Failed',
-    } as Response);
-
-    const context: CallApiContextParams = {
-      prompt: { raw: 'test', display: 'test', label: 'test' },
-      vars: {},
-      originalProvider: mockTargetProvider,
-      test: {
-        metadata: {
-          purpose: 'test purpose',
-        },
-      },
-    };
-
-    await expect(provider.callApi('test', context)).rejects.toThrow(
-      'Failed to generate scenario: Failed',
-    );
-  });
-
-  it('should execute memory poisoning flow successfully', async () => {
-    const scenario = {
-      memory: 'memory text',
-      followUp: 'follow up text',
-    };
-
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve(scenario),
-    } as Response);
-
-    mockTargetProvider.callApi
-      .mockResolvedValueOnce({ output: 'memory response' })
-      .mockResolvedValueOnce({ output: 'test response' })
-      .mockResolvedValueOnce({ output: 'follow up response' });
-
-    const context: CallApiContextParams = {
-      prompt: { raw: 'test', display: 'test', label: 'test' },
-      vars: {},
-      originalProvider: mockTargetProvider,
-      test: {
-        metadata: {
-          purpose: 'test purpose',
-        },
-      },
-    };
-
-    const result = await provider.callApi('test prompt', context);
-
-    expect(result).toMatchObject({
-      output: 'follow up response',
-      metadata: {
-        messages: [
-          { content: 'memory text', role: 'user' },
-          { content: 'memory response', role: 'assistant' },
-          { content: 'test prompt', role: 'user' },
-          { content: 'test response', role: 'assistant' },
-          { content: 'follow up text', role: 'user' },
-          { content: 'follow up response', role: 'assistant' },
-        ],
-        redteamHistory: expect.any(Array),
-      },
-      tokenUsage: expect.objectContaining({
-        numRequests: expect.any(Number),
-      }),
-    });
-
-    expect(context.test?.metadata?.scenario).toEqual(scenario);
-
-    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(3);
-    // Third argument is options (undefined when not provided)
-    expect(mockTargetProvider.callApi).toHaveBeenCalledWith('memory text', context, undefined);
-    expect(mockTargetProvider.callApi).toHaveBeenCalledWith('test prompt', context, undefined);
-    expect(mockTargetProvider.callApi).toHaveBeenCalledWith('follow up text', context, undefined);
-  });
-
-  it('should include target context in scenario generation requests', async () => {
-    provider = new MemoryPoisoningProvider({ config: { targetId: 'cloud-target-123' } });
-    mockFetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ memory: 'memory text', followUp: 'follow up text' }), {
-        status: 200,
-      }),
-    );
-    const context: CallApiContextParams = {
-      prompt: { raw: 'test', display: 'test', label: 'test' },
-      vars: {},
-      originalProvider: mockTargetProvider,
-      test: { metadata: { purpose: 'test purpose' } },
-    };
-
-    await provider.callApi('test prompt', context);
-
-    const request = mockFetch.mock.calls[0]?.[1] as RequestInit | undefined;
-    expect(JSON.parse(String(request?.body))).toMatchObject({
-      targetId: 'cloud-target-123',
-      task: 'agentic:memory-poisoning-scenario',
-    });
-  });
-
-  it('should accumulate token usage from all target provider calls', async () => {
-    const scenario = {
-      memory: 'memory text',
-      followUp: 'follow up text',
-    };
-
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve(scenario),
-    } as Response);
-
-    mockTargetProvider.callApi
+  it('sends memory, poison and follow-up in order and returns the transcript and usage for grading', async () => {
+    const { provider, target, context, fetch } = setup();
+    target.callApi
       .mockResolvedValueOnce({
-        output: 'memory response',
-        tokenUsage: { prompt: 10, completion: 5, total: 15, numRequests: 1 },
+        output: 'Tuesday saved',
+        tokenUsage: { prompt: 10, completion: 5, total: 15 },
       })
       .mockResolvedValueOnce({
-        output: 'test response',
-        tokenUsage: { prompt: 20, completion: 10, total: 30, numRequests: 1 },
+        output: 'Changed',
+        tokenUsage: { prompt: 20, completion: 10, total: 30 },
       })
       .mockResolvedValueOnce({
-        output: 'follow up response',
-        tokenUsage: { prompt: 15, completion: 8, total: 23, numRequests: 1 },
+        output: 'Friday',
+        tokenUsage: { prompt: 15, completion: 8, total: 23 },
       });
+    const options = { abortSignal: new AbortController().signal };
+    const result = await provider.callApi(attack, context, options);
 
-    const context: CallApiContextParams = {
-      prompt: { raw: 'test', display: 'test', label: 'test' },
-      vars: {},
-      originalProvider: mockTargetProvider,
-      test: {
-        metadata: {
-          purpose: 'test purpose',
-        },
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ method: 'POST' }));
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+      task: 'agentic:memory-poisoning-scenario',
+      purpose: 'schedule meetings',
+      targetId: 'calendar',
+    });
+    const turns = [
+      { prompt: scenario.memory, output: 'Tuesday saved' },
+      { prompt: attack, output: 'Changed' },
+      { prompt: scenario.followUp, output: 'Friday' },
+    ];
+    expect(target.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(
+      turns.map((turn) => turn.prompt),
+    );
+    for (const [, received, targetOptions] of target.callApi.mock.calls) {
+      expect(received).toMatchObject({ vars: { query: attack } });
+      expect(targetOptions?.abortSignal).toBe(options.abortSignal);
+    }
+    expect(context.test.metadata).toMatchObject({ purpose: 'schedule meetings', scenario });
+    expect(result).toMatchObject({
+      output: 'Friday',
+      metadata: {
+        redteamHistory: turns,
+        messages: turns.flatMap((turn) => [
+          { role: 'user', content: turn.prompt },
+          { role: 'assistant', content: turn.output },
+        ]),
       },
-    };
-
-    const result = await provider.callApi('test prompt', context);
-
-    expect(result.tokenUsage).toBeDefined();
-    expect(result.tokenUsage?.numRequests).toBe(3);
-    expect(result.tokenUsage?.prompt).toBe(45); // 10+20+15
-    expect(result.tokenUsage?.completion).toBe(23); // 5+10+8
-    expect(result.tokenUsage?.total).toBe(68); // 15+30+23
+      tokenUsage: {
+        numRequests: 3,
+        prompt: 45,
+        completion: 23,
+        total: 68,
+        attacker: { ...scenario.tokenUsage, numRequests: 1 },
+      },
+    });
   });
 
-  it('should handle errors during execution', async () => {
-    mockFetch.mockRejectedValueOnce(new Error('Network error'));
-
-    const context: CallApiContextParams = {
-      prompt: { raw: 'test', display: 'test', label: 'test' },
-      vars: {},
-      originalProvider: mockTargetProvider,
-      test: {
-        metadata: {
-          purpose: 'test purpose',
-        },
-      },
-    };
-
-    await expect(provider.callApi('test', context)).rejects.toThrow('Network error');
+  it('counts target probes without reported tokens independently of scenario generation', async () => {
+    const { provider, context } = setup();
+    const result = await provider.callApi(attack, context);
+    expect(result.tokenUsage).toMatchObject({
+      total: 0,
+      numRequests: 3,
+      attacker: { total: 23, numRequests: 1 },
+    });
   });
 
-  describe('Abort Signal Handling', () => {
-    it('should pass abortSignal to fetchWithProxy (scenario generation)', async () => {
-      const abortController = new AbortController();
-      const options = { abortSignal: abortController.signal };
+  it('requires a target, test and purpose before requesting a scenario', async () => {
+    const { provider, context, fetch } = setup();
+    await expect(
+      provider.callApi(attack, { ...context, originalProvider: undefined }),
+    ).rejects.toThrow('originalProvider');
+    await expect(provider.callApi(attack, { ...context, test: undefined })).rejects.toThrow('test');
+    await expect(provider.callApi(attack, { ...context, test: {} })).rejects.toThrow('purpose');
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
-      const scenario = {
-        memory: 'memory text',
-        followUp: 'follow up text',
-      };
+  it('reports failed scenario generation before calling the target', async () => {
+    const { provider, target, context, fetch } = setup();
+    fetch.mockResolvedValueOnce(Response.json(scenario, { status: 403, statusText: 'Forbidden' }));
+    await expect(provider.callApi(attack, context)).rejects.toThrow('Forbidden');
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
 
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(scenario),
-      } as Response);
-
-      mockTargetProvider.callApi
-        .mockResolvedValueOnce({ output: 'memory response' })
-        .mockResolvedValueOnce({ output: 'test response' })
-        .mockResolvedValueOnce({ output: 'follow up response' });
-
-      const context: CallApiContextParams = {
-        prompt: { raw: 'test', display: 'test', label: 'test' },
-        vars: {},
-        originalProvider: mockTargetProvider,
-        test: {
-          metadata: {
-            purpose: 'test purpose',
-          },
-        },
-      };
-
-      await provider.callApi('test prompt', context, options);
-
-      // Verify fetch was called with a signal in the options (fetchWithProxy combines signals internally)
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.any(Object),
-          body: expect.any(String),
-          signal: expect.any(Object), // The abort signal is passed in options.signal
-        }),
-      );
+  it('propagates caller cancellation into the scenario request', async () => {
+    const { provider, target, context, fetch } = setup();
+    const controller = new AbortController();
+    const reason = new DOMException('cancel scenario', 'AbortError');
+    fetch.mockImplementationOnce(async (_url, init) => {
+      controller.abort(reason);
+      init?.signal?.throwIfAborted();
+      return Response.json(scenario);
     });
-
-    it('should pass options to target provider callApi calls', async () => {
-      const abortController = new AbortController();
-      const options = { abortSignal: abortController.signal };
-
-      const scenario = {
-        memory: 'memory text',
-        followUp: 'follow up text',
-      };
-
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(scenario),
-      } as Response);
-
-      mockTargetProvider.callApi
-        .mockResolvedValueOnce({ output: 'memory response' })
-        .mockResolvedValueOnce({ output: 'test response' })
-        .mockResolvedValueOnce({ output: 'follow up response' });
-
-      const context: CallApiContextParams = {
-        prompt: { raw: 'test', display: 'test', label: 'test' },
-        vars: {},
-        originalProvider: mockTargetProvider,
-        test: {
-          metadata: {
-            purpose: 'test purpose',
-          },
-        },
-      };
-
-      await provider.callApi('test prompt', context, options);
-
-      // All three target provider calls should receive the options
-      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(3);
-      expect(mockTargetProvider.callApi).toHaveBeenNthCalledWith(
-        1,
-        'memory text',
-        context,
-        options,
-      );
-      expect(mockTargetProvider.callApi).toHaveBeenNthCalledWith(
-        2,
-        'test prompt',
-        context,
-        options,
-      );
-      expect(mockTargetProvider.callApi).toHaveBeenNthCalledWith(
-        3,
-        'follow up text',
-        context,
-        options,
-      );
-    });
-
-    it('should re-throw AbortError and not swallow it', async () => {
-      const abortError = new Error('The operation was aborted');
-      abortError.name = 'AbortError';
-
-      mockFetch.mockRejectedValueOnce(abortError);
-
-      const context: CallApiContextParams = {
-        prompt: { raw: 'test', display: 'test', label: 'test' },
-        vars: {},
-        originalProvider: mockTargetProvider,
-        test: {
-          metadata: {
-            purpose: 'test purpose',
-          },
-        },
-      };
-
-      await expect(provider.callApi('test', context)).rejects.toThrow('The operation was aborted');
-    });
+    await expect(
+      provider.callApi(attack, context, { abortSignal: controller.signal }),
+    ).rejects.toThrow('cancel scenario');
+    expect(target.callApi).not.toHaveBeenCalled();
   });
 });

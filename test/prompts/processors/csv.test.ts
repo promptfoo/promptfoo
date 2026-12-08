@@ -1,242 +1,105 @@
-import fs from 'fs';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 
-import dedent from 'ts-dedent';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { processCsvPrompts } from '../../../src/prompts/processors/csv';
-import { mockProcessEnv } from '../../util/utils';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import cliState from '../../../src/cliState';
+import { generateIdFromPrompt } from '../../../src/models/prompt';
+import { readPrompts } from '../../../src/prompts';
+import { doesPromptRefMatch } from '../../../src/util/promptMatching';
+import { createTempDir, removeTempDir } from '../../util/utils';
 
-import type { Prompt } from '../../../src/types/index';
+let directory: string;
+beforeEach(() => {
+  directory = createTempDir();
+});
+afterEach(() => removeTempDir(directory));
 
-vi.mock('fs');
+function csv(content: string, descriptor = {}) {
+  writeFileSync(path.join(directory, 'rows.csv'), content);
+  return readPrompts([{ raw: 'rows.csv', ...descriptor }], directory);
+}
 
-describe('processCsvPrompts', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
+it('numbers headerless lines in file order, skipping blank lines', async () => {
+  expect(await csv('First\r\n \r\nSecond')).toEqual([
+    { raw: 'First', label: 'Prompt 1 - First' },
+    { raw: 'Second', label: 'Prompt 2 - Second' },
+  ]);
+});
+
+it('retains the descriptor identity when the header leaves just one row', async () => {
+  expect(
+    await csv('Prompt\r\nTell me about {{topic}}', { label: 'Group', id: 'original' }),
+  ).toEqual([{ raw: 'Tell me about {{topic}}', label: 'Group', id: 'original' }]);
+});
+
+it('disambiguates repeated single-column prompts under the base label', async () => {
+  expect(await csv('prompt\nSame\nSame', { label: 'Group', id: 'shared' })).toEqual([
+    { raw: 'Same', label: 'Group: Same', id: 'shared:1' },
+    { raw: 'Same', label: 'Group: Same (row 2)', id: 'shared:2' },
+  ]);
+});
+
+it('reserves explicit labels even when both the synthesized label and its first suffix collide', async () => {
+  const rows = await csv('prompt,label\nFirst,\nSecond,Group: First\nThird,Group: First (row 1)', {
+    label: 'Group',
+    id: 'shared',
   });
+  expect(rows).toEqual([
+    { raw: 'First', label: 'Group: First (row 1.2)', id: 'shared:1' },
+    { raw: 'Second', label: 'Group: First', id: 'shared:2' },
+    { raw: 'Third', label: 'Group: First (row 1)', id: 'shared:3' },
+  ]);
+  expect(rows.every((row) => doesPromptRefMatch('shared', row))).toBe(true);
+});
 
-  it('should process a single column CSV with header', async () => {
-    const csvContent = dedent`
-      prompt
-      Tell me about {{topic}}
-      Explain {{topic}} in simple terms
-      Write a poem about {{topic}}
-    `;
+it('keeps quoted delimiters and newlines intact, ignoring the BOM and missing prompts', async () => {
+  const rows = await cliState.withEnv({ PROMPTFOO_CSV_DELIMITER: ';' }, () =>
+    csv('\uFEFFprompt;label\r\n"Ask; ""who?""\r\n{{name}}";Question\r\n;Ignore\r\nEnd;'),
+  );
+  expect(rows).toEqual([
+    { raw: 'Ask; "who?"\r\n{{name}}', label: 'Question' },
+    { raw: 'End', label: 'Prompt 2 - End' },
+  ]);
+});
 
-    vi.mocked(fs.readFileSync).mockReturnValue(csvContent);
-
-    const result = await processCsvPrompts('prompts.csv', {});
-
-    expect(result).toHaveLength(3);
-    expect(result).toEqual([
-      {
-        raw: 'Tell me about {{topic}}',
-        label: 'Prompt 1 - Tell me about {{topic}}',
-      },
-      {
-        raw: 'Explain {{topic}} in simple terms',
-        label: 'Prompt 2 - Explain {{topic}} in simple terms',
-      },
-      {
-        raw: 'Write a poem about {{topic}}',
-        label: 'Prompt 3 - Write a poem about {{topic}}',
-      },
-    ]);
+it('preserves malformed delimited lines with distinct labels and IDs on fallback', async () => {
+  const rows = await csv('prompt\n"Tell me about {{topic}},"Basic Query"\n"Unclosed', {
+    label: 'Group',
+    id: 'shared',
   });
+  expect(rows).toEqual([
+    {
+      raw: '"Tell me about {{topic}},"Basic Query"',
+      label: 'Group: "Tell me about {{topic}},"Basic Query"',
+      id: 'shared:1',
+    },
+    { raw: '"Unclosed', label: 'Group: "Unclosed', id: 'shared:2' },
+  ]);
+});
 
-  it('should process a single column text file without header', async () => {
-    const csvContent = dedent`
-      Tell me about {{topic}}
-      Explain {{topic}} in simple terms
-      Write a poem about {{topic}}
-    `;
+it('honors strict quoting for an embedded quote in an unquoted field', async () => {
+  const source = 'prompt,label\nSay "hello",Greeting';
+  const read = (strict: string) =>
+    cliState.withEnv({ PROMPTFOO_CSV_STRICT: strict }, () => csv(source));
+  expect(await read('false')).toEqual([{ raw: 'Say "hello"', label: 'Greeting' }]);
+  expect((await read('true')).map((row) => row.raw)).toEqual([
+    'prompt,label',
+    'Say "hello",Greeting',
+  ]);
+});
 
-    vi.mocked(fs.readFileSync).mockReturnValue(csvContent);
-
-    const result = await processCsvPrompts('prompts.csv', {});
-
-    expect(result).toHaveLength(3);
-    expect(result).toEqual([
-      {
-        raw: 'Tell me about {{topic}}',
-        label: 'Prompt 1 - Tell me about {{topic}}',
-      },
-      {
-        raw: 'Explain {{topic}} in simple terms',
-        label: 'Prompt 2 - Explain {{topic}} in simple terms',
-      },
-      {
-        raw: 'Write a poem about {{topic}}',
-        label: 'Prompt 3 - Write a poem about {{topic}}',
-      },
-    ]);
-  });
-
-  it('should process a two column CSV with prompt and label', async () => {
-    const csvContent = dedent`
-      prompt,label
-      Tell me about {{topic}},Basic Query
-      Explain {{topic}} in simple terms,Simple Explanation
-      Write a poem about {{topic}},Poetry Generator
-    `;
-
-    vi.mocked(fs.readFileSync).mockReturnValue(csvContent);
-
-    const result = await processCsvPrompts('prompts.csv', {});
-
-    expect(result).toHaveLength(3);
-    expect(result).toEqual([
-      {
-        raw: 'Tell me about {{topic}}',
-        label: 'Basic Query',
-      },
-      {
-        raw: 'Explain {{topic}} in simple terms',
-        label: 'Simple Explanation',
-      },
-      {
-        raw: 'Write a poem about {{topic}}',
-        label: 'Poetry Generator',
-      },
-    ]);
-  });
-
-  it('should generate labels from prompt content when not provided', async () => {
-    const csvContent = dedent`
-      prompt
-      This is a very long prompt that should be truncated for the label
-    `;
-
-    vi.mocked(fs.readFileSync).mockReturnValue(csvContent);
-
-    const result = await processCsvPrompts('prompts.csv', {});
-
-    expect(result).toHaveLength(1);
-    expect(result).toEqual([
-      {
-        raw: 'This is a very long prompt that should be truncated for the label',
-        label: 'Prompt 1 - This is a very long prompt that should be truncated for the label',
-      },
-    ]);
-  });
-
-  it('should use base prompt properties if provided', async () => {
-    const csvContent = dedent`
-      prompt
-      Tell me about {{topic}}
-    `;
-
-    vi.mocked(fs.readFileSync).mockReturnValue(csvContent);
-
-    const basePrompt: Partial<Prompt> = {
-      label: 'Base Label',
-      id: 'base-id',
-    };
-
-    const result = await processCsvPrompts('prompts.csv', basePrompt);
-
-    expect(result).toHaveLength(1);
-    expect(result).toEqual([
-      {
-        raw: 'Tell me about {{topic}}',
-        label: 'Base Label',
-        id: 'base-id',
-      },
-    ]);
-  });
-
-  it('should skip rows with missing prompt values', async () => {
-    const csvContent = dedent`
-      prompt,label
-      Tell me about {{topic}},Basic Query
-
-      Write a poem about {{topic}},Poetry Generator
-    `;
-
-    vi.mocked(fs.readFileSync).mockReturnValue(csvContent);
-
-    const result = await processCsvPrompts('prompts.csv', {});
-
-    expect(result).toHaveLength(2);
-    expect(result).toEqual([
-      {
-        raw: 'Tell me about {{topic}}',
-        label: 'Basic Query',
-      },
-      {
-        raw: 'Write a poem about {{topic}}',
-        label: 'Poetry Generator',
-      },
-    ]);
-  });
-
-  it('should handle custom delimiters', async () => {
-    const csvContent = dedent`
-      prompt;label
-      Tell me about {{topic}};Basic Query
-      Explain {{topic}} in simple terms;Simple Explanation
-    `;
-
-    vi.mocked(fs.readFileSync).mockReturnValue(csvContent);
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_CSV_DELIMITER: ';' });
-    try {
-      const result = await processCsvPrompts('prompts.csv', {});
-
-      expect(result).toHaveLength(2);
-      expect(result).toEqual([
-        {
-          raw: 'Tell me about {{topic}}',
-          label: 'Basic Query',
-        },
-        {
-          raw: 'Explain {{topic}} in simple terms',
-          label: 'Simple Explanation',
-        },
-      ]);
-    } finally {
-      restoreEnv();
-    }
-  });
-
-  it('should handle empty files', async () => {
-    vi.mocked(fs.readFileSync).mockReturnValue('');
-
-    const result = await processCsvPrompts('prompts.csv', {});
-
-    expect(result).toHaveLength(0);
-  });
-
-  it('should handle malformed CSV by falling back to line-by-line processing', async () => {
-    const csvContent = dedent`
-      "prompt","label"
-      "Tell me about {{topic}},"Basic Query"
-      "Malformed line with unbalanced quotes
-      "Another line
-    `;
-
-    vi.mocked(fs.readFileSync).mockReturnValue(csvContent);
-
-    const result = await processCsvPrompts('prompts.csv', {});
-
-    expect(result).toHaveLength(4);
-    expect(result[0].raw).toBe('"prompt","label"');
-    expect(result[1].raw).toBe('"Tell me about {{topic}},"Basic Query"');
-    expect(result[2].raw).toBe('"Malformed line with unbalanced quotes');
-    expect(result[3].raw).toBe('"Another line');
-  });
-
-  it('should handle malformed CSV with a header row correctly', async () => {
-    const csvContent = dedent`
-      prompt
-      "Malformed CSV with a quote problem
-      Another prompt line
-    `;
-
-    vi.mocked(fs.readFileSync).mockReturnValue(csvContent);
-
-    const result = await processCsvPrompts('prompts.csv', {});
-
-    expect(result).toHaveLength(2);
-    expect(result[0].raw).toBe('"Malformed CSV with a quote problem');
-    expect(result[1].raw).toBe('Another prompt line');
-  });
+it('keeps identical CSV contents in separate glob files selectable by file and row', async () => {
+  for (const file of ['one.csv', 'two.csv']) {
+    writeFileSync(path.join(directory, file), 'prompt\nFirst\nSecond');
+  }
+  const config = { temperature: 0 };
+  const rows = await readPrompts([{ id: 'file://*.csv', label: 'Group', config }], directory);
+  rows.sort((left, right) => left.id!.localeCompare(right.id!));
+  expect(rows).toEqual([
+    { id: 'file://*.csv:one.csv:1', raw: 'First', label: 'Group: one.csv: First', config },
+    { id: 'file://*.csv:one.csv:2', raw: 'Second', label: 'Group: one.csv: Second', config },
+    { id: 'file://*.csv:two.csv:1', raw: 'First', label: 'Group: two.csv: First', config },
+    { id: 'file://*.csv:two.csv:2', raw: 'Second', label: 'Group: two.csv: Second', config },
+  ]);
+  expect(new Set(rows.map(generateIdFromPrompt)).size).toBe(4);
 });

@@ -1,262 +1,115 @@
-import { useVersionCheck } from '@app/hooks/useVersionCheck';
-import { mockClipboard } from '@app/tests/browserMocks';
-import { renderWithProviders } from '@app/utils/testutils';
-import { cleanup, screen, waitFor } from '@testing-library/react';
+import { mockCallApiRoutes } from '@app/tests/apiMocks';
+import {
+  mockBrowserProperty,
+  mockClipboard,
+  mockDocumentExecCommand,
+} from '@app/tests/browserMocks';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import UpdateBanner from './UpdateBanner';
+import type { useVersionCheck } from '@app/hooks/useVersionCheck';
 
-vi.mock('@app/hooks/useVersionCheck');
+vi.mock('@app/utils/api', () => ({ callApi: vi.fn() }));
 
-describe('UpdateBanner', () => {
-  const mockUseVersionCheck = vi.mocked(useVersionCheck);
+const command = 'npm install --save-dev promptfoo@2.0.0';
+type VersionInfo = NonNullable<ReturnType<typeof useVersionCheck>['versionInfo']>;
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    document.documentElement.style.removeProperty('--update-banner-height');
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    document.documentElement.style.removeProperty('--update-banner-height');
-  });
-
-  it('should render the banner with correct info when an update with a primary command is available', () => {
-    const mockVersionCheckResult: ReturnType<typeof useVersionCheck> = {
-      versionInfo: {
+function show(overrides: Partial<VersionInfo> = {}) {
+  mockCallApiRoutes([
+    {
+      path: '/version',
+      response: {
         updateAvailable: true,
         latestVersion: '2.0.0',
         currentVersion: '1.9.0',
-        updateCommands: {
-          primary: 'npm i -g promptfoo@latest',
-          alternative: null,
-        },
-        commandType: 'npm',
-        isNpx: false,
+        updateCommands: { primary: command, alternative: null },
+        ...overrides,
       },
-      loading: false,
-      error: null,
-      dismissed: false,
-      dismiss: vi.fn(),
-    };
-    mockUseVersionCheck.mockReturnValue(mockVersionCheckResult);
+    },
+  ]);
+  render(<UpdateBanner />);
+  return screen.findByRole('group', { name: 'Update available' });
+}
 
-    renderWithProviders(<UpdateBanner />);
+it('announces the version information politely and offers release notes', async () => {
+  await show();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  const status = screen.getByRole('status');
+  expect(status).toHaveAttribute('aria-live', 'polite');
+  expect(status).toHaveAttribute('aria-atomic', 'true');
+  expect(status).toHaveTextContent('Update available: v2.0.0');
+  expect(status).toHaveTextContent('(current: v1.9.0)');
+  expect(status).not.toContainElement(screen.getByRole('button', { name: 'Copy Update Command' }));
+  expect(screen.getByRole('link', { name: 'Release Notes' })).toHaveAttribute(
+    'href',
+    'https://github.com/promptfoo/promptfoo/releases/latest',
+  );
+});
 
-    expect(screen.getByText(/Update available: v2.0.0/i)).toBeInTheDocument();
-    expect(screen.getByText(/\(current: v1.9.0\)/i)).toBeInTheDocument();
-
-    const releaseNotesLink = screen.getByRole('link', { name: /Release Notes/i });
-    expect(releaseNotesLink).toBeInTheDocument();
-    expect(releaseNotesLink).toHaveAttribute(
-      'href',
-      'https://github.com/promptfoo/promptfoo/releases/latest',
-    );
-
-    const copyCommandButton = screen.getByRole('button', { name: /Copy Update Command/i });
-    expect(copyCommandButton).toBeInTheDocument();
-    expect(copyCommandButton).toHaveAttribute('title', 'npm i -g promptfoo@latest');
-  });
-
-  it('should copy the update command to the clipboard and show check icon when the copy command button is clicked', async () => {
-    const user = userEvent.setup();
-    const mockVersionCheckResult: ReturnType<typeof useVersionCheck> = {
-      versionInfo: {
-        updateAvailable: true,
-        latestVersion: '2.0.0',
-        currentVersion: '1.9.0',
-        updateCommands: {
-          primary: 'npm i -g promptfoo@latest',
-          alternative: null,
-        },
-        commandType: 'npm',
-        isNpx: false,
-      },
-      loading: false,
-      error: null,
-      dismissed: false,
-      dismiss: vi.fn(),
-    };
-    mockUseVersionCheck.mockReturnValue(mockVersionCheckResult);
-
-    const mockWriteText = vi.fn().mockResolvedValue(undefined);
-    mockClipboard({ writeText: mockWriteText as Clipboard['writeText'] });
-
-    renderWithProviders(<UpdateBanner />);
-
-    const copyCommandButton = screen.getByRole('button', { name: /Copy Update Command/i });
-
-    await user.click(copyCommandButton);
-
-    expect(mockWriteText).toHaveBeenCalledWith('npm i -g promptfoo@latest');
-
-    // After copying, the Check icon should be shown (Lucide icons have lucide-check class)
-    await waitFor(() => {
-      const checkIcon = copyCommandButton.querySelector('.lucide-check');
-      expect(checkIcon).toBeInTheDocument();
-    });
-  });
-
-  it("should make the don't remind me action clickable", async () => {
-    const user = userEvent.setup();
-    const dismiss = vi.fn();
-    const mockVersionCheckResult: ReturnType<typeof useVersionCheck> = {
-      versionInfo: {
-        updateAvailable: true,
-        latestVersion: '2.0.0',
-        currentVersion: '1.9.0',
-        updateCommands: {
-          primary: 'npm i -g promptfoo@latest',
-          alternative: null,
-        },
-        commandType: 'npm',
-        isNpx: false,
-      },
-      loading: false,
-      error: null,
-      dismissed: false,
-      dismiss,
-    };
-    mockUseVersionCheck.mockReturnValue(mockVersionCheckResult);
-
-    renderWithProviders(<UpdateBanner />);
-
-    const dismissButton = screen.getByRole('button', {
-      name: "Don't remind me of this version",
-    });
-
-    expect(dismissButton).toHaveClass('cursor-pointer');
-
-    await user.click(dismissButton);
-
-    expect(dismiss).toHaveBeenCalledTimes(1);
-  });
-
-  it('should render correctly in both dark and light modes', () => {
-    const mockVersionCheckResult: ReturnType<typeof useVersionCheck> = {
-      versionInfo: {
-        updateAvailable: true,
-        latestVersion: '2.0.0',
-        currentVersion: '1.9.0',
-        updateCommands: {
-          primary: 'npm i -g promptfoo@latest',
-          alternative: null,
-        },
-        commandType: 'npm',
-        isNpx: false,
-      },
-      loading: false,
-      error: null,
-      dismissed: false,
-      dismiss: vi.fn(),
-    };
-    mockUseVersionCheck.mockReturnValue(mockVersionCheckResult);
-
-    // Light mode
-    document.documentElement.removeAttribute('data-theme');
-    renderWithProviders(<UpdateBanner />);
-    expect(screen.getByText(/Update available: v2.0.0/i)).toBeVisible();
-
-    cleanup();
-
-    // Dark mode
-    document.documentElement.setAttribute('data-theme', 'dark');
-    renderWithProviders(<UpdateBanner />);
-    expect(screen.getByText(/Update available: v2.0.0/i)).toBeVisible();
-    document.documentElement.removeAttribute('data-theme');
-  });
-
-  it('should render the copy command button with default text when commandType is undefined', () => {
-    const mockVersionCheckResult: ReturnType<typeof useVersionCheck> = {
-      versionInfo: {
-        updateAvailable: true,
-        latestVersion: '2.0.0',
-        currentVersion: '1.9.0',
-        updateCommands: {
-          primary: 'npm i -g promptfoo@latest',
-          alternative: null,
-        },
-        commandType: undefined,
-        isNpx: false,
-      },
-      loading: false,
-      error: null,
-      dismissed: false,
-      dismiss: vi.fn(),
-    };
-    mockUseVersionCheck.mockReturnValue(mockVersionCheckResult);
-
-    renderWithProviders(<UpdateBanner />);
-
-    const copyCommandButton = screen.getByRole('button', { name: /Copy Update Command/i });
-    expect(copyCommandButton).toBeInTheDocument();
-  });
-
-  it('should render with default command text when commandType is null', () => {
-    const mockVersionCheckResult: ReturnType<typeof useVersionCheck> = {
-      versionInfo: {
-        updateAvailable: true,
-        latestVersion: '2.0.0',
-        currentVersion: '1.9.0',
-        updateCommands: {
-          primary: 'npm i -g promptfoo@latest',
-          alternative: null,
-        },
-        commandType: undefined,
-        isNpx: false,
-      },
-      loading: false,
-      error: null,
-      dismissed: false,
-      dismiss: vi.fn(),
-    };
-    mockUseVersionCheck.mockReturnValue(mockVersionCheckResult);
-
-    renderWithProviders(<UpdateBanner />);
-
-    const copyCommandButton = screen.getByRole('button', { name: /Copy Update Command/i });
-    expect(copyCommandButton).toBeInTheDocument();
-  });
-
-  it('should measure the banner when it becomes visible after loading', async () => {
-    const hiddenState: ReturnType<typeof useVersionCheck> = {
-      versionInfo: null,
-      loading: true,
-      error: null,
-      dismissed: false,
-      dismiss: vi.fn(),
-    };
-    const visibleState: ReturnType<typeof useVersionCheck> = {
-      versionInfo: {
-        updateAvailable: true,
-        latestVersion: '2.0.0',
-        currentVersion: '1.9.0',
-        updateCommands: {
-          primary: 'npm i -g promptfoo@latest',
-          alternative: null,
-        },
-        commandType: 'npm',
-        isNpx: false,
-      },
-      loading: false,
-      error: null,
-      dismissed: false,
-      dismiss: vi.fn(),
-    };
-    mockUseVersionCheck.mockReturnValue(hiddenState);
-
-    const { rerender } = renderWithProviders(<UpdateBanner />);
-
-    expect(document.documentElement.style.getPropertyValue('--update-banner-height')).toBe('');
-
-    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(48);
-    mockUseVersionCheck.mockReturnValue(visibleState);
-    rerender(<UpdateBanner />);
-
-    await waitFor(() => {
+it('sets the initial banner height when ResizeObserver is unavailable', async () => {
+  mockBrowserProperty(globalThis, 'ResizeObserver', undefined);
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(56);
+  try {
+    await show();
+    await waitFor(() =>
       expect(document.documentElement.style.getPropertyValue('--update-banner-height')).toBe(
-        '48px',
-      );
-    });
+        '56px',
+      ),
+    );
+  } finally {
+    height.mockRestore();
+  }
+});
+
+it('copies the supplied command and announces success', async () => {
+  const user = userEvent.setup();
+  await show({ commandType: 'npm' });
+  const button = screen.getByRole('button', { name: 'Copy Update Command' });
+  expect(button).toHaveAttribute('title', command);
+  expect(screen.queryByText(/copied to clipboard/i)).not.toBeInTheDocument();
+  await user.click(button);
+  expect(await navigator.clipboard.readText()).toBe(command);
+  expect(screen.getByRole('button', { name: 'Copied' })).toBeVisible();
+  expect(screen.getByText('Update command copied to clipboard')).toHaveAttribute(
+    'aria-live',
+    'polite',
+  );
+});
+
+it('offers the command for manual copy when both clipboard methods fail', async () => {
+  const user = userEvent.setup();
+  mockClipboard({ writeText: vi.fn().mockRejectedValue(new Error('Clipboard unavailable')) });
+  const execCommand = mockDocumentExecCommand().mockReturnValue(false);
+  const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await show();
+  await user.click(screen.getByRole('button', { name: 'Copy Update Command' }));
+  expect(execCommand).toHaveBeenCalledWith('copy');
+  expect(alert).toHaveBeenCalledWith('Failed to copy. Command: ' + command);
+  expect(screen.queryByRole('button', { name: 'Copied' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/copied to clipboard/i)).not.toBeInTheDocument();
+});
+
+it('tells users of derived official images to rebuild before redeployment', async () => {
+  const primary = 'docker pull ghcr.io/promptfoo/promptfoo:latest';
+  await show({ commandType: 'docker', updateCommands: { primary, alternative: null } });
+  expect(screen.getByText(/If this is a derived image/i)).toHaveTextContent(
+    /update its Promptfoo base and rebuild before redeploying/i,
+  );
+  expect(screen.getByRole('button', { name: 'Copy Docker Command' })).toHaveAttribute(
+    'title',
+    primary,
+  );
+});
+
+it('gives custom images rebuild guidance without a copy action', async () => {
+  await show({
+    commandType: 'npm',
+    updateCommands: { primary: '', alternative: null, isCustomContainer: true },
   });
+  expect(
+    screen.getByText(/Update the Promptfoo source, dependency, or parent image/i),
+  ).toHaveTextContent(/rebuild and redeploy/i);
+  expect(screen.queryByRole('button', { name: /copy/i })).not.toBeInTheDocument();
 });

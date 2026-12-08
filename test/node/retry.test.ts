@@ -1,558 +1,372 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+import { Command } from 'commander';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
-import { evaluate } from '../../src/evaluator';
-import logger from '../../src/logger';
-import Eval from '../../src/models/eval';
-import { notifyEvaluationChanged } from '../../src/models/evalMutation';
 import {
   deleteErrorResults,
   getErrorResultIds,
   recalculatePromptMetrics,
   retryCommand,
-} from '../../src/node/retry';
-import { createShareableUrl, isSharingEnabled } from '../../src/share';
+  setupRetryCommand,
+} from '../../src/commands/retry';
+import { readSignalFile, updateEvalIds } from '../../src/database/signal';
+import * as evaluator from '../../src/evaluator';
+import logger from '../../src/logger';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
+import { getTotalResultRowCount } from '../../src/models/evalPerformance';
+import EvalResult from '../../src/models/evalResult';
+import { generateIdFromPrompt } from '../../src/models/prompt';
+import { EchoProvider } from '../../src/providers/echo';
+import * as sharing from '../../src/share';
 import { ResultFailureReason } from '../../src/types/index';
-import { resolveConfigs } from '../../src/util/config/load';
-import { writeMultipleOutputs } from '../../src/util/output';
-import { shouldShareResults } from '../../src/util/sharing';
+import { setConfigDirectoryPath } from '../../src/util/config/manage';
+import { createEvaluateResult } from '../factories/eval';
+import { clearEvalTables } from '../util/evalDb';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-import type { TestSuite, UnifiedConfig } from '../../src/types/index';
+import type { Prompt, UnifiedConfig } from '../../src/types/index';
 
-const dbMocks = vi.hoisted(() => {
-  const errorRows: Array<{ id: string }> = [];
-  const affectedEvalRows: Array<{ evalId: string }> = [];
-  const errorRowsAll = vi.fn(async () => errorRows);
-  const affectedEvalRowsAll = vi.fn(async () => affectedEvalRows);
-  const deleteRun = vi.fn(async () => undefined);
-  const db = {
-    select: vi.fn(() => ({
-      from: vi.fn(() => ({
-        where: vi.fn(() => ({
-          all: errorRowsAll,
-        })),
-      })),
-    })),
-    selectDistinct: vi.fn(() => ({
-      from: vi.fn(() => ({
-        where: vi.fn(() => ({
-          all: affectedEvalRowsAll,
-        })),
-      })),
-    })),
-    delete: vi.fn(() => ({
-      where: vi.fn(() => ({
-        run: deleteRun,
-      })),
-    })),
-  };
-
-  return {
-    affectedEvalRows,
-    db,
-    deleteRun,
-    errorRows,
-  };
+const { ERROR, ASSERT, NONE } = ResultFailureReason;
+const prompt = { raw: 'Hello {{name}}', label: 'Greeting' };
+const testCase = { vars: { name: 'World' } };
+const flags = { verbose: true, share: false };
+let directory: string;
+const originalExitCode = process.exitCode;
+beforeAll(() => runDbMigrations());
+beforeEach(async () => {
+  await clearEvalTables();
+  directory = createTempDir();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  process.exitCode = originalExitCode;
+  vi.useRealTimers();
+  setConfigDirectoryPath(undefined);
+  cliState.basePath = '';
+  cliState.config = undefined;
+  cliState.selectedProviderConfigs = undefined;
+  removeTempDir(directory);
 });
 
-vi.mock('../../src/database/index', () => ({
-  getDb: vi.fn(async () => dbMocks.db),
-}));
-vi.mock('../../src/evaluator');
-vi.mock('../../src/logger');
-vi.mock('../../src/models/eval');
-vi.mock('../../src/models/evalMutation');
-vi.mock('../../src/share');
-vi.mock('../../src/util/config/load', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/util/config/load')>()),
-  resolveConfigs: vi.fn(),
-}));
-vi.mock('../../src/util/output');
-vi.mock('../../src/util/sharing');
+async function cli(id: string, ...args: string[]) {
+  const program = new Command();
+  setupRetryCommand(program);
+  await program.parseAsync(['retry', id, ...args], { from: 'user' });
+}
 
-const testSuite = {
-  prompts: [],
-  providers: [
+function override(config: Partial<UnifiedConfig>) {
+  const file = path.join(directory, 'override.json');
+  writeFileSync(file, JSON.stringify({ prompts: [prompt], tests: [testCase], ...config }));
+  return file;
+}
+
+async function create(
+  config: Partial<UnifiedConfig> = {},
+  providerFilter?: unknown,
+  prompts: Prompt[] = [prompt],
+  provider = 'echo',
+) {
+  const record = await Eval.create(
+    { providers: ['echo'], tests: [testCase], prompts, ...config },
+    prompts,
     {
-      id: () => 'echo',
-      label: 'selected-target',
-      callApi: vi.fn(),
+      runtimeOptions: { providerFilter: providerFilter as string },
+      completedPrompts: prompts.map((p) => ({ ...p, id: generateIdFromPrompt(p), provider })),
     },
-  ],
-  tests: [],
-} as unknown as TestSuite;
-
-function createEval(overrides: Partial<Eval> = {}): Eval {
-  return {
-    id: 'eval-123',
-    config: {},
-    persisted: false,
-    prompts: [],
-    addPrompts: vi.fn().mockResolvedValue(undefined),
-    fetchResultsBatched: vi.fn(async function* () {}),
-    ...overrides,
-  } as unknown as Eval;
+  );
+  return (await Eval.findById(record.id))!;
 }
 
-function mockResolvedConfig({
-  commandLineOptions,
-  config,
-  providers,
-}: {
-  commandLineOptions?: Record<string, unknown>;
-  config?: Record<string, unknown>;
-  providers?: TestSuite['providers'];
-} = {}) {
-  vi.mocked(resolveConfigs).mockResolvedValue({
-    basePath: '/workspace',
-    commandLineOptions,
-    config: (config ?? {}) as UnifiedConfig,
-    testSuite: providers ? { ...testSuite, providers } : testSuite,
-  });
-}
-
-describe('retryCommand', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    dbMocks.errorRows.splice(0);
-    dbMocks.affectedEvalRows.splice(0);
-    cliState.resume = false;
-    cliState.retryMode = false;
-    cliState.maxConcurrency = undefined;
-    vi.mocked(shouldShareResults).mockReturnValue(false);
-    vi.mocked(isSharingEnabled).mockReturnValue(false);
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-    dbMocks.errorRows.splice(0);
-    dbMocks.affectedEvalRows.splice(0);
-    cliState.resume = false;
-    cliState.retryMode = false;
-    cliState.maxConcurrency = undefined;
-  });
-
-  it('rejects a retry for an evaluation that does not exist', async () => {
-    vi.mocked(Eval.findById).mockResolvedValue(undefined);
-
-    await expect(retryCommand('missing-eval', {})).rejects.toThrow(
-      'Evaluation with ID missing-eval not found',
-    );
-
-    expect(resolveConfigs).not.toHaveBeenCalled();
-    expect(evaluate).not.toHaveBeenCalled();
-  });
-
-  it('returns the original evaluation when there are no error results', async () => {
-    const originalEval = createEval();
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-
-    await expect(retryCommand(originalEval.id, {})).resolves.toBe(originalEval);
-
-    expect(resolveConfigs).not.toHaveBeenCalled();
-    expect(evaluate).not.toHaveBeenCalled();
-  });
-
-  it('reads and deletes error result ids while notifying affected evaluations', async () => {
-    dbMocks.errorRows.push({ id: 'error-result-1' }, { id: 'error-result-2' });
-    dbMocks.affectedEvalRows.push({ evalId: 'eval-123' }, { evalId: 'eval-456' });
-
-    await expect(getErrorResultIds('eval-123')).resolves.toEqual([
-      'error-result-1',
-      'error-result-2',
-    ]);
-    await deleteErrorResults(['error-result-1', 'error-result-2']);
-
-    expect(dbMocks.deleteRun).toHaveBeenCalledTimes(1);
-    expect(notifyEvaluationChanged).toHaveBeenCalledWith('eval-123');
-    expect(notifyEvaluationChanged).toHaveBeenCalledWith('eval-456');
-  });
-
-  it('skips database work when there are no error result ids to delete', async () => {
-    await deleteErrorResults([]);
-
-    expect(dbMocks.db.selectDistinct).not.toHaveBeenCalled();
-    expect(dbMocks.db.delete).not.toHaveBeenCalled();
-  });
-
-  it('recalculates prompt metrics from batched results and persists them', async () => {
-    const prompts = [{}, {}] as any[];
-    const evalRecord = createEval({
-      persisted: true,
-      prompts,
-      fetchResultsBatched: vi.fn(async function* () {
-        yield [
-          {
-            id: 'pass-result',
-            promptIdx: 0,
-            success: true,
-            failureReason: ResultFailureReason.NONE,
-            score: 1,
-            latencyMs: 20,
-            cost: 0.25,
-            namedScores: { quality: 0.8 },
-            testCase: { vars: { topic: 'security' } },
-            response: {
-              tokenUsage: { total: 10, prompt: 6, completion: 4 },
-            },
-            gradingResult: {
-              pass: true,
-              score: 1,
-              reason: 'passed',
-              componentResults: [{ pass: true }, { pass: false }],
-              tokensUsed: { total: 3, prompt: 2, completion: 1 },
-            },
-          },
-          {
-            id: 'error-result',
-            promptIdx: 0,
-            success: false,
-            failureReason: ResultFailureReason.ERROR,
-            score: 0,
-            latencyMs: 0,
-            namedScores: {},
-          },
-          {
-            id: 'failed-result',
-            promptIdx: 1,
-            success: false,
-            failureReason: ResultFailureReason.ASSERT,
-            score: 0.5,
-            latencyMs: 5,
-            cost: 0.1,
-            namedScores: {},
-          },
-          {
-            id: 'invalid-prompt-result',
-            promptIdx: 99,
-            success: true,
-            failureReason: ResultFailureReason.NONE,
-            score: 1,
-            namedScores: {},
-          },
-        ] as any[];
-      }),
-    });
-
-    await recalculatePromptMetrics(evalRecord);
-
-    expect(prompts[0].metrics).toMatchObject({
-      score: 1,
-      testPassCount: 1,
-      testErrorCount: 1,
-      testFailCount: 0,
-      assertPassCount: 1,
-      assertFailCount: 1,
-      totalLatencyMs: 20,
+async function seed(record: Eval, reason: ResultFailureReason = ERROR, testIdx = 0, promptIdx = 0) {
+  const row = await EvalResult.createFromEvaluateResult(
+    record.id,
+    createEvaluateResult({
+      provider: { id: 'echo' },
+      prompt: record.prompts[promptIdx] ?? prompt,
+      testCase,
+      testIdx,
+      promptIdx,
+      success: reason === NONE,
       cost: 0.25,
-    });
-    expect(prompts[0].metrics.tokenUsage).toMatchObject({
-      total: 10,
-      prompt: 6,
-      completion: 4,
-      assertions: { total: 3, prompt: 2, completion: 1 },
-    });
-    expect(prompts[1].metrics).toMatchObject({
-      score: 0.5,
-      testPassCount: 0,
-      testErrorCount: 0,
-      testFailCount: 1,
-      totalLatencyMs: 5,
-      cost: 0.1,
-    });
-    expect(evalRecord.addPrompts).toHaveBeenCalledWith(prompts);
-    expect(logger.debug).toHaveBeenCalledWith(
-      'Skipping result with invalid promptIdx: 99',
-      expect.objectContaining({ resultId: 'invalid-prompt-result' }),
-    );
+      score: reason === NONE ? 1 : 0,
+      failureReason: reason,
+      response: { output: 'old output' },
+    }),
+  );
+  return row.id;
+}
+
+it('deletes selected errors across runs, notifying both and resetting the emptied column', async () => {
+  const first = await create();
+  const second = await create();
+  const deleted = await seed(first);
+  const kept = await seed(first, ERROR, 1);
+  await seed(first, NONE, 2);
+  await seed(first, ASSERT, 3);
+  const other = await seed(second);
+  await recalculatePromptMetrics(second);
+  expect(second.prompts[0].metrics).toMatchObject({ testErrorCount: 1, cost: 0.25 });
+  expect((await getErrorResultIds(first.id)).sort()).toEqual([deleted, kept].sort());
+  expect(await getTotalResultRowCount(first.id)).toBe(4);
+  expect(await getTotalResultRowCount(second.id)).toBe(1);
+  setConfigDirectoryPath(directory);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  await deleteErrorResults([]);
+  expect(await getTotalResultRowCount(first.id)).toBe(4);
+  await deleteErrorResults([deleted, other]);
+  expect(await getTotalResultRowCount(first.id)).toBe(3);
+  expect(await getTotalResultRowCount(second.id)).toBe(0);
+  expect(await getErrorResultIds(first.id)).toEqual([kept]);
+  expect(updateEvalIds(readSignalFile()).sort()).toEqual([first.id, second.id].sort());
+  await recalculatePromptMetrics(second);
+  expect((await Eval.findById(second.id))?.prompts[0].metrics).toMatchObject({
+    testErrorCount: 0,
+    cost: 0,
   });
+});
 
-  it('logs and rethrows metric recalculation and persistence failures', async () => {
-    const calculationError = new Error('batch unavailable');
-    const calculationEval = createEval({
-      prompts: [{}] as any[],
-      fetchResultsBatched: vi.fn(async function* () {
-        throw calculationError;
-      }),
-    });
-
-    await expect(recalculatePromptMetrics(calculationEval)).rejects.toThrow('batch unavailable');
-    expect(logger.error).toHaveBeenCalledWith(
-      'Error during batched metrics recalculation',
-      expect.objectContaining({ error: calculationError }),
-    );
-
-    const persistenceError = new Error('prompt save unavailable');
-    const persistenceEval = createEval({
-      persisted: true,
-      prompts: [{}] as any[],
-      addPrompts: vi.fn().mockRejectedValue(persistenceError),
-    });
-
-    await expect(recalculatePromptMetrics(persistenceEval)).rejects.toThrow(
-      'prompt save unavailable',
-    );
-    expect(logger.error).toHaveBeenCalledWith(
-      'Error saving recalculated prompt metrics',
-      expect.objectContaining({ error: persistenceError }),
-    );
-  });
-
-  it('retries from the saved config, cleans up old errors, and shares the result', async () => {
-    const originalEval = createEval({
-      config: { sharing: false } as UnifiedConfig,
-      runtimeOptions: { providerFilter: 'selected-target' },
-    });
-    const retriedEval = createEval();
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-    dbMocks.affectedEvalRows.push({ evalId: originalEval.id });
-    mockResolvedConfig({
-      commandLineOptions: { delay: 0, maxConcurrency: 4, share: true },
-      config: { sharing: true },
-    });
-    vi.mocked(evaluate).mockImplementation(async (receivedSuite, receivedEval, options) => {
-      expect(cliState.resume).toBe(true);
-      expect(cliState.retryMode).toBe(true);
-      expect(cliState.maxConcurrency).toBe(4);
-      expect(receivedSuite).toBe(testSuite);
-      expect(receivedEval).toBe(originalEval);
-      expect(options).toEqual({
-        delay: 0,
-        eventSource: 'cli',
-        maxConcurrency: 4,
-        showProgressBar: true,
-      });
-      return retriedEval;
-    });
-    vi.mocked(shouldShareResults).mockReturnValue(true);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('https://example.com/eval/eval-123');
-
-    await expect(retryCommand(originalEval.id, {})).resolves.toBe(retriedEval);
-
-    expect(resolveConfigs).toHaveBeenCalledWith(
-      { filterProviders: 'selected-target' },
-      originalEval.config,
-    );
-    expect(dbMocks.deleteRun).toHaveBeenCalledTimes(1);
-    expect(notifyEvaluationChanged).toHaveBeenCalledWith(originalEval.id);
-    expect(shouldShareResults).toHaveBeenCalledWith({
-      cliShare: undefined,
-      configShare: true,
-      configSharing: true,
-    });
-    expect(createShareableUrl).toHaveBeenCalledWith(retriedEval, { silent: false });
-    expect(cliState.resume).toBe(false);
-    expect(cliState.retryMode).toBe(false);
-    expect(cliState.maxConcurrency).toBeUndefined();
-  });
-
-  it('uses an explicit config and forces concurrency to one when delay is requested', async () => {
-    const originalEval = createEval({
-      runtimeOptions: { providerFilter: 'selected-target' },
-    });
-    const retriedEval = createEval();
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-    mockResolvedConfig({
-      commandLineOptions: { delay: 5, maxConcurrency: 2 },
-    });
-    vi.mocked(evaluate).mockImplementation(async (_suite, _eval, options) => {
-      expect(cliState.maxConcurrency).toBe(1);
-      expect(options).toEqual({
-        delay: 25,
-        eventSource: 'cli',
-        maxConcurrency: 1,
-        showProgressBar: false,
-      });
-      return retriedEval;
-    });
-
-    await expect(
-      retryCommand(originalEval.id, {
-        config: 'retry.yaml',
-        delay: 25,
-        maxConcurrency: 8,
-        verbose: true,
-      }),
-    ).resolves.toBe(retriedEval);
-
-    expect(resolveConfigs).toHaveBeenCalledWith(
-      { config: ['retry.yaml'], filterProviders: 'selected-target' },
-      {},
-    );
-    expect(logger.info).toHaveBeenCalledWith(
-      'Running at concurrency=1 because 25ms delay was requested between API calls',
-    );
-  });
-
-  it('preserves error results when an explicit config no longer matches the stored filter', async () => {
-    const originalEval = createEval({
-      runtimeOptions: { providerFilter: 'selected-target' },
-    });
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-    mockResolvedConfig({ providers: [] });
-
-    await expect(retryCommand(originalEval.id, { config: 'retry.yaml' })).rejects.toThrow(
-      'Stored provider filter "selected-target" matched no providers in the retry config "retry.yaml"',
-    );
-
-    expect(evaluate).not.toHaveBeenCalled();
-    expect(dbMocks.deleteRun).not.toHaveBeenCalled();
-  });
-
-  it('preserves error results when the stored filter cannot be applied to the config', async () => {
-    const originalEval = createEval({
-      runtimeOptions: { providerFilter: '[' },
-    });
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-
-    await expect(retryCommand(originalEval.id, { config: 'retry.yaml' })).rejects.toThrow(
-      'Could not resolve the retry config "retry.yaml" using stored provider filter "[": Invalid regular expression',
-    );
-
-    // The pattern is validated before any config resolution happens.
-    expect(resolveConfigs).not.toHaveBeenCalled();
-    expect(evaluate).not.toHaveBeenCalled();
-    expect(dbMocks.deleteRun).not.toHaveBeenCalled();
-    expect(cliState.resume).toBe(false);
-    expect(cliState.retryMode).toBe(false);
-  });
-
-  it('fails closed when the persisted provider filter is not a string', async () => {
-    const originalEval = createEval({
-      runtimeOptions: { providerFilter: ['selected-target'] as unknown as string },
-    });
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-
-    await expect(retryCommand(originalEval.id, {})).rejects.toThrow(
-      'Stored provider filter is invalid',
-    );
-
-    expect(resolveConfigs).not.toHaveBeenCalled();
-    expect(evaluate).not.toHaveBeenCalled();
-    expect(dbMocks.deleteRun).not.toHaveBeenCalled();
-  });
-
-  it('preserves error results and clears retry state when evaluation fails', async () => {
-    const originalEval = createEval();
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-    mockResolvedConfig();
-    vi.mocked(evaluate).mockRejectedValue(new Error('provider unavailable'));
-
-    await expect(retryCommand(originalEval.id, {})).rejects.toThrow('provider unavailable');
-
-    expect(dbMocks.deleteRun).not.toHaveBeenCalled();
-    expect(cliState.resume).toBe(false);
-    expect(cliState.retryMode).toBe(false);
-    expect(cliState.maxConcurrency).toBeUndefined();
-  });
-
-  it('restores JSONL output and preserves error rows when retry persistence fails', async () => {
-    const originalEval = createEval({
-      config: { outputPath: ['results.jsonl', 'results.json'] } as UnifiedConfig,
-    });
-    const retriedEval = createEval({ resultPersistenceFailed: true });
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-    mockResolvedConfig();
-    vi.mocked(evaluate).mockResolvedValue(retriedEval);
-
-    await expect(retryCommand(originalEval.id, {})).rejects.toThrow(
-      'Retry results failed to persist. Existing ERROR rows were preserved.',
-    );
-
-    expect(writeMultipleOutputs).toHaveBeenCalledWith(['results.jsonl'], retriedEval, null);
-    expect(retriedEval.resultPersistenceFailed).toBe(true);
-    expect(dbMocks.deleteRun).not.toHaveBeenCalled();
-  });
-
-  it('warns when JSONL restoration and post-retry rewriting fail', async () => {
-    const originalEval = createEval({
-      config: { outputPath: 'results.jsonl' } as UnifiedConfig,
-    });
-    const failedPersistenceEval = createEval({ resultPersistenceFailed: true });
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-    mockResolvedConfig();
-    vi.mocked(evaluate).mockResolvedValueOnce(failedPersistenceEval);
-    vi.mocked(writeMultipleOutputs).mockRejectedValueOnce(new Error('restore unavailable'));
-
-    await expect(retryCommand(originalEval.id, {})).rejects.toThrow(
-      'Retry results failed to persist. Existing ERROR rows were preserved.',
-    );
-    expect(logger.warn).toHaveBeenCalledWith(
-      'Retry results failed to persist, and restoring JSONL output failed.',
-      expect.objectContaining({ jsonlOutputPaths: ['results.jsonl'] }),
-    );
-
-    const successfulEval = createEval();
-    vi.mocked(evaluate).mockResolvedValueOnce(successfulEval);
-    vi.mocked(writeMultipleOutputs).mockRejectedValueOnce(new Error('rewrite unavailable'));
-
-    await expect(retryCommand(originalEval.id, {})).resolves.toBe(successfulEval);
-    expect(logger.warn).toHaveBeenCalledWith(
-      'Retry succeeded and the database is up to date, but rewriting JSONL output failed.',
-      expect.objectContaining({ outputPaths: ['results.jsonl'] }),
-    );
-  });
-
-  it('keeps a successful retry when post-retry cleanup fails', async () => {
-    const originalEval = createEval();
-    const retriedEval = createEval();
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-    mockResolvedConfig();
-    vi.mocked(evaluate).mockResolvedValue(retriedEval);
-    dbMocks.deleteRun.mockRejectedValueOnce(new Error('database unavailable'));
-
-    await expect(retryCommand(originalEval.id, {})).resolves.toBe(retriedEval);
-
-    expect(logger.warn).toHaveBeenCalledWith(
-      'Post-retry cleanup had issues. Retry results are saved.',
+it('rebuilds weighted totals and rendered assertion counts from a legacy row and a retried row', async () => {
+  const first = { type: 'equals', value: 'Hello World', metric: 'accuracy' } as const;
+  const legacy = { vars: { label: 'accuracy', name: 'Ada' } };
+  const record = await create({
+    tests: [
+      legacy,
       {
-        error: expect.any(Error),
+        ...testCase,
+        assert: [
+          { ...first, weight: 3 },
+          { ...first, value: 'different' },
+        ],
       },
-    );
+    ],
   });
-
-  it('keeps a successful retry when cloud sync throws', async () => {
-    const originalEval = createEval();
-    const retriedEval = createEval();
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-    mockResolvedConfig();
-    vi.mocked(evaluate).mockResolvedValue(retriedEval);
-    vi.mocked(shouldShareResults).mockReturnValue(true);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockRejectedValue(new Error('cloud unavailable'));
-
-    await expect(retryCommand(originalEval.id, { share: true })).resolves.toBe(retriedEval);
-
-    expect(logger.warn).toHaveBeenCalledWith(
-      'Cloud sync failed. Run promptfoo share eval-123 to retry manually.',
-    );
+  const pass = { pass: true, score: 1, reason: 'passed', assertion: first };
+  const kept = await EvalResult.createFromEvaluateResult(
+    record.id,
+    createEvaluateResult({
+      prompt: record.prompts[0],
+      provider: { id: 'echo' },
+      testCase: legacy,
+      testIdx: 0,
+      promptIdx: 0,
+      namedScores: { accuracy: 1.5, other: 0.5 },
+      gradingResult: {
+        ...pass,
+        componentResults: [
+          pass,
+          { ...pass, pass: false, score: 0.5, assertion: { ...first, metric: '{{label}}' } },
+        ],
+      },
+    }),
+  );
+  await seed(record, ERROR, 1);
+  await retryCommand(record.id, flags);
+  const saved = (await Eval.findById(record.id))!;
+  expect((await saved.fetchResultsByTestIdx(0))[0].id).toBe(kept.id);
+  expect(saved.prompts[0].metrics).toMatchObject({
+    namedScores: { accuracy: 4.5, other: 0.5 },
+    namedScoresCount: { accuracy: 4, other: 1 },
+    namedScoreWeights: { accuracy: 6, other: 1 },
+    assertPassCount: 2,
+    assertFailCount: 2,
   });
+});
 
-  it('warns when cloud sync returns no URL', async () => {
-    const originalEval = createEval();
-    const retriedEval = createEval();
-    vi.mocked(Eval.findById).mockResolvedValue(originalEval);
-    dbMocks.errorRows.push({ id: 'error-result-1' });
-    mockResolvedConfig();
-    vi.mocked(evaluate).mockResolvedValue(retriedEval);
-    vi.mocked(shouldShareResults).mockReturnValue(true);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue(null);
+it('reports missing evaluations and skips config loading if only assertions failed', async () => {
+  await expect(retryCommand('missing', flags)).rejects.toThrow(/missing.*not found/);
+  const record = await create();
+  await seed(record, ASSERT);
+  const result = await retryCommand(record.id, { ...flags, config: 'missing.json' });
+  expect(await result.getResults()).toMatchObject([
+    { failureReason: ASSERT, response: { output: 'old output' } },
+  ]);
+});
 
-    await expect(retryCommand(originalEval.id, { share: true })).resolves.toBe(retriedEval);
+it('replays default, case and scenario prompt IDs in their saved columns', async () => {
+  const prompts = [
+    { id: 'other-id', raw: 'other text', label: 'Other' },
+    { id: 'selected-id', raw: 'selected text', label: 'Selected' },
+  ];
+  const selected = { prompts: ['selected-id'] };
+  const record = await create(
+    {
+      // The loaded definitions are in a different order than the saved columns.
+      prompts: [...prompts].reverse(),
+      defaultTest: { prompts: ['other-id'] },
+      tests: [testCase, { ...testCase, ...selected }],
+      scenarios: [{ config: [selected], tests: [testCase] }],
+    },
+    null,
+    prompts,
+  );
+  await seed(record, ERROR, 0, 0);
+  await seed(record, ERROR, 1, 1);
+  await seed(record, ERROR, 2, 1);
+  await retryCommand(record.id, flags);
+  const saved = (await Eval.findById(record.id))!;
+  expect(saved.prompts.map((p) => p.label)).toEqual(['Other', 'Selected']);
+  expect((await saved.getResults()).sort((a, b) => a.testIdx - b.testIdx)).toMatchObject([
+    { testIdx: 0, promptIdx: 0, success: true, response: { output: 'other text' } },
+    { testIdx: 1, promptIdx: 1, success: true, response: { output: 'selected text' } },
+    { testIdx: 2, promptIdx: 1, success: true, response: { output: 'selected text' } },
+  ]);
+});
 
-    expect(logger.warn).toHaveBeenCalledWith(
-      'Cloud sync failed. Run promptfoo share eval-123 to retry manually.',
-    );
+it.each([
+  ['selected-target', 'different', /matched no providers/],
+  ['[', 'different', /stored provider filter.*invalid regular expression/i],
+  [42, 'different', /stored provider filter is invalid/i],
+  ['', 'different', /stored provider filter is invalid/i],
+  [{}, 'different', /stored provider filter is invalid/i],
+  ['selected-target', 'selected-target', /saved provider\/prompt columns differ/],
+])(
+  'preserves errors on incompatible override of filter %s with %s and edited prompts',
+  async (filter, label, error) => {
+    const target = { id: 'echo', label: 'selected-target' };
+    const record = await create({ providers: [target] }, filter, [prompt], target.label);
+    const id = await seed(record);
+    const config = override({
+      providers: [{ id: 'echo', label }],
+      prompts: [{ ...prompt, raw: 'Edited {{name}}' }],
+    });
+    await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(error);
+    expect(await record.getResults()).toMatchObject([{ id, failureReason: ERROR }]);
+  },
+);
+
+it('filters live and stored providers when loading an override config', async () => {
+  const record = await create(
+    { providers: [{ id: 'echo', label: 'selected' }] },
+    '^(selected|file:.*selected[.]cjs)$',
+    [prompt],
+    'selected',
+  );
+  await seed(record);
+  // This path matches the raw filter. Its instantiated ID does not.
+  writeFileSync(
+    path.join(directory, 'selected.cjs'),
+    `module.exports = class {
+    id() { return 'different'; }
+    async callApi() { return { output: 'wrong provider' }; }
+  }`,
+  );
+  const config = override({
+    providers: [
+      'file://selected.cjs.missing',
+      'file://selected.cjs',
+      { id: 'echo', label: 'selected' },
+    ],
+    tests: [{ vars: { name: 'Replacement' } }],
   });
+  await cli(record.id, '-c', config, '--no-share');
+  expect(await record.getResults()).toMatchObject([
+    { success: true, provider: { label: 'selected' }, response: { output: 'Hello Replacement' } },
+  ]);
+});
+
+it.each([
+  { args: [], limit: 1, delay: 2 },
+  { args: ['--delay', '0'], limit: 4, delay: 0 },
+  { args: ['--max-concurrency', '3', '--delay', '0'], limit: 3, delay: 0 },
+  { args: ['--max-concurrency', '5', '--delay', '1'], limit: 1, delay: 1 },
+])(
+  'runs the selected errors with $limit concurrent calls and provider delay $delay',
+  async ({ args, limit, delay }) => {
+    const tests = ['World', 'Venus', 'Mars', 'Moon', 'Sun'].map((name) => ({ vars: { name } }));
+    const record = await create({ tests, commandLineOptions: { maxConcurrency: 4, delay: 2 } });
+    await seed(record, ASSERT);
+    for (let idx = 1; idx < tests.length; idx++) {
+      await seed(record, ERROR, idx);
+    }
+    let running = 0;
+    let peak = 0;
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async function (
+      this: EchoProvider,
+      input,
+    ) {
+      peak = Math.max(peak, ++running);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      running--;
+      return { output: { input, workers: cliState.maxConcurrency, delay: this.delay } };
+    });
+    await cli(record.id, ...args, '--no-share');
+    expect(process.exitCode).toBeUndefined();
+    expect(peak).toBe(limit);
+    const rows = (await record.getResults()).sort((a, b) => a.testIdx - b.testIdx);
+    expect(rows.map((r) => r.response?.output)).toEqual([
+      'old output',
+      ...tests.slice(1).map(({ vars }) => ({ input: 'Hello ' + vars.name, workers: limit, delay })),
+    ]);
+  },
+);
+
+it('reports an interrupted evaluation in verbose mode and releases retry state', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const error = new Error('target unavailable');
+  const log = vi.spyOn(logger, 'error');
+  let excludedIds: string[] | undefined;
+  const run = vi.spyOn(evaluator, 'evaluate').mockImplementationOnce(async () => {
+    excludedIds = cliState._retryErrorResultIds;
+    throw error;
+  });
+  await cli(record.id, '-v', '--max-concurrency', '3');
+  expect(excludedIds).toEqual([id]);
+  expect(run.mock.calls[0][2]?.showProgressBar).toBe(false);
+  expect(process.exitCode).toBe(1);
+  expect(log).toHaveBeenCalledWith(expect.any(String), { error, evalId: record.id });
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  expect(cliState).toMatchObject({ retryMode: false, resume: false });
+  expect(cliState.maxConcurrency).toBeUndefined();
+  expect(cliState._retryErrorResultIds).toBeUndefined();
+});
+
+it.each(['url', 'missing', 'failure', 'disabled'] as const)(
+  'keeps the committed retry when cloud sharing returns %s',
+  async (outcome) => {
+    const record = await create({
+      sharing: { apiBaseUrl: 'https://share.example' },
+      commandLineOptions: { share: outcome !== 'url' },
+    });
+    await seed(record);
+    const url = 'https://share.example/result';
+    const share = vi
+      .spyOn(sharing, 'createShareableUrl')
+      .mockResolvedValue(outcome === 'url' ? url : null);
+    if (outcome === 'failure') {
+      share.mockRejectedValue(new Error('offline'));
+    }
+    const warn = vi.spyOn(logger, 'warn');
+    const info = vi.spyOn(logger, 'info');
+    const args = { url: ['--share'], missing: [], failure: [], disabled: ['--no-share'] };
+    await cli(record.id, ...args[outcome]);
+    expect(process.exitCode).toBeUndefined();
+    expect(await record.getResults()).toMatchObject([
+      { success: true, response: { output: 'Hello World' } },
+    ]);
+    if (outcome === 'disabled') {
+      expect(share).not.toHaveBeenCalled();
+    } else {
+      expect(share.mock.calls[0][0].id).toBe(record.id);
+      if (outcome === 'url') {
+        expect(info).toHaveBeenCalledWith(expect.stringContaining(url));
+      } else {
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('promptfoo share ' + record.id));
+      }
+    }
+  },
+);
+
+it('keeps the old error for a failed replacement when deleting a batch', async () => {
+  const record = await create();
+  const ids = [];
+  for (let testIdx = 0; testIdx < 5; testIdx++) {
+    ids.push(await seed(record, ERROR, testIdx));
+  }
+  record.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 2, promptIdx: 0 }));
+  await deleteErrorResults(ids, record);
+  expect(await getErrorResultIds(record.id)).toEqual([ids[2]]);
 });

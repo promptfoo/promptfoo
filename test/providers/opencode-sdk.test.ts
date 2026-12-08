@@ -1,1837 +1,961 @@
-import fs from 'fs';
-import fsPromises from 'fs/promises';
-import path from 'path';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, disableCache, enableCache } from '../../src/cache';
+import { createCache } from 'cache-manager';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import * as cache from '../../src/cache';
+import cliState from '../../src/cliState';
 import logger from '../../src/logger';
-import {
-  convertPermissionConfigToRuleset,
-  FS_READONLY_TOOLS,
-  OpenCodeSDKProvider,
-} from '../../src/providers/opencode-sdk';
-import { createDeferred } from '../util/utils';
-import type { MockInstance } from 'vitest';
+import { createAgentWorkspace } from '../../src/providers/agentWorkspace';
+import { OpenCodeSDKProvider } from '../../src/providers/opencode-sdk';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { interceptOpenCode } from './opencodeFixture';
 
-import type { CallApiContextParams } from '../../src/types/index';
+import type { OpenCodeSDKConfig } from '../../src/providers/opencode-sdk';
 
-vi.mock('../../src/cliState', () => ({
-  default: { basePath: '/test/basePath' },
-  basePath: '/test/basePath',
-}));
-vi.mock('../../src/esm', async (importOriginal) => ({
-  ...(await importOriginal()),
-  importModule: vi.fn(),
-}));
-// Mock @opencode-ai/sdk to fail on direct import, forcing fallback to smart resolution
-vi.mock('@opencode-ai/sdk', () => {
-  throw new Error('Direct import blocked - use smart ESM resolution');
-});
-vi.mock('@opencode-ai/sdk/v2', () => {
-  throw new Error('Direct import blocked - use smart ESM resolution');
-});
-// Mock node:module createRequire for ESM package resolution
-vi.mock('node:module', async (importOriginal) => ({
-  ...(await importOriginal()),
-  createRequire: vi.fn(() => ({
-    resolve: vi.fn((pkg: string) => {
-      if (pkg === '@opencode-ai/sdk/package.json') {
-        return '/test/basePath/node_modules/@opencode-ai/sdk/package.json';
+const baseUrl = 'https://remote.example.test';
+const sdkV2 = '@opencode-ai/sdk/v2';
+const sdkV1 = '@opencode-ai/sdk';
+const traceA = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+const traceB = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b8-01';
+const format = { type: 'json_schema' as const, schema: { type: 'object' }, retryCount: 2 };
+const readOnly = { '*': false, glob: true, grep: true, list: true, read: true };
+const denyAll = { permission: '*', pattern: '*', action: 'deny' };
+
+function tempDirectory() {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  return dir;
+}
+
+function context(config: OpenCodeSDKConfig = {}, traceparent?: string) {
+  return { vars: {}, prompt: { raw: '', label: '', config }, traceparent };
+}
+
+function textPart(text: string) {
+  return { type: 'text', text };
+}
+
+function skill(name: string, status = 'completed', dir?: string) {
+  return { type: 'tool', tool: 'skill', state: { status, input: { name }, metadata: { dir } } };
+}
+
+// Keep module registration stable across shuffled tests. Reading exports
+// fails for the disabled entry point, exercising the provider's loader fallback.
+const unavailable = new Set<string>();
+let failAuthClient = false;
+type Sdk = {
+  createOpencode: (...args: unknown[]) => unknown;
+  createOpencodeClient: (...args: unknown[]) => unknown;
+};
+function sdkExports(name: string, sdk: Sdk) {
+  return {
+    get createOpencode() {
+      if (unavailable.has(name)) {
+        throw new Error('SDK entry point unavailable');
       }
-      throw new Error(`Cannot find module '${pkg}'`);
-    }),
-  })),
-}));
-
-// Mock OpenCode SDK client
-const mockSessionCreate = vi.fn();
-const mockSessionPrompt = vi.fn();
-const mockSessionMessages = vi.fn();
-const mockSessionDelete = vi.fn();
-const mockSessionList = vi.fn();
-const mockSessionAbort = vi.fn();
-
-// Mock server
-const mockServerClose = vi.fn();
-
-// Mock createOpencode function that returns { client, server }
-const mockCreateOpencode = vi.fn();
-const mockCreateOpencodeClient = vi.fn();
-
-// Helper to create mock session create response
-// SDK returns: { id, title, version, time }
-const createMockSessionResponse = (id = 'test-session-123') => ({
-  id,
-  title: `promptfoo-${Date.now()}`,
-  version: 1,
-  time: new Date().toISOString(),
-});
-
-// Helper to create mock prompt response
-// SDK session.prompt() returns: { info: AssistantMessage, parts: Part[] }
-const createMockPromptResponse = (
-  parts: Array<{
-    type: string;
-    text?: string;
-    tool?: string;
-    state?: {
-      status?: string;
-      input?: Record<string, unknown>;
-      metadata?: Record<string, unknown>;
-    };
-  }>,
-  tokens?: {
-    total?: number;
-    input?: number;
-    output?: number;
-    reasoning?: number;
-    cache?:
-      | number
-      | {
-          read?: number;
-          write?: number;
-        };
-  },
-  cost?: number,
-  structured?: unknown,
-) => ({
-  data: {
-    info: {
-      id: 'msg-123',
-      sessionID: 'test-session-123',
-      role: 'assistant',
-      parentID: 'user-msg-123',
-      modelID: 'claude-sonnet-4-20250514',
-      providerID: 'anthropic',
-      mode: 'default',
-      path: { cwd: '/test', root: '/test' },
-      tokens: tokens
-        ? {
-            input: tokens.input ?? 0,
-            output: tokens.output ?? 0,
-            ...(tokens.total === undefined ? {} : { total: tokens.total }),
-            ...(tokens.reasoning === undefined ? {} : { reasoning: tokens.reasoning }),
-            ...(tokens.cache === undefined ? {} : { cache: tokens.cache }),
-          }
-        : undefined,
-      ...(cost === undefined ? {} : { cost }),
-      structured,
-      time: { created: Date.now() },
+      return sdk.createOpencode;
     },
-    parts,
-  },
+    createOpencodeClient(...args: unknown[]) {
+      if (failAuthClient) {
+        failAuthClient = false;
+        throw new Error('auth client failed');
+      }
+      return sdk.createOpencodeClient(...args);
+    },
+  };
+}
+
+vi.mock('@opencode-ai/sdk', async (actual) => sdkExports(sdkV1, await actual<Sdk>()));
+vi.mock('@opencode-ai/sdk/v2', async (actual) => sdkExports(sdkV2, await actual<Sdk>()));
+
+let http: ReturnType<typeof interceptOpenCode>;
+let memory: ReturnType<typeof createCache>;
+let restoreEnv: () => void;
+let providers: OpenCodeSDKProvider[];
+function provider(config: OpenCodeSDKConfig = {}, env?: NodeJS.ProcessEnv) {
+  const instance = new OpenCodeSDKProvider({ config, env });
+  providers.push(instance);
+  return instance;
+}
+
+function serverConfig() {
+  return JSON.parse(http.servers[0].env.OPENCODE_CONFIG_CONTENT!);
+}
+
+beforeEach(() => {
+  http = interceptOpenCode();
+  memory = createCache();
+  vi.spyOn(cache, 'getCache').mockReturnValue(memory);
+  vi.spyOn(cache, 'isCacheEnabled').mockReturnValue(false);
+  providers = [];
+  restoreEnv = mockProcessEnv({
+    OPENAI_API_KEY: undefined,
+    ANTHROPIC_API_KEY: undefined,
+    GOOGLE_API_KEY: undefined,
+    OPENCODE_SERVER_PASSWORD: undefined,
+    OPENCODE_TRACEPARENT: undefined,
+  });
 });
 
-describe('OpenCodeSDKProvider', () => {
-  let tempDirSpy: MockInstance;
-  let statSyncSpy: MockInstance;
-  let rmSpy: MockInstance;
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    // Fully reset session mocks (calls + queued implementations) so a
-    // mockImplementationOnce in one test cannot leak into another under
-    // random test ordering.
-    mockSessionCreate.mockReset();
-    mockSessionPrompt.mockReset();
-    mockSessionDelete.mockReset();
-    mockSessionAbort.mockReset();
-
-    // Setup mock client with session.prompt()
-    const mockClient = {
-      session: {
-        create: mockSessionCreate,
-        prompt: mockSessionPrompt,
-        messages: mockSessionMessages,
-        delete: mockSessionDelete,
-        list: mockSessionList,
-        abort: mockSessionAbort,
-      },
-    };
-
-    // Setup mock server
-    const mockServer = {
-      url: 'http://127.0.0.1:4096',
-      close: mockServerClose,
-    };
-
-    // Setup createOpencode mock
-    mockCreateOpencode.mockResolvedValue({
-      client: mockClient,
-      server: mockServer,
-    });
-
-    mockCreateOpencodeClient.mockReturnValue(mockClient);
-
-    // Setup importModule to return our mocks
-    const { importModule } = await import('../../src/esm');
-    vi.mocked(importModule).mockResolvedValue({
-      createOpencode: mockCreateOpencode,
-      createOpencodeClient: mockCreateOpencodeClient,
-    });
-
-    // Default session mocks
-    mockSessionCreate.mockResolvedValue(createMockSessionResponse());
-    mockSessionPrompt.mockResolvedValue(
-      createMockPromptResponse(
-        [{ type: 'text', text: 'Test response' }],
-        { input: 10, output: 20 },
-        0.001,
-      ),
-    );
-    mockSessionDelete.mockResolvedValue(undefined);
-    mockSessionAbort.mockResolvedValue(undefined);
-
-    // File system mocks
-    tempDirSpy = vi.spyOn(fs, 'mkdtempSync').mockReturnValue('/tmp/test-temp-dir');
-    statSyncSpy = vi.spyOn(fs, 'statSync').mockReturnValue({
-      isDirectory: () => true,
-      mtimeMs: 1234567890,
-    } as fs.Stats);
-    rmSpy = vi.spyOn(fsPromises, 'rm').mockResolvedValue(undefined);
-    vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
-    // Mock readFileSync to return package.json for SDK resolution
-    vi.spyOn(fs, 'readFileSync').mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-      if (String(filePath).includes('@opencode-ai/sdk/package.json')) {
-        return JSON.stringify({
-          name: '@opencode-ai/sdk',
-          exports: {
-            '.': {
-              import: './dist/index.js',
-              types: './dist/index.d.ts',
-            },
-            './v2': {
-              import: './dist/v2/index.js',
-              types: './dist/v2/index.d.ts',
-            },
-          },
-        });
-      }
-      return '';
-    });
-  });
-
-  afterEach(async () => {
+afterEach(async () => {
+  try {
+    await Promise.all(providers.map((instance) => instance.cleanup()));
+  } finally {
+    restoreEnv();
+    unavailable.clear();
+    failAuthClient = false;
     vi.restoreAllMocks();
-    await clearCache();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('sends a prompt to its new session, accounts for tokens, and deletes the session', async () => {
+  http.prompt.mockReturnValue({
+    info: {
+      id: 'answer',
+      parentID: 'user',
+      cost: 0.001,
+      tokens: { input: 10, output: 20, total: 42, reasoning: 7, cache: { read: 3, write: 2 } },
+    },
+    parts: [textPart('first'), { type: 'reasoning', text: 'private' }, textPart('last')],
+  });
+  const instance = new OpenCodeSDKProvider();
+  providers.push(instance);
+  const result = await instance.callApi('hello');
+  expect(result).toMatchObject({
+    sessionId: 'session-1',
+    output: 'first\nlast',
+    cost: 0.001,
+    tokenUsage: {
+      prompt: 10,
+      completion: 20,
+      total: 42,
+      cached: 3,
+      completionDetails: { reasoning: 7, cacheReadInputTokens: 3, cacheCreationInputTokens: 2 },
+    },
+  });
+  expect(http.create.mock.calls[0][0].body.permission).toEqual([denyAll]);
+  expect(http.history).not.toHaveBeenCalled();
+  const prompt = http.prompt.mock.calls[0][0];
+  expect(prompt.url.pathname).toBe('/session/session-1/message');
+  expect(prompt.body).toEqual({ parts: [textPart('hello')] });
+  expect(http.remove.mock.calls[0][0].url.pathname).toBe('/session/session-1');
+});
+
+it('totals basic usage and leaves unreported cost absent', async () => {
+  http.prompt.mockReturnValue({ info: { tokens: { input: 2, output: 3 } }, parts: [] });
+  const result = await provider().callApi('hello');
+  expect(result).toMatchObject({ output: '', tokenUsage: { prompt: 2, completion: 3, total: 5 } });
+  expect(result.cost).toBeUndefined();
+});
+
+it('applies the prompt model override and gives structured output precedence over text', async () => {
+  http.prompt.mockReturnValue({
+    info: { structured: { answer: 42 } },
+    parts: [textPart('another answer')],
+  });
+  const result = await provider({
+    provider_id: 'openai',
+    model: 'old',
+    variant: 'fast',
+    format,
+  }).callApi('solve', context({ model: 'new' }));
+  expect(http.prompt.mock.calls[0][0].body).toMatchObject({
+    model: { providerID: 'openai', modelID: 'new' },
+    variant: 'fast',
+    format,
+  });
+  expect(result.output).toBe('{"answer":42}');
+});
+
+it.each([
+  ['```json\n{ "answer": 42 }\n```', '{"answer":42}'],
+  ['incomplete answer', 'incomplete answer'],
+])(
+  'normalizes JSON or preserves the original text %j when the structured payload is absent',
+  async (text, expected) => {
+    http.prompt.mockReturnValue({ parts: [textPart(text)] });
+    expect((await provider({ format, model: 'reviewer' }).callApi('solve')).output).toBe(expected);
+    expect(http.prompt.mock.calls[0][0].body.model).toMatchObject({ modelID: 'reviewer' });
+  },
+);
+
+it.each([
+  [{ workspace: 'review' }, /baseUrl or working_dir/],
+  [{ working_dir: path.resolve('package.json') }, /not a directory/],
+  [{ working_dir: path.resolve('package.json', 'subdirectory') }, /does not exist/],
+] as const)('refuses inaccessible workspace %j before startup', async (config, error) => {
+  await expect(provider(config).callApi('hello')).rejects.toThrow(error);
+  expect(http.servers).toHaveLength(0);
+});
+
+it.each([
+  [{ apiKey: 'override' }, {}],
+  [{ baseUrl }, {}],
+  [{ restart_server_per_call: true }, { restart_server_per_call: false }],
+  [{ restart_server_per_call: false }, { restart_server_per_call: true }],
+] as const)('rejects prompt changes to provider settings %j', async (config, base) => {
+  await expect(provider(base).callApi('hello', context(config))).rejects.toThrow(/provider-level/);
+  expect(http.servers).toHaveLength(0);
+  expect(http.requests).toHaveLength(0);
+});
+
+it('sends the selected provider key, MCP credentials and agent settings through the CLI config', async () => {
+  const mcp = {
+    source: {
+      type: 'remote' as const,
+      url: baseUrl,
+      oauth: { clientId: 'client', clientSecret: 'secret', scope: 'read' },
+    },
+  };
+  const agent = {
+    description: 'review',
+    model: 'reviewer',
+    temperature: 0,
+    top_p: 0.9,
+    prompt: 'check changes',
+    color: '#ff5500',
+    disable: false,
+    hidden: true,
+    mode: 'subagent' as const,
+  };
+  const instance = provider(
+    {
+      apiKey: 'config-key',
+      provider_id: 'openai',
+      mcp,
+      custom_agent: { ...agent, steps: 10, maxSteps: 5 },
+    },
+    { OPENAI_API_KEY: 'env-key' },
+  );
+  expect(instance.getApiKey()).toBe('config-key');
+  await instance.callApi('review');
+  expect(serverConfig()).toMatchObject({
+    provider: { openai: { options: { apiKey: 'config-key' } } },
+    mcp,
+    agent: { custom: { ...agent, maxSteps: 10 } },
+  });
+  expect(http.prompt.mock.calls[0][0].body).toMatchObject({
+    agent: 'custom',
+    system: 'check changes',
+  });
+});
+
+it('closes the owned server if Basic auth client setup fails, and retries on the next call', async () => {
+  failAuthClient = true;
+  const instance = provider({ max_retries: 0 }, { OPENCODE_SERVER_PASSWORD: 'local' });
+  expect((await instance.callApi('hello')).error).toContain('auth client failed');
+  expect(http.servers[0].kill).toHaveBeenCalled();
+  expect((await instance.callApi('hello')).output).toBe('ok');
+  expect(http.servers).toHaveLength(2);
+});
+
+it.each([
+  ['./v2', '@opencode-ai/sdk/v2/client', [denyAll]],
+  ['.', '@opencode-ai/sdk/client', undefined],
+] as const)(
+  'loads the %s export from the config directory when both direct imports fail',
+  async (entry, module, permissions) => {
+    unavailable.add(sdkV2);
+    unavailable.add(sdkV1);
+    const root = tempDirectory();
+    const dir = path.join(root, 'node_modules', sdkV1);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ exports: { [entry]: { import: './client.mjs' } } }),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'client.mjs'),
+      `export {createOpencodeClient} from ${JSON.stringify(import.meta.resolve(module))}`,
+    );
+    const result = await cliState.withBasePath(root, () => provider({ baseUrl }).callApi('hello'));
+    expect(result.output).toBe('ok');
+    expect(http.create.mock.calls[0][0].body.permission).toEqual(permissions);
+  },
+);
+
+it('resumes remotely with deny-by-default tools and keeps local credentials private', async () => {
+  const result = await provider(
+    { baseUrl, session_id: 'external' },
+    { OPENCODE_SERVER_PASSWORD: 'private' },
+  ).callApi('hello');
+  expect(result).toMatchObject({ output: 'ok', sessionId: 'external' });
+  expect(http.servers).toHaveLength(0);
+  expect(http.requests).toHaveLength(1);
+  const { url, body, headers } = http.requests[0];
+  expect(url.href).toBe(baseUrl + '/session/external/message');
+  expect(body.tools).toEqual({ '*': false });
+  expect(headers.has('authorization')).toBe(false);
+});
+
+describe('v1 fallback', () => {
+  beforeEach(() => {
+    unavailable.add(sdkV2);
   });
 
-  describe('constructor', () => {
-    it('should initialize with default config', () => {
-      const provider = new OpenCodeSDKProvider();
-
-      expect(provider.config).toEqual({});
-      expect(provider.id()).toBe('opencode:sdk');
+  it('uses v1 routes for prompts, history and cleanup and installs custom tools', async () => {
+    http.history.mockReturnValue([
+      { info: { id: 'user' } },
+      { info: { id: 'answer' }, parts: [skill('review')] },
+    ]);
+    const result = await provider({
+      working_dir: process.cwd(),
+      parent_session_id: 'parent',
+      model: 'reviewer',
+      provider_id: 'openai',
+      custom_agent: {
+        description: 'review',
+        tools: { apply_patch: true, skill: true },
+        maxSteps: 5,
+      },
+    }).callApi('hello');
+    expect(result).toMatchObject({ output: 'ok', metadata: { skillCalls: [{ name: 'review' }] } });
+    const body = http.create.mock.calls[0][0].body;
+    expect(body?.permission).toBeUndefined();
+    expect(body?.parentID).toBeUndefined();
+    expect(http.prompt.mock.calls[0][0].body).toMatchObject({
+      parts: [textPart('hello')],
+      model: { providerID: 'openai', modelID: 'reviewer' },
+      tools: { ...readOnly, edit: true, skill: true },
     });
-
-    it('should initialize with custom config', () => {
-      const config = {
-        apiKey: 'test-key',
-        model: 'claude-sonnet-4-20250514',
-        provider_id: 'anthropic',
-      };
-
-      const provider = new OpenCodeSDKProvider({ config });
-
-      expect(provider.config).toEqual(config);
-      expect(provider.getApiKey()).toBe('test-key');
+    expect(serverConfig().agent.custom).toMatchObject({
+      tools: { edit: true, skill: true },
+      maxSteps: 5,
     });
-
-    it('should use custom id when provided', () => {
-      const provider = new OpenCodeSDKProvider({ id: 'custom-provider-id' });
-
-      expect(provider.id()).toBe('custom-provider-id');
-    });
+    expect(http.requests.map(({ url }) => url.pathname)).toEqual([
+      '/session',
+      '/session/session-1/message',
+      '/session/session-1/message',
+      '/session/session-1',
+    ]);
+    for (const { url } of http.requests) {
+      expect(url.searchParams.get('directory')).toBe(process.cwd());
+    }
   });
 
-  describe('getApiKey', () => {
-    it('should prioritize config apiKey', () => {
-      const provider = new OpenCodeSDKProvider({
-        config: { apiKey: 'config-key' },
-        env: { ANTHROPIC_API_KEY: 'env-key' },
-      });
-
-      expect(provider.getApiKey()).toBe('config-key');
+  it('rejects a prompt policy override before starting, then binds static permissions to its own server', async () => {
+    const instance = provider({
+      persist_sessions: true,
+      tools: { write: true },
+      permission: { edit: 'deny' },
     });
-
-    it('should use ANTHROPIC_API_KEY for anthropic provider', () => {
-      const provider = new OpenCodeSDKProvider({
-        config: { provider_id: 'anthropic' },
-        env: { ANTHROPIC_API_KEY: 'anthropic-key' },
-      });
-
-      expect(provider.getApiKey()).toBe('anthropic-key');
+    const rejected = await instance.callApi('override', context({ permission: { edit: 'allow' } }));
+    expect(rejected.error).toMatch(/provider-level/);
+    expect(http.servers).toHaveLength(0);
+    await instance.callApi('first');
+    await instance.callApi('second');
+    expect(serverConfig()).toMatchObject({
+      tools: { '*': false, edit: true },
+      permission: { edit: 'deny' },
     });
-
-    it('should use OPENAI_API_KEY for openai provider', () => {
-      const provider = new OpenCodeSDKProvider({
-        config: { provider_id: 'openai' },
-        env: { OPENAI_API_KEY: 'openai-key' },
-      });
-
-      expect(provider.getApiKey()).toBe('openai-key');
-    });
-
-    it('should fall back to common env vars', () => {
-      const provider = new OpenCodeSDKProvider({
-        env: { ANTHROPIC_API_KEY: 'fallback-key' },
-      });
-
-      expect(provider.getApiKey()).toBe('fallback-key');
-    });
+    expect(http.create).toHaveBeenCalledTimes(1);
+    expect(http.prompt.mock.calls.map(([{ body }]) => body)).toEqual([
+      { parts: [textPart('first')] },
+      { parts: [textPart('second')] },
+    ]);
   });
 
-  describe('toString', () => {
-    it('should return provider description', () => {
-      const provider = new OpenCodeSDKProvider();
-      expect(provider.toString()).toBe('[OpenCode SDK Provider]');
-    });
-  });
-
-  describe('callApi', () => {
-    describe('basic functionality', () => {
-      it('should successfully call API with simple prompt', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse(
-            [{ type: 'text', text: 'Test response' }],
-            { input: 10, output: 20 },
-            0.001,
-          ),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('Test response');
-        expect(result.tokenUsage).toEqual({
-          prompt: 10,
-          completion: 20,
-          total: 30,
-        });
-        expect(result.cost).toBe(0.001);
-        expect(result.sessionId).toBe('test-session-123');
-        expect(result.error).toBeUndefined();
-
-        // Verify session.create was called with body.title
-        expect(mockSessionCreate).toHaveBeenCalledTimes(1);
-        expect(mockSessionCreate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            title: expect.stringMatching(/^promptfoo-\d+$/),
-          }),
-        );
-
-        // Verify session.prompt was called with the flattened v2 parameter shape
-        expect(mockSessionPrompt).toHaveBeenCalledWith(
-          expect.objectContaining({
-            sessionID: 'test-session-123',
-            parts: [{ type: 'text', text: 'Test prompt' }],
-          }),
-        );
-      });
-
-      it('should leave cost undefined when OpenCode does not report one', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse([{ type: 'text', text: 'No cost response' }], {
-            input: 5,
-            output: 10,
-          }),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.cost).toBeUndefined();
-      });
-
-      it('should preserve reasoning and cache token details', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse(
-            [{ type: 'text', text: 'Test response' }],
-            {
-              input: 10,
-              output: 20,
-              total: 42,
-              reasoning: 7,
-              cache: { read: 3, write: 2 },
-            },
-            0.001,
-          ),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.tokenUsage).toEqual({
-          prompt: 10,
-          completion: 20,
-          total: 42,
-          cached: 3,
-          completionDetails: {
-            reasoning: 7,
-            cacheReadInputTokens: 3,
-            cacheCreationInputTokens: 2,
-          },
-        });
-      });
-
-      it('should fall back to the v1 nested request shape when v2 is unavailable', async () => {
-        const { importModule } = await import('../../src/esm');
-        vi.mocked(importModule).mockImplementation(async (modulePath: string) => {
-          if (/[/\\]dist[/\\]v2[/\\]/.test(modulePath)) {
-            throw new Error('v2 unavailable');
-          }
-          return {
-            createOpencode: mockCreateOpencode,
-            createOpencodeClient: mockCreateOpencodeClient,
-          };
-        });
-
-        const provider = new OpenCodeSDKProvider({
-          config: {
-            working_dir: '/test/dir',
-            permission: {
-              bash: 'allow',
-            },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockSessionCreate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            body: expect.objectContaining({
-              title: expect.stringMatching(/^promptfoo-\d+$/),
-            }),
-            query: {
-              directory: '/test/dir',
-            },
-          }),
-        );
-        expect(mockSessionPrompt).toHaveBeenCalledWith(
-          expect.objectContaining({
-            path: {
-              id: 'test-session-123',
-              sessionID: 'test-session-123',
-            },
-            query: {
-              directory: '/test/dir',
-            },
-            body: expect.objectContaining({
-              parts: [{ type: 'text', text: 'Test prompt' }],
-              permission: {
-                bash: 'allow',
-              },
-            }),
-          }),
-        );
-        expect(mockSessionDelete).toHaveBeenCalledWith(
-          expect.objectContaining({
-            path: {
-              id: 'test-session-123',
-              sessionID: 'test-session-123',
-            },
-            query: {
-              directory: '/test/dir',
-            },
-          }),
-        );
-      });
-
-      it('should handle multiple text parts in response', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse([
-            { type: 'text', text: 'Part 1' },
-            { type: 'tool', text: undefined },
-            { type: 'text', text: 'Part 2' },
-          ]),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('Part 1\nPart 2');
-      });
-
-      it('should normalize first-class skill tool parts into skillCalls metadata', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse([
-            {
-              type: 'tool',
-              tool: 'skill',
-              state: {
-                status: 'completed',
-                input: { name: 'review-standards' },
-                metadata: {
-                  name: 'review-standards',
-                  dir: '/repo/.agents/skills/review-standards',
-                },
-              },
-            },
-            { type: 'text', text: 'Skill applied.' },
-          ]),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Use the review-standards skill');
-
-        expect(result.metadata?.skillCalls).toEqual([
-          {
-            name: 'review-standards',
-            input: { name: 'review-standards' },
-            path: path.join('/repo/.agents/skills/review-standards', 'SKILL.md'),
-            source: 'tool',
-          },
-        ]);
-      });
-
-      it('should retain failed skill tool attempts as errored skillCalls', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse([
-            {
-              type: 'tool',
-              tool: 'skill',
-              state: {
-                status: 'error',
-                input: { name: 'missing-skill' },
-              },
-            },
-          ]),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Use the missing skill');
-
-        expect(result.metadata?.skillCalls).toEqual([
-          {
-            name: 'missing-skill',
-            input: { name: 'missing-skill' },
-            source: 'tool',
-            is_error: true,
-          },
-        ]);
-      });
-
-      it('should handle SDK exceptions', async () => {
-        const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
-        mockSessionPrompt.mockRejectedValue(new Error('Network error'));
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBe('Error calling OpenCode SDK: Network error');
-        expect(errorSpy).toHaveBeenCalled();
-
-        errorSpy.mockRestore();
-      });
-
-      it('should handle empty parts in response', async () => {
-        mockSessionPrompt.mockResolvedValue(createMockPromptResponse([], { input: 5, output: 10 }));
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('');
-      });
-
-      it('should prefer structured payloads for json_schema output', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse(
-            [{ type: 'text', text: '```json\n{"language":"python"}\n```' }],
-            { input: 5, output: 10 },
-            0.0005,
-            { language: 'python', task: 'Generate Fibonacci output' },
-          ),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          config: {
-            format: {
-              type: 'json_schema',
-              schema: {
-                type: 'object',
-                properties: {
-                  language: { type: 'string' },
-                  task: { type: 'string' },
-                },
-                required: ['language', 'task'],
-              },
-            },
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('{"language":"python","task":"Generate Fibonacci output"}');
-      });
-
-      it('should normalize fenced json text when structured payload is missing', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse(
-            [
-              {
-                type: 'text',
-                text: '```json\n{\n  "language": "python",\n  "task": "Generate Fibonacci output"\n}\n```',
-              },
-            ],
-            { input: 5, output: 10 },
-            0.0005,
-          ),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          config: {
-            format: {
-              type: 'json_schema',
-              schema: {
-                type: 'object',
-                properties: {
-                  language: { type: 'string' },
-                  task: { type: 'string' },
-                },
-                required: ['language', 'task'],
-              },
-            },
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('{"language":"python","task":"Generate Fibonacci output"}');
-      });
-    });
-
-    describe('working directory', () => {
-      it('should use temp directory when no working_dir specified', async () => {
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        expect(tempDirSpy).toHaveBeenCalledWith(expect.stringContaining('promptfoo-opencode-sdk-'));
-        expect(rmSpy).toHaveBeenCalledWith('/tmp/test-temp-dir', {
-          recursive: true,
-          force: true,
-        });
-      });
-
-      it('should use specified working_dir', async () => {
-        const provider = new OpenCodeSDKProvider({
-          config: { working_dir: '/custom/dir' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        expect(tempDirSpy).not.toHaveBeenCalled();
-        expect(statSyncSpy).toHaveBeenCalledWith('/custom/dir');
-        expect(mockSessionCreate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            directory: '/custom/dir',
-          }),
-        );
-        expect(mockSessionPrompt).toHaveBeenCalledWith(
-          expect.objectContaining({
-            directory: '/custom/dir',
-          }),
-        );
-      });
-
-      it('should resolve relative working_dir from cliState.basePath', async () => {
-        const provider = new OpenCodeSDKProvider({
-          config: { working_dir: './workspace' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        const resolvedWorkingDir = path.resolve('/test/basePath', 'workspace');
-        expect(statSyncSpy).toHaveBeenCalledWith(resolvedWorkingDir);
-        expect(mockSessionCreate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            directory: resolvedWorkingDir,
-          }),
-        );
-        expect(mockSessionPrompt).toHaveBeenCalledWith(
-          expect.objectContaining({
-            directory: resolvedWorkingDir,
-          }),
-        );
-      });
-
-      it('should throw error for non-existent working_dir', async () => {
-        statSyncSpy.mockImplementation(() => {
-          throw new Error('ENOENT');
-        });
-
-        const provider = new OpenCodeSDKProvider({
-          config: { working_dir: '/nonexistent' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await expect(provider.callApi('Test prompt')).rejects.toThrow(
-          /Working directory \/nonexistent .* does not exist/,
-        );
-      });
-
-      it('should throw error if working_dir is not a directory', async () => {
-        statSyncSpy.mockReturnValue({
-          isDirectory: () => false,
-          mtimeMs: 1234567890,
-        } as fs.Stats);
-
-        const provider = new OpenCodeSDKProvider({
-          config: { working_dir: '/some/file.txt' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await expect(provider.callApi('Test prompt')).rejects.toThrow(
-          /Working directory \/some\/file.txt .* is not a directory/,
-        );
-      });
-    });
-
-    describe('session management', () => {
-      it('should create new session for each call by default', async () => {
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Prompt 1');
-        await provider.callApi('Prompt 2');
-
-        expect(mockSessionCreate).toHaveBeenCalledTimes(2);
-      });
-
-      it('should resume session when session_id provided', async () => {
-        const provider = new OpenCodeSDKProvider({
-          config: { session_id: 'existing-session' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockSessionCreate).not.toHaveBeenCalled();
-        // session.prompt is called with the provided session ID
-        expect(mockSessionPrompt).toHaveBeenCalledWith(
-          expect.objectContaining({
-            sessionID: 'existing-session',
-          }),
-        );
-      });
-
-      it('should reuse session when persist_sessions is true without cache', async () => {
-        const provider = new OpenCodeSDKProvider({
-          config: { persist_sessions: true },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Same prompt');
-        await provider.callApi('Same prompt');
-
-        expect(mockSessionCreate).toHaveBeenCalledTimes(1);
-      });
-
-      it('should delete non-persistent sessions after each call', async () => {
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockSessionDelete).toHaveBeenCalledWith({
-          sessionID: 'test-session-123',
-        });
-      });
-
-      it('should swallow delete errors for non-persistent sessions', async () => {
-        const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
-        mockSessionDelete.mockRejectedValue(new Error('delete failed'));
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('Test response');
-        expect(debugSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Failed to delete non-persistent session test-session-123'),
-        );
-
-        debugSpy.mockRestore();
-      });
-    });
-
-    describe('abort handling', () => {
-      it('should return error when aborted before start', async () => {
-        const abortController = new AbortController();
-        abortController.abort();
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt', undefined, {
-          abortSignal: abortController.signal,
-        });
-
-        expect(result.error).toBe('OpenCode SDK call aborted before it started');
-        expect(mockSessionCreate).not.toHaveBeenCalled();
-      });
-
-      it('should handle AbortError during call', async () => {
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-        const abortError = new Error('Aborted');
-        abortError.name = 'AbortError';
-        mockSessionPrompt.mockRejectedValue(abortError);
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBe('OpenCode SDK call aborted');
-        expect(warnSpy).toHaveBeenCalledWith('OpenCode SDK call aborted');
-
-        warnSpy.mockRestore();
-      });
-    });
-
-    describe('caching', () => {
-      beforeEach(async () => {
-        await enableCache();
-      });
-
-      afterEach(async () => {
-        await disableCache();
-      });
-
-      it('should cache responses', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse(
-            [{ type: 'text', text: 'Cached response' }],
-            { input: 5, output: 10 },
-            0.0005,
-          ),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        // First call
-        const result1 = await provider.callApi('Test prompt');
-        expect(result1.output).toBe('Cached response');
-
-        // Second call should be cached
-        const result2 = await provider.callApi('Test prompt');
-        expect(result2.output).toBe('Cached response');
-
-        // Only one actual API call
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(1);
-      });
-
-      it('should disable caching when MCP is configured', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse([{ type: 'text', text: 'Response' }]),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          config: {
-            mcp: {
-              weather: {
-                type: 'local',
-                command: ['npx', '-y', '@h1deya/mcp-server-weather'],
-              },
-            },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        // Both calls should hit the API since caching is disabled with MCP
-        await provider.callApi('Test prompt');
-        await provider.callApi('Test prompt');
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(2);
-      });
-
-      it('should cache MCP responses when cache_mcp is true', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse([{ type: 'text', text: 'MCP cached response' }]),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          config: {
-            cache_mcp: true,
-            mcp: {
-              weather: {
-                type: 'local',
-                command: ['npx', '-y', '@h1deya/mcp-server-weather'],
-              },
-            },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        // First call - should hit the API
-        const result1 = await provider.callApi('Test prompt');
-        expect(result1.output).toBe('MCP cached response');
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(1);
-
-        // Second call with same prompt - should use cache
-        const result2 = await provider.callApi('Test prompt');
-        expect(result2.output).toBe('MCP cached response');
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(1);
-      });
-
-      it('should produce different cache keys for different MCP configs when cache_mcp is true', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse([{ type: 'text', text: 'Response A' }]),
-        );
-
-        const providerA = new OpenCodeSDKProvider({
-          config: {
-            cache_mcp: true,
-            mcp: {
-              weather: {
-                type: 'local',
-                command: ['npx', '-y', '@h1deya/mcp-server-weather'],
-              },
-            },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        // First provider call
-        await providerA.callApi('Test prompt');
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(1);
-
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse([{ type: 'text', text: 'Response B' }]),
-        );
-
-        const providerB = new OpenCodeSDKProvider({
-          config: {
-            cache_mcp: true,
-            mcp: {
-              search: {
-                type: 'local',
-                command: ['npx', '-y', '@other/mcp-server-search'],
-              },
-            },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        // Second provider with different MCP config - should NOT use cache from first
-        const result = await providerB.callApi('Test prompt');
-        expect(result.output).toBe('Response B');
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(2);
-      });
-
-      it('should produce different cache keys for different session_id values', async () => {
-        mockSessionPrompt.mockResolvedValueOnce(
-          createMockPromptResponse([{ type: 'text', text: 'Response from session A' }]),
-        );
-
-        const providerForSessionA = new OpenCodeSDKProvider({
-          config: { session_id: 'session-A' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const resultFromSessionA = await providerForSessionA.callApi('Test prompt');
-        expect(resultFromSessionA.output).toBe('Response from session A');
-
-        const cachedResultFromSessionA = await providerForSessionA.callApi('Test prompt');
-        expect(cachedResultFromSessionA.output).toBe('Response from session A');
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(1);
-
-        mockSessionPrompt.mockResolvedValueOnce(
-          createMockPromptResponse([{ type: 'text', text: 'Response from session B' }]),
-        );
-
-        const providerForSessionB = new OpenCodeSDKProvider({
-          config: { session_id: 'session-B' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const resultFromSessionB = await providerForSessionB.callApi('Test prompt');
-        expect(resultFromSessionB.output).toBe('Response from session B');
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(2);
-      });
-
-      it('should produce different cache keys for different parent_session_id values', async () => {
-        mockSessionPrompt.mockResolvedValueOnce(
-          createMockPromptResponse([{ type: 'text', text: 'Response from parent A' }]),
-        );
-
-        const providerForParentA = new OpenCodeSDKProvider({
-          config: { parent_session_id: 'parent-A' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const resultFromParentA = await providerForParentA.callApi('Test prompt');
-        expect(resultFromParentA.output).toBe('Response from parent A');
-
-        const cachedResultFromParentA = await providerForParentA.callApi('Test prompt');
-        expect(cachedResultFromParentA.output).toBe('Response from parent A');
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(1);
-
-        mockSessionPrompt.mockResolvedValueOnce(
-          createMockPromptResponse([{ type: 'text', text: 'Response from parent B' }]),
-        );
-
-        const providerForParentB = new OpenCodeSDKProvider({
-          config: { parent_session_id: 'parent-B' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const resultFromParentB = await providerForParentB.callApi('Test prompt');
-        expect(resultFromParentB.output).toBe('Response from parent B');
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(2);
-      });
-
-      it('should bust cache when context.bustCache is true', async () => {
-        mockSessionPrompt.mockResolvedValue(
-          createMockPromptResponse([{ type: 'text', text: 'Fresh response' }]),
-        );
-
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        // First call
-        await provider.callApi('Test prompt');
-
-        // Second call with bustCache
-        const context: CallApiContextParams = {
-          bustCache: true,
-          prompt: { raw: 'Test prompt', label: 'test' },
-          vars: {},
-        };
-        await provider.callApi('Test prompt', context);
-
-        // Both calls should hit the API
-        expect(mockSessionPrompt).toHaveBeenCalledTimes(2);
-      });
-    });
-
-    describe('config merging', () => {
-      it('should merge prompt config with provider config', async () => {
-        const provider = new OpenCodeSDKProvider({
-          config: { model: 'default-model' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const context: CallApiContextParams = {
-          prompt: {
-            raw: 'Test',
-            label: 'test',
-            config: { model: 'prompt-model' },
-          },
-          vars: {},
-        };
-
-        await provider.callApi('Test prompt', context);
-
-        // Prompt config should override provider config
-        // The merged config should use 'prompt-model'
-        expect(mockSessionPrompt).toHaveBeenCalledWith(
-          expect.objectContaining({
-            model: expect.objectContaining({
-              modelID: 'prompt-model',
-            }),
-          }),
-        );
-      });
-    });
-
-    describe('model and provider config', () => {
-      it('should pass model config to prompt body', async () => {
-        const provider = new OpenCodeSDKProvider({
-          config: {
-            provider_id: 'anthropic',
-            model: 'claude-sonnet-4-20250514',
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        // SDK expects model: { providerID, modelID } in the body
-        expect(mockSessionPrompt).toHaveBeenCalledWith(
-          expect.objectContaining({
-            sessionID: 'test-session-123',
-            model: {
-              providerID: 'anthropic',
-              modelID: 'claude-sonnet-4-20250514',
-            },
-          }),
-        );
-      });
-
-      it('should work without model config', async () => {
-        const provider = new OpenCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        // Should still call prompt without model config
-        expect(mockSessionPrompt).toHaveBeenCalledWith(
-          expect.objectContaining({
-            sessionID: 'test-session-123',
-            parts: [{ type: 'text', text: 'Test prompt' }],
-          }),
-        );
-      });
-    });
-  });
-
-  describe('cleanup', () => {
-    it('should close server on cleanup', async () => {
-      const provider = new OpenCodeSDKProvider({
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      // Make a call to initialize server
-      await provider.callApi('Test prompt');
-
-      // Cleanup
-      await provider.cleanup();
-
-      expect(mockServerClose).toHaveBeenCalled();
-    });
-
-    it('should delete tracked persistent sessions on cleanup', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: { persist_sessions: true },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-      await provider.cleanup();
-
-      expect(mockSessionDelete).toHaveBeenCalledWith({
-        sessionID: 'test-session-123',
-      });
-    });
-  });
-
-  describe('buildToolsConfig', () => {
-    it('should disable all tools when no working_dir', async () => {
-      const provider = new OpenCodeSDKProvider({
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      // Access private method through callApi behavior
-      await provider.callApi('Test prompt');
-
-      // Temp dir should be created and cleaned up
-      expect(tempDirSpy).toHaveBeenCalled();
-      expect(rmSpy).toHaveBeenCalled();
-    });
-
-    it('should enable read-only tools with working_dir', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: { working_dir: '/test/dir' },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      // No temp dir should be created
-      expect(tempDirSpy).not.toHaveBeenCalled();
-
-      // Verify tools config includes read-only tools
-      expect(mockSessionPrompt).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tools: expect.objectContaining({
-            read: true,
-            grep: true,
-            glob: true,
-            list: true,
-            bash: false,
-            write: false,
-            edit: false,
-          }),
-        }),
-      );
-    });
-
-    it('should use explicit tools config when provided', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          working_dir: '/test/dir',
-          tools: {
-            read: true,
-            write: true,
-            bash: true,
-          },
-        },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockSessionPrompt).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tools: {
-            read: true,
-            write: true,
-            bash: true,
-          },
-        }),
-      );
-    });
-  });
-
-  describe('existing server connection', () => {
-    it('should connect to existing server via baseUrl', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: { baseUrl: 'http://localhost:8080' },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      // Should use createOpencodeClient instead of createOpencode
-      expect(mockCreateOpencodeClient).toHaveBeenCalledWith({
-        baseUrl: 'http://localhost:8080',
-      });
-      expect(mockCreateOpencode).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('FS_READONLY_TOOLS constant', () => {
-    it('should contain expected read-only tools', () => {
-      expect(FS_READONLY_TOOLS).toEqual(['glob', 'grep', 'list', 'read']);
-    });
-
-    it('should be sorted alphabetically', () => {
-      const sorted = [...FS_READONLY_TOOLS].sort();
-      expect(FS_READONLY_TOOLS).toEqual(sorted);
-    });
-  });
-
-  describe('convertPermissionConfigToRuleset', () => {
-    it('returns undefined for undefined input', () => {
-      expect(convertPermissionConfigToRuleset(undefined)).toBeUndefined();
-    });
-
-    it('returns undefined for an empty config', () => {
-      expect(convertPermissionConfigToRuleset({})).toBeUndefined();
-    });
-
-    it('skips keys whose value is undefined', () => {
-      expect(convertPermissionConfigToRuleset({ bash: undefined, edit: 'allow' })).toEqual([
-        { permission: 'edit', pattern: '*', action: 'allow' },
-      ]);
-    });
-
-    it('expands simple string values into a wildcard rule', () => {
+  it.each([{ session_id: 'external' }, { baseUrl }])(
+    'rejects permissions it cannot bind to %j',
+    async (config) => {
       expect(
-        convertPermissionConfigToRuleset({
-          bash: 'allow',
-          webfetch: 'deny',
-        }),
-      ).toEqual([
-        { permission: 'bash', pattern: '*', action: 'allow' },
-        { permission: 'webfetch', pattern: '*', action: 'deny' },
-      ]);
-    });
+        (await provider({ ...config, permission: { bash: 'deny' } }).callApi('hello')).error,
+      ).toMatch(/provider-level/);
+      expect(http.requests).toHaveLength(0);
+    },
+  );
+});
 
-    it('expands pattern objects into one rule per pattern', () => {
-      expect(
-        convertPermissionConfigToRuleset({
-          bash: { 'git *': 'allow', '*': 'ask' },
-        }),
-      ).toEqual([
-        { permission: 'bash', pattern: 'git *', action: 'allow' },
-        { permission: 'bash', pattern: '*', action: 'ask' },
-      ]);
-    });
-
-    it('handles a mix of simple and pattern-based entries', () => {
-      const ruleset = convertPermissionConfigToRuleset({
-        bash: 'ask',
-        edit: { '*.md': 'allow', 'src/**': 'deny' },
-      });
-      expect(ruleset).toEqual([
-        { permission: 'bash', pattern: '*', action: 'ask' },
-        { permission: 'edit', pattern: '*.md', action: 'allow' },
-        { permission: 'edit', pattern: 'src/**', action: 'deny' },
-      ]);
-    });
+describe('tool policy', () => {
+  it('orders working directory defaults, top-level settings and custom-agent overrides for new sessions', async () => {
+    const result = await provider({
+      working_dir: process.cwd(),
+      tools: { read: false, write: true, question: true, lsp: true },
+      permission: { edit: { '*': 'ask', '*.md': 'allow' }, bash: 'deny', grep: undefined },
+      custom_agent: {
+        description: 'reviewer',
+        tools: { patch: false, bash: true },
+        permission: { bash: 'ask' },
+      },
+    }).callApi('review');
+    expect(result.output).toBe('ok');
+    expect(http.create.mock.calls[0][0].body.permission).toEqual([
+      denyAll,
+      { permission: 'glob', pattern: '*', action: 'allow' },
+      { permission: 'grep', pattern: '*', action: 'allow' },
+      { permission: 'list', pattern: '*', action: 'allow' },
+      { permission: 'read', pattern: '*', action: 'deny' },
+      { permission: 'question', pattern: '*', action: 'allow' },
+      { permission: 'lsp', pattern: '*', action: 'allow' },
+      { permission: 'edit', pattern: '*', action: 'allow' },
+      { permission: 'edit', pattern: '*', action: 'ask' },
+      { permission: 'edit', pattern: '*.md', action: 'allow' },
+      { permission: 'bash', pattern: '*', action: 'deny' },
+      { permission: 'bash', pattern: '*', action: 'allow' },
+      { permission: 'edit', pattern: '*', action: 'deny' },
+      { permission: 'bash', pattern: '*', action: 'ask' },
+    ]);
+    expect(http.prompt.mock.calls[0][0].body).not.toHaveProperty('tools');
   });
 
-  describe('new tools configuration', () => {
-    it('should include question, skill, lsp tools in disabled mode by default', async () => {
-      const provider = new OpenCodeSDKProvider({
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      // Verify tools config includes new tools (disabled)
-      expect(mockSessionPrompt).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tools: expect.objectContaining({
-            question: false,
-            skill: false,
-            lsp: false,
-          }),
-        }),
-      );
-    });
-
-    it('should allow enabling new tools explicitly', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          working_dir: '/test/dir',
-          tools: {
-            read: true,
-            question: true,
-            skill: true,
-            lsp: true,
-          },
-        },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockSessionPrompt).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tools: {
-            read: true,
-            question: true,
-            skill: true,
-            lsp: true,
-          },
-        }),
-      );
-    });
+  it('keeps safe defaults for empty permissions and skips policies belonging to an unselected agent', async () => {
+    await provider({
+      permission: {},
+      agent: 'build',
+      custom_agent: {
+        description: 'reviewer',
+        tools: { bash: true },
+        permission: { edit: 'allow' },
+      },
+    }).callApi('hello');
+    expect(http.create.mock.calls[0][0].body.permission).toEqual([denyAll]);
+    expect(http.prompt.mock.calls[0][0].body.agent).toBe('build');
   });
 
-  describe('new permission types', () => {
-    it('should convert simple permissions into a v2 rule array on session.create', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          working_dir: '/test/dir',
-          permission: {
-            bash: 'allow',
-            doom_loop: 'deny',
-            external_directory: 'deny',
-          },
-        },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockSessionCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          permission: expect.arrayContaining([
-            { permission: 'bash', pattern: '*', action: 'allow' },
-            { permission: 'doom_loop', pattern: '*', action: 'deny' },
-            { permission: 'external_directory', pattern: '*', action: 'deny' },
-          ]),
-        }),
-      );
-      const createCall = mockSessionCreate.mock.calls[0][0];
-      expect(createCall.permission).toHaveLength(3);
-    });
-
-    it('should expand pattern-based permissions into one rule per pattern', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          working_dir: '/test/dir',
-          permission: {
-            bash: {
-              'git *': 'allow',
-              'rm *': 'deny',
-              '*': 'ask',
-            },
-            edit: {
-              '*.md': 'allow',
-              'src/**': 'ask',
-            },
-          },
-        },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockSessionCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          permission: expect.arrayContaining([
-            { permission: 'bash', pattern: 'git *', action: 'allow' },
-            { permission: 'bash', pattern: 'rm *', action: 'deny' },
-            { permission: 'bash', pattern: '*', action: 'ask' },
-            { permission: 'edit', pattern: '*.md', action: 'allow' },
-            { permission: 'edit', pattern: 'src/**', action: 'ask' },
-          ]),
-        }),
-      );
-      const createCall = mockSessionCreate.mock.calls[0][0];
-      expect(createCall.permission).toHaveLength(5);
-    });
-
-    it('should omit permission from session.create when no rules are provided', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          working_dir: '/test/dir',
-          permission: {},
-        },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      const createCall = mockSessionCreate.mock.calls[0][0];
-      expect(createCall).not.toHaveProperty('permission');
-    });
+  it('resumes the existing session with each current policy in precedence order', async () => {
+    const instance = provider({ session_id: 'resume' });
+    const files = { glob: true, grep: true, list: true };
+    const dir = { working_dir: process.cwd() };
+    async function check(config: OpenCodeSDKConfig, expected: Record<string, boolean>) {
+      expect((await instance.callApi('resume', context(config))).output).toBe('ok');
+      const { body, url } = http.prompt.mock.lastCall![0];
+      expect(url.pathname).toBe('/session/resume/message');
+      expect(Object.entries(body.tools as object)).toEqual(Object.entries(expected));
+    }
+    await check({ permission: {} }, { '*': false });
+    await check({ tools: {} }, { '*': false });
+    await check({ tools: { bash: true } }, { '*': false, bash: true });
+    await check({ tools: { bash: false } }, { '*': false, bash: false });
+    await check(
+      { tools: { bash: true }, custom_agent: { description: 'reviewer', tools: { '*': false } } },
+      { bash: true, '*': false },
+    );
+    await check(
+      { tools: { bash: false }, custom_agent: { description: 'reviewer', tools: { '*': true } } },
+      { bash: false, '*': true },
+    );
+    await check({ ...dir, tools: { '*': false } }, { '*': false, ...files, read: true });
+    const policy = { ...dir, tools: { read: false, '*': true } };
+    await check(policy, { '*': true, ...files, read: false });
+    await check(
+      { ...policy, custom_agent: { description: 'read only', tools: { '*': false, read: true } } },
+      { ...files, '*': false, read: true },
+    );
+    expect(http.create).not.toHaveBeenCalled();
   });
 
-  describe('updated api support', () => {
-    it('should pass workspace through create and prompt queries', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          working_dir: '/test/dir',
-          workspace: 'feature-branch',
-        },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockSessionCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          directory: '/test/dir',
-          workspace: 'feature-branch',
-        }),
-      );
-      expect(mockSessionPrompt).toHaveBeenCalledWith(
-        expect.objectContaining({
-          directory: '/test/dir',
-          workspace: 'feature-branch',
-        }),
-      );
-    });
-
-    it('should require working_dir or baseUrl when workspace is configured', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: { workspace: 'feature-branch' },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await expect(provider.callApi('Test prompt')).rejects.toThrow(
-        'OpenCode SDK workspace support requires either baseUrl or working_dir',
-      );
-    });
-
-    it('should pass JSON schema format and variant to prompt body', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          provider_id: 'openai',
-          model: 'gpt-4o-mini',
-          format: {
-            type: 'json_schema',
-            schema: {
-              type: 'object',
-              properties: {
-                answer: { type: 'string' },
-              },
-              required: ['answer'],
-            },
-            retryCount: 2,
-          },
-          variant: 'fast',
-        },
-        env: { OPENAI_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockSessionPrompt).toHaveBeenCalledWith(
-        expect.objectContaining({
-          format: {
-            type: 'json_schema',
-            schema: {
-              type: 'object',
-              properties: {
-                answer: { type: 'string' },
-              },
-              required: ['answer'],
-            },
-            retryCount: 2,
-          },
-          variant: 'fast',
-        }),
-      );
-    });
-
-    it('should inject apiKey into server config for the selected provider', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          apiKey: 'test-api-key',
-          provider_id: 'openai',
-        },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockCreateOpencode).toHaveBeenCalledWith(
-        expect.objectContaining({
-          config: expect.objectContaining({
-            provider: {
-              openai: {
-                options: {
-                  apiKey: 'test-api-key',
-                },
-              },
-            },
-          }),
-        }),
-      );
-    });
-
-    it('should pass env overrides to the spawned server process', async () => {
-      const provider = new OpenCodeSDKProvider({
-        env: {
-          OPENAI_API_KEY: 'override-openai',
-          ANTHROPIC_API_KEY: 'override-anthropic',
-        },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockCreateOpencode).toHaveBeenCalledWith(
-        expect.objectContaining({
-          env: expect.objectContaining({
-            OPENAI_API_KEY: 'override-openai',
-            ANTHROPIC_API_KEY: 'override-anthropic',
-          }),
-        }),
-      );
-    });
+  it.each([
+    { permission: { bash: 'ask' } },
+    { custom_agent: { description: 'reviewer', permission: { edit: 'deny' } } },
+  ] as const)('rejects rebinding permissions %j on a v2 session', async (config) => {
+    expect((await provider({ ...config, session_id: 'resume' }).callApi('hello')).error).toMatch(
+      /cannot safely rebind/,
+    );
+    expect(http.servers).toHaveLength(0);
+    expect(http.requests).toHaveLength(0);
   });
 
-  describe('custom agent new properties', () => {
-    it('should pass top_p, steps, color, disable, hidden to server config', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          custom_agent: {
-            description: 'Test agent',
-            model: 'test-model',
-            temperature: 0.5,
-            top_p: 0.9,
-            steps: 10,
-            color: '#ff5500',
-            disable: false,
-            hidden: true,
-            mode: 'subagent',
-          },
-        },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
+  it.each([
+    { permission: [] },
+    { permission: null },
+    { permission: false },
+    { permission: { bash: null } },
+    { permission: { bash: [] } },
+    { permission: { bash: 42 } },
+    { permission: { bash: { '*': 'permit' } } },
+    { tools: null },
+    { tools: [] },
+    { tools: { bash: 'false' } },
+    { tools: { bash: 0 } },
+    { tools: { '': true } },
+    { tools: { edit: false, write: true } },
+    { custom_agent: { description: 'bad', tools: { bash: 'yes' } } },
+    { custom_agent: { description: 'bad', permission: { edit: 'permit' } } },
+    { custom_agent: { description: 'bad', permission: { bash: { '*': 'permit' } } } },
+  ])('rejects malformed policy %j before accessing the server', async (bad) => {
+    const dir = tempDirectory();
+    vi.spyOn(os, 'tmpdir').mockReturnValue(dir);
+    const result = await provider({
+      session_id: 'resume',
+      ...bad,
+    } as unknown as OpenCodeSDKConfig).callApi('hello');
+    expect(result.error).toMatch(/OpenCode (tool|permission)/);
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(http.servers).toHaveLength(0);
+    expect(http.requests).toHaveLength(0);
+  });
+});
+
+describe('skill attribution', () => {
+  const user = { info: { id: 'user', role: 'user' } };
+  const middle = {
+    info: { id: 'middle', role: 'assistant', parentID: 'user' },
+    parts: [skill('code-standards', 'completed', 'skills/code-standards')],
+  };
+  const answer = {
+    info: { id: 'answer', role: 'assistant', parentID: 'user' },
+    parts: [skill('failed', 'error'), textPart('done')],
+  };
+  const other = { info: { id: 'later' }, parts: [skill('unrelated')] };
+
+  it('attributes intermediate skills only to the current prompt in its configured workspace', async () => {
+    const prior = { info: { id: 'prior' }, parts: [skill('prior')] };
+    http.history.mockReturnValue([prior, user, middle, answer, other]);
+    http.prompt.mockReturnValue(answer);
+    const result = await cliState.withBasePath(path.resolve('test'), () =>
+      provider({
+        working_dir: 'scripts',
+        workspace: 'review',
+        permission: { skill: { '*': 'allow', 'blocked-skill': 'deny' } },
+      }).callApi('review'),
+    );
+    expect(result.output).toBe('done');
+    expect(result.metadata?.skillCalls).toEqual([
+      {
+        name: 'code-standards',
+        input: { name: 'code-standards' },
+        path: path.join('skills/code-standards', 'SKILL.md'),
+        source: 'tool',
+      },
+      { name: 'failed', input: { name: 'failed' }, is_error: true, source: 'tool' },
+    ]);
+    expect(http.requests).toHaveLength(4);
+    for (const { url } of http.requests) {
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        directory: path.resolve('test/scripts'),
+        workspace: 'review',
       });
-
-      await provider.callApi('Test prompt');
-
-      // Verify createOpencode was called with the custom agent config
-      expect(mockCreateOpencode).toHaveBeenCalledWith(
-        expect.objectContaining({
-          config: expect.objectContaining({
-            agent: {
-              custom: expect.objectContaining({
-                description: 'Test agent',
-                model: 'test-model',
-                temperature: 0.5,
-                top_p: 0.9,
-                maxSteps: 10, // steps maps to maxSteps
-                color: '#ff5500',
-                disable: false,
-                hidden: true,
-                mode: 'subagent',
-              }),
-            },
-          }),
-        }),
-      );
-    });
-
-    it('should support deprecated maxSteps as fallback', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          custom_agent: {
-            description: 'Test agent',
-            maxSteps: 5,
-          },
-        },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockCreateOpencode).toHaveBeenCalledWith(
-        expect.objectContaining({
-          config: expect.objectContaining({
-            agent: {
-              custom: expect.objectContaining({
-                maxSteps: 5,
-              }),
-            },
-          }),
-        }),
-      );
-    });
-
-    it('should prefer steps over maxSteps when both provided', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          custom_agent: {
-            description: 'Test agent',
-            steps: 10,
-            maxSteps: 5, // Should be ignored
-          },
-        },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockCreateOpencode).toHaveBeenCalledWith(
-        expect.objectContaining({
-          config: expect.objectContaining({
-            agent: {
-              custom: expect.objectContaining({
-                maxSteps: 10, // steps takes precedence
-              }),
-            },
-          }),
-        }),
-      );
-    });
+    }
   });
 
-  describe('MCP OAuth configuration', () => {
-    it('should support OAuth config for remote MCP servers', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: {
-          mcp: {
-            'oauth-server': {
-              type: 'remote',
-              url: 'https://secure.example.com/mcp',
-              oauth: {
-                clientId: 'test-client-id',
-                clientSecret: 'test-secret',
-                scope: 'read write',
-              },
-            },
-          },
-        },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
+  it.each([
+    ['no parent ID', { id: 'answer' }, undefined],
+    ['no answer ID', { parentID: 'user' }, undefined],
+    ['missing parent in history', answer.info, [middle, answer]],
+    ['missing answer in history', answer.info, [user, middle, other]],
+    ['unavailable history', answer.info, Response.json({ error: 'missing' }, { status: 503 })],
+  ] as const)('uses only the final response with %s', async (_failure, info, history) => {
+    http.history.mockReturnValue(history);
+    http.prompt.mockReturnValue({ info, parts: [skill('final')] });
+    const result = await provider({ tools: { skill: true } }).callApi('hello');
+    expect(http.history).toHaveBeenCalledTimes(history === undefined ? 0 : 1);
+    expect(result.metadata?.skillCalls).toEqual([
+      { name: 'final', input: { name: 'final' }, source: 'tool' },
+    ]);
+  });
+});
 
-      await provider.callApi('Test prompt');
-
-      expect(mockCreateOpencode).toHaveBeenCalledWith(
-        expect.objectContaining({
-          config: expect.objectContaining({
-            mcp: {
-              'oauth-server': {
-                type: 'remote',
-                url: 'https://secure.example.com/mcp',
-                oauth: {
-                  clientId: 'test-client-id',
-                  clientSecret: 'test-secret',
-                  scope: 'read write',
-                },
-              },
-            },
-          }),
-        }),
-      );
-    });
+describe('response cache', () => {
+  const weather = { weather: { type: 'local' as const, command: ['weather'] } };
+  const search = { search: { type: 'local' as const, command: ['search'] } };
+  beforeEach(() => {
+    vi.mocked(cache.isCacheEnabled).mockReturnValue(true);
+    let answers = 0;
+    http.prompt.mockImplementation(() => ({ parts: [textPart(String(++answers))] }));
   });
 
-  describe('parent_session_id (forked sessions)', () => {
-    it('forwards parent_session_id as parentID on session.create for v2', async () => {
-      const provider = new OpenCodeSDKProvider({
-        config: { parent_session_id: 'parent-session-abc' },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      expect(mockSessionCreate).toHaveBeenCalledWith(
-        expect.objectContaining({ parentID: 'parent-session-abc' }),
-      );
-    });
-
-    it('does not include parentID when parent_session_id is unset', async () => {
-      const provider = new OpenCodeSDKProvider({
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      const createArgs = mockSessionCreate.mock.calls[0]?.[0];
-      expect(createArgs).not.toHaveProperty('parentID');
-    });
-
-    it('uses a separate cached session per parent_session_id', async () => {
-      const baseConfig = { persist_sessions: true };
-      const providerForParentA = new OpenCodeSDKProvider({
-        config: { ...baseConfig, parent_session_id: 'parent-A' },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-      const providerForParentB = new OpenCodeSDKProvider({
-        config: { ...baseConfig, parent_session_id: 'parent-B' },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      // Distinct sessions for two distinct parent IDs
-      mockSessionCreate
-        .mockResolvedValueOnce(createMockSessionResponse('child-of-A'))
-        .mockResolvedValueOnce(createMockSessionResponse('child-of-B'));
-
-      await providerForParentA.callApi('Hello A');
-      await providerForParentB.callApi('Hello B');
-
-      expect(mockSessionCreate).toHaveBeenCalledTimes(2);
-      expect(mockSessionCreate.mock.calls[0]?.[0]).toMatchObject({ parentID: 'parent-A' });
-      expect(mockSessionCreate.mock.calls[1]?.[0]).toMatchObject({ parentID: 'parent-B' });
-    });
+  it('replays each fork and opted-in MCP configuration independently and refreshes on bustCache', async () => {
+    const instance = provider({ cache_mcp: true });
+    const call = (parent: string, mcp: OpenCodeSDKConfig['mcp'] = weather, bustCache = false) =>
+      instance.callApi('hello', { ...context({ mcp, parent_session_id: parent }), bustCache });
+    expect((await call('original')).output).toBe('1');
+    expect((await call('another')).output).toBe('2');
+    expect((await call('original', search)).output).toBe('3');
+    expect(await call('original')).toMatchObject({ output: '1', cached: true });
+    expect((await call('original', weather, true)).output).toBe('4');
+    expect(await call('original')).toMatchObject({ output: '4', cached: true });
   });
 
-  describe('enable_streaming dead-config warning', () => {
-    it('warns once when enable_streaming is set, then stays quiet on subsequent calls', async () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-      const provider = new OpenCodeSDKProvider({
-        config: { enable_streaming: true, persist_sessions: true },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('first');
-      await provider.callApi('second');
-
-      const streamingWarnings = warnSpy.mock.calls.filter((call) =>
-        String(call[0] ?? '').includes('enable_streaming is currently a no-op'),
-      );
-      expect(streamingWarnings).toHaveLength(1);
-    });
-
-    it('does not warn when enable_streaming is unset', async () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-      const provider = new OpenCodeSDKProvider({
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-
-      await provider.callApi('Test prompt');
-
-      const streamingWarnings = warnSpy.mock.calls.filter((call) =>
-        String(call[0] ?? '').includes('enable_streaming'),
-      );
-      expect(streamingWarnings).toHaveLength(0);
-    });
+  it('isolates owned servers even when they have the same credentials', async () => {
+    const config = { provider_id: 'anthropic' };
+    const env = { ANTHROPIC_API_KEY: 'same-key' };
+    const first = provider(config, env);
+    expect((await first.callApi('hello')).output).toBe('1');
+    expect((await provider(config, env).callApi('hello')).output).toBe('2');
+    expect(await first.callApi('hello')).toMatchObject({ output: '1', cached: true });
   });
 
-  describe('abortSignal mid-flight cancellation', () => {
-    it('calls session.abort when the caller aborts during the prompt', async () => {
-      const controller = new AbortController();
-      const promptStarted = createDeferred<void>();
-      // The prompt mock waits for the abort signal itself, then returns a
-      // canned response — that mirrors how a real server completes after an
-      // abort request rather than hanging forever.
-      mockSessionPrompt.mockImplementationOnce(
+  it('keeps different remote servers in separate entries', async () => {
+    expect((await provider({ baseUrl }).callApi('hello')).output).toBe('1');
+    expect(
+      (await provider({ baseUrl: 'https://other.example.test' }).callApi('hello')).output,
+    ).toBe('2');
+  });
+
+  it.each([
+    { session_id: 'resume' },
+    { persist_sessions: true },
+    { restart_server_per_call: true },
+    { permission: { bash: 'ask' } },
+    { mcp: weather },
+    { cache_mcp: true, mcp: { db: { type: 'local', command: ['db', 'connection-secret'] } } },
+  ] satisfies OpenCodeSDKConfig[])('bypasses the response cache for %j', async (config) => {
+    const instance = provider(config);
+    const write = vi.spyOn(memory, 'set');
+    expect((await instance.callApi('hello')).output).toBe('1');
+    expect((await instance.callApi('hello')).output).toBe('2');
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'https://user:password@remote.example.test',
+    baseUrl + '?token=secret',
+    baseUrl + '?access_token=secret',
+  ])('bypasses cache reads for sensitive remote URL %s', async (url) => {
+    // The installed SDK cannot construct all credential-bearing requests.
+    // Look at the read boundary, which precedes client initialization.
+    const read = vi.spyOn(memory, 'get');
+    await provider({ baseUrl: url }).callApi('hello');
+    expect(read).not.toHaveBeenCalled();
+  });
+});
+describe('session lifecycle', () => {
+  it('shares one startup across concurrent first calls, each with its own ephemeral session', async () => {
+    const instance = provider({ tools: { skill: false, bash: true } });
+    const gate = createDeferred<void>();
+    http.startup.mockReturnValue(gate.promise);
+    const first = instance.callApi('first');
+    await vi.waitFor(() => expect(http.startup).toHaveBeenCalledOnce());
+    const second = instance.callApi('second');
+    await setImmediate();
+    gate.resolve();
+    const results = await Promise.all([first, second]);
+    expect(http.history).not.toHaveBeenCalled();
+    expect(results.map((r) => r.sessionId).sort()).toEqual(['session-1', 'session-2']);
+    expect(http.servers).toHaveLength(1);
+    expect(http.remove.mock.calls.map(([{ url }]) => url.pathname).sort()).toEqual([
+      '/session/session-1',
+      '/session/session-2',
+    ]);
+  });
+
+  it('isolates persisted histories by parent and deletes each owned session on cleanup', async () => {
+    const instance = provider({ persist_sessions: true });
+    const fork = context({ parent_session_id: 'first' });
+    const other = context({ parent_session_id: 'second' });
+    expect((await instance.callApi('hello', fork)).sessionId).toBe('session-1');
+    expect((await instance.callApi('hello', other)).sessionId).toBe('session-2');
+    expect((await instance.callApi('follow up', fork)).sessionId).toBe('session-1');
+    expect(http.create.mock.calls.map(([{ body }]) => body.parentID)).toEqual(['first', 'second']);
+    expect(http.remove).not.toHaveBeenCalled();
+    await instance.cleanup();
+    expect(http.remove.mock.calls.map(([{ url }]) => url.pathname).sort()).toEqual([
+      '/session/session-1',
+      '/session/session-2',
+    ]);
+    expect(http.servers[0].kill).toHaveBeenCalled();
+  });
+
+  const persisted = { persist_sessions: true, tools: { bash: true } };
+  const bash = { '*': false, bash: true };
+  it.each([
+    ['v2', persisted, [undefined, undefined]],
+    ['v1', persisted, [bash, bash]],
+    ['v1', { session_id: 'external' }, [{ '*': false }, bash]],
+  ] as const)('serializes %s prompts with policy %j', async (version, config, tools) => {
+    if (version === 'v1') {
+      unavailable.add(sdkV2);
+    }
+    const instance = provider(config);
+    const gate = createDeferred<unknown>();
+    http.prompt.mockReturnValueOnce(gate.promise);
+    const first = instance.callApi('one');
+    const second = instance.callApi('two', context({ tools: { bash: true } }));
+    await vi.waitFor(() => expect(http.prompt).toHaveBeenCalled());
+    const requestsBeforeAnswer = http.prompt.mock.calls.length;
+    gate.resolve({ parts: [textPart('first')] });
+    const results = await Promise.all([first, second]);
+    expect(requestsBeforeAnswer).toBe(1);
+    const resume = 'session_id' in config;
+    const sessionId = resume ? config.session_id : 'session-1';
+    expect(results).toMatchObject([
+      { output: 'first', sessionId },
+      { output: 'ok', sessionId },
+    ]);
+    expect(http.create).toHaveBeenCalledTimes(resume ? 0 : 1);
+    expect(http.prompt.mock.calls.map(([{ body }]) => body.tools)).toEqual(tools);
+    await instance.cleanup();
+    expect(http.remove).toHaveBeenCalledTimes(resume ? 0 : 1);
+  });
+
+  it('does not lose a good answer if deleting its session fails', async () => {
+    // Invalid JSON makes the installed SDK reject its promise.
+    http.remove.mockReturnValue(
+      new Response('{', { headers: { 'Content-Type': 'application/json' } }),
+    );
+    const result = await provider().callApi('hello');
+    expect(http.remove).toHaveBeenCalledOnce();
+    expect(result.output).toBe('ok');
+  });
+
+  it('surfaces SDK exceptions and deletes the failed session', async () => {
+    http.prompt.mockReturnValue(
+      new Response('{', { headers: { 'Content-Type': 'application/json' } }),
+    );
+    const result = await provider().callApi('hello');
+    expect(result.error).toMatch(/Error calling OpenCode SDK: .*JSON/);
+    expect(http.remove.mock.calls[0][0].url.pathname).toBe('/session/session-1');
+  });
+
+  it('leaves no temporary directories after successful and invalid calls', async () => {
+    const dir = tempDirectory();
+    vi.spyOn(os, 'tmpdir').mockReturnValue(dir);
+    expect((await provider().callApi('hello')).output).toBe('ok');
+    const invalid = await provider({ tools: { write: true, edit: false } }).callApi('bad');
+    expect(invalid.error).toContain('cannot conflict');
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it.each(['provider', 'env-file'])(
+    'protects isolated workspaces during concurrent server startup with %s Git selectors',
+    async (source) => {
+      const root = tempDirectory();
+      const workspace = await createAgentWorkspace(root, 'copy');
+      onTestFinished(() => workspace.remove());
+      const env = { GIT_DIR: path.join(root, '.git') };
+      const instance = provider(
+        { persist_sessions: true },
+        source === 'provider' ? env : undefined,
+      );
+      const [ordinary, isolated] = await cliState.withEnvFileOverrides(
+        source === 'env-file' ? env : {},
         () =>
-          new Promise((resolve) => {
-            promptStarted.resolve();
-            controller.signal.addEventListener(
-              'abort',
-              () =>
-                resolve(
-                  createMockPromptResponse([{ type: 'text', text: 'Discarded' }], {
-                    input: 1,
-                    output: 1,
-                  }),
-                ),
-              { once: true },
-            );
-          }),
+          Promise.all([
+            instance.callApi('ordinary', context({ working_dir: root })),
+            instance.callApi('isolated', context({ working_dir: workspace.dir })),
+          ]),
       );
+      expect(http.servers[0].env.GIT_DIR).toBe(env.GIT_DIR);
+      expect(ordinary.output).toBe('ok');
+      expect(isolated.error).toMatch(/cannot isolate OpenCode/);
+      expect(http.create).toHaveBeenCalledTimes(1);
+    },
+  );
+});
 
-      const provider = new OpenCodeSDKProvider({
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
+describe('cancellation', () => {
+  it('avoids startup for calls already aborted', async () => {
+    const result = await provider().callApi('hello', undefined, {
+      abortSignal: AbortSignal.abort(),
+    });
+    expect(result.error).toMatch(/aborted before it started/);
+    expect(http.startup).not.toHaveBeenCalled();
+  });
 
-      const callPromise = provider.callApi('Test prompt', undefined, {
-        abortSignal: controller.signal,
-      });
+  it('cancels a queued prompt without waiting for or aborting the active prompt', async () => {
+    const instance = provider({ persist_sessions: true });
+    const gate = createDeferred<unknown>();
+    http.prompt.mockReturnValueOnce(gate.promise);
+    const first = instance.callApi('first');
+    await vi.waitFor(() => expect(http.prompt).toHaveBeenCalledOnce());
+    const controller = new AbortController();
+    const second = instance.callApi('second', undefined, { abortSignal: controller.signal });
+    await setImmediate();
+    controller.abort();
+    try {
+      expect((await second).error).toMatch(/aborted/);
+      expect(http.abort).not.toHaveBeenCalled();
+    } finally {
+      gate.resolve({ parts: [textPart('first')] });
+    }
+    expect((await first).output).toBe('first');
+    expect(http.prompt).toHaveBeenCalledOnce();
+  });
 
-      await promptStarted.promise;
+  it('asks the active session to abort, skips history and deletes the session', async () => {
+    const controller = new AbortController();
+    http.prompt.mockImplementation(() => {
       controller.abort();
+      return { info: { id: 'answer', parentID: 'user' }, parts: [textPart('discard')] };
+    });
+    const result = await provider({ tools: { skill: true }, workspace: 'review', baseUrl }).callApi(
+      'hello',
+      undefined,
+      { abortSignal: controller.signal },
+    );
+    expect(result.error).toMatch(/aborted/);
+    expect(http.abort.mock.calls[0][0].url.href).toBe(
+      baseUrl + '/session/session-1/abort?workspace=review',
+    );
+    expect(http.history).not.toHaveBeenCalled();
+    expect(http.remove).toHaveBeenCalledOnce();
+  });
 
-      const result = await callPromise;
-      expect(mockSessionAbort).toHaveBeenCalledWith(
-        expect.objectContaining({ sessionID: 'test-session-123' }),
+  it('cancels the history request without aborting a prompt that already answered', async () => {
+    const controller = new AbortController();
+    http.history.mockImplementation(() => {
+      controller.abort();
+      return [];
+    });
+    const result = await provider({ tools: { skill: true } }).callApi('hello', undefined, {
+      abortSignal: controller.signal,
+    });
+    expect(result.error).toMatch(/aborted/);
+    expect(http.history.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(http.abort).not.toHaveBeenCalled();
+  });
+
+  it('reports AbortError from the SDK as cancellation', async () => {
+    http.startup.mockRejectedValue(Object.assign(new Error('interrupted'), { name: 'AbortError' }));
+    const result = await provider().callApi('hello');
+    expect(result.error).toMatch(/aborted/);
+  });
+});
+describe('environment and credential selection', () => {
+  it.each([
+    ['openai', 'OPENAI_API_KEY'],
+    ['anthropic', 'ANTHROPIC_API_KEY'],
+    ['google', 'GOOGLE_API_KEY'],
+  ])('uses the winning %s key on Windows and exact spelling on POSIX', (provider_id, key) => {
+    const instance = provider(
+      { provider_id },
+      {
+        OPENAI_API_KEY: 'other',
+        ANTHROPIC_API_KEY: 'other',
+        GOOGLE_API_KEY: 'other',
+        [key.toLowerCase()]: 'lowercase',
+        [key]: 'uppercase',
+      },
+    );
+    const platform = vi.spyOn(os, 'platform').mockReturnValue('win32');
+    expect(instance.getApiKey()).toBe('lowercase');
+    platform.mockReturnValue('linux');
+    expect(instance.getApiKey()).toBe('uppercase');
+  });
+
+  it('falls back to common credentials, ignoring undefined Windows aliases', () => {
+    vi.spyOn(os, 'platform').mockReturnValue('win32');
+    const instance = provider(
+      {},
+      { ANTHROPIC_API_KEY: 'fallback', anthropic_api_key: undefined, OPENAI_API_KEY: 'other' },
+    );
+    expect(instance.getApiKey()).toBe('fallback');
+  });
+
+  it.each([undefined, 'provider'])(
+    'merges Windows file and provider aliases with override %s at spawn',
+    async (override) => {
+      vi.spyOn(os, 'platform').mockReturnValue('win32');
+      mockProcessEnv({
+        PATH: undefined,
+        Path: 'ambient',
+        openai_api_key: undefined,
+        OPENAI_API_KEY: 'host',
+      });
+      const delimiter = path.delimiter;
+      Object.defineProperty(path, 'delimiter', { value: ';' });
+      onTestFinished(() => {
+        Object.defineProperty(path, 'delimiter', { value: delimiter });
+      });
+      const instance = provider({}, { PATH: override, OPENAI_API_KEY: override });
+      await cliState.withEnvFileOverrides({ PATH: 'file', openai_api_key: 'file' }, () =>
+        instance.callApi('hello'),
       );
-      expect(result.error).toBe('OpenCode SDK call aborted');
-    });
+      const { env } = http.servers[0];
+      const expected = override ?? 'file';
+      expect(Object.keys(env).filter((k) => k.toUpperCase() === 'PATH')).toEqual(['Path']);
+      expect(env.Path).toBe(path.join(os.homedir(), '.opencode', 'bin') + ';' + expected);
+      expect(Object.keys(env).filter((k) => k.toUpperCase() === 'OPENAI_API_KEY')).toEqual([
+        'OPENAI_API_KEY',
+      ]);
+      expect(env.OPENAI_API_KEY).toBe(expected);
+      expect(process.env.Path).toBe('ambient');
+      expect(process.env.OPENAI_API_KEY).toBe('host');
+    },
+  );
+});
 
-    it('does not call session.abort when no signal is provided', async () => {
-      const provider = new OpenCodeSDKProvider({
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-      await provider.callApi('Test prompt');
-      expect(mockSessionAbort).not.toHaveBeenCalled();
-    });
+describe('tracing and server ownership', () => {
+  it.each([undefined, 'ambient'])(
+    'reuses the initial trace and respects an ambient value %s',
+    async (ambient) => {
+      mockProcessEnv({ OPENCODE_TRACEPARENT: ambient });
+      const instance = provider();
+      await instance.callApi('one', context({}, traceA));
+      await instance.callApi('two', context({}, traceB));
+      expect(http.servers.map((s) => s.env.OPENCODE_TRACEPARENT)).toEqual([ambient ?? traceA]);
+      expect(process.env.OPENCODE_TRACEPARENT).toBe(ambient);
+    },
+  );
 
-    it('does not call session.abort when the signal never fires', async () => {
-      const controller = new AbortController();
-      const provider = new OpenCodeSDKProvider({
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
+  it('serializes changed traces through session deletion, then reuses the replacement for identical traces', async () => {
+    const instance = provider({ restart_server_per_call: true, port: 0 });
+    const gate = createDeferred<boolean>();
+    http.remove.mockReturnValueOnce(gate.promise);
+    const first = instance.callApi('one', context({}, traceA));
+    const second = instance.callApi('two', context({}, traceB));
+    await vi.waitFor(() => expect(http.remove).toHaveBeenCalled());
+    try {
+      expect(http.servers).toHaveLength(1);
+      expect(http.servers[0].kill).not.toHaveBeenCalled();
+      expect(http.prompt).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.resolve(true);
+    }
+    await Promise.all([first, second]);
+    await instance.callApi('three', context({}, traceB));
+    expect(http.servers.map((s) => s.env.OPENCODE_TRACEPARENT)).toEqual([traceA, traceB]);
+    const [old, replacement] = http.servers;
+    expect(old.kill).toHaveBeenCalled();
+    expect(http.prompt.mock.calls.map(([{ url }]) => url.origin)).toEqual([
+      old.origin,
+      replacement.origin,
+      replacement.origin,
+    ]);
+  });
 
-      await provider.callApi('Test prompt', undefined, {
-        abortSignal: controller.signal,
-      });
+  it('clears the ambient trace in restart mode and warns once after losing valid context', async () => {
+    mockProcessEnv({ OPENCODE_TRACEPARENT: 'ambient' });
+    const warn = vi.spyOn(logger, 'warn');
+    const warnings = () =>
+      warn.mock.calls.filter(([message]) => String(message).includes('no valid trace context'));
+    const instance = provider({ restart_server_per_call: true });
+    await instance.callApi('one', context({}, traceA));
+    expect(warnings()).toHaveLength(0);
+    await instance.callApi('two');
+    await instance.callApi(
+      'three',
+      context({}, '00-00000000000000000000000000000000-0000000000000000-00'),
+    );
+    expect(http.servers.map((s) => s.env.OPENCODE_TRACEPARENT)).toEqual([traceA, undefined]);
+    expect(process.env.OPENCODE_TRACEPARENT).toBe('ambient');
+    expect(warnings()).toHaveLength(1);
+  });
 
-      expect(mockSessionAbort).not.toHaveBeenCalled();
-    });
+  it.each(['00-short-short-01', 'ff' + traceA.slice(2), traceA.slice(0, -2) + 'zz'])(
+    'ignores malformed trace context %s during regular startup',
+    async (traceparent) => {
+      await provider().callApi('hello', context({}, traceparent));
+      expect(http.servers[0].env.OPENCODE_TRACEPARENT).toBeUndefined();
+    },
+  );
 
-    it('returns the abort-before-start error when the signal is already aborted', async () => {
-      const controller = new AbortController();
-      controller.abort();
-      const provider = new OpenCodeSDKProvider({
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
+  it.each([
+    [{ port: 4096 }, /automatically assigned port/],
+    [{ baseUrl }, /baseUrl/],
+    [{ persist_sessions: true }, /persist_sessions/],
+    [{ session_id: 'id' }, /session_id/],
+    [{ parent_session_id: 'id' }, /parent_session_id/],
+  ] as const)('rejects restart conflicts %j before startup', async (config, reason) => {
+    await expect(
+      provider({ ...config, restart_server_per_call: true }).callApi('hello'),
+    ).rejects.toThrow(reason);
+    expect(http.servers).toHaveLength(0);
+  });
 
-      const result = await provider.callApi('Test prompt', undefined, {
-        abortSignal: controller.signal,
-      });
-
-      expect(result.error).toBe('OpenCode SDK call aborted before it started');
-      expect(mockSessionPrompt).not.toHaveBeenCalled();
-      expect(mockSessionAbort).not.toHaveBeenCalled();
-    });
+  it('warns once when callers ask to stream', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const warnings = () =>
+      warn.mock.calls.filter(([message]) => String(message).includes('enable_streaming'));
+    const instance = provider();
+    await instance.callApi('one');
+    expect(warnings()).toHaveLength(0);
+    await instance.callApi('two', context({ enable_streaming: true }));
+    await instance.callApi('three', context({ enable_streaming: true }));
+    expect(warnings()).toHaveLength(1);
   });
 });

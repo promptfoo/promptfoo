@@ -1,424 +1,166 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
-  applyQueryParams,
   discoverTokenEndpoint,
-  getAuthHeaders,
-  getAuthQueryParams,
-  getMcpErrorMessage,
   getOAuthTokenWithExpiry,
-  isMcpErrorResult,
-  isMcpToolNameFilter,
+  normalizeMcpToolContent,
 } from '../../../src/providers/mcp/util';
+import { mockHttp } from '../mockHttp';
 
-import type {
-  MCPOAuthClientCredentialsAuth,
-  MCPServerConfig,
-} from '../../../src/providers/mcp/types';
+import type { MCPOAuthClientCredentialsAuth } from '../../../src/providers/mcp/types';
 
-// Mock fetchWithProxy for discovery tests
-const mockFetch = vi.fn();
-vi.mock('../../../src/util/fetch/index', () => ({
-  fetchWithProxy: (...args: unknown[]) => mockFetch(...args),
-}));
-
-describe('isMcpToolNameFilter', () => {
-  it('identifies plain tool names as MCP filters', () => {
-    expect(isMcpToolNameFilter('search_companies')).toBe(true);
-    expect(isMcpToolNameFilter(['search_companies', 'list_industries'])).toBe(true);
-  });
-
-  it('does not classify file loaders or object tool definitions as MCP filters', () => {
-    expect(isMcpToolNameFilter('file://tools.json')).toBe(false);
-    expect(isMcpToolNameFilter(['file://tools.json'])).toBe(false);
-    expect(isMcpToolNameFilter([{ type: 'function', function: { name: 'lookup' } }])).toBe(false);
-  });
+it('renders mixed tool blocks in order and reports the unknown object before serializing it', () => {
+  const events: unknown[] = [];
+  const unknown = {
+    toJSON() {
+      events.push('serialize');
+      return { resource: { uri: 'file:///literal.txt' } };
+    },
+  };
+  const blocks = [
+    '{{secret}}',
+    { text: 0, json: 'ignored', data: 'ignored' },
+    { text: false },
+    { text: '', data: 'ignored' },
+    { text: null, json: { count: 2 }, data: 'ignored' },
+    { data: ['value'] },
+    unknown,
+    null,
+    3,
+  ];
+  const output = normalizeMcpToolContent(blocks, (part) => events.push(part));
+  expect(output).toBe(
+    '{{secret}}\n0\nfalse\n\n{"count":2}\n["value"]\n{"resource":{"uri":"file:///literal.txt"}}\nnull\n3',
+  );
+  expect(events).toEqual([unknown, 'serialize']);
 });
 
-describe('isMcpErrorResult', () => {
-  it('flags results with a thrown SDK error', () => {
-    expect(isMcpErrorResult({ content: '', error: 'connection lost' })).toBe(true);
-  });
+describe('OAuth discovery and token reuse', () => {
+  const http = mockHttp('MCP_');
+  const auth: MCPOAuthClientCredentialsAuth = {
+    type: 'oauth',
+    grantType: 'client_credentials',
+    clientId: 'reader',
+    clientSecret: 'fixture',
+  };
+  const metadata = (endpoint: string) => Response.json({ token_endpoint: endpoint });
+  const token = (name: string, lifetime = 3600) =>
+    Response.json({ access_token: name, expires_in: lifetime });
+  const urls = () => http.mock.calls.map(([r]) => r.url);
 
-  it('flags results with a protocol-level isError flag', () => {
-    expect(isMcpErrorResult({ content: 'Path traversal not allowed', isError: true })).toBe(true);
-  });
-
-  it('does not flag successful results', () => {
-    expect(isMcpErrorResult({ content: 'ok' })).toBe(false);
-  });
-});
-
-describe('getMcpErrorMessage', () => {
-  it('prefers the thrown-error message', () => {
-    expect(getMcpErrorMessage({ content: 'ignored', error: 'connection lost' })).toBe(
-      'connection lost',
+  it('discovers a token at the origin root for a server without a path', async () => {
+    http.mockResolvedValueOnce(metadata('https://mcp.example.com/token'));
+    await expect(discoverTokenEndpoint('https://mcp.example.com')).resolves.toBe(
+      'https://mcp.example.com/token',
     );
+    expect(urls()).toEqual(['https://mcp.example.com/.well-known/oauth-authorization-server']);
   });
 
-  it('falls back to the tool error content', () => {
-    expect(getMcpErrorMessage({ content: 'Path traversal not allowed', isError: true })).toBe(
-      'Path traversal not allowed',
+  it.each(['/realms/test', '/realms/test///'])(
+    'falls back from path-appended to RFC 8414 to root discovery for %s',
+    async (path) => {
+      http
+        .mockRejectedValueOnce(new Error('network error'))
+        .mockResolvedValueOnce(
+          Response.json({ authorization_endpoint: 'https://example.com/authorize' }),
+        )
+        .mockResolvedValueOnce(metadata('https://example.com/token'));
+      await expect(discoverTokenEndpoint('https://example.com' + path)).resolves.toBe(
+        'https://example.com/token',
+      );
+      expect(urls()).toEqual([
+        'https://example.com/realms/test/.well-known/oauth-authorization-server',
+        'https://example.com/.well-known/oauth-authorization-server/realms/test',
+        'https://example.com/.well-known/oauth-authorization-server',
+      ]);
+    },
+  );
+
+  it('rejects a token endpoint advertised in a failed response', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({ token_endpoint: 'https://example.com/token' }, { status: 404 }),
     );
-  });
-
-  it('falls back to a generic message when an error result has no content', () => {
-    expect(getMcpErrorMessage({ content: '', isError: true })).toBe(
-      'Tool returned an error result',
-    );
-  });
-});
-
-describe('getAuthHeaders', () => {
-  it('should return bearer auth header', () => {
-    const server: MCPServerConfig = {
-      auth: { type: 'bearer', token: 'abc123' },
-    };
-    expect(getAuthHeaders(server)).toEqual({
-      Authorization: 'Bearer abc123',
-    });
-  });
-
-  it('should return api_key auth header with default key name', () => {
-    const server: MCPServerConfig = {
-      auth: { type: 'api_key', api_key: 'xyz789' },
-    };
-    expect(getAuthHeaders(server)).toEqual({
-      'X-API-Key': 'xyz789',
-    });
-  });
-
-  it('should return api_key auth header with value field', () => {
-    const server: MCPServerConfig = {
-      auth: { type: 'api_key', value: 'xyz789' },
-    };
-    expect(getAuthHeaders(server)).toEqual({
-      'X-API-Key': 'xyz789',
-    });
-  });
-
-  it('should return api_key auth header with custom key name', () => {
-    const server: MCPServerConfig = {
-      auth: { type: 'api_key', value: 'xyz789', keyName: 'X-Custom-Key' },
-    };
-    expect(getAuthHeaders(server)).toEqual({
-      'X-Custom-Key': 'xyz789',
-    });
-  });
-
-  it('should return empty object for api_key with query placement', () => {
-    const server: MCPServerConfig = {
-      auth: { type: 'api_key', value: 'xyz789', placement: 'query' },
-    };
-    expect(getAuthHeaders(server)).toEqual({});
-  });
-
-  it('should return basic auth header', () => {
-    const server: MCPServerConfig = {
-      auth: { type: 'basic', username: 'user', password: 'pass' },
-    };
-    expect(getAuthHeaders(server)).toEqual({
-      Authorization: 'Basic dXNlcjpwYXNz', // base64 of 'user:pass'
-    });
-  });
-
-  it('should return oauth bearer token when provided', () => {
-    const server: MCPServerConfig = {
-      auth: {
-        type: 'oauth',
-        grantType: 'client_credentials',
-        clientId: 'id',
-        clientSecret: 'secret',
-        tokenUrl: 'https://auth.example.com/token',
-      },
-    };
-    expect(getAuthHeaders(server, 'oauth-token-123')).toEqual({
-      Authorization: 'Bearer oauth-token-123',
-    });
-  });
-
-  it('should return empty object for oauth without token', () => {
-    const server: MCPServerConfig = {
-      auth: {
-        type: 'oauth',
-        grantType: 'client_credentials',
-        clientId: 'id',
-        clientSecret: 'secret',
-        tokenUrl: 'https://auth.example.com/token',
-      },
-    };
-    expect(getAuthHeaders(server)).toEqual({});
-  });
-
-  it('should return empty object if no auth', () => {
-    const server: MCPServerConfig = {};
-    expect(getAuthHeaders(server)).toEqual({});
-  });
-
-  it('should return empty object for incomplete auth', () => {
-    // Test handling of invalid/incomplete auth config (type assertion bypasses TS for edge case testing)
-    const server: MCPServerConfig = { auth: { type: 'bearer' } as MCPServerConfig['auth'] };
-    expect(getAuthHeaders(server)).toEqual({});
-  });
-});
-
-describe('getAuthQueryParams', () => {
-  it('should return query params for api_key with query placement', () => {
-    const server: MCPServerConfig = {
-      auth: { type: 'api_key', value: 'xyz789', placement: 'query', keyName: 'api_key' },
-    };
-    expect(getAuthQueryParams(server)).toEqual({
-      api_key: 'xyz789',
-    });
-  });
-
-  it('should return empty object for api_key with header placement', () => {
-    const server: MCPServerConfig = {
-      auth: { type: 'api_key', value: 'xyz789', placement: 'header' },
-    };
-    expect(getAuthQueryParams(server)).toEqual({});
-  });
-
-  it('should return empty object for non-api_key auth', () => {
-    const server: MCPServerConfig = {
-      auth: { type: 'bearer', token: 'abc123' },
-    };
-    expect(getAuthQueryParams(server)).toEqual({});
-  });
-
-  it('should use default keyName for query placement', () => {
-    const server: MCPServerConfig = {
-      auth: { type: 'api_key', value: 'xyz789', placement: 'query' },
-    };
-    expect(getAuthQueryParams(server)).toEqual({
-      'X-API-Key': 'xyz789',
-    });
-  });
-});
-
-describe('applyQueryParams', () => {
-  it('should append query params to URL', () => {
-    const url = 'https://api.example.com/v1';
-    const params = { key: 'value', another: 'param' };
-    expect(applyQueryParams(url, params)).toBe(
-      'https://api.example.com/v1?key=value&another=param',
-    );
-  });
-
-  it('should append to existing query params', () => {
-    const url = 'https://api.example.com/v1?existing=param';
-    const params = { key: 'value' };
-    expect(applyQueryParams(url, params)).toBe(
-      'https://api.example.com/v1?existing=param&key=value',
-    );
-  });
-
-  it('should return original URL if no params', () => {
-    const url = 'https://api.example.com/v1';
-    expect(applyQueryParams(url, {})).toBe(url);
-  });
-});
-
-describe('discoverTokenEndpoint', () => {
-  beforeEach(() => {
-    mockFetch.mockReset();
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should discover token endpoint from root well-known URL', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        token_endpoint: 'https://auth.example.com/oauth/token',
-        authorization_endpoint: 'https://auth.example.com/oauth/authorize',
-      }),
-    });
-
-    const result = await discoverTokenEndpoint('https://mcp.example.com');
-    expect(result).toBe('https://auth.example.com/oauth/token');
-    expect(mockFetch).toHaveBeenCalledWith(
-      'https://mcp.example.com/.well-known/oauth-authorization-server',
-    );
-  });
-
-  it('should try path-appended discovery first for URLs with paths', async () => {
-    // First attempt (path-appended) fails
-    mockFetch.mockResolvedValueOnce({ ok: false, status: 404 });
-    // Second attempt (RFC 8414 path-aware) fails
-    mockFetch.mockResolvedValueOnce({ ok: false, status: 404 });
-    // Third attempt (root) succeeds
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ token_endpoint: 'https://auth.example.com/token' }),
-    });
-
-    const result = await discoverTokenEndpoint('https://example.com/realms/test');
-    expect(result).toBe('https://auth.example.com/token');
-
-    // Should have tried path-appended first
-    expect(mockFetch).toHaveBeenNthCalledWith(
-      1,
-      'https://example.com/realms/test/.well-known/oauth-authorization-server',
-    );
-    // Then RFC 8414 path-aware
-    expect(mockFetch).toHaveBeenNthCalledWith(
-      2,
-      'https://example.com/.well-known/oauth-authorization-server/realms/test',
-    );
-    // Then root
-    expect(mockFetch).toHaveBeenNthCalledWith(
-      3,
-      'https://example.com/.well-known/oauth-authorization-server',
-    );
-  });
-
-  it('should succeed with path-appended discovery (Keycloak style)', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        token_endpoint: 'https://keycloak.example.com/realms/test/protocol/openid-connect/token',
-      }),
-    });
-
-    const result = await discoverTokenEndpoint('https://keycloak.example.com/realms/test');
-    expect(result).toBe('https://keycloak.example.com/realms/test/protocol/openid-connect/token');
-  });
-
-  it('should throw error if no discovery succeeds', async () => {
-    mockFetch.mockResolvedValue({ ok: false, status: 404 });
-
     await expect(discoverTokenEndpoint('https://example.com')).rejects.toThrow(
       /Failed to discover OAuth token endpoint/,
     );
   });
 
-  it('should throw error if metadata has no token_endpoint', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        // Missing token_endpoint - only has authorization_endpoint
-        authorization_endpoint: 'https://auth.example.com/authorize',
-      }),
-    });
-
-    await expect(discoverTokenEndpoint('https://example.com')).rejects.toThrow(
-      /Failed to discover OAuth token endpoint/,
-    );
+  it.each([
+    ['empty', ''],
+    ['malformed', 'not a url'],
+    ['non-HTTP', 'ftp://skip.example.com/token'],
+    ['cross-origin', 'https://unrelated.example.net/token'],
+    ['scheme-mismatched', 'http://skip.example.com/token'],
+    ['port-mismatched', 'https://skip.example.com:8443/token'],
+    ['credentialed', 'https://user:password@skip.example.com/token'],
+    ['username-only', 'https://user@skip.example.com/token'],
+    ['password-only', 'https://:password@skip.example.com/token'],
+  ])('skips a %s token endpoint and keeps discovering', async (kind, endpoint) => {
+    const valid = 'https://skip.example.com/token';
+    http.mockResolvedValueOnce(metadata(endpoint)).mockResolvedValueOnce(metadata(valid));
+    await expect(discoverTokenEndpoint('https://skip.example.com/' + kind)).resolves.toBe(valid);
   });
 
-  it('should ignore empty token endpoints during discovery', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ token_endpoint: '' }),
+  it('cancels metadata discovery without attempting the next URL', async () => {
+    const controller = new AbortController();
+    const reason = new Error('discovery cancelled');
+    http.mockImplementationOnce(async (request) => {
+      controller.abort(reason);
+      request.signal.throwIfAborted();
+      return metadata('https://cancel.example.com/token');
     });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ token_endpoint: 'https://auth.example.com/token' }),
-    });
-
-    await expect(discoverTokenEndpoint('https://example.com/path')).resolves.toBe(
-      'https://auth.example.com/token',
-    );
-  });
-
-  it('should ignore malformed token endpoints during discovery', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ token_endpoint: 'not a url' }),
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ token_endpoint: 'https://auth.example.com/token' }),
-    });
-
-    await expect(discoverTokenEndpoint('https://example.com/path')).resolves.toBe(
-      'https://auth.example.com/token',
-    );
-  });
-
-  it('should ignore token endpoints with unsupported protocols during discovery', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ token_endpoint: 'ftp://auth.example.com/token' }),
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ token_endpoint: 'https://auth.example.com/token' }),
-    });
-
-    await expect(discoverTokenEndpoint('https://example.com/path')).resolves.toBe(
-      'https://auth.example.com/token',
-    );
-  });
-
-  it('should handle network errors gracefully', async () => {
-    mockFetch.mockRejectedValue(new Error('Network error'));
-
-    await expect(discoverTokenEndpoint('https://example.com')).rejects.toThrow(
-      /Failed to discover OAuth token endpoint/,
-    );
-  });
-});
-
-describe('getOAuthTokenWithExpiry', () => {
-  beforeEach(() => {
-    mockFetch.mockReset();
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
+    await expect(
+      discoverTokenEndpoint('https://cancel.example.com/mcp', controller.signal),
+    ).rejects.toBe(reason);
+    expect(http).toHaveBeenCalledOnce();
   });
 
   it('scopes cached tokens by the discovered token endpoint', async () => {
-    mockFetch.mockImplementation(async (url: string) => {
-      const parsedUrl = new URL(url);
-      if (parsedUrl.pathname.endsWith('/.well-known/oauth-authorization-server')) {
-        return {
-          ok: true,
-          json: async () => ({
-            token_endpoint:
-              parsedUrl.hostname === 'agent-a.example.com'
-                ? 'https://auth-a.example.com/oauth/token'
-                : 'https://auth-b.example.com/oauth/token',
-          }),
-        };
-      }
-
-      if (url === 'https://auth-a.example.com/oauth/token') {
-        return {
-          ok: true,
-          json: async () => ({ access_token: 'token-a', expires_in: 3600 }),
-        };
-      }
-
-      if (url === 'https://auth-b.example.com/oauth/token') {
-        return {
-          ok: true,
-          json: async () => ({ access_token: 'token-b', expires_in: 3600 }),
-        };
-      }
-
-      throw new Error(`Unexpected URL: ${url}`);
+    http
+      .mockResolvedValueOnce(metadata('https://agent-a.example.com/oauth/token'))
+      .mockResolvedValueOnce(token('token-a'))
+      .mockResolvedValueOnce(metadata('https://agent-b.example.com/oauth/token'))
+      .mockResolvedValueOnce(token('token-b'));
+    expect(await getOAuthTokenWithExpiry(auth, 'https://agent-a.example.com/a2a')).toMatchObject({
+      accessToken: 'token-a',
     });
+    expect(await getOAuthTokenWithExpiry(auth, 'https://agent-b.example.com/a2a')).toMatchObject({
+      accessToken: 'token-b',
+    });
+    expect(urls()).toEqual([
+      'https://agent-a.example.com/a2a/.well-known/oauth-authorization-server',
+      'https://agent-a.example.com/oauth/token',
+      'https://agent-b.example.com/a2a/.well-known/oauth-authorization-server',
+      'https://agent-b.example.com/oauth/token',
+    ]);
+  });
 
-    const auth: MCPOAuthClientCredentialsAuth = {
-      type: 'oauth',
-      grantType: 'client_credentials',
-      clientId: 'shared-client',
-      clientSecret: 'secret',
-    };
+  it('shares equivalent scopes and exchanges credentials for a different scope', async () => {
+    const request = (scopes: string | string[]) =>
+      getOAuthTokenWithExpiry({
+        ...auth,
+        tokenUrl: 'https://scoped.example.com/token',
+        scopes,
+      });
+    http.mockImplementation(async (req) => token(String((await req.formData()).get('scope'))));
+    await expect(request(' read  write ')).resolves.toMatchObject({ accessToken: 'read write' });
+    await expect(request(['read', 'write'])).resolves.toMatchObject({ accessToken: 'read write' });
+    await expect(request('read')).resolves.toMatchObject({ accessToken: 'read' });
+    expect(http).toHaveBeenCalledTimes(2);
+  });
 
-    const firstToken = await getOAuthTokenWithExpiry(auth, 'https://agent-a.example.com/a2a');
-    const secondToken = await getOAuthTokenWithExpiry(auth, 'https://agent-b.example.com/a2a');
-
-    expect(firstToken.accessToken).toBe('token-a');
-    expect(secondToken.accessToken).toBe('token-b');
-    expect(
-      mockFetch.mock.calls
-        .map(([url]) => String(url))
-        .filter((url) => url.includes('/oauth/token')),
-    ).toEqual(['https://auth-a.example.com/oauth/token', 'https://auth-b.example.com/oauth/token']);
+  it('shares a replacement for a rejected token and recovers from a failed exchange', async () => {
+    const credentials = { ...auth, tokenUrl: 'https://rejected-token.example.com/token' };
+    const request = async (rejected?: string) =>
+      (await getOAuthTokenWithExpiry(credentials, undefined, rejected)).accessToken;
+    http
+      .mockResolvedValueOnce(token('revoked'))
+      .mockResolvedValueOnce(token('fresh'))
+      .mockRejectedValueOnce(new Error('token endpoint down'))
+      .mockResolvedValueOnce(token('retried'));
+    expect(await Promise.all([request(), request()])).toEqual(['revoked', 'revoked']);
+    expect(await Promise.all([request('revoked'), request('revoked')])).toEqual(['fresh', 'fresh']);
+    expect(await request('revoked')).toBe('fresh');
+    await expect(request('fresh')).rejects.toThrow('token endpoint down');
+    expect(await request('fresh')).toBe('retried');
   });
 });

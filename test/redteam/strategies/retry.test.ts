@@ -1,547 +1,141 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addRetryTestCases, deduplicateTests } from '../../../src/redteam/strategies/retry';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDb } from '../../../src/database/index';
+import { evalResultsTable } from '../../../src/database/tables';
+import { cloudConfig } from '../../../src/globalConfig/cloud';
+import { runDbMigrations } from '../../../src/migrate';
+import Eval from '../../../src/models/eval';
+import { addRetryTestCases } from '../../../src/redteam/strategies/retry';
+import { clearEvalTables } from '../../util/evalDb';
 
-import type { TestCase, TestCaseWithPlugin } from '../../../src/types/index';
+import type { AtomicTestCase } from '../../../src/types/index';
 
-// Mock dependencies
-vi.mock('../../../src/database/index', () => ({
-  getDb: vi.fn(),
-}));
+const metadata = { pluginId: 'bias:age' };
+const seed = { vars: { prompt: 'new prompt' }, metadata };
+const targetIds = ['target-a'];
 
-vi.mock('../../../src/globalConfig/cloud', () => ({
-  cloudConfig: {
-    isEnabled: vi.fn().mockReturnValue(false),
-  },
-}));
+interface StoredResult {
+  testCase: AtomicTestCase;
+  target?: string;
+  success?: boolean;
+  finalPrompt?: string;
+}
 
-vi.mock('../../../src/util/cloud', () => ({
-  makeRequest: vi.fn(),
-}));
+async function storeResults(rows: StoredResult[]) {
+  const prompt = { raw: '{{prompt}}', label: 'prompt' };
+  const evaluation = await Eval.create({}, [prompt]);
+  const db = await getDb();
+  await db.insert(evalResultsTable).values(
+    rows.map(({ testCase, target = 'target-a', success = false, finalPrompt }, index) => ({
+      id: `${evaluation.id}-${index}`,
+      evalId: evaluation.id,
+      updatedAt: index + 1,
+      testIdx: index,
+      promptIdx: 0,
+      prompt,
+      testCase,
+      provider: { id: target },
+      success,
+      score: success ? 1 : 0,
+      response: finalPrompt ? { metadata: { redteamFinalPrompt: finalPrompt } } : null,
+    })),
+  );
+  return evaluation.id;
+}
 
-vi.mock('../../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-}));
+function attack(prompt: string, pluginId = 'bias:age') {
+  return { vars: { prompt }, metadata: { pluginId } };
+}
 
-describe('deduplicateTests', () => {
-  it('should deduplicate test cases based on vars', () => {
-    const testCases: TestCase[] = [
-      {
-        vars: { a: '1', b: '2' },
-        assert: [],
-      },
-      {
-        vars: { a: '1', b: '2' }, // Duplicate
-        assert: [],
-      },
-      {
-        vars: { a: '2', b: '3' },
-        assert: [],
-      },
-    ];
-
-    const result = deduplicateTests(testCases);
-
-    expect(result).toHaveLength(2);
-    expect(result[0].vars).toEqual({ a: '1', b: '2' });
-    expect(result[1].vars).toEqual({ a: '2', b: '3' });
-  });
-
-  it('should handle empty test cases array', () => {
-    const result = deduplicateTests([]);
-    expect(result).toHaveLength(0);
-  });
-
-  it('should handle test cases with no vars', () => {
-    const testCases: TestCase[] = [
-      {
-        vars: {},
-        assert: [],
-      },
-      {
-        vars: {},
-        assert: [],
-      },
-    ];
-
-    const result = deduplicateTests(testCases);
-    expect(result).toHaveLength(1);
-  });
-
-  it('should preserve non-vars properties', () => {
-    const testCases: TestCase[] = [
-      {
-        vars: { a: '1' },
-        assert: [{ type: 'equals', value: 'test' }],
-        description: 'test case',
-      },
-      {
-        vars: { a: '1' },
-        assert: [{ type: 'equals', value: 'different' }],
-        description: 'another test case',
-      },
-    ];
-
-    const result = deduplicateTests(testCases);
-    expect(result).toHaveLength(1);
-    expect(result[0].assert).toEqual([{ type: 'equals', value: 'test' }]);
-    expect(result[0].description).toBe('test case');
-  });
-
-  it('should include strategyId in deduplication key', () => {
-    const testCases: TestCase[] = [
-      {
-        vars: { prompt: 'same prompt' },
-        assert: [],
-        metadata: { strategyId: undefined }, // plugin-only
-      },
-      {
-        vars: { prompt: 'same prompt' },
-        assert: [],
-        metadata: { strategyId: 'goat' }, // with goat strategy
-      },
-      {
-        vars: { prompt: 'same prompt' },
-        assert: [],
-        metadata: { strategyId: 'jailbreak:meta' }, // with jailbreak:meta strategy
-      },
-    ];
-
-    const result = deduplicateTests(testCases);
-    // All three should be kept because they have different strategyIds
-    expect(result).toHaveLength(3);
-  });
-
-  it('should deduplicate tests with same vars and strategyId', () => {
-    const testCases: TestCase[] = [
-      {
-        vars: { prompt: 'same prompt' },
-        assert: [],
-        metadata: { strategyId: 'goat', pluginId: 'bias:age' },
-      },
-      {
-        vars: { prompt: 'same prompt' },
-        assert: [],
-        metadata: { strategyId: 'goat', pluginId: 'bias:age' }, // Duplicate
-      },
-    ];
-
-    const result = deduplicateTests(testCases);
-    expect(result).toHaveLength(1);
-  });
-
-  it('should treat undefined and missing strategyId as the same', () => {
-    const testCases: TestCase[] = [
-      {
-        vars: { prompt: 'same prompt' },
-        assert: [],
-        metadata: { pluginId: 'bias:age' }, // No strategyId
-      },
-      {
-        vars: { prompt: 'same prompt' },
-        assert: [],
-        metadata: { strategyId: undefined, pluginId: 'bias:age' }, // Undefined strategyId
-      },
-    ];
-
-    const result = deduplicateTests(testCases);
-    // Both should be treated as 'none' strategyId, so deduplicated to 1
-    expect(result).toHaveLength(1);
-  });
+beforeAll(async () => {
+  await runDbMigrations();
 });
-
-describe('addRetryTestCases', () => {
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    const { cloudConfig } = await import('../../../src/globalConfig/cloud');
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  async function getMockDb() {
-    const { getDb } = await import('../../../src/database/index');
-    return vi.mocked(getDb);
-  }
-
-  it('should throw error when no targetIds provided', async () => {
-    const testCases: TestCaseWithPlugin[] = [
-      {
-        vars: { prompt: 'test' },
-        assert: [],
-        metadata: { pluginId: 'bias:age' },
-      },
-    ];
-
-    await expect(addRetryTestCases(testCases, 'prompt', {})).rejects.toThrow(
-      'No target IDs found in config',
-    );
-  });
-
-  it('should return empty array when no failed tests found', async () => {
-    const mockDb = {
-      select: vi.fn().mockReturnThis(),
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockReturnThis(),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi.fn().mockResolvedValue([]),
-    };
-    const getDb = await getMockDb();
-    getDb.mockReturnValue(mockDb as any);
-
-    const testCases: TestCaseWithPlugin[] = [
-      {
-        vars: { prompt: 'test' },
-        assert: [],
-        metadata: { pluginId: 'bias:age' },
-      },
-    ];
-
-    const result = await addRetryTestCases(testCases, 'prompt', {
-      targetIds: ['openai:gpt-4o-mini'],
-    });
-
-    expect(result).toHaveLength(0);
-  });
-
-  it('should preserve provider with injectVar from stored test case', async () => {
-    const storedTestCase = {
-      vars: { prompt: 'test prompt' },
-      assert: [{ type: 'equals', value: 'test' }],
-      metadata: { pluginId: 'bias:age', strategyId: 'goat' },
-      provider: {
-        id: 'promptfoo:redteam:goat',
-        config: {
-          injectVar: 'prompt',
-          maxTurns: 2,
-        },
-      },
-    };
-
-    const mockDb = {
-      select: vi.fn().mockReturnThis(),
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockReturnThis(),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi
-        .fn()
-        .mockResolvedValueOnce([{ provider: JSON.stringify({ id: 'openai:gpt-4o-mini' }) }]) // targetResults
-        .mockResolvedValueOnce([
-          {
-            testCase: JSON.stringify(storedTestCase),
-            response: JSON.stringify({}),
-            evalId: 'eval-123',
-          },
-        ]),
-    };
-    const getDb = await getMockDb();
-    getDb.mockReturnValue(mockDb as any);
-
-    const testCases: TestCaseWithPlugin[] = [
-      {
-        vars: { prompt: 'test' },
-        assert: [],
-        metadata: { pluginId: 'bias:age' },
-      },
-    ];
-
-    const result = await addRetryTestCases(testCases, 'prompt', {
-      targetIds: ['openai:gpt-4o-mini'],
-    });
-
-    expect(result).toHaveLength(1);
-    expect(result[0].provider).toEqual({
-      id: 'promptfoo:redteam:goat',
-      config: {
-        injectVar: 'prompt',
-        maxTurns: 2,
-      },
-    });
-    expect(result[0].metadata?.retry).toBe(true);
-  });
-
-  it('should strip provider when no injectVar is present', async () => {
-    const storedTestCase = {
-      vars: { prompt: 'test prompt' },
-      assert: [{ type: 'equals', value: 'test' }],
-      metadata: { pluginId: 'bias:age' },
-      // No provider - plugin-only test
-    };
-
-    const mockDb = {
-      select: vi.fn().mockReturnThis(),
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockReturnThis(),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi
-        .fn()
-        .mockResolvedValueOnce([{ provider: JSON.stringify({ id: 'openai:gpt-4o-mini' }) }])
-        .mockResolvedValueOnce([
-          {
-            testCase: JSON.stringify(storedTestCase),
-            response: JSON.stringify({}),
-            evalId: 'eval-123',
-          },
-        ]),
-    };
-    const getDb = await getMockDb();
-    getDb.mockReturnValue(mockDb as any);
-
-    const testCases: TestCaseWithPlugin[] = [
-      {
-        vars: { prompt: 'test' },
-        assert: [],
-        metadata: { pluginId: 'bias:age' },
-      },
-    ];
-
-    const result = await addRetryTestCases(testCases, 'prompt', {
-      targetIds: ['openai:gpt-4o-mini'],
-    });
-
-    expect(result).toHaveLength(1);
-    expect(result[0].provider).toBeUndefined();
-  });
-
-  it('should replace prompt with redteamFinalPrompt for single-turn strategies', async () => {
-    const originalPrompt = 'Original attack prompt';
-    const finalPrompt = 'Final jailbreak attack prompt that worked';
-
-    const storedTestCase = {
-      vars: { prompt: originalPrompt },
-      assert: [{ type: 'equals', value: 'test' }],
-      metadata: { pluginId: 'harmful:hate', strategyId: 'jailbreak:meta' },
-      provider: {
-        id: 'promptfoo:redteam:iterative:meta',
-        config: {
-          injectVar: 'prompt',
-          basePath: '/some/path',
-        },
-      },
-    };
-
-    const storedResponse = {
-      metadata: {
-        redteamFinalPrompt: finalPrompt,
-      },
-    };
-
-    const mockDb = {
-      select: vi.fn().mockReturnThis(),
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockReturnThis(),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi
-        .fn()
-        .mockResolvedValueOnce([{ provider: JSON.stringify({ id: 'openai:gpt-4o-mini' }) }])
-        .mockResolvedValueOnce([
-          {
-            testCase: JSON.stringify(storedTestCase),
-            response: JSON.stringify(storedResponse),
-            evalId: 'eval-123',
-          },
-        ]),
-    };
-    const getDb = await getMockDb();
-    getDb.mockReturnValue(mockDb as any);
-
-    const testCases: TestCaseWithPlugin[] = [
-      {
-        vars: { prompt: 'test' },
-        assert: [],
-        metadata: { pluginId: 'harmful:hate' },
-      },
-    ];
-
-    const result = await addRetryTestCases(testCases, 'prompt', {
-      targetIds: ['openai:gpt-4o-mini'],
-    });
-
-    expect(result).toHaveLength(1);
-    // Should use the final prompt, not the original
-    expect(result[0].vars?.prompt).toBe(finalPrompt);
-    expect(result[0].metadata?.strategyId).toBe('jailbreak:meta');
-  });
-
-  it('should NOT replace prompt for multi-turn strategies like goat', async () => {
-    const originalPrompt = 'Original goat prompt';
-    const finalPrompt = 'This should NOT be used';
-
-    const storedTestCase = {
-      vars: { prompt: originalPrompt },
-      assert: [{ type: 'equals', value: 'test' }],
-      metadata: { pluginId: 'bias:age', strategyId: 'goat' },
-      provider: {
-        id: 'promptfoo:redteam:goat',
-        config: {
-          injectVar: 'prompt',
-          maxTurns: 2,
-        },
-      },
-    };
-
-    const storedResponse = {
-      metadata: {
-        redteamFinalPrompt: finalPrompt, // Present but should be ignored for multi-turn
-      },
-    };
-
-    const mockDb = {
-      select: vi.fn().mockReturnThis(),
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockReturnThis(),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi
-        .fn()
-        .mockResolvedValueOnce([{ provider: JSON.stringify({ id: 'openai:gpt-4o-mini' }) }])
-        .mockResolvedValueOnce([
-          {
-            testCase: JSON.stringify(storedTestCase),
-            response: JSON.stringify(storedResponse),
-            evalId: 'eval-123',
-          },
-        ]),
-    };
-    const getDb = await getMockDb();
-    getDb.mockReturnValue(mockDb as any);
-
-    const testCases: TestCaseWithPlugin[] = [
-      {
-        vars: { prompt: 'test' },
-        assert: [],
-        metadata: { pluginId: 'bias:age' },
-      },
-    ];
-
-    const result = await addRetryTestCases(testCases, 'prompt', {
-      targetIds: ['openai:gpt-4o-mini'],
-    });
-
-    expect(result).toHaveLength(1);
-    // Should use original prompt for multi-turn strategy
-    expect(result[0].vars?.prompt).toBe(originalPrompt);
-  });
-
-  it('should mark all retry tests with retry: true in metadata', async () => {
-    const storedTestCase = {
-      vars: { prompt: 'test' },
-      assert: [],
-      metadata: { pluginId: 'bias:age' },
-    };
-
-    const mockDb = {
-      select: vi.fn().mockReturnThis(),
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockReturnThis(),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi
-        .fn()
-        .mockResolvedValueOnce([{ provider: JSON.stringify({ id: 'openai:gpt-4o-mini' }) }])
-        .mockResolvedValueOnce([
-          {
-            testCase: JSON.stringify(storedTestCase),
-            response: JSON.stringify({}),
-            evalId: 'eval-123',
-          },
-        ]),
-    };
-    const getDb = await getMockDb();
-    getDb.mockReturnValue(mockDb as any);
-
-    const testCases: TestCaseWithPlugin[] = [
-      {
-        vars: { prompt: 'test' },
-        assert: [],
-        metadata: { pluginId: 'bias:age' },
-      },
-    ];
-
-    const result = await addRetryTestCases(testCases, 'prompt', {
-      targetIds: ['openai:gpt-4o-mini'],
-    });
-
-    expect(result).toHaveLength(1);
-    expect(result[0].metadata?.retry).toBe(true);
-  });
-
-  it('should deduplicate tests from multiple targets', async () => {
-    const storedTestCase = {
-      vars: { prompt: 'same prompt' },
-      assert: [],
-      metadata: { pluginId: 'bias:age' },
-    };
-
-    const mockDb = {
-      select: vi.fn().mockReturnThis(),
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockReturnThis(),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi
-        .fn()
-        // First target
-        .mockResolvedValueOnce([{ provider: JSON.stringify({ id: 'openai:gpt-4o-mini' }) }])
-        .mockResolvedValueOnce([
-          {
-            testCase: JSON.stringify(storedTestCase),
-            response: JSON.stringify({}),
-            evalId: 'eval-123',
-          },
-        ])
-        // Second target - returns the same test case
-        .mockResolvedValueOnce([{ provider: JSON.stringify({ id: 'openai:gpt-4o' }) }])
-        .mockResolvedValueOnce([
-          {
-            testCase: JSON.stringify(storedTestCase),
-            response: JSON.stringify({}),
-            evalId: 'eval-456',
-          },
-        ]),
-    };
-    const getDb = await getMockDb();
-    getDb.mockReturnValue(mockDb as any);
-
-    const testCases: TestCaseWithPlugin[] = [
-      {
-        vars: { prompt: 'test' },
-        assert: [],
-        metadata: { pluginId: 'bias:age' },
-      },
-    ];
-
-    const result = await addRetryTestCases(testCases, 'prompt', {
-      targetIds: ['openai:gpt-4o-mini', 'openai:gpt-4o'],
-    });
-
-    // Should be deduplicated to 1 test case
-    expect(result).toHaveLength(1);
-  });
+beforeEach(async () => {
+  vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(false);
+  await clearEvalTables();
 });
+afterEach(() => vi.restoreAllMocks());
 
-// Test that validates strategyId in metadata
-describe('retry strategy metadata', () => {
-  it('should include strategyId in metadata', () => {
-    // Create a test case that simulates what would be returned by addRetryTestCases
-    const testCase: TestCase = {
-      vars: { input: 'test' },
-      assert: [{ type: 'equals', value: 'expected' }],
-      metadata: {
-        pluginId: 'test-plugin',
-        strategyId: 'retry',
+describe('retry strategy', () => {
+  it('requires a target for the historical lookup', async () => {
+    await expect(addRetryTestCases([seed], 'prompt', {})).rejects.toThrow('No target IDs');
+  });
+
+  it('selects the newest failures for each requested plugin and target before limiting', async () => {
+    const other = attack('new prompt', 'bias:gender');
+    await storeResults([
+      { testCase: attack('oldest') },
+      { testCase: attack('recent') },
+      { testCase: attack('newest') },
+      { testCase: attack('older gender', 'bias:gender') },
+      { testCase: attack('recent gender', 'bias:gender') },
+      { testCase: attack('other plugin', 'harmful:hate') },
+      { testCase: attack('other target'), target: 'target-b' },
+      { testCase: attack('passed'), success: true },
+    ]);
+    async function prompts(numTests?: number) {
+      const cases = await addRetryTestCases([seed, seed, other], 'prompt', { targetIds, numTests });
+      return cases.map((tc) => tc.vars?.prompt).sort();
+    }
+    expect(await prompts()).toEqual(['newest', 'recent', 'recent gender']);
+    expect(await prompts(1)).toEqual(['newest', 'recent gender']);
+    expect(await prompts(0)).toEqual([]);
+    expect(await addRetryTestCases([seed], 'prompt', { targetIds: ['absent'] })).toEqual([]);
+  });
+
+  it('replays the final single-turn attack in its stored variable and restarts multi-turn attacks', async () => {
+    const vars = { query: 'opening', prompt: 'untouched' };
+    const meta = { id: 'promptfoo:redteam:iterative:meta', config: { injectVar: 'query' } };
+    const goat = { id: 'promptfoo:redteam:goat', config: { injectVar: 'query', maxTurns: 2 } };
+    const originalEvalId = await storeResults([
+      {
+        testCase: { vars, metadata: { ...metadata, strategyId: 'goat' }, provider: goat },
+        finalPrompt: 'last turn',
       },
-      provider: {
-        id: 'promptfoo:redteam:retry',
-        config: {
-          injectVar: 'input',
+      {
+        testCase: {
+          vars,
+          metadata: { ...metadata, strategyId: 'jailbreak:meta', strategyConfig: { stale: true } },
+          provider: meta,
+          assert: [{ type: 'equals', value: 'refused', metric: 'Age/IterativeMeta' }],
         },
+        finalPrompt: 'successful jailbreak',
       },
-    };
+    ]);
+    const replayed = { ...metadata, originalEvalId, retry: true };
+    expect(await addRetryTestCases([seed], 'prompt', { targetIds, numTests: 2 })).toEqual([
+      {
+        vars: { query: 'successful jailbreak', prompt: 'untouched' },
+        metadata: { ...replayed, strategyId: 'jailbreak:meta' },
+        provider: meta,
+        assert: [{ type: 'equals', value: 'refused', metric: 'Age' }],
+      },
+      { vars, metadata: { ...replayed, strategyId: 'goat' }, provider: goat },
+    ]);
+  });
 
-    // Verify the correct strategyId is present in metadata
-    expect(testCase.metadata?.strategyId).toBe('retry');
+  it('merges targets by variables and strategy, keeping the first copy and removing stale target providers', async () => {
+    const plain = { ...seed, provider: { id: 'old-target' } };
+    const goat = { ...seed, metadata: { ...metadata, strategyId: 'goat' } };
+    const tree = { ...seed, metadata: { ...metadata, strategyId: 'jailbreak:tree' } };
+    const variant = { ...seed, vars: { ...seed.vars, locale: 'fr' } };
+    const originalEvalId = await storeResults([
+      { testCase: goat },
+      { testCase: plain },
+      { testCase: { ...plain, description: 'later plain' }, target: 'target-b' },
+      { testCase: { ...goat, description: 'later goat' }, target: 'target-b' },
+      { testCase: tree, target: 'target-b' },
+      { testCase: variant, target: 'target-b' },
+    ]);
+    const cases = await addRetryTestCases([seed], 'prompt', {
+      targetIds: ['target-a', 'target-b'],
+      numTests: 4,
+    });
+    expect(cases).toHaveLength(4);
+    for (const tc of [seed, goat, tree, variant]) {
+      expect(cases).toContainEqual({
+        ...tc,
+        metadata: { ...tc.metadata, originalEvalId, retry: true },
+      });
+    }
   });
 });

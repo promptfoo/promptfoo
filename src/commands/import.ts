@@ -1,18 +1,18 @@
 import crypto from 'crypto';
 import fs from 'fs/promises';
 
-import { BLOB_MAX_SIZE, recordBlobReference, storeBlob } from '../blobs';
+import { BLOB_MAX_SIZE, isSafeInlineBlobMimeType, recordBlobReference, storeBlob } from '../blobs';
 import { BLOB_HASH_REGEX, collectBlobHashes } from '../blobs/blobRefs';
 import { getDb } from '../database/index';
-import { evalsTable } from '../database/tables';
 import { parseImportFile } from '../importers/parse';
 import logger from '../logger';
-import Eval, { createEvalId } from '../models/eval';
+import Eval, { insertEval } from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
 import EvalResult, { stripTraceLinkageFromMetadata } from '../models/evalResult';
 import telemetry from '../telemetry';
 import { getTraceStore } from '../tracing/store';
 import { sha256 } from '../util/createHash';
+import { sanitizeTracingConfigForPersistence } from '../util/sanitizer';
 import type { Command } from 'commander';
 
 import type {
@@ -98,17 +98,6 @@ function extractDurations(evalData: any) {
 const MAX_EXPORTED_BLOB_BASE64_LENGTH = Math.ceil(BLOB_MAX_SIZE / 3) * 4 + 4;
 // Portable exports are untrusted input; imported blobs must not become active same-origin content.
 const IMPORTED_BLOB_MIME_TYPE_FALLBACK = 'application/octet-stream';
-const SAFE_IMPORTED_BLOB_MIME_TYPES = new Set([
-  'image/avif',
-  'image/gif',
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'video/mp4',
-  'video/ogg',
-  'video/webm',
-]);
-const SAFE_IMPORTED_AUDIO_MIME_TYPE_REGEX = /^audio\/[a-z0-9_+-]+$/i;
 
 function isImportableV3Results(results: unknown): results is EvaluateSummaryV3 {
   const candidate = results as Partial<EvaluateSummaryV3>;
@@ -151,10 +140,7 @@ function isImportableBlobAsset(asset: unknown): asset is ExportedBlobAsset {
 
 function sanitizeImportedBlobMimeType(mimeType: string): string {
   const normalizedMimeType = mimeType.trim().toLowerCase();
-  if (
-    SAFE_IMPORTED_BLOB_MIME_TYPES.has(normalizedMimeType) ||
-    SAFE_IMPORTED_AUDIO_MIME_TYPE_REGEX.test(normalizedMimeType)
-  ) {
+  if (isSafeInlineBlobMimeType(normalizedMimeType)) {
     return normalizedMimeType;
   }
 
@@ -422,23 +408,16 @@ async function createImportedV3Eval(
 
 async function createImportedV2Eval(evalData: any, context: ImportedEvalContext): Promise<string> {
   logger.debug('Importing v2 eval');
-  const evalId = context.newId
-    ? createEvalId(context.importCreatedAt)
-    : context.importId || createEvalId(context.importCreatedAt);
   const db = await getDb();
-  await db
-    .insert(evalsTable)
-    .values({
-      id: evalId,
-      createdAt: context.importCreatedAt.getTime(),
-      author: context.importAuthor,
-      description: evalData.description || evalData.config?.description,
-      results: evalData.results,
-      config: evalData.config,
-      isRedteam: evalData.config?.redteam !== undefined,
-    })
-    .run();
-  return evalId;
+  return insertEval(db, {
+    id: context.newId ? undefined : context.importId,
+    createdAt: context.importCreatedAt.getTime(),
+    author: context.importAuthor,
+    description: evalData.description || evalData.config?.description,
+    results: evalData.results,
+    config: sanitizeTracingConfigForPersistence(evalData.config),
+    isRedteam: evalData.config?.redteam !== undefined,
+  });
 }
 
 export function importCommand(program: Command) {
@@ -463,28 +442,18 @@ export function importCommand(program: Command) {
         const importAuthor = extractAuthor(evalData);
         let existingEval: Eval | undefined;
 
-        let formatChecked = false;
         let importV3 = false;
-        let importLegacy = false;
-        let artifactsPrepared = false;
-        let traces: TraceData[] = [];
-        let blobAssets: PreparedBlobAsset[] = [];
-        const validateImportFormat = () => {
-          if (!formatChecked) {
+        let artifacts: ReturnType<typeof prepareImportArtifacts> | undefined;
+        const prepareArtifacts = () => {
+          if (!artifacts) {
             importV3 = isImportableV3Results(evalData.results);
-            importLegacy = isImportableLegacyResults(evalData.results);
+            const importLegacy = isImportableLegacyResults(evalData.results);
             if (!importV3 && !importLegacy) {
               throw new Error('Unsupported eval export results format');
             }
-            formatChecked = true;
+            artifacts = prepareImportArtifacts(evalData, importV3);
           }
-        };
-        const prepareArtifacts = () => {
-          if (!artifactsPrepared) {
-            validateImportFormat();
-            ({ traces, blobAssets } = prepareImportArtifacts(evalData, importV3));
-            artifactsPrepared = true;
-          }
+          return artifacts;
         };
 
         // Validate replacement artifacts before consulting the database. A
@@ -509,7 +478,7 @@ export function importCommand(program: Command) {
           }
         }
 
-        prepareArtifacts();
+        const { traces, blobAssets } = prepareArtifacts();
 
         // Restore embedded media before the destructive replace so a corrupt
         // artifact cannot delete the existing eval. blobAssets is empty for v2.

@@ -3,16 +3,20 @@ import {
   type EvaluateResult,
   type EvaluateStats,
   type EvaluateSummaryV2,
-  type EvaluateSummaryV3,
   type EvaluateTable,
   type EvaluateTableOutput,
   type EvaluateTableRow,
   type PromptMetrics,
   ResultFailureReason,
 } from '../../src/types/index';
+import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { createGradingResult } from './gradingResult';
-import { createProviderResponse, createRequiredTokenUsage, createTokenUsage } from './provider';
+import { createProviderResponse, createTokenUsage } from './provider';
 import { createAtomicTestCase, createPrompt } from './testSuite';
+
+function createResultTokenUsage() {
+  return Object.assign(createEmptyTokenUsage(), createTokenUsage());
+}
 
 export function createPromptMetrics(overrides: Partial<PromptMetrics> = {}): PromptMetrics {
   return {
@@ -68,7 +72,7 @@ export function createEvaluateResult(overrides: Partial<EvaluateResult> = {}): E
     gradingResult: createGradingResult(),
     namedScores: {},
     cost: 0,
-    tokenUsage: createRequiredTokenUsage(),
+    tokenUsage: createResultTokenUsage(),
     ...rest,
     prompt,
     promptId: promptIdOverride ?? prompt.raw,
@@ -80,7 +84,7 @@ export function createEvaluateStats(overrides: Partial<EvaluateStats> = {}): Eva
     successes: 1,
     failures: 0,
     errors: 0,
-    tokenUsage: createRequiredTokenUsage(),
+    tokenUsage: createResultTokenUsage(),
     ...overrides,
   };
 }
@@ -126,19 +130,6 @@ export function createEvaluateTable(overrides: Partial<EvaluateTable> = {}): Eva
       vars: [],
     },
     body: [createEvaluateTableRow()],
-    ...overrides,
-  };
-}
-
-export function createEvaluateSummaryV3(
-  overrides: Partial<EvaluateSummaryV3> = {},
-): EvaluateSummaryV3 {
-  return {
-    version: 3,
-    timestamp: new Date(0).toISOString(),
-    results: [createEvaluateResult()],
-    prompts: [createCompletedPrompt()],
-    stats: createEvaluateStats(),
     ...overrides,
   };
 }

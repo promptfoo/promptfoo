@@ -11,12 +11,8 @@
  * - Cache token tracking
  */
 
-import path from 'path';
-
 import { getCache, isCacheEnabled } from '../../cache';
-import cliState from '../../cliState';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
-import { importModule } from '../../esm';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
 import {
@@ -24,25 +20,30 @@ import {
   type GenAISpanResult,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
-import { parseFileUrl } from '../../util/functions/loadFunction';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import {
+  getClaudeModelWarningName,
   isAlwaysOnAdaptiveThinkingClaudeModel,
+  isClaudeThinkingEnabled,
+  isForcedToolChoiceUnsupportedClaudeModel,
   isSamplingParamsDeprecatedClaudeModel,
   normalizeClaudeThinkingConfig,
+  resolveClaudeSamplingParams,
 } from '../anthropic/util';
-import { MCPClient } from '../mcp/client';
-import { getMcpErrorMessage, isMcpErrorResult } from '../mcp/util';
-import { providerRegistry } from '../providerRegistry';
 import {
-  isOpenAIToolArray,
-  isOpenAIToolChoice,
-  type OpenAIToolChoice,
-  openaiToolChoiceToBedrock,
-  openaiToolsToBedrock,
-} from '../shared';
+  executeProviderFunctionCallback,
+  loadProviderCallbackFromFileUrl,
+} from '../functionCallbackUtils';
+import { MCPClient } from '../mcp/client';
+import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
+import { providerRegistry } from '../providerRegistry';
+import { isOpenAIToolChoice, type OpenAIToolChoice, openaiToolChoiceToBedrock } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
-import { calculateBedrockCost } from './pricing';
+import {
+  calculateBedrockCost,
+  getBedrockRuntimeBillingRegion,
+  isBedrockGrokRuntimeProfile,
+} from './pricing';
 import type {
   ContentBlock,
   ConverseCommandInput,
@@ -61,34 +62,38 @@ import type {
 } from '@aws-sdk/client-bedrock-runtime';
 import type { DocumentType } from '@smithy/types';
 
+import type { BedrockConverseConfigInput } from '../../contracts/providerConfig/bedrock';
 import type { EnvOverrides } from '../../types/env';
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../types/providers';
 import type { TokenUsage, VarValue } from '../../types/shared';
+import type { ClaudeEffort, ClaudeThinkingConfig } from '../anthropic/types';
 import type { MCPConfig, MCPTool } from '../mcp/types';
+
+function getOneHourCacheWriteTokens(
+  cacheDetails?: ReadonlyArray<{ ttl?: string; inputTokens?: number }>,
+): number {
+  return (
+    cacheDetails?.reduce(
+      (total, detail) => total + (detail.ttl === '1h' ? (detail.inputTokens ?? 0) : 0),
+      0,
+    ) ?? 0
+  );
+}
 
 /**
  * Configuration options for the Bedrock Converse API provider
  * Extends base BedrockOptions with Converse-specific parameters
  */
-export interface BedrockConverseOptions extends BedrockOptions {
+export interface BedrockConverseOptions
+  extends BedrockOptions,
+    Pick<
+      BedrockConverseConfigInput,
+      'maxTokens' | 'max_tokens' | 'temperature' | 'topP' | 'top_p' | 'stopSequences' | 'stop'
+    > {
   // Inference configuration (standard Converse API params)
-  maxTokens?: number;
-  max_tokens?: number; // Alias for compatibility
-  temperature?: number;
-  topP?: number;
-  top_p?: number; // Alias for compatibility
-  stopSequences?: string[];
-  stop?: string[]; // Alias for compatibility
 
-  // Extended thinking (Claude models)
-  thinking?:
-    | {
-        type: 'enabled';
-        budget_tokens: number;
-        display?: 'summarized' | 'omitted';
-      }
-    | { type: 'adaptive'; display?: 'summarized' | 'omitted' }
-    | { type: 'disabled' };
+  // Shared with the Anthropic Messages and Bedrock InvokeModel providers.
+  thinking?: ClaudeThinkingConfig;
 
   // Reasoning configuration (Amazon Nova 2 models)
   // Note: When reasoning is enabled, temperature/topP/topK must NOT be set
@@ -103,7 +108,7 @@ export interface BedrockConverseOptions extends BedrockOptions {
     latency: 'standard' | 'optimized';
   };
   serviceTier?: {
-    type: 'priority' | 'default' | 'flex';
+    type: 'priority' | 'default' | 'flex' | 'reserved';
   };
 
   // Tool configuration
@@ -134,6 +139,7 @@ export interface BedrockConverseToolConfig {
     inputSchema?: {
       json: DocumentType;
     };
+    strict?: boolean;
   };
   // Support for OpenAI-compatible format
   type?: 'function';
@@ -141,11 +147,26 @@ export interface BedrockConverseToolConfig {
     name: string;
     description?: string;
     parameters?: Record<string, unknown>;
+    strict?: boolean;
   };
-  // Support for Anthropic format
+  // Support for Anthropic and shorthand formats
   name?: string;
   description?: string;
   input_schema?: Record<string, unknown>;
+  parameters?: Record<string, unknown>;
+}
+
+// File and prompt tools can reach the converter without portable config validation.
+function converseToolInput(schema: Record<string, unknown> = {}): DocumentType {
+  if (schema && typeof schema === 'object' && !Array.isArray(schema)) {
+    if (schema.type === 'object') {
+      return schema as DocumentType;
+    }
+    if (Object.keys(schema).length === 0) {
+      return { type: 'object', properties: {} };
+    }
+  }
+  throw new Error('Bedrock Converse tool input schemas must declare type: object');
 }
 
 /**
@@ -153,11 +174,6 @@ export interface BedrockConverseToolConfig {
  * Supports OpenAI, Anthropic, and native Bedrock formats.
  */
 function convertToolsToConverseFormat(tools: BedrockConverseToolConfig[]): Tool[] {
-  // Check if entire array is OpenAI format
-  if (isOpenAIToolArray(tools)) {
-    return openaiToolsToBedrock(tools) as Tool[];
-  }
-
   return tools.map((tool): Tool => {
     // Already in Converse format - cast to expected type
     if (tool.toolSpec) {
@@ -169,38 +185,23 @@ function convertToolsToConverseFormat(tools: BedrockConverseToolConfig[]): Tool[
       return {
         toolSpec: {
           name: tool.function.name,
-          description: tool.function.description,
-          inputSchema: {
-            json: (tool.function.parameters || {}) as DocumentType,
-          },
+          ...(tool.function.description ? { description: tool.function.description } : {}),
+          ...(tool.function.strict === undefined ? {} : { strict: tool.function.strict }),
+          inputSchema: { json: converseToolInput(tool.function.parameters) },
         },
-      } as Tool;
+      };
     }
 
-    // Shorthand tool format (has 'name' and 'parameters' but no 'input_schema')
-    if (tool.name && 'parameters' in tool && !('input_schema' in tool)) {
-      return {
-        toolSpec: {
-          name: tool.name,
-          description: tool.description,
-          inputSchema: {
-            json: (tool.parameters || { type: 'object', properties: {} }) as DocumentType,
-          },
-        },
-      } as Tool;
-    }
-
-    // Anthropic format (has 'name' and 'input_schema')
+    // Anthropic input_schema takes precedence over shorthand parameters.
     if (tool.name) {
+      const schema = 'input_schema' in tool ? tool.input_schema : tool.parameters;
       return {
         toolSpec: {
           name: tool.name,
           description: tool.description,
-          inputSchema: {
-            json: (tool.input_schema || {}) as DocumentType,
-          },
+          inputSchema: { json: converseToolInput(schema) },
         },
-      } as Tool;
+      };
     }
 
     throw new Error(`Invalid tool configuration: ${JSON.stringify(tool)}`);
@@ -236,41 +237,6 @@ function transformMCPToolsToBedrockConverse(tools: MCPTool[]): BedrockConverseTo
     });
   }
   return result;
-}
-
-function normalizeMCPToolContent(content: unknown): string {
-  if (content == null) {
-    return '';
-  }
-  if (typeof content === 'string') {
-    return content;
-  }
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => {
-        if (typeof part === 'string') {
-          return part;
-        }
-        if (part && typeof part === 'object') {
-          if ('text' in part && (part as { text?: unknown }).text != null) {
-            return String((part as { text?: unknown }).text);
-          }
-          if ('json' in part) {
-            return JSON.stringify((part as { json?: unknown }).json);
-          }
-          if ('data' in part) {
-            return JSON.stringify((part as { data?: unknown }).data);
-          }
-          logger.debug('[Bedrock Converse] Unknown MCP content shape, serializing as JSON', {
-            keys: Object.keys(part as object),
-          });
-          return JSON.stringify(part);
-        }
-        return String(part);
-      })
-      .join('\n');
-  }
-  return JSON.stringify(content);
 }
 
 /**
@@ -332,7 +298,12 @@ function joinMcpErrors(errors: string[]): string | undefined {
 }
 
 function formatMcpToolResult(name: string, content: unknown): string {
-  return `MCP Tool Result (${name}): ${normalizeMCPToolContent(content)}`;
+  const normalizedContent = normalizeMcpToolContent(content, (part) => {
+    logger.debug('[Bedrock Converse] Unknown MCP content shape, serializing as JSON', {
+      keys: Object.keys(part),
+    });
+  });
+  return `MCP Tool Result (${name}): ${normalizedContent}`;
 }
 
 function formatMcpToolError(name: string, message: string): string {
@@ -829,97 +800,25 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
    * @returns The loaded function
    */
   private async loadExternalFunction(fileRef: string): Promise<Function> {
-    const { filePath, functionName } = parseFileUrl(fileRef);
-
-    try {
-      const resolvedPath = path.resolve(cliState.basePath || '', filePath);
-      logger.debug(
-        `[Bedrock Converse] Loading function from ${resolvedPath}${functionName ? `:${functionName}` : ''}`,
-      );
-
-      const requiredModule = await importModule(resolvedPath, functionName);
-
-      if (typeof requiredModule === 'function') {
-        return requiredModule;
-      } else if (
-        requiredModule &&
-        typeof requiredModule === 'object' &&
-        functionName &&
-        functionName in requiredModule
-      ) {
-        const fn = requiredModule[functionName];
-        if (typeof fn === 'function') {
-          return fn;
-        }
-      }
-
-      throw new Error(
-        `Function callback malformed: ${filePath} must export ${
-          functionName
-            ? `a named function '${functionName}'`
-            : 'a function or have a default export as a function'
-        }`,
-      );
-    } catch (error: any) {
-      throw new Error(`Error loading function from ${filePath}: ${error.message || String(error)}`);
-    }
+    return loadProviderCallbackFromFileUrl(fileRef, '[Bedrock Converse]');
   }
 
   /**
    * Executes a function callback with proper error handling
    */
-  private async executeFunctionCallback(functionName: string, args: string): Promise<string> {
-    try {
-      // Check if we've already loaded this function
-      let callback = this.loadedFunctionCallbacks[functionName];
-
-      // If not loaded yet, try to load it now
-      if (!callback) {
-        const callbackRef = this.config.functionToolCallbacks?.[functionName];
-
-        if (callbackRef && typeof callbackRef === 'string') {
-          const callbackStr: string = callbackRef;
-          if (callbackStr.startsWith('file://')) {
-            callback = await this.loadExternalFunction(callbackStr);
-          } else {
-            callback = new Function('return ' + callbackStr)();
-          }
-
-          // Cache for future use
-          this.loadedFunctionCallbacks[functionName] = callback;
-        } else if (typeof callbackRef === 'function') {
-          callback = callbackRef;
-          this.loadedFunctionCallbacks[functionName] = callback;
-        }
-      }
-
-      if (!callback) {
-        throw new Error(`No callback found for function '${functionName}'`);
-      }
-
-      // Execute the callback
-      logger.debug(`[Bedrock Converse] Executing function '${functionName}' with args: ${args}`);
-      const result = await callback(args);
-
-      // Format the result
-      if (result === undefined || result === null) {
-        return '';
-      } else if (typeof result === 'object') {
-        try {
-          return JSON.stringify(result);
-        } catch (error) {
-          logger.warn(`Error stringifying result from function '${functionName}': ${error}`);
-          return String(result);
-        }
-      } else {
-        return String(result);
-      }
-    } catch (error: any) {
-      logger.error(
-        `[Bedrock Converse] Error executing function '${functionName}': ${error.message || String(error)}`,
-      );
-      throw error;
-    }
+  private async executeFunctionCallback(
+    functionName: string,
+    args: string,
+    callId?: string,
+  ): Promise<string> {
+    return executeProviderFunctionCallback({
+      functionName,
+      args,
+      callId,
+      callbacks: this.config.functionToolCallbacks,
+      cache: this.loadedFunctionCallbacks,
+      logPrefix: '[Bedrock Converse]',
+    });
   }
 
   /**
@@ -967,8 +866,28 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     // ValidationException. Drop both regardless of where they came from (config
     // or AWS_BEDROCK_TEMPERATURE / AWS_BEDROCK_TOP_P).
     const samplingParamsDeprecated = isSamplingParamsDeprecatedClaudeModel(this.modelName);
-    const temperature = reasoningEnabled || samplingParamsDeprecated ? undefined : temperatureValue;
-    const topP = reasoningEnabled || samplingParamsDeprecated ? undefined : topPValue;
+    let temperature = reasoningEnabled || samplingParamsDeprecated ? undefined : temperatureValue;
+    let topP = reasoningEnabled || samplingParamsDeprecated ? undefined : topPValue;
+    // Converse relays Claude's own rules as ValidationExceptions: no temperature with topP,
+    // and with extended thinking no temperature and a topP of at least 0.95. Other model
+    // families accept both, so only Claude models go through the shared resolver.
+    if (this.modelName.includes('anthropic.claude')) {
+      const rawThinking = this.config.additionalModelRequestFields?.thinking as
+        | { type?: string }
+        | undefined;
+      const { sampling, warnings } = resolveClaudeSamplingParams(
+        { temperature, top_p: topP },
+        {
+          thinkingEnabled: isClaudeThinkingEnabled(this.config.thinking ?? rawThinking),
+          samplingParamsDeprecated,
+        },
+      );
+      for (const warning of warnings) {
+        logger.warn(warning);
+      }
+      temperature = sampling.temperature;
+      topP = sampling.top_p;
+    }
 
     // Only return config if at least one field is set
     if (
@@ -1040,13 +959,17 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     const requestedToolChoice = configToolChoice
       ? convertToolChoiceToConverseFormat(configToolChoice)
       : undefined;
+    const modelRejectsForcedToolChoice = isForcedToolChoiceUnsupportedClaudeModel(this.modelName);
     const dropForcedToolChoice =
-      isAlwaysOnAdaptiveThinkingClaudeModel(this.modelName) &&
+      (modelRejectsForcedToolChoice || isAlwaysOnAdaptiveThinkingClaudeModel(this.modelName)) &&
       requestedToolChoice !== undefined &&
       ('any' in requestedToolChoice || 'tool' in requestedToolChoice);
     if (dropForcedToolChoice && !this.forcedToolChoiceRemovalWarned) {
+      const modelName = getClaudeModelWarningName(this.modelName) ?? 'this Claude model';
       logger.warn(
-        'Forced tool choice (any/tool) is incompatible with the always-on adaptive thinking of Claude Fable 5 and Claude Mythos 5 and has been omitted. The model decides when to call tools; remove toolChoice to silence this warning.',
+        modelRejectsForcedToolChoice
+          ? `Forced tool choice (any/tool) is not supported on ${modelName} and has been omitted. The model decides when to call tools; remove toolChoice to silence this warning.`
+          : `Forced tool choice (any/tool) is incompatible with the always-on adaptive thinking of ${modelName} and has been omitted. The model decides when to call tools; remove toolChoice to silence this warning.`,
       );
       this.forcedToolChoiceRemovalWarned = true;
     }
@@ -1089,17 +1012,26 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     const fields: Record<string, unknown> = {
       ...(this.config.additionalModelRequestFields || {}),
     };
-    const alwaysOnAdaptiveThinking = isAlwaysOnAdaptiveThinkingClaudeModel(this.modelName);
-
-    // Raw additional fields must not bypass Fable's model-level constraints.
-    if (alwaysOnAdaptiveThinking) {
+    // Converse has no typed effort option, but `output_config.effort` is a supported escape
+    // hatch through these raw fields, so read it back out for the effort-capped thinking rules
+    // (turning thinking off at `xhigh`/`max` is a 400 on Opus 5 and Sonnet 5.5).
+    const effort = (fields.output_config as { effort?: ClaudeEffort } | undefined)?.effort;
+    // Raw additional fields must not bypass the model's sampling/thinking constraints. Every
+    // sampling-deprecated Claude model (Claude 5, Opus 4.7/4.8) rejects temperature/top_p/top_k,
+    // so strip them from the raw fields too; normalizeClaudeThinkingConfig then converts enabled
+    // -> adaptive and applies the model's rules for `disabled` (dropped, or `between_tools`).
+    if (isSamplingParamsDeprecatedClaudeModel(this.modelName)) {
       delete fields.temperature;
       delete fields.top_p;
       delete fields.top_k;
       const additionalThinking = fields.thinking as
         | { type: string; display?: 'summarized' | 'omitted' }
         | undefined;
-      const normalizedThinking = normalizeClaudeThinkingConfig(this.modelName, additionalThinking);
+      const normalizedThinking = normalizeClaudeThinkingConfig(
+        this.modelName,
+        additionalThinking,
+        effort,
+      );
       if (normalizedThinking === undefined) {
         delete fields.thinking;
       } else {
@@ -1112,6 +1044,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       const normalizedThinking = normalizeClaudeThinkingConfig(
         this.modelName,
         this.config.thinking,
+        effort,
       );
       if (normalizedThinking !== undefined) {
         fields.thinking = normalizedThinking;
@@ -1145,6 +1078,15 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     if (!this.config.serviceTier) {
       return undefined;
     }
+    if (
+      isBedrockGrokRuntimeProfile(this.modelName) &&
+      this.modelName.endsWith('grok-4.7') &&
+      this.config.serviceTier.type !== 'default'
+    ) {
+      throw new Error(
+        'Grok 4.7 Converse supports the default service tier only. Use Runtime Chat, Responses, or InvokeModel for Priority or Flex.',
+      );
+    }
     return {
       type: this.config.serviceTier.type,
     };
@@ -1177,7 +1119,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       topP: inferenceConfig?.topP,
       stopSequences: inferenceConfig?.stopSequences,
       // Promptfoo context from test case if available
-      testIndex: context?.test?.vars?.__testIdx as number | undefined,
+      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
       promptLabel: context?.prompt?.label,
       // W3C Trace Context for linking to evaluation trace
       traceparent: context?.traceparent,
@@ -1224,13 +1166,12 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       context?.vars,
       context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
     );
-    const toolsDisabled = isDisabledToolChoice(
-      this.getEffectiveToolChoice(
-        context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
-      ),
-    );
+    const toolsDisabled = this.isRequestToolsDisabled(context);
     const guardrailConfig = this.buildGuardrailConfig();
     const additionalModelRequestFields = this.buildAdditionalModelRequestFields();
+    const betweenToolsThinking =
+      (additionalModelRequestFields as { thinking?: { type?: string } } | undefined)?.thinking
+        ?.type === 'between_tools';
     const performanceConfig = this.buildPerformanceConfig();
     const serviceTier = this.buildServiceTier();
 
@@ -1271,7 +1212,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       if (cachedResponse) {
         logger.debug('Returning cached response');
         const parsed = JSON.parse(cachedResponse as string) as ConverseCommandOutput;
-        const result = await this.parseResponse(parsed, toolsDisabled);
+        const result = await this.parseResponse(parsed, toolsDisabled, betweenToolsThinking);
         return { ...result, cached: true };
       }
     }
@@ -1321,13 +1262,14 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       hasMetrics: !!response.metrics,
     });
 
-    return await this.parseResponse(response, toolsDisabled);
+    return await this.parseResponse(response, toolsDisabled, betweenToolsThinking);
   }
 
   /**
    * Resolves the effective tool choice for a request without touching the MCP
    * client. Used by `callApi`/`callApiStreaming` to short-circuit MCP init for
-   * tool-disabled requests so a hung MCP transport never stalls them.
+   * tool-disabled requests so a hung MCP transport never stalls them, and to supply
+   * the `toolsDisabled` flag those methods pass on to `parseResponse`.
    */
   private isRequestToolsDisabled(context?: CallApiContextParams): boolean {
     return isDisabledToolChoice(
@@ -1471,6 +1413,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
   private async parseResponse(
     response: ConverseCommandOutput,
     toolsDisabled = false,
+    betweenToolsThinking = false,
   ): Promise<ProviderResponse> {
     // Extract output text
     const outputMessage = response.output?.message;
@@ -1484,6 +1427,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     const totalTokens = usage?.totalTokens;
     const cacheReadTokens = usage?.cacheReadInputTokens;
     const cacheWriteTokens = usage?.cacheWriteInputTokens;
+    const cacheWrite1hTokens = getOneHourCacheWriteTokens(usage?.cacheDetails);
 
     const tokenUsage: Partial<TokenUsage> = {
       prompt: promptTokens,
@@ -1499,8 +1443,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       completionTokens,
       cacheReadTokens,
       cacheWriteTokens,
-      this.getRegion(),
-      this.config.serviceTier,
+      getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint),
+      response.serviceTier?.type ? { type: response.serviceTier.type } : this.config.serviceTier,
+      cacheWrite1hTokens,
     );
 
     // Build metadata
@@ -1613,7 +1558,11 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
               typeof block.toolUse.input === 'string'
                 ? block.toolUse.input
                 : JSON.stringify(block.toolUse.input || {});
-            const result = await this.executeFunctionCallback(functionName, args);
+            const result = await this.executeFunctionCallback(
+              functionName,
+              args,
+              block.toolUse.toolUseId,
+            );
             dispatchResults.push(result);
             handledIndexes.add(idx);
           } catch (err) {
@@ -1645,6 +1594,15 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     }
 
     if (dispatchResults.length > 0) {
+      if (betweenToolsThinking) {
+        const progress = extractTextFromContentBlocks(
+          content.filter((block) => block.reasoningContent),
+          showThinking,
+        );
+        if (progress) {
+          dispatchResults.unshift(progress);
+        }
+      }
       // Surface MCP failures via the response `error` field so downstream
       // consumers (assertions, exit codes, redteam grader) treat broken MCP
       // calls as failures rather than greenlighting them on the strength of an
@@ -1709,11 +1667,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       context?.vars,
       context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
     );
-    const toolsDisabled = isDisabledToolChoice(
-      this.getEffectiveToolChoice(
-        context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
-      ),
-    );
+    const toolsDisabled = this.isRequestToolsDisabled(context);
     const guardrailConfig = this.buildGuardrailConfig();
     const additionalModelRequestFields = this.buildAdditionalModelRequestFields();
     const performanceConfig = this.buildPerformanceConfig();
@@ -1746,12 +1700,17 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       let output = '';
       let reasoning = '';
       let stopReason: string | undefined;
+      let billedTier = this.config.serviceTier;
       let usage: {
         inputTokens?: number;
         outputTokens?: number;
         totalTokens?: number;
         cacheReadInputTokens?: number;
         cacheWriteInputTokens?: number;
+        cacheDetails?: Array<{
+          ttl?: string;
+          inputTokens?: number;
+        }>;
       } = {};
 
       // Track tool use blocks being streamed
@@ -1799,8 +1758,11 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
           if ('messageStop' in event && event.messageStop) {
             stopReason = event.messageStop.stopReason;
           }
-          if ('metadata' in event && event.metadata?.usage) {
-            usage = event.metadata.usage;
+          if ('metadata' in event && event.metadata) {
+            usage = event.metadata.usage ?? usage;
+            if (event.metadata.serviceTier?.type) {
+              billedTier = { type: event.metadata.serviceTier.type };
+            }
           }
         }
       }
@@ -1854,8 +1816,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
         usage.outputTokens,
         usage.cacheReadInputTokens,
         usage.cacheWriteInputTokens,
-        this.getRegion(),
-        this.config.serviceTier,
+        getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint),
+        billedTier,
+        getOneHourCacheWriteTokens(usage.cacheDetails),
       );
 
       // Surface MCP failures via the response `error` field. If the model also

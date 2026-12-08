@@ -1,280 +1,254 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import {
-  calculatePerplexityCost,
-  createPerplexityProvider,
-  PerplexityProvider,
-} from '../../src/providers/perplexity';
+import { aroundEach, describe, expect, it } from 'vitest';
+import { handleCost } from '../../src/assertions/cost';
+import { withCacheEnabled } from '../../src/cache';
+import { loadApiProvider } from '../../src/providers';
+import { calculatePerplexityCost } from '../../src/providers/perplexity';
+import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 
-describe('Perplexity Provider', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.restoreAllMocks();
+import type { AssertionParams } from '../../src/types';
+
+const send = mockHttp('PERPLEXITY_');
+aroundEach(withCompletedCache);
+const choices = [{ message: { content: 'Test output' }, finish_reason: 'stop' }];
+const counts = { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 };
+const request = () => send.mock.lastCall![0];
+function load(model = 'sonar-pro', config: Record<string, unknown> = {}) {
+  return loadApiProvider('perplexity:' + model, {
+    env: { PERPLEXITY_API_KEY: 'suite-key' },
+    options: { config, env: { PERPLEXITY_API_KEY: 'provider-key' } },
+  });
+}
+
+describe('Perplexity search requests', () => {
+  const inherited = {
+    search_domain_filter: ['private.example'],
+    web_search_options: {
+      search_context_size: 'high',
+      user_location: { latitude: 37.7749, longitude: -122.4194, country: 'US' },
+    },
+    return_images: true,
+    return_related_questions: true,
+    search_recency_filter: 'week',
+    search_after_date_filter: '01/01/2026',
+    search_before_date_filter: '02/01/2026',
+  };
+  const override = {
+    search_domain_filter: ['prompt.example'],
+    web_search_options: { search_context_size: 'low' },
+    return_images: false,
+  };
+  const cleared = {
+    search_domain_filter: null,
+    web_search_options: null,
+    search_recency_filter: null,
+  };
+
+  it('defaults to sonar and sends search options to the authenticated endpoint', async () => {
+    send.mockResolvedValueOnce(Response.json({ choices }));
+    const config = { temperature: 0.7, max_tokens: 1000, ...inherited };
+    const provider = await load('', config);
+    const result = await provider.callApi('prompt');
+    expect(result).toMatchObject({ output: 'Test output', cached: false });
+    expect(result.cost).toBeUndefined();
+    expect(request().url).toBe('https://api.perplexity.ai/chat/completions');
+    expect(request().method).toBe('POST');
+    expect(request().headers.get('authorization')).toBe('Bearer provider-key');
+    expect(await request().json()).toMatchObject({ model: 'sonar', ...config });
   });
 
-  describe('createPerplexityProvider', () => {
-    it('should create a provider with default settings', () => {
-      const provider = createPerplexityProvider('perplexity:sonar');
-
-      expect(provider).toBeInstanceOf(PerplexityProvider);
+  it('redacts credentials while serializing the selected model and options', async () => {
+    const provider = await load('sonar-pro', {
+      apiKey: 'private-token',
+      temperature: 0.7,
+      max_tokens: 1000,
     });
-
-    it('should use sonar as the default model if none is specified', () => {
-      const provider = createPerplexityProvider('perplexity:');
-
-      expect(provider).toBeInstanceOf(PerplexityProvider);
-      // @ts-ignore - accessing private property for testing
-      expect(provider.modelName).toBe('sonar');
+    expect(provider.id()).toBe('sonar-pro');
+    const json = JSON.stringify(provider);
+    expect(JSON.parse(json)).toMatchObject({
+      provider: 'perplexity',
+      model: 'sonar-pro',
+      config: { temperature: 0.7, max_tokens: 1000 },
     });
-
-    it('should handle specific Perplexity models', () => {
-      const models = [
-        'sonar-pro',
-        'sonar-reasoning',
-        'sonar-reasoning-pro',
-        'sonar-deep-research',
-        'r1-1776',
-      ];
-
-      for (const model of models) {
-        const provider = createPerplexityProvider(`perplexity:${model}`);
-
-        expect(provider).toBeInstanceOf(PerplexityProvider);
-        // @ts-ignore - accessing private property for testing
-        expect(provider.modelName).toBe(model);
-      }
-    });
-
-    it('should pass through configuration options', () => {
-      const config = {
-        temperature: 0.7,
-        max_tokens: 1000,
-        search_domain_filter: ['example.com'],
-        search_recency_filter: 'week',
-        return_related_questions: true,
-      };
-
-      const provider = createPerplexityProvider('perplexity:sonar', {
-        config: { config },
-      });
-
-      expect(provider).toBeInstanceOf(PerplexityProvider);
-      // Verify config was passed through to constructor
-      // @ts-ignore - accessing private property for testing
-      expect(provider.config).toMatchObject(expect.objectContaining(config));
-    });
+    expect(json).not.toContain('private-token');
   });
 
-  describe('PerplexityProvider', () => {
-    it('should initialize with the correct API base URL and key environment variable', () => {
-      const provider = new PerplexityProvider('sonar');
-
-      // @ts-ignore - accessing private properties for testing
-      expect(provider.config.apiBaseUrl).toBe('https://api.perplexity.ai');
-      // @ts-ignore - accessing private properties for testing
-      expect(provider.config.apiKeyEnvar).toBe('PERPLEXITY_API_KEY');
+  async function searchRequest(config: Record<string, unknown>, prompt: Record<string, unknown>) {
+    send.mockResolvedValueOnce(Response.json({ choices }));
+    const provider = await load('sonar-pro', config);
+    await provider.callApi('prompt', {
+      prompt: { raw: 'prompt', label: 'prompt', config: prompt },
+      vars: {},
     });
+    return request().json();
+  }
 
-    it('should set the correct usage tier', () => {
-      const tiers = ['high', 'medium', 'low'] as const;
+  const viaPassthrough = { passthrough: inherited };
+  it.each([
+    ['prompt over provider', inherited, override, override],
+    ['prompt over provider passthrough', viaPassthrough, override, override],
+    ['prompt passthrough over prompt', {}, { ...inherited, passthrough: override }, override],
+    ['null in prompt passthrough over provider', inherited, { passthrough: cleared }, cleared],
+    [
+      'null in provider passthrough over provider',
+      { ...inherited, passthrough: cleared },
+      {},
+      cleared,
+    ],
+    ['null in prompt over provider passthrough', viaPassthrough, cleared, cleared],
+  ] as const)('prefers %s search options', async (_, provider, prompt, expected) => {
+    const body = await searchRequest(provider, prompt);
+    expect(body).toMatchObject({ model: 'sonar-pro', ...inherited, ...expected });
+    expect(body.web_search_options).toEqual(expected.web_search_options);
+  });
 
-      for (const tier of tiers) {
-        const provider = new PerplexityProvider('sonar', {
-          config: {
-            usage_tier: tier,
-          },
-        });
-
-        // @ts-ignore - accessing private property for testing
-        expect(provider.usageTier).toBe(tier);
-      }
+  it('drops private search options when the prompt replaces provider passthrough', async () => {
+    const body = await searchRequest(viaPassthrough, {
+      passthrough: { model: 'sonar-reasoning-pro' },
     });
+    expect(body.model).toBe('sonar-reasoning-pro');
+    for (const field of Object.keys(inherited)) {
+      expect(body).not.toHaveProperty(field);
+    }
+  });
+});
 
-    it('should default to "medium" usage tier if not specified', () => {
-      const provider = new PerplexityProvider('sonar');
-
-      // @ts-ignore - accessing private property for testing
-      expect(provider.usageTier).toBe('medium');
-    });
-
-    it('should have the correct id() method', () => {
-      const provider = new PerplexityProvider('sonar-pro');
-      expect(provider.id()).toBe('sonar-pro');
-    });
-
-    it('should have the correct toString() method', () => {
-      const provider = new PerplexityProvider('sonar');
-      expect(provider.toString()).toBe('[Perplexity Provider sonar]');
-    });
-
-    it('should have the correct toJSON() method', () => {
-      const provider = new PerplexityProvider('sonar-pro', {
-        config: {
-          temperature: 0.7,
-          max_tokens: 1000,
+describe('Perplexity response cost', () => {
+  it('retains search artifacts, billed cost and cost assertion outcomes on replay', async () => {
+    const url = 'https://example.com/article';
+    const artifacts = {
+      citations: [url],
+      search_results: [
+        { title: 'Example article', url, snippet: 'A concise result.', source: 'web' },
+      ],
+      images: [
+        {
+          image_url: 'https://example.com/image.jpg',
+          origin_url: url,
+          title: 'Example image',
+          width: 640,
+          height: 480,
         },
-      });
-
-      expect(provider.toJSON()).toEqual({
-        provider: 'perplexity',
-        model: 'sonar-pro',
-        config: expect.objectContaining({
-          temperature: 0.7,
-          max_tokens: 1000,
-          apiKey: undefined,
-        }),
-      });
+      ],
+      related_questions: ['What happened next?'],
+    };
+    expect(
+      calculatePerplexityCost('sonar-pro', counts.prompt_tokens, counts.completion_tokens),
+    ).toBeCloseTo(0.00018, 10);
+    const cost = {
+      input_tokens_cost: 0.00003,
+      output_tokens_cost: 0.00015,
+      request_cost: 0.014,
+      total_cost: 0.01418,
+    };
+    send.mockResolvedValueOnce(
+      Response.json({ choices, ...artifacts, usage: { ...counts, cost } }),
+    );
+    const client = await load('sonar-pro', { return_images: true, return_related_questions: true });
+    const first = await client.callApi('prompt');
+    const second = await client.callApi('prompt');
+    expect(first).toMatchObject({
+      cached: false,
+      tokenUsage: { prompt: 10, completion: 10, total: 20 },
     });
-
-    it('should override callApi to calculate costs correctly', async () => {
-      // Mock the parent class callApi method
-      vi.spyOn(OpenAiChatCompletionProvider.prototype, 'callApi').mockResolvedValueOnce({
+    expect(second).toMatchObject({ cached: true, tokenUsage: { cached: 20 } });
+    for (const response of [first, second]) {
+      expect(response).toMatchObject({
         output: 'Test output',
-        tokenUsage: {
-          total: 20,
-          prompt: 10,
-          completion: 10,
-        },
+        cost: 0.01418,
+        metadata: { citations: [{ url, content: url }], perplexity: artifacts },
       });
+      expect(
+        handleCost({
+          assertion: { type: 'cost', threshold: 0.01 },
+          cost: response.cost,
+          inverse: false,
+        } as AssertionParams).pass,
+      ).toBe(false);
+    }
+    expect(send).toHaveBeenCalledOnce();
+  });
 
-      const provider = new PerplexityProvider('sonar-pro');
-      const result = await provider.callApi('Test prompt');
-
-      // Verify the response has our custom cost calculation
-      expect(result.cost).toBeDefined();
-      expect(result.cost).toBe(0.00018); // (10/1M * $3) + (10/1M * $15) = $0.00018
-    });
-
-    it('should handle cached responses correctly', async () => {
-      // Mock the parent class callApi method with a cached response
-      vi.spyOn(OpenAiChatCompletionProvider.prototype, 'callApi').mockResolvedValueOnce({
-        output: 'Cached output',
-        tokenUsage: {
-          total: 20,
-          cached: 20,
-        },
-        cached: true,
-      });
-
-      const provider = new PerplexityProvider('sonar');
-      const result = await provider.callApi('Test prompt');
-
-      // Verify cached response is returned unchanged
-      expect(result.cached).toBe(true);
-      expect(result.tokenUsage?.cached).toBe(20);
-      // Cost should not be calculated for cached responses
+  it.each([
+    ['sonar-pro', counts],
+    ['gpt-4o', { prompt_tokens: 100, completion_tokens: 100, total_tokens: 200 }],
+  ] as const)('keeps %s cost unknown on replay without a provider total', async (model, usage) => {
+    send.mockResolvedValueOnce(Response.json({ choices, usage }));
+    const client = await load(model);
+    for (const cached of [false, true]) {
+      const result = await client.callApi('prompt');
+      expect(result).toMatchObject({ output: 'Test output', cached });
       expect(result.cost).toBeUndefined();
-    });
+    }
+    expect(send).toHaveBeenCalledOnce();
+  });
 
-    it('should still calculate cost for fresh responses with cached input tokens', async () => {
-      vi.spyOn(OpenAiChatCompletionProvider.prototype, 'callApi').mockResolvedValueOnce({
-        output: 'Fresh output',
-        tokenUsage: {
-          total: 20,
-          prompt: 10,
-          completion: 10,
-          cached: 5,
-        },
-        cached: false,
-      });
+  it.each([
+    [{ cost: { total_cost: 0 } }, 0],
+    [{ cost: { total_cost: 0.123 } }, 0.123],
+    [null, undefined],
+    [{ total_tokens: 0 }, undefined],
+    [{ cost: null }, undefined],
+    [{ ...counts, cost: { total_cost: -1 } }, undefined],
+    [{ ...counts, cost: { total_cost: '0.01' } }, undefined],
+    [{ ...counts, cost: { total_cost: null } }, undefined],
+  ] as const)('reads only a valid provider total from %j', async (usage, cost) => {
+    send.mockResolvedValueOnce(Response.json({ choices, usage }));
+    const result = await (await load('custom-model')).callApi('prompt');
+    expect(result.output).toBe('Test output');
+    expect(result.cost).toBe(cost);
+  });
 
-      const provider = new PerplexityProvider('sonar-pro');
-      const result = await provider.callApi('Test prompt');
+  it('leaves a total beyond the finite numeric range unknown', async () => {
+    send.mockResolvedValueOnce(
+      new Response(
+        '{"choices":[{"message":{"content":"answer"}}],"usage":{"cost":{"total_cost":1e999}}}',
+      ),
+    );
+    const provider = await load();
+    const result = await withCacheEnabled(false, () => provider.callApi('prompt'));
+    expect(result.output).toBe('answer');
+    expect(result.cost).toBeUndefined();
+  });
 
-      expect(result.cost).toBe(0.00018);
-    });
-
-    it('should pass through error responses', async () => {
-      // Mock the parent class callApi method with an error
-      vi.spyOn(OpenAiChatCompletionProvider.prototype, 'callApi').mockResolvedValueOnce({
-        error: 'API error',
-      });
-
-      const provider = new PerplexityProvider('sonar');
-      const result = await provider.callApi('Test prompt');
-
-      // Verify error is passed through
-      expect(result.error).toBe('API error');
-      expect(result.cost).toBeUndefined();
+  it('uses the reported total for a fresh response with cached input tokens', async () => {
+    const usage = {
+      ...counts,
+      prompt_tokens_details: { cached_tokens: 5 },
+      cost: {
+        input_tokens_cost: 0.00003,
+        output_tokens_cost: 0.00015,
+        request_cost: 0.01,
+        total_cost: 0.01018,
+      },
+    };
+    send.mockResolvedValueOnce(Response.json({ choices, usage }));
+    expect(await (await load()).callApi('prompt')).toMatchObject({
+      output: 'Test output',
+      cached: false,
+      cost: 0.01018,
+      tokenUsage: {
+        prompt: 10,
+        completion: 10,
+        total: 20,
+        completionDetails: { cacheReadInputTokens: 5 },
+      },
     });
   });
 
-  describe('calculatePerplexityCost', () => {
-    it('should return 0 if no tokens are provided', () => {
-      expect(calculatePerplexityCost('sonar')).toBe(0);
-      expect(calculatePerplexityCost('sonar', 0, 0)).toBe(0);
-      expect(calculatePerplexityCost('sonar', undefined, undefined)).toBe(0);
-    });
-
-    it('should calculate costs for sonar model', () => {
-      // sonar: $1 per million input tokens, $1 per million output tokens
-      expect(calculatePerplexityCost('sonar', 1000000, 1000000)).toBe(2);
-      expect(calculatePerplexityCost('sonar', 500000, 500000)).toBe(1);
-      expect(calculatePerplexityCost('sonar', 2000000, 0)).toBe(2);
-      expect(calculatePerplexityCost('sonar', 0, 3000000)).toBe(3);
-    });
-
-    it('should calculate costs for sonar-pro model', () => {
-      // sonar-pro: $3 per million input tokens, $15 per million output tokens
-      expect(calculatePerplexityCost('sonar-pro', 1000000, 1000000)).toBe(18);
-      expect(calculatePerplexityCost('sonar-pro', 500000, 500000)).toBe(9);
-      expect(calculatePerplexityCost('sonar-pro', 2000000, 0)).toBe(6);
-      expect(calculatePerplexityCost('sonar-pro', 0, 2000000)).toBe(30);
-    });
-
-    it('should calculate costs for sonar-reasoning model', () => {
-      // sonar-reasoning: $1 per million input tokens, $5 per million output tokens
-      expect(calculatePerplexityCost('sonar-reasoning', 1000000, 1000000)).toBe(6);
-      expect(calculatePerplexityCost('sonar-reasoning', 500000, 500000)).toBe(3);
-      expect(calculatePerplexityCost('sonar-reasoning', 2000000, 0)).toBe(2);
-      expect(calculatePerplexityCost('sonar-reasoning', 0, 2000000)).toBe(10);
-    });
-
-    it('should calculate costs for sonar-reasoning-pro model', () => {
-      // sonar-reasoning-pro: $2 per million input tokens, $8 per million output tokens
-      expect(calculatePerplexityCost('sonar-reasoning-pro', 1000000, 1000000)).toBe(10);
-      expect(calculatePerplexityCost('sonar-reasoning-pro', 500000, 500000)).toBe(5);
-      expect(calculatePerplexityCost('sonar-reasoning-pro', 2000000, 0)).toBe(4);
-      expect(calculatePerplexityCost('sonar-reasoning-pro', 0, 2000000)).toBe(16);
-    });
-
-    it('should calculate costs for sonar-deep-research model', () => {
-      // sonar-deep-research: $2 per million input tokens, $8 per million output tokens
-      expect(calculatePerplexityCost('sonar-deep-research', 1000000, 1000000)).toBe(10);
-      expect(calculatePerplexityCost('sonar-deep-research', 500000, 500000)).toBe(5);
-      expect(calculatePerplexityCost('sonar-deep-research', 2000000, 0)).toBe(4);
-      expect(calculatePerplexityCost('sonar-deep-research', 0, 2000000)).toBe(16);
-    });
-
-    it('should calculate costs for r1-1776 model', () => {
-      // r1-1776: $2 per million input tokens, $8 per million output tokens
-      expect(calculatePerplexityCost('r1-1776', 1000000, 1000000)).toBe(10);
-      expect(calculatePerplexityCost('r1-1776', 500000, 500000)).toBe(5);
-      expect(calculatePerplexityCost('r1-1776', 2000000, 0)).toBe(4);
-      expect(calculatePerplexityCost('r1-1776', 0, 2000000)).toBe(16);
-    });
-
-    it('should handle unknown models by defaulting to sonar pricing', () => {
-      expect(calculatePerplexityCost('unknown-model', 1000000, 1000000)).toBe(2);
-      expect(calculatePerplexityCost('custom-model', 500000, 500000)).toBe(1);
-    });
-
-    it('should handle case insensitivity in model names', () => {
-      expect(calculatePerplexityCost('SONAR-PRO', 1000000, 1000000)).toBe(18);
-      expect(calculatePerplexityCost('Sonar-Reasoning', 1000000, 1000000)).toBe(6);
-      expect(calculatePerplexityCost('sonar-DEEP-research', 1000000, 1000000)).toBe(10);
-    });
-
-    it('should handle different usage tiers', () => {
-      // Test one model with different tiers (the tier doesn't affect the token price calculation)
-      const model = 'sonar-pro';
-      const inputTokens = 1000000;
-      const outputTokens = 1000000;
-
-      // All tiers should calculate the same token costs
-      expect(calculatePerplexityCost(model, inputTokens, outputTokens, 'high')).toBe(18);
-      expect(calculatePerplexityCost(model, inputTokens, outputTokens, 'medium')).toBe(18);
-      expect(calculatePerplexityCost(model, inputTokens, outputTokens, 'low')).toBe(18);
-    });
+  it.each([
+    [400, 'API error: 400'],
+    [429, 'Rate limit exceeded: HTTP 429'],
+    [500, 'API error: 500'],
+  ] as const)('preserves HTTP %s errors without assigning a cost', async (status, message) => {
+    send.mockResolvedValueOnce(
+      Response.json(
+        { error: { message: 'API error' }, usage: { cost: { total_cost: 0.01 } } },
+        { status },
+      ),
+    );
+    const result = await (await load('sonar-pro', { maxRetries: 0 })).callApi('prompt');
+    expect(result.error).toContain(message);
+    expect(result.cost).toBeUndefined();
   });
 });

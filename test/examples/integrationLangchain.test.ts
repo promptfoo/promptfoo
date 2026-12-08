@@ -1,143 +1,83 @@
-import { spawnSync } from 'child_process';
-import fs from 'fs';
-import path from 'path';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
+import { getConfiguredPythonPath, getSysExecutable, tryPath } from '../../src/python/pythonUtils';
 
-const EXAMPLE_PATH = path.join(
-  process.cwd(),
-  'examples',
-  'integration-langchain',
-  'langchain_example.py',
+const configured = getConfiguredPythonPath();
+const PYTHON_PATH = (configured && (await tryPath(configured))) || (await getSysExecutable());
+const example = path.resolve(
+  __dirname,
+  '../../examples/integration-langchain/langchain_example.py',
 );
-
-function findPythonPath(): string | undefined {
-  const probe = 'import sys; print(sys.executable)';
-  const candidates: Array<[string, string[]]> = [];
-
-  if (process.env.PROMPTFOO_PYTHON) {
-    candidates.push([process.env.PROMPTFOO_PYTHON, ['-c', probe]]);
-  }
-  if (process.platform === 'win32') {
-    candidates.push(['py', ['-3', '-c', probe]]);
-  }
-  candidates.push(['python3', ['-c', probe]], ['python', ['-c', probe]]);
-
-  for (const [command, args] of candidates) {
-    const result = spawnSync(command, args, { encoding: 'utf8', timeout: 5000 });
-    if (result.status === 0 && result.stdout.trim()) {
-      return result.stdout.trim();
-    }
-  }
-
-  return undefined;
-}
-
-const PYTHON_PATH = findPythonPath();
-
-// Skip these subprocess cases when no Python interpreter is available (CI always has one).
+// Python is optional locally and installed in CI.
 const itPy = PYTHON_PATH ? it : it.skip;
 
-describe('integration-langchain example', () => {
-  let stubRoot: string;
-
-  beforeAll(() => {
-    const scratchRoot = path.join(process.cwd(), 'scratch', 'langchain-example-tests');
-    fs.mkdirSync(scratchRoot, { recursive: true });
-    stubRoot = fs.mkdtempSync(path.join(scratchRoot, 'case-'));
-
-    const langchainCore = path.join(stubRoot, 'langchain_core');
-    fs.mkdirSync(langchainCore, { recursive: true });
-    fs.writeFileSync(path.join(langchainCore, '__init__.py'), '');
-    fs.writeFileSync(
-      path.join(langchainCore, 'output_parsers.py'),
-      'class StrOutputParser:\n    pass\n',
-    );
-    fs.writeFileSync(
-      path.join(langchainCore, 'prompts.py'),
-      `
-import os
-
-class _FakeChain:
-    def __or__(self, _other):
-        return self
-
-    def invoke(self, _payload):
-        if os.getenv("PROMPTFOO_LANGCHAIN_STUB_ERROR"):
-            raise RuntimeError("stubbed invocation failure")
-        return "stubbed answer"
+// Give the real CLI an offline chain that answers with the question it actually receives.
+const chain = `
+import runpy
+import sys
+from types import SimpleNamespace
 
 class PromptTemplate:
-    @staticmethod
-    def from_template(_template):
-        return _FakeChain()
-`,
-    );
-    fs.writeFileSync(
-      path.join(stubRoot, 'langchain_openai.py'),
-      'class OpenAI:\n    def __init__(self, **_kwargs):\n        pass\n',
-    );
-  });
+    @classmethod
+    def from_template(cls, template):
+        return cls()
 
-  afterAll(() => {
-    fs.rmSync(stubRoot, { force: true, recursive: true });
-  });
+    def __or__(self, step):
+        return self
 
-  function runExample(
-    args: string[],
-    envOverrides: NodeJS.ProcessEnv = {},
-  ): { status: number | null; stdout: string; stderr: string } {
-    if (!PYTHON_PATH) {
-      throw new Error('Python is not available');
-    }
+    def invoke(self, payload):
+        question = payload["question"]
+        if question == "fail":
+            raise RuntimeError("stubbed invocation failure")
+        return "answer for " + question
 
-    const childEnv = { ...process.env };
-    delete childEnv.OPENAI_API_KEY;
-    delete childEnv.PROMPTFOO_LANGCHAIN_STUB_ERROR;
-    childEnv.PYTHONPATH = [stubRoot, childEnv.PYTHONPATH].filter(Boolean).join(path.delimiter);
+def chat(*, model, temperature, api_key):
+    assert api_key == "fixture-key"
 
-    const result = spawnSync(PYTHON_PATH, [EXAMPLE_PATH, ...args], {
+sys.modules["langchain_core.output_parsers"] = SimpleNamespace(StrOutputParser=object)
+sys.modules["langchain_core.prompts"] = SimpleNamespace(PromptTemplate=PromptTemplate)
+sys.modules["langchain_openai"] = SimpleNamespace(ChatOpenAI=chat)
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+`;
+
+function run(args: string[], withChain = false) {
+  const result = spawnSync(
+    PYTHON_PATH!,
+    ['-I', '-S', ...(withChain ? ['-c', chain] : []), example, ...args],
+    {
       encoding: 'utf8',
-      env: { ...childEnv, ...envOverrides },
+      env: { ...process.env, OPENAI_API_KEY: withChain ? 'fixture-key' : undefined },
       timeout: 10_000,
-    });
+    },
+  );
+  expect(result.error).toBeUndefined();
+  return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
+}
 
-    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-  }
+itPy.each([
+  { reason: 'missing question', args: [], stderr: expect.stringMatching(/Usage:.*<question>/) },
+  {
+    reason: 'missing key',
+    args: ['What is 2 + 2?'],
+    stderr: 'OPENAI_API_KEY environment variable is required.',
+  },
+  {
+    reason: 'chain failure',
+    args: ['fail'],
+    withChain: true,
+    stderr: 'Error invoking math chain: stubbed invocation failure',
+  },
+])('exits with a diagnostic on $reason', ({ args, withChain, stderr }) => {
+  expect(run(args, withChain)).toEqual({ status: 1, stdout: '', stderr });
+});
 
-  itPy('prints usage and exits non-zero when the question is missing', () => {
-    const result = runExample([]);
-
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain('Usage:');
-    expect(result.stderr).toContain('<question>');
-  });
-
-  itPy('reports a missing API key without importing LangChain', () => {
-    const result = runExample(['What is 2 + 2?'], { PYTHONPATH: '' });
-
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe('');
-    expect(result.stderr.trim()).toBe('OPENAI_API_KEY environment variable is required.');
-  });
-
-  itPy('prints the LangChain result to stdout', () => {
-    const result = runExample(['What is 2 + 2?'], { OPENAI_API_KEY: 'test-key' });
-
-    expect(result.status).toBe(0);
-    expect(result.stdout.trim()).toBe('stubbed answer');
-    expect(result.stderr).toBe('');
-  });
-
-  itPy('reports invocation failures on stderr and exits non-zero', () => {
-    const result = runExample(['What is 2 + 2?'], {
-      OPENAI_API_KEY: 'test-key',
-      PROMPTFOO_LANGCHAIN_STUB_ERROR: 'true',
-    });
-
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe('');
-    expect(result.stderr.trim()).toBe('Error invoking math chain: stubbed invocation failure');
+itPy('invokes the chain with the supplied question and prints its answer', () => {
+  expect(run(['What is 2 + 2?'], true)).toEqual({
+    status: 0,
+    stdout: 'answer for What is 2 + 2?',
+    stderr: '',
   });
 });

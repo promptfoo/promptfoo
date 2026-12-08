@@ -5,20 +5,20 @@ import * as path from 'path';
 
 import dedent from 'dedent';
 import { XMLBuilder } from 'fast-xml-parser';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { collectBlobHashes } from '../blobs/blobRefs';
 import { BLOB_MAX_SIZE } from '../blobs/constants';
 import { VERSION } from '../constants';
-import { getEnvBool } from '../envars';
 import { getDirectory } from '../esm';
 import { writeCsvToGoogleSheet } from '../googleSheets';
 import logger from '../logger';
 import {
   asEvaluateResult,
   getResultIndexKey,
+  getStripFlags,
+  projectTracesForOutput,
   sanitizeResultForJsonlArtifact,
 } from '../models/evalResult';
-import { PromptfooAttributes } from '../tracing/genaiTracer';
 import {
   type CsvRow,
   type ExportedBlobAsset,
@@ -28,8 +28,12 @@ import {
 import { streamEvalCsv } from './eval/evalTableUtils';
 import invariant from './invariant';
 import { writeJunitXmlOutput } from './junit';
-import { getOutputFileFormat, SUPPORTED_OUTPUT_FILE_FORMATS } from './outputFormats';
-import { sanitizeObject, sanitizeRuntimeOptions } from './sanitizer';
+import {
+  getJsonlOutputPaths,
+  getOutputFileFormat,
+  SUPPORTED_OUTPUT_FILE_FORMATS,
+} from './outputFormats';
+import { sanitizeConfigForOutput, sanitizeRuntimeOptions } from './sanitizer';
 import { getNunjucksEngine } from './templates';
 
 import type Eval from '../models/eval';
@@ -91,14 +95,19 @@ async function resolveJsonlOutputPath(outputPath: string): Promise<string> {
   }
 }
 
-async function appendJsonlResultBatch(outputPath: string, results: EvaluateResult[]) {
+async function appendJsonlResultBatch(
+  outputPath: string,
+  results: EvaluateResult[],
+  stripFlags: ReturnType<typeof getStripFlags>,
+) {
   if (results.length === 0) {
     return;
   }
 
   const text =
-    results.map((result) => JSON.stringify(sanitizeResultForJsonlArtifact(result))).join(os.EOL) +
-    os.EOL;
+    results
+      .map((result) => JSON.stringify(sanitizeResultForJsonlArtifact(result, stripFlags)))
+      .join(os.EOL) + os.EOL;
   await fsPromises.appendFile(outputPath, text);
 }
 
@@ -134,23 +143,29 @@ async function readStreamedJsonlResults(outputPath: string): Promise<EvaluateRes
   return results;
 }
 
-// Rebuild the JSONL rows after a mid-run persistence failure by merging three sources,
-// keyed by `testIdx:promptIdx` with later sources winning:
-//   1. the rows already streamed to disk (the base, including any that failed to persist),
-//   2. the canonical database rows (skipping keys that failed to persist — the DB copy is
-//      missing or stale for those), then
-//   3. the in-memory final rows captured after the failure (timeout / deferred-grading
-//      updates that never streamed), which are authoritative.
-async function collectJsonlResultsAfterPersistenceFailure(outputPath: string, evalRecord: Eval) {
+// Merge the original streams and confirmed database writes by test and prompt.
+// Unsaved replacements and their final grading supersede stale database rows.
+async function collectJsonlResultsAfterPersistenceFailure(streams: string[], evalRecord: Eval) {
+  const stripFlags = getStripFlags(evalRecord.config.env);
   const finalResults = new Map<string, EvaluateResult>();
   const put = (result: EvaluateResult) => finalResults.set(getResultIndexKey(result), result);
 
-  for (const result of await readStreamedJsonlResults(outputPath)) {
-    put(result);
+  const unreadable = new Map<string, unknown>();
+  for (const stream of streams) {
+    let target = stream;
+    try {
+      target = await resolveJsonlOutputPath(stream);
+      for (const result of await readStreamedJsonlResults(target)) {
+        put(result);
+      }
+    } catch (error) {
+      // Never replace a stream whose rows could not be recovered.
+      unreadable.set(path.resolve(target), error);
+    }
   }
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
     for (const result of batchResults) {
-      const evaluateResult = asEvaluateResult(result);
+      const evaluateResult = asEvaluateResult(result, stripFlags);
       if (!evalRecord.hasResultPersistenceFailure(evaluateResult)) {
         put(evaluateResult);
       }
@@ -159,7 +174,7 @@ async function collectJsonlResultsAfterPersistenceFailure(outputPath: string, ev
   for (const result of evalRecord.getFinalJsonlResults()) {
     put(result);
   }
-  return Array.from(finalResults.values());
+  return { rows: Array.from(finalResults.values()), unreadable };
 }
 
 async function getExistingFileMode(outputPath: string): Promise<number | undefined> {
@@ -178,13 +193,18 @@ async function appendJsonlResults(
   evalRecord: Eval,
   recoveredResults?: EvaluateResult[],
 ): Promise<void> {
+  const stripFlags = getStripFlags(evalRecord.config.env);
   if (recoveredResults) {
-    await appendJsonlResultBatch(outputPath, recoveredResults);
+    await appendJsonlResultBatch(outputPath, recoveredResults, stripFlags);
     return;
   }
 
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
-    await appendJsonlResultBatch(outputPath, batchResults.map(asEvaluateResult));
+    await appendJsonlResultBatch(
+      outputPath,
+      batchResults.map((result) => asEvaluateResult(result, stripFlags)),
+      stripFlags,
+    );
   }
 }
 
@@ -331,76 +351,27 @@ const outputToHtmlReportCell = (output: EvaluateTableOutput) => {
   };
 };
 
-function sanitizeConfigForOutput(config: Eval['config']): OutputFile['config'] {
-  return sanitizeObject(config, {
-    context: 'output config',
-    throwOnError: true,
-    maxDepth: Number.POSITIVE_INFINITY,
-  }) as OutputFile['config'];
+async function createOutputSummary(
+  evalRecord: Eval,
+  stripFlags: ReturnType<typeof getStripFlags>,
+): Promise<OutputFile['results']> {
+  const summary = await evalRecord.toEvaluateSummary();
+  const prompts = ('prompts' in summary ? summary.prompts : summary.table.head.prompts).map(
+    (prompt) =>
+      prompt.config
+        ? { ...prompt, config: sanitizeConfigForOutput(prompt.config, stripFlags) }
+        : prompt,
+  );
+  return 'prompts' in summary
+    ? { ...summary, prompts }
+    : { ...summary, table: { ...summary.table, head: { ...summary.table.head, prompts } } };
 }
 
-function projectTracesForOutput(traces: NonNullable<OutputFile['traces']>) {
-  const shouldStripMetadata = getEnvBool('PROMPTFOO_STRIP_METADATA', false);
-  const shouldStripPromptText = getEnvBool('PROMPTFOO_STRIP_PROMPT_TEXT', false);
-  const shouldStripResponseOutput = getEnvBool('PROMPTFOO_STRIP_RESPONSE_OUTPUT', false);
-  const shouldStripTestVars = getEnvBool('PROMPTFOO_STRIP_TEST_VARS', false);
-
-  if (
-    !shouldStripMetadata &&
-    !shouldStripPromptText &&
-    !shouldStripResponseOutput &&
-    !shouldStripTestVars
-  ) {
-    return traces;
-  }
-
-  return traces.map((trace) => {
-    let projectedTrace = trace;
-    if (shouldStripMetadata) {
-      const { metadata: _metadata, ...traceWithoutMetadata } = trace;
-      projectedTrace = traceWithoutMetadata;
-    } else if (shouldStripTestVars && trace.metadata && 'vars' in trace.metadata) {
-      const { metadata: traceMetadata, ...traceWithoutMetadata } = trace;
-      const { vars: _vars, ...metadata } = traceMetadata;
-      projectedTrace = {
-        ...traceWithoutMetadata,
-        ...(Object.keys(metadata).length > 0 && { metadata }),
-      };
-    }
-
-    if (!shouldStripPromptText && !shouldStripResponseOutput) {
-      return projectedTrace;
-    }
-
-    return {
-      ...projectedTrace,
-      spans: projectedTrace.spans.map((span) => {
-        if (!span.attributes) {
-          return span;
-        }
-
-        const projectedAttributes = { ...span.attributes };
-        if (shouldStripPromptText) {
-          delete projectedAttributes[PromptfooAttributes.REQUEST_BODY];
-        }
-        if (shouldStripResponseOutput) {
-          delete projectedAttributes[PromptfooAttributes.RESPONSE_BODY];
-        }
-
-        const { attributes: _attributes, ...projectedSpan } = span;
-        return {
-          ...projectedSpan,
-          ...(Object.keys(projectedAttributes).length > 0 && {
-            attributes: projectedAttributes,
-          }),
-        };
-      }),
-    };
-  });
-}
-
-function resultsForMediaExportScan(results: OutputFile['results']): unknown {
-  if (!getEnvBool('PROMPTFOO_STRIP_RESPONSE_OUTPUT', false)) {
+function resultsForMediaExportScan(
+  results: OutputFile['results'],
+  shouldStripResponseOutput: boolean,
+): unknown {
+  if (!shouldStripResponseOutput) {
     return results;
   }
 
@@ -452,8 +423,9 @@ export async function createOutputData(
   shareableUrl: string | null,
   options: OutputOptions = {},
 ): Promise<OutputFile> {
-  const summary = await evalRecord.toEvaluateSummary();
-  const redactedConfig = sanitizeConfigForOutput(evalRecord.config);
+  const stripFlags = getStripFlags(evalRecord.config.env);
+  const summary = await createOutputSummary(evalRecord, stripFlags);
+  const redactedConfig = sanitizeConfigForOutput(evalRecord.config, stripFlags);
   let traces;
   try {
     // TraceStore redacts sensitive attribute keys on reads by default.
@@ -475,11 +447,16 @@ export async function createOutputData(
     ...(evalRecord.runtimeOptions && {
       runtimeOptions: sanitizeRuntimeOptions(evalRecord.runtimeOptions),
     }),
-    ...(traces && traces.length > 0 && { traces: projectTracesForOutput(traces) }),
+    ...(traces && traces.length > 0 && { traces: projectTracesForOutput(traces, stripFlags) }),
   };
 
   if (options.includeMedia) {
-    const blobAssets = await exportBlobAssets(summary, output.traces);
+    const blobAssets = await exportBlobAssets(
+      evalRecord.id,
+      summary,
+      stripFlags.shouldStripResponseOutput,
+      output.traces,
+    );
     if (blobAssets.length > 0) {
       output.blobAssets = blobAssets;
     }
@@ -489,14 +466,22 @@ export async function createOutputData(
 }
 
 async function exportBlobAssets(
+  evalId: string,
   results: OutputFile['results'],
+  shouldStripResponseOutput: boolean,
   traces?: OutputFile['traces'],
 ): Promise<ExportedBlobAsset[]> {
-  const { getBlobByHash } = await import('../blobs');
+  const { getShareAuthorizedBlob } = await import('../blobs');
   const assets: ExportedBlobAsset[] = [];
-  for (const hash of collectBlobHashes({ results: resultsForMediaExportScan(results), traces })) {
+  for (const hash of collectBlobHashes({
+    results: resultsForMediaExportScan(results, shouldStripResponseOutput),
+    traces,
+  })) {
     try {
-      const blob = await getBlobByHash(hash);
+      const blob = await getShareAuthorizedBlob(hash, evalId);
+      if (!blob) {
+        continue;
+      }
       if (blob.data.length > BLOB_MAX_SIZE) {
         logger.warn('[Output] Skipping oversized blob in eval export', {
           hash,
@@ -562,9 +547,18 @@ export async function writeOutput(
   shareableUrl: string | null,
   options: OutputOptions = {},
 ) {
+  return writeReport(outputPath, evalRecord, shareableUrl, options);
+}
+
+async function writeReport(
+  outputPath: string,
+  evalRecord: Eval,
+  shareableUrl: string | null,
+  options: OutputOptions,
+  recovery?: Awaited<ReturnType<typeof collectJsonlResultsAfterPersistenceFailure>>,
+) {
   if (outputPath.match(/^https:\/\/docs\.google\.com\/spreadsheets\//)) {
     const table = await evalRecord.getTable();
-    invariant(table, 'Table is required');
     const rows = table.body.map((row) => {
       const csvRow: CsvRow = {};
       table.head.vars.forEach((varName, index) => {
@@ -615,9 +609,9 @@ export async function writeOutput(
     );
   } else if (outputExtension === 'html') {
     const table = await evalRecord.getTable();
-    invariant(table, 'Table is required');
-    const summary = await evalRecord.toEvaluateSummary();
-    const redactedConfig = sanitizeConfigForOutput(evalRecord.config);
+    const stripFlags = getStripFlags(evalRecord.config.env);
+    const summary = await createOutputSummary(evalRecord, stripFlags);
+    const redactedConfig = sanitizeConfigForOutput(evalRecord.config, stripFlags);
     const metadata = createOutputMetadata(evalRecord);
     const template = await fsPromises.readFile(
       path.join(getDirectory(), 'tableOutput.html'),
@@ -677,9 +671,14 @@ export async function writeOutput(
       await fsPromises.mkdir(path.dirname(jsonlOutputPath), { recursive: true });
     }
     const outputMode = await getExistingFileMode(jsonlOutputPath);
-    const recoveredResults = evalRecord.resultPersistenceFailed
-      ? await collectJsonlResultsAfterPersistenceFailure(jsonlOutputPath, evalRecord)
-      : undefined;
+    if (evalRecord.resultPersistenceFailed) {
+      recovery ??= await collectJsonlResultsAfterPersistenceFailure([jsonlOutputPath], evalRecord);
+      const target = path.resolve(jsonlOutputPath);
+      if (recovery.unreadable.has(target)) {
+        throw recovery.unreadable.get(target);
+      }
+    }
+    const recoveredResults = recovery?.rows;
     const tempOutputPath = path.join(
       path.dirname(jsonlOutputPath),
       `.promptfoo-${randomUUID()}.tmp`,
@@ -730,19 +729,14 @@ export async function writeOutput(
       throw error;
     }
   } else if (outputExtension === 'xml') {
-    const summary = await evalRecord.toEvaluateSummary();
-    const redactedConfig = sanitizeConfigForOutput(evalRecord.config);
+    const stripFlags = getStripFlags(evalRecord.config.env);
+    const summary = await createOutputSummary(evalRecord, stripFlags);
+    const redactedConfig = sanitizeConfigForOutput(evalRecord.config, stripFlags);
 
     // Sanitize data for XML builder to prevent textValue.replace errors
     const sanitizeForXml = (obj: any): any => {
       if (obj === null || obj === undefined) {
         return '';
-      }
-      if (typeof obj === 'boolean' || typeof obj === 'number') {
-        return String(obj);
-      }
-      if (typeof obj === 'string') {
-        return obj;
       }
       if (Array.isArray(obj)) {
         return obj.map(sanitizeForXml);
@@ -780,8 +774,19 @@ export async function writeMultipleOutputs(
   evalRecord: Eval,
   shareableUrl: string | null,
 ) {
+  // Recover once from the original streams before rewriting any JSONL destination.
+  let recovery: ReturnType<typeof collectJsonlResultsAfterPersistenceFailure> | undefined;
   const results = await Promise.allSettled(
-    outputPaths.map((outputPath) => writeOutput(outputPath, evalRecord, shareableUrl)),
+    outputPaths.map(async (outputPath) => {
+      if (evalRecord.resultPersistenceFailed && getOutputFileFormat(outputPath) === 'jsonl') {
+        recovery ??= collectJsonlResultsAfterPersistenceFailure(
+          getJsonlOutputPaths(evalRecord.config.outputPath),
+          evalRecord,
+        );
+        return writeReport(outputPath, evalRecord, shareableUrl, {}, await recovery);
+      }
+      return writeOutput(outputPath, evalRecord, shareableUrl);
+    }),
   );
   const errors = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
   if (errors.length > 0) {

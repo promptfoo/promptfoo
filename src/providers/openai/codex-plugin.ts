@@ -5,17 +5,16 @@ import os from 'os';
 import path from 'path';
 
 import { z } from 'zod';
-import logger from '../../logger';
-import { renderVarsInObject } from '../../util/render';
 import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { providerRegistry } from '../providerRegistry';
+import { logger, renderVarsInObject } from './codex-runtime';
 import { type OpenAICodexSDKConfig, OpenAICodexSDKProvider } from './codex-sdk';
 
-import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
+  EnvOverrides,
   ProviderResponse,
 } from '../../types/index';
 
@@ -951,7 +950,9 @@ export class OpenAICodexPluginProvider implements ApiProvider {
       config.workspace ?? config.working_dir ?? process.cwd(),
       'Codex plugin workspace',
     );
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), CODEX_PLUGIN_RUNTIME_PREFIX));
+    const root = fs.mkdtempSync(
+      path.join(fs.realpathSync(os.tmpdir()), CODEX_PLUGIN_RUNTIME_PREFIX),
+    );
     try {
       throwIfAborted(signal);
       const home = path.join(root, 'home');
