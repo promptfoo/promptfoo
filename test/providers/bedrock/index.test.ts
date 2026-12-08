@@ -1028,7 +1028,11 @@ describe('Claude InvokeModel parameters', () => {
         role: 'assistant',
         content: '',
         tool_calls: [
-          { id: 'call_1', type: 'function', function: { name: 'city', arguments: '{}' } },
+          {
+            id: 'call_1',
+            type: 'function',
+            function: { name: 'city', arguments: '{"landmark":"Louvre"}' },
+          },
         ],
       },
       { role: 'tool', tool_call_id: 'call_1', content: 'Paris' },
@@ -1042,7 +1046,7 @@ describe('Claude InvokeModel parameters', () => {
       { role: 'user', content: [{ type: 'text', text: 'Where is the Louvre?' }] },
       {
         role: 'assistant',
-        content: [{ type: 'tool_use', id: 'call_1', name: 'city', input: {} }],
+        content: [{ type: 'tool_use', id: 'call_1', name: 'city', input: { landmark: 'Louvre' } }],
       },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'Paris' }] },
     ]);
@@ -1053,6 +1057,7 @@ describe('Claude InvokeModel parameters', () => {
     expect(result.messages).toEqual([
       { role: 'user', content: [{ type: 'text', text: '[1, 2, 3]' }] },
     ]);
+    expect(result.system).toBeUndefined();
   });
 
   const lines = [
