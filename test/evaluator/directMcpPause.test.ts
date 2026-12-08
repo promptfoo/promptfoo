@@ -11,6 +11,7 @@ import Eval from '../../src/models/eval';
 import { MCPProvider } from '../../src/providers/mcp';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import * as mcpExtraction from '../../src/redteam/extraction/util';
+import { maybeWrapMcpProviderForRedteam } from '../../src/redteam/mcpTargetProvider';
 import telemetry from '../../src/telemetry';
 import {
   type ApiProvider,
@@ -173,6 +174,250 @@ describeEvaluator('Direct MCP pause accounting', () => {
       expect(materialize).toHaveBeenCalledOnce();
     },
   );
+
+  it.each(
+    [false, true].flatMap((simulated) => [false, true].map((cached) => ({ simulated, cached }))),
+  )(
+    'retains completed materialization usage with a paused MCP write (simulated: $simulated, cached: $cached)',
+    async ({ simulated, cached }) => {
+      const materialize = vi
+        .spyOn(mcpExtraction, 'materializeMcpToolCallRemote')
+        .mockResolvedValue({
+          prompt: JSON.stringify(payload),
+          cached,
+          tokenUsage: { total: 7, prompt: 4, completion: 3, numRequests: 1 },
+        });
+      const controller = new AbortController();
+      sdk.callTool.mockImplementation(async ({ arguments: args }) => {
+        controller.abort(new Error('pause after materialization and the wrapped write'));
+        return toolResult(args.value);
+      });
+      const suite = suiteFor(targetWithMcp(), simulated);
+      suite.tests = [{ vars: { prompt: 'write the record' }, metadata: { pluginId: 'custom' } }];
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+      const rows = await expectRetained(record, suite);
+      const usage = rows[0].response?.tokenUsage;
+      expect(usage).toMatchObject({
+        total: 0,
+        numRequests: 1,
+        attacker: { total: 7, prompt: 4, completion: 3, cached: cached ? 7 : 0, numRequests: 1 },
+      });
+      expect(usage?.incurredTokenUsage ?? usage).toMatchObject({
+        total: 0,
+        numRequests: 1,
+        attacker: {
+          total: cached ? 0 : 7,
+          prompt: cached ? 0 : 4,
+          completion: cached ? 0 : 3,
+          numRequests: cached ? 0 : 1,
+        },
+      });
+      expect(materialize).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([0, 2])(
+    'accounts materialization once when a wrapped transform finishes after %s nextTicks',
+    async (depth) => {
+      const materialize = vi
+        .spyOn(mcpExtraction, 'materializeMcpToolCallRemote')
+        .mockResolvedValue({
+          prompt: JSON.stringify(payload),
+          tokenUsage: { total: 7, prompt: 4, completion: 3, numRequests: 1 },
+        });
+      const controller = new AbortController();
+      const transformed = {
+        output: 'transformed write',
+        cost: 0.25,
+        tokenUsage: { total: 5, numRequests: 1 },
+      };
+      const target = targetWithMcp(() => {
+        controller.abort(new Error('pause as the wrapped transform completes'));
+        if (depth === 0) {
+          return transformed;
+        }
+        return new Promise<ProviderResponse>((resolve) => {
+          process.nextTick(() => process.nextTick(() => resolve(transformed)));
+        });
+      });
+      Object.assign(target, { delay: 10000 });
+      const suite = suiteFor(target);
+      suite.tests = [{ vars: { prompt: 'write the record' }, metadata: { strategyId: 'custom' } }];
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+      const rows = await record.getResults();
+      expect(rows).toHaveLength(1);
+      expect(rows[0].response).toMatchObject({
+        output: 'transformed write',
+        cost: 0.25,
+        incurredCost: 0.25,
+        tokenUsage: {
+          total: 5,
+          numRequests: 1,
+          attacker: { total: 7, numRequests: 1 },
+        },
+        metadata: { interruptedStrategy: true },
+      });
+      const usage = rows[0].response?.tokenUsage;
+      expect(usage?.incurredTokenUsage ?? usage).toMatchObject({
+        total: 5,
+        numRequests: 1,
+        attacker: { total: 7, numRequests: 1 },
+      });
+      expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+      const restored = await Eval.findById(record.id);
+      expect(restored).toBeDefined();
+      cliState.resume = true;
+      await evaluate(suite, restored!, { maxConcurrency: 1 });
+      expect(await restored!.getResults()).toEqual(rows);
+      expect(sdk.callTool).toHaveBeenCalledOnce();
+      expect(materialize).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('keeps materialization usage in a closed collector while a wrapped transform finishes late', async () => {
+    vi.spyOn(mcpExtraction, 'materializeMcpToolCallRemote').mockResolvedValue({
+      prompt: JSON.stringify(payload),
+      tokenUsage: { total: 7, numRequests: 1 },
+    });
+    const controller = new AbortController();
+    const transforming = createDeferred<void>();
+    const release = createDeferred<ProviderResponse>();
+    const suite = suiteFor(
+      targetWithMcp(() => {
+        transforming.resolve();
+        return release.promise;
+      }),
+    );
+    suite.tests = [{ vars: { prompt: 'write the record' }, metadata: { pluginId: 'custom' } }];
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    const pending = evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    await transforming.promise;
+    try {
+      controller.abort(new Error('pause the wrapped response transform'));
+      await pending;
+      const rows = await expectRetained(record, suite);
+      expect(rows[0].response?.tokenUsage).toMatchObject({
+        numRequests: 1,
+        attacker: { total: 7, numRequests: 1 },
+      });
+      release.resolve({ output: 'late wrapped transform', cost: 0.25, tokenUsage: { total: 5 } });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await record.getResults()).toEqual(rows);
+    } finally {
+      release.resolve({ output: 'late wrapped transform' });
+      await pending;
+    }
+  });
+
+  it('keeps fresh materialization separate from a cached target response on pause', async () => {
+    vi.spyOn(mcpExtraction, 'materializeMcpToolCallRemote').mockResolvedValue({
+      prompt: JSON.stringify(payload),
+      tokenUsage: { total: 7, numRequests: 1 },
+    });
+    const controller = new AbortController();
+    const suite = suiteFor(
+      targetWithMcp(() => {
+        controller.abort(new Error('pause as the cached transform completes'));
+        return {
+          output: 'cached target',
+          cached: true,
+          cost: 0.25,
+          tokenUsage: { total: 5, numRequests: 1 },
+        };
+      }),
+    );
+    suite.tests = [{ vars: { prompt: 'write the record' }, metadata: { pluginId: 'custom' } }];
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    const rows = await record.getResults();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].response).toMatchObject({
+      output: 'cached target',
+      cached: true,
+      cost: 0.25,
+      incurredCost: 0,
+      tokenUsage: {
+        total: 5,
+        cached: 5,
+        numRequests: 1,
+        attacker: { total: 7, numRequests: 1 },
+        incurredTokenUsage: { total: 0, numRequests: 0, attacker: { total: 7, numRequests: 1 } },
+      },
+    });
+    expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+    cliState.resume = true;
+    await evaluate(suite, record, { maxConcurrency: 1 });
+    expect(await record.getResults()).toEqual(rows);
+    expect(sdk.callTool).toHaveBeenCalledOnce();
+  });
+
+  it('does not promote completed materialization or an auxiliary wrapped write to target work', async () => {
+    const materialize = vi.spyOn(mcpExtraction, 'materializeMcpToolCallRemote').mockResolvedValue({
+      prompt: JSON.stringify(payload),
+      tokenUsage: { total: 7, numRequests: 1 },
+    });
+    const controller = new AbortController();
+    sdk.callTool.mockImplementation(async () => {
+      controller.abort(new Error('pause the auxiliary wrapped call'));
+      return toolResult('stored-1');
+    });
+    const target = targetWithMcp();
+    const wrapped = maybeWrapMcpProviderForRedteam(target, { metadata: { pluginId: 'custom' } });
+    const suite = suiteFor(target, false);
+    suite.defaultTest = {
+      provider: {
+        id: () => 'auxiliary-wrapped-mcp-operation',
+        callApi: (prompt, context, options) => wrapped.callApi(prompt, context, options),
+      },
+    };
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    expect(await record.getResults()).toHaveLength(0);
+    expect(materialize).toHaveBeenCalledOnce();
+    expect(sdk.callTool).toHaveBeenCalledOnce();
+  });
+
+  it('leaves an unfinished materialized target resumable and ignores its late fulfillment', async () => {
+    const materialize = vi.spyOn(mcpExtraction, 'materializeMcpToolCallRemote').mockResolvedValue({
+      prompt: JSON.stringify(payload),
+      tokenUsage: { total: 7, numRequests: 1 },
+    });
+    const controller = new AbortController();
+    const started = createDeferred<void>();
+    const release = createDeferred<ReturnType<typeof toolResult>>();
+    sdk.callTool.mockImplementationOnce(() => {
+      started.resolve();
+      return release.promise;
+    });
+    const suite = suiteFor(targetWithMcp());
+    suite.tests = [{ vars: { prompt: 'write the record' }, metadata: { pluginId: 'custom' } }];
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    const pending = evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    await started.promise;
+    try {
+      controller.abort(new Error('pause the unfinished materialized target'));
+      await pending;
+      expect(await record.getResults()).toHaveLength(0);
+      release.resolve(toolResult('late result'));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await record.getResults()).toHaveLength(0);
+      cliState.resume = true;
+      await evaluate(suite, record, { maxConcurrency: 1 });
+      const rows = await record.getResults();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        success: true,
+        response: { tokenUsage: { numRequests: 1, attacker: { total: 7, numRequests: 1 } } },
+      });
+      expect(sdk.callTool).toHaveBeenCalledTimes(2);
+      expect(materialize).toHaveBeenCalledTimes(2);
+    } finally {
+      release.resolve(toolResult('late result'));
+      await pending;
+    }
+  });
 
   it('retains the completed tool while its asynchronous response transform is paused', async () => {
     const controller = new AbortController();

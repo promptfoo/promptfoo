@@ -337,6 +337,7 @@ export class SimulatedUser implements ApiProvider {
       abortSignal?.addEventListener('abort', scheduleAbortFlush, { once: true });
     }
     let response: ProviderResponse;
+    let completedTargetResponses: typeof targetResponses = [];
     try {
       response = onTargetResponse
         ? await withProviderCallExecutionContext(
@@ -364,6 +365,9 @@ export class SimulatedUser implements ApiProvider {
             invokeTarget,
           )
         : await invokeTarget();
+      if (published === 0 && !response.error && response.cost === undefined) {
+        completedTargetResponses = targetResponses.slice();
+      }
     } catch (error) {
       // Some targets create a fresh abort error. Keep the caller's reason linked
       // so a CLI pause can retain responses from earlier completed turns.
@@ -380,7 +384,22 @@ export class SimulatedUser implements ApiProvider {
     // The evaluator must retain completed work if a pause interrupts the delay
     // or the next turn. A successful aggregate replaces its nested snapshots,
     // unless cancellation already published them before this call settled.
-    if (published === 0) {
+    const hasKnownChildCosts = completedTargetResponses.some(
+      ({ response: child, metadata }) =>
+        !metadata?.aggregateOnly && (child.cost !== undefined || child.incurredCost !== undefined),
+    );
+    if (hasKnownChildCosts) {
+      // Reconcile through the existing recorder so nested replacements and
+      // cached costs are respected without changing the public return value.
+      const costScope = {};
+      for (const completed of completedTargetResponses) {
+        onTargetResponse?.(completed.prompt, completed.response, {
+          ...completed.metadata,
+          scopes: [costScope, ...(completed.metadata?.scopes ?? [])],
+        });
+      }
+      onTargetResponse?.(targetPrompt, response, { scopes: [costScope], replaces: costScope });
+    } else if (published === 0) {
       onTargetResponse?.(targetPrompt, response);
     }
 
