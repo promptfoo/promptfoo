@@ -67,7 +67,7 @@ it.each([
         return getDefaultProviders(override);
       });
     };
-    const [a, b] = await Promise.all([select('a'), select('b')]);
+    const [a, anotherA, b] = await Promise.all([select('a'), select('a'), select('b')]);
     for (const [key, p] of [
       ['a', a],
       ['b', b],
@@ -80,6 +80,7 @@ it.each([
         'synthesizeProvider',
         'webSearchProvider',
       ] as const) {
+        expect(p[role]).not.toBe(anotherA[role]);
         const rubric = role === 'llmRubricProvider';
         send.mockClear();
         reply(rubric ? graded : textResponse('done'));
