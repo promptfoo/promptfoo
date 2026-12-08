@@ -211,6 +211,61 @@ describe('OpenAICodexPluginProvider', () => {
     expect(fs.readFileSync(exportedPath, 'utf8')).toBe('{"ok":true}');
   });
 
+  it('retains nested artifacts but excludes hard links to workspace files', async () => {
+    // Keep the retained runtime inside the fixture so afterEach can remove it.
+    vi.spyOn(os, 'tmpdir').mockReturnValue(root);
+    const privateFile = path.join(workspace, 'private.txt');
+    fs.writeFileSync(privateFile, 'private');
+    mocks.callApi.mockImplementationOnce(async () => {
+      const config = mocks.MockOpenAICodexSDKProvider.mock.calls[0][0].config;
+      const reports = path.join(config.cli_env.PROMPTFOO_CODEX_PLUGIN_ARTIFACT_DIR, 'reports');
+      fs.mkdirSync(reports);
+      fs.writeFileSync(path.join(reports, 'scan.json'), '{}');
+      fs.linkSync(privateFile, path.join(reports, 'linked.txt'));
+      return { output: 'ok' };
+    });
+    const provider = new OpenAICodexPluginProvider({
+      config: { plugin: { path: pluginRoot }, workspace, retain_runtime: true },
+    });
+
+    const result = await provider.callApi('Scan the workspace');
+
+    expect(result.error).toBeUndefined();
+    const artifacts = result.metadata?.codexPlugin.artifacts;
+    expect(artifacts).toEqual([
+      {
+        owner: 'provider-runtime',
+        relativePath: path.join('reports', 'scan.json'),
+        path: expect.any(String),
+      },
+    ]);
+    expect(fs.readFileSync(artifacts[0].path, 'utf8')).toBe('{}');
+    expect(result.metadata?.codexPlugin.cleanup.runtimeRemoved).toBe(false);
+  });
+
+  it.each(['root', 'entry'])('rejects a symlink at the artifact %s', async (location) => {
+    fs.writeFileSync(path.join(workspace, 'private.txt'), 'private');
+    mocks.callApi.mockImplementationOnce(async () => {
+      const config = mocks.MockOpenAICodexSDKProvider.mock.calls[0][0].config;
+      const dir = config.cli_env.PROMPTFOO_CODEX_PLUGIN_ARTIFACT_DIR;
+      if (location === 'root') {
+        fs.rmdirSync(dir);
+      }
+      fs.symlinkSync(workspace, location === 'root' ? dir : path.join(dir, 'link'), 'junction');
+      return { output: 'ok' };
+    });
+    const provider = new OpenAICodexPluginProvider({
+      config: { plugin: { path: pluginRoot }, workspace, artifacts_dir: path.join(root, 'export') },
+    });
+
+    const result = await provider.callApi('Scan the workspace');
+
+    expect(result.error).toBe('Codex plugin artifact export failed');
+    expect(result.metadata?.codexPlugin.artifacts).toEqual([]);
+    expect(result.metadata?.codexPlugin.cleanup.runtimeRemoved).toBe(true);
+    expect(fs.readFileSync(path.join(workspace, 'private.txt'), 'utf8')).toBe('private');
+  });
+
   it('uses one abort signal for pre-abort and setup timeout/cancellation', async () => {
     const preAborted = new AbortController();
     preAborted.abort();
