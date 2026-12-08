@@ -81,26 +81,6 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Real-SDK spawn contract needs the optional OpenCode SDK and a POSIX stub CLI on PATH',
   },
   {
-    file: 'commands/mcp/lib/security.test.ts',
-    kind: 'skipIf',
-    linePattern:
-      /^it\.skipIf\(process\.platform === 'win32'\)\('should reject paths to system directories'/,
-    reason: 'Unix system-directory assertions are platform-specific',
-  },
-  {
-    file: 'commands/mcp/lib/security.test.ts',
-    kind: 'skipIf',
-    linePattern:
-      /^it\.skipIf\(process\.platform !== 'win32'\)\('should reject Windows system directories'/,
-    reason: 'Windows system-directory assertions are platform-specific',
-  },
-  {
-    file: 'commands/mcp/lib/security.test.ts',
-    kind: 'skipIf',
-    linePattern: /^it\.skipIf\(process\.platform === 'win32'\)\($/,
-    reason: 'Unix absolute-path assertions are platform-specific',
-  },
-  {
     file: 'smoke/regression-0120.test.ts',
     kind: 'skipIf',
     linePattern: /^it\.skipIf\(!isGoAvailable\(\)\)\('loads and executes Go provider'/,
@@ -143,11 +123,7 @@ const legacyHoistedPersistentMockFiles = new Set<string>();
 const legacyDirectProcessEnvMutationFiles = new Set<string>();
 
 const legacySleepPromiseFiles = new Set<string>([
-  // Real wall-clock waits are intentional here:
-  //  - database.test.ts: gives the OS time to release Windows file locks
-  //    between cleanup attempts.
-  //  - smoke/resume.test.ts: paces SIGINTs to a spawned CLI subprocess.
-  'database.test.ts',
+  // Pace SIGINTs to a spawned CLI subprocess.
   'smoke/resume.test.ts',
 ]);
 
@@ -155,17 +131,10 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'assertions/runAssertion.test.ts',
   'assertions/runAssertions.test.ts',
   'assertions/similar.test.ts',
-  'commands/eval/evaluateOptions.test.ts',
-  'commands/export.test.ts',
-  'commands/mcp/server.test.ts',
-  'commands/mcp/tools/runEvaluation.test.ts',
-  'commands/view.test.ts',
   'evaluator.integration.realTransforms.test.ts',
   'external/assertions.test.ts',
   'external/conversationRelevancy.test.ts',
   'index.test.ts',
-  'integration/envPath.test.ts',
-  'migrate.test.ts',
   'providers/anthropic/completion.test.ts',
   'providers/anthropic/defaults.test.ts',
   'providers/bedrock/agents.test.ts',
@@ -201,9 +170,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'redteam/strategies/simpleAudio.test.ts',
   'redteam/strategies/simpleVideo.test.ts',
   'sagemaker.test.ts',
-  'server/server.test.ts',
-  'telemetry.test.ts',
-  'util/jsonExport.test.ts',
   'node/testProvider.test.ts',
 ]);
 

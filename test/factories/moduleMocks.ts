@@ -140,16 +140,6 @@ export const createExecFileFactory =
     };
   };
 
-export const createChildLoggerFactory = (): MockModuleFactory => () => ({
-  default: {
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-    child: vi.fn().mockReturnValue({}),
-  },
-});
-
 export const createRequestLoggerFactory = (): MockModuleFactory => () => ({
   default: {
     debug: vi.fn(),
@@ -159,17 +149,6 @@ export const createRequestLoggerFactory = (): MockModuleFactory => () => ({
   },
   logRequestResponse: vi.fn(),
 });
-
-export const createGeneratorFsPromisesFactory =
-  (fsMocks: { readFileSync: Mock; writeFileSync: Mock }): MockModuleFactory =>
-  () => ({
-    default: {
-      readFile: fsMocks.readFileSync,
-      writeFile: fsMocks.writeFileSync,
-    },
-    readFile: fsMocks.readFileSync,
-    writeFile: fsMocks.writeFileSync,
-  });
 
 export const createLocalGenerationFactory = (): MockModuleFactory => async (importOriginal) => {
   return {
@@ -188,11 +167,3 @@ export const createOpenAiCacheFactory = (): MockModuleFactory => async (importOr
     disableCache: vi.fn(),
   };
 };
-
-export const createUuidModuleFactory = (): MockModuleFactory => () => ({
-  isUuid: vi.fn((str: string) => {
-    // Check if the string looks like a UUID
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    return uuidRegex.test(str);
-  }),
-});
