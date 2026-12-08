@@ -1,12 +1,8 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 
-const srcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const thisFile = fileURLToPath(import.meta.url);
-const testFilePattern = /\.(?:test|spec)\.(?:ts|tsx)$/;
 const focusedOrSkippedTestPattern =
   /\b(?:describe|it|test|suite)\s*(?:\.\s*\w+\s*)*\.\s*(?:only|skip)\b/;
 const directBrowserMockPatterns = [
@@ -35,11 +31,8 @@ const directBrowserMockPatterns = [
     message: 'mock IntersectionObserver with mockIntersectionObserver()',
   },
   {
-    pattern: /\b(?:global|globalThis|window)\.indexedDB(?<![=!])\s*=(?!=)/,
-    message: 'mock indexedDB with mockIndexedDB()',
-  },
-  {
-    pattern: /\b(?:global|globalThis|window)\.(?:localStorage|sessionStorage)(?<![=!])\s*=(?!=)/,
+    pattern:
+      /\b(?:global|globalThis|window)\.(?:indexedDB|localStorage|sessionStorage)(?<![=!])\s*=(?!=)/,
     message: 'mock storage globals with mockBrowserProperty()',
   },
   {
@@ -48,12 +41,8 @@ const directBrowserMockPatterns = [
     message: 'mock window browser APIs with browserMocks helpers',
   },
   {
-    pattern: /\bObject\.defineProperty\(\s*(?:global|globalThis|window)\s*,\s*['"]indexedDB['"]/,
-    message: 'mock indexedDB with mockIndexedDB()',
-  },
-  {
     pattern:
-      /\bObject\.defineProperty\(\s*(?:global|globalThis|window)\s*,\s*['"](localStorage|sessionStorage)['"]/,
+      /\bObject\.defineProperty\(\s*(?:global|globalThis|window)\s*,\s*['"](indexedDB|localStorage|sessionStorage)['"]/,
     message: 'mock storage globals with mockBrowserProperty()',
   },
   {
@@ -70,15 +59,18 @@ const directBrowserMockPatterns = [
   },
   {
     pattern: /\b(?:global|globalThis)\.URL\.(createObjectURL|revokeObjectURL)\s*=/,
-    message: 'mock object URLs with mockObjectUrl() or mockBrowserProperty()',
+    message:
+      'observe downloads with captureDownloads() or override descriptors with mockBrowserProperty()',
   },
   {
     pattern: /\bURL\.(createObjectURL|revokeObjectURL)\s*=/,
-    message: 'mock object URLs with mockObjectUrl() or mockBrowserProperty()',
+    message:
+      'observe downloads with captureDownloads() or override descriptors with mockBrowserProperty()',
   },
   {
     pattern: /\bObject\.defineProperty\(\s*URL\s*,\s*['"](createObjectURL|revokeObjectURL)['"]/,
-    message: 'mock object URLs with mockObjectUrl() or mockBrowserProperty()',
+    message:
+      'observe downloads with captureDownloads() or override descriptors with mockBrowserProperty()',
   },
   {
     pattern: /\bdocument\.execCommand\s*=/,
@@ -121,337 +113,110 @@ const fireEventInteractionPatterns = [
     message: 'import userEvent instead of fireEvent for user interactions',
   },
 ];
-const legacyDirectCallApiMockFiles = new Set<string>();
 
-function findTestFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((entry) => {
-    const fullPath = path.join(dir, entry);
-    const stats = statSync(fullPath);
+const patterns = [
+  { pattern: focusedOrSkippedTestPattern, message: 'remove focused or skipped test' },
+  ...directBrowserMockPatterns,
+  ...directCallApiMockPatterns,
+  ...directTimerMockPatterns,
+  ...fireEventInteractionPatterns,
+];
 
-    if (stats.isDirectory()) {
-      return findTestFiles(fullPath);
+function scan(source: string, rules: typeof patterns) {
+  const violations: string[] = [];
+  for (const rule of rules) {
+    const matcher = new RegExp(rule.pattern.source, 'g');
+    for (const match of source.matchAll(matcher)) {
+      const before = source.slice(0, match.index).split('\n');
+      if (
+        directTimerMockPatterns.includes(rule) &&
+        before[before.length - 1]?.trimStart().startsWith('//')
+      ) {
+        continue;
+      }
+      violations.push(`${before.length}: ${rule.message}: ${match[0].replace(/\s+/g, ' ')}`);
     }
-
-    return testFilePattern.test(fullPath) ? [fullPath] : [];
-  });
+  }
+  return violations;
 }
 
-function toPosixPath(filePath: string) {
-  return filePath.replace(/\\/g, '/');
+function toPosixPath(file: string) {
+  return file.replace(/\\/g, '/');
 }
 
-function toPosixRelativePath(file: string) {
-  return toPosixPath(path.relative(srcDir, file));
-}
+it('normalizes Windows paths before excluding the hygiene test', () => {
+  expect(toPosixPath('tests\\test-hygiene.test.ts')).toBe('tests/test-hygiene.test.ts');
+});
 
-function findPatternViolationsInSource(
-  source: string,
-  relativePath: string,
-  patterns: { pattern: RegExp; message: string }[],
-): string[] {
-  return patterns.flatMap(({ pattern, message }) => {
-    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
-    const globalPattern = new RegExp(pattern.source, flags);
+it('checks frontend tests for focused tests, unsafe mocks and direct fireEvent usage', () => {
+  const cwd = path.resolve(import.meta.dirname, '..');
+  const files = globSync('**/*.{test,spec}.{ts,tsx}', { cwd }).map(toPosixPath);
+  expect(files).toContain('circularDependencies.test.ts');
+  expect(files).toContain('components/PageShell.test.tsx');
+  const violations: string[] = [];
+  for (const file of files) {
+    if (file === 'tests/test-hygiene.test.ts') {
+      continue;
+    }
+    const source = readFileSync(path.join(cwd, file), 'utf8');
+    const issues = scan(source, patterns);
+    violations.push(...issues.map((issue) => file + ':' + issue));
+  }
+  expect(violations, violations.join('\n')).toEqual([]);
+});
 
-    return Array.from(source.matchAll(globalPattern), (match) => {
-      const index = match.index ?? 0;
-      const lineNumber = source.slice(0, index).split('\n').length;
-      const sourceSnippet = match[0].replace(/\s+/g, ' ').trim();
+it.each([
+  'describe.only("suite")',
+  'it.skip("test")',
+  'test.concurrent.only("test")',
+  'suite.concurrent.sequential.skip("suite")',
+  'window.indexedDB = db',
+  'globalThis.localStorage = storage',
+  'global.sessionStorage = storage',
+  'Date.now = timestamp',
+  'vi.useFakeTimers()',
+  'vi.mocked(api.callApi).mockRejectedValue(error)',
+  '(callApi as Mock).mockImplementation(() => response)',
+  'fireEvent\n .click(button)',
+  'import {\n fireEvent as event, render\n} from "@testing-library/react"',
+])('reports the line containing %s', (source) => {
+  expect(scan('\n' + source, patterns)).toEqual([expect.stringMatching(/^2:/)]);
+});
 
-      return `${relativePath}:${lineNumber}: ${message}: ${sourceSnippet}`;
-    });
-  });
-}
+it('reports both multiline callApi overrides at the start of each call', () => {
+  const source = `
+vi.mocked(callApi)
+  .mockResolvedValue(response);
+(callApi as Mock)
+  .mockReturnValue(response);`;
+  expect(scan(source, directCallApiMockPatterns)).toEqual([
+    expect.stringMatching(/^2: .*vi\.mocked\(callApi\) \.mockResolvedValue$/),
+    expect.stringMatching(/^4: .*\(callApi as Mock\) \.mockReturnValue$/),
+  ]);
+});
 
-function findPatternViolations(
-  file: string,
-  patterns: { pattern: RegExp; message: string }[],
-): string[] {
-  return findPatternViolationsInSource(
-    readFileSync(file, 'utf8'),
-    toPosixRelativePath(file),
-    patterns,
-  );
-}
-
-function findLinePatternViolations(
-  file: string,
-  patterns: { pattern: RegExp; message: string }[],
-): string[] {
-  return readFileSync(file, 'utf8')
-    .split('\n')
-    .flatMap((line, index) => {
-      if (line.trim().startsWith('//')) {
-        return [];
-      }
-
-      return patterns.flatMap(({ pattern, message }) =>
-        pattern.test(line)
-          ? [`${toPosixRelativePath(file)}:${index + 1}: ${message}: ${line.trim()}`]
-          : [],
-      );
-    });
-}
-
-describe('test hygiene', () => {
-  it.each([
-    'describe.only("suite", () => {})',
-    'it.skip("case", () => {})',
-    'test.concurrent.only("case", () => {})',
-    'it.concurrent.skip("case", () => {})',
-    'suite.sequential.only("suite", () => {})',
-    'test.concurrent.sequential.skip("case", () => {})',
-  ])('detects focused or skipped tests in %s', (source) => {
-    expect(focusedOrSkippedTestPattern.test(source)).toBe(true);
-  });
-
-  it.each([
-    'describe("suite", () => {})',
-    'it("case", () => {})',
-    'test.concurrent("case", () => {})',
-    'const testOnly = true',
-    'function skip() {}',
-  ])('ignores non-focused test source in %s', (source) => {
-    expect(focusedOrSkippedTestPattern.test(source)).toBe(false);
-  });
-
-  it('does not commit focused or skipped frontend tests', () => {
-    const violations = findTestFiles(srcDir).flatMap((file) => {
-      if (file === thisFile) {
-        return [];
-      }
-
-      return readFileSync(file, 'utf8')
-        .split('\n')
-        .flatMap((line, index) =>
-          focusedOrSkippedTestPattern.test(line)
-            ? [`${toPosixRelativePath(file)}:${index + 1}: ${line.trim()}`]
-            : [],
-        );
-    });
-
-    expect(violations).toEqual([]);
-  });
-
-  it('uses scoped browser mock helpers for global browser APIs', () => {
-    const violations = findTestFiles(srcDir).flatMap((file) => {
-      if (file === thisFile) {
-        return [];
-      }
-
-      return readFileSync(file, 'utf8')
-        .split('\n')
-        .flatMap((line, index) =>
-          directBrowserMockPatterns.flatMap(({ pattern, message }) =>
-            pattern.test(line)
-              ? [`${toPosixRelativePath(file)}:${index + 1}: ${message}: ${line.trim()}`]
-              : [],
-          ),
-        );
-    });
-
-    expect(violations).toEqual([]);
-  });
-
-  it.each([
-    'window.indexedDB === undefined',
-    'globalThis.localStorage !== undefined',
-    'global.sessionStorage == undefined',
-    'window.indexedDB !== undefined',
-    'globalThis.localStorage != null',
-  ])('does not flag storage comparison source in %s', (source) => {
-    const matches = directBrowserMockPatterns.filter(({ pattern }) => pattern.test(source));
-
-    expect(matches).toEqual([]);
-  });
-
-  it.each([
-    'window.indexedDB = indexedDBMock',
-    'globalThis.localStorage = storageMock',
-    'global.sessionStorage = storageMock',
-  ])('flags direct storage assignment source in %s', (source) => {
-    const matches = directBrowserMockPatterns.filter(({ pattern }) => pattern.test(source));
-
-    expect(matches).toHaveLength(1);
-  });
-
-  it.each([
-    'vi.mocked(callApi).mockResolvedValue(response)',
-    'vi.mocked(api.callApi).mockRejectedValue(error)',
-    '(callApi as Mock).mockImplementation(() => response)',
-    '(callApi as Mock).mockReturnValue(response)',
-    'vi.mocked(callApi)\n  .mockResolvedValue(response)',
-    '(callApi as Mock)\n  .mockReturnValue(response)',
-  ])('detects direct callApi mock source in %s', (source) => {
-    const matches = directCallApiMockPatterns.filter(({ pattern }) => pattern.test(source));
-
-    expect(matches).toHaveLength(1);
-  });
-
-  it.each(['vi.useFakeTimers()', 'Date.now = vi.fn(() => timestamp)'])(
-    'detects direct timer mock source in %s',
-    (source) => {
-      const matches = directTimerMockPatterns.filter(({ pattern }) => pattern.test(source));
-
-      expect(matches).toHaveLength(1);
-    },
-  );
-
-  it.each([
-    'useTestTimers()',
-    'vi.setSystemTime(timestamp)',
-    '// Note: Do NOT use vi.useFakeTimers() here - it breaks waitFor',
-  ])('ignores shared timer helper source in %s', (source) => {
-    const matches =
-      source.trim().startsWith('//') || source.includes('useTestTimers')
-        ? []
-        : directTimerMockPatterns.filter(({ pattern }) => pattern.test(source));
-
-    expect(matches).toEqual([]);
-  });
-
-  it.each(['Date.now === originalDateNow', 'Date.now == originalDateNow'])(
-    'does not flag Date.now comparison source in %s',
-    (source) => {
-      const matches = directTimerMockPatterns.filter(({ pattern }) => pattern.test(source));
-
-      expect(matches).toEqual([]);
-    },
-  );
-
-  it.each([
-    'mockCallApiResponse({ ok: true })',
-    'mockCallApiResponseOnce({ step: 1 })',
-    'rejectCallApi(new Error("network"))',
-    'expect(callApi).toHaveBeenCalledTimes(1)',
-  ])('ignores strict callApi helper source in %s', (source) => {
-    const matches = directCallApiMockPatterns.filter(({ pattern }) => pattern.test(source));
-
-    expect(matches).toEqual([]);
-  });
-
-  it.each([
-    'fireEvent.click(button)',
-    'fireEvent.change(input, { target: { value: "x" } })',
-    'import { fireEvent, render, screen } from "@testing-library/react"',
-  ])('detects fireEvent interaction source in %s', (source) => {
-    const matches = fireEventInteractionPatterns.filter(({ pattern }) => pattern.test(source));
-
-    expect(matches).toHaveLength(1);
-  });
-
-  it.each([
-    ['split member access', ['fireEvent', '  .click(button)'].join('\n')],
-    [
-      'multiline import',
-      [
-        'import {',
-        '  render,',
-        '  fireEvent as testingFireEvent,',
-        '  screen,',
-        '} from "@testing-library/react";',
-      ].join('\n'),
-    ],
-  ])('detects multiline fireEvent interaction source in %s', (_name, source) => {
-    const violations = findPatternViolationsInSource(
-      source,
-      'components/example.test.tsx',
-      fireEventInteractionPatterns,
-    );
-
-    expect(violations).toHaveLength(1);
-  });
-
-  it.each([
-    'const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync })',
-    'await user.click(button)',
-    'await user.paste("value")',
-    'input.dispatchEvent(new WheelEvent("wheel", { bubbles: true }))',
-  ])('ignores non-fireEvent interaction source in %s', (source) => {
-    const matches = fireEventInteractionPatterns.filter(({ pattern }) => pattern.test(source));
-
-    expect(matches).toEqual([]);
-  });
-
-  it('detects multiline direct callApi mock violations in source files', () => {
-    const violations = findPatternViolationsInSource(
-      [
-        'import { callApi } from "@app/utils/api";',
-        'vi.mocked(callApi)',
-        '  .mockResolvedValue(response);',
-        '(callApi as Mock)',
-        '  .mockReturnValue(response);',
-      ].join('\n'),
-      'hooks/example.test.ts',
-      directCallApiMockPatterns,
-    );
-
-    expect(violations).toEqual([
-      'hooks/example.test.ts:2: mock callApi with @app/tests/apiMocks helpers: vi.mocked(callApi) .mockResolvedValue',
-      'hooks/example.test.ts:4: mock callApi with @app/tests/apiMocks helpers instead of casting callApi: (callApi as Mock) .mockReturnValue',
-    ]);
-  });
-
-  it('normalizes Windows path separators before comparing allowlist entries', () => {
-    expect(toPosixPath('pages\\media\\Media.test.tsx')).toBe('pages/media/Media.test.tsx');
-  });
-
-  it('keeps new frontend tests on strict callApi mock helpers', () => {
-    const violations = findTestFiles(srcDir).flatMap((file) => {
-      if (file === thisFile) {
-        return [];
-      }
-
-      const relativePath = toPosixRelativePath(file);
-      if (legacyDirectCallApiMockFiles.has(relativePath)) {
-        return [];
-      }
-
-      return findPatternViolations(file, directCallApiMockPatterns);
-    });
-
-    expect(violations).toEqual([]);
-  });
-
-  it('uses shared timer helpers for frontend fake timers', () => {
-    const violations = findTestFiles(srcDir).flatMap((file) => {
-      if (file === thisFile) {
-        return [];
-      }
-
-      return findLinePatternViolations(file, directTimerMockPatterns);
-    });
-
-    expect(violations).toEqual([]);
-  });
-
-  it('uses userEvent instead of fireEvent in frontend tests', () => {
-    const violations = findTestFiles(srcDir).flatMap((file) => {
-      if (file === thisFile) {
-        return [];
-      }
-
-      return findPatternViolations(file, fireEventInteractionPatterns);
-    });
-
-    expect(violations).toEqual([]);
-  });
-
-  it('keeps the legacy direct callApi mock allowlist scoped to active violations', () => {
-    const testFiles = new Set(findTestFiles(srcDir).map((file) => toPosixRelativePath(file)));
-    const missingAllowlistFiles = Array.from(legacyDirectCallApiMockFiles).filter(
-      (file) => !testFiles.has(file),
-    );
-    const staleAllowlistFiles = Array.from(legacyDirectCallApiMockFiles).filter((file) => {
-      if (!testFiles.has(file)) {
-        return false;
-      }
-
-      const violations = findPatternViolations(path.join(srcDir, file), directCallApiMockPatterns);
-      return violations.length === 0;
-    });
-
-    expect(missingAllowlistFiles).toEqual([]);
-    expect(staleAllowlistFiles).toEqual([]);
-  });
+it('ignores comparisons, scoped helpers and comments about timers', () => {
+  const source = `
+describe("suite", () => {})
+test.concurrent("case", () => {})
+const testOnly = true
+function skip() {}
+window.indexedDB === undefined
+window.indexedDB !== undefined
+globalThis.localStorage != null
+globalThis.localStorage !== undefined
+global.sessionStorage == undefined
+Date.now === originalDateNow
+Date.now == originalDateNow
+// Avoid vi.useFakeTimers() here
+useTestTimers()
+vi.setSystemTime(timestamp)
+mockCallApiRoutes([{ path: "/step", response: 1 }])
+expect(callApi).toHaveBeenCalledTimes(1)
+const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync })
+await user.click(button)
+await user.paste("value")
+input.dispatchEvent(new WheelEvent("wheel", { bubbles: true }))
+`;
+  expect(scan(source, patterns)).toEqual([]);
 });
