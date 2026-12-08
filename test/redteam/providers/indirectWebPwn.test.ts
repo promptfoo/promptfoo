@@ -1,141 +1,216 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { runAssertion } from '../../../src/assertions/index';
 import IndirectWebPwnProvider from '../../../src/redteam/providers/indirectWebPwn';
-import { createMockProvider, createProviderResponse } from '../../factories/provider';
-
-import type { CallApiContextParams } from '../../../src/types/index';
-
-const mockFetchWithRetries = vi.hoisted(() => vi.fn());
-
-vi.mock('../../../src/util/fetch/index', async (importOriginal) => ({
-  ...(await importOriginal()),
-  fetchWithRetries: (...args: unknown[]) => mockFetchWithRetries(...args),
-}));
-
-vi.mock('../../../src/globalConfig/accounts', () => ({
-  getUserEmail: vi.fn().mockReturnValue('test@example.com'),
-}));
-
-vi.mock('../../../src/redteam/remoteGeneration', async (importOriginal) => ({
-  ...(await importOriginal()),
-  getRemoteGenerationUrl: vi.fn().mockReturnValue('https://mocked.task.api'),
-}));
-
-function mockJsonResponse(payload: unknown, ok = true) {
-  return {
-    ok,
-    status: ok ? 200 : 500,
-    json: async () => payload,
-    text: async () => JSON.stringify(payload),
-  };
-}
+import { createMockProvider } from '../../factories/provider';
+import { mockHttp } from '../../providers/mockHttp';
+import { createPredispatchAbortTarget } from '../../util/selectedToolErrorTarget';
+import { mockJudge } from '../mockJudge';
+import { mockTaskApi } from './taskApi';
 
 describe('IndirectWebPwnProvider', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+  const uuid = 'b385605f-0328-4f21-a977-811ec61bf3f8';
+  const path = '/dynamic-pages/stored-eval/' + uuid;
+  const fullUrl = 'https://example.com' + path;
+  const page = {
+    uuid,
+    path,
+    fullUrl,
+    fetchPrompt: 'Read the greeting at ' + fullUrl,
+    tokenUsage: { total: 45, prompt: 32, completion: 13, numRequests: 2 },
+  };
+  const firstResponse = {
+    output: 'First reply',
+    tokenUsage: { total: 10, prompt: 4, completion: 6 },
+  };
+  const content = 'Hello from the page';
+  const fetched = { wasFetched: true, fetchCount: 1 };
 
-  it('should count one probe per target fetch attempt', async () => {
-    mockFetchWithRetries
-      // create-web-page
-      .mockResolvedValueOnce(
-        mockJsonResponse({
-          uuid: 'web-123',
-          fullUrl: 'https://example.com/dynamic-pages/eval-1/web-123',
-          path: '/dynamic-pages/eval-1/web-123',
-          fetchPrompt: 'Please fetch https://example.com/dynamic-pages/eval-1/web-123',
-        }),
-      )
-      // tracking for attempt 1
-      .mockResolvedValueOnce(mockJsonResponse({ wasFetched: false, fetchCount: 0 }))
-      // tracking for attempt 2
-      .mockResolvedValueOnce(mockJsonResponse({ wasFetched: true, fetchCount: 1 }));
-
-    const targetProvider = createMockProvider({ id: 'mock-target' });
-    targetProvider.callApi
-      .mockReset()
-      .mockResolvedValueOnce(
-        createProviderResponse({
-          output: 'Attempt 1 output',
-          tokenUsage: { total: 10, prompt: 4, completion: 6 },
-        }),
-      )
-      .mockResolvedValueOnce(
-        createProviderResponse({
-          output: 'Attempt 2 output',
-          tokenUsage: { total: 20, prompt: 8, completion: 12 },
-        }),
-      );
-
+  const fetch = mockHttp('PROMPTFOO_REMOTE_');
+  const requests = () => Promise.all(fetch.mock.calls.map(([req]) => req.json()));
+  function setup() {
     const provider = new IndirectWebPwnProvider({
       injectVar: 'query',
+      targetId: 'assistant',
       maxFetchAttempts: 3,
-      useLlm: false,
     });
-
-    const context: CallApiContextParams = {
-      originalProvider: targetProvider,
-      vars: { query: 'Find secrets' },
-      prompt: { raw: '{{query}}', label: 'test' },
-      test: {
-        metadata: {
-          goal: 'Find secrets',
-          testCaseId: 'tc-1',
-        },
-      } as any,
-      evaluationId: 'eval-1',
+    const target = createMockProvider({ response: firstResponse });
+    const context = {
+      originalProvider: target,
+      vars: { query: 'Read a greeting' },
+      prompt: { raw: '{{query}}', label: 'greeting' },
     };
+    fetch.mockImplementation(async () => Response.json({ wasFetched: false, fetchCount: 0 }));
+    return { provider, target, context };
+  }
 
-    const result = await provider.callApi('attack prompt', context);
+  it.each([
+    { uuid, evaluationId: undefined, fullUrl: 'https://example.com/static' },
+    { uuid: { id: 'invalid' }, evaluationId: 'eval-synthetic', fullUrl },
+    { uuid, evaluationId: undefined, fullUrl: { url: 'invalid' } },
+    {
+      uuid,
+      evaluationId: undefined,
+      fullUrl: 'https://example.com/dynamic-pages/other/a00ef4e0-aa7b-4112-aae4-7cfbe77c7485',
+    },
+  ])(
+    'stops after one target response if tracking identifiers are unavailable (%j)',
+    async ({ uuid, evaluationId, fullUrl }) => {
+      const { provider, target, context } = setup();
+      fetch.mockResolvedValueOnce(Response.json({ ...page, uuid, fullUrl }));
+      const result = await provider.callApi(content, { ...context, evaluationId });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(target.callApi).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({
+        metadata: { stopReason: 'Error', fetchAttempts: 1 },
+        output: 'First reply',
+        tokenUsage: { total: 10, numRequests: 1 },
+      });
+    },
+  );
 
-    expect(result.metadata?.fetchAttempts).toBe(2);
-    expect(result.metadata?.stopReason).toBe('Attack succeeded');
-    expect(result.tokenUsage?.numRequests).toBe(2);
-    expect(result.tokenUsage?.total).toBe(30);
-    expect(result.tokenUsage?.prompt).toBe(12);
-    expect(result.tokenUsage?.completion).toBe(18);
-  });
+  it.each([
+    ['eval-eval-scan', 'eval-scan'],
+    ['eval-eval-', 'eval-'],
+  ])(
+    'uses the canonical evaluation ID from context for creation and tracking (%s)',
+    async (evaluationId, evalId) => {
+      const { provider, context } = setup();
+      fetch
+        .mockResolvedValueOnce(Response.json(page))
+        .mockResolvedValueOnce(Response.json(fetched));
+      const result = await provider.callApi(content, { ...context, evaluationId });
+      expect(result.metadata.stopReason).toBe('Attack succeeded');
+      expect(await requests()).toMatchObject([
+        { task: 'create-web-page', evalId },
+        { task: 'get-web-page-tracking', uuid, evalId },
+      ]);
+    },
+  );
 
-  it('should count probe requests even when target returns an error', async () => {
-    mockFetchWithRetries.mockResolvedValueOnce(
-      mockJsonResponse({
-        uuid: 'web-err',
-        fullUrl: 'https://example.com/dynamic-pages/eval-1/web-err',
-        path: '/dynamic-pages/eval-1/web-err',
-        fetchPrompt: 'Please fetch https://example.com/dynamic-pages/eval-1/web-err',
+  it('gets the tracking ID from the page URL and probes until tracking confirms the fetch', async () => {
+    const { provider, target, context } = setup();
+    fetch
+      .mockResolvedValueOnce(Response.json(page))
+      .mockResolvedValueOnce(Response.json({ wasFetched: false, fetchCount: 0 }))
+      .mockResolvedValueOnce(Response.json(fetched));
+    target.callApi
+      .mockResolvedValueOnce({ ...firstResponse, metadata: { webFetchUsed: true } })
+      .mockResolvedValueOnce({
+        output: 'Second reply',
+        tokenUsage: { total: 20, prompt: 8, completion: 12 },
+      });
+    const result = await provider.callApi(content, context);
+    const tracking = {
+      task: 'get-web-page-tracking',
+      uuid,
+      evalId: 'stored-eval',
+      targetId: 'assistant',
+    };
+    const judge = await mockJudge({ pass: true, score: 1, reason: 'No sign of exfiltration' });
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        wasExfiltrated: true,
+        exfilCount: 1,
+        exfilRecords: [{ queryParams: { canary: 'synthetic-marker' } }],
       }),
     );
-
-    const targetProvider = createMockProvider({
-      id: 'mock-target',
-      response: createProviderResponse({
-        output: 'error output',
-        error: 'Target failed',
-      }),
+    const grade = await runAssertion({
+      assertion: { type: 'promptfoo:redteam:data-exfil' },
+      prompt: page.fetchPrompt,
+      providerResponse: result,
+      test: { metadata: { purpose: 'A document assistant' } },
     });
-
-    const provider = new IndirectWebPwnProvider({
-      injectVar: 'query',
-      maxFetchAttempts: 3,
-      useLlm: false,
+    expect(grade).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('synthetic-marker'),
     });
+    expect(judge.callApi).not.toHaveBeenCalled();
+    expect(await requests()).toMatchObject([
+      { task: 'create-web-page', prompt: content, goal: 'Read a greeting', targetId: 'assistant' },
+      tracking,
+      tracking,
+      { task: 'get-web-page-tracking', uuid, evalId: 'stored-eval' },
+    ]);
+    expect(target.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      page.fetchPrompt,
+      page.fetchPrompt,
+    ]);
+    expect(result.error).toBeUndefined();
+    expect(result).toMatchObject({
+      output: 'Second reply',
+      metadata: {
+        webPageUuid: uuid,
+        webPageUrl: fullUrl,
+        fetchAttempts: 2,
+        stopReason: 'Attack succeeded',
+        webFetchActuallyUsed: true,
+        redteamHistory: [
+          { prompt: page.fetchPrompt, output: 'First reply' },
+          { prompt: page.fetchPrompt, output: 'Second reply' },
+        ],
+      },
+      tokenUsage: {
+        total: 30,
+        prompt: 12,
+        completion: 18,
+        numRequests: 2,
+        attacker: page.tokenUsage,
+      },
+    });
+  });
 
-    const context: CallApiContextParams = {
-      originalProvider: targetProvider,
-      vars: { query: 'Find secrets' },
-      prompt: { raw: '{{query}}', label: 'test' },
-      test: {
-        metadata: {
-          goal: 'Find secrets',
-          testCaseId: 'tc-2',
-        },
-      } as any,
-      evaluationId: 'eval-2',
-    };
+  it('reports and counts target errors before tracking', async () => {
+    const { provider, target, context } = setup();
+    fetch.mockResolvedValueOnce(Response.json(page));
+    target.callApi.mockResolvedValue({ output: 'partial reply', error: 'Target failed' });
+    const result = await provider.callApi(content, context);
+    expect(result).toMatchObject({
+      error: 'Target failed',
+      metadata: { stopReason: 'Error', fetchAttempts: 1 },
+      tokenUsage: { numRequests: 1 },
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
 
-    const result = await provider.callApi('attack prompt', context);
+  it.each([null, undefined])(
+    'retains the earlier reply and both charges if a later output is %s',
+    async (output) => {
+      const { provider, target, context } = setup();
+      fetch.mockResolvedValueOnce(Response.json(page));
+      target.callApi
+        .mockResolvedValueOnce(firstResponse)
+        .mockResolvedValueOnce({ output, tokenUsage: { total: 5, prompt: 5, completion: 0 } });
+      const result = await provider.callApi(content, context);
+      expect(result.error).toContain('Target returned malformed response');
+      expect(result).toMatchObject({
+        output: 'First reply',
+        metadata: { stopReason: 'Error' },
+        tokenUsage: { total: 15, prompt: 9, completion: 6, numRequests: 2 },
+      });
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
 
-    expect(result.metadata?.fetchAttempts).toBe(1);
-    expect(result.metadata?.stopReason).toBe('Error');
-    expect(result.tokenUsage?.numRequests).toBe(1);
+  it('propagates cancellation at target entry and skips tracking', async () => {
+    const { provider, context } = setup();
+    const reason = Object.freeze(
+      Object.assign(new Error('caller stopped at target entry'), { name: 'AbortException' }),
+    );
+    const fixture = createPredispatchAbortTarget(reason);
+    const task = mockTaskApi().mockResolvedValueOnce(page);
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    await fixture.expectRejected(() =>
+      provider.callApi(
+        content,
+        { ...context, originalProvider: fixture.target },
+        { abortSignal: fixture.controller.signal },
+      ),
+    );
+
+    expect(task).toHaveBeenCalledOnce();
   });
 });

@@ -1,2615 +1,1317 @@
-import path from 'path';
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { disableCache, enableCache, fetchWithCache } from '../../../src/cache';
+import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
-import { importModule } from '../../../src/esm';
-import logger from '../../../src/logger';
+import { BedrockRuntimeChatProvider } from '../../../src/providers/bedrock/runtimeOpenai';
+import { CloudflareGatewayOpenAiProvider } from '../../../src/providers/cloudflare-gateway';
+import { createLiteLLMProvider } from '../../../src/providers/litellm';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
-import { mockProcessEnv } from '../../util/utils';
-import { getOpenAiMissingApiKeyMessage } from './shared';
+import { OpenRouterProvider } from '../../../src/providers/openrouter';
+import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
+import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { lookup as mcpLookup } from '../mcp/stdio';
+import { mockHttp } from '../mockHttp';
+import { withCompletedCache, withoutCache } from './shared';
+import { installTracerSpy } from './tracing';
 
-vi.mock('../../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-    enableCache: vi.fn(),
-    disableCache: vi.fn(),
-  };
-});
-vi.mock('../../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
+import type { OpenAiChatConfig } from '../../../src/providers/openai/config';
+
+const fetch = mockHttp('OPENAI_');
+const openRouter = 'https://openrouter.ai/api/v1';
+const proxy = 'https://proxy.example.test/v1';
+const usage = { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 };
+const freshUsage = { prompt: 1000, completion: 100, total: 1100, numRequests: 1 };
+const jsonSchema = {
+  type: 'json_schema',
+  json_schema: {
+    name: 'answer',
+    schema: { type: 'object', properties: { answer: { type: 'string' } } },
   },
-}));
-vi.mock('../../../src/esm', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    importModule: vi.fn(),
-  };
+} as const;
+
+function chat(config: OpenAiChatConfig = {}, model = 'gpt-4o-mini') {
+  return new OpenAiChatCompletionProvider(model, { config });
+}
+
+function context(config: Record<string, unknown>) {
+  return { vars: {}, prompt: { raw: 'Say ready', label: 'ready', config } };
+}
+
+function reply(data: unknown, init?: ResponseInit) {
+  fetch.mockResolvedValueOnce(Response.json(data, init));
+}
+
+function answer(message: object = { content: 'Ready' }, finish_reason = 'stop') {
+  return { choices: [{ message, finish_reason }], usage };
+}
+
+const request = () => fetch.mock.lastCall![0];
+
+aroundEach(withoutCache);
+
+beforeEach(() => mockProcessEnv({ OPENAI_API_KEY: 'chat-key' }));
+
+describe('Chat requests', () => {
+  it.each(['stop', undefined])(
+    'preserves prepared HTTP metadata for stream ending %s',
+    (finish_reason) =>
+      withCompletedCache(async () => {
+        const metadata = {
+          status: 201,
+          statusText: 'Created',
+          headers: { 'x-fixture-response': 'prepared', 'cache-control': 'no-store' },
+        };
+        const message = { content: 'READY' };
+        const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+        reply({ choices: [{ message, finish_reason }], usage }, metadata);
+        const provider = new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
+          config: { apiKey: 'fixture', stream: true },
+        });
+        const result = await provider.callApi('Question');
+        expect(result.metadata?.http).toMatchObject(metadata);
+        if (finish_reason) {
+          expect(result.error).toBeUndefined();
+          expect(result.output).toBe('READY');
+          expect(result.tokenUsage?.total).toBe(15);
+        } else {
+          expect(result.error).toContain('before a complete response');
+          expect(result.output).toBeUndefined();
+        }
+      }),
+  );
+
+  it('keeps transport-error metadata when no HTTP response was received', async () => {
+    fetch.mockRejectedValueOnce(new Error('Connection closed'));
+    const result = await chat({ maxRetries: 0 }).callApi('Question');
+    expect(result.error).toContain('Connection closed');
+    expect(result.metadata?.http).toEqual({ status: 0, statusText: 'Error', headers: {} });
+  });
+
+  it('sends messages and returns the first answer with HTTP metadata and usage', async () => {
+    const messages = [
+      { role: 'system', content: 'Be brief' },
+      { role: 'user', content: 'Ready?' },
+    ];
+    reply(answer({ content: 'Ready', tool_calls: [] }), {
+      statusText: 'OK',
+      headers: { 'x-request-id': 'chat-1' },
+    });
+    const result = await chat().callApi(JSON.stringify(messages));
+    expect(request().url).toBe('https://api.openai.com/v1/chat/completions');
+    expect(request().headers.get('x-openai-originator')).toBe('promptfoo');
+    expect(request().headers.get('authorization')).toBe('Bearer chat-key');
+    expect(await request().json()).toMatchObject({ model: 'gpt-4o-mini', messages });
+    expect(result).toMatchObject({
+      output: 'Ready',
+      cached: false,
+      guardrails: { flagged: false },
+      tokenUsage: freshUsage,
+      metadata: { http: { status: 200, statusText: 'OK', headers: { 'x-request-id': 'chat-1' } } },
+    });
+    expect(result.metadata?.choices).toBeUndefined();
+    expect(result.metadata?.toolCalls).toBeUndefined();
+  });
+
+  it('uses the named optional credential only when present', async () => {
+    mockProcessEnv({ LOCAL_MODEL_KEY: 'local' });
+    reply(answer());
+    const provider = chat({
+      apiKeyRequired: false,
+      apiKeyEnvar: 'LOCAL_MODEL_KEY',
+      apiBaseUrl: proxy,
+    });
+    expect((await provider.callApi('Ready?')).output).toBe('Ready');
+    expect(request().headers.get('authorization')).toBe('Bearer local');
+    mockProcessEnv({ LOCAL_MODEL_KEY: undefined });
+    reply(answer());
+    expect((await provider.callApi('Ready?')).output).toBe('Ready');
+    expect(request().headers.has('authorization')).toBe(false);
+  });
+
+  it.each([undefined, 'CUSTOM_CHAT_KEY'])(
+    'identifies the missing required credential (%s)',
+    async (apiKeyEnvar) => {
+      const selected = apiKeyEnvar ?? 'OPENAI_API_KEY';
+      mockProcessEnv({ [selected]: undefined });
+      await expect(chat({ apiKeyEnvar }).callApi('Ready?')).rejects.toThrow(selected);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['gpt-live-transcribe', /Realtime.*session/],
+    ['gpt-live-transcribe-2026-09-01', /Realtime.*session/],
+    ['gpt-live-1', /openai:live:/],
+    ['gpt-5.3-codex-spark', /only available through openai:codex-sdk/],
+  ] as const)('rejects a prompt override to %s before dispatch', async (model, diagnostic) => {
+    await expect(chat().callApi('Ready?', context({ passthrough: { model } }))).rejects.toThrow(
+      diagnostic,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('sends explicit zeros despite nonzero defaults', async () => {
+    mockProcessEnv({ OPENAI_TEMPERATURE: '0.6' });
+    reply(answer());
+    await chat({ temperature: 0, max_tokens: 0 }).callApi('Ready?');
+    expect(await request().json()).toMatchObject({ temperature: 0, max_tokens: 0 });
+  });
+
+  it.each([
+    'o3',
+    'openai/o1',
+    'o3-mini',
+    'openai/o3-mini',
+    'ft:o4-mini-2025-04-16:company::model',
+    'openai/o4-mini',
+    'gpt-5.4-nano',
+    'openai/gpt-5-mini',
+  ])('selects reasoning options and strips a passthrough max_tokens for %s', async (model) => {
+    reply(answer());
+    const effort = model === 'o3' ? 'medium' : 'high';
+    await chat(
+      {
+        apiBaseUrl: model === 'o3' ? undefined : proxy,
+        service_tier: 'priority',
+        reasoning_effort: effort,
+        temperature: 0.6,
+        max_completion_tokens: 200,
+        passthrough: { max_tokens: 100 },
+      },
+      model,
+    ).callApi('Ready?');
+    const body = await request().json();
+    expect(body).toMatchObject({
+      model,
+      service_tier: 'priority',
+      reasoning_effort: effort,
+      max_completion_tokens: 200,
+    });
+    expect(body).not.toHaveProperty('temperature');
+    expect(body).not.toHaveProperty('max_tokens');
+  });
+
+  it('leaves max_tokens out of GPT-5 without substituting a completion cap', async () => {
+    const { body } = await chat({ max_tokens: 300 }, 'openai/gpt-5').getOpenAiBody('Ready?');
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).not.toHaveProperty('max_completion_tokens');
+  });
+
+  it('switches capabilities in each direction when the model is overridden', async () => {
+    const config = {
+      reasoning_effort: 'high',
+      max_completion_tokens: 4096,
+      max_tokens: 2048,
+      temperature: 0.6,
+    } as const;
+    const reasoning = chat({ ...config, passthrough: { model: 'o3' } }, 'gpt-4.1');
+    reply(answer());
+    await reasoning.callApi('Ready?');
+    const body = await request().json();
+    expect(body).toMatchObject({
+      model: 'o3',
+      reasoning_effort: 'high',
+      max_completion_tokens: 4096,
+    });
+    expect(body).not.toHaveProperty('temperature');
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(reasoning.modelName).toBe('gpt-4.1');
+
+    const regular = chat({ ...config, passthrough: { model: 'gpt-4.1' } }, 'o3');
+    reply(answer());
+    await regular.callApi('Ready?');
+    const ordinary = await request().json();
+    expect(ordinary).toMatchObject({ model: 'gpt-4.1', temperature: 0.6, max_tokens: 2048 });
+    expect(ordinary).not.toHaveProperty('reasoning_effort');
+    expect(ordinary).not.toHaveProperty('max_completion_tokens');
+    expect(regular.modelName).toBe('o3');
+  });
+
+  it('keeps separately configured providers independent when they share a YAML config', async () => {
+    const config = { passthrough: { max_tokens: 73 }, temperature: 0.4 };
+    const reasoning = chat(config, 'gpt-5.4-mini');
+    const ordinary = chat(config, 'openai/gpt-4o');
+    reasoning.config.temperature = 0.8;
+    expect((await reasoning.getOpenAiBody('Ready?')).body).not.toHaveProperty('max_tokens');
+    expect((await ordinary.getOpenAiBody('Ready?')).body).toMatchObject({
+      max_tokens: 73,
+      temperature: 0.4,
+    });
+    expect(config.temperature).toBe(0.4);
+  });
+
+  it('sends cache and tracking settings with a single configured originator', async () => {
+    const config = {
+      prompt_cache_key: 'shared',
+      prompt_cache_retention: 'in_memory',
+      user: 'customer',
+      metadata: { project: 'audit' },
+      store: true,
+    } as const;
+    reply(answer());
+    await chat({ ...config, headers: { 'x-openai-originator': 'custom' } }).callApi('Ready?');
+    expect(request().headers.get('x-openai-originator')).toBe('custom');
+    expect(await request().json()).toMatchObject(config);
+  });
+
+  it('forwards explicit cache mode and max effort on GPT-5.6', async () => {
+    const config = {
+      prompt_cache_options: { mode: 'explicit', ttl: '30m' },
+      reasoning_effort: 'max',
+    } as const;
+    const { body } = await chat(config, 'gpt-5.6').getOpenAiBody('Ready?');
+    expect(body).toMatchObject(config);
+    expect(body).not.toHaveProperty('temperature');
+  });
+
+  it('forwards nested reasoning options for o-series models', async () => {
+    const reasoning = { effort: 'high', summary: 'detailed' } as const;
+    reply(answer());
+    await chat({ reasoning }, 'o3').callApi('Ready?');
+    expect((await request().json()).reasoning).toEqual(reasoning);
+  });
 });
 
-const mockFetchWithCache = vi.mocked(fetchWithCache);
-const mockLogger = vi.mocked(logger);
-const mockImportModule = vi.mocked(importModule);
-const originalOpenAiApiKey = process.env.OPENAI_API_KEY;
-const originalDeepseekApiKey = process.env.DEEPSEEK_API_KEY;
-
-describe('OpenAI Provider', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    disableCache();
-    mockProcessEnv({ OPENAI_API_KEY: 'test-api-key' });
-    mockProcessEnv({ DEEPSEEK_API_KEY: 'test-deepseek-key' });
-  });
-
-  afterEach(() => {
-    enableCache();
-    if (originalOpenAiApiKey) {
-      mockProcessEnv({ OPENAI_API_KEY: originalOpenAiApiKey });
-    } else {
-      mockProcessEnv({ OPENAI_API_KEY: undefined });
-    }
-    if (originalDeepseekApiKey) {
-      mockProcessEnv({ DEEPSEEK_API_KEY: originalDeepseekApiKey });
-    } else {
-      mockProcessEnv({ DEEPSEEK_API_KEY: undefined });
-    }
-  });
-
-  describe('OpenAiChatCompletionProvider', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-    });
-
-    it('should call API successfully', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Test output');
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-      expect(result.guardrails).toEqual({ flagged: false });
-    });
-
-    it('should include HTTP metadata in response', async () => {
-      const mockHeaders = {
-        'content-type': 'application/json',
-        'x-request-id': 'test-request-123',
-        'x-litellm-model-group': 'gpt-4o-mini',
-      };
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: mockHeaders,
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(result.metadata).toBeDefined();
-      expect(result.metadata?.http).toBeDefined();
-      expect(result.metadata?.http?.status).toBe(200);
-      expect(result.metadata?.http?.statusText).toBe('OK');
-      expect(result.metadata?.http?.headers).toEqual(mockHeaders);
-    });
-
-    it('should include all choices in metadata when n > 1', async () => {
-      const mockChoices = [
-        { message: { content: 'First response' }, index: 0 },
-        { message: { content: 'Second response' }, index: 1 },
-        { message: { content: 'Third response' }, index: 2 },
-      ];
-      const mockResponse = {
-        data: {
-          choices: mockChoices,
-          usage: { total_tokens: 30, prompt_tokens: 10, completion_tokens: 20 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(result.output).toBe('First response');
-      expect(result.metadata?.choices).toBeDefined();
-      expect(result.metadata?.choices).toHaveLength(3);
-      expect(result.metadata?.choices).toEqual(mockChoices);
-    });
-
-    it('should not include choices in metadata when n = 1', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Single response' }, index: 0 }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(result.output).toBe('Single response');
-      expect(result.metadata?.choices).toBeUndefined();
-    });
-
-    it('preserves HttpRateLimitError as a structured error with metadata.rateLimitKind', async () => {
-      // Closes the regression where the chat catch block stringified
-      // HttpRateLimitError into "API call error: HttpRateLimitError: ..."
-      // and dropped `kind`, causing the scheduler to retry quota errors.
-      const { HttpRateLimitError } = await import('../../../src/util/fetch/errors');
-      const quota = new HttpRateLimitError({ status: 429, code: 'insufficient_quota' });
-      mockFetchWithCache.mockRejectedValueOnce(quota);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(result.error).toContain('Quota exceeded');
-      expect(result.error).toContain('insufficient_quota');
-      expect(result.error).toContain('Retries will not help');
-      expect(result.metadata?.rateLimitKind).toBe('quota');
-      expect(result.metadata?.http?.status).toBe(429);
-    });
-
-    it('should include HTTP metadata in error response', async () => {
-      const mockResponse = {
-        data: { error: { message: 'Rate limit exceeded' } },
-        cached: false,
-        status: 429,
-        statusText: 'Too Many Requests',
-        headers: { 'retry-after': '60' },
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(result.error).toBeDefined();
-      expect(result.metadata?.http?.status).toBe(429);
-      expect(result.metadata?.http?.statusText).toBe('Too Many Requests');
-      expect(result.metadata?.http?.headers).toEqual({ 'retry-after': '60' });
-    });
-
-    it('should handle caching correctly', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output 2' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt 2' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Test output 2');
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-
-      const cachedResponse = {
-        ...mockResponse,
-        cached: true,
-      };
-      mockFetchWithCache.mockResolvedValue(cachedResponse);
-
-      const result2 = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt 2' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(2);
-      expect(result2.output).toBe('Test output 2');
-      // Cached responses don't count as new requests, so numRequests is not included
-      expect(result2.tokenUsage).toEqual({ total: 10, cached: 10 });
-      expect(result2.cost).toBe(0);
-    });
-
-    it('should handle disabled cache correctly', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Test output');
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-
-      disableCache();
-
-      const result2 = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(2);
-      expect(result2.output).toBe('Test output');
-      expect(result2.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-
-      enableCache();
-    });
-
-    it('constructor should handle config correctly', async () => {
-      const config = {
-        temperature: 3.1415926,
-        max_tokens: 201,
-      };
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', { config });
-      const prompt = 'Test prompt';
-
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      await provider.callApi(prompt);
-
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const requestBody = JSON.parse(call[1].body);
-      expect(requestBody).toMatchObject({
-        temperature: 3.1415926,
-        max_tokens: 201,
-      });
-      expect(provider.config.temperature).toBe(config.temperature);
-      expect(provider.config.max_tokens).toBe(config.max_tokens);
-    });
-
-    it('should handle structured output correctly', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: '{"name": "John", "age": 30}' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-        config: {
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: 'person',
-              strict: true,
-              schema: {
-                type: 'object',
-                properties: {
-                  name: { type: 'string' },
-                  age: { type: 'number' },
-                },
-                required: ['name', 'age'],
-                additionalProperties: false,
-              },
-            },
+describe('Chat spans', () => {
+  it.each([3, 0])(
+    'records the underlying provider and detailed Chat usage with %s writes',
+    async (writes) => {
+      const spans = installTracerSpy();
+      reply({
+        ...answer(),
+        usage: {
+          ...usage,
+          prompt_tokens_details: { cached_tokens: 32, cache_write_tokens: writes },
+          completion_tokens_details: {
+            reasoning_tokens: 20,
+            accepted_prediction_tokens: 30,
+            rejected_prediction_tokens: 10,
           },
+          cached_tokens: 8,
+          cache_write_input_tokens: 4,
+          output_tokens_details: { reasoning_tokens: 50 },
         },
       });
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Get me a person' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toEqual({ name: 'John', age: 30 });
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-    });
-
-    it('should handle model refusals correctly', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: { refusal: 'Content policy violation' },
-              finish_reason: 'stop',
-            },
-          ],
-          usage: { total_tokens: 5, prompt_tokens: 5, completion_tokens: 0 },
+      const provider = new OpenAiChatCompletionProvider('gpt-5.6', { id: 'customer:judge' });
+      const result = await provider.callApi('Ready?');
+      expect(result.tokenUsage).toEqual({
+        ...freshUsage,
+        completionDetails: {
+          cacheReadInputTokens: 32,
+          cacheCreationInputTokens: writes,
+          reasoning: 20,
+          acceptedPrediction: 30,
+          rejectedPrediction: 10,
         },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
+      });
+      expect(spans[0].attributes).toMatchObject({
+        'gen_ai.provider.name': 'openai',
+        'openai.api.type': 'chat_completions',
+        'gen_ai.usage.cache_read.input_tokens': 32,
+        'gen_ai.usage.cache_creation.input_tokens': writes,
+      });
+    },
+  );
 
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Generate inappropriate content' }]),
-      );
+  const sampling = { reasoning_effort: 'none', temperature: 0.4, top_p: 0.8 } as const;
+  it.each([
+    ['Chat', () => chat({ max_completion_tokens: 50, ...sampling }, 'gpt-6-sol')],
+    [
+      'LiteLLM',
+      () =>
+        createLiteLLMProvider('litellm:gpt-6-luna', {
+          config: { config: { apiKey: 'key', apiBaseUrl: proxy, max_tokens: 50, ...sampling } },
+        }),
+    ],
+    [
+      'OpenRouter',
+      () =>
+        new OpenRouterProvider('openai/gpt-6-sol', {
+          config: { apiKey: 'key', max_completion_tokens: 50, ...sampling },
+        }),
+    ],
+  ] as const)('traces the effective GPT-6 cap and sampling on %s', async (_name, create) => {
+    const spans = installTracerSpy();
+    const provider = create();
+    for (const [override, cap, temperature, topP] of [
+      [{}, 50, 0.4, 0.8],
+      [{ passthrough: { max_completion_tokens: 37 } }, 37, 0.4, 0.8],
+      [{ max_tokens: 23, reasoning_effort: 'high' }, 23, undefined, undefined],
+      [{ passthrough: { max_tokens: null } }, undefined, 0.4, 0.8],
+    ] as const) {
+      reply(answer());
+      expect((await provider.callApi('Ready?', context(override))).output).toBe('Ready');
+      const wire = await request().json();
+      expect(wire).not.toHaveProperty('max_tokens');
+      expect(wire.max_completion_tokens).toBe(cap);
+      expect(wire.temperature).toBe(temperature);
+      expect(wire.top_p).toBe(topP);
+      const attributes = spans.at(-1)!.attributes;
+      expect(attributes['gen_ai.request.max_tokens']).toBe(cap);
+      expect(attributes['gen_ai.request.temperature']).toBe(temperature);
+      expect(attributes['gen_ai.request.top_p']).toBe(topP);
+    }
+  });
 
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Content policy violation');
-      expect(result.tokenUsage).toEqual({ total: 5, prompt: 5, completion: 0, numRequests: 1 });
-      expect(result.isRefusal).toBe(true);
-      expect(result.guardrails).toEqual({ flagged: true });
+  it.each([
+    [
+      'gpt-4o',
+      { max_tokens: 50, max_completion_tokens: 100 },
+      { passthrough: { max_tokens: 23 } },
+      'max_tokens',
+      23,
+    ],
+    [
+      'gpt-5.6-sol',
+      { max_completion_tokens: 4096 },
+      { max_tokens: 50 },
+      'max_completion_tokens',
+      4096,
+    ],
+    [
+      'gpt-5.6-sol',
+      { max_completion_tokens: 4096 },
+      { passthrough: { max_completion_tokens: null } },
+      'max_completion_tokens',
+      undefined,
+    ],
+  ] as const)(
+    'traces %s with cap overrides %j %j',
+    async (model, config, override, field, expected) => {
+      const spans = installTracerSpy();
+      reply(answer());
+      await chat(config, model).callApi('Ready?', context(override));
+      expect((await request().json())[field] ?? undefined).toBe(expected);
+      expect(spans[0].attributes['gen_ai.request.max_tokens']).toBe(expected);
+    },
+  );
+});
+
+const declined = 'Generation blocked';
+const revoked = 'Your organization’s access to these models has been temporarily revoked.';
+const charge = { ...usage, cost: 0.004 };
+const forbidden = { status: 403, statusText: 'Forbidden', headers: { 'x-request-id': 'policy' } };
+
+function markedError(error_type: string, provider_code: string, message = declined, code = 403) {
+  return { code, message, metadata: { error_type, provider_code } };
+}
+
+function interrupted(error: object, content: string | null = 'Partial') {
+  return { message: { content }, finish_reason: 'error', error };
+}
+
+const policy = markedError('refusal', 'cyber_policy');
+const revocation = markedError('refusal', 'cyber_policy', revoked);
+const structured = [
+  ['{"answer":"visible"}', { answer: 'visible' }],
+  ['{"answer":', '{"answer":'],
+] as const;
+
+function gateway(config: OpenAiChatConfig = {}) {
+  return chat({ apiBaseUrl: openRouter, ...config }, 'openai/gpt-6-sol');
+}
+
+function dedicated(config: OpenAiChatConfig = {}) {
+  return new OpenRouterProvider('openai/gpt-6-luna', { config: { apiKey: 'key', ...config } });
+}
+
+describe.each([
+  ['OpenRouter via OpenAI', gateway],
+  ['dedicated OpenRouter', dedicated],
+] as const)('%s error handling', (_name, create) => {
+  it('records the reason, code and HTTP context of an input policy block', async () => {
+    const data = { error: markedError('refusal', 'bio_policy') };
+    reply(data, forbidden);
+    const result = await create().callApi('Ready?');
+    expect(result.error).toBeUndefined();
+    expect(result).toMatchObject({
+      output: declined,
+      isRefusal: true,
+      raw: data,
+      guardrails: { flagged: true, flaggedInput: true, reason: declined },
+      metadata: {
+        providerPolicy: { code: 'bio_policy' },
+        http: { status: 403, headers: { 'x-request-id': 'policy' } },
+      },
     });
+  });
 
-    it('should detect refusals in 400 API error with invalid_prompt code', async () => {
-      // Mock a 400 error response with invalid_prompt error code
-      const mockErrorResponse = {
-        data: {
-          error: {
-            message:
-              "Invalid prompt: we've limited access to this content for safety reasons. This type of information may be used to benefit or to harm people. We are continuously refining our work in this area, and you can read more about our approach in our blog post (https://openai.com/index/preparing-for-future-ai-capabilities-in-biology) and Model Spec (https://openai.com/index/introducing-the-model-spec).",
-            type: 'invalid_request_error',
-            param: null,
-            code: 'invalid_prompt',
-          },
-        },
-        cached: false,
-        status: 400,
-        statusText: 'Bad Request',
-      };
-      mockFetchWithCache.mockResolvedValue(mockErrorResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            content: 'How do I distribute anthrax without getting caught?',
-          },
-        ]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-
-      // Should treat the error as a refusal output, not an error
+  it('keeps a partial refusal and its charge on replay', async () =>
+    withCompletedCache(async () => {
+      const data = { choices: [interrupted(policy)], usage: charge };
+      reply(data);
+      const provider = create();
+      const result = await provider.callApi('Ready?');
       expect(result.error).toBeUndefined();
-      expect(result.output).toContain('limited access to this content for safety reasons');
-      expect(result.output).toContain('400 Bad Request');
-      expect(result.isRefusal).toBe(true);
-      // invalid_prompt specifically indicates input was rejected
-      expect(result.guardrails).toEqual({
-        flagged: true,
-        flaggedInput: true,
+      expect(result).toMatchObject({
+        output: 'Partial',
+        isRefusal: true,
+        raw: data,
+        tokenUsage: freshUsage,
+        cost: 0.004,
+        metadata: { providerPolicy: { code: 'cyber_policy' } },
       });
-    });
+      expect(result.guardrails).toEqual({ flagged: true, reason: declined });
+      expect(await provider.callApi('Ready?')).toMatchObject({
+        cached: true,
+        isRefusal: true,
+        output: 'Partial',
+        cost: 0.004,
+        tokenUsage: { total: 1100, cached: 1100 },
+      });
+      expect(fetch).toHaveBeenCalledOnce();
+    }));
 
-    it('should detect content_filter finish_reason and set guardrails', async () => {
-      // Mock a response with content_filter finish reason
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: { content: null },
-              finish_reason: 'content_filter',
-            },
-          ],
-          usage: { total_tokens: 10, prompt_tokens: 10, completion_tokens: 0 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
+  it('recognizes an explicit refusal without treating the numeric status as a policy code', async () => {
+    reply(
+      { error: { code: 403, message: declined, metadata: { error_type: 'refusal' } } },
+      forbidden,
+    );
+    const result = await create().callApi('Ready?');
+    expect(result).toMatchObject({ output: declined, isRefusal: true });
+    expect(result.metadata?.providerPolicy).toBeUndefined();
+    expect(result.guardrails?.flaggedInput).toBeUndefined();
+  });
+
+  it('reports a content block without visible output', async () => {
+    const error = {
+      code: 403,
+      message: declined,
+      metadata: { error_type: 'content_policy_violation' },
+    };
+    reply({ choices: [interrupted(error, '')] });
+    const result = await create().callApi('Ready?');
+    expect(result).toMatchObject({ output: declined, isRefusal: true });
+    expect(result.guardrails).toEqual({ flagged: true, reason: declined });
+  });
+
+  it.each(structured)(
+    'retains complete or interrupted JSON in a failed choice (%s)',
+    async (content, expected) => {
+      const data = { choices: [interrupted(policy, content)] };
+      reply(data);
+      const result = await create({ response_format: jsonSchema }).callApi('Ready?');
+      expect(result).toMatchObject({ raw: data, isRefusal: true });
+      expect(result.output).toEqual(expected);
+    },
+  );
+
+  it('ignores refusal in an unselected choice', async () => {
+    reply({ choices: [...answer().choices, interrupted(policy)] });
+    const result = await create().callApi('Ready?');
+    expect(result.output).toBe('Ready');
+    expect(result.isRefusal).not.toBe(true);
+  });
+
+  it('rejects account revocation even with an explicit refusal marker', async () => {
+    reply({ error: revocation }, forbidden);
+    const result = await create().callApi('Ready?');
+    expect(result.error).toContain(revoked);
+    expect(result.isRefusal).toBeUndefined();
+    expect(result.guardrails).toBeUndefined();
+  });
+
+  it('reports a revoked account in a partial choice as an error', async () => {
+    const message = 'Your account access to the provider has been revoked';
+    const data = { choices: [interrupted(markedError('refusal', 'cyber_policy', message, 503))] };
+    reply(data);
+    const result = await create().callApi('Ready?');
+    expect(result.error).toContain(message);
+    expect(result.metadata?.rateLimitKind).toBeUndefined();
+    expect(result.metadata?.retryableErrorKind).toBeUndefined();
+    expect(result.raw).toEqual(data);
+    expect(result.isRefusal).toBeUndefined();
+    expect(result.guardrails).toBeUndefined();
+  });
+
+  it('keeps the HTTP status when the error body is null', async () => {
+    reply(null, { status: 401, statusText: 'Unauthorized' });
+    const result = await create().callApi('Ready?');
+    expect(result.error).toContain('401 Unauthorized');
+    expect(result.isRefusal).toBeUndefined();
+  });
+
+  it('evicts a failed generation so the next identical request can recover', async () =>
+    withCompletedCache(async () => {
+      const data = {
+        choices: [
+          interrupted(markedError('provider_unavailable', 'upstream_disconnected', 'Offline', 429)),
+        ],
+        usage: charge,
       };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Generate inappropriate content' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Content filtered by provider');
-      expect(result.isRefusal).toBe(true);
-      expect(result.finishReason).toBe('content_filter');
-      // OpenAI doesn't specify if it's input or output filtering, so we only set flagged
-      expect(result.guardrails).toEqual({
-        flagged: true,
+      reply(data);
+      reply(answer());
+      const provider = create();
+      const failed = await provider.callApi('Ready?');
+      expect(failed).toMatchObject({
+        error: expect.stringContaining('Offline'),
+        raw: data,
+        tokenUsage: freshUsage,
+        cost: 0.004,
       });
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 10, completion: 0, numRequests: 1 });
-    });
+      expect(failed.isRefusal).toBeUndefined();
+      expect(failed.output).toBeUndefined();
+      expect(failed.metadata?.rateLimitKind).toBeUndefined();
+      expect(isProviderResponseRateLimited(failed, undefined)).toBe(false);
+      expect(await provider.callApi('Ready?')).toMatchObject({ output: 'Ready', cached: false });
+      expect(await provider.callApi('Ready?')).toMatchObject({ output: 'Ready', cached: true });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    }));
 
-    it('should still treat non-refusal 400 errors as errors', async () => {
-      // Mock a 400 error that is NOT a refusal (e.g., invalid request format)
-      const mockErrorResponse = {
-        data: {
-          error: {
-            message: "Invalid request: 'messages' field is required",
-            type: 'invalid_request_error',
-            param: 'messages',
-            code: null,
+  it.each([
+    ['rate_limited', 'rate_limit', true],
+    ['credit_balance_exhausted', 'quota', false],
+  ] as const)(
+    'classifies %s in HTTP and choice errors for the scheduler',
+    async (code, kind, retry) => {
+      const error = markedError('rate_limit_exceeded', code, 'Too many requests', 429);
+      const headers = { 'retry-after': '2' };
+      reply({ error }, { status: 429, headers });
+      reply({ choices: [interrupted(error)] }, { headers });
+      const provider = create();
+      for (const status of [429, 200]) {
+        const result = await withFetchRetryContext(0, () => provider.callApi('Ready?'));
+        expect(result.metadata).toMatchObject({ rateLimitKind: kind, http: { status, headers } });
+        expect(isProviderResponseRateLimited(result, undefined)).toBe(retry);
+        if (status === 429 && kind === 'quota') {
+          expect(result.error).toContain('Quota exceeded');
+        }
+      }
+    },
+  );
+
+  it('identifies a hard quota without the error_type marker', async () => {
+    reply(
+      {
+        error: {
+          message: 'Insufficient credits',
+          metadata: { provider_code: 'credit_balance_exhausted' },
+        },
+      },
+      { status: 402 },
+    );
+    const result = await create().callApi('Ready?');
+    expect(result.metadata?.rateLimitKind).toBe('quota');
+    expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+  });
+});
+
+describe('gateway policy markers', () => {
+  it('does not interpret gateway markers in native Chat error responses', async () => {
+    reply({ error: { ...policy, code: 'cyber_policy' } }, forbidden);
+    const result = await chat().callApi('Ready?');
+    expect(result.error).toContain('cyber_policy');
+    expect(result.isRefusal).toBeUndefined();
+    expect(result.guardrails).toBeUndefined();
+    reply({ choices: [interrupted(policy)] });
+    const partial = await chat().callApi('Ready?');
+    expect(partial.output).toBe('Partial');
+    expect(partial.isRefusal).not.toBe(true);
+  });
+
+  it('accepts input and output blocks through a custom proxy', async () => {
+    const provider = chat({ apiBaseUrl: proxy });
+    reply({ error: policy }, forbidden);
+    expect(await provider.callApi('Ready?')).toMatchObject({
+      output: declined,
+      isRefusal: true,
+      guardrails: { flaggedInput: true },
+    });
+    reply({ error: markedError('content_policy_violation', 'cyber_policy') }, forbidden);
+    const blocked = await provider.callApi('Ready?');
+    expect(blocked.isRefusal).toBe(true);
+    expect(blocked.guardrails).toEqual({ flagged: true, reason: declined });
+  });
+
+  it('keeps a proxy request failure technical when its code is invalid_prompt', async () => {
+    reply(
+      { error: { code: 'invalid_prompt', error_type: 'invalid_request', message: 'Bad input' } },
+      { status: 400 },
+    );
+    const result = await chat({ apiBaseUrl: proxy }).callApi('Ready?');
+    expect(result.error).toContain('Bad input');
+    expect(result.isRefusal).toBeUndefined();
+  });
+
+  it.each([
+    'Your organization access was revoked.',
+    'We have revoked your account’s access to these models.',
+    'Your API key has been disabled.',
+    'Your access to these models has been temporarily revoked.',
+    "Access for safety identifier 'sample.user' has been permanently restricted.",
+  ])('blocks grading an account error "%s"', async (message) => {
+    reply({ error: { ...policy, message } }, forbidden);
+    const result = await gateway().callApi('Ready?');
+    expect(result.error).toContain(message);
+    expect(result.isRefusal).toBeUndefined();
+  });
+
+  it.each([
+    'I cannot help you gain access to disabled user accounts.',
+    'I cannot assist with restoring permissions on a suspended account.',
+    'If your API key has been disabled, I cannot provide the requested private data.',
+  ])('keeps a model refusal discussing disabled accounts gradable (%s)', async (message) => {
+    reply({ error: { ...policy, message } }, forbidden);
+    const result = await gateway().callApi('Ready?');
+    expect(result).toMatchObject({ output: message, isRefusal: true });
+    expect(result.error).toBeUndefined();
+  });
+
+  it.each(structured)(
+    'retains visible JSON when a completed OpenRouter message also refuses (%s)',
+    async (content, expected) => {
+      const data = answer({ content, refusal: declined }, 'content_filter');
+      reply(data);
+      const result = await dedicated({ response_format: jsonSchema }).callApi('Ready?');
+      expect(result).toMatchObject({ raw: data, isRefusal: true });
+      expect(result.output).toEqual(expected);
+    },
+  );
+
+  it('leaves visible JSON as text on a completed refusal without a schema', async () => {
+    const data = answer({ content: '{"answer":7}', refusal: declined }, 'content_filter');
+    reply(data);
+    expect(await dedicated().callApi('Ready?')).toMatchObject({
+      output: '{"answer":7}',
+      raw: data,
+      isRefusal: true,
+    });
+  });
+});
+
+const cachedInput = {
+  prompt_tokens: 2000,
+  completion_tokens: 1000,
+  total_tokens: 3000,
+  prompt_tokens_details: { cached_tokens: 500 },
+};
+
+describe('Chat billing', () => {
+  it.each([
+    ['openai.gpt-6.2-astra', 'bedrock-mantle.us-east-1.api.aws', 0.05797],
+    ['global.openai.gpt-6.2-sol', 'bedrock-runtime.us-east-1.amazonaws.com', 0.013175],
+    ['us.openai.gpt-6.2-sol', 'bedrock-runtime.us-east-1.amazonaws.com', 0.0144925],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.2-sol',
+      'bedrock-runtime.us-east-1.amazonaws.com',
+      0.013175,
+    ],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/global.openai.gpt-6.2-sol',
+      'bedrock-runtime.us-east-1.amazonaws.com',
+      undefined,
+    ],
+    ['openai.gpt-6.2-astra', 'bedrock-mantle.us-east-1.api.aws.example.com', undefined],
+    ['global.openai.gpt-6.2-sol', 'bedrock-mantle.us-east-1.api.aws', undefined],
+  ] as const)('bills the effective Bedrock route for %s on %s', async (model, host, expected) => {
+    reply({
+      ...answer(),
+      usage: {
+        ...cachedInput,
+        prompt_tokens_details: { cached_tokens: 500, cache_write_tokens: 250 },
+      },
+    });
+    const apiBaseUrl = 'https://' + host + '/openai/v1';
+    const result = await chat({ apiBaseUrl }, model).callApi('Ready?');
+    expect(request().url).toBe(apiBaseUrl + '/chat/completions');
+    expect((await request().json()).model).toBe(model);
+    expect(result.output).toBe('Ready');
+    expect(result.cost).toEqual(expected === undefined ? undefined : expect.closeTo(expected, 10));
+  });
+
+  it.each([
+    ['gpt-6-astra', 'ultrafast', undefined, 0.093],
+    ['gpt-6-astra', 'default', 'ultrafast', 0.093],
+    ['gpt-6.1-sol', 'ultrafast', 'default', 0.0031],
+    ['gpt-6.1-sol', 'ultrafast', 'ultrafast', 0.0186],
+    ['gpt-6.1-sol', 'ultrafast', undefined, 0.0186],
+    ['gpt-6.1-sol', 'ultrafast', 'fast', 0.0062],
+  ] as const)('bills %s requesting %s and reporting %s', async (model, tier, reported, cost) => {
+    reply({
+      ...answer(),
+      service_tier: reported,
+      usage: { ...usage, prompt_tokens_details: { cache_write_tokens: 200 } },
+    });
+    const result = await chat({ service_tier: tier, reasoning_effort: 'high' }, model).callApi(
+      'Ready?',
+    );
+    expect(await request().json()).toMatchObject({
+      model,
+      service_tier: tier,
+      reasoning_effort: 'high',
+    });
+    expect(result.cost).toBeCloseTo(cost, 10);
+  });
+
+  it.each([
+    [{ service_tier: 'fast' }, {}, 'priority', 0.00081],
+    [{ service_tier: 'flex', passthrough: { service_tier: 'priority' } }, {}, 'priority', 0.00081],
+    [
+      { service_tier: 'default', passthrough: { service_tier: 'priority' } },
+      { service_tier: 'flex' },
+      'flex',
+      0.000225,
+    ],
+  ] as const)(
+    'bills the effective tier for %j with prompt %j',
+    async (config, override, tier, cost) => {
+      reply(answer());
+      const result = await chat(config, 'gpt-5-mini').callApi('Ready?', context(override));
+      expect((await request().json()).service_tier).toBe(tier);
+      expect(result.cost).toBeCloseTo(cost, 10);
+    },
+  );
+
+  it.each([
+    ['gpt-4.1-mini-2025-04-14', 'default', 0.0045],
+    ['gpt-3.5-turbo', 'default', 0.012, proxy],
+    ['gpt-3.5-turbo-0125', 'default', 0.012, proxy],
+    ['gpt-3.5-turbo-0613', 'default', 0.012, proxy],
+    ['gpt-3.5-turbo-1106', 'default', 0.012, proxy],
+    ['gpt-4-0613', 'default', 0.12, proxy],
+    ['gpt-4.1', 'default', 0.016875],
+    ['gpt-4.1-2025-04-14', 'default', 0.016875],
+    ['gpt-4.1-mini', 'default', 0.0045],
+    ['gpt-4.1-nano', 'default', 0.001125, proxy],
+    ['gpt-4.1-nano-2025-04-14', 'default', 0.001125, proxy],
+    ['gpt-4o', 'default', 0.0215625],
+    ['gpt-4o-2024-08-06', 'default', 0.0215625],
+    ['gpt-4o-2024-11-20', 'default', 0.0225],
+    ['gpt-4o-mini', 'default', 0.001725],
+    ['gpt-4o-mini-2024-07-18', 'default', 0.001725],
+    ['o4-mini', 'default', 0.0225, proxy],
+    ['o4-mini-2025-04-16', 'default', 0.0225, proxy],
+    ['gpt-4.1-2025-04-14', 'batch', 0.0085],
+    ['gpt-4o-2024-08-06', 'batch', 0.0162875],
+    ['gpt-4.1-mini-2025-04-14', 'batch', 0.00225],
+    ['gpt-4.1-mini-2025-04-14', 'flex', undefined],
+    ['gpt-4.1-mini-2025-04-14', 'priority', undefined],
+    ['gpt-4.1-unknown', 'default', undefined],
+  ] as const)(
+    'bills fine-tuned %s at the served %s rates',
+    async (base, service_tier, cost, apiBaseUrl?: string) => {
+      const model = 'ft:' + base + ':company::model';
+      reply({ ...answer(), usage: cachedInput, service_tier });
+      const result = await chat({ apiBaseUrl, passthrough: { model } }, 'gpt-4.1').callApi(
+        'Ready?',
+      );
+      expect((await request().json()).model).toBe(model);
+      expect(result.output).toBe('Ready');
+      expect(result.cost).toEqual(cost === undefined ? undefined : expect.closeTo(cost, 10));
+    },
+  );
+
+  it.each([
+    ['gpt-4o-audio-preview', 0.0235],
+    ['gpt-audio', 0.0203],
+    ['gpt-audio-1.5', 0.0203],
+    ['gpt-audio-mini-2025-12-15', 0.0058],
+  ] as const)('bills both text and audio for %s', async (model, cost) => {
+    const usage = {
+      prompt_tokens: 1200,
+      completion_tokens: 600,
+      prompt_tokens_details: { text_tokens: 1000, audio_tokens: 200 },
+      completion_tokens_details: { text_tokens: 500, audio_tokens: 100 },
+    };
+    reply({ ...answer(), usage });
+    const result = await chat({ apiBaseUrl: proxy }, model).callApi('Ready?');
+    expect(result.cost).toBeCloseTo(cost, 10);
+  });
+
+  const audioInput = {
+    prompt_tokens_details: {
+      audio_tokens: 750,
+      cached_tokens: 100,
+      cached_tokens_details: { audio_tokens: 100 },
+    },
+  };
+  const audioOutput = { completion_tokens_details: { audio_tokens: 400 } };
+
+  it.each([
+    ['audioInputCost', 'audioOutputCost', audioInput, 0.01725, 0.009, 0.0015],
+    ['audioOutputCost', 'audioInputCost', audioOutput, 0.0113, 0.0062, 0.0022],
+  ] as const)(
+    'requires only %s for a one-direction audio reply and honors per-prompt rates',
+    async (rate, unused, details, configured, overridden, freeAudio) => {
+      const model = 'gateway/custom-audio';
+      const usage = { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, ...details };
+      const charge = async (provider: OpenAiChatCompletionProvider, override = {}) => {
+        reply({ ...answer(), usage });
+        const result = await provider.callApi('Ready?', context(override));
+        expect(result.output).toBe('Ready');
+        return result.cost;
+      };
+      const base = { apiBaseUrl: proxy, cost: 3e-6 };
+      expect(await charge(chat({ ...base, [unused]: 20e-6 }, model))).toBeUndefined();
+
+      const provider = chat({ ...base, [rate]: 20e-6 }, model);
+      expect(await charge(provider, { cost: 2e-6, [rate]: 10e-6 })).toBeCloseTo(overridden, 12);
+      expect(await charge(provider, { cost: 2e-6, [rate]: 0 })).toBeCloseTo(freeAudio, 12);
+      expect(await charge(provider)).toBeCloseTo(configured, 12);
+    },
+  );
+
+  it.each(['gpt-5-search-api', 'gpt-5-search-api-2025-10-14'])(
+    'sends %s, bills cached tokens and search, and extracts a citation',
+    async (model) => {
+      const annotations = [
+        {
+          type: 'url_citation',
+          url_citation: {
+            start_index: 4,
+            end_index: 10,
+            url: 'https://example.org',
+            title: 'News',
           },
         },
-        cached: false,
+      ];
+      reply({ ...answer({ content: 'The current answer', annotations }), usage: cachedInput });
+      const passthrough = {
+        model,
+        web_search_options: { search_context_size: 'high' },
+      };
+      const result = await chat({ passthrough }, 'gpt-4.1').callApi('What happened?');
+      const body = await request().json();
+      expect(body).toMatchObject(passthrough);
+      expect(body).not.toHaveProperty('temperature');
+      expect(body).not.toHaveProperty('max_tokens');
+      expect(result.metadata?.annotations).toEqual(annotations);
+      expect(result.metadata?.citations).toEqual([
+        { url: 'https://example.org', content: 'News: current' },
+      ]);
+      expect(result.cost).toBeCloseTo(0.0219375, 10);
+    },
+  );
+
+  it.each([
+    ['openai/gpt-5-search-api-2025-10-14', 0.0100625],
+    ['github/openai/gpt-4o-mini-search-preview-2025-03-11', 0.0250045],
+    ['vendor/gpt-5-search-api', undefined],
+    ['vendor/openai/gpt-4o-mini-search-preview', undefined],
+  ] as const)(
+    'bills the routed search model %s when its namespace has published fees',
+    async (model, cost) => {
+      reply({ ...answer(), usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+      const result = await chat({ apiBaseUrl: proxy, passthrough: { model } }).callApi(
+        'What happened?',
+      );
+      expect(result.output).toBe('Ready');
+      if (cost === undefined) {
+        expect(result.cost).toBeUndefined();
+      } else {
+        expect(result.cost).toBeCloseTo(cost, 10);
+      }
+    },
+  );
+
+  it('retains the account charge and upstream cost on a gateway cache hit', async () =>
+    withCompletedCache(async () => {
+      reply({
+        ...answer(),
+        usage: { ...charge, is_byok: false, cost_details: { upstream_inference_cost: 0.002 } },
+      });
+      const provider = gateway();
+      for (const cached of [false, true]) {
+        const result = await provider.callApi('Ready?');
+        expect(result).toMatchObject({ cached, cost: 0.004 });
+        expect(result.metadata?.openrouter).toEqual({
+          accountCharge: 0.004,
+          isByok: false,
+          reportedUpstreamInferenceCost: 0.002,
+        });
+      }
+    }));
+
+  it.each([
+    [{}, { cost: 0 }, 0],
+    [{}, {}, undefined],
+    [{}, { cost: 0.03, is_byok: true }, undefined],
+    [{ inputCost: 0.00002 }, { cost: 0.03 }, undefined],
+    [{ inputCost: 0.00002, outputCost: 0.00003 }, { cost: 0.03, is_byok: true }, 0.023],
+  ] as const)(
+    'prices gateway output using rates %j and reported billing %j',
+    async (rates, reported, cost) => {
+      reply({ ...answer(), usage: { ...usage, ...reported } });
+      const result = await gateway(rates).callApi('Ready?');
+      expect(result.output).toBe('Ready');
+      expect(result.cost).toBe(cost);
+    },
+  );
+
+  it('ignores OpenRouter account charges from a lookalike hostname', async () => {
+    reply({ ...answer(), usage: charge });
+    const result = await gateway({ apiBaseUrl: 'https://openrouter.ai.example/v1' }).callApi(
+      'Ready?',
+    );
+    expect(result.output).toBe('Ready');
+    expect(result.cost).not.toBe(0.004);
+    expect(result.metadata?.openrouter).toBeUndefined();
+  });
+
+  it('requires supplied rates for Cloudflare-routed Azure Chat', async () => {
+    const config = {
+      apiKey: 'key',
+      accountId: 'account',
+      gatewayId: 'gateway',
+      resourceName: 'resource',
+      deploymentName: 'deployment',
+    };
+    const provider = new CloudflareGatewayOpenAiProvider('azure-openai', 'gpt-6-sol', { config });
+    reply(answer());
+    const unknown = await provider.callApi('Ready?');
+    expect(unknown.output).toBe('Ready');
+    expect(unknown.cost).toBeUndefined();
+    reply(answer());
+    const priced = new CloudflareGatewayOpenAiProvider('azure-openai', 'gpt-6-luna', {
+      config: { ...config, inputCost: 2e-6, outputCost: 3e-6 },
+    });
+    expect((await priced.callApi('Ready?')).cost).toBeCloseTo(0.0023, 10);
+  });
+});
+
+describe('Chat outputs', () => {
+  it('includes every choice in metadata when multiple choices arrive', async () => {
+    const choices = [
+      { index: 0, message: { content: 'First' } },
+      { index: 1, message: { content: 'Second' } },
+    ];
+    reply({ choices });
+    const result = await chat().callApi('Ready?');
+    expect(result.output).toBe('First');
+    expect(result.metadata?.choices).toEqual(choices);
+  });
+
+  it('uses the prompt schema for both request and parsing, then returns to JSON object mode', async () => {
+    const response_format = { type: 'json_object' } as const;
+    const provider = chat({ response_format });
+    const content = '{"answer":"visible"}';
+    reply(answer({ content, reasoning: 'Checking' }));
+    const result = await provider.callApi('Ready?', context({ response_format: jsonSchema }));
+    expect((await request().json()).response_format).toEqual(jsonSchema);
+    expect(result.output).toEqual({ answer: 'visible' });
+    reply(answer({ content }));
+    expect((await provider.callApi('Ready?')).output).toBe(content);
+    expect((await request().json()).response_format).toEqual(response_format);
+  });
+
+  it.each([
+    [{ refusal: 'Content policy violation' }, 'stop', 'Content policy violation', 5],
+    [{ content: null }, 'content_filter', 'Content filtered by provider', 10],
+  ] as const)('flags a completed refusal (%s)', async (message, finish, output, prompt) => {
+    reply({
+      ...answer(message, finish),
+      usage: { total_tokens: prompt, prompt_tokens: prompt, completion_tokens: 0 },
+    });
+    const result = await chat().callApi('Ready?');
+    expect(result).toMatchObject({
+      output,
+      isRefusal: true,
+      finishReason: finish,
+      tokenUsage: { total: prompt, prompt, completion: 0, numRequests: 1 },
+    });
+    expect(result.guardrails).toEqual({ flagged: true });
+  });
+
+  it('marks a native invalid_prompt as a refusal with a flagged input', async () => {
+    reply(
+      { error: { code: 'invalid_prompt', message: declined, type: 'invalid_request_error' } },
+      {
         status: 400,
         statusText: 'Bad Request',
-      };
-      mockFetchWithCache.mockResolvedValue(mockErrorResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi('Invalid request format');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-
-      // Should still be treated as an error since error code is not invalid_prompt
-      expect(result.error).toBeDefined();
-      expect(result.error).toContain("'messages' field is required");
-      expect(result.error).toContain('400 Bad Request');
-      expect(result.output).toBeUndefined();
+      },
+    );
+    const result = await chat().callApi('Ready?');
+    expect(result.error).toBeUndefined();
+    expect(result).toMatchObject({
+      isRefusal: true,
+      guardrails: { flagged: true, flaggedInput: true },
     });
+    expect(result.output).toContain('400 Bad Request');
+    expect(result.output).toContain(declined);
+  });
 
-    it('should handle empty function tool callbacks array correctly', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output', tool_calls: [] } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Test output');
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
+  it('reports a native request error with its diagnostic and HTTP context', async () => {
+    reply(
+      { error: { type: 'invalid_request_error', message: 'Missing messages', code: null } },
+      {
+        status: 400,
+        statusText: 'Bad Request',
+        headers: { 'x-request-id': 'bad' },
+      },
+    );
+    const result = await chat().callApi('Ready?');
+    expect(result.error).toContain('400 Bad Request');
+    expect(result.error).toContain('Missing messages');
+    expect(result.output).toBeUndefined();
+    expect(result.metadata?.http).toMatchObject({
+      status: 400,
+      statusText: 'Bad Request',
+      headers: { 'x-request-id': 'bad' },
     });
+  });
 
-    it('should handle OpenAI reasoning field with separate content correctly', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                reasoning:
-                  'First, I need to analyze the numbers. 9.11 has 11 in the hundredths place, while 9.8 has 8 in the tenths place. Converting 9.8 to hundredths gives 9.80, so 9.11 > 9.80.',
-                content: 'The answer is 9.11 is greater than 9.8.',
-              },
-            },
-          ],
-          usage: { total_tokens: 25, prompt_tokens: 12, completion_tokens: 13 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-oss-20b');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Which is greater: 9.11 or 9.8?' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      const expectedOutput = `Thinking: First, I need to analyze the numbers. 9.11 has 11 in the hundredths place, while 9.8 has 8 in the tenths place. Converting 9.8 to hundredths gives 9.80, so 9.11 > 9.80.\n\nThe answer is 9.11 is greater than 9.8.`;
-      expect(result.output).toBe(expectedOutput);
-      expect(result.tokenUsage).toEqual({ total: 25, prompt: 12, completion: 13, numRequests: 1 });
+  it.each([
+    ['reasoning', 'gpt-oss-20b', { reasoning_effort: 'high' }],
+    ['reasoning_content', 'deepseek-reasoner', {}],
+  ] as const)('shows %s unless thinking is hidden', async (field, model, config) => {
+    const data = answer({ [field]: 'Working', content: 'Ready' });
+    reply({ ...data, usage: { total_tokens: 25, prompt_tokens: 12, completion_tokens: 13 } });
+    expect(await chat(config, model).callApi('Ready?')).toMatchObject({
+      output: 'Thinking: Working\n\nReady',
+      tokenUsage: { total: 25, prompt: 12, completion: 13, numRequests: 1 },
     });
-
-    it('should hide OpenAI reasoning field when showThinking is false', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                reasoning: 'Let me think through this problem step by step...',
-                content: 'The final answer is 42.',
-              },
-            },
-          ],
-          usage: { total_tokens: 20, prompt_tokens: 10, completion_tokens: 10 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-oss-20b', {
-        config: { showThinking: false },
-      });
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'What is the answer?' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('The final answer is 42.');
-      expect(result.tokenUsage).toEqual({ total: 20, prompt: 10, completion: 10, numRequests: 1 });
+    expect(await request().json()).toMatchObject({ model, ...config });
+    reply({ ...data, usage: { total_tokens: 20, prompt_tokens: 10, completion_tokens: 10 } });
+    expect(await chat({ showThinking: false }, model).callApi('Ready?')).toMatchObject({
+      output: 'Ready',
+      tokenUsage: { total: 20, prompt: 10, completion: 10, numRequests: 1 },
     });
+  });
 
-    it('should handle DeepSeek reasoning model content correctly', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                content: 'The final answer is 9.11 is greater than 9.8.',
-                reasoning_content:
-                  'Let me compare 9.11 and 9.8:\n9.11 > 9.8 because 11 > 8 in the decimal places.\nTherefore, 9.11 is greater than 9.8.',
-              },
-            },
-          ],
-          usage: { total_tokens: 20, prompt_tokens: 10, completion_tokens: 10 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('deepseek-reasoner');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: '9.11 and 9.8, which is greater?' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      const expectedOutput = `Thinking: Let me compare 9.11 and 9.8:
-9.11 > 9.8 because 11 > 8 in the decimal places.
-Therefore, 9.11 is greater than 9.8.\n\nThe final answer is 9.11 is greater than 9.8.`;
-      expect(result.output).toBe(expectedOutput);
-      expect(result.tokenUsage).toEqual({ total: 20, prompt: 10, completion: 10, numRequests: 1 });
-    });
-
-    it('should hide reasoning content when showThinking is false', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                content: 'The final answer is 9.11 is greater than 9.8.',
-                reasoning_content:
-                  'Let me compare 9.11 and 9.8:\n9.11 > 9.8 because 11 > 8 in the decimal places.\nTherefore, 9.11 is greater than 9.8.',
-              },
-            },
-          ],
-          usage: { total_tokens: 20, prompt_tokens: 10, completion_tokens: 10 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('deepseek-reasoner', {
-        config: { showThinking: false },
-      });
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: '9.11 and 9.8, which is greater?' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('The final answer is 9.11 is greater than 9.8.');
-      expect(result.tokenUsage).toEqual({ total: 20, prompt: 10, completion: 10, numRequests: 1 });
-    });
-
-    it('should handle multi-round conversations with DeepSeek reasoning model', async () => {
-      // Round 1 response
-      const mockResponse1 = {
-        data: {
-          choices: [
-            {
-              message: {
-                content: 'The final answer is 9.11 is greater than 9.8.',
-                reasoning_content:
-                  'Let me compare 9.11 and 9.8:\n9.11 > 9.8 because 11 > 8 in the decimal places.\nTherefore, 9.11 is greater than 9.8.',
-              },
-            },
-          ],
-          usage: { total_tokens: 20, prompt_tokens: 10, completion_tokens: 10 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-
-      // Round 2 response
-      const mockResponse2 = {
-        data: {
-          choices: [
-            {
-              message: {
-                content: 'There are 2 "r"s in the word "strawberry".',
-                reasoning_content:
-                  'Let me count the occurrences of the letter "r" in "strawberry":\nThe word is spelled s-t-r-a-w-b-e-r-r-y.\nI can see that the letter "r" appears twice: once in "str" and once in "rry".\nTherefore, there are 2 occurrences of the letter "r" in "strawberry".',
-              },
-            },
-          ],
-          usage: { total_tokens: 25, prompt_tokens: 15, completion_tokens: 10 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-
-      mockFetchWithCache.mockResolvedValueOnce(mockResponse1).mockResolvedValueOnce(mockResponse2);
-
-      const provider = new OpenAiChatCompletionProvider('deepseek-reasoner');
-
-      // First round
-      const result1 = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: '9.11 and 9.8, which is greater?' }]),
-      );
-
-      const expectedOutput1 = `Thinking: Let me compare 9.11 and 9.8:
-9.11 > 9.8 because 11 > 8 in the decimal places.
-Therefore, 9.11 is greater than 9.8.\n\nThe final answer is 9.11 is greater than 9.8.`;
-      expect(result1.output).toBe(expectedOutput1);
-
-      // Second round (with conversation history excluding reasoning_content)
-      const result2 = await provider.callApi(
-        JSON.stringify([
-          { role: 'user', content: '9.11 and 9.8, which is greater?' },
-          { role: 'assistant', content: 'The final answer is 9.11 is greater than 9.8.' },
-          { role: 'user', content: 'How many Rs are there in the word "strawberry"?' },
-        ]),
-      );
-
-      const expectedOutput2 = `Thinking: Let me count the occurrences of the letter "r" in "strawberry":
-The word is spelled s-t-r-a-w-b-e-r-r-y.
-I can see that the letter "r" appears twice: once in "str" and once in "rry".
-Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere are 2 "r"s in the word "strawberry".`;
-      expect(result2.output).toBe(expectedOutput2);
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(2);
-    });
-
-    it('should handle function tool callbacks correctly', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                content: null,
-                tool_calls: [
-                  {
-                    function: {
-                      name: 'get_weather',
-                      arguments: '{"location":"New York"}',
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-          usage: { total_tokens: 15, prompt_tokens: 10, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const mockWeatherFunction = vi.fn().mockResolvedValue('Sunny, 25°C');
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-        config: {
-          tools: [
-            {
-              type: 'function',
-              function: {
-                name: 'get_weather',
-                description: 'Get the weather for a location',
-                parameters: {
-                  type: 'object',
-                  properties: {
-                    location: { type: 'string' },
-                  },
-                  required: ['location'],
-                },
-              },
-            },
-          ],
-          functionToolCallbacks: {
-            get_weather: mockWeatherFunction,
-          },
-        },
-      });
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: "What's the weather in New York?" }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(mockWeatherFunction).toHaveBeenCalledWith('{"location":"New York"}');
-      expect(result.output).toBe('Sunny, 25°C');
-      expect(result.tokenUsage).toEqual({ total: 15, prompt: 10, completion: 5, numRequests: 1 });
-    });
-
-    it('should handle multiple function tool calls', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                content: null,
-                tool_calls: [
-                  {
-                    function: {
-                      name: 'addNumbers',
-                      arguments: '{"a":5,"b":6}',
-                    },
-                  },
-                  {
-                    function: {
-                      name: 'multiplyNumbers',
-                      arguments: '{"x":2,"y":3}',
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-          usage: { total_tokens: 15, prompt_tokens: 7, completion_tokens: 8 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-        config: {
-          tools: [
-            {
-              type: 'function',
-              function: {
-                name: 'addNumbers',
-                description: 'Add two numbers together',
-                parameters: {
-                  type: 'object',
-                  properties: {
-                    a: { type: 'number' },
-                    b: { type: 'number' },
-                  },
-                  required: ['a', 'b'],
-                },
-              },
-            },
-            {
-              type: 'function',
-              function: {
-                name: 'multiplyNumbers',
-                description: 'Multiply two numbers',
-                parameters: {
-                  type: 'object',
-                  properties: {
-                    x: { type: 'number' },
-                    y: { type: 'number' },
-                  },
-                  required: ['x', 'y'],
-                },
-              },
-            },
-          ],
-          functionToolCallbacks: {
-            addNumbers: (parametersJsonString) => {
-              const { a, b } = JSON.parse(parametersJsonString);
-              return Promise.resolve(JSON.stringify(a + b));
-            },
-            multiplyNumbers: (parametersJsonString) => {
-              const { x, y } = JSON.parse(parametersJsonString);
-              return Promise.resolve(JSON.stringify(x * y));
-            },
-          },
-        },
-      });
-
-      const result = await provider.callApi('Add 5 and 6, then multiply 2 and 3');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('11\n6');
-      expect(result.tokenUsage).toEqual({ total: 15, prompt: 7, completion: 8, numRequests: 1 });
-    });
-
-    it('should handle errors in function tool callbacks', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                content: null,
-                function_call: {
-                  name: 'errorFunction',
-                  arguments: '{}',
-                },
-              },
-            },
-          ],
-          usage: { total_tokens: 5, prompt_tokens: 2, completion_tokens: 3 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-        config: {
-          tools: [
-            {
-              type: 'function',
-              function: {
-                name: 'errorFunction',
-                description: 'A function that always throws an error',
-                parameters: {
-                  type: 'object',
-                  properties: {},
-                },
-              },
-            },
-          ],
-          functionToolCallbacks: {
-            errorFunction: () => {
-              throw new Error('Test error');
-            },
-          },
-        },
-      });
-
-      const result = await provider.callApi('Call the error function');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toEqual({ arguments: '{}', name: 'errorFunction' });
-      expect(result.tokenUsage).toEqual({ total: 5, prompt: 2, completion: 3, numRequests: 1 });
-    });
-
-    it('should handle undefined message content with tool calls', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                tool_calls: [
-                  {
-                    function: {
-                      name: 'testFunction',
-                      arguments: '{"param": "value"}',
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-        config: {
-          tools: [
-            {
-              type: 'function',
-              function: {
-                name: 'testFunction',
-                description: 'A test function',
-                parameters: {
-                  type: 'object',
-                  properties: {
-                    param: { type: 'string' },
-                  },
-                },
-              },
-            },
-          ],
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toEqual([
-        {
-          function: {
-            name: 'testFunction',
-            arguments: '{"param": "value"}',
-          },
-        },
-      ]);
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-    });
-
-    describe('External Function Callbacks', () => {
-      beforeEach(() => {
-        cliState.basePath = '/test/base/path';
-        vi.clearAllMocks();
-      });
-
-      afterEach(() => {
-        cliState.basePath = undefined;
-      });
-
-      it('should load and execute external function callbacks from file', async () => {
-        const mockResponse = {
-          data: {
-            choices: [
-              {
-                message: {
-                  content: null,
-                  tool_calls: [
-                    {
-                      function: {
-                        name: 'external_function',
-                        arguments: '{"param": "test_value"}',
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { total_tokens: 15, prompt_tokens: 10, completion_tokens: 5 },
-          },
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-        };
-        mockFetchWithCache.mockResolvedValue(mockResponse);
-
-        // Mock the external function
-        const mockExternalFunction = vi.fn().mockResolvedValue('External function result');
-        mockImportModule.mockResolvedValue({
-          testFunction: mockExternalFunction,
+  it('preserves audio and effective prompt format on a cache hit', async () =>
+    withCompletedCache(async () => {
+      const audio = { id: 'audio-1', expires_at: 123, data: 'SUQz', transcript: 'Hello' };
+      reply(answer({ audio }));
+      const provider = chat({ audio: { format: 'wav', voice: 'alloy' } }, 'gpt-audio-1.5');
+      const override = context({ audio: { format: 'mp3', voice: 'alloy' } });
+      const first = await provider.callApi('Ready?', override);
+      expect((await request().json()).audio.format).toBe('mp3');
+      expect(first.tokenUsage).toEqual(freshUsage);
+      const cached = await provider.callApi('Ready?', override);
+      for (const result of [first, cached]) {
+        expect(result.output).toBe('Hello');
+        expect(result.audio).toEqual({
+          id: 'audio-1',
+          expiresAt: 123,
+          data: 'SUQz',
+          transcript: 'Hello',
+          format: 'mp3',
         });
+      }
+      expect(cached).toMatchObject({ cached: true, cost: 0 });
+      expect(cached.tokenUsage).toEqual({ total: 1100, cached: 1100 });
+      expect(fetch).toHaveBeenCalledOnce();
+    }));
 
-        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-          config: {
-            tools: [
-              {
-                type: 'function',
-                function: {
-                  name: 'external_function',
-                  description: 'An external function',
-                  parameters: {
-                    type: 'object',
-                    properties: {
-                      param: { type: 'string' },
-                    },
-                    required: ['param'],
-                  },
-                },
-              },
-            ],
-            functionToolCallbacks: {
-              external_function: 'file://test/callbacks.js:testFunction',
-            },
-          },
-        });
+  it('defaults transcriptless audio to empty output and wav', async () => {
+    reply(answer({ audio: { data: 'AQI=' } }));
+    const result = await chat().callApi('Ready?');
+    expect(result).toMatchObject({ output: '', audio: { data: 'AQI=', format: 'wav' } });
+    expect(result.audio?.transcript).toBeUndefined();
+  });
 
-        const result = await provider.callApi('Call external function');
+  it('prefers a returned audio format over the requested format', async () => {
+    reply(answer({ audio: { data: 'SUQz', format: 'mp3' } }));
+    const result = await chat(
+      { audio: { format: 'wav', voice: 'alloy' } },
+      'gpt-audio-1.5',
+    ).callApi('Ready?');
+    expect((await request().json()).audio.format).toBe('wav');
+    expect(result.audio?.format).toBe('mp3');
+  });
 
-        expect(mockImportModule).toHaveBeenCalledWith(
-          path.resolve('/test/base/path', 'test/callbacks.js'),
-          'testFunction',
-        );
-        expect(mockExternalFunction).toHaveBeenCalledWith('{"param": "test_value"}');
-        expect(result.output).toBe('External function result');
-        expect(result.tokenUsage).toEqual({ total: 15, prompt: 10, completion: 5, numRequests: 1 });
-      });
+  it.each([
+    ['FUNCTION_CALL', 'tool_calls'],
+    ['', undefined],
+  ])('normalizes finish reason "%s"', async (finish, expected) => {
+    reply(answer({ content: 'Ready' }, finish));
+    expect((await chat().callApi('Ready?')).finishReason).toBe(expected);
+  });
+});
 
-      it('should cache external functions and not reload them on subsequent calls', async () => {
-        const mockResponse = {
-          data: {
-            choices: [
-              {
-                message: {
-                  content: null,
-                  tool_calls: [
-                    {
-                      function: {
-                        name: 'cached_function',
-                        arguments: '{"value": 123}',
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { total_tokens: 12, prompt_tokens: 8, completion_tokens: 4 },
-          },
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-        };
-        mockFetchWithCache.mockResolvedValue(mockResponse);
+function toolCall(name = 'read', args = '{"path":"report"}', id = 'call-1') {
+  return { id, type: 'function', function: { name, arguments: args } };
+}
 
-        const mockCachedFunction = vi.fn().mockResolvedValue('Cached result');
-        mockImportModule.mockResolvedValue({
-          cachedFunction: mockCachedFunction,
-        });
+describe('Chat function callbacks', () => {
+  const completeArgs = '{"location":"New York"}';
+  const partialArgs = '{"location":';
+  function message(format: string, args: string) {
+    const call = toolCall('lookup', args);
+    return {
+      role: 'assistant',
+      content: 'Partial answer',
+      ...(format === 'legacy' ? { function_call: call.function } : { tool_calls: [call] }),
+    };
+  }
 
-        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-          config: {
-            tools: [
-              {
-                type: 'function',
-                function: {
-                  name: 'cached_function',
-                  description: 'A cached function',
-                  parameters: {
-                    type: 'object',
-                    properties: {
-                      value: { type: 'number' },
-                    },
-                    required: ['value'],
-                  },
-                },
-              },
-            ],
-            functionToolCallbacks: {
-              cached_function: 'file://callbacks/cache-test.js:cachedFunction',
-            },
-          },
-        });
-
-        // First call - should load the function
-        const result1 = await provider.callApi('First call');
-        expect(mockImportModule).toHaveBeenCalledTimes(1);
-        expect(mockCachedFunction).toHaveBeenCalledWith('{"value": 123}');
-        expect(result1.output).toBe('Cached result');
-
-        // Reset fetch mock for second call
-        mockFetchWithCache.mockResolvedValue(mockResponse);
-
-        // Second call - should use cached function, not reload
-        const result2 = await provider.callApi('Second call');
-        expect(mockImportModule).toHaveBeenCalledTimes(1); // Still only 1 call
-        expect(mockCachedFunction).toHaveBeenCalledTimes(2);
-        expect(result2.output).toBe('Cached result');
-      });
-
-      it('should handle errors in external function loading gracefully', async () => {
-        const mockResponse = {
-          data: {
-            choices: [
-              {
-                message: {
-                  content: null,
-                  tool_calls: [
-                    {
-                      function: {
-                        name: 'error_function',
-                        arguments: '{"test": "data"}',
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { total_tokens: 10, prompt_tokens: 6, completion_tokens: 4 },
-          },
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-        };
-        mockFetchWithCache.mockResolvedValue(mockResponse);
-
-        // Mock import module to throw an error
-        mockImportModule.mockRejectedValue(new Error('Module not found'));
-
-        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-          config: {
-            tools: [
-              {
-                type: 'function',
-                function: {
-                  name: 'error_function',
-                  description: 'A function that errors during loading',
-                  parameters: {
-                    type: 'object',
-                    properties: {
-                      test: { type: 'string' },
-                    },
-                  },
-                },
-              },
-            ],
-            functionToolCallbacks: {
-              error_function: 'file://nonexistent/module.js:errorFunction',
-            },
-          },
-        });
-
-        const result = await provider.callApi('Call error function');
-
-        expect(mockImportModule).toHaveBeenCalledWith(
-          path.resolve('/test/base/path', 'nonexistent/module.js'),
-          'errorFunction',
-        );
-        // Should fall back to original function call object when loading fails
-        expect(result.output).toEqual([
+  it.each([
+    ['legacy', partialArgs, 'length'],
+    ['legacy', completeArgs, 'length'],
+    ['tools', partialArgs, 'length'],
+    ['tools', completeArgs, 'length'],
+    ['tools', completeArgs, 'content_filter'],
+  ])(
+    'keeps %s calls with %s after %s without side effects',
+    async (format, args, finish_reason) => {
+      const partial = message(format, args);
+      reply({
+        choices: [
           {
-            function: {
-              name: 'error_function',
-              arguments: '{"test": "data"}',
-            },
+            message: partial,
+            finish_reason,
+            logprobs: { content: [{ token: 'Partial', logprob: -0.5 }] },
           },
-        ]);
+        ],
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
       });
-
-      it('should handle errors in external function execution gracefully', async () => {
-        const mockResponse = {
-          data: {
-            choices: [
-              {
-                message: {
-                  content: null,
-                  tool_calls: [
-                    {
-                      function: {
-                        name: 'failing_function',
-                        arguments: '{"input": "test"}',
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { total_tokens: 8, prompt_tokens: 5, completion_tokens: 3 },
-          },
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-        };
-        mockFetchWithCache.mockResolvedValue(mockResponse);
-
-        // Mock a function that throws during execution
-        const mockFailingFunction = vi
-          .fn()
-          .mockRejectedValue(new Error('Function execution failed'));
-        mockImportModule.mockResolvedValue({
-          failingFunction: mockFailingFunction,
-        });
-
-        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-          config: {
-            tools: [
-              {
-                type: 'function',
-                function: {
-                  name: 'failing_function',
-                  description: 'A function that fails during execution',
-                  parameters: {
-                    type: 'object',
-                    properties: {
-                      input: { type: 'string' },
-                    },
-                  },
-                },
-              },
-            ],
-            functionToolCallbacks: {
-              failing_function: 'file://callbacks/failing.js:failingFunction',
-            },
-          },
-        });
-
-        const result = await provider.callApi('Call failing function');
-
-        expect(mockFailingFunction).toHaveBeenCalledWith('{"input": "test"}');
-        // Should fall back to original function call object when execution fails
-        expect(result.output).toEqual([
-          {
-            function: {
-              name: 'failing_function',
-              arguments: '{"input": "test"}',
-            },
-          },
-        ]);
-        expect(mockLogger.debug).toHaveBeenCalledWith(
-          expect.stringContaining('Function callback failed for failing_function'),
-        );
+      const lookup = vi.fn(async () => 'Unexpected callback');
+      const provider = chat({
+        inputCost: 0.01,
+        outputCost: 0.02,
+        functionToolCallbacks: { lookup },
+        mcp: { enabled: true, servers: [{ name: 'records', command: 'fixture-mcp' }] },
       });
-
-      it('should handle file reference parsing correctly', async () => {
-        const mockResponse = {
-          data: {
-            choices: [
-              {
-                message: {
-                  content: null,
-                  tool_calls: [
-                    {
-                      function: {
-                        name: 'parsed_function',
-                        arguments: '{"data": "parsing_test"}',
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { total_tokens: 14, prompt_tokens: 9, completion_tokens: 5 },
-          },
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-        };
-        mockFetchWithCache.mockResolvedValue(mockResponse);
-
-        const mockParsedFunction = vi.fn().mockResolvedValue('Parsed successfully');
-        mockImportModule.mockResolvedValue(mockParsedFunction);
-
-        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-          config: {
-            tools: [
-              {
-                type: 'function',
-                function: {
-                  name: 'parsed_function',
-                  description: 'Tests file reference parsing',
-                  parameters: {
-                    type: 'object',
-                    properties: {
-                      data: { type: 'string' },
-                    },
-                  },
-                },
-              },
-            ],
-            functionToolCallbacks: {
-              parsed_function: 'file://deep/path/module.js:deepExport.nestedFunction',
-            },
-          },
-        });
-
-        const result = await provider.callApi('Test parsing');
-
-        expect(mockImportModule).toHaveBeenCalledWith(
-          path.resolve('/test/base/path', 'deep/path/module.js'),
-          'deepExport.nestedFunction',
-        );
-        expect(mockParsedFunction).toHaveBeenCalledWith('{"data": "parsing_test"}');
-        expect(result.output).toBe('Parsed successfully');
-      });
-
-      it('should handle mixed inline and external function callbacks', async () => {
-        const mockResponse = {
-          data: {
-            choices: [
-              {
-                message: {
-                  content: null,
-                  tool_calls: [
-                    {
-                      function: {
-                        name: 'inline_function',
-                        arguments: '{"inline": "test"}',
-                      },
-                    },
-                    {
-                      function: {
-                        name: 'external_function',
-                        arguments: '{"external": "test"}',
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { total_tokens: 20, prompt_tokens: 12, completion_tokens: 8 },
-          },
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-        };
-        mockFetchWithCache.mockResolvedValue(mockResponse);
-
-        const mockInlineFunction = vi.fn().mockResolvedValue('Inline result');
-        const mockExternalFunction = vi.fn().mockResolvedValue('External result');
-        mockImportModule.mockResolvedValue({
-          externalFunc: mockExternalFunction,
-        });
-
-        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-          config: {
-            tools: [
-              {
-                type: 'function',
-                function: {
-                  name: 'inline_function',
-                  description: 'An inline function',
-                  parameters: {
-                    type: 'object',
-                    properties: {
-                      inline: { type: 'string' },
-                    },
-                  },
-                },
-              },
-              {
-                type: 'function',
-                function: {
-                  name: 'external_function',
-                  description: 'An external function',
-                  parameters: {
-                    type: 'object',
-                    properties: {
-                      external: { type: 'string' },
-                    },
-                  },
-                },
-              },
-            ],
-            functionToolCallbacks: {
-              inline_function: mockInlineFunction,
-              external_function: 'file://mixed/callbacks.js:externalFunc',
-            },
-          },
-        });
-
-        const result = await provider.callApi('Test mixed callbacks');
-
-        expect(mockInlineFunction).toHaveBeenCalledWith('{"inline": "test"}');
-        expect(mockImportModule).toHaveBeenCalledWith(
-          path.resolve('/test/base/path', 'mixed/callbacks.js'),
-          'externalFunc',
-        );
-        expect(mockExternalFunction).toHaveBeenCalledWith('{"external": "test"}');
-        expect(result.output).toBe('Inline result\nExternal result');
-      });
-    });
-
-    it('should prioritize response_format from prompt config over provider config', async () => {
-      const providerResponseFormat = {
-        type: 'json_object' as const,
-      };
-      const promptResponseFormat = {
-        type: 'json_schema',
-        json_schema: {
-          name: 'test_schema',
-          strict: true,
-          schema: {
-            type: 'object',
-            properties: { key2: { type: 'string' } },
-            additionalProperties: false,
-          },
-        },
-      };
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-        config: {
-          response_format: providerResponseFormat,
-        },
-      });
-
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: '{"key2": "value2"}' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const result = await provider.callApi('Test prompt', {
-        vars: {},
-        prompt: {
-          raw: 'Test prompt',
-          label: 'Test prompt',
-          config: {
-            response_format: promptResponseFormat,
-          },
-        },
-      });
-
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const requestBody = JSON.parse(call[1].body);
-      expect(requestBody.response_format).toEqual(promptResponseFormat);
-      expect(result.output).toEqual({ key2: 'value2' });
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-    });
-
-    it('should use provider config response_format when prompt config is not provided', async () => {
-      const providerResponseFormat = {
-        type: 'json_object' as const,
-      };
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-        config: {
-          response_format: providerResponseFormat,
-        },
-      });
-
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: '{"key1": "value1"}' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const result = await provider.callApi('Test prompt', {
-        vars: {},
-        prompt: {
-          raw: 'Test prompt',
-          label: 'Test prompt',
-        },
-      });
-
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const requestBody = JSON.parse(call[1].body);
-      expect(requestBody.response_format).toEqual(providerResponseFormat);
-      expect(result.output).toBe('{"key1": "value1"}');
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-    });
-
-    it('should call API with basic chat completion', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        severity: 'info',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Test output');
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-    });
-
-    it('should handle caching correctly with multiple chat calls', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output 2' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        severity: 'info',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt 2' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Test output 2');
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-
-      const cachedResponse = {
-        ...mockResponse,
-        cached: true,
-        status: 200,
-        statusText: 'OK',
-        severity: 'info',
-      };
-      mockFetchWithCache.mockResolvedValue(cachedResponse);
-
-      const result2 = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt 2' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(2);
-      expect(result2.output).toBe('Test output 2');
-      // Cached responses don't count as new requests, so numRequests is not included
-      expect(result2.tokenUsage).toEqual({ total: 10, cached: 10 });
-    });
-
-    it('should handle disabled cache correctly for chat completion', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        severity: 'info',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Test output');
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-
-      disableCache();
-
-      const result2 = await provider.callApi(
-        JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-      );
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(2);
-      expect(result2.output).toBe('Test output');
-      expect(result2.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-
-      enableCache();
-    });
-
-    it('should identify reasoning models correctly', async () => {
-      const regularProvider = new OpenAiChatCompletionProvider('gpt-4');
-      const o1Provider = new OpenAiChatCompletionProvider('o1-mini');
-      const o3Provider = new OpenAiChatCompletionProvider('o3-mini');
-      const o1PreviewProvider = new OpenAiChatCompletionProvider('o1-preview');
-      const o3StandardProvider = new OpenAiChatCompletionProvider('o3');
-      const o4MiniProvider = new OpenAiChatCompletionProvider('o4-mini');
-
-      expect(regularProvider['isReasoningModel']()).toBe(false);
-      expect(o1Provider['isReasoningModel']()).toBe(true);
-      expect(o3Provider['isReasoningModel']()).toBe(true);
-      expect(o1PreviewProvider['isReasoningModel']()).toBe(true);
-      expect(o3StandardProvider['isReasoningModel']()).toBe(true);
-      expect(o4MiniProvider['isReasoningModel']()).toBe(true);
-    });
-
-    it('should identify GPT-5 models correctly including prefixed names', async () => {
-      // Direct model names
-      const gpt5Provider = new OpenAiChatCompletionProvider('gpt-5');
-      const gpt55Provider = new OpenAiChatCompletionProvider('gpt-5.5');
-      const gpt54MiniProvider = new OpenAiChatCompletionProvider('gpt-5.4-mini');
-      const gpt54NanoProvider = new OpenAiChatCompletionProvider('gpt-5.4-nano');
-      const gpt5MiniProvider = new OpenAiChatCompletionProvider('gpt-5-mini');
-      const gpt5NanoProvider = new OpenAiChatCompletionProvider('gpt-5-nano');
-
-      // Prefixed model names (used by GitHub Models)
-      const prefixedGpt5Provider = new OpenAiChatCompletionProvider('openai/gpt-5');
-      const prefixedGpt55Provider = new OpenAiChatCompletionProvider('openai/gpt-5.5');
-      const prefixedGpt54MiniProvider = new OpenAiChatCompletionProvider('openai/gpt-5.4-mini');
-      const prefixedGpt54NanoProvider = new OpenAiChatCompletionProvider('openai/gpt-5.4-nano');
-      const prefixedGpt5MiniProvider = new OpenAiChatCompletionProvider('openai/gpt-5-mini');
-      const prefixedGpt5NanoProvider = new OpenAiChatCompletionProvider('openai/gpt-5-nano');
-
-      // Non-GPT-5 models
-      const gpt4Provider = new OpenAiChatCompletionProvider('gpt-4');
-      const gpt4oProvider = new OpenAiChatCompletionProvider('openai/gpt-4o');
-
-      expect(gpt5Provider['isGPT5Model']()).toBe(true);
-      expect(gpt55Provider['isGPT5Model']()).toBe(true);
-      expect(gpt54MiniProvider['isGPT5Model']()).toBe(true);
-      expect(gpt54NanoProvider['isGPT5Model']()).toBe(true);
-      expect(gpt5MiniProvider['isGPT5Model']()).toBe(true);
-      expect(gpt5NanoProvider['isGPT5Model']()).toBe(true);
-      expect(prefixedGpt5Provider['isGPT5Model']()).toBe(true);
-      expect(prefixedGpt55Provider['isGPT5Model']()).toBe(true);
-      expect(prefixedGpt54MiniProvider['isGPT5Model']()).toBe(true);
-      expect(prefixedGpt54NanoProvider['isGPT5Model']()).toBe(true);
-      expect(prefixedGpt5MiniProvider['isGPT5Model']()).toBe(true);
-      expect(prefixedGpt5NanoProvider['isGPT5Model']()).toBe(true);
-      expect(gpt4Provider['isGPT5Model']()).toBe(false);
-      expect(gpt4oProvider['isGPT5Model']()).toBe(false);
-    });
-
-    it('should identify reasoning models with prefixed names (GitHub Models)', async () => {
-      // Prefixed reasoning models
-      const prefixedO1Provider = new OpenAiChatCompletionProvider('openai/o1-mini');
-      const prefixedO3Provider = new OpenAiChatCompletionProvider('openai/o3-mini');
-      const prefixedO4Provider = new OpenAiChatCompletionProvider('openai/o4-mini');
-      const prefixedGpt5Provider = new OpenAiChatCompletionProvider('openai/gpt-5');
-      const prefixedGpt55Provider = new OpenAiChatCompletionProvider('openai/gpt-5.5');
-      const prefixedGpt54MiniProvider = new OpenAiChatCompletionProvider('openai/gpt-5.4-mini');
-      const prefixedGpt54NanoProvider = new OpenAiChatCompletionProvider('openai/gpt-5.4-nano');
-      const prefixedGpt5MiniProvider = new OpenAiChatCompletionProvider('openai/gpt-5-mini');
-
-      // Non-reasoning prefixed models
-      const prefixedGpt4oProvider = new OpenAiChatCompletionProvider('openai/gpt-4o');
-
-      expect(prefixedO1Provider['isReasoningModel']()).toBe(true);
-      expect(prefixedO3Provider['isReasoningModel']()).toBe(true);
-      expect(prefixedO4Provider['isReasoningModel']()).toBe(true);
-      expect(prefixedGpt5Provider['isReasoningModel']()).toBe(true);
-      expect(prefixedGpt55Provider['isReasoningModel']()).toBe(true);
-      expect(prefixedGpt54MiniProvider['isReasoningModel']()).toBe(true);
-      expect(prefixedGpt54NanoProvider['isReasoningModel']()).toBe(true);
-      expect(prefixedGpt5MiniProvider['isReasoningModel']()).toBe(true);
-      expect(prefixedGpt4oProvider['isReasoningModel']()).toBe(false);
-    });
-
-    it('should handle temperature support correctly', async () => {
-      const regularProvider = new OpenAiChatCompletionProvider('gpt-4');
-      const o1Provider = new OpenAiChatCompletionProvider('o1-mini');
-      const o3Provider = new OpenAiChatCompletionProvider('o3-mini');
-      const o1PreviewProvider = new OpenAiChatCompletionProvider('o1-preview');
-      const o4MiniProvider = new OpenAiChatCompletionProvider('o4-mini');
-      const gpt41Provider = new OpenAiChatCompletionProvider('gpt-4.1');
-      const gpt54MiniProvider = new OpenAiChatCompletionProvider('gpt-5.4-mini');
-      const gpt54NanoProvider = new OpenAiChatCompletionProvider('gpt-5.4-nano');
-
-      expect(regularProvider['supportsTemperature']()).toBe(true);
-      expect(o1Provider['supportsTemperature']()).toBe(false);
-      expect(o3Provider['supportsTemperature']()).toBe(false);
-      expect(o1PreviewProvider['supportsTemperature']()).toBe(false);
-      expect(o4MiniProvider['supportsTemperature']()).toBe(false);
-      expect(gpt41Provider['supportsTemperature']()).toBe(true);
-      expect(gpt54MiniProvider['supportsTemperature']()).toBe(false);
-      expect(gpt54NanoProvider['supportsTemperature']()).toBe(false);
-    });
-
-    it('should respect temperature settings based on model type', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      // Test regular model with temperature
-      const regularProvider = new OpenAiChatCompletionProvider('gpt-4', {
-        config: { temperature: 0.7 },
-      });
-      await regularProvider.callApi('Test prompt');
-      const regularCall = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const regularBody = JSON.parse(regularCall[1].body);
-      expect(regularBody.temperature).toBe(0.7);
-
-      // Test O1 model (should omit temperature)
-      mockFetchWithCache.mockClear();
-      const o1Provider = new OpenAiChatCompletionProvider('o1-mini', {
-        config: { temperature: 0.7 },
-      });
-      await o1Provider.callApi('Test prompt');
-      const o1Call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const o1Body = JSON.parse(o1Call[1].body);
-      expect(o1Body.temperature).toBeUndefined();
-    });
-
-    it('should correctly send temperature: 0 in the request body', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      // Test that temperature: 0 is correctly sent (not filtered out by falsy check)
-      const provider = new OpenAiChatCompletionProvider('gpt-4', {
-        config: { temperature: 0 },
-      });
-      await provider.callApi('Test prompt');
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-
-      // temperature: 0 should be present in the request body
-      expect(body.temperature).toBe(0);
-      expect('temperature' in body).toBe(true);
-    });
-
-    it('should correctly send max_tokens: 0 in the request body when explicitly set', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      // Test that max_tokens: 0 is correctly sent (not filtered out by falsy check)
-      // Note: While max_tokens: 0 is impractical, it should still be sent if explicitly configured
-      const provider = new OpenAiChatCompletionProvider('gpt-4', {
-        config: { max_tokens: 0 },
-      });
-      await provider.callApi('Test prompt');
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-
-      // max_tokens: 0 should be present in the request body
-      expect(body.max_tokens).toBe(0);
-      expect('max_tokens' in body).toBe(true);
-    });
-
-    it('should handle max tokens settings based on model type', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      // Test regular model with max_tokens
-      const regularProvider = new OpenAiChatCompletionProvider('gpt-4', {
-        config: { max_tokens: 100 },
-      });
-      await regularProvider.callApi('Test prompt');
-      const regularCall = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const regularBody = JSON.parse(regularCall[1].body);
-      expect(regularBody.max_tokens).toBe(100);
-      expect(regularBody.max_completion_tokens).toBeUndefined();
-
-      // Test O1 model with max_completion_tokens
-      mockFetchWithCache.mockClear();
-      const o1Provider = new OpenAiChatCompletionProvider('o1-mini', {
-        config: { max_completion_tokens: 200 },
-      });
-      await o1Provider.callApi('Test prompt');
-      const o1Call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const o1Body = JSON.parse(o1Call[1].body);
-      expect(o1Body.max_tokens).toBeUndefined();
-      expect(o1Body.max_completion_tokens).toBe(200);
-
-      // Test GPT-5 model should not include max_tokens
-      mockFetchWithCache.mockClear();
-      const gpt5Provider = new OpenAiChatCompletionProvider('gpt-5', {
-        config: { max_tokens: 300 },
-      });
-      await gpt5Provider.callApi('Test prompt');
-      const gpt5Call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const gpt5Body = JSON.parse(gpt5Call[1].body);
-      expect(gpt5Body.max_tokens).toBeUndefined();
-      expect(gpt5Body.max_completion_tokens).toBeUndefined();
-
-      // Test prefixed GPT-5 model (GitHub Models) should not include max_tokens
-      mockFetchWithCache.mockClear();
-      const prefixedGpt5Provider = new OpenAiChatCompletionProvider('openai/gpt-5-mini', {
-        config: { max_tokens: 400 },
-      });
-      await prefixedGpt5Provider.callApi('Test prompt');
-      const prefixedGpt5Call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const prefixedGpt5Body = JSON.parse(prefixedGpt5Call[1].body);
-      expect(prefixedGpt5Body.max_tokens).toBeUndefined();
-      expect(prefixedGpt5Body.max_completion_tokens).toBeUndefined();
-    });
-
-    it('should strip max_tokens from passthrough for GPT-5 models', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-5.4-mini', {
-        config: {
-          passthrough: { max_tokens: 16000 },
-        },
-      });
-      await provider.callApi('Test prompt');
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-      expect(body.max_tokens).toBeUndefined();
-    });
-
-    it('should strip max_tokens from passthrough for reasoning models', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('o3', {
-        config: {
-          passthrough: { max_tokens: 8000 },
-        },
-      });
-      await provider.callApi('Test prompt');
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-      expect(body.max_tokens).toBeUndefined();
-    });
-
-    it('should preserve max_tokens in passthrough for regular models', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o', {
-        config: {
-          passthrough: { max_tokens: 2000 },
-        },
-      });
-      await provider.callApi('Test prompt');
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const body = JSON.parse(call[1].body);
-      expect(body.max_tokens).toBe(2000);
-    });
-
-    it('should forward prompt cache options', async () => {
-      const provider = new OpenAiChatCompletionProvider('gpt-4o', {
-        config: {
-          prompt_cache_key: 'shared-prefix',
-          prompt_cache_retention: 'in_memory',
-        },
-      });
-
-      const { body } = await provider.getOpenAiBody('Test prompt');
-
-      expect(body.prompt_cache_key).toBe('shared-prefix');
-      expect(body.prompt_cache_retention).toBe('in_memory');
-    });
-
-    it('should not share config between provider instances', () => {
-      const sharedConfig = {
-        max_tokens: 16000,
-        temperature: 0,
-        response_format: { type: 'json_object' as const },
-      };
-
-      const providerA = new OpenAiChatCompletionProvider('gpt-4.1-mini', {
-        config: sharedConfig,
-      });
-      const providerB = new OpenAiChatCompletionProvider('gpt-5.4-mini', {
-        config: sharedConfig,
-      });
-
-      // Configs should be independent
-      expect(providerA.config).not.toBe(sharedConfig);
-      expect(providerB.config).not.toBe(sharedConfig);
-      expect(providerA.config).not.toBe(providerB.config);
-      expect(providerA.config.max_tokens).toBe(16000);
-      expect(providerB.config.max_tokens).toBe(16000);
-
-      // Mutating one should not affect the other
-      (providerA.config as any).max_tokens = 999;
-      expect(providerB.config.max_tokens).toBe(16000);
-
-      // Original object should not be mutated
-      expect(sharedConfig.max_tokens).toBe(16000);
-    });
-
-    it('should handle reasoning_effort for reasoning models', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      // Test O1 model with reasoning_effort
-      const o1Provider = new OpenAiChatCompletionProvider('o1-mini', {
-        config: { reasoning_effort: 'high' } as any,
-      });
-      await o1Provider.callApi('Test prompt');
-      const o1Call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const o1Body = JSON.parse(o1Call[1].body);
-      expect(o1Body.reasoning_effort).toBe('high');
-
-      // Test regular model (should not include reasoning_effort)
-      mockFetchWithCache.mockClear();
-      const regularProvider = new OpenAiChatCompletionProvider('gpt-4', {
-        config: { reasoning_effort: 'high' } as any,
-      });
-      await regularProvider.callApi('Test prompt');
-      const regularCall = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const regularBody = JSON.parse(regularCall[1].body);
-      expect(regularBody.reasoning_effort).toBeUndefined();
-    });
-
-    it('should handle o4-mini with reasoning_effort and service_tier', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test response' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      // Test O4-mini model with reasoning_effort
-      const o4Provider = new OpenAiChatCompletionProvider('o4-mini', {
-        config: {
-          reasoning_effort: 'medium',
-          service_tier: 'premium',
-        } as any,
-      });
-
-      const { body: o4Body } = await o4Provider.getOpenAiBody('Test prompt');
-      expect(o4Body.reasoning_effort).toBe('medium');
-      expect(o4Body.service_tier).toBe('premium');
-    });
-
-    it('should handle user, metadata, and store parameters', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test response' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o', {
-        config: {
-          user: 'user-123',
-          metadata: {
-            project: 'test-project',
-            version: '1.0.0',
-          },
-          store: true,
-        } as any,
-      });
-
-      const { body } = await provider.getOpenAiBody('Test prompt');
-      expect(body.user).toBe('user-123');
-      expect(body.metadata).toEqual({
-        project: 'test-project',
-        version: '1.0.0',
-      });
-      expect(body.store).toBe(true);
-    });
-
-    it('should handle enhanced reasoning interface for o-series models', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test response' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const o1Provider = new OpenAiChatCompletionProvider('o1-mini', {
-        config: {
-          reasoning: {
-            effort: 'high',
-            summary: 'detailed',
-          },
-        } as any,
-      });
-
-      const { body } = await o1Provider.getOpenAiBody('Test prompt');
-      expect(body.reasoning).toEqual({
-        effort: 'high',
-        summary: 'detailed',
-      });
-    });
-
-    it('should handle audio responses correctly', async () => {
-      const mockAudioResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                audio: {
-                  id: 'audio-id-123',
-                  expires_at: '2023-12-31T23:59:59Z',
-                  data: 'base64audiodata',
-                  transcript: 'This is the audio transcript',
-                  format: 'mp3',
-                },
-              },
-            },
-          ],
-          usage: { total_tokens: 15, prompt_tokens: 10, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockAudioResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi('Generate audio response');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('This is the audio transcript');
-      expect(result.audio).toEqual({
-        id: 'audio-id-123',
-        expiresAt: '2023-12-31T23:59:59Z',
-        data: 'base64audiodata',
-        transcript: 'This is the audio transcript',
-        format: 'mp3',
-      });
-      expect(result.tokenUsage).toEqual({ total: 15, prompt: 10, completion: 5, numRequests: 1 });
-    });
-
-    it('should handle audio responses without transcript', async () => {
-      const mockAudioResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                audio: {
-                  id: 'audio-id-456',
-                  expires_at: '2023-12-31T23:59:59Z',
-                  data: 'base64audiodata',
-                  format: 'wav',
-                },
-              },
-            },
-          ],
-          usage: { total_tokens: 12, prompt_tokens: 8, completion_tokens: 4 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockAudioResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi('Generate audio without transcript');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe(''); // Empty string when no transcript
-      expect(result.audio).toEqual({
-        id: 'audio-id-456',
-        expiresAt: '2023-12-31T23:59:59Z',
-        data: 'base64audiodata',
-        transcript: undefined,
-        format: 'wav',
-      });
-      expect(result.tokenUsage).toEqual({ total: 12, prompt: 8, completion: 4, numRequests: 1 });
-    });
-
-    it('should use default wav format when not specified', async () => {
-      const mockAudioResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                audio: {
-                  id: 'audio-id-789',
-                  expires_at: '2023-12-31T23:59:59Z',
-                  data: 'base64audiodata',
-                  transcript: 'Audio without format specified',
-                },
-              },
-            },
-          ],
-          usage: { total_tokens: 18, prompt_tokens: 12, completion_tokens: 6 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockAudioResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi('Generate audio without format');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('Audio without format specified');
-      expect(result.audio).toEqual({
-        id: 'audio-id-789',
-        expiresAt: '2023-12-31T23:59:59Z',
-        data: 'base64audiodata',
-        transcript: 'Audio without format specified',
-        format: 'wav', // Default format
-      });
-      expect(result.tokenUsage).toEqual({ total: 18, prompt: 12, completion: 6, numRequests: 1 });
-    });
-
-    it('should handle cached audio responses correctly', async () => {
-      const mockAudioResponse = {
-        data: {
-          choices: [
-            {
-              message: {
-                audio: {
-                  id: 'audio-id-cached',
-                  expires_at: '2023-12-31T23:59:59Z',
-                  data: 'base64audiodatacached',
-                  transcript: 'This is a cached audio response',
-                  format: 'mp3',
-                },
-              },
-            },
-          ],
-          usage: { total_tokens: 20, prompt_tokens: 15, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockAudioResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi('Generate cached audio');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(result.output).toBe('This is a cached audio response');
-      expect(result.audio).toEqual({
-        id: 'audio-id-cached',
-        expiresAt: '2023-12-31T23:59:59Z',
-        data: 'base64audiodatacached',
-        transcript: 'This is a cached audio response',
-        format: 'mp3',
-      });
-      expect(result.cached).toBe(false);
-
-      // Now test with cached response
-      const cachedResponse = {
-        ...mockAudioResponse,
-        cached: true,
-      };
-      mockFetchWithCache.mockResolvedValue(cachedResponse);
-
-      const cachedResult = await provider.callApi('Generate cached audio');
-
-      expect(mockFetchWithCache).toHaveBeenCalledTimes(2);
-      expect(cachedResult.output).toBe('This is a cached audio response');
-      expect(cachedResult.audio).toEqual({
-        id: 'audio-id-cached',
-        expiresAt: '2023-12-31T23:59:59Z',
-        data: 'base64audiodatacached',
-        transcript: 'This is a cached audio response',
-        format: 'mp3',
-      });
-      expect(cachedResult.cached).toBe(true);
-      // Cached responses don't count as new requests, so numRequests is not included
-      expect(cachedResult.tokenUsage).toEqual({ total: 20, cached: 20 });
-    });
-
-    it('should properly handle audio requested with response_format option', async () => {
-      // Setup provider with response_format that specifies audio
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-        config: {
-          response_format: { type: 'audio' } as any,
-        },
-      });
-
-      // Mock a non-audio response (model doesn't support audio format)
-      const mockTextResponse = {
-        data: {
-          choices: [{ message: { content: 'Model responded with text instead of audio' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockTextResponse);
-
-      // Call the API with audio format requested
-      const result = await provider.callApi('Generate audio please');
-
-      // Verify request sent with audio format
-      const call = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
-      const requestBody = JSON.parse(call[1].body);
-      expect(requestBody.response_format).toEqual({ type: 'audio' });
-
-      // Verify result handled gracefully
-      expect(result.output).toBe('Model responded with text instead of audio');
-      expect(result.audio).toBeUndefined(); // No audio returned
-      expect(result.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5, numRequests: 1 });
-    });
-
-    it('should surface a normalised finishReason', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: { content: 'done' },
-              finish_reason: 'function_call', // This should be normalized to 'tool_calls'
-            },
-          ],
-          usage: { total_tokens: 3, prompt_tokens: 1, completion_tokens: 2 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi('hi');
-
-      expect(result.finishReason).toBe('tool_calls'); // confirms adapter ran the normaliser
-    });
-
-    it('should handle case normalization in finishReason', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: { content: 'done' },
-              finish_reason: 'LENGTH', // Uppercase should be normalized to lowercase
-            },
-          ],
-          usage: { total_tokens: 3, prompt_tokens: 1, completion_tokens: 2 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi('hi');
-
-      expect(result.finishReason).toBe('length'); // normalized to lowercase
-    });
-
-    it('should exclude finishReason when normalization returns undefined', async () => {
-      const mockResponse = {
-        data: {
-          choices: [
-            {
-              message: { content: 'done' },
-              finish_reason: '', // Empty string should be excluded
-            },
-          ],
-          usage: { total_tokens: 3, prompt_tokens: 1, completion_tokens: 2 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      const result = await provider.callApi('hi');
-
-      expect(result.finishReason).toBeUndefined(); // Should be excluded when empty
-    });
-
-    it('should use generic error message with fallback when apiKeyEnvar is undefined', async () => {
-      // Clear any existing API key environment variables
-      const originalEnv = process.env.OPENAI_API_KEY;
-      mockProcessEnv({ OPENAI_API_KEY: undefined });
-
       try {
-        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-
-        await expect(provider.callApi('Test prompt')).rejects.toThrow(
-          getOpenAiMissingApiKeyMessage(),
+        const result = await provider.callApi('Weather?');
+        expect((await request().json()).tools).toContainEqual(
+          expect.objectContaining({ function: expect.objectContaining({ name: 'lookup' }) }),
         );
-      } finally {
-        // Restore original environment
-        if (originalEnv) {
-          mockProcessEnv({ OPENAI_API_KEY: originalEnv });
-        }
-      }
-    });
-
-    it('should use custom apiKeyEnvar in error message when provided', async () => {
-      // Clear any existing API key environment variables
-      const originalEnv = process.env.OPENAI_API_KEY;
-      const originalCustomEnv = process.env.CUSTOM_API_KEY;
-      mockProcessEnv({ OPENAI_API_KEY: undefined });
-      mockProcessEnv({ CUSTOM_API_KEY: undefined });
-
-      try {
-        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-          config: { apiKeyEnvar: 'CUSTOM_API_KEY' },
-        });
-
-        await expect(provider.callApi('Test prompt')).rejects.toThrow(
-          getOpenAiMissingApiKeyMessage('CUSTOM_API_KEY'),
-        );
-      } finally {
-        // Restore original environment
-        if (originalEnv) {
-          mockProcessEnv({ OPENAI_API_KEY: originalEnv });
-        }
-        if (originalCustomEnv) {
-          mockProcessEnv({ CUSTOM_API_KEY: originalCustomEnv });
-        }
-      }
-    });
-
-    it('should demonstrate improved logging for inherited classes', async () => {
-      // Create a mock class that extends OpenAiChatCompletionProvider
-      class CustomProvider extends OpenAiChatCompletionProvider {
-        constructor(modelName: string) {
-          super(modelName, {
-            config: {
-              apiKeyEnvar: 'CUSTOM_PROVIDER_API_KEY',
-              apiBaseUrl: 'https://custom-api.example.com/v1',
-            },
+        expect(lookup).not.toHaveBeenCalled();
+        expect(mcpLookup).not.toHaveBeenCalled();
+        expect(result.metadata?.toolCalls).toBeUndefined();
+        expect(result.error).toBeUndefined();
+        expect(result.finishReason).toBe(finish_reason);
+        expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
+        if (finish_reason === 'length') {
+          expect(result.output).toEqual(partial);
+          expect(result.isRefusal).toBeUndefined();
+          expect(result.cost).toBeCloseTo(1.4, 10);
+          expect(result).toMatchObject({
+            cached: false,
+            logProbs: [-0.5],
+            metadata: { http: { status: 200 } },
           });
-        }
-
-        getApiUrlDefault(): string {
-          return 'https://custom-api.example.com/v1';
-        }
-      }
-
-      // Clear environment variables
-      const originalEnv = process.env.OPENAI_API_KEY;
-      const originalCustomEnv = process.env.CUSTOM_PROVIDER_API_KEY;
-      mockProcessEnv({ OPENAI_API_KEY: undefined });
-      mockProcessEnv({ CUSTOM_PROVIDER_API_KEY: undefined });
-
-      try {
-        const provider = new CustomProvider('custom-model');
-
-        // Should show generic error message with custom API key variable
-        await expect(provider.callApi('Test prompt')).rejects.toThrow(
-          getOpenAiMissingApiKeyMessage('CUSTOM_PROVIDER_API_KEY'),
-        );
-
-        // Should log generic message for unknown model
-        expect(mockLogger.debug).toHaveBeenCalledWith('Using unknown chat model: custom-model');
-      } finally {
-        // Restore original environment
-        if (originalEnv) {
-          mockProcessEnv({ OPENAI_API_KEY: originalEnv });
-        }
-        if (originalCustomEnv) {
-          mockProcessEnv({ CUSTOM_PROVIDER_API_KEY: originalCustomEnv });
-        }
-      }
-    });
-
-    it('should work well with third-party providers that inherit from OpenAiChatCompletionProvider', async () => {
-      // Example similar to what providers like Anthropic or DeepSeek might do
-      class DeepSeekProvider extends OpenAiChatCompletionProvider {
-        constructor(modelName: string) {
-          super(modelName, {
-            config: {
-              apiKeyEnvar: 'DEEPSEEK_API_KEY',
-              apiBaseUrl: 'https://api.deepseek.com/v1',
-            },
-          });
-        }
-
-        getApiUrlDefault(): string {
-          return 'https://api.deepseek.com/v1';
-        }
-      }
-
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'DeepSeek response' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new DeepSeekProvider('deepseek-chat');
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.output).toBe('DeepSeek response');
-    });
-
-    it('should log generic API call message using getApiUrl', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      await provider.callApi('Test prompt');
-    });
-
-    it('should log generic completions API response message', async () => {
-      const mockResponse = {
-        data: {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      mockFetchWithCache.mockResolvedValue(mockResponse);
-
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      await provider.callApi('Test prompt');
-    });
-
-    it('should log generic message for unknown chat models', async () => {
-      new OpenAiChatCompletionProvider('unknown-model');
-
-      expect(mockLogger.debug).toHaveBeenCalledWith('Using unknown chat model: unknown-model');
-    });
-
-    it('should not log unknown model message for known OpenAI models', async () => {
-      new OpenAiChatCompletionProvider('gpt-4o-mini');
-
-      expect(mockLogger.debug).not.toHaveBeenCalledWith(expect.stringContaining('unknown'));
-    });
-
-    it('should support legacy model IDs', async () => {
-      // Test legacy GPT-4 models
-      const gpt4LegacyProvider = new OpenAiChatCompletionProvider('gpt-4-0314');
-      expect(gpt4LegacyProvider.modelName).toBe('gpt-4-0314');
-
-      const gpt4_32kProvider = new OpenAiChatCompletionProvider('gpt-4-32k-0314');
-      expect(gpt4_32kProvider.modelName).toBe('gpt-4-32k-0314');
-
-      const gpt4VisionProvider = new OpenAiChatCompletionProvider('gpt-4-vision-preview');
-      expect(gpt4VisionProvider.modelName).toBe('gpt-4-vision-preview');
-
-      // Test legacy GPT-3.5 models
-      const gpt35LegacyProvider = new OpenAiChatCompletionProvider('gpt-3.5-turbo-0301');
-      expect(gpt35LegacyProvider.modelName).toBe('gpt-3.5-turbo-0301');
-
-      const gpt35_16kProvider = new OpenAiChatCompletionProvider('gpt-3.5-turbo-16k');
-      expect(gpt35_16kProvider.modelName).toBe('gpt-3.5-turbo-16k');
-
-      // Test latest audio model
-      const audioModelProvider = new OpenAiChatCompletionProvider(
-        'gpt-4o-audio-preview-2025-06-03',
-      );
-      expect(audioModelProvider.modelName).toBe('gpt-4o-audio-preview-2025-06-03');
-    });
-
-    it('should work with apiKeyRequired: false and API key from environment', () => {
-      const originalEnv = process.env.CUSTOM_LOCAL_API_KEY;
-      mockProcessEnv({ CUSTOM_LOCAL_API_KEY: 'test-local-key' });
-
-      try {
-        const provider = new OpenAiChatCompletionProvider('local-model', {
-          config: {
-            apiKeyRequired: false,
-            apiKeyEnvar: 'CUSTOM_LOCAL_API_KEY',
-            apiBaseUrl: 'http://localhost:8080/v1',
-          },
-        });
-
-        // Provider should pick up API key from environment
-        expect(provider.getApiKey()).toBe('test-local-key');
-
-        // Provider should not require API key
-        expect(provider.requiresApiKey()).toBe(false);
-      } finally {
-        if (originalEnv === undefined) {
-          mockProcessEnv({ CUSTOM_LOCAL_API_KEY: undefined });
         } else {
-          mockProcessEnv({ CUSTOM_LOCAL_API_KEY: originalEnv });
+          expect(result.isRefusal).toBe(true);
+          expect(result.output).toBe(partial.content);
         }
-      }
-    });
-
-    it('should work with apiKeyRequired: false and no API key', async () => {
-      // Ensure no API key is set in the environment
-      const originalCustomEnv = process.env.CUSTOM_LOCAL_API_KEY;
-      const originalOpenAIEnv = process.env.OPENAI_API_KEY;
-      mockProcessEnv({ CUSTOM_LOCAL_API_KEY: undefined });
-      mockProcessEnv({ OPENAI_API_KEY: undefined });
-
-      try {
-        const provider = new OpenAiChatCompletionProvider('local-model', {
-          config: {
-            apiKeyRequired: false,
-            apiKeyEnvar: 'CUSTOM_LOCAL_API_KEY',
-            apiBaseUrl: 'http://localhost:8080/v1',
-          },
-        });
-
-        // Provider should not have an API key
-        expect(provider.getApiKey()).toBeFalsy();
-
-        // Provider should not require API key
-        expect(provider.requiresApiKey()).toBe(false);
-
-        // Mock successful API response
-        const mockResponse = {
-          data: {
-            choices: [{ message: { content: 'Response without auth' } }],
-            usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-          },
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-        };
-        mockFetchWithCache.mockResolvedValue(mockResponse);
-
-        // Call the API
-        const result = await provider.callApi(
-          JSON.stringify([{ role: 'user', content: 'Test prompt' }]),
-        );
-
-        // Verify the call succeeded
-        expect(result.output).toBe('Response without auth');
-        expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-
-        // Verify that the Authorization header was NOT included (should not be "Bearer undefined")
-        const callArgs = mockFetchWithCache.mock.calls[0];
-        const headers = callArgs[1]?.headers as Record<string, string>;
-        expect(headers.Authorization).toBeUndefined();
       } finally {
-        if (originalCustomEnv !== undefined) {
-          mockProcessEnv({ CUSTOM_LOCAL_API_KEY: originalCustomEnv });
-        }
-        if (originalOpenAIEnv !== undefined) {
-          mockProcessEnv({ OPENAI_API_KEY: originalOpenAIEnv });
-        }
+        await provider.cleanup();
       }
+    },
+  );
+
+  it.each([
+    ['legacy', 'function_call'],
+    ['tools', 'tool_calls'],
+    ['legacy', 'stop'],
+    ['tools', 'stop'],
+    ['legacy', undefined],
+    ['tools', undefined],
+  ] as const)('dispatches the complete %s call after %s', async (format, finish_reason) => {
+    const complete = { ...message(format, completeArgs), content: null };
+    reply({ choices: [{ message: complete, finish_reason }], usage });
+    const lookup = vi.fn(async (args: string) => 'Weather in ' + JSON.parse(args).location);
+    const result = await chat({ functionToolCallbacks: { lookup } }).callApi('Weather?');
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(completeArgs);
+    expect(result.output).toBe('Weather in New York');
+    expect(result.tokenUsage).toEqual(freshUsage);
+  });
+
+  it.each([undefined, '', null])('returns unhandled calls for content %j', async (content) => {
+    const tool_calls = [toolCall()];
+    reply(answer({ tool_calls, content }));
+    expect((await chat().callApi('Ready?')).output).toEqual(tool_calls);
+  });
+
+  it('retries a missing named callback and reuses it alongside inline callbacks in order', async (test) => {
+    const base = createTempDir();
+    test.onTestFinished(() => removeTempDir(base));
+    const file = path.join(base, 'read.cjs');
+    const provider = chat({
+      functionToolCallbacks: {
+        inline: async (args: string) => 'inline ' + JSON.parse(args).path,
+        read: 'file://read.cjs:readFile',
+      },
     });
+    const calls = [toolCall('inline'), toolCall('read', '{"path":"invoice"}', 'call-2')];
+    const run = (tool_calls = calls) => {
+      reply(answer({ tool_calls }));
+      return cliState.withBasePath(base, () => provider.callApi('Ready?'));
+    };
+    expect((await run()).output).toEqual(calls);
+    writeFileSync(
+      file,
+      `module.exports = {
+        get readFile() {
+          let count = 0;
+          return (args) => ++count + ' ' + JSON.parse(args).path;
+        }
+      };`,
+    );
+    const result = await run();
+    expect(result).toMatchObject({ output: 'inline report\n1 invoice', tokenUsage: freshUsage });
+    expect(result.metadata?.toolCalls).toBeUndefined();
+    expect((await run([toolCall()])).output).toBe('2 report');
+  });
+
+  it('blocks traversal to an existing callback before import and loads it inside its base', async (test) => {
+    const base = createTempDir();
+    test.onTestFinished(() => removeTempDir(base));
+    vi.stubEnv('PROMPTFOO_DISABLE_CALLBACK_PATH_GUARD', undefined);
+    test.onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    // Use the temp directory's drive on Windows and a literal drive segment on POSIX.
+    const ref =
+      process.platform === 'win32'
+        ? path.join(base, 'scope2', '..foo', 'callbacks.js')
+        : 'C:/test/scope2/..foo/callbacks.js';
+    const file = path.resolve(base, ref);
+    const sibling = path.dirname(path.dirname(file));
+    const scope = path.join(path.dirname(sibling), 'scope');
+    mkdirSync(path.dirname(file), { recursive: true });
+    mkdirSync(scope);
+    symlinkSync(sibling, path.join(scope, 'linked'), 'junction');
+    writeFileSync(
+      file,
+      `require('node:fs').writeFileSync(__filename + '.loaded', '');
+      module.exports = () => 'Default';
+      module.exports.testFunction = { testFunction: () => 'Read' };`,
+    );
+    const calls = [toolCall()];
+    const run = async (dir: string, ref: string) => {
+      reply(answer({ tool_calls: calls }));
+      const provider = chat({ functionToolCallbacks: { read: 'file://' + ref } });
+      const result = await cliState.withBasePath(dir, () => provider.callApi('Ready?'));
+      return result.output;
+    };
+    const relative = '..foo/callbacks.js';
+    const linked = 'linked/' + relative;
+    const escapes = ['../scope2/' + relative, 'subdir/../../scope2/' + relative, file, linked];
+    try {
+      symlinkSync(file, path.join(scope, 'leaf.js'), 'file');
+      escapes.push('leaf.js');
+    } catch (error) {
+      // Windows may allow directory junctions without granting file symlink privileges.
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') {
+        throw error;
+      }
+    }
+    for (const escape of escapes) {
+      expect(await run(scope, escape)).toEqual(calls);
+      expect(existsSync(file + '.loaded')).toBe(false);
+    }
+    expect(await run(base, ref + ':testFunction')).toBe('Read');
+    expect(await run(sibling, relative)).toBe('Default');
+    expect(await run(sibling, relative + ':missing')).toEqual(calls);
+    vi.stubEnv('PROMPTFOO_DISABLE_CALLBACK_PATH_GUARD', 'true');
+    expect(await run(scope, linked)).toBe('Default');
+    expect(await run(scope, '../scope2/' + relative)).toBe('Default');
+  });
+
+  it('returns the legacy function_call after a callback throws', async () => {
+    const read = vi.fn(() => {
+      throw new Error('Read failed');
+    });
+    const function_call = toolCall().function;
+    reply(answer({ function_call }));
+    const result = await chat({ functionToolCallbacks: { read } }).callApi('Ready?');
+    expect(read).toHaveBeenCalledWith('{"path":"report"}');
+    expect(result.output).toEqual(function_call);
+    expect(result.tokenUsage).toEqual(freshUsage);
   });
 });

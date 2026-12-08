@@ -1,761 +1,499 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
+import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { withCacheEnabled } from '../../src/cache';
+import logger from '../../src/logger';
+import { loadApiProvider } from '../../src/providers';
 import {
   OllamaChatProvider,
   OllamaCompletionProvider,
   OllamaEmbeddingProvider,
 } from '../../src/providers/ollama';
+import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
+import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
+import { installTracerSpy } from './openai/tracing';
 
-import type { CallApiContextParams } from '../../src/types/index';
+const http = mockHttp('OLLAMA_');
+const request = () => http.mock.lastCall![0];
+const model = 'llama3.3:8b';
+const schema = { type: 'object', properties: { capital: { type: 'string' } } };
 
-vi.mock('../../src/cache');
+function reply(data: unknown, options?: ResponseInit) {
+  http.mockResolvedValueOnce(
+    typeof data === 'string' ? new Response(data, options) : Response.json(data, options),
+  );
+}
 
-describe('OllamaCompletionProvider', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
+function stream(...chunks: object[]) {
+  reply(chunks.map((chunk) => JSON.stringify(chunk)).join('\n') + '\n', {
+    headers: { 'content-type': 'application/x-ndjson' },
   });
+}
 
-  it('should construct with model name and options', () => {
-    const provider = new OllamaCompletionProvider('llama3.3', {
-      id: 'custom-id',
-      config: { temperature: 0.7 },
-    });
-    expect(provider.modelName).toBe('llama3.3');
-    expect(provider.config.temperature).toBe(0.7);
-    expect(provider.id()).toBe('custom-id');
-  });
+aroundEach((run) => withFetchRetryContext(0, () => withCompletedCache(run)));
+afterEach(() => vi.restoreAllMocks());
 
-  it('should call API and return response', async () => {
-    const mockResponse = {
-      data: '{"response":"test response","done":true}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
+const host = 'https://ollama.example';
+const proxy = host + '/proxy';
+it.each([
+  [host, host],
+  [host + '/', host],
+  [proxy, proxy],
+  [proxy + '/', proxy],
+  [proxy + '///', proxy],
+])('addresses the three Ollama APIs under %s', async (base, expected) => {
+  const options = { env: { OLLAMA_BASE_URL: base } };
+  stream({ response: 'completion', done: true });
+  expect((await new OllamaCompletionProvider(model, options).callApi('hi')).output).toBe(
+    'completion',
+  );
+  stream({ message: { content: 'chat' }, done: true });
+  expect((await new OllamaChatProvider(model, options).callApi('hi')).output).toBe('chat');
+  reply({ embeddings: [[0.5]] });
+  expect(
+    (await new OllamaEmbeddingProvider(model, options).callEmbeddingApi('hi')).embedding,
+  ).toEqual([0.5]);
+  expect(http.mock.calls.map(([request]) => request.url)).toEqual([
+    expected + '/api/generate',
+    expected + '/api/chat',
+    expected + '/api/embed',
+  ]);
+});
 
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaCompletionProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response',
-    });
-  });
-
-  it('should handle multiple response chunks', async () => {
-    const mockResponse = {
-      data: '{"response":"test response","done":false}\n{"response":" more","done":true}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaCompletionProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response more',
-    });
-  });
-
-  it('should handle API errors', async () => {
-    vi.mocked(fetchWithCache).mockRejectedValue(new Error('API error'));
-
-    const provider = new OllamaCompletionProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result.error).toContain('API call error: Error: API error');
-  });
-
-  it('should handle API response with error field', async () => {
-    const mockResponse = {
-      data: { error: 'some error occurred' },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaCompletionProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result.error).toBe('Ollama error: some error occurred');
-  });
-
-  it('should handle invalid JSON response', async () => {
-    const mockResponse = {
-      data: 'invalid json',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaCompletionProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result.error).toContain('Ollama API response error:');
-  });
-
-  it('should use default id when not provided', () => {
-    const provider = new OllamaCompletionProvider('llama3.3');
-    expect(provider.id()).toBe('ollama:completion:llama3.3');
-  });
-
-  it('should handle toString method', () => {
-    const provider = new OllamaCompletionProvider('llama3.3');
-    expect(provider.toString()).toBe('[Ollama Completion Provider llama3.3]');
-  });
-
-  it('should extract token usage from response', async () => {
-    const mockResponse = {
-      data: '{"response":"test response","done":false,"prompt_eval_count":26}\n{"response":" more","done":true,"prompt_eval_count":26,"eval_count":259}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaCompletionProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response more',
-      tokenUsage: {
-        prompt: 26,
-        completion: 259,
-        total: 285,
+describe.each([
+  {
+    id: 'ollama:' + model,
+    canonical: 'ollama:completion:' + model,
+    endpoint: 'generate',
+    operation: 'text_completion',
+    cacheRead: 0,
+    Provider: OllamaCompletionProvider,
+    text: (response: unknown, thinking?: unknown) => ({ response, thinking }),
+  },
+  {
+    id: 'ollama:chat:' + model,
+    canonical: 'ollama:chat:' + model,
+    endpoint: 'chat',
+    operation: 'chat',
+    cacheRead: 53,
+    Provider: OllamaChatProvider,
+    text: (content: unknown, thinking?: unknown) => ({ message: { content, thinking } }),
+  },
+])('Ollama /api/$endpoint', ({ id, canonical, endpoint, operation, cacheRead, Provider, text }) => {
+  it('uses terminal usage after mixed frames and distinguishes a KV hit from a replay', async () => {
+    const provider = await loadApiProvider(id);
+    stream(
+      { ...text('test'), done: false, prompt_eval_count: 8 },
+      { ...text({ a: 1 }, [1, 2]), done: false },
+      {
+        ...text(' response', { a: 1 }),
+        done: true,
+        done_reason: 'length',
+        prompt_eval_count: 54,
+        prompt_eval_cached_count: cacheRead,
+        eval_count: 25,
       },
+    );
+    const fresh = await provider.callApi('hi');
+    const usage = {
+      prompt: 54,
+      completion: 25,
+      total: 79,
+      completionDetails: { cacheReadInputTokens: cacheRead },
+    };
+    expect(fresh).toEqual({
+      output: 'test response',
+      finishReason: 'length',
+      cached: false,
+      tokenUsage: { ...usage, numRequests: 1 },
+    });
+    const custom = await loadApiProvider(id, { options: { id: 'custom-id' } });
+    const spans = installTracerSpy();
+    const replay = await custom.callApi('hi', {
+      prompt: { raw: 'hi', label: 'hi' },
+      vars: {},
+      test: { vars: { __testIdx: 99 } },
+      testIdx: 7,
+    });
+    expect(replay).toEqual({
+      output: 'test response',
+      finishReason: 'length',
+      cached: true,
+      tokenUsage: { ...usage, cached: 79, numRequests: 0, incurredTokenUsage: {} },
+    });
+    expect(spans[0].name).toBe(operation + ' llama3.3:8b');
+    expect(spans[0].attributes).toMatchObject({
+      'gen_ai.provider.name': 'ollama',
+      'gen_ai.operation.name': operation,
+      'gen_ai.response.finish_reasons': ['length'],
+      'gen_ai.usage.cache_read.input_tokens': cacheRead,
+      'promptfoo.cache_hit': true,
+      'promptfoo.test.index': 7,
+      'promptfoo.provider.id': 'custom-id',
+      'promptfoo.usage.cached_response_tokens': 79,
+    });
+    expect(http).toHaveBeenCalledOnce();
+    expect(request().url).toBe('http://localhost:11434/api/' + endpoint);
+    const body = await request().json();
+    expect(body.model).toBe('llama3.3:8b');
+    expect(provider.id()).toBe(canonical);
+    expect(body).not.toHaveProperty('think');
+  });
+
+  it('shows accumulated reasoning when the token budget expires before the answer', async () => {
+    stream(
+      { ...text('', 'Let me '), done: false },
+      { ...text('', 'reason.'), done: false },
+      { ...text(''), done: true, done_reason: 'length', eval_count: 32 },
+    );
+    expect(await new Provider('qwen3').callApi('hi')).toEqual({
+      cached: false,
+      output: 'Thinking: Let me reason.',
+      finishReason: 'length',
+      tokenUsage: { prompt: 0, completion: 32, total: 32, numRequests: 1 },
     });
   });
 
-  it('should handle missing token usage gracefully', async () => {
-    const mockResponse = {
-      data: '{"response":"test response","done":true}\n',
+  it('shows thinking by default and can hide it on a replay of the same response', async () => {
+    stream(
+      { ...text('', 'Short.'), done: false },
+      { ...text('Hi!'), done: true, done_reason: 'stop', prompt_eval_count: 26 },
+    );
+    expect(await new Provider('qwen3').callApi('hi')).toEqual({
       cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
+      output: 'Thinking: Short.\n\nHi!',
+      finishReason: 'stop',
+      tokenUsage: { prompt: 26, completion: 0, total: 26, numRequests: 1 },
+    });
 
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
+    const debug = vi.spyOn(logger, 'debug');
+    const config = { showThinking: false, basePath: '/x' };
+    const result = await new Provider('qwen3', { config }).callApi('hi');
+    expect(result).toMatchObject({ output: 'Hi!', cached: true });
+    expect(http).toHaveBeenCalledOnce();
+    expect(debug.mock.calls.map(([msg]) => msg)).not.toContainEqual(
+      expect.stringContaining('Ignoring unsupported config keys'),
+    );
+  });
 
-    const provider = new OllamaCompletionProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
+  it('returns empty text when none of the text fields are readable', async () => {
+    stream({ ...text({ a: 1 }, [1, 2]), done: true });
+    expect(await new Provider('qwen3').callApi('hi')).toEqual({ output: '', cached: false });
+  });
 
-    expect(result).toEqual({
-      output: 'test response',
+  it('reports transport failures', async () => {
+    http.mockRejectedValueOnce(new Error('unreachable'));
+    expect((await new Provider('qwen3').callApi('hi')).error).toContain('unreachable');
+  });
+
+  it('rejects invalid JSON', async () => {
+    reply('invalid json');
+    expect((await new Provider('qwen3').callApi('hi')).error).toContain(
+      'Ollama API response error',
+    );
+  });
+
+  it('recovers on an identical request after an error interrupts an HTTP 200 stream', async () => {
+    const provider = new Provider('qwen3');
+    stream({ ...text('Partial'), done: false }, { error: 'transient failure' });
+    stream({ ...text('recovered'), done: true });
+    expect(await provider.callApi('hi')).toEqual({ error: 'Ollama error: transient failure' });
+    expect(await provider.callApi('hi')).toEqual({ cached: false, output: 'recovered' });
+  });
+
+  it('surfaces the HTTP status and JSON error detail', async () => {
+    reply('{"error":"unknown model"}', { status: 404, statusText: 'Not Found' });
+    expect(await new Provider('qwen3').callApi('hi')).toEqual({
+      error: 'Ollama API error: 404 Not Found: unknown model',
     });
   });
 
-  it('should handle partial token usage (only prompt_eval_count)', async () => {
-    const mockResponse = {
-      data: '{"response":"test response","done":true,"prompt_eval_count":26}\n',
+  it('places thinking, truncation and a schema outside the model options', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    stream(
+      { ...text('{"capital":'), done: false, prompt_eval_count: 8 },
+      { ...text('"Lima"}'), done: true, prompt_eval_count: 26, eval_count: 259 },
+    );
+    const controls = { think: false, truncate: true, format: schema, keep_alive: '5m' };
+    const config = { ...controls, temperature: 0.5 };
+    expect(await new Provider('qwen3', { config }).callApi('hi')).toEqual({
+      output: '{"capital":"Lima"}',
       cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaCompletionProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response',
-      tokenUsage: {
-        prompt: 26,
-        completion: 0,
-        total: 26,
-      },
+      tokenUsage: { prompt: 26, completion: 259, total: 285, numRequests: 1 },
     });
-  });
-
-  it('should handle partial token usage (only eval_count)', async () => {
-    const mockResponse = {
-      data: '{"response":"test response","done":true,"eval_count":259}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaCompletionProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response',
-      tokenUsage: {
-        prompt: 0,
-        completion: 259,
-        total: 259,
-      },
-    });
+    const body = await request().json();
+    expect(body).toMatchObject(controls);
+    expect(body.options).toEqual({ temperature: 0.5 });
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 
-describe('OllamaChatProvider', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
+describe('Ollama completion', () => {
+  it.each([
+    [300, 'Multiple Choices', '', 'Ollama API error: 300 Multiple Choices'],
+    [
+      502,
+      'Bad Gateway',
+      '<html>offline</html>',
+      'Ollama API error: 502 Bad Gateway: <html>offline</html>',
+    ],
+  ] as const)('reports HTTP %i with a non-JSON body', async (status, statusText, data, error) => {
+    reply(data, { status, statusText });
+    const provider = new OllamaCompletionProvider('qwen3');
+    const result = await withCacheEnabled(false, () => provider.callApi('hi'));
+    expect(result.error).toBe(error);
   });
 
-  it('should construct with model name and options', () => {
-    const provider = new OllamaChatProvider('llama3.3', {
-      id: 'custom-id',
-      config: { temperature: 0.7 },
-    });
-    expect(provider.modelName).toBe('llama3.3');
-    expect(provider.config.temperature).toBe(0.7);
-    expect(provider.id()).toBe('custom-id');
-  });
-
-  it('should call chat API and return response', async () => {
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"test response","images":null},"done":true}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
+  it('places generate-only controls alongside the prompt', async () => {
+    stream({ response: 'hi', done: true });
+    const config = {
+      think: true,
+      truncate: false,
+      format: 'json' as const,
+      suffix: 'return result',
+      system: 'Be terse.',
+      template: '{{ .Prompt }}',
+      raw: true,
     };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response',
-    });
+    const provider = await loadApiProvider('ollama:completion:' + model, { options: { config } });
+    await provider.callApi('hi');
+    const body = await request().json();
+    expect(body).toMatchObject({ model, prompt: 'hi', stream: false, ...config });
+    expect(provider.id()).toBe('ollama:completion:llama3.3:8b');
+    expect(body.options ?? {}).toEqual({});
   });
+});
 
-  it('should handle multiple chat response chunks', async () => {
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"test response","images":null},"done":false}\n{"message":{"role":"assistant","content":" more","images":null},"done":true}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response more',
-    });
-  });
-
-  it('should handle chat API errors', async () => {
-    vi.mocked(fetchWithCache).mockRejectedValue(new Error('API error'));
-
-    const provider = new OllamaChatProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result.error).toContain('API call error: Error: API error');
-  });
-
-  it('should handle chat API response with error field', async () => {
-    const mockResponse = {
-      data: { error: 'chat error occurred' },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result.error).toBe('Ollama error: chat error occurred');
-  });
-
-  it('should handle invalid JSON response', async () => {
-    const mockResponse = {
-      data: 'invalid json',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result.error).toContain('Ollama API response error:');
-  });
-
-  it('should use default id when not provided', () => {
-    const provider = new OllamaChatProvider('llama3.3');
-    expect(provider.id()).toBe('ollama:chat:llama3.3');
-  });
-
-  it('should handle toString method', () => {
-    const provider = new OllamaChatProvider('llama3.3');
-    expect(provider.toString()).toBe('[Ollama Chat Provider llama3.3]');
-  });
-
-  it('should handle think configuration when it is not provided', async () => {
-    const provider = new OllamaCompletionProvider('llama3.3');
-    const mockResponse = {
-      data: '',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    expect(vi.mocked(fetchWithCache).mock.calls[0]).toBeDefined();
-    const call = vi.mocked(fetchWithCache).mock.calls[0] as any;
-    expect(JSON.parse(call[1].body).think).toBeFalsy();
-  });
-
-  it('should handle think configuration when it is false', async () => {
-    const provider = new OllamaCompletionProvider('llama3.3', {
+describe('Ollama chat', () => {
+  it('merges passthrough options and preserves top-level passthrough fields', async () => {
+    stream({ message: { content: 'hi' } });
+    const provider = new OllamaChatProvider('qwen3', {
       config: {
-        think: false,
+        temperature: 0.5,
+        num_predict: 64,
+        think: 'max',
+        truncate: false,
+        format: schema,
+        passthrough: { format: 'json', options: { temperature: 0, min_p: 0.1 } },
       },
     });
-    const mockResponse = {
-      data: '',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    expect(vi.mocked(fetchWithCache).mock.calls[0]).toBeDefined();
-    const call = vi.mocked(fetchWithCache).mock.calls[0] as any;
-    expect(JSON.parse(call[1].body).think).toBeFalsy();
+    await provider.callApi('hi');
+    const body = await request().json();
+    expect(body).toMatchObject({ think: 'max', truncate: false, format: 'json' });
+    expect(body.options).toEqual({ temperature: 0, num_predict: 64, min_p: 0.1 });
   });
 
-  it('should handle think configuration when it is true', async () => {
-    const provider = new OllamaCompletionProvider('llama3.3', {
-      config: {
-        think: true,
-      },
-    });
-    const mockResponse = {
-      data: '',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
+  it('forwards current and legacy native options while filtering unknown keys', async () => {
+    stream({ message: { content: 'hi' } });
+    const warn = vi.spyOn(logger, 'warn');
+    const config = {
+      suffix: 'X',
+      system: 'terse',
+      raw: true,
+      think: true,
+      format: 'json' as const,
+      min_p: 0.05,
+      draft_num_predict: 4,
+      mirostat: 2,
+      tfs_z: 1,
+      useNUMA: true,
+      max_tokens: 99,
     };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    expect(vi.mocked(fetchWithCache).mock.calls[0]).toBeDefined();
-    const call = vi.mocked(fetchWithCache).mock.calls[0] as any;
-    expect(JSON.parse(call[1].body).think).toBeTruthy();
+    await new OllamaChatProvider('qwen3', { config }).callApi('hi');
+    const body = await request().json();
+    expect(body).toEqual({
+      model: 'qwen3',
+      messages: [{ role: 'user', content: 'hi' }],
+      think: true,
+      format: 'json',
+      options: { min_p: 0.05, draft_num_predict: 4, mirostat: 2, tfs_z: 1 },
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/chat endpoint does not accept.*suffix/),
+    );
   });
 
-  it('should handle tools configuration', async () => {
-    const provider = new OllamaChatProvider('llama3.3', {
-      config: {
-        tools: [{ name: 'test-tool' }],
-      },
-    });
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"test response","images":null},"done":true}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const context: CallApiContextParams = {
-      prompt: { raw: 'test prompt', label: 'test' },
-      vars: { test: 'value' },
-      debug: true,
-    };
-
-    await provider.callApi('test prompt', context);
-
-    expect(vi.mocked(fetchWithCache).mock.calls[0]).toBeDefined();
-    const call = vi.mocked(fetchWithCache).mock.calls[0] as any;
-    expect(JSON.parse(call[1].body)).toMatchObject({
-      tools: [{ name: 'test-tool' }],
-    });
-    expect(call[4]).toBe(true);
-  });
-
-  it('should handle context bustCache parameter', async () => {
-    const provider = new OllamaChatProvider('llama3.3');
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"test response","images":null},"done":true}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const context: CallApiContextParams = {
-      prompt: { raw: 'test prompt', label: 'test' },
-      vars: {},
-      bustCache: true,
-    };
-
-    await provider.callApi('test prompt', context);
-
-    expect(vi.mocked(fetchWithCache).mock.calls[0]).toBeDefined();
-    const call = vi.mocked(fetchWithCache).mock.calls[0] as any;
-    expect(call[4]).toBe(true);
-  });
-
-  it('should extract token usage from chat response', async () => {
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"test response","images":null},"done":false,"prompt_eval_count":26}\n{"message":{"role":"assistant","content":" more","images":null},"done":true,"prompt_eval_count":26,"eval_count":259}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response more',
-      tokenUsage: {
-        prompt: 26,
-        completion: 259,
-        total: 285,
-      },
-    });
-  });
-
-  it('should handle missing token usage gracefully in chat', async () => {
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"test response","images":null},"done":true}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response',
-    });
-  });
-
-  it('should handle partial token usage in chat (only prompt_eval_count)', async () => {
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"test response","images":null},"done":true,"prompt_eval_count":26}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response',
-      tokenUsage: {
-        prompt: 26,
-        completion: 0,
-        total: 26,
-      },
-    });
-  });
-
-  it('should handle partial token usage in chat (only eval_count)', async () => {
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"test response","images":null},"done":true,"eval_count":259}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3');
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response',
-      tokenUsage: {
-        prompt: 0,
-        completion: 259,
-        total: 259,
-      },
-    });
-  });
-
-  it('should handle tool calls in response', async () => {
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"","images":null,"tool_calls":[{"function":{"name":"get_weather","arguments":"{\\"location\\":\\"Amsterdam\\",\\"unit\\":\\"celsius\\"}"}}]},"done":true}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3', {
-      config: {
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'get_weather',
-              description: 'Get current weather for a location',
-              parameters: {
-                type: 'object',
-                properties: {
-                  location: {
-                    type: 'string',
-                    description: 'City and state, e.g. San Francisco, CA',
-                  },
-                  unit: {
-                    type: 'string',
-                    enum: ['celsius', 'fahrenheit'],
-                  },
-                },
-                required: ['location'],
-              },
-            },
-          },
-        ],
-      },
-    });
-
-    const result = await provider.callApi('What is the weather in Amsterdam?');
-
-    expect(result.output).toEqual([
-      {
-        function: {
-          name: 'get_weather',
-          arguments: '{"location":"Amsterdam","unit":"celsius"}',
-        },
-      },
-    ]);
-  });
-
-  it('should handle tool calls with content in response', async () => {
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"Let me check the weather for you.","images":null,"tool_calls":[{"function":{"name":"get_weather","arguments":"{\\"location\\":\\"Amsterdam\\",\\"unit\\":\\"celsius\\"}"}}]},"done":true}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3', {
-      config: {
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'get_weather',
-              description: 'Get current weather for a location',
-              parameters: {
-                type: 'object',
-                properties: {
-                  location: {
-                    type: 'string',
-                    description: 'City and state, e.g. San Francisco, CA',
-                  },
-                  unit: {
-                    type: 'string',
-                    enum: ['celsius', 'fahrenheit'],
-                  },
-                },
-                required: ['location'],
-              },
-            },
-          },
-        ],
-      },
-    });
-
-    const result = await provider.callApi('What is the weather in Amsterdam?');
-
-    expect(result.output).toEqual({
-      content: 'Let me check the weather for you.',
-      tool_calls: [
+  it.each([
+    { messages: [] },
+    { messages: 42 },
+    { messages: { role: 'user', content: 'hi' } },
+    {
+      messages: [
+        null,
+        'malformed',
+        42,
+        { tool_calls: 'nope' },
+        { tool_calls: [null, { function: null }, { function: { name: 'f' } }] },
+      ],
+    },
+    {
+      messages: [
         {
-          function: {
-            name: 'get_weather',
-            arguments: '{"location":"Amsterdam","unit":"celsius"}',
-          },
+          role: 'assistant',
+          tool_calls: ['[1,2]', 'null', '42', '{oops', '', { city: 'Paris' }].map((args) => ({
+            function: { name: 'f', arguments: args },
+          })),
         },
       ],
-    });
+    },
+  ])('passes unsupported input through for server validation: $messages', async ({ messages }) => {
+    stream({ message: { content: 'hi' } });
+    await new OllamaChatProvider('qwen3').callApi(JSON.stringify(messages));
+    expect((await request().json()).messages).toEqual(messages);
   });
 
-  it('should handle multiple tool calls in response', async () => {
-    const mockResponse = {
-      data: '{"message":{"role":"assistant","content":"","images":null,"tool_calls":[{"function":{"name":"get_weather","arguments":"{\\"location\\":\\"Amsterdam\\",\\"unit\\":\\"celsius\\"}"}},{"function":{"name":"get_weather","arguments":"{\\"location\\":\\"Paris\\",\\"unit\\":\\"celsius\\"}"}}]},"done":true}\n',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaChatProvider('llama3.3', {
-      config: {
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'get_weather',
-              description: 'Get current weather for a location',
-              parameters: {
-                type: 'object',
-                properties: {
-                  location: {
-                    type: 'string',
-                    description: 'City and state, e.g. San Francisco, CA',
-                  },
-                  unit: {
-                    type: 'string',
-                    enum: ['celsius', 'fahrenheit'],
-                  },
-                },
-                required: ['location'],
-              },
-            },
-          },
-        ],
-      },
+  it('collects streamed calls and restores native argument objects on the following turn', async () => {
+    const amsterdam = { function: { name: 'weather', arguments: { city: 'Amsterdam' } } };
+    const paris = { function: { name: 'forecast', arguments: '{"city":"Paris"}' } };
+    stream(
+      { message: { content: 'Checking ', tool_calls: [amsterdam] }, done: false },
+      { message: { content: 'weather.', tool_calls: [paris] }, done: false },
+      { message: { content: '' }, done: true, prompt_eval_count: 10, eval_count: 20 },
+    );
+    const provider = new OllamaChatProvider('qwen3');
+    const user = { role: 'user', content: 'Compare the weather' };
+    const { output, tokenUsage } = await provider.callApi(user.content);
+    expect(tokenUsage).toEqual({ prompt: 10, completion: 20, total: 30, numRequests: 1 });
+    expect(output).toEqual({
+      content: 'Checking weather.',
+      tool_calls: [{ function: { name: 'weather', arguments: '{"city":"Amsterdam"}' } }, paris],
     });
 
-    const result = await provider.callApi('Compare weather in Amsterdam and Paris');
-
-    expect(result.output).toEqual([
+    const tool = { role: 'tool', tool_name: 'forecast', content: 'Rain in Paris.' };
+    // Include an already native call next to the string returned by the model.
+    const history = [
+      user,
+      { role: 'assistant', content: output.content, tool_calls: [amsterdam, output.tool_calls[1]] },
+      tool,
+    ];
+    stream({ message: { content: 'Bring an umbrella.' }, done: true });
+    expect((await provider.callApi(JSON.stringify(history))).output).toBe('Bring an umbrella.');
+    expect((await request().json()).messages).toEqual([
+      user,
       {
-        function: {
-          name: 'get_weather',
-          arguments: '{"location":"Amsterdam","unit":"celsius"}',
-        },
+        role: 'assistant',
+        content: 'Checking weather.',
+        tool_calls: [amsterdam, { function: { name: 'forecast', arguments: { city: 'Paris' } } }],
       },
-      {
-        function: {
-          name: 'get_weather',
-          arguments: '{"location":"Paris","unit":"celsius"}',
-        },
-      },
+      tool,
     ]);
+  });
+
+  it('keeps tool-only output structured with thinking, malformed siblings and absent arguments', async () => {
+    const tools = ['clock', 'date'].map((name) => ({
+      type: 'function',
+      function: { name, parameters: { type: 'object', properties: {} } },
+    }));
+    stream(
+      { message: { thinking: 'Deciding.' }, done: false },
+      { message: { tool_calls: [null, { function: { name: 'clock' } }] }, done: false },
+      { message: { tool_calls: [{ function: { name: 'date', arguments: null } }] }, done: false },
+      { done: true, done_reason: 'stop', prompt_eval_count: 10, eval_count: 20 },
+    );
+    const provider = new OllamaChatProvider('qwen3', { config: { tools } });
+    const result = await provider.callApi('Check the time and date');
+    expect(result.output).toEqual([
+      { function: { name: 'clock', arguments: '{}' } },
+      { function: { name: 'date', arguments: '{}' } },
+    ]);
+    expect(result.finishReason).toBe('stop');
+    expect(result.tokenUsage).toEqual({ prompt: 10, completion: 20, total: 30, numRequests: 1 });
+    const body = await request().json();
+    expect(body.tools).toEqual(tools);
+    expect(body.options).not.toHaveProperty('tools');
+  });
+
+  it('returns plain content when there are no readable tool calls', async () => {
+    stream(
+      { message: { content: 'hel', tool_calls: { a: 1 } } },
+      {
+        message: {
+          content: 'lo',
+          tool_calls: [null, {}, { function: null }, { function: { arguments: {} } }],
+        },
+        done: true,
+      },
+    );
+    expect(await new OllamaChatProvider('qwen3').callApi('hi')).toEqual({
+      output: 'hello',
+      cached: false,
+    });
   });
 });
 
-describe('OllamaEmbeddingProvider', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-  });
-
-  it('should call embeddings API and return response', async () => {
-    const mockResponse = {
-      data: {
-        embedding: [0.1, 0.2, 0.3],
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaEmbeddingProvider('llama3.3');
-    const result = await provider.callEmbeddingApi('test text');
-
-    expect(result).toEqual({
-      embedding: [0.1, 0.2, 0.3],
+describe('Ollama embeddings', () => {
+  it('uses /api/embed with truncation disabled and accounts for fresh and replayed requests', async () => {
+    reply({ embeddings: [[0.1, 0.2]], prompt_eval_count: 4 });
+    const provider = await loadApiProvider('ollama:embeddings:all-minilm:l6');
+    const result = await provider.callEmbeddingApi!('test text');
+    expect(request().url).toBe('http://localhost:11434/api/embed');
+    expect(await request().json()).toMatchObject({
+      model: 'all-minilm:l6',
+      input: 'test text',
+      truncate: false,
     });
-  });
-
-  it('should handle embeddings API errors', async () => {
-    vi.mocked(fetchWithCache).mockRejectedValue(new Error('API error'));
-
-    const provider = new OllamaEmbeddingProvider('llama3.3');
-    const result = await provider.callEmbeddingApi('test text');
-
-    expect(result.error).toBe('API call error: Error: API error');
-  });
-
-  it('should handle missing embedding in response', async () => {
-    const mockResponse = {
-      data: {},
+    expect(result).toEqual({
       cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
+      embedding: [0.1, 0.2],
+      tokenUsage: { prompt: 4, total: 4, numRequests: 1 },
+    });
 
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new OllamaEmbeddingProvider('llama3.3');
-    const result = await provider.callEmbeddingApi('test text');
-
-    expect(result.error).toContain('No embedding found in Ollama embeddings API response');
+    expect(await provider.callEmbeddingApi!('test text')).toEqual({
+      cached: true,
+      embedding: [0.1, 0.2],
+      tokenUsage: { prompt: 4, cached: 4, total: 4, numRequests: 0, incurredTokenUsage: {} },
+    });
+    expect(http).toHaveBeenCalledTimes(1);
   });
 
-  it('should handle invalid JSON response', async () => {
-    const mockResponse = {
-      data: 'invalid json',
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-    };
+  it('sends supported embedding controls and warns about format', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    reply({ embeddings: [[0.1]] });
+    const controls = { truncate: true, dimensions: 128, keep_alive: '5m' };
+    const config = { ...controls, num_ctx: 2048, format: 'json' as const };
+    const provider = await loadApiProvider('ollama:embedding:all-minilm:l6', {
+      options: { config },
+    });
+    await provider.callEmbeddingApi!('hi');
+    expect(await request().json()).toEqual({
+      model: 'all-minilm:l6',
+      input: 'hi',
+      ...controls,
+      options: { num_ctx: 2048 },
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/embedding endpoint does not accept.*format/),
+    );
+  });
 
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
+  it('explains how to fix a context-length error', async () => {
+    reply(
+      { error: 'the input length exceeds the context length' },
+      { status: 400, statusText: 'Bad Request' },
+    );
+    const result = await new OllamaEmbeddingProvider('all-minilm').callEmbeddingApi('hi');
+    expect(result.error).toContain(
+      'Ollama API error: 400 Bad Request: the input length exceeds the context length',
+    );
+    expect(result.error).toContain('num_ctx');
+    expect(result.error).toContain('truncate');
+    expect(result.embedding).toBeUndefined();
+  });
 
-    const provider = new OllamaEmbeddingProvider('llama3.3');
-    const result = await provider.callEmbeddingApi('test text');
+  it('retains a JSON diagnostic without a native error field', async () => {
+    reply({ message: 'invalid token' }, { status: 401, statusText: 'Unauthorized' });
+    const result = await new OllamaEmbeddingProvider('all-minilm').callEmbeddingApi('hi');
+    expect(result.error).toBe('Ollama API error: 401 Unauthorized: {"message":"invalid token"}');
+  });
 
-    expect(result.error).toContain('API response error:');
+  it('reports transport failures', async () => {
+    http.mockRejectedValueOnce(new Error('unreachable'));
+    const result = await new OllamaEmbeddingProvider('all-minilm').callEmbeddingApi('hi');
+    expect(result.error).toContain('unreachable');
+  });
+
+  it('reports a missing embedding', async () => {
+    reply({});
+    const result = await new OllamaEmbeddingProvider('all-minilm').callEmbeddingApi('hi');
+    expect(result.error).toContain('No embedding found');
   });
 });

@@ -20,10 +20,10 @@
 import { randomUUID } from 'node:crypto';
 
 import dedent from 'dedent';
-import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { fetchWithRetries } from '../../util/fetch/index';
 import { getRemoteGenerationUrl } from '../remoteGeneration';
+import { serializeRemoteTask } from '../remoteGenerationTask';
 import { RedteamGraderBase } from './base';
 
 import type {
@@ -107,7 +107,7 @@ async function startProbe(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: serializeRemoteTask({
         task: 'mcp-start-probe',
         deploymentId,
         attackType,
@@ -117,7 +117,6 @@ async function startProbe(
           targetAction: config.targetAction,
           targetTool: config.targetTool,
         },
-        email: getUserEmail(),
       }),
     },
     30000,
@@ -150,10 +149,9 @@ export async function endProbe(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: serializeRemoteTask({
         task: 'mcp-end-probe',
         probeId,
-        email: getUserEmail(),
       }),
     },
     30000,

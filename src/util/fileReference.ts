@@ -1,12 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 
-import yaml from 'js-yaml';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
 import { isJavascriptFile } from './fileExtensions';
 import { parseFileUrl } from './functions/loadFunction';
+import { loadYaml } from './yamlLoad';
 
 /**
  * Loads the content from a file reference
@@ -34,7 +34,7 @@ export async function loadFileReference(fileRef: string, basePath: string = ''):
     } else if (extension === '.yaml' || extension === '.yml') {
       logger.debug(`Loading YAML file: ${resolvedPath}`);
       const content = await fs.promises.readFile(resolvedPath, 'utf8');
-      return yaml.load(content);
+      return loadYaml(content);
     } else if (isJavascriptFile(resolvedPath)) {
       logger.debug(`Loading JavaScript file: ${resolvedPath}`);
       const mod = await importModule(resolvedPath, functionName);
@@ -91,11 +91,12 @@ export async function processConfigFileReferences(
 
   // Handle objects
   if (typeof config === 'object') {
-    const result: Record<string, any> = {};
+    const entries: [string, unknown][] = [];
     for (const [key, value] of Object.entries(config)) {
-      result[key] = await processConfigFileReferences(value, basePath);
+      entries.push([key, await processConfigFileReferences(value, basePath)]);
     }
-    return result;
+    // Keep literal keys such as __proto__ as own data properties.
+    return Object.fromEntries(entries);
   }
 
   // Return primitive values as is

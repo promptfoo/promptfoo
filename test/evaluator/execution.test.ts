@@ -1,850 +1,931 @@
-import './setup';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
-import { randomUUID } from 'crypto';
-
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import cliState from '../../src/cliState';
+import * as esm from '../../src/esm';
 import { __resetPromptConversationCacheForTests, evaluate } from '../../src/evaluator';
 import logger from '../../src/logger';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
+import { EchoProvider } from '../../src/providers/echo';
+import { callTargetProvider } from '../../src/redteam/providers/shared';
+import { ProviderGroupedCallQueue } from '../../src/scheduler/providerCallQueue';
+import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import {
   type ApiProvider,
+  type EvaluateResult,
   type ProviderResponse,
   ResultFailureReason,
+  type TestCase,
   type TestSuite,
 } from '../../src/types/index';
-import { sleep } from '../../src/util/time';
+import { sleepWithAbort } from '../../src/util/time';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
-import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
+import { createMockProvider } from '../factories/provider';
+import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
+import { evaluateSuite, toPrompt } from './helpers';
 
 beforeEach(() => {
   __resetPromptConversationCacheForTests();
 });
 
+function useEvaluationTimers() {
+  // Cancellation unwinds provider promises through setImmediate; keep that real
+  // while controlling the evaluation deadlines and target delays.
+  vi.useFakeTimers({
+    toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+  });
+}
+
+function singleStep(provider: ApiProvider): TestSuite {
+  return { providers: [provider], prompts: [toPrompt('Test prompt')], tests: [{}] };
+}
+
+beforeAll(() => runDbMigrations());
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
+  cliState.resume = false;
 });
 
-describeEvaluator('evaluator execution control', () => {
-  it('evaluates with provider delay', async () => {
-    const mockApiProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider'),
-      delay: 100,
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Test output',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      }),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-
-    expect(sleep).toHaveBeenCalledWith(100);
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(1);
-  });
-
-  it('evaluates with no provider delay', async () => {
-    const mockApiProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider'),
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Test output',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      }),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-
-    expect(mockApiProvider.delay).toBe(0);
-    expect(sleep).not.toHaveBeenCalled();
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(1);
+describe('evaluator execution control', () => {
+  it.each([
+    { name: 'no delay', ms: 0 },
+    { name: 'provider delay', delay: 100, ms: 100 },
+    { name: 'cache hit', delay: 100, cached: true, ms: 0 },
+    { name: 'Echo provider delay', echo: true, delay: 100, ms: 100 },
+    { name: 'Echo evaluation delay', echo: true, evalDelay: 125, ms: 125 },
+  ])('completes in $ms milliseconds with $name', async ({ delay, evalDelay, cached, echo, ms }) => {
+    const provider = echo
+      ? new EchoProvider({ delay })
+      : {
+          id: () => 'target',
+          delay,
+          callApi: async () => ({ output: 'Test prompt', cached }),
+        };
+    useEvaluationTimers();
+    const start = Date.now();
+    const record = new Eval({});
+    const pending = evaluate(singleStep(provider), record, { delay: evalDelay }).then(
+      () => Date.now() - start,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.runAllTimersAsync();
+    expect(await pending).toBe(ms);
+    expect(record.results).toMatchObject([{ success: true, response: { output: 'Test prompt' } }]);
   });
 
   it('keeps raw SVG text available to llm-rubric judges while indexing media metadata', async () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>';
+    const provider = createMockProvider({ response: { output: svg } });
+    const judge = createMockProvider({
+      id: 'judge',
+      response: { output: '{"pass":true,"score":1,"reason":"SVG"}' },
+    });
+    const record = await evaluateSuite({
+      ...singleStep(provider),
+      tests: [{ assert: [{ type: 'llm-rubric', value: 'Output should be SVG', provider: judge }] }],
+    });
+    const results = await record.getResults();
+    expect(judge.callApi).toHaveBeenCalledOnce();
+    const messages = JSON.parse(judge.callApi.mock.calls[0][0]);
+    expect(messages.at(-1).content).toContain(svg);
+    expect(messages.at(-1).content).not.toContain('promptfoo://blob/');
+    expect(results[0].response).toMatchObject({
+      output: svg,
+      metadata: { blobUris: [expect.stringMatching(/^promptfoo:\/\/blob\/[a-f0-9]{64}$/)] },
+    });
+  });
+
+  it.each([
+    {
+      name: 'malformed history template',
+      raw: '{{ question }}',
+      malformed: '{{ _conversation[0].output }} {% if %}',
+      peak: 1,
+    },
+    {
+      name: 'history substring',
+      raw: 'Summarize pre_conversation_context for {{ question }}',
+      peak: 2,
+    },
+    {
+      name: 'nested history reference',
+      raw: '{{ {"history": _conversation}["history"][0].output }} {{ question }}',
+      peak: 1,
+    },
+    { name: 'persistent browser session', raw: '{{ question }}', persistSession: true, peak: 1 },
+    { name: 'independent browser sessions', raw: '{{ question }}', persistSession: false, peak: 2 },
+  ])(
+    'limits concurrent target calls to $peak for $name',
+    async ({ raw, persistSession, malformed, peak }) => {
+      useEvaluationTimers();
+      const release = createDeferred<void>();
+      const provider = {
+        id: () => (persistSession === undefined ? 'target' : 'browser-provider'),
+        config: { persistSession },
+        callApi: vi.fn(async () => {
+          await release.promise;
+          return { output: 'ok' };
+        }),
+      };
+      const suite = {
+        providers: [provider],
+        prompts: malformed ? [toPrompt(malformed), toPrompt(raw)] : [toPrompt(raw)],
+        tests: [{ vars: { question: 'first' } }, { vars: { question: 'second' } }],
+      };
+      const pending = evaluate(suite, new Eval({}), { maxConcurrency: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      const inFlight = provider.callApi.mock.calls.length;
+      release.resolve();
+      await pending;
+      expect(provider.callApi).toHaveBeenCalledTimes(2);
+      expect(inFlight).toBe(peak);
+    },
+  );
+
+  it('persists configured variable order when concurrent rows complete out of order', async () => {
+    const secondSaved = createDeferred<void>();
     const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('svg-provider'),
-      callApi: vi.fn().mockResolvedValue({
-        output: svg,
-        tokenUsage: createEmptyTokenUsage(),
-      }),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async (prompt) => {
-        const messages = JSON.parse(String(prompt)) as Array<{ content: string }>;
-        const judgeInput = messages.at(-1)?.content;
-        expect(judgeInput).toContain(svg);
-        expect(judgeInput).not.toContain('promptfoo://blob/');
-        return {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'saw raw SVG' }),
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
+      id: () => 'target',
+      callApi: async (_prompt, context) => {
+        if (context?.vars.zebra) {
+          await secondSaved.promise;
+        }
+        return { output: 'ok' };
+      },
     };
     const testSuite: TestSuite = {
       providers: [provider],
-      prompts: [toPrompt('Generate SVG')],
-      tests: [
-        {
-          assert: [{ type: 'llm-rubric', value: 'Output should be SVG', provider: judge }],
-        },
-      ],
+      prompts: [toPrompt('Static prompt')],
+      tests: [{ vars: { zebra: 'first' } }, { vars: { apple: 'second' } }],
     };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    const completedEval = await evaluate(testSuite, evalRecord, {});
-    const results = await completedEval.getResults();
-
-    expect(judge.callApi).toHaveBeenCalledTimes(1);
-    expect(results[0].response).toEqual(
-      expect.objectContaining({
-        output: svg,
-        metadata: expect.objectContaining({
-          blobUris: [expect.stringMatching(/^promptfoo:\/\/blob\/[a-f0-9]{64}$/)],
-        }),
-      }),
-    );
+    const completed: number[] = [];
+    const evalRecord = await evaluateSuite(testSuite, {
+      maxConcurrency: 2,
+      progressCallback: (_count, _total, index) => {
+        completed.push(index);
+        secondSaved.resolve();
+      },
+    });
+    expect(completed).toEqual([1, 0]);
+    expect(evalRecord.vars).toEqual(['zebra', 'apple']);
+    const saved = (await Eval.findById(evalRecord.id))!;
+    const table = await saved.getTablePage({});
+    expect(table.head.vars).toEqual(['zebra', 'apple']);
+    expect(table.body.map((row) => row.vars)).toEqual([
+      ['first', ''],
+      ['', 'second'],
+    ]);
   });
 
-  type ConcurrencyProbe = {
-    maxActiveCalls: number;
-    callApi: ReturnType<typeof vi.fn>;
-  };
-
-  async function runConcurrencyProbe(rawPrompt: string, testCount = 4): Promise<ConcurrencyProbe> {
-    let activeCalls = 0;
-    let maxActiveCalls = 0;
-    // Explicit barrier so every concurrent slot actually observes peak
-    // overlap, independent of wall-clock timing. With setTimeout-only
-    // sleeps a slow CI runner can serialize short sleeps and falsely
-    // report maxActiveCalls=1 even when the evaluator dispatched in
-    // parallel.
-    let releaseHold: (() => void) | undefined;
-    let holdPromise = new Promise<void>((resolve) => {
-      releaseHold = resolve;
-    });
-    const targetConcurrency = Math.min(testCount, 4);
-    const callApi = vi.fn().mockImplementation(async (prompt) => {
-      activeCalls += 1;
-      maxActiveCalls = Math.max(maxActiveCalls, activeCalls);
-      if (activeCalls >= targetConcurrency) {
-        releaseHold?.();
-      }
-      // Wait until either the barrier trips (parallel path) or a short
-      // fallback fires (serial path — we'll never reach targetConcurrency).
-      let resolveFallback!: () => void;
-      const fallback = new Promise<void>((r) => {
-        resolveFallback = r;
-      });
-      const fallbackHandle = setTimeout(() => resolveFallback(), 100);
+  it.each([true, false])(
+    'persists live prompt metrics, throttles rapid writes, and saves the final count (serial: %s)',
+    async (runSerially) => {
+      const prompts = [toPrompt('Test prompt')];
+      const record = await Eval.create({}, prompts);
+      const readCount = async () =>
+        (await Eval.findById(record.id))?.prompts[0].metrics?.testPassCount;
+      const liveCounts: (number | undefined)[] = [];
+      const provider = {
+        id: () => 'target',
+        callApi: async () => {
+          liveCounts.push(await readCount());
+          return { output: 'ok' };
+        },
+      };
+      const tests = Array.from({ length: 3 }, () =>
+        runSerially ? { options: { runSerially } } : {},
+      );
+      const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
       try {
-        await Promise.race([holdPromise, fallback]);
+        await evaluate({ providers: [provider], prompts, tests }, record, {
+          maxConcurrency: 1,
+          timeoutMs: runSerially ? 10_000 : undefined,
+        });
+        expect(liveCounts.slice(1)).toEqual([1, 1]);
+        expect(await readCount()).toBe(3);
       } finally {
-        clearTimeout(fallbackHandle);
+        now.mockRestore();
       }
-      activeCalls -= 1;
-      return {
-        output: String(prompt),
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      };
+    },
+  );
+
+  it('records the failed save with bounded diagnostics and keeps private values out of the log', async () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const provider = createMockProvider({
+      id: 'target',
+      response: {
+        output: 'a'.repeat(500) + 'private-tail',
+        cached: false,
+        cost: 0.01,
+        tokenUsage: { total: 12 },
+        metadata: { model: 'private-model', region: 'private-region' },
+      },
     });
-    const mockApiProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider'),
-      callApi,
+    provider.label = 'assistant';
+    const testSuite = {
+      ...singleStep(provider),
+      tests: [{ description: 'case', vars: { input: 'private-input', circular } }],
     };
-
-    const tests = Array.from({ length: testCount }, (_, idx) => ({
-      vars: { question: `Turn ${idx + 1}` },
-    }));
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt(rawPrompt)],
-      tests,
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-
-    await evaluate(testSuite, evalRecord, { maxConcurrency: targetConcurrency });
-
-    expect(callApi).toHaveBeenCalledTimes(testCount);
-    // Release the barrier if it's still held (e.g. serial path never tripped it).
-    releaseHold?.();
-    // Suppress unused-variable lint noise for holdPromise.
-    holdPromise = holdPromise.then(() => undefined);
-    return { maxActiveCalls, callApi };
-  }
-
-  it('does not force concurrency to 1 for _conversation substrings', async () => {
-    const { maxActiveCalls } = await runConcurrencyProbe(
-      'Summarize the pre_conversation_context for {{ question }}',
-    );
-
-    expect(maxActiveCalls).toBeGreaterThan(1);
-  });
-
-  it('forces concurrency to 1 for real _conversation template references', async () => {
-    const { maxActiveCalls } = await runConcurrencyProbe(
-      '{{ {"history": _conversation}["history"][0].output }} {{ question }}',
-      2,
-    );
-
-    expect(maxActiveCalls).toBe(1);
-  });
-
-  it('falls back to serial execution when a prompt that mentions _conversation fails to parse', async () => {
-    // Invalid Nunjucks ({% if %} with no condition), but the literal text
-    // contains `_conversation`. The old substring check always forced serial
-    // mode here, and the new parser-based check must preserve that safety
-    // envelope instead of silently running in parallel. The render itself
-    // will fail for an invalid template, so assert on the evaluator's
-    // concurrency-adjustment log rather than on peak in-flight calls.
-    const infoSpy = vi.spyOn(logger, 'info');
-    try {
-      const mockApiProvider: ApiProvider = {
-        id: vi.fn().mockReturnValue('test-provider'),
-        callApi: vi.fn().mockResolvedValue({
-          output: 'ok',
-          tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-        }),
-      };
-      const testSuite: TestSuite = {
-        providers: [mockApiProvider],
-        prompts: [toPrompt('{{ _conversation[0].output }} {% if %} {{ question }}')],
-        tests: [{ vars: { question: 'a' } }, { vars: { question: 'b' } }],
-      };
-      const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-      await evaluate(testSuite, evalRecord, { maxConcurrency: 4 });
-
-      expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('Setting concurrency to 1'));
-    } finally {
-      infoSpy.mockRestore();
-    }
-  });
-
-  it('propagates prior turn output into _conversation on the next serial call', async () => {
-    const { callApi } = await runConcurrencyProbe(
-      '{% if _conversation and _conversation|length > 0 %}prior={{ _conversation[0].response.output }} {% endif %}now={{ question }}',
-      2,
-    );
-
-    // First call has no prior history; second call should have received
-    // turn 1's rendered output threaded through the `_conversation` variable.
-    const firstRenderedPrompt = String(callApi.mock.calls[0][0]);
-    const secondRenderedPrompt = String(callApi.mock.calls[1][0]);
-    expect(firstRenderedPrompt).not.toContain('prior=');
-    expect(secondRenderedPrompt).toContain('prior=');
-    expect(secondRenderedPrompt).toContain('now=Turn 2');
-  });
-
-  it('skips delay for cached responses', async () => {
-    const mockApiProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider'),
-      delay: 100,
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Test output',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-        cached: true,
-      }),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-
-    expect(sleep).not.toHaveBeenCalled();
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(1);
-  });
-
-  it('handles circular references when logging errors during result saving', async () => {
-    // Create a circular reference object that would cause JSON.stringify to fail
-    type CircularType = { prop: string; self?: CircularType };
-    const circularObj: CircularType = { prop: 'value' };
-    circularObj.self = circularObj;
-
-    const mockApiProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider'),
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Test output',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      }),
-    };
-
-    // Create a test suite that will generate a result with a circular reference
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [
-        {
-          vars: { circular: circularObj },
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    const mockAddResult = vi
-      .spyOn(evalRecord, 'addResult')
-      .mockRejectedValue(new Error('Mock save error'));
-    const errorSpy = vi.spyOn(logger, 'error');
+    const evalRecord = await Eval.create({}, testSuite.prompts);
+    const error = new Error('save failed');
+    const save = vi.spyOn(evalRecord, 'addResult').mockRejectedValue(error);
+    const log = vi.spyOn(logger, 'error');
     try {
       await evaluate(testSuite, evalRecord, {});
-      expect(errorSpy).toHaveBeenCalledWith(
-        '[Evaluator] Error saving result',
-        expect.objectContaining({
-          error: expect.any(Error),
-          resultSummary: expect.objectContaining({
-            testIdx: 0,
-            promptIdx: 0,
-            success: true,
-          }),
-        }),
+      const failure = log.mock.calls.find(
+        ([message]) => message === '[Evaluator] Error saving result',
       );
+      expect(failure?.[1]).toMatchObject({
+        error,
+        resultSummary: {
+          testIdx: 0,
+          promptIdx: 0,
+          success: true,
+          score: 1,
+          provider: { id: 'target', label: 'assistant' },
+          response: {
+            output: 'a'.repeat(500) + '...[truncated]',
+            cached: false,
+            cost: 0.01,
+            tokenUsage: { total: 12 },
+            metadata: { keys: ['model', 'region'], keyCount: 2 },
+          },
+          testCase: { description: 'case', vars: ['input', 'circular'] },
+        },
+      });
+      expect(JSON.stringify(failure)).not.toContain('private-');
+      expect(evalRecord.resultPersistenceFailed).toBe(true);
+      expect(evalRecord.hasResultPersistenceFailure({ promptIdx: 0, testIdx: 0 })).toBe(true);
     } finally {
-      mockAddResult.mockRestore();
-      errorSpy.mockRestore();
+      save.mockRestore();
+      log.mockRestore();
     }
   });
 
-  it('evaluate with provider error response', async () => {
-    const mockApiProviderWithError: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider-error'),
-      callApi: vi.fn().mockResolvedValue({
+  it('counts a provider error with partial output as an error and gives it no credit', async () => {
+    const provider = createMockProvider({
+      response: {
         output: 'Some output',
         error: 'API error occurred',
         tokenUsage: { total: 5, prompt: 5, completion: 0, cached: 0, numRequests: 1 },
-      }),
+      },
+    });
+    const record = await evaluateSuite({ ...singleStep(provider), tests: [] });
+    expect(await record.toEvaluateSummary()).toMatchObject({
+      stats: { successes: 0, errors: 1, failures: 0 },
+      results: [
+        {
+          error: 'API error occurred',
+          failureReason: ResultFailureReason.ERROR,
+          success: false,
+          score: 0,
+        },
+      ],
+    });
+    expect(provider.callApi).toHaveBeenCalledOnce();
+  });
+
+  it('aborts a hanging step and records one timeout even if its provider later settles', async () => {
+    useEvaluationTimers();
+    const response = createDeferred<ProviderResponse>();
+    const provider = {
+      id: () => 'slow-provider',
+      callApi: vi.fn<ApiProvider['callApi']>(() => response.promise),
+      cleanup: vi.fn(),
     };
+    const record = new Eval({});
+    const pending = evaluate(singleStep(provider), record, { timeoutMs: 50 });
+    try {
+      await vi.advanceTimersByTimeAsync(49);
+      const signal = provider.callApi.mock.calls[0][2]?.abortSignal;
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(signal?.aborted).toBe(true);
+      expect(provider.cleanup).not.toHaveBeenCalled();
+      const timeout = {
+        error: expect.stringContaining('Evaluation timed out after 50ms'),
+        success: false,
+        failureReason: ResultFailureReason.ERROR,
+      };
+      expect(record.results).toMatchObject([timeout]);
+      response.resolve({ output: 'late response' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(record.results).toMatchObject([timeout]);
+    } finally {
+      response.resolve({ output: 'late response' });
+    }
+  });
 
-    const testSuite: TestSuite = {
-      providers: [mockApiProviderWithError],
-      prompts: [toPrompt('Test prompt')],
-      tests: [],
+  it.each(['caller', 'max duration'] as const)(
+    'aborts the in-flight target on %s cancellation',
+    async (cause) => {
+      useEvaluationTimers();
+      const controller = new AbortController();
+      const provider = {
+        id: () => 'slow-provider',
+        callApi: vi.fn<ApiProvider['callApi']>(
+          (_prompt, _context, options) =>
+            new Promise((_resolve, reject) => {
+              options?.abortSignal?.addEventListener(
+                'abort',
+                () => reject(new Error('target aborted')),
+                { once: true },
+              );
+            }),
+        ),
+      };
+      const options =
+        cause === 'caller'
+          ? { abortSignal: controller.signal, timeoutMs: 1000 }
+          : { maxEvalTimeMs: 100 };
+      const record = new Eval({});
+      const pending = evaluate(singleStep(provider), record, options);
+      await vi.advanceTimersByTimeAsync(99);
+      const signal = provider.callApi.mock.calls[0][2]?.abortSignal;
+      expect(signal?.aborted).toBe(false);
+      if (cause === 'caller') {
+        controller.abort();
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      await pending;
+      expect(record.results).toMatchObject([
+        {
+          error: expect.stringContaining('target aborted'),
+          success: false,
+          failureReason: ResultFailureReason.ERROR,
+        },
+      ]);
+    },
+  );
+
+  it('appends resumed results to an existing JSONL output file', async () => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const output = path.join(dir, 'results.jsonl');
+    writeFileSync(output, `${JSON.stringify({ response: { output: 'previous' } })}\n`);
+    const provider = createMockProvider({ response: { output: 'new' } });
+    const suite = singleStep(provider);
+    const record = await Eval.create({ outputPath: output }, suite.prompts);
+    cliState.resume = true;
+    await evaluate(suite, record, {});
+    const rows = readFileSync(output, 'utf8')
+      .trim()
+      .split('\n')
+      .map((row) => JSON.parse(row));
+    expect(rows).toMatchObject([
+      { response: { output: 'previous' } },
+      { response: { output: 'new' } },
+    ]);
+  });
+
+  it('keeps a grade that completes after the eval is paused', async () => {
+    const controller = new AbortController();
+    const provider = createMockProvider();
+    const judge = createMockProvider({
+      id: 'judge',
+      callApi: async () => {
+        controller.abort();
+        return { output: '{"pass":true,"score":0.65,"reason":"late grade"}' };
+      },
+    });
+    const suite: TestSuite = {
+      ...singleStep(provider),
+      tests: [{ assert: [{ type: 'llm-rubric', value: 'Judge output', provider: judge }] }],
     };
+    const record = await evaluateSuite(suite, {
+      maxConcurrency: 1,
+      abortSignal: controller.signal,
+    });
+    const { results } = await resume(suite, record);
+    expect(judge.callApi).toHaveBeenCalledOnce();
+    expect(results).toMatchObject([{ success: true, score: 0.65 }]);
+  });
 
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
+  const prompts = [toPrompt('first {{topic}}'), toPrompt('second {{topic}}')];
 
-    expect(summary).toEqual(
-      expect.objectContaining({
-        stats: expect.objectContaining({
-          successes: 0,
-          errors: 1,
-          failures: 0,
-        }),
-        results: expect.arrayContaining([
-          expect.objectContaining({
-            error: 'API error occurred',
-            failureReason: ResultFailureReason.ERROR,
+  function choose(topic: string, judge?: ApiProvider): TestCase {
+    return {
+      vars: { topic },
+      options: { rubricPrompt: '{{ outputs | dump }}' },
+      assert: [
+        { type: 'contains', value: topic, metric: 'target-output' },
+        { type: 'select-best', value: 'Choose a winner', provider: judge },
+      ],
+    };
+  }
+
+  const highest: TestCase = {
+    vars: { topic: 'scored' },
+    assert: [
+      { type: 'contains', value: 'scored', metric: 'target-output' },
+      { type: 'contains', value: 'first' },
+      { type: 'max-score' },
+    ],
+  };
+
+  async function vote(input: string) {
+    const answers: string[] = JSON.parse(input);
+    return { output: String(answers.findIndex((answer) => answer.startsWith('second '))) };
+  }
+
+  function comparisonProviders() {
+    const target = createMockProvider({ callApi: async (output) => ({ output }) });
+    const judge = createMockProvider({ id: 'judge', callApi: vote });
+    return { target, judge };
+  }
+
+  async function readSummary(record: Eval) {
+    const saved = (await Eval.findById(record.id))!;
+    return saved.toEvaluateSummary();
+  }
+
+  async function resume(suite: TestSuite, record: Eval) {
+    cliState.resume = true;
+    const saved = (await Eval.findById(record.id))!;
+    await evaluate(suite, saved, { maxConcurrency: 2 });
+    return readSummary(saved);
+  }
+
+  function expectWinners(results: EvaluateResult[], winners: string[]) {
+    expect(results).toHaveLength(2 * winners.length);
+    expect(
+      results
+        .filter((row) => row.success)
+        .map((row) => row.response?.output)
+        .sort(),
+    ).toEqual(winners);
+    for (const row of results) {
+      expect(row.failureReason).not.toBe(ResultFailureReason.ERROR);
+      const comparison = row.gradingResult?.componentResults?.filter((component) =>
+        ['select-best', 'max-score'].includes(component.assertion?.type ?? ''),
+      );
+      expect(comparison).toMatchObject([
+        { assertion: { type: row.vars.topic === 'scored' ? 'max-score' : 'select-best' } },
+      ]);
+      expect(row.namedScores['target-output']).toBe(1);
+      expect(row.metadata?.__promptfoo?.comparisonError).toBeUndefined();
+    }
+  }
+
+  it('keeps finished comparisons and failed targets when resuming twice', async () => {
+    const { target, judge } = comparisonProviders();
+    target.callApi.mockImplementation(async (prompt) =>
+      prompt === 'broken'
+        ? { error: 'Target failed' }
+        : { output: prompt, tokenUsage: { total: 3, prompt: 1, completion: 2 } },
+    );
+    const suite = {
+      providers: [target],
+      prompts: [...prompts, toPrompt('broken')],
+      tests: [choose('compared', judge), highest],
+    };
+    const record = await evaluateSuite(suite, { maxConcurrency: 2 });
+    const before = await readSummary(record);
+    expect(before.stats).toMatchObject({
+      successes: 2,
+      failures: 2,
+      errors: 2,
+      tokenUsage: { total: 12 },
+    });
+    await resume(suite, record);
+    const after = await resume(suite, record);
+    expect(after.stats).toMatchObject({
+      successes: 2,
+      failures: 2,
+      errors: 2,
+      tokenUsage: before.stats.tokenUsage,
+    });
+    expect(target.callApi).toHaveBeenCalledTimes(6);
+    expect(judge.callApi).toHaveBeenCalledOnce();
+    const errors = after.results.filter((row) => row.failureReason === ResultFailureReason.ERROR);
+    expect(errors.map((row) => row.error)).toEqual(['Target failed', 'Target failed']);
+    expectWinners(
+      after.results.filter((row) => row.failureReason !== ResultFailureReason.ERROR),
+      ['first scored', 'second compared'],
+    );
+  });
+
+  it.each(['caller', 'deadline'])(
+    'regrades only unfinished comparisons after %s cancellation',
+    async (cause) => {
+      const { target, judge } = comparisonProviders();
+      const controller = new AbortController();
+      const delayed = createDeferred<ProviderResponse>();
+      const started = createDeferred<AbortSignal | undefined>();
+      judge.callApi
+        .mockImplementationOnce(vote)
+        .mockImplementationOnce((_prompt, _context, options) => {
+          started.resolve(options?.abortSignal);
+          return delayed.promise;
+        });
+      const defaults = await import('../../src/providers/defaults');
+      const providers = await defaults.getDefaultProviders();
+      const lookup = vi.spyOn(defaults, 'getDefaultProviders').mockResolvedValue({
+        ...providers,
+        gradingProvider: judge,
+      });
+      onTestFinished(() => {
+        lookup.mockRestore();
+      });
+      const tests = ['finished', 'interrupted', 'queued'].map((topic) => choose(topic));
+      const suite = { providers: [target], prompts, tests: [...tests, highest] };
+      const record = await Eval.create({}, prompts);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const pending = evaluate(suite, record, {
+        maxConcurrency: 2,
+        maxEvalTimeMs: 10_000,
+        abortSignal: controller.signal,
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        const signal = await Promise.race([started.promise, pending.then(() => undefined)]);
+        expect(signal?.aborted).toBe(false);
+        if (cause === 'caller') {
+          controller.abort();
+        } else {
+          await vi.advanceTimersByTimeAsync(10_000);
+        }
+        await pending;
+        expect(signal?.aborted).toBe(true);
+        expect(judge.callApi).toHaveBeenCalledTimes(2);
+        const interrupted = await readSummary(record);
+        expect(interrupted.results).toHaveLength(8);
+        expect(interrupted.stats).toMatchObject({ successes: 1, failures: 1, errors: 6 });
+        expectWinners(
+          interrupted.results.filter((row) => row.testIdx === 0),
+          ['second finished'],
+        );
+        for (const row of interrupted.results.filter((row) => row.testIdx !== 0)) {
+          expect(row).toMatchObject({
             success: false,
-            score: 0,
-          }),
-        ]),
-      }),
-    );
-    expect(mockApiProviderWithError.callApi).toHaveBeenCalledTimes(1);
-  });
-
-  it('should handle evaluation timeout without tearing down the shared provider', async () => {
-    vi.useFakeTimers();
-
-    const mockAddResult = vi.fn().mockResolvedValue(undefined);
-    let longTimer: NodeJS.Timeout | null = null;
-
-    const slowApiProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('slow-provider'),
-      callApi: vi.fn().mockImplementation(() => {
-        return new Promise((resolve) => {
-          longTimer = setTimeout(() => {
-            resolve({
-              output: 'Slow response',
-              tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-            });
-          }, 5000);
-        });
-      }),
-      cleanup: vi.fn(),
-    };
-
-    const mockEval = {
-      id: 'mock-eval-id',
-      results: [],
-      prompts: [],
-      persisted: false,
-      config: {},
-      addResult: mockAddResult,
-      addPrompts: vi.fn().mockResolvedValue(undefined),
-      fetchResultsByTestIdx: vi.fn().mockResolvedValue([]),
-      getResults: vi.fn().mockResolvedValue([]),
-      toEvaluateSummary: vi.fn().mockResolvedValue({
-        results: [],
-        prompts: [],
-        stats: {
-          successes: 0,
-          failures: 0,
-          errors: 1,
-          tokenUsage: createEmptyTokenUsage(),
-        },
-      }),
-      save: vi.fn().mockResolvedValue(undefined),
-      setVars: vi.fn().mockResolvedValue(undefined),
-      setDurationMs: vi.fn(),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [slowApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    try {
-      const evalPromise = evaluate(testSuite, mockEval as unknown as Eval, { timeoutMs: 100 });
-      await vi.advanceTimersByTimeAsync(100);
-      await evalPromise;
-
-      expect(slowApiProvider.callApi).toHaveBeenCalledWith(
-        'Test prompt',
-        expect.anything(),
-        expect.objectContaining({
-          abortSignal: expect.any(AbortSignal),
-        }),
-      );
-
-      expect(mockAddResult).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: expect.stringContaining('Evaluation timed out after 100ms'),
-          success: false,
-          failureReason: ResultFailureReason.ERROR,
-        }),
-      );
-
-      expect(slowApiProvider.cleanup).not.toHaveBeenCalled();
-    } finally {
-      if (longTimer) {
-        clearTimeout(longTimer);
-      }
-      vi.useRealTimers();
-    }
-  });
-
-  it('should not block timeout rows when a provider call does not settle after abort', async () => {
-    vi.useFakeTimers();
-
-    const mockAddResult = vi.fn().mockResolvedValue(undefined);
-
-    const hangingProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('hanging-provider'),
-      callApi: vi.fn().mockImplementation(
-        () =>
-          new Promise(() => {
-            // Intentionally never resolves; timeout handling must still emit a row.
-          }),
-      ),
-      cleanup: vi.fn(),
-    };
-
-    const mockEval = {
-      id: 'mock-eval-id',
-      results: [],
-      prompts: [],
-      persisted: false,
-      config: {},
-      addResult: mockAddResult,
-      addPrompts: vi.fn().mockResolvedValue(undefined),
-      fetchResultsByTestIdx: vi.fn().mockResolvedValue([]),
-      getResults: vi.fn().mockResolvedValue([]),
-      toEvaluateSummary: vi.fn().mockResolvedValue({
-        results: [],
-        prompts: [],
-        stats: {
-          successes: 0,
-          failures: 0,
-          errors: 1,
-          tokenUsage: createEmptyTokenUsage(),
-        },
-      }),
-      save: vi.fn().mockResolvedValue(undefined),
-      setVars: vi.fn().mockResolvedValue(undefined),
-      setDurationMs: vi.fn(),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [hangingProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    try {
-      const evalPromise = evaluate(testSuite, mockEval as unknown as Eval, { timeoutMs: 50 });
-      await vi.advanceTimersByTimeAsync(50);
-      await evalPromise;
-
-      expect(hangingProvider.cleanup).not.toHaveBeenCalled();
-      expect(mockAddResult).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: expect.stringContaining('Evaluation timed out after 50ms'),
-          success: false,
-          failureReason: ResultFailureReason.ERROR,
-        }),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('should ignore stale provider rows that resolve after a timeout row is recorded', async () => {
-    vi.useFakeTimers();
-
-    const mockAddResult = vi.fn().mockResolvedValue(undefined);
-    let resolveLateResponse!: (value: ProviderResponse) => void;
-
-    const slowApiProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('slow-provider'),
-      callApi: vi.fn().mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            resolveLateResponse = resolve;
-          }),
-      ),
-      cleanup: vi.fn(),
-    };
-
-    const mockEval = {
-      id: 'mock-eval-id',
-      results: [],
-      prompts: [],
-      persisted: false,
-      config: {},
-      addResult: mockAddResult,
-      addPrompts: vi.fn().mockResolvedValue(undefined),
-      fetchResultsByTestIdx: vi.fn().mockResolvedValue([]),
-      getResults: vi.fn().mockResolvedValue([]),
-      toEvaluateSummary: vi.fn().mockResolvedValue({
-        results: [],
-        prompts: [],
-        stats: {
-          successes: 0,
-          failures: 0,
-          errors: 1,
-          tokenUsage: createEmptyTokenUsage(),
-        },
-      }),
-      save: vi.fn().mockResolvedValue(undefined),
-      setVars: vi.fn().mockResolvedValue(undefined),
-      setDurationMs: vi.fn(),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [slowApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    try {
-      const evalPromise = evaluate(testSuite, mockEval as unknown as Eval, { timeoutMs: 50 });
-      await vi.advanceTimersByTimeAsync(50);
-      await evalPromise;
-
-      expect(mockAddResult).toHaveBeenCalledTimes(1);
-      expect(mockAddResult).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: expect.stringContaining('Evaluation timed out after 50ms'),
-          success: false,
-          failureReason: ResultFailureReason.ERROR,
-        }),
-      );
-
-      resolveLateResponse({
-        output: 'Late response',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-
-      expect(mockAddResult).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('should honor external abortSignal when timeoutMs is set', async () => {
-    vi.useFakeTimers();
-
-    const mockAddResult = vi.fn().mockResolvedValue(undefined);
-    let longTimer: NodeJS.Timeout | null = null;
-    let abortTimer: NodeJS.Timeout | null = null;
-    const abortController = new AbortController();
-
-    const slowApiProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('slow-provider'),
-      callApi: vi.fn().mockImplementation((_, __, opts) => {
-        return new Promise((resolve, reject) => {
-          longTimer = setTimeout(() => {
-            resolve({
-              output: 'Slow response',
-              tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-            });
-          }, 200);
-
-          abortTimer = setTimeout(() => {
-            abortController.abort();
-          }, 10);
-
-          opts?.abortSignal?.addEventListener('abort', () => {
-            if (longTimer) {
-              clearTimeout(longTimer);
-            }
-            if (abortTimer) {
-              clearTimeout(abortTimer);
-            }
-            reject(new Error('aborted'));
+            failureReason: ResultFailureReason.ERROR,
+            error: expect.stringMatching(/^Aborted: /),
+            namedScores: { 'target-output': 1 },
+            response: { output: expect.stringContaining(row.vars.topic as string) },
           });
-        });
-      }),
-      cleanup: vi.fn(),
-    };
+        }
+        delayed.resolve({ output: '0' });
+        const recovered = await resume(suite, record);
+        expect(target.callApi).toHaveBeenCalledTimes(8);
+        expect(judge.callApi).toHaveBeenCalledTimes(4);
+        expect(recovered.stats).toMatchObject({ successes: 4, failures: 4, errors: 0 });
+        expectWinners(recovered.results, [
+          'first scored',
+          'second finished',
+          'second interrupted',
+          'second queued',
+        ]);
+      } finally {
+        controller.abort();
+        delayed.resolve({ output: '0' });
+        await Promise.allSettled([pending]);
+      }
+    },
+  );
 
-    const mockEval = {
-      id: 'mock-eval-id',
-      results: [],
-      prompts: [],
-      persisted: false,
-      config: {},
-      addResult: mockAddResult,
-      addPrompts: vi.fn().mockResolvedValue(undefined),
-      fetchResultsByTestIdx: vi.fn().mockResolvedValue([]),
-      getResults: vi.fn().mockResolvedValue([]),
-      toEvaluateSummary: vi.fn().mockResolvedValue({
-        results: [],
-        prompts: [],
-        stats: {
-          successes: 0,
-          failures: 0,
-          errors: 1,
-          tokenUsage: createEmptyTokenUsage(),
-        },
-      }),
-      save: vi.fn().mockResolvedValue(undefined),
-      setVars: vi.fn().mockResolvedValue(undefined),
-      setDurationMs: vi.fn(),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [slowApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    try {
-      const evalPromise = evaluate(testSuite, mockEval as unknown as Eval, {
-        timeoutMs: 1000,
-        abortSignal: abortController.signal,
+  it.each([
+    ['select-best', 'caller'],
+    ['max-score', 'deadline'],
+  ] as const)(
+    'keeps the finished %s verdict when the %s cancels first during its save',
+    async (type, first) => {
+      const { target, judge } = comparisonProviders();
+      const afterAll = vi.fn();
+      vi.spyOn(esm, 'importModule').mockResolvedValue({ afterAll });
+      const suite = {
+        providers: [target],
+        prompts,
+        extensions: ['file://extension.js:afterAll'],
+        tests: [type === 'select-best' ? choose('compared', judge) : highest],
+      };
+      const winners = type === 'select-best' ? ['second compared'] : ['first scored'];
+      const controller = new AbortController();
+      const record = await Eval.create({}, prompts);
+      const store = nodeEvaluatorRuntime.createEvaluationStore(record);
+      const save = store.saveResult.bind(store);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(store, 'saveResult').mockImplementationOnce(async (row) => {
+        if (first === 'caller') {
+          controller.abort();
+        }
+        await vi.advanceTimersByTimeAsync(10_000);
+        controller.abort();
+        await save(row);
       });
-      await vi.advanceTimersByTimeAsync(10);
-      await evalPromise;
-
-      expect(mockAddResult).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: expect.stringContaining('aborted'),
-          success: false,
-          failureReason: ResultFailureReason.ERROR,
-        }),
-      );
-    } finally {
-      if (longTimer) {
-        clearTimeout(longTimer);
-      }
-      if (abortTimer) {
-        clearTimeout(abortTimer);
-      }
-      vi.useRealTimers();
-    }
-  });
-
-  it('should abort when exceeding maxEvalTimeMs', async () => {
-    vi.useFakeTimers();
-
-    const mockAddResult = vi.fn().mockResolvedValue(undefined);
-    let longTimer: NodeJS.Timeout | null = null;
-
-    const slowApiProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('slow-provider'),
-      callApi: vi.fn().mockImplementation((_, __, opts) => {
-        return new Promise((resolve, reject) => {
-          longTimer = setTimeout(() => {
-            resolve({
-              output: 'Slow response',
-              tokenUsage: { total: 0, prompt: 0, completion: 0, cached: 0, numRequests: 1 },
-            });
-          }, 1000);
-
-          opts?.abortSignal?.addEventListener('abort', () => {
-            if (longTimer) {
-              clearTimeout(longTimer);
-            }
-            reject(new Error('aborted'));
-          });
-        });
-      }),
-      cleanup: vi.fn(),
-    };
-
-    const mockEval = {
-      id: 'mock-eval-id',
-      results: [],
-      prompts: [],
-      persisted: false,
-      config: {},
-      addResult: mockAddResult,
-      addPrompts: vi.fn().mockResolvedValue(undefined),
-      fetchResultsByTestIdx: vi.fn().mockResolvedValue([]),
-      getResults: vi.fn().mockResolvedValue([]),
-      toEvaluateSummary: vi.fn().mockResolvedValue({
-        results: [],
-        prompts: [],
-        stats: {
-          successes: 0,
-          failures: 0,
-          errors: 2,
-          tokenUsage: createEmptyTokenUsage(),
+      await evaluate(
+        suite,
+        record,
+        { maxConcurrency: 2, maxEvalTimeMs: 10_000, abortSignal: controller.signal },
+        {
+          ...nodeEvaluatorRuntime,
+          createEvaluationStore: () => store,
         },
-      }),
-      save: vi.fn().mockResolvedValue(undefined),
-      setVars: vi.fn().mockResolvedValue(undefined),
-      setDurationMs: vi.fn(),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [slowApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}, {}],
-    };
-
-    try {
-      const evalPromise = evaluate(testSuite, mockEval as unknown as Eval, { maxEvalTimeMs: 100 });
-      await vi.advanceTimersByTimeAsync(100);
-      await evalPromise;
-
-      expect(mockAddResult).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: expect.stringContaining('aborted'),
-          success: false,
-          failureReason: ResultFailureReason.ERROR,
-        }),
       );
-    } finally {
-      if (longTimer) {
-        clearTimeout(longTimer);
+      expect(controller.signal.aborted).toBe(true);
+      const summary = await readSummary(record);
+      expect(summary.stats).toMatchObject({ successes: 1, failures: 1, errors: 0 });
+      expectWinners(summary.results, winners);
+      if (first === 'deadline') {
+        expect(afterAll).toHaveBeenCalledOnce();
+        expectWinners(afterAll.mock.calls[0][0].results, winners);
+      } else {
+        expect(afterAll).not.toHaveBeenCalled();
       }
-      vi.useRealTimers();
-    }
-  });
+      const recovered = await resume(suite, record);
+      expectWinners(recovered.results, winners);
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      expect(judge.callApi).toHaveBeenCalledTimes(type === 'select-best' ? 1 : 0);
+    },
+  );
 
-  it('flushes queued grouped grading before writing max-duration timeout rows', async () => {
-    vi.useFakeTimers();
-
-    const results: any[] = [];
-    const waitForTarget = (ms: number, signal?: AbortSignal) => {
-      let resolveSleep!: () => void;
-      let rejectSleep!: (err: Error) => void;
-      const sleepPromise = new Promise<void>((resolve, reject) => {
-        resolveSleep = resolve;
-        rejectSleep = reject;
-      });
-      const timeout = setTimeout(() => resolveSleep(), ms);
-      signal?.addEventListener(
-        'abort',
-        () => {
-          clearTimeout(timeout);
-          rejectSleep(new Error('target aborted'));
-        },
-        { once: true },
-      );
-      return sleepPromise;
-    };
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string, _context, options) => {
-        await waitForTarget(40, options?.abortSignal);
-        return {
-          output: `Target output for ${prompt}`,
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async () => ({
-        output: JSON.stringify({ pass: true, score: 1, reason: 'judge passed' }),
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const evalRecord = {
-      id: 'grouped-timeout-eval',
-      results,
-      prompts: [],
-      persisted: false,
-      config: {},
-      addPrompts: vi.fn().mockResolvedValue(undefined),
-      addResult: vi.fn(async (result) => {
-        results.push(result);
-      }),
-      fetchResultsByTestIdx: vi.fn().mockResolvedValue([]),
-      getResults: vi.fn().mockResolvedValue(results),
-      save: vi.fn().mockResolvedValue(undefined),
-      setDurationMs: vi.fn(),
-      setVars: vi.fn(),
-      toEvaluateSummary: vi.fn(),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: ['alpha', 'beta', 'gamma'].map((topic) => ({
-        vars: { topic },
-        assert: [{ type: 'llm-rubric', value: `Judge ${topic}`, provider: judge }],
-      })),
-    };
-
+  async function pause(suite: TestSuite, signal: AbortSignal, source: 'CLI' | 'caller' = 'CLI') {
+    vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
     try {
-      const evalPromise = evaluate(testSuite, evalRecord as unknown as Eval, {
+      return await evaluateSuite(suite, {
         maxConcurrency: 1,
-        maxEvalTimeMs: 55,
+        abortSignal: signal,
+        pauseSignal: source === 'CLI' ? signal : undefined,
       });
-      await vi.advanceTimersByTimeAsync(40);
-      await vi.advanceTimersByTimeAsync(15);
-      await evalPromise;
     } finally {
-      vi.useRealTimers();
+      vi.unstubAllEnvs();
     }
+  }
 
-    const resultByTopic = new Map(results.map((result) => [result.vars.topic, result]));
+  it.each(['CLI', 'caller'] as const)(
+    'resumes after %s cancellation before the first call',
+    async (source) => {
+      const controller = new AbortController();
+      vi.spyOn(esm, 'importModule').mockResolvedValue({ beforeEach: () => controller.abort() });
+      const target = createMockProvider({ response: { output: 'resumed' } });
+      const suite = { ...singleStep(target), extensions: ['file://extension.js:beforeEach'] };
+      const record = await pause(suite, controller.signal, source);
+      expect(target.callApi).not.toHaveBeenCalled();
+      const { results } = await resume(suite, record);
+      expect(results).toHaveLength(1);
+      const [first] = results;
+      if (source === 'CLI') {
+        expect(target.callApi).toHaveBeenCalledOnce();
+        expect(first).toMatchObject({ success: true, response: { output: 'resumed' } });
+      } else {
+        expect(target.callApi).not.toHaveBeenCalled();
+        expect(first).toMatchObject({
+          success: false,
+          failureReason: ResultFailureReason.ERROR,
+          error: expect.stringContaining('This operation was aborted'),
+        });
+        expect(first.response).toBeFalsy();
+      }
+    },
+  );
 
-    expect(judge.callApi).toHaveBeenCalledTimes(1);
-    expect(resultByTopic.get('alpha')).toEqual(
-      expect.objectContaining({
-        success: true,
-        response: expect.objectContaining({
-          output: 'Target output for Test prompt alpha',
-        }),
+  const answer = {
+    output: 'Completed answer',
+    cost: 0.25,
+    tokenUsage: { prompt: 2, completion: 3, total: 5 },
+  };
+  const toolFailure = {
+    ...answer,
+    error: 'Tool callback failed',
+    metadata: { errorOrigin: 'tool' },
+  };
+  const sdkFailure = new DOMException('Independent SDK failure', 'AbortError');
+
+  it.each([
+    ['completed answer', answer, { success: true, cost: 0.25, response: answer }],
+    [
+      'tool failure',
+      toolFailure,
+      { success: false, cost: 0.25, response: toolFailure, error: toolFailure.error },
+    ],
+    [
+      'independent SDK error',
+      sdkFailure,
+      {
+        success: false,
+        failureReason: ResultFailureReason.ERROR,
+        error: expect.stringContaining(sdkFailure.message),
+      },
+    ],
+  ] as const)('preserves the %s from a CLI pause across resume', async (_, outcome, expected) => {
+    const controller = new AbortController();
+    const target = createMockProvider();
+    target.callApi.mockImplementationOnce(async () => {
+      controller.abort();
+      if (outcome instanceof DOMException) {
+        throw outcome;
+      }
+      return outcome;
+    });
+    const suite = singleStep(target);
+    suite.tests = [{ assert: [{ type: 'contains', value: 'Completed' }] }];
+    const record = await pause(suite, controller.signal);
+    const { results } = await resume(suite, record);
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(results).toMatchObject([expected]);
+    if (outcome === sdkFailure) {
+      expect(results[0].response).toBeFalsy();
+    }
+  });
+
+  it('retains completed nested target work when a CLI pause interrupts the strategy', async () => {
+    const controller = new AbortController();
+    const cached = {
+      output: 'previous answer',
+      cost: 0.125,
+      cached: true,
+      tokenUsage: { total: 2, numRequests: 1 },
+    };
+    const fresh = { ...answer, tokenUsage: { ...answer.tokenUsage, numRequests: 1 } };
+    const target = createMockProvider({ id: 'billable-target' });
+    target.callApi.mockResolvedValueOnce(cached).mockResolvedValueOnce(fresh);
+    const strategy = createMockProvider({
+      callApi: async () => {
+        await callTargetProvider(target, 'previous');
+        await callTargetProvider(target, 'follow-up');
+        controller.abort();
+        throw controller.signal.reason;
+      },
+    });
+    const suite = singleStep(strategy);
+    const record = await evaluateSuite(suite, {
+      maxConcurrency: 1,
+      pauseSignal: controller.signal,
+    });
+    const { results } = await resume(suite, record);
+    expect(results).toMatchObject([
+      {
+        cost: 0.375,
+        success: false,
+        failureReason: ResultFailureReason.ERROR,
+        error: expect.stringContaining('strategy completed'),
+        response: {
+          output: 'Completed answer',
+          tokenUsage: { total: 7, numRequests: 2 },
+          incurredCost: 0.25,
+          metadata: {
+            completedTargetResponses: [
+              { prompt: 'previous', response: cached },
+              { prompt: 'follow-up', response: fresh },
+            ],
+          },
+        },
+      },
+    ]);
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(strategy.callApi).toHaveBeenCalledOnce();
+  });
+
+  it('leaves a retried call resumable when CLI pause interrupts its next attempt', async () => {
+    const controller = new AbortController();
+    const target = createMockProvider({ config: { maxRetries: 1 }, response: answer });
+    target.callApi
+      .mockResolvedValueOnce({
+        error: 'Rate limit exceeded on the first attempt',
+        metadata: { headers: { 'retry-after-ms': '0' } },
+        cost: 0.25,
+        tokenUsage: createEmptyTokenUsage(),
+      })
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        throw controller.signal.reason;
+      });
+    const suite = singleStep(target);
+    const record = await pause(suite, controller.signal);
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(await record.getResults()).toEqual([]);
+    const { results } = await resume(suite, record);
+    expect(target.callApi).toHaveBeenCalledTimes(3);
+    expect(results).toMatchObject([{ success: true, response: answer }]);
+  });
+
+  it.each([
+    { phase: 'queued', cause: 'caller' },
+    { phase: 'queued', cause: 'deadline' },
+    { phase: 'active', cause: 'caller' },
+    { phase: 'active', cause: 'deadline' },
+    { phase: 'uncooperative', cause: 'deadline' },
+    { phase: 'immediate per-step', cause: 'caller' },
+  ])('cancels $phase grading on $cause cancellation', async ({ phase, cause }) => {
+    useEvaluationTimers();
+    const controller = new AbortController();
+    const metrics: { activeRequests: number; queueDepth: number }[] = [];
+    const dispose = RateLimitRegistry.prototype.dispose;
+    const disposeSpy = vi
+      .spyOn(RateLimitRegistry.prototype, 'dispose')
+      .mockImplementation(function (this: RateLimitRegistry) {
+        metrics.push(...Object.values(this.getMetrics()));
+        dispose.call(this);
+      });
+    const enqueued = vi.spyOn(ProviderGroupedCallQueue.prototype, 'enqueue');
+    const queued = phase === 'queued';
+    const topics = queued ? ['alpha', 'beta', 'gamma'] : ['alpha'];
+    const target = {
+      id: () => 'target',
+      callApi: vi.fn<ApiProvider['callApi']>(async (prompt, _ctx, options) => {
+        await sleepWithAbort(40, options?.abortSignal ?? new AbortController().signal);
+        return { output: `Completed ${prompt}` };
       }),
-    );
-    expect(resultByTopic.get('alpha')?.error).toBeUndefined();
-    expect(resultByTopic.get('gamma')?.error).toContain('Evaluation exceeded max duration');
+    };
+    const grade = createDeferred<ProviderResponse>();
+    let activeJudge = false;
+    let judgeSignal: AbortSignal | undefined;
+    const judge = {
+      id: () => 'judge',
+      callApi: vi.fn<ApiProvider['callApi']>(async (_prompt, _ctx, options) => {
+        judgeSignal = options?.abortSignal;
+        if (phase !== 'uncooperative') {
+          judgeSignal?.addEventListener('abort', () => grade.reject(judgeSignal?.reason), {
+            once: true,
+          });
+        }
+        activeJudge = true;
+        try {
+          return await grade.promise;
+        } finally {
+          activeJudge = false;
+        }
+      }),
+    };
+    const record = new Eval({});
+    let settled = false;
+    const pending = evaluate(
+      {
+        providers: [target],
+        prompts: [toPrompt('{{topic}}')],
+        tests: topics.map((topic) => ({
+          vars: { topic },
+          assert: [{ type: 'llm-rubric', value: 'Judge output', provider: judge }],
+        })),
+      },
+      record,
+      {
+        maxConcurrency: 1,
+        abortSignal: controller.signal,
+        ...(phase === 'immediate per-step' ? { timeoutMs: 1000 } : { maxEvalTimeMs: 55 }),
+      },
+    ).finally(() => {
+      settled = true;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(54);
+      expect(settled).toBe(false);
+      if (queued) {
+        expect(target.callApi).toHaveBeenCalledTimes(2);
+        expect(enqueued.mock.calls.some(([id]) => id === judge.id())).toBe(true);
+        expect(judge.callApi).not.toHaveBeenCalled();
+      } else {
+        expect(judgeSignal?.aborted).toBe(false);
+      }
+      if (cause === 'caller') {
+        controller.abort(new DOMException('caller cancelled grading', 'AbortError'));
+      }
+      await vi.advanceTimersByTimeAsync(cause === 'deadline' ? 1 : 0);
+      expect(settled).toBe(true);
+      await pending;
+      expect(activeJudge).toBe(phase === 'uncooperative');
+      if (!queued) {
+        expect(judgeSignal?.aborted).toBe(true);
+      }
+      expect(metrics.length).toBeGreaterThan(0);
+      if (phase !== 'uncooperative') {
+        expect(metrics.every((m) => m.activeRequests === 0 && m.queueDepth === 0)).toBe(true);
+      }
+      if (cause === 'deadline') {
+        expect(record.evaluationDurationMs).toBeDefined();
+      }
+      grade.resolve({ output: '{"pass":true,"score":1,"reason":"late"}' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(activeJudge).toBe(false);
+      expect(target.callApi).toHaveBeenCalledTimes(queued ? 2 : 1);
+      expect(judge.callApi).toHaveBeenCalledTimes(queued ? 0 : 1);
+      const rows = await record.getResults();
+      expect(rows.filter((row) => row.testIdx === 0)).toMatchObject([
+        {
+          success: false,
+          failureReason: ResultFailureReason.ERROR,
+          error: expect.stringMatching(/^Aborted: /),
+          response: { output: 'Completed alpha' },
+        },
+      ]);
+      if (queued && cause === 'deadline') {
+        expect(rows.find((row) => row.testIdx === 2)?.error).toContain(
+          'Evaluation exceeded max duration',
+        );
+      }
+    } finally {
+      controller.abort();
+      grade.resolve({ output: 'late' });
+      await vi.runAllTimersAsync();
+      await Promise.allSettled([pending]);
+      disposeSpy.mockRestore();
+      enqueued.mockRestore();
+    }
   });
 });

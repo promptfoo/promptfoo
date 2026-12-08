@@ -1,523 +1,390 @@
-import * as React from 'react';
-
-import { restoreTestTimers, useTestTimers } from '@app/tests/timers';
-import { callApi } from '@app/utils/api';
-import { act, render } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import Eval from './Eval';
+import { ToastProvider } from '@app/contexts/ToastContext';
+import useApiConfig from '@app/stores/apiConfig';
+import { renderWithProviders } from '@app/utils/testutils';
+import { act, cleanup, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { createBrowserRouter, RouterProvider } from 'react-router';
+import { io } from 'socket.io-client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import EvalPage from '../page';
 import { useResultsViewSettingsStore, useTableStore } from './store';
-import type { EvaluateTable } from '@promptfoo/types';
 
-const { mockSetSearchParams, mockShowToast } = vi.hoisted(() => ({
-  mockSetSearchParams: vi.fn(),
-  mockShowToast: vi.fn(),
-}));
+// The grid manages its own pagination requests and detail hashes.
+vi.mock('./ResultsTable', () => ({ default: () => null }));
 
-vi.mock('@app/utils/api');
-vi.mock('@app/hooks/useToast', () => ({
-  useToast: () => ({
-    showToast: mockShowToast,
-  }),
-}));
-
-vi.mock('./store', () => ({
-  useTableStore: vi.fn(),
-  useResultsViewSettingsStore: vi.fn(),
-}));
-vi.mock('./FilterModeProvider', () => ({
-  useFilterMode: () => ({
-    filterMode: 'all',
-    setFilterMode: vi.fn(),
-  }),
-}));
-vi.mock('./ResultsView', () => ({
-  default: ({ defaultEvalId }: { defaultEvalId: string }) => {
-    const [mountId] = React.useState(() => Math.random().toString(36).slice(2));
-    return (
-      <div
-        data-testid="results-view"
-        data-default-eval-id={defaultEvalId}
-        data-mount-id={mountId}
-      />
-    );
+type Signal = { evalId: string } | { deletedEvalIds: string[] } | null;
+const socket = {
+  handlers: new Map<string, (signal: Signal) => Promise<void>>(),
+  on(name: string, handler: (signal: Signal) => Promise<void>) {
+    this.handlers.set(name, handler);
+    return this;
   },
-}));
-vi.mock('@app/components/EnterpriseBanner', () => ({
-  default: () => null,
-}));
-vi.mock('@app/stores/apiConfig', () => ({
-  default: () => ({ apiBaseUrl: 'http://localhost' }),
-}));
-vi.mock('socket.io-client', () => ({
-  io: vi.fn(() => ({
-    on: vi.fn().mockReturnThis(),
-    disconnect: vi.fn(),
-  })),
-}));
-
-vi.mock('react-router-dom', async () => {
-  const actual = await vi.importActual('react-router-dom');
-  return {
-    ...actual,
-    useNavigate: () => vi.fn(),
-    useSearchParams: () => [new URLSearchParams(), mockSetSearchParams],
-    useParams: () => ({}),
-  };
-});
-
-const mockTable: EvaluateTable = {
-  head: { prompts: [], vars: [] },
-  body: [],
+  disconnect: vi.fn(),
 };
-
-const baseMockTableStore = {
-  table: mockTable,
-  author: null,
-  version: null,
-  filteredResultsCount: 0,
-  totalResultsCount: 0,
-  highlightedResultsCount: 0,
-  isFetching: false,
-  filters: { values: {} },
-  setEvalId: vi.fn(),
-  setAuthor: vi.fn(),
-  setVersion: vi.fn(),
-  setTable: vi.fn(),
-  setTableFromResultsFile: vi.fn(),
-  setConfig: vi.fn(),
-  setFilteredResultsCount: vi.fn(),
-  setTotalResultsCount: vi.fn(),
-  fetchEvalData: vi
-    .fn()
-    .mockResolvedValue({ table: mockTable, config: {}, totalCount: 0, filteredCount: 0 }),
-  resetFilters: vi.fn(),
-  setIsStreaming: vi.fn(),
-  addFilter: vi.fn(),
-};
-
-// Stable mock for useResultsViewSettingsStore to prevent infinite loops
-const baseMockResultsViewSettings = {
-  setInComparisonMode: vi.fn(),
-  setComparisonEvalIds: vi.fn(),
-};
-
-// Mock getState and subscribe for the store
-(useTableStore as any).getState = vi.fn(() => ({
-  filters: { values: {} },
-  resetFilters: baseMockTableStore.resetFilters,
-  addFilter: baseMockTableStore.addFilter,
-}));
-(useTableStore as any).subscribe = vi.fn(() => vi.fn());
-
-describe('Eval', () => {
-  beforeEach(() => {
-    // Clear specific mocks instead of all mocks to preserve getState
-    baseMockTableStore.resetFilters.mockClear();
-    baseMockTableStore.addFilter.mockClear();
-    baseMockTableStore.fetchEvalData.mockClear();
-    baseMockTableStore.setEvalId.mockClear();
-    baseMockTableStore.setAuthor.mockClear();
-    baseMockTableStore.setVersion.mockClear();
-    baseMockTableStore.setTable.mockClear();
-    baseMockTableStore.setTableFromResultsFile.mockClear();
-    baseMockTableStore.setConfig.mockClear();
-    baseMockTableStore.setFilteredResultsCount.mockClear();
-    baseMockTableStore.setTotalResultsCount.mockClear();
-    baseMockTableStore.setIsStreaming.mockClear();
-    baseMockResultsViewSettings.setInComparisonMode.mockClear();
-    baseMockResultsViewSettings.setComparisonEvalIds.mockClear();
-    mockShowToast.mockClear();
-
-    useTestTimers();
-
-    // Use stable mock to prevent infinite loops
-    vi.mocked(useResultsViewSettingsStore).mockReturnValue(baseMockResultsViewSettings);
-    vi.mocked(callApi).mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [] }),
-    } as Response);
-  });
-
-  afterEach(() => {
-    restoreTestTimers({ runPending: true });
-  });
-
-  it('should call resetFilters when mounted with a new fetchId', async () => {
-    vi.mocked(useTableStore).mockReturnValue(baseMockTableStore);
-
-    await act(async () => {
-      render(
-        <MemoryRouter>
-          <Eval fetchId="eval-1" />
-        </MemoryRouter>,
-      );
-    });
-
-    expect(baseMockTableStore.resetFilters).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      render(
-        <MemoryRouter>
-          <Eval fetchId="eval-2" />
-        </MemoryRouter>,
-      );
-    });
-
-    expect(baseMockTableStore.resetFilters).toHaveBeenCalledTimes(2);
-  });
-
-  it('should call resetFilters only once per render, even with different fetchIds', async () => {
-    vi.mocked(useTableStore).mockReturnValue(baseMockTableStore);
-
-    await act(async () => {
-      render(
-        <MemoryRouter>
-          <Eval fetchId="eval-1" />
-        </MemoryRouter>,
-      );
-    });
-
-    expect(baseMockTableStore.resetFilters).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      render(
-        <MemoryRouter>
-          <Eval fetchId="eval-2" />
-        </MemoryRouter>,
-      );
-    });
-
-    expect(baseMockTableStore.resetFilters).toHaveBeenCalledTimes(2);
-  });
-
-  it('should call resetFilters when navigating from one eval to another', async () => {
-    vi.mocked(useTableStore).mockReturnValue(baseMockTableStore);
-
-    const { rerender } = render(
-      <MemoryRouter>
-        <Eval fetchId="eval-1" />
-      </MemoryRouter>,
-    );
-
-    expect(baseMockTableStore.resetFilters).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      rerender(
-        <MemoryRouter>
-          <Eval fetchId="eval-2" />
-        </MemoryRouter>,
-      );
-    });
-
-    expect(baseMockTableStore.resetFilters).toHaveBeenCalledTimes(2);
-  });
-
-  it('should not call resetFilters unnecessarily when other dependencies change', async () => {
-    vi.mocked(useTableStore).mockReturnValue(baseMockTableStore);
-
-    const fetchId = 'test-eval-id';
-
-    const { rerender } = render(
-      <MemoryRouter>
-        <Eval fetchId={fetchId} />
-      </MemoryRouter>,
-    );
-
-    expect(baseMockTableStore.resetFilters).toHaveBeenCalledTimes(1);
-    baseMockTableStore.resetFilters.mockClear();
-
-    await act(async () => {
-      rerender(
-        <MemoryRouter>
-          <Eval fetchId={fetchId} />
-        </MemoryRouter>,
-      );
-    });
-
-    expect(baseMockTableStore.resetFilters).not.toHaveBeenCalled();
-  });
-
-  it('should handle null fetchId gracefully without fetching data', async () => {
-    const fetchEvalDataMock = vi.fn().mockResolvedValue({ table: mockTable, config: {} });
-    vi.mocked(useTableStore).mockReturnValue({
-      ...baseMockTableStore,
-      fetchEvalData: fetchEvalDataMock,
-    });
-
-    await act(async () => {
-      render(
-        <MemoryRouter>
-          <Eval fetchId={null} />
-        </MemoryRouter>,
-      );
-    });
-
-    expect(fetchEvalDataMock).not.toHaveBeenCalled();
-  });
-
-  it('should not show empty state while waiting for table construction', async () => {
-    // Simulate a successful loadEvalById but table not yet constructed
-    const fetchEvalDataMock = vi
-      .fn()
-      .mockResolvedValue({ table: mockTable, config: {}, totalCount: 0, filteredCount: 0 });
-
-    vi.mocked(useTableStore).mockReturnValue({
-      ...baseMockTableStore,
-      table: null, // Table not yet available
-      fetchEvalData: fetchEvalDataMock,
-    });
-
-    vi.mocked(callApi).mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [{ evalId: 'test-eval' }] }),
-    } as Response);
-
-    const { queryByText } = render(
-      <MemoryRouter>
-        <Eval fetchId="test-eval" />
-      </MemoryRouter>,
-    );
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-
-    // Should show loading state, NOT empty state
-    expect(queryByText('Waiting for eval data')).toBeInTheDocument();
-    expect(queryByText('Welcome to Promptfoo')).not.toBeInTheDocument();
-  });
-
-  it('should show results when table is available', async () => {
-    vi.mocked(useTableStore).mockReturnValue({
-      ...baseMockTableStore,
-      table: mockTable, // Table is available
-    });
-
-    vi.mocked(callApi).mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [{ evalId: 'test-eval' }] }),
-    } as Response);
-
-    const { queryByTestId } = render(
-      <MemoryRouter>
-        <Eval fetchId="test-eval" />
-      </MemoryRouter>,
-    );
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10);
-    });
-
-    // Should show results view when table exists
-    expect(queryByTestId('results-view')).toBeInTheDocument();
-  });
-
-  it('should preserve the ResultsView instance when navigating between evals', async () => {
-    let tableStoreValue = {
-      ...baseMockTableStore,
-      table: mockTable,
-      evalId: 'eval-1',
-    };
-
-    vi.mocked(useTableStore).mockImplementation(() => tableStoreValue as any);
-
-    const { getByTestId, rerender } = render(
-      <MemoryRouter>
-        <Eval fetchId="eval-1" />
-      </MemoryRouter>,
-    );
-
-    const firstMountId = getByTestId('results-view').getAttribute('data-mount-id');
-    expect(firstMountId).toBeTruthy();
-
-    tableStoreValue = {
-      ...tableStoreValue,
-      evalId: 'eval-2',
-    };
-
-    await act(async () => {
-      rerender(
-        <MemoryRouter>
-          <Eval fetchId="eval-2" />
-        </MemoryRouter>,
-      );
-    });
-
-    const secondMountId = getByTestId('results-view').getAttribute('data-mount-id');
-    expect(secondMountId).toBeTruthy();
-    expect(secondMountId).toBe(firstMountId);
-  });
-
-  it('should show error state when loadEvalById fails', async () => {
-    const fetchEvalDataMock = vi.fn().mockRejectedValue(new Error('Failed to fetch'));
-    vi.mocked(useTableStore).mockReturnValue({
-      ...baseMockTableStore,
-      fetchEvalData: fetchEvalDataMock,
-    });
-
-    const { queryByText } = render(
-      <MemoryRouter>
-        <Eval fetchId="test-eval" />
-      </MemoryRouter>,
-    );
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-
-    expect(queryByText('404 Eval not found')).toBeInTheDocument();
-    expect(queryByText('Waiting for eval data')).not.toBeInTheDocument();
-  });
-
-  it('should correctly display the most recent eval data when rapidly switching between fetchIds', async () => {
-    const fetchEvalDataMock = vi.fn();
-    vi.mocked(useTableStore).mockReturnValue({
-      ...baseMockTableStore,
-      fetchEvalData: fetchEvalDataMock,
-    });
-
-    const evalData1 = {
-      table: { ...mockTable, id: 'table1' },
-      config: {},
-      totalCount: 0,
-      filteredCount: 0,
-    };
-    const evalData2 = {
-      table: { ...mockTable, id: 'table2' },
-      config: {},
-      totalCount: 0,
-      filteredCount: 0,
-    };
-
-    fetchEvalDataMock.mockImplementation((id: string) => {
-      if (id === 'eval-1') {
-        return Promise.resolve(evalData1);
-      } else if (id === 'eval-2') {
-        return Promise.resolve(evalData2);
-      }
-      return Promise.resolve(null);
-    });
-
-    const { container } = render(
-      <MemoryRouter>
-        <Eval fetchId="eval-1" />
-      </MemoryRouter>,
-    );
-
-    await act(async () => {
-      render(
-        <MemoryRouter>
-          <Eval fetchId="eval-2" />
-        </MemoryRouter>,
-        { container },
-      );
-    });
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-
-    const resultsView = container.querySelector('[data-testid="results-view"]');
-    expect(resultsView).toBeInTheDocument();
-    expect(resultsView?.getAttribute('data-default-eval-id')).toBe('eval-2');
-  });
-
-  it('should call setSearchParams with { replace: true } when clearing filters', async () => {
-    let subscriptionCallback: ((filters: any) => void) | null = null;
-
-    // Mock subscribe to capture the callback and trigger it
-    (useTableStore as any).subscribe = vi.fn((selector, callback) => {
-      if (selector.toString().includes('filters')) {
-        subscriptionCallback = callback;
-      }
-      return vi.fn(); // unsubscribe function
-    });
-
-    const mockFilters = {
-      values: {},
-      appliedCount: 0, // Filters cleared
-    };
-
-    vi.mocked(useTableStore).mockReturnValue({
-      ...baseMockTableStore,
-      filters: mockFilters,
-    });
-
-    mockSetSearchParams.mockClear();
-
-    render(
-      <MemoryRouter>
-        <Eval fetchId="test-eval" />
-      </MemoryRouter>,
-    );
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10);
-    });
-
-    // Trigger the subscription callback manually
-    if (subscriptionCallback) {
-      await act(async () => {
-        subscriptionCallback!(mockFilters);
-      });
-    }
-
-    // Should call setSearchParams with replace: true when clearing filters
-    expect(mockSetSearchParams).toHaveBeenCalledWith(expect.any(Function), { replace: true });
-  });
-
-  it('should call setSearchParams with { replace: true } when applying filters', async () => {
-    let subscriptionCallback: ((filters: any) => void) | null = null;
-
-    // Mock subscribe to capture the callback and trigger it
-    (useTableStore as any).subscribe = vi.fn((selector, callback) => {
-      if (selector.toString().includes('filters')) {
-        subscriptionCallback = callback;
-      }
-      return vi.fn(); // unsubscribe function
-    });
-
-    const mockFilters = {
-      values: {
-        filter1: {
-          id: 'filter1',
-          type: 'text' as const,
-          operator: 'contains' as const,
-          value: 'test',
-          field: 'text',
-          logicOperator: 'and' as const,
-          sortIndex: 0,
-        },
+vi.mock('socket.io-client', () => ({ io: vi.fn(() => socket) }));
+
+let router: ReturnType<typeof createBrowserRouter>;
+let recents: string[] | null;
+const table = vi.fn<(id: string, url: URL) => Promise<Response>>();
+const state = useTableStore.getState;
+const filter = { type: 'metadata', field: 'topic', operator: 'equals', value: 'weather' } as const;
+const hash = '#details-row-51-prompt-1';
+
+function result(description: string) {
+  return Response.json({
+    config: { description },
+    table: {
+      head: {
+        vars: [],
+        prompts: [{ raw: 'Prompt: ' + description, label: 'Prompt', provider: 'echo' }],
       },
-      appliedCount: 1,
-    };
+      body: [],
+    },
+    author: 'author',
+    totalCount: 0,
+    filteredCount: 0,
+  });
+}
 
-    vi.mocked(useTableStore).mockReturnValue({
-      ...baseMockTableStore,
-      filters: mockFilters,
-    });
+function deferTable() {
+  let finish!: (response: Response) => void;
+  table.mockReturnValueOnce(
+    new Promise<Response>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  return (description: string) => finish(result(description));
+}
 
-    mockSetSearchParams.mockClear();
-
-    render(
-      <MemoryRouter>
-        <Eval fetchId="test-eval" />
-      </MemoryRouter>,
-    );
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10);
-    });
-
-    // Trigger the subscription callback manually
-    if (subscriptionCallback) {
-      await act(async () => {
-        subscriptionCallback!(mockFilters);
+beforeEach(() => {
+  vi.clearAllMocks();
+  socket.handlers.clear();
+  recents = ['first'];
+  table.mockReset().mockImplementation(async (id) => result('Results for ' + id));
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = new URL(String(input), window.location.href);
+    const id = /\/api\/eval\/([^/]+)\/table$/.exec(url.pathname)?.[1];
+    if (id) {
+      return table(id, url);
+    }
+    if (url.pathname.endsWith('/api/results')) {
+      if (!recents) {
+        return Response.json({}, { status: 500 });
+      }
+      return Response.json({
+        data: recents.map((evalId) => ({ evalId, label: evalId, passRate: 100, createdAt: 1 })),
       });
     }
-
-    // Should call setSearchParams with replace: true when applying filters
-    expect(mockSetSearchParams).toHaveBeenCalledWith(expect.any(Function), { replace: true });
+    if (url.pathname.endsWith('/api/user/email')) {
+      return Response.json({ email: 'reader@example.org' });
+    }
+    throw new Error('Unexpected fetch: ' + url.href);
   });
 });
+
+afterEach(() => {
+  cleanup();
+  router.dispose();
+  useTableStore.setState(useTableStore.getInitialState(), true);
+  useResultsViewSettingsStore.setState(useResultsViewSettingsStore.getInitialState(), true);
+  useApiConfig.setState(useApiConfig.getInitialState(), true);
+  window.history.replaceState(null, '', '/');
+});
+
+async function visit(url = '/eval/first') {
+  window.history.replaceState(null, '', url);
+  router = createBrowserRouter([{ path: '/eval/:evalId?', element: <EvalPage /> }]);
+  await act(async () => {
+    renderWithProviders(
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>,
+    );
+  });
+}
+
+const go = (url: string) => act(() => router.navigate(url));
+const update = (signal: Signal) => socket.handlers.get('update')!(signal);
+const send = (signal: Signal) => act(() => update(signal));
+const init = () => act(() => socket.handlers.get('init')!({ evalId: 'first' }));
+const url = () => location.pathname + location.search + location.hash;
+
+function expectResults(id: string, description = 'Results for ' + id) {
+  expect(screen.getByRole('button', { name: description })).toBeVisible();
+  expect(state().evalId).toBe(id);
+  expect(state().table?.head.prompts[0].raw).toBe('Prompt: ' + description);
+}
+
+function expectEmpty() {
+  expect(screen.getByText('Welcome to Promptfoo')).toBeVisible();
+  expect(state()).toMatchObject({ evalId: '', config: null, table: null, author: null });
+}
+
+it('waits on the local root for socket initialization and follows new evaluations', async () => {
+  await visit('/eval');
+  expect(screen.getByText('Waiting for eval data')).toBeVisible();
+  expect(table).not.toHaveBeenCalled();
+  await init();
+  expectResults('first');
+  recents = ['latest', 'first'];
+  await send({ evalId: 'latest' });
+  expectResults('latest');
+  expect(url()).toBe('/eval');
+  await send(null);
+  expectEmpty();
+});
+
+it('shows the loading notice until the pinned table arrives', async () => {
+  const finish = deferTable();
+  await visit();
+  expect(screen.getByText('Waiting for eval data')).toBeVisible();
+  await act(async () => finish('Fetched'));
+  expectResults('first', 'Fetched');
+});
+
+it('reports a missing pinned evaluation', async () => {
+  table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await visit();
+  expect(screen.getByText('404 Eval not found')).toBeVisible();
+});
+
+it('uses the last requested evaluation when both responses arrive after navigation', async () => {
+  const first = deferTable();
+  const next = deferTable();
+  await visit();
+  await go('/eval/next');
+  await act(async () => {
+    first('Original');
+    next('Destination');
+  });
+  expectResults('next', 'Destination');
+});
+
+it('keeps the pinned results and refreshes them in the background even if recents fail', async () => {
+  recents = null;
+  await visit();
+  expectResults('first');
+  await act(async () => {
+    await state().fetchEvalData('first', {
+      pageIndex: 2,
+      pageSize: 100,
+      searchText: 'needle',
+      filterMode: 'failures',
+      filters: [{ id: 'f', ...filter, logicOperator: 'and', sortIndex: 0 }],
+    });
+  });
+  table.mockClear();
+  const finish = deferTable();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = update({ evalId: 'first' });
+  });
+  expectResults('first');
+  expect(table).toHaveBeenCalledTimes(1);
+  const [id, request] = table.mock.calls[0];
+  expect(id).toBe('first');
+  expect(Object.fromEntries(request.searchParams)).toMatchObject({
+    offset: '200',
+    limit: '100',
+    search: 'needle',
+    filterMode: 'failures',
+  });
+  expect(JSON.parse(request.searchParams.get('filter')!)).toMatchObject(filter);
+  expect(state()).toMatchObject({ isFetching: false, isStreaming: true });
+  await act(async () => {
+    finish('Regraded');
+    await pending;
+  });
+  expectResults('first', 'Regraded');
+  expect(state().isStreaming).toBe(false);
+});
+
+it('ignores updates and deletions for other evaluations without flashing the streaming indicator', async () => {
+  await visit();
+  const stream = vi.fn();
+  const unsubscribe = useTableStore.subscribe((s) => s.isStreaming, stream);
+  table.mockClear();
+  try {
+    recents = ['latest', 'first'];
+    await send({ evalId: 'latest' });
+    await send({ deletedEvalIds: ['another'] });
+    recents = null;
+    await send({ evalId: 'other' });
+    expectResults('first');
+    expect(url()).toBe('/eval/first');
+    expect(table).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+  }
+});
+
+it.each([
+  { path: '/eval/first', destination: '/eval/next' },
+  { path: '/eval', destination: '/eval' },
+])(
+  'recovers the survivor on $path after deleting the displayed eval, including a coalesced update',
+  async ({ path, destination }) => {
+    await visit(path);
+    if (path === '/eval') {
+      await init();
+    }
+    expectResults('first');
+    recents = ['next', 'older'];
+    await send({ deletedEvalIds: ['first'] });
+    expect(url()).toBe(destination);
+    expectResults('next');
+    if (path !== '/eval') {
+      expect(router.state.historyAction).toBe('REPLACE');
+    }
+
+    recents = ['older'];
+    await act(async () => {
+      await Promise.all([update({ deletedEvalIds: ['next'] }), update({ evalId: 'older' })]);
+    });
+    expectResults('older');
+    expect(url()).toBe(path === '/eval' ? '/eval' : '/eval/older');
+  },
+);
+
+it.each([
+  { recentsAfter: [], deletedEvalIds: [] },
+  { recentsAfter: null, deletedEvalIds: ['first'] },
+])(
+  'clears the deleted pin and replaces its URL when recents return $recentsAfter',
+  async ({ recentsAfter, deletedEvalIds }) => {
+    await visit();
+    expectResults('first');
+    recents = recentsAfter;
+    await send({ deletedEvalIds });
+    expectEmpty();
+    expect(url()).toBe('/eval');
+    expect(router.state.historyAction).toBe('REPLACE');
+  },
+);
+
+it('loads the survivor when a bulk delete on the root reports no IDs', async () => {
+  await visit('/eval');
+  await init();
+  recents = ['survivor'];
+  await send({ deletedEvalIds: [] });
+  expectResults('survivor');
+});
+
+it('does not restore a deleted eval when its earlier socket reload resolves late', async () => {
+  await visit('/eval');
+  await init();
+  const finish = deferTable();
+  let reload!: Promise<void>;
+  let deletion!: Promise<void>;
+  await act(async () => {
+    reload = update({ evalId: 'first' });
+  });
+  expect(state()).toMatchObject({ isFetching: false, isStreaming: true });
+  recents = [];
+  await act(async () => {
+    deletion = update({ deletedEvalIds: ['first'] });
+  });
+  await act(async () => {
+    finish('Deleted table');
+    await Promise.all([reload, deletion]);
+  });
+  expectEmpty();
+});
+
+it('uses the new filter mode on the same socket and reconnects and refetches after changing servers', async () => {
+  await visit();
+  await go('/eval/first?mode=failures');
+  table.mockClear();
+  await send({ evalId: 'first' });
+  expect(table.mock.calls[0][1].searchParams.get('filterMode')).toBe('failures');
+  expect(io).toHaveBeenCalledOnce();
+  expect(socket.disconnect).not.toHaveBeenCalled();
+
+  table.mockResolvedValueOnce(result('Remote'));
+  await act(async () => useApiConfig.getState().setApiBaseUrl('/proxy'));
+  expectResults('first', 'Remote');
+  expect(table.mock.lastCall![1].pathname).toBe('/proxy/api/eval/first/table');
+  expect(socket.disconnect).toHaveBeenCalledOnce();
+  expect(io).toHaveBeenLastCalledWith('', { path: '/proxy/socket.io' });
+});
+
+it('opens another eval without its predecessor’s row hints and preserves the source URL on Back', async () => {
+  recents = ['next', 'first'];
+  const source = '/eval/first?search=weather&rowId=51' + hash;
+  await visit(source);
+  await userEvent.click(screen.getByRole('button', { name: 'Results for first' }));
+  await userEvent.click(await screen.findByRole('link', { name: 'next' }));
+  expect(url()).toBe('/eval/next?search=weather');
+  expectResults('next');
+  screen.getByRole('button', { name: 'Results for next' }).focus();
+  await act(() => router.navigate(-1));
+  await waitFor(() => expect(url()).toBe(source));
+  expect(await screen.findByRole('button', { name: 'Results for first' })).toHaveFocus();
+});
+
+it('opens the evaluation picker with platform shortcuts outside the search field', async () => {
+  recents = ['first', 'next'];
+  await visit('/eval/first?search=weather');
+  const user = userEvent.setup();
+  const ctrlK = '{Control>}k{/Control}';
+  await user.click(screen.getByDisplayValue('weather'));
+  await user.keyboard(ctrlK);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await user.tab();
+  await user.keyboard(ctrlK);
+  expect(screen.getByRole('dialog', { name: 'Select Evaluation' })).toBeVisible();
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expectResults('first');
+  await user.keyboard('{Meta>}k{/Meta}');
+  await user.click(await screen.findByRole('row', { name: /next/ }));
+  expectResults('next');
+  expect(location.pathname).toBe('/eval/next');
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('hydrates filters without rewriting the details link during the initial request, and resets them on navigation', async () => {
+  const source = '/eval/first?filter=' + encodeURIComponent(JSON.stringify([filter])) + hash;
+  const finish = deferTable();
+  await visit(source);
+  const sent = JSON.parse(table.mock.calls[0][1].searchParams.get('filter')!);
+  expect(sent).toMatchObject(filter);
+  expect(url()).toBe(source);
+  await act(async () => finish('Filtered'));
+  await go('/eval/next');
+  expect(state().filters.appliedCount).toBe(0);
+  expect(table.mock.lastCall![1].searchParams.has('filter')).toBe(false);
+});
+
+it('keeps the initial details link for unapplied filters and drops its hints once a filter is applied', async () => {
+  const source = '/eval/first?rowId=51' + hash;
+  await visit(source);
+  act(() => state().addFilter({ ...filter, value: '' }));
+  expect(url()).toBe(source);
+  const [draft] = Object.values(state().filters.values);
+  act(() => state().updateFilter({ ...draft, value: 'weather' }));
+  const params = new URLSearchParams(location.search);
+  expect(JSON.parse(params.get('filter')!)).toEqual([expect.objectContaining(filter)]);
+  expect(params.has('rowId')).toBe(false);
+  expect(location.hash).toBe('');
+  expect(router.state.historyAction).toBe('REPLACE');
+  act(() => state().resetFilters());
+  expect(location.search).toBe('');
+});
+
+it.each([
+  ['?rowId=51', ''],
+  [hash, ''],
+  ['#section', '#section'],
+])(
+  'clears only stale row hints on filter reset with no filter in the URL (%s)',
+  async (suffix, expected) => {
+    await visit();
+    act(() => state().addFilter(filter));
+    await go('/eval/first' + suffix);
+    expect(state().filters.appliedCount).toBe(1);
+    act(() => state().resetFilters());
+    expect(url()).toBe('/eval/first' + expected);
+  },
+);

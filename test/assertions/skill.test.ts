@@ -1,214 +1,93 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 
-import type { Assertion, AtomicTestCase, ProviderResponse } from '../../src/types/index';
+import type { Assertion, SkillCallEntry } from '../../src/types/index';
 
-describe('skill-used assertion', () => {
-  const testCase: AtomicTestCase = {
-    vars: {},
-  };
+const type = 'skill-used';
+const inverse = 'not-skill-used';
+const token = 'token-skill';
+const check = 'project-standards:standards-check';
+const skills: SkillCallEntry[] = [
+  { name: token, source: 'heuristic', path: '.agents/skills/token-skill/SKILL.md' },
+  { name: check, source: 'tool' },
+];
 
-  const providerResponse: ProviderResponse = {
-    output: 'Done',
-    metadata: {
-      skillCalls: [
-        {
-          name: 'token-skill',
-          path: '.agents/skills/token-skill/SKILL.md',
-          source: 'heuristic',
-        },
-        {
-          name: 'project-standards:standards-check',
-          source: 'tool',
-        },
-      ],
-    },
-  };
+function grade(assertion: Assertion, skillCalls = skills) {
+  return runAssertion({
+    assertion,
+    test: {},
+    providerResponse: { output: 'Done', metadata: { skillCalls } },
+  });
+}
 
-  async function runSkillAssertion(assertion: Assertion) {
-    return runAssertion({
-      assertion,
-      test: testCase,
-      providerResponse,
-    });
-  }
-
-  it('passes when an exact skill name is present', async () => {
-    const result = await runSkillAssertion({
-      type: 'skill-used',
-      value: 'token-skill',
-    });
-
+describe(type, () => {
+  it('reports an observed skill with its source', async () => {
+    const result = await grade({ type, value: token });
     expect(result.pass).toBe(true);
     expect(result.reason).toContain('Observed required skill(s): token-skill');
+    expect(result.reason).toContain('heuristic, .agents/skills/token-skill/SKILL.md');
   });
 
-  it('passes when all expected skills in a list are present', async () => {
-    const result = await runSkillAssertion({
-      type: 'skill-used',
-      value: ['token-skill', 'project-standards:standards-check'],
+  it('requires every skill in a list', async () => {
+    expect((await grade({ type, value: [token, check] })).pass).toBe(true);
+    expect(await grade({ type, value: [token, 'missing'] })).toMatchObject({
+      pass: false,
+      reason: expect.stringContaining('Missing required skill(s): missing'),
     });
-
-    expect(result.pass).toBe(true);
   });
 
-  it('supports pattern matching with count thresholds', async () => {
-    const result = await runSkillAssertion({
-      type: 'skill-used',
-      value: {
-        pattern: 'project-*:*',
-        min: 1,
-        max: 1,
-      },
+  it('reports no observed skills for empty and errored calls', async () => {
+    const errored = { name: token, source: 'tool', is_error: true } as const;
+    for (const calls of [[], [errored]]) {
+      const result = await grade({ type, value: token }, calls);
+      expect(result.pass).toBe(false);
+      expect(result.reason).toContain('Missing required skill(s): token-skill');
+      expect(result.reason).toContain('Actual skills: (none)');
+    }
+  });
+
+  it('trims the pattern and counts matching calls against both bounds', async () => {
+    const pattern = ' project-*:* ';
+    const result = await grade({ type, value: { pattern, min: 1, max: 1 } });
+    expect(result).toMatchObject({
+      pass: true,
+      reason: expect.stringContaining('Matched skill "project-*:*" 1 time(s)'),
     });
-
-    expect(result.pass).toBe(true);
-    expect(result.reason).toContain('Matched skill "project-*:*" 1 time(s)');
+    expect((await grade({ type, value: { pattern, min: 2 } })).pass).toBe(false);
+    expect((await grade({ type, value: { pattern, max: 0 } })).pass).toBe(false);
   });
 
-  it('trims object matcher name and pattern values', async () => {
-    const result = await runSkillAssertion({
-      type: 'skill-used',
-      value: {
-        pattern: ' project-*:* ',
-        min: 1,
-      },
+  it('rejects any forbidden skill in a list', async () => {
+    expect((await grade({ type: inverse, value: 'missing' })).pass).toBe(true);
+    expect(await grade({ type: inverse, value: ['missing', token] })).toMatchObject({
+      pass: false,
+      reason: expect.stringContaining('Forbidden skill(s) were used: token-skill'),
     });
-
-    expect(result.pass).toBe(true);
-    expect(result.reason).toContain('Matched skill "project-*:*" 1 time(s)');
   });
 
-  it('supports inverse assertions', async () => {
-    const result = await runSkillAssertion({
-      type: 'not-skill-used',
-      value: 'forbidden-skill',
+  it.each([{}, { max: 0 }])('forbids any matching call with bounds %j', async (bounds) => {
+    const assertion = { type: inverse, value: { pattern: 'token-*', ...bounds } } as const;
+    expect(await grade(assertion)).toMatchObject({
+      pass: false,
+      reason: expect.stringContaining('Forbidden skill "token-*" was used 1 time(s)'),
     });
-
-    expect(result.pass).toBe(true);
-  });
-
-  it('fails when a required skill is missing', async () => {
-    const result = await runSkillAssertion({
-      type: 'skill-used',
-      value: 'missing-skill',
+    expect(await grade(assertion, [skills[1]])).toMatchObject({
+      pass: true,
+      reason: expect.stringContaining('Forbidden skill "token-*" was not used'),
     });
-
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain('Missing required skill(s): missing-skill');
   });
 
-  it('fails inverse assertions when a forbidden skill is used', async () => {
-    const result = await runSkillAssertion({
-      type: 'not-skill-used',
-      value: 'token-skill',
-    });
-
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain('Forbidden skill(s) were used: token-skill');
-  });
-
-  it('treats not-skill-used object assertions with no count bounds as forbidding any match', async () => {
-    const result = await runSkillAssertion({
-      type: 'not-skill-used',
-      value: {
-        pattern: 'token-*',
-      },
-    });
-
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain('Forbidden skill "token-*" was used 1 time(s)');
-  });
-
-  it('fails not-skill-used object assertions with max: 0 when a matching skill is present', async () => {
-    const result = await runSkillAssertion({
-      type: 'not-skill-used',
-      value: {
-        pattern: 'token-*',
-        max: 0,
-      },
-    });
-
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain('Forbidden skill "token-*" was used 1 time(s)');
-  });
-
-  it('passes not-skill-used object assertions with max: 0 when no matching skill is present', async () => {
-    const result = await runSkillAssertion({
-      type: 'not-skill-used',
-      value: {
-        pattern: 'missing-*',
-        max: 0,
-      },
-    });
-
-    expect(result.pass).toBe(true);
-    expect(result.reason).toContain('Forbidden skill "missing-*" was not used');
-  });
-
-  it('rejects ambiguous not-skill-used count bounds other than max: 0', async () => {
+  it.each([{ min: 0 }, { max: 1 }])('rejects ambiguous negated bounds %j', async (bounds) => {
     await expect(
-      runSkillAssertion({
-        type: 'not-skill-used',
-        value: {
-          pattern: 'token-*',
-          max: 1,
-        },
-      }),
-    ).rejects.toThrow(
-      'not-skill-used object assertions only support name/pattern with no count bounds, or max: 0',
-    );
+      grade({ type: inverse, value: { pattern: 'token-*', ...bounds } }),
+    ).rejects.toThrow('no count bounds, or max: 0');
   });
 
-  it('rejects invalid count bounds', async () => {
-    await expect(
-      runSkillAssertion({
-        type: 'skill-used',
-        value: {
-          pattern: 'token-*',
-          min: -1,
-        },
-      }),
-    ).rejects.toThrow('skill-used assertion object min must be a finite non-negative integer');
-
-    await expect(
-      runSkillAssertion({
-        type: 'skill-used',
-        value: {
-          pattern: 'token-*',
-          min: 2,
-          max: 1,
-        },
-      }),
-    ).rejects.toThrow('skill-used assertion object max must be greater than or equal to min');
-  });
-
-  it('throws when object values omit name and pattern', async () => {
-    await expect(
-      runSkillAssertion({
-        type: 'skill-used',
-        value: { min: 1 },
-      }),
-    ).rejects.toThrow('skill-used assertion object must include a name or pattern property');
-  });
-
-  it('fails gracefully when skillCalls is an empty array', async () => {
-    const result = await runAssertion({
-      assertion: {
-        type: 'skill-used',
-        value: 'token-skill',
-      },
-      test: testCase,
-      providerResponse: {
-        output: 'Done',
-        metadata: {
-          skillCalls: [],
-        },
-      },
-    });
-
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain('Missing required skill(s): token-skill');
-    expect(result.reason).toContain('Actual skills: (none)');
+  it.each([
+    [{ min: 1 }, 'name or pattern'],
+    [{ pattern: 'token-*', min: -1 }, 'min must be a finite non-negative integer'],
+    [{ pattern: 'token-*', min: 2, max: 1 }, 'max must be greater than or equal to min'],
+  ])('rejects invalid matcher %j', async (value, error) => {
+    await expect(grade({ type, value })).rejects.toThrow(error);
   });
 });

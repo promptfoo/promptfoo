@@ -1,346 +1,224 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  getShareAuthorizedBlob,
+  resetBlobStorageProvider,
+  setBlobStorageProvider,
+} from '../../src/blobs';
+import { FilesystemBlobStorageProvider } from '../../src/blobs/filesystemProvider';
+import { clearCache, withCacheEnabled } from '../../src/cache';
+import { getDb } from '../../src/database';
+import { blobReferencesTable } from '../../src/database/tables';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
 import { ModelsLabImageProvider } from '../../src/providers/modelslab';
+import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
+import { clearEvalTables } from '../util/evalDb';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-vi.mock('../../src/cache');
-vi.mock('../../src/blobs/extractor', () => ({
-  isBlobStorageEnabled: vi.fn().mockReturnValue(false),
-}));
-vi.mock('../../src/blobs/index', () => ({
-  storeBlob: vi.fn(),
-}));
-vi.mock('../../src/util/fetch', () => ({
-  fetchWithProxy: vi.fn(),
-}));
-vi.mock(import('../../src/envars'), async (importOriginal) => {
-  const actual = await importOriginal();
-  return {
-    ...actual,
-    getEnvString: vi.fn().mockReturnValue(undefined),
-  };
+const api = 'https://modelslab.com/api/v6/images';
+const image = 'https://cdn.example/image.jpg';
+const done = { status: 'success', output: [image] };
+const processing = { status: 'processing', id: 42 };
+const target = new ModelsLabImageProvider('flux', { env: { MODELSLAB_API_KEY: 'scoped' } });
+const expected = '![draw](' + image + ')';
+const fetch = vi.fn<typeof globalThis.fetch>();
+
+beforeEach(() => {
+  vi.stubEnv('MODELSLAB_API_KEY', 'ambient');
+  vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'true');
+  fetch.mockReset().mockRejectedValue(new Error('unexpected request'));
+  vi.stubGlobal('fetch', fetch);
+});
+afterEach(async () => {
+  await clearCache();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
-const mockedFetchWithCache = vi.mocked(fetchWithCache);
-
-function mockResponse(
-  data: Record<string, unknown>,
-  status = 200,
-  statusText = 'OK',
-  cached = false,
-) {
-  return { data, cached, status, statusText, deleteFromCache: vi.fn() };
+function respond(data: unknown, status = 200) {
+  fetch.mockResolvedValueOnce(Response.json(data, { status }));
 }
-
-describe('ModelsLabImageProvider', () => {
-  const mockApiKey = 'test-modelslab-api-key';
-
-  beforeEach(() => {
-    vi.useFakeTimers();
+function request(index: number, path: string) {
+  const [url, opts] = fetch.mock.calls[index];
+  expect(String(url)).toBe(api + path);
+  expect(opts?.method).toBe('POST');
+  expect(new Headers(opts?.headers).get('content-type')).toBe('application/json');
+  return JSON.parse(String(opts?.body));
+}
+it('sends the scoped credential and defaults on each generation', async () => {
+  const run = () => withCacheEnabled(true, () => target.callApi('draw'));
+  expect(target.id()).toBe('modelslab:image:flux');
+  respond(done);
+  respond({ ...done, output: [image + '2'] });
+  expect(await run()).toEqual({ output: expected, cached: false });
+  expect(request(0, '/text2img')).toEqual({
+    key: 'scoped',
+    model_id: 'flux',
+    prompt: 'draw',
+    width: 512,
+    height: 512,
+    num_inference_steps: 30,
+    guidance_scale: 7.5,
+    samples: 1,
+    safety_checker: 'no',
+    enhance_prompt: 'no',
   });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-    vi.useRealTimers();
+  expect(await run()).toEqual({
+    output: '![draw](' + image + '2)',
+    cached: false,
   });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
 
-  it('returns correct id and toString', () => {
-    const provider = new ModelsLabImageProvider('flux', { config: { apiKey: mockApiKey } });
-    expect(provider.id()).toBe('modelslab:image:flux');
-    expect(provider.toString()).toBe('[ModelsLab Image Provider flux]');
+it('uses prompt controls and sanitizes only the markdown label', async () => {
+  const prompt = '[red]\r\n' + 'b'.repeat(51);
+  const provider = new ModelsLabImageProvider('flux', {
+    id: 'art',
+    config: {
+      apiKey: 'explicit',
+      width: 640,
+      height: 384,
+      guidance_scale: 8,
+      num_inference_steps: 12,
+      samples: 2,
+      negative_prompt: 'blur',
+      safety_checker: 'yes',
+      enhance_prompt: 'yes',
+    },
+    env: { MODELSLAB_API_KEY: 'scoped' },
   });
-
-  it('supports custom id override', () => {
-    const provider = new ModelsLabImageProvider('flux', {
-      id: 'my-custom-id',
-      config: { apiKey: mockApiKey },
-    });
-    expect(provider.id()).toBe('my-custom-id');
+  respond({ ...done, output: [image, 'https://cdn.example/unused'] });
+  expect(provider.id()).toBe('art');
+  const result = await provider.callApi(prompt, {
+    vars: {},
+    prompt: { raw: prompt, label: 'test', config: { width: 768, guidance_scale: 0, seed: 0 } },
   });
-
-  it('generates an image with successful response', async () => {
-    mockedFetchWithCache.mockResolvedValue(
-      mockResponse({
-        status: 'success',
-        output: ['https://modelslab.com/output/flux-image-123.jpg'],
-      }),
-    );
-
-    const provider = new ModelsLabImageProvider('flux', {
-      config: { apiKey: mockApiKey, width: 1024, height: 1024 },
-    });
-
-    const result = await provider.callApi('A serene mountain landscape at sunset');
-
-    expect(result.output).toBe(
-      '![A serene mountain landscape at sunset](https://modelslab.com/output/flux-image-123.jpg)',
-    );
-    expect(result.error).toBeUndefined();
-
-    expect(mockedFetchWithCache).toHaveBeenCalledWith(
-      'https://modelslab.com/api/v6/images/text2img',
-      expect.objectContaining({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: expect.stringContaining('"key":"test-modelslab-api-key"'),
-      }),
-      expect.any(Number),
-      'json',
-      true,
-    );
+  expect(request(0, '/text2img')).toEqual({
+    key: 'explicit',
+    model_id: 'flux',
+    prompt,
+    width: 768,
+    height: 384,
+    guidance_scale: 0,
+    seed: 0,
+    num_inference_steps: 12,
+    samples: 2,
+    negative_prompt: 'blur',
+    safety_checker: 'yes',
+    enhance_prompt: 'yes',
   });
+  expect(result.output).toBe('![(red) ' + 'b'.repeat(41) + '...](' + image + ')');
+});
 
-  it('propagates cached flag from fetchWithCache response', async () => {
-    mockedFetchWithCache.mockResolvedValue(
-      mockResponse(
-        { status: 'success', output: ['https://modelslab.com/output/cached.jpg'] },
-        200,
-        'OK',
-        true,
-      ),
-    );
+it('polls the selected job after each interval, retrying an unreadable response', async () => {
+  vi.useFakeTimers();
+  respond({ ...processing, request_id: 'selected' });
+  respond(processing);
+  fetch.mockRejectedValueOnce(new Error('temporary failure'));
+  respond(done);
+  const pending = withCacheEnabled(true, () =>
+    withFetchRetryContext(0, () => target.callApi('draw')),
+  );
+  for (let i = 1; i <= 3; i++) {
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(fetch).toHaveBeenCalledTimes(i);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request(i, '/fetch/selected')).toEqual({ key: 'scoped' });
+  }
+  expect(await pending).toEqual({ cached: false, output: expected });
+});
 
-    const provider = new ModelsLabImageProvider('flux', { config: { apiKey: mockApiKey } });
-    const result = await provider.callApi('Test');
+it('uses the numeric fallback and stops on a terminal job error', async () => {
+  vi.useFakeTimers();
+  respond(processing);
+  respond({ status: 'error', message: 'job declined' });
+  const result = target.callApi('draw');
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(request(1, '/fetch/42')).toEqual({ key: 'scoped' });
+  expect((await result).error).toContain('job declined');
+});
 
-    expect(result.cached).toBe(true);
+it('bounds a pending job to sixty polls', async () => {
+  vi.useFakeTimers();
+  fetch.mockImplementation(async () => Response.json(processing));
+  const pending = withFetchRetryContext(0, () => target.callApi('draw'));
+  await vi.advanceTimersByTimeAsync(180000);
+  expect(fetch).toHaveBeenCalledTimes(61);
+  expect((await pending).error).toContain('timed out after 180s');
+});
+
+it.each([
+  [{ status: 'error', message: 'invalid key' }, 400, 'invalid key'],
+  [{ status: 'error', message: 'server error' }, 500, 'server error'],
+  [{ status: 'success', output: [] }, 200, 'no image URLs'],
+  [{ status: 'other' }, 200, 'Unexpected ModelsLab response status: other'],
+] as const)('reports %j', async (data, status, message) => {
+  vi.stubEnv('PROMPTFOO_RETRY_5XX', 'false');
+  respond(data, status);
+  expect((await target.callApi('draw')).error).toContain(message);
+});
+
+it('reports a missing credential before submitting and preserves a submission failure', async () => {
+  vi.stubEnv('MODELSLAB_API_KEY', undefined);
+  expect((await new ModelsLabImageProvider('flux').callApi('draw')).error).toContain(
+    'MODELSLAB_API_KEY',
+  );
+  expect(fetch).not.toHaveBeenCalled();
+  fetch.mockRejectedValue(new Error('unavailable region'));
+  expect((await withFetchRetryContext(0, () => target.callApi('draw'))).error).toContain(
+    'unavailable region',
+  );
+});
+
+it('stores the downloaded bytes and authorizes the asset for its own eval', async () => {
+  vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
+  await runDbMigrations();
+  await clearEvalTables();
+  const dir = createTempDir();
+  setBlobStorageProvider(new FilesystemBlobStorageProvider({ basePath: dir }));
+  onTestFinished(() => {
+    resetBlobStorageProvider();
+    removeTempDir(dir);
   });
-
-  it('sets cached to false after polling completes', async () => {
-    mockedFetchWithCache
-      .mockResolvedValueOnce(
-        mockResponse({
-          status: 'processing',
-          id: 1,
-          request_id: 'req_poll',
-          fetch_result: '',
-          eta: 5,
-        }),
-      )
-      .mockResolvedValueOnce(
-        mockResponse({
-          status: 'success',
-          output: ['https://modelslab.com/output/polled.jpg'],
-        }),
-      );
-
-    const provider = new ModelsLabImageProvider('flux', { config: { apiKey: mockApiKey } });
-    const resultPromise = provider.callApi('Poll test');
-    await vi.runAllTimersAsync();
-    const result = await resultPromise;
-
-    expect(result.cached).toBe(false);
-    expect(result.output).toContain('polled.jpg');
+  const record = await Eval.create({}, []);
+  const bytes = new Uint8Array([0xff, 0xd8, 0, 42]);
+  respond(done);
+  fetch.mockResolvedValueOnce(
+    new Response(bytes, { headers: { 'content-type': 'image/jpeg; charset=binary' } }),
+  );
+  const result = await target.callApi('draw', {
+    evaluationId: record.id,
+    promptIdx: 2,
+    testIdx: 1,
+    vars: {},
+    prompt: { raw: 'draw', label: 'title' },
   });
-
-  it('merges per-prompt config overrides from context', async () => {
-    mockedFetchWithCache.mockResolvedValue(
-      mockResponse({
-        status: 'success',
-        output: ['https://modelslab.com/output/wide.jpg'],
-      }),
-    );
-
-    const provider = new ModelsLabImageProvider('flux', {
-      config: { apiKey: mockApiKey, width: 512, height: 512 },
-    });
-
-    await provider.callApi('Test', {
-      prompt: { raw: 'Test', label: 'Test', config: { width: 1920, height: 1080 } },
-      vars: {},
-    });
-
-    const body = JSON.parse((mockedFetchWithCache.mock.calls[0][1] as RequestInit).body as string);
-    expect(body.width).toBe(1920);
-    expect(body.height).toBe(1080);
+  const hash = result.metadata?.blobHash;
+  expect(hash).toBeTruthy();
+  expect(result.metadata?.blobRef).toMatchObject({ hash, uri: 'promptfoo://blob/' + hash });
+  expect(result.output).toBe('![draw](promptfoo://blob/' + hash + ')');
+  expect(String(fetch.mock.calls[1][0])).toBe(image);
+  expect(await getShareAuthorizedBlob(hash, record.id)).toMatchObject({
+    data: Buffer.from(bytes),
+    metadata: { mimeType: 'image/jpeg' },
   });
+  const rows = await (await getDb()).select().from(blobReferencesTable);
+  expect(rows).toContainEqual(
+    expect.objectContaining({
+      blobHash: hash,
+      evalId: record.id,
+      promptIdx: 2,
+      testIdx: 1,
+      location: 'response.output',
+      kind: 'image',
+    }),
+  );
+});
 
-  it('polls for completion when status is processing', async () => {
-    mockedFetchWithCache
-      .mockResolvedValueOnce(
-        mockResponse({
-          status: 'processing',
-          id: 12345,
-          request_id: 'req_abc123',
-          fetch_result: 'https://modelslab.com/api/v6/images/fetch/12345',
-          eta: 30,
-        }),
-      )
-      .mockResolvedValueOnce(
-        mockResponse({
-          status: 'success',
-          output: ['https://modelslab.com/output/processed-image.jpg'],
-        }),
-      );
-
-    const provider = new ModelsLabImageProvider('flux', {
-      config: { apiKey: mockApiKey },
-    });
-
-    const resultPromise = provider.callApi('A futuristic city');
-    await vi.runAllTimersAsync();
-    const result = await resultPromise;
-
-    expect(result.output).toContain('processed-image.jpg');
-    expect(mockedFetchWithCache).toHaveBeenCalledTimes(2);
-
-    // Verify poll request uses correct URL, sends API key, and busts cache
-    expect(mockedFetchWithCache).toHaveBeenNthCalledWith(
-      2,
-      'https://modelslab.com/api/v6/images/fetch/req_abc123',
-      expect.objectContaining({
-        method: 'POST',
-        body: expect.stringContaining('"key":"test-modelslab-api-key"'),
-      }),
-      expect.any(Number),
-      'json',
-      true,
-    );
-  });
-
-  it('continues polling after transient network failure', async () => {
-    mockedFetchWithCache
-      .mockResolvedValueOnce(
-        mockResponse({
-          status: 'processing',
-          id: 99,
-          request_id: 'req_x',
-          fetch_result: '',
-          eta: 10,
-        }),
-      )
-      .mockRejectedValueOnce(new Error('Network timeout'))
-      .mockResolvedValueOnce(
-        mockResponse({
-          status: 'success',
-          output: ['https://cdn.modelslab.com/img.jpg'],
-        }),
-      );
-
-    const provider = new ModelsLabImageProvider('flux', { config: { apiKey: mockApiKey } });
-    const resultPromise = provider.callApi('A cat');
-    await vi.runAllTimersAsync();
-    const result = await resultPromise;
-
-    expect(result.output).toContain('img.jpg');
-    expect(mockedFetchWithCache).toHaveBeenCalledTimes(3);
-  });
-
-  it('returns error when API returns error status', async () => {
-    mockedFetchWithCache.mockResolvedValue(
-      mockResponse({ status: 'error', message: 'Invalid API key' }, 400, 'Bad Request'),
-    );
-
-    const provider = new ModelsLabImageProvider('flux', { config: { apiKey: mockApiKey } });
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toContain('Invalid API key');
-  });
-
-  it('returns error when API returns server error body', async () => {
-    mockedFetchWithCache.mockResolvedValue(
-      mockResponse(
-        { status: 'error', message: 'Internal Server Error' },
-        500,
-        'Internal Server Error',
-      ),
-    );
-
-    const provider = new ModelsLabImageProvider('flux', { config: { apiKey: mockApiKey } });
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toContain('Internal Server Error');
-  });
-
-  it('returns error when fetch throws (e.g. rate limit)', async () => {
-    mockedFetchWithCache.mockRejectedValue(new Error('429 Too Many Requests'));
-
-    const provider = new ModelsLabImageProvider('flux', { config: { apiKey: mockApiKey } });
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toContain('ModelsLab API call error');
-    expect(result.error).toContain('429 Too Many Requests');
-  });
-
-  it('returns error when no API key is provided', async () => {
-    const provider = new ModelsLabImageProvider('flux', {});
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toContain('API key is not set');
-  });
-
-  it('returns error when API returns empty output array', async () => {
-    mockedFetchWithCache.mockResolvedValue(mockResponse({ status: 'success', output: [] }));
-
-    const provider = new ModelsLabImageProvider('flux', { config: { apiKey: mockApiKey } });
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toContain('no image URLs');
-  });
-
-  it('uses default width/height when not configured', async () => {
-    mockedFetchWithCache.mockResolvedValue(
-      mockResponse({ status: 'success', output: ['https://modelslab.com/output/test.jpg'] }),
-    );
-
-    const provider = new ModelsLabImageProvider('flux', { config: { apiKey: mockApiKey } });
-    await provider.callApi('Test');
-
-    const body = JSON.parse((mockedFetchWithCache.mock.calls[0][1] as RequestInit).body as string);
-    expect(body.width).toBe(512);
-    expect(body.height).toBe(512);
-  });
-
-  it('reads API key from env override', () => {
-    const provider = new ModelsLabImageProvider('flux', {
-      env: { MODELSLAB_API_KEY: 'env-key' },
-    });
-    // Provider should have picked up the env key (we verify indirectly - no error on construction)
-    expect(provider.id()).toBe('modelslab:image:flux');
-  });
-
-  it('downloads image to blob storage when enabled', async () => {
-    const { isBlobStorageEnabled } = await import('../../src/blobs/extractor');
-    const { storeBlob } = await import('../../src/blobs/index');
-    const { fetchWithProxy } = await import('../../src/util/fetch');
-    vi.mocked(isBlobStorageEnabled).mockReturnValue(true);
-    vi.mocked(storeBlob).mockResolvedValue({
-      ref: {
-        uri: 'promptfoo://blob/abc123',
-        hash: 'abc123',
-        mimeType: 'image/png',
-        sizeBytes: 1024,
-        provider: 'filesystem',
-      },
-      deduplicated: false,
-    });
-    vi.mocked(fetchWithProxy).mockResolvedValue({
-      ok: true,
-      headers: new Headers({ 'content-type': 'image/jpeg' }),
-      arrayBuffer: async () => new ArrayBuffer(1024),
-    } as Response);
-
-    mockedFetchWithCache.mockResolvedValue(
-      mockResponse({
-        status: 'success',
-        output: ['https://modelslab.com/output/blob-test.jpg'],
-      }),
-    );
-
-    const provider = new ModelsLabImageProvider('flux', { config: { apiKey: mockApiKey } });
-    const result = await provider.callApi('Blob test');
-
-    expect(result.output).toContain('promptfoo://blob/abc123');
-    expect(result.metadata).toEqual(
-      expect.objectContaining({
-        blobRef: expect.objectContaining({ uri: 'promptfoo://blob/abc123', hash: 'abc123' }),
-        blobHash: 'abc123',
-      }),
-    );
-    expect(fetchWithProxy).toHaveBeenCalledWith('https://modelslab.com/output/blob-test.jpg');
-    expect(storeBlob).toHaveBeenCalledWith(
-      expect.any(Buffer),
-      'image/jpeg',
-      expect.objectContaining({ kind: 'image' }),
-    );
-  });
+it('uses the original URL when the image is unavailable', async () => {
+  vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
+  respond(done);
+  fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  expect(await target.callApi('draw')).toEqual({ output: expected, cached: false });
 });

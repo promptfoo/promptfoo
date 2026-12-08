@@ -1,764 +1,1449 @@
-import path from 'path';
+import os from 'node:os';
+import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getProviderFactories, providerMap } from '../../src/providers/registry';
+import { describe, expect, it, vi } from 'vitest';
+import { loadApiProvider, loadApiProviders } from '../../src/providers';
+import { isFoundationModelProvider } from '../../src/providers/constants';
+import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
+import { GoogleDecisionsProvider } from '../../src/providers/google/decisions';
+import { GeminiImageProvider } from '../../src/providers/google/gemini-image';
+import { GoogleImageProvider } from '../../src/providers/google/image';
+import { GoogleInteractionsProvider } from '../../src/providers/google/interactions';
+import { GoogleLiveProvider } from '../../src/providers/google/live';
+import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
+import { VertexLiveProvider } from '../../src/providers/google/vertexLive';
+import { LlamaApiProvider } from '../../src/providers/llamaApi';
+import { MCPProvider } from '../../src/providers/mcp';
+import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import { getProviderFactories, mergeProviderEnv } from '../../src/providers/registry';
+import { createResponseMessage } from '../factories/literalFixtures';
+import { mockHttp } from './mockHttp';
 
-import type { LoadApiProviderContext } from '../../src/types/index';
 import type { ProviderOptions } from '../../src/types/providers';
 
-vi.mock('../../src/providers/pythonCompletion', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
+vi.mock('../../src/telemetry');
 
-    PythonProvider: vi.fn().mockImplementation(function () {
-      return {
-        id: () => 'python:script.py:default',
-      };
-    }),
-  };
+describe('Bedrock Runtime OpenAI API routing', () => {
+  it.each([
+    ['chat', 'BedrockRuntimeChatProvider', 'openai.gpt-oss-120b-1:0'],
+    ['responses', 'BedrockRuntimeResponsesProvider', 'us.openai.gpt-5.6-sol'],
+  ])('routes runtime:%s with supported model IDs', async (api, name, model) => {
+    const provider = await loadApiProvider(`bedrock:runtime:${api}:${model}`, {
+      options: { config: { region: 'us-east-1', apiKey: 'fixture' } },
+    });
+    expect(provider.constructor.name).toBe(name);
+    expect(provider.id()).toBe(`bedrock:runtime:${api}:${model}`);
+  });
+
+  it.each([
+    'openai.gpt-5.6-sol',
+    'gpt-6.1-sol',
+    'eu.openai.gpt-5.6-sol',
+    'us.gpt-5.6-sol',
+    'arn:aws:bedrock:us-east-1:123456789012:inference-profile/fabricated.openai.gpt-5.6-sol',
+    'arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-5.6-sol',
+    'xai.grok-4.6',
+    'xai.grok-4.7',
+    'arn:aws:bedrock:us-east-1::foundation-model/xai.grok-4.6',
+    'arn:aws:bedrock:us-east-1::foundation-model/xai.grok-4.7',
+  ])('requires a system profile for Runtime model %s', async (model) => {
+    for (const api of ['chat', 'responses']) {
+      await expect(loadApiProvider('bedrock:runtime:' + api + ':' + model)).rejects.toThrow(
+        'require a system inference profile',
+      );
+    }
+  });
+
+  it.each([
+    'us.xai.grok-4.6',
+    'global.xai.grok-4.6',
+    'us.xai.grok-4.7',
+    'global.xai.grok-4.7',
+    'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.xai.grok-4.6',
+    'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.xai.grok-4.7',
+  ])('preserves Runtime Grok system profile %s', async (model) => {
+    for (const api of ['chat', 'responses']) {
+      const id = 'bedrock:runtime:' + api + ':' + model;
+      expect((await loadApiProvider(id)).id()).toBe(id);
+    }
+  });
+
+  it.each([
+    'openai.gpt-oss-120b-1:0',
+    'openai.gpt-oss-safeguard-20b',
+    'openai.gpt-oss-safeguard-120b',
+  ])('rejects GPT OSS Runtime Responses while retaining Runtime Chat for %s', async (model) => {
+    await expect(loadApiProvider('bedrock:runtime:responses:' + model)).rejects.toThrow('GPT OSS');
+    const provider = await loadApiProvider('bedrock:runtime:chat:' + model);
+    expect(provider.constructor.name).toBe('BedrockRuntimeChatProvider');
+  });
+
+  it.each(['chat', 'responses'])(
+    'preserves scoped region alias precedence for Runtime %s',
+    async (api) => {
+      const provider = await loadApiProvider(`bedrock:runtime:${api}:us.openai.gpt-5.6-sol`, {
+        env: { AWS_BEDROCK_REGION: 'us-east-1' },
+        options: { env: { AWS_REGION: 'us-west-2' }, config: { apiKey: 'fixture' } },
+      });
+      expect(provider).toMatchObject({
+        config: { apiBaseUrl: 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1' },
+      });
+    },
+  );
+
+  it.each(['bedrock:runtime', 'bedrock:runtime:chat', 'bedrock:runtime:invalid:model'])(
+    'rejects incomplete or unknown Runtime route %s',
+    async (id) => {
+      await expect(loadApiProvider(id)).rejects.toThrow('bedrock:runtime:chat:<model-id>');
+    },
+  );
 });
 
-vi.mock('../../src/providers/golangCompletion', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
+describe('Google Cloud OpenAI Responses', () => {
+  it('loads the explicit Vertex Responses route and preserves the model and label', async () => {
+    const provider = await loadApiProvider('vertex:responses:gpt-6-luna', {
+      options: { id: 'Google preview', config: { projectId: 'test-project' } },
+    });
+    expect(provider.constructor.name).toBe('VertexResponsesProvider');
+    expect(provider.id()).toBe('Google preview');
+    expect(provider).toHaveProperty('modelName', 'gpt-6-luna');
+  });
 
-    GolangProvider: vi.fn().mockImplementation(function () {
-      return {
-        id: () => 'golang:script.go',
-        callApi: vi.fn(),
-      };
-    }),
-  };
+  it('normalizes configured models to distinct runtime IDs and preserves labels', async () => {
+    const providers = await loadApiProviders(
+      ['a', 'b:v1'].map((model) => ({
+        id: 'vertex:responses',
+        label: 'Preview ' + model,
+        config: { model, projectId: 'project' },
+      })),
+    );
+    expect(providers.map((provider) => provider.id())).toEqual([
+      'vertex:responses:a',
+      'vertex:responses:b:v1',
+    ]);
+    expect(providers.map((provider) => provider.label)).toEqual(['Preview a', 'Preview b:v1']);
+  });
+
+  it.each([
+    ['vertex:responses', {}],
+    ['vertex:responses', { model: ' ' }],
+    ['vertex:responses:', { model: 'a' }],
+    ['vertex:responses:a', { model: 'b' }],
+    ['vertex:responses:a', { passthrough: { model: 'b' } }],
+    ['vertex:responses', { model: 'a', passthrough: { model: null } }],
+  ] as const)('rejects an invalid or conflicting model for %s', async (id, config) => {
+    await expect(
+      loadApiProvider(id, { options: { config: { projectId: 'project', ...config } } }),
+    ).rejects.toThrow(/model/i);
+  });
+
+  it.each(['google', 'palm'])(
+    'rejects %s:responses rather than routing it to Gemini',
+    async (prefix) => {
+      await expect(loadApiProvider(`${prefix}:responses:gpt-6-luna`)).rejects.toThrow(
+        'vertex:responses:<model>',
+      );
+    },
+  );
+
+  it('rejects an empty Responses model', async () => {
+    await expect(loadApiProvider('vertex:responses:')).rejects.toThrow('Missing model name');
+  });
 });
+describe('OpenAI model lifecycle', () => {
+  it.each([
+    'openai:completion',
+    'openai:gpt-4.1-nano',
+    'openai:responses:o1-pro',
+    'openai:image:gpt-image-1',
+    'openai:video:sora-2',
+    'openai:chat:ft:gpt-4.1-nano-2025-04-14:example:classifier:abc',
+  ])('rejects %s on the first-party FedRAMP endpoint', async (id) => {
+    await expect(
+      loadApiProvider(id, {
+        options: { config: { apiBaseUrl: 'https://gov.api.openai.com/v1' } },
+      }),
+    ).rejects.toThrow('has been retired');
+  });
 
-vi.mock('../../src/providers/scriptCompletion', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
+  it.each([
+    ['text-embedding-3-small', 'OpenAiEmbeddingProvider'],
+    ['text-embedding-3-large', 'OpenAiEmbeddingProvider'],
+    ['text-embedding-ada-002', 'OpenAiEmbeddingProvider'],
+    ['omni-moderation-latest', 'OpenAiModerationProvider'],
+    ['omni-moderation-2024-09-26', 'OpenAiModerationProvider'],
+  ])('loads the native endpoint for the bare model %s', async (model, expectedProvider) => {
+    const provider = await loadApiProvider(`openai:${model}`);
+    expect(provider.constructor.name).toBe(expectedProvider);
+    expect(provider.id()).toBe(`openai:${model}`);
+  });
 
-    ScriptCompletionProvider: vi.fn().mockImplementation(function () {
-      return {
-        id: () => 'exec:script.sh',
-        callApi: vi.fn(),
-      };
-    }),
-  };
-});
+  it('uses a current image model for a bare image route', async () => {
+    expect(await loadApiProvider('openai:image')).toMatchObject({
+      modelName: 'gpt-image-2.5-flare',
+    });
+  });
 
-vi.mock('../../src/redteam/remoteGeneration', async (importOriginal) => {
-  const mod = await importOriginal<typeof import('../../src/redteam/remoteGeneration')>();
-  return {
-    ...mod,
-    shouldGenerateRemote: vi.fn(() => true),
-    neverGenerateRemote: vi.fn(() => false),
-  };
+  const http = mockHttp('OPENAI_');
+  const native = 'https://api.openai.com/v1';
+  const gateway = 'https://gateway.example/v1';
+  const chat = 'chat/completions';
+  const responses = 'responses';
+  const discovery = 'gpt-rosalind-discovery';
+  it.each([native, 'https://gov.api.openai.com/v1'])(
+    'requires an explicit Discovery endpoint on %s',
+    async (apiBaseUrl) => {
+      await expect(
+        loadApiProvider('openai:' + discovery, { options: { config: { apiBaseUrl } } }),
+      ).rejects.toThrow(
+        'Select openai:responses:gpt-rosalind-discovery or openai:chat:gpt-rosalind-discovery',
+      );
+    },
+  );
+
+  it.each([
+    ['gpt-6.1-terra', native, responses],
+    ['gpt-6.2-astra', native, responses],
+    ['chat:gpt-6.2-astra', native, chat],
+    ['gpt-6.2-sol', native, responses],
+    ['chat:gpt-6.2-sol', native, chat],
+    ['chat:' + discovery, native, chat],
+    ['responses:' + discovery, native, responses],
+    [discovery, gateway, chat],
+    ['gpt-4.1', 'https://gov.api.openai.com/v1', chat, 'gpt-transcribe'],
+    ['gpt-5.2-pro', native, responses, 'gpt-transcribe'],
+  ])('delivers %s through %s/%s', async (id, apiBaseUrl, path, modelOverride?: string) => {
+    const selected = id.split(':').at(-1);
+    const provider = await loadApiProvider('openai:' + id, {
+      options: {
+        env: { OPENAI_API_BASE_URL: apiBaseUrl },
+        config: { apiKey: 'fixture', model: modelOverride },
+      },
+    });
+    http.mockResolvedValueOnce(
+      Response.json(
+        path === chat
+          ? { choices: [{ message: { role: 'assistant', content: 'answer' } }] }
+          : { id: 'reply', status: 'completed', output: [createResponseMessage('answer')] },
+      ),
+    );
+    expect((await provider.callApi('Question')).output).toBe('answer');
+    const [request] = http.mock.calls[0];
+    expect(request.url).toBe(apiBaseUrl + '/' + path);
+    expect((await request.json()).model).toBe(selected);
+  });
+
+  it.each(['gpt-4.1', 'gpt-4o-mini-tts'])(
+    'validates a passthrough Codex-only override on bare %s',
+    async (model) => {
+      await expect(
+        loadApiProvider('openai:' + model, {
+          options: { config: { passthrough: { model: 'gpt-5.3-codex-spark' } } },
+        }),
+      ).rejects.toThrow('only available through openai:codex-sdk');
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('Provider Registry', () => {
+  describe('OpenAI Decisions', () => {
+    it('requires an explicit Decisions model', async () => {
+      await expect(loadApiProvider('openai:decisions')).rejects.toThrow(/model/i);
+    });
+
+    it.each(['azure:decisions:gpt-6-luna', 'azureopenai:decisions:gpt-6-luna'])(
+      'rejects unsupported endpoint %s',
+      async (providerPath) => {
+        await expect(loadApiProvider(providerPath)).rejects.toThrow('openai:decisions:');
+      },
+    );
+  });
+
+  it.each(['openai:chatkit', 'openai:chatkit:wf_test:3'])(
+    'rejects removed ChatKit route %s instead of falling back to chat',
+    async (providerPath) => {
+      await expect(loadApiProvider(providerPath)).rejects.toThrow(
+        'The openai:chatkit provider has been removed',
+      );
+    },
+  );
+
+  it.each([undefined, 'configured-opencode'])('preserves OpenCode provider ID %s', async (id) => {
+    const providerPath = 'opencode:sdk';
+    const provider = await loadApiProvider(providerPath, { options: { id } });
+    expect(provider.id()).toBe(id ?? providerPath);
+  });
+
+  it.each([
+    { suiteKey: 'Path', providerKey: 'PATH', value: 'provider-path' },
+    { suiteKey: 'PATH', providerKey: 'Path', value: 'provider-path' },
+    { suiteKey: 'Path', providerKey: 'PATH', value: '' },
+    { suiteKey: 'PATH', providerKey: 'Path', value: undefined },
+  ])(
+    'merges Windows OpenCode environment layers: $suiteKey/$providerKey/$value',
+    async ({ suiteKey, providerKey, value }) => {
+      const platform = vi.spyOn(os, 'platform').mockReturnValue('win32');
+      try {
+        const provider = await loadApiProvider('opencode:sdk', {
+          env: { [suiteKey]: 'suite-path' },
+          options: { env: { [providerKey]: value } },
+        });
+        expect(provider).toHaveProperty('env', {
+          [suiteKey]: value ?? 'suite-path',
+          ...(value === undefined ? {} : { [providerKey]: value }),
+        });
+      } finally {
+        platform.mockRestore();
+      }
+    },
+  );
+
+  it.each(
+    [
+      ['OPENAI_API_KEY', 'openai_api_key'],
+      ['openai_api_key', 'OPENAI_API_KEY'],
+      ['OpenAI_Api_Key', 'oPeNaI_aPi_KeY'],
+    ].flatMap(([suiteKey, providerKey]) =>
+      [suiteKey, providerKey].map((templateKey) => ({ suiteKey, providerKey, templateKey })),
+    ),
+  )(
+    'renders the winning Windows credential with either spelling: $suiteKey/$providerKey/$templateKey',
+    async ({ suiteKey, providerKey, templateKey }) => {
+      const platform = vi.spyOn(os, 'platform').mockReturnValue('win32');
+      try {
+        const provider = await loadApiProvider('opencode:sdk', {
+          env: { [suiteKey]: 'suite-key' },
+          options: {
+            env: { [providerKey]: 'provider-key' },
+            config: { apiKey: `{{ env.${templateKey} }}` },
+          },
+        });
+        expect(provider).toHaveProperty('config.apiKey', 'provider-key');
+      } finally {
+        platform.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    { platform: 'linux' as const, providerPath: 'opencode:sdk' },
+    { platform: 'win32' as const, providerPath: 'openai:chat' },
+  ])(
+    'keeps case-sensitive environment layers for $platform/$providerPath',
+    ({ platform, providerPath }) => {
+      const platformMock = vi.spyOn(os, 'platform').mockReturnValue(platform);
+      try {
+        expect(
+          mergeProviderEnv(providerPath, { Path: 'suite-path' }, { PATH: 'provider-path' }),
+        ).toEqual({ Path: 'suite-path', PATH: 'provider-path' });
+      } finally {
+        platformMock.mockRestore();
+      }
+    },
+  );
+
+  it.each(['openai:codex-sdk', 'openai:codex-sdk:gpt-5.5'])(
+    'merges scoped Codex SDK environment for %s',
+    async (providerPath) => {
+      const provider = await loadApiProvider(providerPath, {
+        env: { CODEX_API_KEY: 'suite-key', OPENAI_API_BASE_URL: 'https://suite.example/v1' },
+        options: { env: { CODEX_API_KEY: 'provider-key' } },
+      });
+      expect(provider).toHaveProperty('env', {
+        CODEX_API_KEY: 'provider-key',
+        OPENAI_API_BASE_URL: 'https://suite.example/v1',
+      });
+    },
+  );
+
+  it.each([
+    { suite: { OPENAI_API_KEY: 'suite-key' }, scoped: { CODEX_API_KEY: 'provider-key' } },
+    { suite: { CODEX_API_KEY: 'suite-key' }, scoped: { OPENAI_API_KEY: 'provider-key' } },
+  ])(
+    'preserves scoped credentials across Codex API-key aliases: $scoped',
+    async ({ suite, scoped }) => {
+      const provider = await loadApiProvider('openai:codex-sdk', {
+        env: suite,
+        options: { env: scoped },
+      });
+      expect(provider).toHaveProperty('apiKey', 'provider-key');
+    },
+  );
+
+  it.each([
+    'openai:gpt-4o-mini-realtime-preview-2024-12-17',
+    'openai:realtime:gpt-4o-mini-realtime-preview-2024-12-17',
+  ])('keeps the documented Realtime snapshot on its endpoint for %s', async (providerPath) => {
+    const provider = await loadApiProvider(providerPath, {
+      basePath: '.',
+      options: {
+        id: 'realtime-fixture',
+        config: { apiKey: 'fixture-key', apiBaseUrl: 'http://localhost:1234/v1' },
+      },
+    });
+    expect(provider.constructor.name).toBe('OpenAiRealtimeProvider');
+    expect(provider).toHaveProperty('modelName', 'gpt-4o-mini-realtime-preview-2024-12-17');
+    expect(provider.id()).toBe('realtime-fixture');
+    expect(provider).toHaveProperty('config.apiBaseUrl', 'http://localhost:1234/v1');
+  });
+
+  it.each([
+    ['openai:live:gpt-live-1', 'gpt-live-1'],
+    ['openai:live', 'gpt-live-1'],
+    ['openai:gpt-live-1', 'gpt-live-1'],
+    ['openai:gpt-live-1-2026-09-01', 'gpt-live-1-2026-09-01'],
+  ])(
+    'routes %s to the Live endpoint with scoped configuration',
+    async (providerPath, modelName) => {
+      const provider = await loadApiProvider(providerPath, {
+        basePath: '.',
+        env: { OPENAI_API_KEY: 'suite-key' },
+        options: {
+          id: 'live-fixture',
+          config: { audio: { output: { voice: 'quartz' } } },
+          env: { OPENAI_API_KEY: 'provider-key' },
+        },
+      });
+      expect(provider.constructor.name).toBe('OpenAiLiveProvider');
+      expect(provider.id()).toBe('live-fixture');
+      expect(provider).toHaveProperty('modelName', modelName);
+      expect(provider).toHaveProperty('config.audio.output.voice', 'quartz');
+      expect(provider).toHaveProperty('env.OPENAI_API_KEY', 'provider-key');
+    },
+  );
+
+  it.each([
+    'openai:gpt-live-transcribe',
+    'openai:gpt-live-transcribe-2026-09-01',
+    'openai:live:gpt-live-transcribe',
+    'openai:live:gpt-live-transcribe-2026-09-01',
+    'openai:transcription:gpt-live-transcribe',
+    'openai:transcription:gpt-live-transcribe-2026-09-01',
+  ])('rejects unsupported Live transcription on route %s', async (providerPath) => {
+    await expect(loadApiProvider(providerPath, { basePath: '.' })).rejects.toThrow(
+      'transcription session',
+    );
+  });
+
+  it.each(['openai:gpt-live-transcribe', 'openai:gpt-live-transcribe-2026-09-01'])(
+    'rejects transcription shorthand despite a model override for %s',
+    async (providerPath) => {
+      await expect(
+        loadApiProvider(providerPath, {
+          basePath: '.',
+          options: { config: { model: 'gpt-live-1' } },
+        }),
+      ).rejects.toThrow('transcription session');
+    },
+  );
+
+  it('rejects transcription in a passthrough model override', async () => {
+    await expect(
+      loadApiProvider('openai:chat:gpt-4o', {
+        basePath: '.',
+        options: { config: { passthrough: { model: 'gpt-live-transcribe' } } },
+      }),
+    ).rejects.toThrow('transcription session');
+  });
+
+  it.each([
+    'azure:live:gpt-live-1',
+    'azureopenai:live:gpt-live-1',
+    'openai:realtime:gpt-live-1',
+    'openai:realtime:gpt-live-1-2026-09-01',
+    'openai:chat:gpt-live-1',
+    'openai:chat:gpt-live-1-2026-09-01',
+    'openai:responses:gpt-live-1',
+    'openai:responses:gpt-live-1-2026-09-01',
+    'openai:completion:gpt-live-1',
+    'openai:embedding:gpt-live-1',
+    'openai:tts:gpt-live-1',
+    'openai:image:gpt-live-1',
+  ])('rejects the incompatible Live route %s', async (providerPath) => {
+    await expect(loadApiProvider(providerPath, { basePath: '.' })).rejects.toThrow('openai:live:');
+  });
+
+  it.each([
+    ['cohere-main/embed-english-v3.0', 'embedding', 'TrueFoundryEmbeddingProvider'],
+    ['tenant/vector-index:stable', 'embedding', 'TrueFoundryEmbeddingProvider'],
+    ['embedding-team/chat-alias:stable', 'chat', 'TrueFoundryProvider'],
+    ['openai-main/text-embedding-3-large', undefined, 'TrueFoundryEmbeddingProvider'],
+    ['tenant/chat-alias', undefined, 'TrueFoundryProvider'],
+  ])('selects TrueFoundry task for %s with task %s', async (modelName, task, className) => {
+    const providerPath = `truefoundry:${modelName}`;
+    const provider = await loadApiProvider(providerPath, {
+      basePath: '.',
+      env: { TRUEFOUNDRY_API_KEY: 'scoped-test-key' },
+      options: { config: { task, apiBaseUrl: 'https://tenant.example/gateway' } },
+    });
+    expect(provider.constructor.name).toBe(className);
+    expect(provider).toHaveProperty('modelName', modelName);
+    expect(provider.id()).toBe(providerPath);
+    expect(provider).toHaveProperty('config.apiBaseUrl', 'https://tenant.example/gateway');
+  });
+
+  it('rejects invalid TrueFoundry task configuration through the registry', async () => {
+    const providerPath = 'truefoundry:tenant/model';
+    await expect(
+      loadApiProvider(providerPath, { basePath: '.', options: { config: { task: 'image' } } }),
+    ).rejects.toThrow('TrueFoundry config.task must be "chat" or "embedding"');
+  });
+
   describe('Provider Factories', () => {
-    const mockProviderOptions: ProviderOptions = {
-      id: 'test-provider',
-      label: 'Test Provider',
-      config: {
-        basePath: '/test',
-        apiKey: 'test-key',
-      },
-    };
-
-    const mockContext: LoadApiProviderContext = {
-      basePath: '/test',
-      options: mockProviderOptions,
-    };
-
-    const registry = {
-      create: async (path: string, context?: any) => {
-        const factory = providerMap.find((f) => f.test(path));
-        if (!factory) {
-          throw new Error(`Could not find provider for path: ${path}`);
-        }
-        return factory.create(path, context?.options || {}, context || mockContext);
-      },
-    };
-
-    beforeEach(() => {
-      vi.clearAllMocks();
+    it.each([
+      ['cerebras:model', 'CEREBRAS_API_KEY'],
+      ['deepseek:deepseek-chat', 'DEEPSEEK_API_KEY'],
+      ['perplexity:sonar', 'PERPLEXITY_API_KEY'],
+      ['truefoundry:model', 'TRUEFOUNDRY_API_KEY'],
+      ['llamaapi:chat:model', 'LLAMA_API_KEY'],
+    ] as const)('forwards %s provider-scoped %s through the loader', async (id, key) => {
+      const provider = await loadApiProvider(id, {
+        options: { env: { [key]: 'scoped-key' } },
+        env: { [key]: 'suite-key' },
+      });
+      expect((provider as unknown as { env?: Record<string, string> }).env?.[key]).toBe(
+        'scoped-key',
+      );
     });
 
-    describe('getProviderFactories boundary contract', () => {
-      it('returns the providerMap reference itself for the no-family fast path', async () => {
-        // Pin identity (toBe, not toEqual) so an accidental `return [...providerMap]`
-        // on the hot path regresses loudly instead of silently doubling the
-        // per-lookup allocation for every non-redteam provider call.
-        const factories = await getProviderFactories('openai:gpt-4');
-        expect(factories).toBe(providerMap);
+    it('forwards a provider-scoped Perplexity key through the Cloudflare Gateway loader', async () => {
+      const provider = await loadApiProvider('cloudflare-gateway:perplexity-ai:sonar', {
+        options: {
+          config: { accountId: 'fixture-account', gatewayId: 'fixture-gateway' },
+          env: { PERPLEXITY_API_KEY: 'provider-key' },
+        },
+        env: { PERPLEXITY_API_KEY: 'suite-key' },
       });
-
-      it('does not mutate providerMap when a redteam family appends factories', async () => {
-        // The merged redteam path must return a fresh array so a caller that
-        // accidentally mutates the returned factories cannot corrupt the
-        // shared module-scoped providerMap.
-        const before = providerMap.length;
-        const withRedteam = await getProviderFactories('promptfoo:redteam:crescendo');
-        expect(withRedteam).not.toBe(providerMap);
-        expect(providerMap.length).toBe(before);
-      });
-
-      it('appends redteam factories for a redteam path', async () => {
-        const factories = await getProviderFactories('promptfoo:redteam:crescendo');
-
-        expect(factories.length).toBeGreaterThan(providerMap.length);
-        expect(factories.some((f) => f.test('promptfoo:redteam:crescendo'))).toBe(true);
-        // Base provider factories are still present
-        expect(factories.some((f) => f.test('echo'))).toBe(true);
-      });
-
-      it('appends redteam factories for the agentic:memory-poisoning path', async () => {
-        const factories = await getProviderFactories('agentic:memory-poisoning');
-
-        expect(factories.length).toBeGreaterThan(providerMap.length);
-        expect(factories.some((f) => f.test('agentic:memory-poisoning'))).toBe(true);
-      });
-
-      it('resolves consistently under concurrent lookups', async () => {
-        // Two concurrent redteam lookups both `await import` the family
-        // module. Node's ESM cache should deduplicate the load so every call
-        // sees the same factory references and there are no duplicates.
-        const [a, b, c] = await Promise.all([
-          getProviderFactories('promptfoo:redteam:crescendo'),
-          getProviderFactories('promptfoo:redteam:crescendo'),
-          getProviderFactories('promptfoo:redteam:crescendo'),
-        ]);
-        const aCres = a.find((f) => f.test('promptfoo:redteam:crescendo'));
-        const bCres = b.find((f) => f.test('promptfoo:redteam:crescendo'));
-        const cCres = c.find((f) => f.test('promptfoo:redteam:crescendo'));
-        expect(aCres).toBeDefined();
-        expect(aCres).toBe(bCres);
-        expect(bCres).toBe(cCres);
-        expect(a.filter((f) => f.test('promptfoo:redteam:crescendo')).length).toBe(1);
-      });
+      expect((provider as OpenAiChatCompletionProvider).getApiKey()).toBe('provider-key');
     });
 
-    it('should handle echo provider correctly', async () => {
-      const factory = providerMap.find((f) => f.test('echo'));
-      expect(factory).toBeDefined();
+    it('enables MCP when optional configuration omits enabled', async () => {
+      const configured = await loadApiProvider('mcp:docs', {
+        options: { config: { verbose: false } },
+      });
+      expect(configured).toBeInstanceOf(MCPProvider);
+      expect((configured as MCPProvider).config).toMatchObject({
+        enabled: true,
+        verbose: false,
+        serverName: 'docs',
+      });
 
-      const provider = await factory!.create('echo', mockProviderOptions, mockContext);
-      const expectedId = mockProviderOptions.id || 'echo';
-      expect(provider.id()).toBe(expectedId);
+      const disabled = await loadApiProvider('mcp', { options: { config: { enabled: false } } });
+      expect((disabled as MCPProvider).config).toMatchObject({ enabled: false });
 
-      const result = await provider.callApi('test input');
-      expect(result.output).toBe('test input');
-      expect(result.raw).toBe('test input');
-      expect(result.cost).toBe(0);
-      expect(result.isRefusal).toBe(false);
+      const nullish = await loadApiProvider('mcp', { options: { config: { enabled: null } } });
+      expect((nullish as MCPProvider).config).toMatchObject({ enabled: true });
     });
 
-    it('fails fast for xAI embedding aliases since xAI has no public embeddings API', async () => {
-      const factory = providerMap.find((f) => f.test('xai:embedding:v1'));
-      expect(factory).toBeDefined();
-
-      const embeddingAliases = [
-        'xai:embedding:v1',
-        'xai:embeddings:v1',
-        'xai:embedding',
-        'xai:embeddings',
+    it('keeps lazy families isolated during overlapping lookups', async () => {
+      const paths = [
+        'promptfoo:redteam:crescendo',
+        'agentic:memory-poisoning',
+        'bedrock:completion:anthropic.claude-v2',
+        'bedrock-agent:agent-id',
+        'sagemaker:endpoint-name',
+        'vertex:chat:gemini-2.5-flash',
+        'google:gemini-2.5-flash',
+        'palm:chat-bison',
       ];
+      await Promise.all(
+        paths.map(async (path) => {
+          const factories = await getProviderFactories(path);
+          expect(
+            factories.filter((factory) => factory.test(path)),
+            path,
+          ).toHaveLength(1);
+          expect(
+            factories.some((factory) => factory.test('echo')),
+            path,
+          ).toBe(true);
+        }),
+      );
+      const base = await getProviderFactories('echo');
+      for (const path of paths) {
+        expect(
+          base.some((factory) => factory.test(path)),
+          path,
+        ).toBe(false);
+      }
+    });
 
-      for (const alias of embeddingAliases) {
-        await expect(factory!.create(alias, {}, mockContext)).rejects.toThrow(
-          /xAI does not currently expose a public embeddings API/,
+    it('preserves an explicit ID on an echo provider', async () => {
+      const provider = await loadApiProvider('echo', { options: { id: 'my-echo' } });
+      expect(provider.id()).toBe('my-echo');
+    });
+
+    it('routes Codex Security provider IDs without treating them as OpenAI API models', async () => {
+      const provider = await loadApiProvider('openai:codex-security', {
+        options: {
+          config: { operation: 'security-scan', model: 'gpt-5.6-terra' },
+        },
+      });
+
+      expect(provider.id()).toBe('openai:codex-security');
+      expect(provider.config).toMatchObject({
+        operation: 'security-scan',
+        model: 'gpt-5.6-terra',
+      });
+    });
+
+    it('supports inline Codex Security model selection and preserves provider environment metadata', async () => {
+      const provider = await loadApiProvider('openai:codex-security:gpt-5.6-sol', {
+        env: { OPENAI_API_KEY: 'context-key' },
+        options: {
+          config: { operation: 'deep-security-scan' },
+          env: { CODEX_API_KEY: 'provider-key' },
+        },
+      });
+
+      expect(provider.id()).toBe('openai:codex-security:gpt-5.6-sol');
+      expect(provider.config).toMatchObject({
+        operation: 'deep-security-scan',
+        model: 'gpt-5.6-sol',
+      });
+      expect(provider).toHaveProperty('env', {
+        OPENAI_API_KEY: 'context-key',
+        CODEX_API_KEY: 'provider-key',
+      });
+    });
+
+    it.each(['xai:embedding:v1', 'xai:embeddings:v1', 'xai:embedding', 'xai:embeddings'])(
+      'reports unsupported xAI embeddings for %s',
+      async (alias) => {
+        await expect(loadApiProvider(alias)).rejects.toThrow(
+          'xAI does not currently expose a public embeddings API',
+        );
+      },
+    );
+
+    it.each(['llamaapi:vendor:model', 'llamaapi:chat:vendor:model'])(
+      'routes %s uniquely to the Llama API provider',
+      async (providerPath) => {
+        const factories = await getProviderFactories(providerPath);
+        expect(factories.filter((factory) => factory.test(providerPath))).toHaveLength(1);
+        const provider = await loadApiProvider(providerPath);
+        expect(provider).toBeInstanceOf(LlamaApiProvider);
+        expect(provider.id()).toBe('llamaapi:vendor:model');
+      },
+    );
+
+    it.each([
+      [
+        'meta:muse-spark-1.3-contributor',
+        'meta:responses:muse-spark-1.3-contributor',
+        'https://api.meta.ai/v1',
+        'MODEL_API_KEY',
+      ],
+      [
+        'moonshot:moonshot-v1-8k',
+        'moonshot:moonshot-v1-8k',
+        'https://api.moonshot.ai/v1',
+        'MOONSHOT_API_KEY',
+      ],
+    ])('combines %s defaults and caller options', async (route, id, apiBaseUrl, apiKeyEnvar) => {
+      const config = { temperature: 0.42, apiKey: 'test-key' };
+      const provider = await loadApiProvider(route, { options: { config: { ...config } } });
+      expect(provider.id()).toBe(id);
+      expect(provider.config).toMatchObject({ ...config, apiBaseUrl, apiKeyEnvar });
+    });
+
+    it('passes Snowflake provider options without nesting the config', async () => {
+      const id = 'snowflake:mistral-large2';
+      const config = {
+        accountIdentifier: 'myorg-myaccount',
+        apiBaseUrl: 'https://custom.snowflakecomputing.com',
+        apiKey: 'snowflake-test-key',
+      };
+      const provider = await loadApiProvider(id, { options: { config: { ...config } } });
+      expect(provider.id()).toBe(id);
+      expect(provider.config).toMatchObject(config);
+    });
+
+    it('should route Moonshot chat prefixes and Kimi defaults correctly', async () => {
+      const chatProvider = await loadApiProvider('moonshot:chat:kimi-k2.6');
+      const defaultProvider = await loadApiProvider('moonshot:');
+
+      expect(chatProvider.id()).toBe('moonshot:kimi-k2.6');
+      expect(defaultProvider.id()).toBe('moonshot:kimi-k3');
+      const { body } = await (chatProvider as OpenAiChatCompletionProvider).getOpenAiBody('Hello');
+      expect(body.temperature).toBeUndefined();
+      expect(body.max_tokens).toBeUndefined();
+    });
+
+    it('derives a stable n8n ID from the webhook URL in the route or config', async () => {
+      const url = 'https://example.com/webhook/agent';
+      const id = (await loadApiProvider('n8n:' + url)).id();
+      expect(id).toMatch(/^n8n:webhook:[a-f0-9]{12}$/);
+      expect((await loadApiProvider('n8n', { options: { config: { url } } })).id()).toBe(id);
+      expect((await loadApiProvider('n8n:' + url + '-2')).id()).not.toBe(id);
+      expect(isFoundationModelProvider('n8n:' + url)).toBe(false);
+      await expect(loadApiProvider('n8n')).rejects.toThrow('n8n provider requires a webhook URL');
+    });
+
+    it('loads a redteam provider through the public loader', async () => {
+      const path = 'promptfoo:redteam:crescendo';
+      const provider = await loadApiProvider(path, { options: { config: { injectVar: 'test' } } });
+      expect(provider.id()).toBe(path);
+    });
+
+    it.each([
+      ['ai21:jamba:custom:v2', 'AI21ChatCompletionProvider', 'jamba:custom:v2'],
+      ['voyage:custom:model:v2', 'VoyageEmbeddingProvider', 'custom:model:v2'],
+      ['typesafe:jev-1.13.0', 'TypeSafeProvider', 'jev-1.13.0'],
+      [
+        'anthropic:messages:anthropic.claude-3-5-sonnet-20241022-v2:0',
+        'AnthropicMessagesProvider',
+        'anthropic.claude-3-5-sonnet-20241022-v2:0',
+      ],
+      ['anthropic:completion:claude-2:custom', 'AnthropicCompletionProvider', 'claude-2:custom'],
+      [
+        'anthropic:claude-sonnet-4-6:custom',
+        'AnthropicMessagesProvider',
+        'claude-sonnet-4-6:custom',
+      ],
+      ['fal:image:fal-ai/flux:v2', 'FalImageGenerationProvider', 'fal-ai/flux:v2'],
+      ['anthropic:claude-2.1:custom', 'AnthropicCompletionProvider', 'claude-2.1:custom'],
+    ])('preserves the model suffix and provider type for %s', async (path, type, modelName) => {
+      const provider = await loadApiProvider(path, { options: { config: { apiKey: 'test-key' } } });
+      expect(provider.constructor.name).toBe(type);
+      expect(provider).toHaveProperty('modelName', modelName);
+      expect(provider.id()).toContain(modelName);
+    });
+
+    it('preserves the full Promptfoo-hosted model ID', async () => {
+      const path = 'promptfoo:model:custom:model:v2';
+      const provider = await loadApiProvider(path);
+      expect(provider.id()).toBe(path);
+    });
+
+    it.each(['anthropic:messages', 'anthropic:messages:'])(
+      'reports a missing model for %s without sending a request',
+      async (path) => {
+        const provider = await loadApiProvider(path, {
+          options: { config: { apiKey: 'test-key' } },
+        });
+        await expect(provider.callApi('hello')).rejects.toThrow('Anthropic model name is not set');
+      },
+    );
+
+    it.each(['azure', 'azureopenai'])('preserves %s deployment suffixes', async (prefix) => {
+      for (const type of [
+        'chat',
+        'completion',
+        'embedding',
+        'embeddings',
+        'responses',
+        'realtime',
+        'video',
+      ]) {
+        const provider = await loadApiProvider(`${prefix}:${type}:deployment:custom:v2`, {
+          options: { config: { apiKey: 'test-key' } },
+        });
+        expect(provider).toHaveProperty('deploymentName', 'deployment:custom:v2');
+      }
+    });
+
+    it.each([
+      ['anthropic:messages:claude-3-7-sonnet-20250219', 'anthropic:claude-3-7-sonnet-20250219'],
+      ['anthropic:completion:claude-2', 'anthropic:claude-2'],
+      ['anthropic:claude-sonnet-4-6-latest', 'anthropic:claude-sonnet-4-6-latest'],
+      ['anthropic:claude-fable-5-2', 'anthropic:claude-fable-5-2'],
+      ['anthropic:claude-mythos-5-2', 'anthropic:claude-mythos-5-2'],
+      ['anthropic:claude-some-future-model-9', 'anthropic:claude-some-future-model-9'],
+    ])('normalizes the Anthropic ID for %s', async (path, id) => {
+      expect((await loadApiProvider(path)).id()).toBe(id);
+    });
+
+    it.each([
+      'anthropic:invalid:model',
+      'anthropic:sonnet-5',
+      'anthropic:claude',
+      'anthropic:managed-agents-unknown',
+    ])('rejects an unknown Anthropic model or type in %s', async (path) => {
+      await expect(loadApiProvider(path)).rejects.toThrow(
+        `Unknown Anthropic model type or model name: ${path.split(':')[1]}.`,
+      );
+    });
+
+    it.each([
+      ['azure:assistant:asst_123', 'AzureAssistantProvider', 'asst_123'],
+      ['azure:embedding', 'AzureEmbeddingProvider', 'text-embedding-ada-002'],
+      ['azure:responses', 'AzureResponsesProvider', 'gpt-4.1-2025-04-14'],
+      ['azure:video', 'AzureVideoProvider', 'sora'],
+      ['azure:completion:davinci', 'AzureCompletionProvider', 'davinci'],
+      ['azure:realtime:gpt-transcribe', 'AzureRealtimeProvider', 'gpt-transcribe'],
+      ['azure:realtime:gpt-live-transcribe', 'AzureRealtimeProvider', 'gpt-live-transcribe'],
+      ['azure:moderation', 'AzureModerationProvider', 'text-content-safety'],
+    ])('selects the Azure provider and deployment for %s', async (path, type, deployment) => {
+      const provider = await loadApiProvider(path);
+      expect(provider.constructor.name).toBe(type);
+      expect(provider.id()).toContain(deployment);
+    });
+
+    it.each([
+      ['chat', 'a deployment name'],
+      ['completion', 'a deployment name'],
+      ['image', 'a deployment name'],
+      ['realtime', 'a deployment name'],
+      ['assistant', 'an assistant ID'],
+      ['foundry-agent', 'an agent ID'],
+    ])('requires an identifier with azure:%s', async (route, required) => {
+      for (const suffix of ['', ':']) {
+        await expect(loadApiProvider('azure:' + route + suffix)).rejects.toThrow(
+          'requires ' + required,
         );
       }
     });
 
-    it('should handle python provider correctly', async () => {
-      const factory = providerMap.find((f) => f.test('python:script.py'));
-      expect(factory).toBeDefined();
-
-      const provider = await factory!.create('python:script.py', mockProviderOptions, {
-        ...mockContext,
-        basePath: path.resolve(__dirname, '../fixtures'),
-      });
-      expect(provider).toBeDefined();
-      expect(provider.id()).toBe('python:script.py:default');
+    it.each([
+      ['azure:realtime:gpt-realtime-whisper', 'transcription-only'],
+      ['azure:realtime:gpt-realtime-translate', 'translation-only'],
+      ['azureopenai:image:mai-image-2-5', 'azureopenai:image is not supported'],
+      ['azure:invalid:model', 'Unknown Azure model type'],
+      ['azureopenai:moderation', 'Azure OpenAI does not support moderation'],
+    ])('rejects %s', async (path, reason) => {
+      await expect(loadApiProvider(path)).rejects.toThrow(reason);
     });
 
-    it('should handle huggingface providers correctly', async () => {
-      const factory = providerMap.find((f) => f.test('huggingface:text-generation:gpt2'));
-      expect(factory).toBeDefined();
+    it('identifies the MAI image deployment', async () => {
+      const provider = await loadApiProvider('azure:image:mai-image-2-5');
+      expect(provider.toString()).toBe('[Azure Image Provider mai-image-2-5]');
+    });
 
-      const provider = await factory!.create(
-        'huggingface:text-generation:gpt2',
-        mockProviderOptions,
-        mockContext,
+    it('selects Azure moderation by path, deploymentName, then modelName', async () => {
+      const options = { config: { deploymentName: 'wrong-deployment', modelName: 'wrong-model' } };
+      const path = 'azure:moderation';
+      const provider = await loadApiProvider(path + ':text-content-safety', { options });
+      expect(provider).toHaveProperty('modelName', 'text-content-safety');
+      await expect(loadApiProvider(path + ':typo', { options })).rejects.toThrow(
+        'Unknown Azure moderation model: typo',
       );
-      expect(provider).toBeDefined();
-
+      await expect(loadApiProvider(path, { options })).rejects.toThrow(
+        'Unknown Azure moderation model: wrong-deployment',
+      );
       await expect(
-        factory!.create('huggingface:invalid:gpt2', mockProviderOptions, mockContext),
-      ).rejects.toThrow('Invalid Huggingface provider path');
+        loadApiProvider(path, { options: { config: { modelName: 'wrong-model' } } }),
+      ).rejects.toThrow('Unknown Azure moderation model: wrong-model');
     });
 
-    it('should handle atlascloud providers correctly', async () => {
-      const factory = providerMap.find((f) => f.test('atlascloud:deepseek-v3'));
-      expect(factory).toBeDefined();
+    it.each(['openai:gpt-transcribe', 'openai:transcription:gpt-transcribe'])(
+      'selects transcription for %s',
+      async (path) => {
+        const provider = await loadApiProvider(path);
+        expect(provider.constructor.name).toBe('OpenAiTranscriptionProvider');
+        expect(provider).toHaveProperty('modelName', 'gpt-transcribe');
+      },
+    );
 
-      const atlasOptions = {
-        ...mockProviderOptions,
-        id: undefined,
-      };
+    const transcriptionOnly = /transcription-only.*openai:transcription:gpt-transcribe/i;
+    const liveTranscription = /Realtime transcription sessions.*not yet supported/i;
 
-      const provider = await factory!.create('atlascloud:deepseek-v3', atlasOptions, mockContext);
-      expect(provider).toBeDefined();
-      expect(provider.id()).toBe('atlascloud:deepseek-v3');
+    it.each([
+      'chat',
+      'responses',
+      'completion',
+      'embedding',
+      'embeddings',
+      'moderation',
+      'realtime',
+      'tts',
+      'speech',
+      'image',
+      'video',
+    ])('rejects transcription on the %s endpoint', async (endpoint) => {
+      await expect(loadApiProvider('openai:' + endpoint + ':gpt-transcribe')).rejects.toThrow(
+        transcriptionOnly,
+      );
+      await expect(loadApiProvider('openai:' + endpoint + ':gpt-live-transcribe')).rejects.toThrow(
+        liveTranscription,
+      );
     });
 
-    it('should handle http/websocket providers correctly', async () => {
-      const httpProvider = await registry.create('http://example.com', {
+    it.each(['chat', 'responses', 'completion', 'embedding', 'embeddings', 'tts', 'speech'])(
+      'validates the passthrough model on %s',
+      async (endpoint) => {
+        const options = { config: { passthrough: { model: 'gpt-transcribe' } } };
+        await expect(
+          loadApiProvider('openai:' + endpoint + ':gpt-4.1', { options }),
+        ).rejects.toThrow(transcriptionOnly);
+      },
+    );
+
+    it.each([
+      ['openai/gpt-realtime-mini-2025-10-06', 'OpenAiRealtimeProvider'],
+      ['github/openai/text-moderation-stable', 'OpenAiModerationProvider'],
+      ['vendor/o3-deep-research', 'OpenAiResponsesProvider'],
+    ])('preserves the historical endpoint and wire ID for %s', async (model, className) => {
+      const providerPath = `openai:${model}`;
+      const provider = await loadApiProvider(providerPath, {
         options: {
-          config: {
-            url: 'http://example.com',
-            body: { prompt: '{{input}}' },
+          id: 'configured-id',
+          config: { apiKey: 'test-key', apiBaseUrl: 'https://gateway.example/v1' },
+        },
+      });
+      expect(provider.constructor.name).toBe(className);
+      expect(provider).toHaveProperty('modelName', model);
+      expect(provider.id()).toBe('configured-id');
+    });
+
+    const native = { base_url: 'https://api.openai.com/v1', model_provider: 'openai' };
+    const gateway = { base_url: 'https://gateway.example/v1', model_provider: 'tenant' };
+    const rawNative = { openai_base_url: native.base_url, model_provider: native.model_provider };
+    const rawGateway = {
+      openai_base_url: gateway.base_url,
+      model_provider: gateway.model_provider,
+    };
+
+    it.each(['codex-sdk', 'codex', 'codex-app-server', 'codex-desktop'])(
+      'validates the selected transcription model on native %s',
+      async (route) => {
+        const path = 'openai:' + route;
+        const options = { config: { ...native, model: 'gpt-live-transcribe' } };
+        await expect(loadApiProvider(path, { options })).rejects.toThrow(liveTranscription);
+        await expect(loadApiProvider(path + ':gpt-transcribe', { options })).rejects.toThrow(
+          transcriptionOnly,
+        );
+        const provider = await loadApiProvider(path + ':gpt-5.3-codex-spark', { options });
+        expect(provider).toHaveProperty('config.model', 'gpt-5.3-codex-spark');
+        const custom = await loadApiProvider(path, {
+          options: {
+            id: 'tenant-provider',
+            config: { ...gateway, model: 'vendor/gpt-live-transcribe' },
           },
-        },
+        });
+        expect(custom).toHaveProperty('config.model', 'vendor/gpt-live-transcribe');
+        expect(custom.id()).toBe('tenant-provider');
+      },
+    );
+
+    it.each([
+      {},
+      { base_url: native.base_url },
+      { model_provider: 'openai' },
+      { cli_config: { openai_base_url: native.base_url } },
+      { cli_config: { model_provider: 'openai' } },
+      { model_provider: 'tenant', cli_config: rawNative },
+      { base_url: gateway.base_url, cli_config: rawNative },
+      { model_provider: 'openai', cli_config: rawGateway },
+      { base_url: native.base_url, cli_config: rawGateway },
+    ])('defers model validation when Codex can select a custom backend with %j', async (config) => {
+      const provider = await loadApiProvider('openai:codex-sdk:gpt-transcribe', {
+        options: { config },
       });
-      expect(httpProvider.id()).toBe('http://example.com');
+      expect(provider).toHaveProperty('config.model', 'gpt-transcribe');
+    });
 
-      const wsProvider = await registry.create('ws://example.com', {
-        options: {
-          config: {
-            url: 'ws://example.com',
-            messageTemplate: '{"message": "{{input}}"}',
-            body: { prompt: '{{input}}' },
-          },
-        },
+    it.each([
+      { cli_config: rawNative },
+      { model_provider: 'openai', cli_config: { ...rawNative, model_provider: 'tenant' } },
+      {
+        base_url: native.base_url,
+        cli_config: { ...rawNative, openai_base_url: gateway.base_url },
+      },
+    ])('checks the effective native Codex backend with %j', async (config) => {
+      await expect(
+        loadApiProvider('openai:codex-sdk:gpt-transcribe', { options: { config } }),
+      ).rejects.toThrow(transcriptionOnly);
+    });
+
+    it.each([
+      ['bedrock:completion:anthropic.claude-v2', 'AwsBedrockCompletionProvider'],
+      ['bedrock:anthropic.claude-v2', 'AwsBedrockCompletionProvider'],
+      ['bedrock:embedding:amazon.titan-embed-text-v1', 'AwsBedrockEmbeddingProvider'],
+      ['bedrock:embeddings:amazon.titan-embed-text-v1', 'AwsBedrockEmbeddingProvider'],
+      ['bedrock:converse:anthropic.claude-sonnet-4-6', 'AwsBedrockConverseProvider'],
+      ['bedrock:mantle:zai.glm-4.6', 'BedrockMantleChatProvider'],
+    ])('selects the Bedrock adapter for %s', async (path, type) => {
+      const provider = await loadApiProvider(path, {
+        options: { config: { apiKey: 'key', region: 'us-east-1' } },
       });
-      expect(wsProvider.id()).toBe('ws://example.com');
+      expect(provider.constructor.name).toBe(type);
+      expect(provider.id()).toContain(path.split(':').at(-1));
     });
 
-    it('dispatches a representative redteam path through getProviderFactories', async () => {
-      // Exhaustive per-factory coverage lives in test/redteam/providers/registry.test.ts.
-      // This test only smoke-tests the getProviderFactories → redteam family
-      // → factory.test → factory.create chain so a regression at the registry
-      // boundary (e.g. the family is wired up but never loaded) fails here.
-      const path = 'promptfoo:redteam:crescendo';
-      const factory = (await getProviderFactories(path)).find((f) => f.test(path));
-      expect(factory).toBeDefined();
-
-      const redteamConfig = {
-        ...mockProviderOptions,
-        config: {
-          ...mockProviderOptions.config,
-          injectVar: 'test',
-          maxTurns: 3,
-          maxBacktracks: 2,
-          redteamProvider: 'test-provider',
-        },
-      };
-
-      const provider = await factory!.create(path, redteamConfig, mockContext);
-      expect(provider.id()).toBe(path);
-    });
-
-    it('should handle anthropic providers correctly', async () => {
-      const factory = providerMap.find((f) => f.test('anthropic:messages:claude-3'));
-      expect(factory).toBeDefined();
-
-      // Create a version of options without ID for Anthropic tests
-      const anthropicOptions = {
-        ...mockProviderOptions,
-        id: undefined,
-      };
-
-      // Test traditional format with messages
-      const messagesProvider = await factory!.create(
-        'anthropic:messages:claude-3-7-sonnet-20250219',
-        anthropicOptions,
-        mockContext,
-      );
-      expect(messagesProvider).toBeDefined();
-      expect(messagesProvider.id()).toBe('anthropic:claude-3-7-sonnet-20250219');
-
-      // Test traditional format with completion
-      const completionProvider = await factory!.create(
-        'anthropic:completion:claude-2',
-        anthropicOptions,
-        mockContext,
-      );
-      expect(completionProvider).toBeDefined();
-      expect(completionProvider.id()).toBe('anthropic:claude-2');
-
-      const shorthandProvider = await factory!.create(
-        'anthropic:claude-3-5-sonnet-20241022',
-        anthropicOptions,
-        mockContext,
-      );
-      expect(shorthandProvider).toBeDefined();
-      expect(shorthandProvider.id()).toBe('anthropic:claude-3-5-sonnet-20241022');
-
-      // Test error case with invalid model type
-      await expect(
-        factory!.create('anthropic:invalid:model', mockProviderOptions, mockContext),
-      ).rejects.toThrow('Unknown Anthropic model type or model name');
-
-      // Test error case with invalid model name
-      await expect(
-        factory!.create('anthropic:non-existent-model', mockProviderOptions, mockContext),
-      ).rejects.toThrow('Unknown Anthropic model type or model name');
-    });
-
-    it('should handle azure providers correctly', async () => {
-      const factory = providerMap.find((f) => f.test('azure:chat:gpt-4'));
-      expect(factory).toBeDefined();
-
-      const chatProvider = await factory!.create(
-        'azure:chat:gpt-4',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(chatProvider).toBeDefined();
-
-      const assistantProvider = await factory!.create(
-        'azure:assistant:asst_123',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(assistantProvider).toBeDefined();
-
-      const embeddingProvider = await factory!.create(
-        'azure:embedding',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(embeddingProvider).toBeDefined();
-
-      const completionProvider = await factory!.create(
-        'azure:completion:davinci',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(completionProvider).toBeDefined();
-
-      await expect(
-        factory!.create('azure:invalid:model', mockProviderOptions, mockContext),
-      ).rejects.toThrow('Unknown Azure model type');
-    });
-
-    it('should handle azure:moderation and reject azureopenai:moderation', async () => {
-      const factory = providerMap.find((f) => f.test('azure:moderation'));
-      expect(factory).toBeDefined();
-
-      // Both prefixes should resolve to the same factory
-      const azureOpenAiFactory = providerMap.find((f) => f.test('azureopenai:moderation'));
-      expect(azureOpenAiFactory).toBe(factory);
-
-      const moderationProvider = (await factory!.create(
-        'azure:moderation',
-        mockProviderOptions,
-        mockContext,
-      )) as any;
-      expect(moderationProvider).toBeDefined();
-      expect(moderationProvider.modelName).toBe('text-content-safety');
-
-      const moderationWithModel = (await factory!.create(
-        'azure:moderation:text-content-safety',
-        mockProviderOptions,
-        mockContext,
-      )) as any;
-      expect(moderationWithModel).toBeDefined();
-      expect(moderationWithModel.modelName).toBe('text-content-safety');
-
-      // config.deploymentName fallback with valid model
-      const moderationFromConfig = (await factory!.create(
-        'azure:moderation',
-        {
-          ...mockProviderOptions,
-          config: { deploymentName: 'text-content-safety' },
-        },
-        mockContext,
-      )) as any;
-      expect(moderationFromConfig.modelName).toBe('text-content-safety');
-
-      await expect(
-        factory!.create('azureopenai:moderation', mockProviderOptions, mockContext),
-      ).rejects.toThrow('Azure OpenAI does not support moderation');
-
-      // Unknown model names should be rejected
-      await expect(
-        factory!.create('azure:moderation:typo-model', mockProviderOptions, mockContext),
-      ).rejects.toThrow('Unknown Azure moderation model: typo-model');
-    });
-
-    it('should handle bedrock providers correctly', async () => {
-      const factory = providerMap.find((f) => f.test('bedrock:completion:anthropic.claude-v2'));
-      expect(factory).toBeDefined();
-
-      const completionProvider = await factory!.create(
-        'bedrock:completion:anthropic.claude-v2',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(completionProvider).toBeDefined();
-
-      const embeddingProvider = await factory!.create(
-        'bedrock:embedding:amazon.titan-embed-text-v1',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(embeddingProvider).toBeDefined();
-
-      // Test backwards compatibility
-      const legacyProvider = await factory!.create(
-        'bedrock:anthropic.claude-v2',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(legacyProvider).toBeDefined();
-    });
-
-    it('should handle bedrock Luma Ray video provider with model version', async () => {
-      const factory = providerMap.find((f) => f.test('bedrock:luma.ray-v2:0'));
-      expect(factory).toBeDefined();
-
-      // Don't pass id in options so the provider uses its default id
-      const provider = await factory!.create('bedrock:luma.ray-v2:0', { config: {} }, mockContext);
-      expect(provider).toBeDefined();
-      // Verify the model name includes the full version (luma.ray-v2:0, not just '0')
-      expect(provider.id()).toContain('luma.ray-v2:0');
-    });
-
-    it('should handle bedrock:video:luma.ray format correctly', async () => {
-      const factory = providerMap.find((f) => f.test('bedrock:video:luma.ray-v2:0'));
-      expect(factory).toBeDefined();
-
-      // bedrock:video:luma.ray-v2:0 should route to Luma Ray, not Nova Reel
-      const provider = await factory!.create(
-        'bedrock:video:luma.ray-v2:0',
-        { config: {} },
-        mockContext,
-      );
-      expect(provider).toBeDefined();
-      // Verify it's a Luma Ray provider, not Nova Reel
-      expect(provider.id()).toContain('luma.ray-v2:0');
-      expect(provider.id()).not.toContain('nova-reel');
-    });
-
-    it('should handle bedrock Nova Reel video provider', async () => {
-      const factory = providerMap.find((f) => f.test('bedrock:video:amazon.nova-reel-v1:1'));
-      expect(factory).toBeDefined();
-
-      // Don't pass id in options so the provider uses its default id
-      const provider = await factory!.create(
-        'bedrock:video:amazon.nova-reel-v1:1',
-        { config: {} },
-        mockContext,
-      );
-      expect(provider).toBeDefined();
-      expect(provider.id()).toContain('nova-reel');
-    });
-
-    it('should handle cloudflare-ai providers correctly', async () => {
-      const factory = providerMap.find((f) =>
-        f.test('cloudflare-ai:chat:@cf/meta/llama-2-7b-chat-fp16'),
-      );
-      expect(factory).toBeDefined();
-
-      // Cloudflare AI requires both accountId and apiKey
-      const cloudflareProviderOptions = {
-        ...mockProviderOptions,
-        config: {
-          ...mockProviderOptions.config,
-          accountId: 'test-account-id',
-          apiKey: 'test-api-key',
-        },
-      };
-
-      const chatProvider = await factory!.create(
-        'cloudflare-ai:chat:@cf/meta/llama-2-7b-chat-fp16',
-        cloudflareProviderOptions,
-        mockContext,
-      );
-      expect(chatProvider).toBeDefined();
-
-      const embeddingProvider = await factory!.create(
-        'cloudflare-ai:embedding:@cf/baai/bge-base-en-v1.5',
-        cloudflareProviderOptions,
-        mockContext,
-      );
-      expect(embeddingProvider).toBeDefined();
-
-      const completionProvider = await factory!.create(
-        'cloudflare-ai:completion:@cf/meta/llama-2-7b-chat-fp16',
-        cloudflareProviderOptions,
-        mockContext,
-      );
-      expect(completionProvider).toBeDefined();
-
-      await expect(
-        factory!.create('cloudflare-ai:invalid:model', cloudflareProviderOptions, mockContext),
-      ).rejects.toThrow('Unknown Cloudflare AI model type');
-    });
-
-    it('should handle ollama providers correctly', async () => {
-      const factory = providerMap.find((f) => f.test('ollama:llama-3.3'));
-      expect(factory).toBeDefined();
-
-      const defaultProvider = await factory!.create(
-        'ollama:llama-3.3',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(defaultProvider).toBeDefined();
-
-      const chatProvider = await factory!.create(
-        'ollama:chat:llama-3.3',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(chatProvider).toBeDefined();
-
-      const completionProvider = await factory!.create(
-        'ollama:completion:llama-3.3',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(completionProvider).toBeDefined();
-
-      const embeddingProvider = await factory!.create(
-        'ollama:embedding:llama-3.3',
-        mockProviderOptions,
-        mockContext,
-      );
-      expect(embeddingProvider).toBeDefined();
-    });
-
-    it('should resolve relative paths correctly for file-based providers', async () => {
-      // We'll test the path resolution by looking at the provider IDs, which contain the path
-
-      // Test Golang provider
-      const golangFactory = providerMap.find((f) => f.test('golang:script.go'));
-      expect(golangFactory).toBeDefined();
-
-      // These variables would be used in actual implementation tests
-      // Adding underscore prefix to mark as intentionally unused
-      const _customContext = {
-        basePath: '/custom/path',
-      };
-
-      // For relative paths, they should be joined with basePath
-      const _relativePath = 'script.go';
-      const _expectedRelativePath = path.join('/custom/path', _relativePath);
-
-      // For absolute paths, they should remain unchanged
-      const _absolutePath = path.resolve('/absolute/path/script.go');
-
-      // Test Python provider with file:// URL
-      const pythonFactory = providerMap.find((f) => f.test('file://script.py'));
-      expect(pythonFactory).toBeDefined();
-
-      // Test exec provider
-      const execFactory = providerMap.find((f) => f.test('exec:script.sh'));
-      expect(execFactory).toBeDefined();
-
-      // Instead of testing the exact path resolution logic (which involves mocking),
-      // we'll verify that the registry factories exist and are configured correctly.
-      // The actual path resolution logic is now identical in all three providers,
-      // so testing one provider's implementation would effectively test all of them.
-
-      // For actual end-to-end tests of the path resolution, integration tests would be more
-      // appropriate than these unit tests, especially if we need to mock or spy on
-      // the provider constructors.
-    });
-
-    it('should preserve absolute paths in file-based providers', async () => {
-      // Create a simple integration test that verifies the factory functionality
-      // exists but doesn't attempt detailed mocking of the provider internals
-
-      // Create an absolute path that would pass path.isAbsolute() check
-      const absoluteGolangPath = path.resolve('/absolute/path/golang-script.go');
-      const absolutePythonPath = path.resolve('/absolute/path/python-script.py');
-      const absoluteExecPath = path.resolve('/absolute/path/exec-script.sh');
-
-      // Find the correct factories
-      const golangFactory = providerMap.find((f) => f.test(`golang:${absoluteGolangPath}`));
-      const pythonFactory = providerMap.find((f) => f.test(`python:${absolutePythonPath}`));
-      const fileFactory = providerMap.find((f) => f.test(`file://${absolutePythonPath}`));
-      const execFactory = providerMap.find((f) => f.test(`exec:${absoluteExecPath}`));
-
-      // Verify factories exist
-      expect(golangFactory).toBeDefined();
-      expect(pythonFactory).toBeDefined();
-      expect(fileFactory).toBeDefined();
-      expect(execFactory).toBeDefined();
-
-      // Note: We're not testing the actual mocked implementations here,
-      // just verifying that the factories exist and can be found for absolute paths.
-      // The actual path resolution logic (path.isAbsolute check) is identical in all providers
-      // and is already covered by the implementation in registry.ts.
-    });
-
-    it('should handle helicone provider correctly', async () => {
-      const factory = providerMap.find((f) => f.test('helicone:openai/gpt-4o'));
-      expect(factory).toBeDefined();
-
-      // Create a version of options without ID for Helicone tests
-      const heliconeOptions = {
-        ...mockProviderOptions,
-        id: undefined,
-      };
-
-      const provider = await factory!.create(
-        'helicone:openai/gpt-4o',
-        heliconeOptions,
-        mockContext,
-      );
-      expect(provider).toBeDefined();
-      expect(provider.id()).toBe('helicone-gateway:openai/gpt-4o');
-
-      // Test with router configuration
-      const providerWithRouter = await factory!.create(
-        'helicone:anthropic/claude-3-5-sonnet',
-        {
-          ...heliconeOptions,
-          config: {
-            ...heliconeOptions.config,
-            router: 'production',
-          },
-        },
-        mockContext,
-      );
-      expect(providerWithRouter).toBeDefined();
-      expect(providerWithRouter.id()).toBe(
-        'helicone-gateway:production:anthropic/claude-3-5-sonnet',
-      );
-
-      // Test error case with missing model
-      await expect(factory!.create('helicone:', mockProviderOptions, mockContext)).rejects.toThrow(
-        'Helicone provider requires a model in format helicone:<provider/model>',
-      );
-    });
-
-    it('should handle groq provider correctly', async () => {
-      const factory = providerMap.find((f) => f.test('groq:llama-3.3-70b-versatile'));
-      expect(factory).toBeDefined();
-
-      // Use options without id to verify the provider generates its own id
-      const groqOptions = { ...mockProviderOptions, id: undefined };
-      const provider = await factory!.create('groq:llama-3.3-70b-versatile', groqOptions, {
-        ...mockContext,
-        options: groqOptions,
+    it('preserves the explicit Bedrock Responses endpoint in the provider ID', async () => {
+      const id = 'bedrock:responses:openai.gpt-oss-120b';
+      const provider = await loadApiProvider(id, {
+        options: { config: { apiKey: 'key', region: 'us-east-1' } },
       });
-      expect(provider).toBeDefined();
-      expect(provider.id()).toBe('groq:llama-3.3-70b-versatile');
-
-      // Test error case with missing model
-      await expect(factory!.create('groq:', groqOptions, mockContext)).rejects.toThrow(
-        'Invalid groq provider path',
-      );
+      expect(provider.constructor.name).toBe('BedrockGptOssResponsesProvider');
+      expect(provider.id()).toBe(id);
     });
 
-    it('should handle groq:responses provider correctly', async () => {
-      // groq:responses: is handled by the same factory as groq:
-      const factory = providerMap.find((f) => f.test('groq:responses:llama-3.3-70b-versatile'));
-      expect(factory).toBeDefined();
-
-      // Use options without id to verify the provider generates its own id
-      const groqOptions = { ...mockProviderOptions, id: undefined };
-      const provider = await factory!.create('groq:responses:openai/gpt-oss-120b', groqOptions, {
-        ...mockContext,
-        options: groqOptions,
+    it.each([
+      ['bedrock-agent:agent-id', 'AwsBedrockAgentsProvider', 'bedrock-agent:agent-id'],
+      ['bedrock:agents:agent-id', 'AwsBedrockAgentsProvider', 'bedrock-agent:agent-id'],
+      [
+        'bedrock:kb:amazon.titan-text-express-v1',
+        'AwsBedrockKnowledgeBaseProvider',
+        'bedrock:kb:knowledge-base-id',
+      ],
+    ])('selects the Bedrock resource and ID for %s', async (path, type, id) => {
+      const provider = await loadApiProvider(path, {
+        options: { config: { knowledgeBaseId: 'knowledge-base-id' } },
       });
-      expect(provider).toBeDefined();
-      expect(provider.id()).toBe('groq:responses:openai/gpt-oss-120b');
-
-      // Test error case with missing model
-      await expect(factory!.create('groq:responses:', groqOptions, mockContext)).rejects.toThrow(
-        'Invalid groq:responses provider path',
-      );
-    });
-  });
-
-  // Kept at the very end of the file because it uses vi.doMock + resetModules
-  // to simulate a broken redteam family dynamic import. Running last avoids
-  // polluting earlier tests that share the original module graph.
-  describe('getProviderFactories family load error wrapping', () => {
-    afterEach(() => {
-      vi.doUnmock('../../src/redteam/providers/registry');
-      vi.resetModules();
+      expect(provider.constructor.name).toBe(type);
+      expect(provider.id()).toBe(id);
     });
 
-    it('wraps family factories() rejections with the requested provider path and preserves cause', async () => {
-      // vi.doMock factory throws are caught by vitest and rewrapped with its
-      // own diagnostic message, which would lose the cause identity the
-      // wrapper is trying to preserve. Defining `redteamProviderFactories`
-      // as a throwing getter lets the import succeed while the destructure
-      // inside `family.factories()` triggers the throw — which is the
-      // realistic failure shape (module loads, export access fails) and
-      // round-trips cleanly through the async rejection.
-      const cause = new Error('simulated registry load failure');
-      vi.doMock('../../src/redteam/providers/registry', () => ({
-        get redteamProviderFactories() {
-          throw cause;
+    describe.each([
+      ['nova-sonic', 'amazon.nova-sonic-v1:0'],
+      ['nova-2-sonic', 'amazon.nova-2-sonic-v1:0'],
+      ['nova-2-5-sonic', 'amazon.nova-2-5-sonic'],
+    ])('%s bidirectional routing', (alias, modelName) => {
+      it.each([alias, alias + ':', modelName, alias + ':' + modelName])(
+        'accepts bedrock:%s',
+        async (path) => {
+          const provider = await loadApiProvider('bedrock:' + path);
+          expect(provider.constructor.name).toBe('NovaSonicProvider');
+          expect(provider).toHaveProperty('modelName', modelName);
         },
-      }));
-      vi.resetModules();
-      const { getProviderFactories: reloadedGetProviderFactories } = await import(
-        '../../src/providers/registry'
       );
+    });
 
-      let caught: unknown;
-      try {
-        await reloadedGetProviderFactories('promptfoo:redteam:crescendo');
-      } catch (err) {
-        caught = err;
-      }
-      expect(caught).toBeInstanceOf(Error);
-      expect((caught as Error).message).toContain(
-        "Failed to load provider family for 'promptfoo:redteam:crescendo'",
-      );
-      expect((caught as Error).message).toContain('simulated registry load failure');
-      expect((caught as Error).cause).toBe(cause);
+    it.each([
+      ['bedrock:completion:amazon.nova-2-5-sonic', 'InvokeModelWithBidirectionalStream'],
+      ['bedrock:converse:amazon.nova-2-5-sonic', 'InvokeModelWithBidirectionalStream'],
+      ['bedrock:us.amazon.nova-2-5-sonic', 'does not support geo inference IDs'],
+      ['bedrock:nova-2-5-sonic:amazon.nova-2-sonic-v1:0', 'does not match provider subtype'],
+      ['bedrock:completion:amazon.nova-2-sonic-v1:0', 'InvokeModelWithBidirectionalStream'],
+      ['bedrock:converse:amazon.nova-2-sonic-v1:0', 'InvokeModelWithBidirectionalStream'],
+      ['bedrock:nova-sonic:amazon.nova-2-sonic-v1:0', 'does not match provider subtype'],
+      ['bedrock:nova-2-sonic:amazon.nova-sonic-v1:0', 'does not match provider subtype'],
+      ['bedrock:nova-sonic:amazon.nova-sonic-v2:0', 'unsupported Nova Sonic model ID'],
+      ['bedrock:nova-2-sonic:amazon.nova-2-sonic-v2:0', 'unsupported Nova Sonic model ID'],
+    ])('should reject unsupported Nova 2 Sonic route %s', async (path, error) => {
+      await expect(loadApiProvider(path)).rejects.toThrow(error);
+    });
+
+    it.each([
+      ['bedrock:luma.ray-v2:0', 'LumaRayVideoProvider', 'luma.ray-v2:0'],
+      ['bedrock:video:luma.ray-v2:0', 'LumaRayVideoProvider', 'luma.ray-v2:0'],
+      ['bedrock:video:amazon.nova-reel-v1:0', 'NovaReelVideoProvider', 'amazon.nova-reel-v1:0'],
+    ])('preserves the video model version for %s', async (path, type, model) => {
+      const provider = await loadApiProvider(path);
+      expect(provider.constructor.name).toBe(type);
+      expect(provider.id()).toBe('bedrock:video:' + model);
+    });
+
+    it('requires an explicit video model after Nova Reel retirement', async () => {
+      await expect(loadApiProvider('bedrock:video')).rejects.toThrow('bedrock:video:luma.ray-v2:0');
+    });
+
+    // Family routes take precedence over generic script extensions (#9537).
+    it.each([
+      ['bedrock:converse:anthropic.claude.js', 'AwsBedrockConverseProvider'],
+      ['bedrock:completion:anthropic.claude.ts', 'AwsBedrockCompletionProvider'],
+      ['bedrock-agent:agent.mjs', 'AwsBedrockAgentsProvider'],
+    ])(
+      'routes the AWS path %s to the AWS family, not the generic JS-file loader',
+      async (providerPath, expectedClass) => {
+        const provider = await loadApiProvider(providerPath);
+        expect(provider.constructor.name).toBe(expectedClass);
+      },
+    );
+
+    it.each([
+      ['cloudflare-ai:chat:@cf/meta/llama-2-7b-chat-fp16', 'CloudflareAiChatCompletionProvider'],
+      ['cloudflare-ai:embedding:@cf/baai/bge-base-en-v1.5', 'CloudflareAiEmbeddingProvider'],
+      ['cloudflare-ai:completion:@cf/meta/llama-2-7b-chat-fp16', 'CloudflareAiCompletionProvider'],
+    ])('selects the task adapter for %s', async (path, type) => {
+      const provider = await loadApiProvider(path, {
+        options: { config: { accountId: 'account', apiKey: 'key' } },
+      });
+      expect(provider.constructor.name).toBe(type);
+    });
+
+    it('resolves local Python paths from the suite and cloud paths from the working directory', async () => {
+      const basePath = path.resolve('suite');
+      const ref = 'file://script.py:generate';
+      const local = await loadApiProvider(ref, { basePath });
+      expect(local.id()).toBe('python:script.py:generate');
+      const cloud = await loadApiProvider(ref, {
+        basePath,
+        options: { config: { isCloudConfig: true } },
+      });
+      expect(cloud.id()).toBe('python:' + path.join('..', 'script.py') + ':generate');
+    });
+
+    it.each([
+      ['python:', 'tool.py', 'python'],
+      ['file://', 'tool.py', 'python'],
+      ['golang:', 'tool.go', 'golang'],
+    ])('preserves an absolute %s script path and entry point', async (prefix, name, language) => {
+      const basePath = path.resolve('suite');
+      const absolute = path.resolve('tools', name);
+      const provider = await loadApiProvider(prefix + absolute + ':run', {
+        basePath,
+        options: { config: { isCloudConfig: true } },
+      });
+      expect(provider.id()).toBe(language + ':' + path.relative(basePath, absolute) + ':run');
+    });
+
+    it('preserves the absolute exec command', async () => {
+      const id = 'exec:' + path.resolve('tools', 'script.sh');
+      expect((await loadApiProvider(id)).id()).toBe(id);
+    });
+
+    it('includes a configured Helicone router in its ID', async () => {
+      const provider = await loadApiProvider('helicone:anthropic/claude-3-5-sonnet', {
+        options: { config: { router: 'production' } },
+      });
+      expect(provider.id()).toBe('helicone-gateway:production:anthropic/claude-3-5-sonnet');
+    });
+
+    it.each([
+      ['huggingface:invalid:gpt2', 'Invalid Huggingface provider path'],
+      ['cloudflare-ai:invalid:model', 'Unknown Cloudflare AI model type'],
+      ['helicone:', 'Helicone provider requires a model in format helicone:<provider/model>'],
+      ['groq:', 'Invalid groq provider path'],
+      ['groq:responses:', 'Invalid groq:responses provider path'],
+      ['nvidia:', 'expected "nvidia:<model>"'],
+      [
+        'nvidia:embedding:nvidia/nv-embed-v1',
+        'Unsupported NVIDIA NIM provider subtype "embedding"',
+      ],
+      ['novita:image:foo', 'Unknown Novita provider sub-type "image"'],
+      ['novita:moderation:bar', 'Unknown Novita provider sub-type "moderation"'],
+      ['novita:embeddin:typo', 'Unknown Novita provider sub-type "embeddin"'],
+      ['novita:chat:', 'Novita model name is required'],
+      ['novita:', 'Novita model name is required'],
+      ['meta:embedding:foo', 'does not expose'],
+    ])('diagnoses invalid route %s', async (path, reason) => {
+      await expect(loadApiProvider(path)).rejects.toThrow(reason);
     });
   });
 
   describe('google: prefix routing', () => {
-    // Empty options so the provider computes its own id() rather than using
-    // a caller-supplied override.
-    const bareOptions: ProviderOptions = { config: {} };
-    const bareContext: LoadApiProviderContext = {
-      basePath: '/test',
-      options: bareOptions,
-    };
+    it.each([
+      'google:decisions:gemini-decision-1',
+      'google:gemini-decision-1',
+      'palm:decisions:gemini-decision-1',
+      'palm:gemini-decision-1',
+    ])('routes %s through the Gemini Decisions API', async (path) => {
+      const provider = await loadApiProvider(path);
+      expect(provider).toBeInstanceOf(GoogleDecisionsProvider);
+      expect(provider.id()).toBe(path);
+      const configured = await loadApiProvider(path, { options: { id: 'decision-eval' } });
+      expect(configured.id()).toBe('decision-eval');
+    });
+
+    it.each([
+      'google:decisions',
+      'palm:decisions:',
+      'google:decisions:gemini-3.8-flash',
+      'google:chat:gemini-decision-1',
+      'palm:embedding:gemini-decision-1',
+      'vertex:decisions:gemini-decision-1',
+      'vertex:gemini-decision-1',
+      'vertex:live:gemini-decision-1',
+    ])('rejects an unsupported Gemini Decisions route %s', async (path) => {
+      await expect(loadApiProvider(path)).rejects.toThrow(
+        /(?:google|palm):decisions:gemini-decision-1/,
+      );
+    });
+
+    it.each(['chat', 'video', 'live', 'embedding'])(
+      'rejects a native file Transcribe ID on the %s API',
+      async (type) => {
+        await expect(loadApiProvider('google:' + type + ':gemini-3.5-transcribe')).rejects.toThrow(
+          'For file transcription, use google:gemini-3.5-transcribe.',
+        );
+      },
+    );
+
+    it.each(['google', 'palm', 'vertex'])(
+      'requires the Live route for %s transcription',
+      async (prefix) => {
+        const model = 'gemini-3.5-transcribe-live';
+        await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
+          'requires google:live:' + model + ' or vertex:live:' + model,
+        );
+        const provider = await loadApiProvider(prefix + ':live:' + model);
+        expect(provider.id()).toBe((prefix === 'palm' ? 'google' : prefix) + ':live:' + model);
+      },
+    );
+    it('rejects a Vertex Live route without a model', async () => {
+      await expect(loadApiProvider('vertex:live:', { basePath: '/test' })).rejects.toThrow(
+        'Missing model name',
+      );
+    });
+
+    it.each([
+      ['vertex:live:gemini-live-2.5-flash-native-audio', VertexLiveProvider],
+      ['vertex:live:gemini-3.8-live', VertexLiveProvider],
+      ['vertex:live:gemini-3.8-live-extended-thinking', VertexLiveProvider],
+      ['google:live:gemini-live-2.5-flash-preview', GoogleLiveProvider],
+      ['palm:live:gemini-3.8-live', GoogleLiveProvider],
+      ['google:live:gemini-3.8-live', GoogleLiveProvider],
+      ['google:live:gemini-3.8-live-extended-thinking', GoogleLiveProvider],
+      ['google:image:imagen-3.0-generate-002', GoogleImageProvider],
+      ['google:gemini-2.5-flash-image', GeminiImageProvider],
+      ['google:gemini-nano-banana-2.1', GeminiImageProvider],
+      ['palm:gemini-nano-banana-2.1', GeminiImageProvider],
+      ['google:gemini-3-pro-image', GeminiImageProvider],
+      ['google:gemini-omni-1.1-flash', GoogleInteractionsProvider],
+      ['palm:gemini-omni-1.1-flash', GoogleInteractionsProvider],
+      ['palm:gemini-omni-flash-preview', GoogleInteractionsProvider],
+      ['google:gemini-omni-1.1-flash-custom', AIStudioChatProvider],
+      ['vertex:gemini-omni-1.1-flash', VertexChatProvider],
+      ['vertex:chat:gemini-omni-1.1-flash-preview', GoogleInteractionsProvider],
+      ['vertex:gemini-omni-1.1-flash-preview', GoogleInteractionsProvider],
+      ['google:gemini-omni-flash-preview', GoogleInteractionsProvider],
+      ['google:gemini-robotics-er-2-preview', GoogleInteractionsProvider],
+
+      ['google:gemini-3.5-transcribe', GoogleInteractionsProvider],
+      ['palm:gemini-3.5-transcribe', GoogleInteractionsProvider],
+      ['google:interactions:gemini-3.5-transcribe', GoogleInteractionsProvider],
+      ['google:gemini-omni-1.1-flash-preview', AIStudioChatProvider],
+      ['palm:gemini-omni-1.1-flash-preview', AIStudioChatProvider],
+      ['google:gemini-4-argon', AIStudioChatProvider],
+      ['google:gemini-4-hydrogen', AIStudioChatProvider],
+      ['vertex:gemini-4-argon', VertexChatProvider],
+      ['vertex:gemini-4-hydrogen', VertexChatProvider],
+      ['google:gemini-3.8-flash', AIStudioChatProvider],
+      ['google:gemini-2.5-flash', AIStudioChatProvider],
+      ['palm:chat-bison', AIStudioChatProvider],
+      ['vertex:gemini-3.8-flash', VertexChatProvider],
+      ['vertex:chat:gemini-2.5-flash', VertexChatProvider],
+      ['vertex:embedding:gemini-embedding-001', VertexEmbeddingProvider],
+      ['vertex:embeddings:gemini-embedding-001', VertexEmbeddingProvider],
+      ['google:custom-model.ts', AIStudioChatProvider],
+      ['palm:chat-bison.js', AIStudioChatProvider],
+      ['vertex:chat:custom-model.mjs', VertexChatProvider],
+    ] as const)('selects the Google adapter for %s', async (path, Provider) => {
+      expect(await loadApiProvider(path)).toBeInstanceOf(Provider);
+    });
+
+    it.each(['google:gemini-omni-1.1-flash', 'palm:gemini-omni-1.1-flash'])(
+      'preserves explicit provider options for %s',
+      async (providerPath) => {
+        const options = {
+          id: 'custom-omni-id',
+          config: { apiKey: 'test-key', aspectRatio: '9:16', vertexai: true },
+          env: { GOOGLE_API_KEY: 'env-test-key', PALM_API_HOST: 'scoped-palm.example' },
+        };
+        const provider = await loadApiProvider(providerPath, { basePath: '/test', options });
+        expect(provider.id()).toBe('custom-omni-id');
+        expect(provider).toMatchObject({
+          modelName: 'gemini-omni-1.1-flash',
+          config: { ...options.config, vertexai: false },
+          env: options.env,
+        });
+      },
+    );
+
+    const mediaPrefixes = [
+      'google:video',
+      'google:embedding',
+      'google:embeddings',
+      'vertex:image',
+      'vertex:video',
+      'vertex:embedding',
+      'vertex:embeddings',
+    ];
+
+    describe.each(['gemini-robotics-er-2-streaming-preview', 'gemini-3.5-live-translate-preview'])(
+      'Live-only model %s',
+      (model) => {
+        it('routes through the Vertex Live transport', async () => {
+          const route = 'vertex:live:' + model;
+          const provider = await loadApiProvider(route);
+          expect(provider.id()).toBe(route);
+          expect(provider).toBeInstanceOf(VertexLiveProvider);
+        });
+
+        it.each(['google', 'vertex', ...mediaPrefixes])(
+          'suggests a Live route for %s',
+          async (prefix) => {
+            await expect(loadApiProvider(prefix + ':' + model)).rejects.toThrow(
+              'Use google:live:' + model,
+            );
+          },
+        );
+      },
+    );
+
+    it.each(['google:live', 'vertex:live', ...mediaPrefixes])(
+      'rejects incompatible standard Robotics ER 2 prefix %s',
+      async (prefix) => {
+        await expect(loadApiProvider(prefix + ':gemini-robotics-er-2-preview')).rejects.toThrow(
+          'Use google:gemini-robotics-er-2-preview',
+        );
+      },
+    );
+
+    it('rejects unsupported Vertex image generation with Google AI Studio guidance', async () => {
+      const providerPath = 'vertex:image:imagen-4.0-generate-001';
+      await expect(loadApiProvider(providerPath, { basePath: '/test' })).rejects.toThrow(
+        'The promptfoo vertex: adapter does not implement Vertex image generation.',
+      );
+    });
+
+    it.each([
+      ['google:chat:gemini-robotics-er-2-preview', 'google:gemini-robotics-er-2-preview'],
+      ['palm:chat:gemini-robotics-er-2-preview', 'palm:gemini-robotics-er-2-preview'],
+    ])('rejects unsupported standard Robotics alias %s', async (providerPath, validRoute) => {
+      await expect(loadApiProvider(providerPath, { basePath: '/test' })).rejects.toThrow(
+        `Use ${validRoute}`,
+      );
+    });
+
+    it.each([
+      ['google:interactions:gemini-robotics-er-2-preview', true],
+      ['palm:interactions:gemini-robotics-er-2-preview', true],
+      ['google:interactions:gemini-omni-flash-preview', true],
+      ['palm:interactions:gemini-omni-flash-preview', true],
+      ['google:interactions:gemini-4-argon', true],
+      ['google:interactions:gemini-4-hydrogen', true],
+      ['google:interactions:gemini-omni-1.1-flash', false],
+      ['palm:interactions:gemini-omni-1.1-flash', false],
+      ['vertex:interactions:gemini-omni-flash-preview', true],
+      ['vertex:interactions:gemini-omni-1.1-flash-preview', true],
+    ])(
+      'routes explicit Interactions selector %s without losing its model',
+      async (providerPath, vertexai) => {
+        const provider = await loadApiProvider(providerPath, {
+          basePath: '/test',
+          options: { config: { vertexai: true, apiKey: 'test-key' } },
+        });
+
+        expect(provider).toBeInstanceOf(GoogleInteractionsProvider);
+        expect(provider).toHaveProperty('modelName', providerPath.split(':').slice(2).join(':'));
+        expect(provider).toHaveProperty('config.vertexai', vertexai);
+        expect(provider).toHaveProperty('config.basePath', '/test');
+        const configured = await loadApiProvider(providerPath, {
+          basePath: '/test',
+          options: { id: 'configured', config: { basePath: '/explicit', apiKey: 'test-key' } },
+        });
+        expect(configured.id()).toBe('configured');
+        expect(configured.config).toMatchObject({ basePath: '/explicit', apiKey: 'test-key' });
+        expect(provider.id()).toBe(providerPath);
+      },
+    );
+
+    it.each([
+      'google:interactions:gemini-3.5-flash',
+      'palm:interactions:gemini-3.5-flash',
+      'vertex:interactions:gemini-4-argon',
+      'vertex:interactions:gemini-4-hydrogen',
+      'vertex:interactions:gemini-robotics-er-2-preview',
+      'vertex:interactions:gemini-omni-1.1-flash',
+    ])(
+      'rejects unimplemented explicit Interactions selector %s before chat fallback',
+      async (providerPath) => {
+        await expect(loadApiProvider(providerPath, { basePath: '/test' })).rejects.toThrow(
+          'Interactions',
+        );
+      },
+    );
+
+    it.each(['google', 'palm', 'vertex'])(
+      'validates Live-only models before explicit %s Interactions dispatch',
+      async (prefix) => {
+        const providerPath = `${prefix}:interactions:gemini-3.5-live-translate-preview`;
+        await expect(loadApiProvider(providerPath, { basePath: '/test' })).rejects.toThrow(
+          'requires the Gemini Live API',
+        );
+      },
+    );
+
+    it.each([
+      ['vertex:video:veo-3.1-generate-001', true],
+      ['google:video:veo-3.1-generate-preview', undefined],
+    ] as const)(
+      'selects video generation and its backend for %s',
+      async (providerPath, vertexai) => {
+        const provider = await loadApiProvider(providerPath, { basePath: '/test' });
+        expect(provider).toBeInstanceOf(
+          (await import('../../src/providers/google/video')).GoogleVideoProvider,
+        );
+        expect(provider.config?.vertexai).toBe(vertexai);
+        expect(provider.config?.basePath).toBe('/test');
+        expect(provider.id()).toBe(providerPath);
+
+        const explicitBasePath = '/explicit-media';
+        const explicitlyConfiguredProvider = await loadApiProvider(providerPath, {
+          basePath: '/test',
+          options: { config: { basePath: explicitBasePath } },
+        });
+        expect(explicitlyConfiguredProvider.config?.basePath).toBe(explicitBasePath);
+      },
+    );
+
+    it.each([
+      'vertex:gemini-omni-flash-preview',
+      'vertex:chat:gemini-omni-flash-preview',
+      'vertex:gemini-robotics-er-2-preview',
+      'vertex:chat:gemini-robotics-er-2-preview',
+    ])('preserves Vertex Interactions option precedence for %s', async (providerPath) => {
+      const context = {
+        basePath: '/context-base',
+        env: { GOOGLE_CLOUD_PROJECT: 'context-project' },
+      };
+      const provider = await loadApiProvider(providerPath, {
+        ...context,
+        options: { config: { region: 'us-central1' } },
+      });
+      expect(provider).toBeInstanceOf(GoogleInteractionsProvider);
+      expect(provider.id()).toBe(providerPath);
+      expect(provider).toHaveProperty('env', context.env);
+      expect(provider.config).toMatchObject({
+        basePath: '/context-base',
+        region: 'us-central1',
+        vertexai: true,
+      });
+
+      const options: ProviderOptions = {
+        id: 'configured-id',
+        env: { GOOGLE_CLOUD_PROJECT: 'configured-project' },
+        config: {
+          basePath: '/configured-base',
+          region: 'us-west1',
+          vertexai: false,
+          apiKey: 'vertex-express-key',
+          expressMode: true,
+        },
+      };
+      const configured = await loadApiProvider(providerPath, { ...context, options });
+      expect(configured.id()).toBe(providerPath);
+      expect(configured).toHaveProperty('env', options.env);
+      expect(configured.config).toMatchObject({
+        basePath: '/configured-base',
+        region: 'us-west1',
+        vertexai: true,
+        apiKey: 'vertex-express-key',
+        expressMode: true,
+      });
+    });
 
     it.each([
       ['google:embedding:gemini-embedding-001', 'google:embedding:gemini-embedding-001'],
       ['google:embeddings:gemini-embedding-001', 'google:embedding:gemini-embedding-001'],
       ['palm:embedding:gemini-embedding-001', 'google:embedding:gemini-embedding-001'],
-    ])('routes %s to the AI Studio embedding provider (id %s)', async (providerPath, expectedId) => {
-      const factory = providerMap.find((f) => f.test(providerPath));
-      expect(factory).toBeDefined();
-      const provider = await factory!.create(providerPath, bareOptions, bareContext);
-      expect(provider.id()).toBe(expectedId);
-      expect(typeof (provider as any).callEmbeddingApi).toBe('function');
-    });
+    ])(
+      'routes %s to the AI Studio embedding provider (id %s)',
+      async (providerPath, expectedId) => {
+        const provider = await loadApiProvider(providerPath, { basePath: '/test' });
+        expect(provider.id()).toBe(expectedId);
+        expect(typeof provider.callEmbeddingApi).toBe('function');
+      },
+    );
 
     it('does not route google:<model> (chat) to the embedding provider', async () => {
-      const factory = providerMap.find((f) => f.test('google:gemini-2.5-flash'));
-      expect(factory).toBeDefined();
-      const provider = await factory!.create('google:gemini-2.5-flash', bareOptions, bareContext);
-      expect(typeof (provider as any).callEmbeddingApi).not.toBe('function');
+      const provider = await loadApiProvider('google:gemini-2.5-flash', { basePath: '/test' });
+      expect(typeof provider.callEmbeddingApi).not.toBe('function');
       expect(provider.id()).toContain('gemini-2.5-flash');
     });
 
-    it.each([
-      'google:embedding:',
-      'google:embeddings:',
-      'palm:embedding:',
-    ])('throws a clear error for %s with no model name', async (providerPath) => {
-      const factory = providerMap.find((f) => f.test(providerPath));
-      expect(factory).toBeDefined();
-      await expect(factory!.create(providerPath, bareOptions, bareContext)).rejects.toThrow(
-        /Missing model name/,
-      );
-    });
+    it.each(['google:embedding:', 'google:embeddings:', 'palm:embedding:'])(
+      'throws a clear error for %s with no model name',
+      async (providerPath) => {
+        await expect(loadApiProvider(providerPath, { basePath: '/test' })).rejects.toThrow(
+          /Missing model name/,
+        );
+      },
+    );
   });
 });

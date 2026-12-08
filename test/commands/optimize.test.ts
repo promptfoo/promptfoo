@@ -1,0 +1,133 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { Command } from 'commander';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { optimizeCommand } from '../../src/commands/optimize';
+import logger from '../../src/logger';
+import telemetry from '../../src/telemetry';
+import { createChatCompletion } from '../factories/literalFixtures';
+import { mockHttp } from '../providers/mockHttp';
+
+const http = mockHttp('OPENAI_');
+
+let dir: string;
+let defaultConfig: string;
+let previousExit: typeof process.exitCode;
+
+beforeEach(() => {
+  previousExit = process.exitCode;
+  process.exitCode = undefined;
+  dir = mkdtempSync(path.join(os.tmpdir(), 'promptfoo-optimize-cli-'));
+  defaultConfig = path.join(dir, 'config.yaml');
+  const env = path.join(dir, 'config.env');
+  writeFileSync(env, 'OPENAI_API_KEY=config-key\nOPTIMIZE_CONFIG_ONLY=present');
+  const tests = Array.from({ length: 4 }, () => ({
+    assert: [{ type: 'contains', value: 'answer' }],
+  }));
+  writeFileSync(
+    defaultConfig,
+    JSON.stringify({
+      prompts: ['first', 'unused', 'second answer'],
+      providers: [
+        { id: 'echo', label: 'a', prompts: ['first'] },
+        { id: 'echo', label: 'b', prompts: ['second answer'] },
+      ],
+      tests,
+      commandLineOptions: { envPath: env },
+    }),
+  );
+  vi.stubEnv('OPTIMIZE_CONFIG_ONLY', undefined);
+  http.mockImplementation(async () =>
+    Response.json(createChatCompletion('{"candidates":[{"prompt":"suggested answer"}]}')),
+  );
+  vi.spyOn(logger, 'info');
+  vi.spyOn(logger, 'error');
+  vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  process.exitCode = previousExit;
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function authorizations() {
+  return new Set(
+    http.mock.calls
+      .filter(([req]) => req.url.includes('/chat/completions'))
+      .map(([req]) => req.headers.get('authorization')),
+  );
+}
+
+function cli(config?: string, ...args: string[]) {
+  const program = new Command().exitOverride();
+  optimizeCommand(program, {}, config);
+  return program.parseAsync(['optimize', ...args], { from: 'user' });
+}
+
+it('uses the default config, environment and first pair to print the improved prompt', async () => {
+  await cli(defaultConfig);
+  expect(process.exitCode).toBeUndefined();
+  expect(logger.info).toHaveBeenCalledWith('Baseline search: first (0)');
+  expect(authorizations()).toEqual(new Set(['Bearer config-key']));
+  expect(logger.info).toHaveBeenCalledWith('suggested answer');
+  expect(logger.info).toHaveBeenCalledWith('Best search: first [optimized 1] (4)');
+  expect(telemetry.record).toHaveBeenCalledWith(
+    'command_used',
+    expect.objectContaining({ name: 'optimize - started' }),
+  );
+});
+
+it('honors explicit selections and environment, reporting held-out scores on a tie', async () => {
+  const env = path.join(dir, 'explicit.env');
+  writeFileSync(env, 'OPENAI_API_KEY=cli-key');
+  await cli(
+    'unused.yaml',
+    '-c',
+    defaultConfig,
+    '--prompt-index',
+    '2',
+    '--provider-index',
+    '1',
+    '--validation-split',
+    '0.25',
+    '--env-file',
+    env,
+  );
+  expect(process.exitCode).toBeUndefined();
+  expect(authorizations()).toEqual(new Set(['Bearer cli-key']));
+  expect(process.env.OPTIMIZE_CONFIG_ONLY).toBeUndefined();
+  expect(logger.info).toHaveBeenCalledWith('Baseline validation: second answer (1)');
+  expect(logger.info).toHaveBeenCalledWith('Best validation: second answer (1)');
+  expect(logger.info).toHaveBeenCalledWith('Best search: second answer (3)');
+  expect(logger.info).toHaveBeenCalledWith('second answer');
+  expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Baseline remains strongest'));
+  expect(telemetry.record).toHaveBeenCalledWith(
+    'command_used',
+    expect.objectContaining({ name: 'optimize', searchTestCount: 3, validationTestCount: 1 }),
+  );
+});
+
+it.each([
+  ['--prompt-index', '-1'],
+  ['--provider-index', '1.5'],
+  ['--validation-split', '0.75'],
+  ['--validation-split', '0.2typo'],
+])('rejects malformed selections %s %s', async (flag, value) => {
+  await expect(cli(defaultConfig, flag, value)).rejects.toThrow(flag + ' must be');
+});
+
+it('explains how to provide a missing config and fails the command', async () => {
+  await cli();
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('--config'));
+  expect(process.exitCode).toBe(1);
+});
+
+it('reports the available indices on an out-of-range selection', async () => {
+  await cli(defaultConfig, '--provider-index', '2');
+  expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/Provider index 2.*0-1/));
+  expect(process.exitCode).toBe(1);
+});

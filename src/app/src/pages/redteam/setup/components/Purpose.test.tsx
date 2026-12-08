@@ -1,319 +1,147 @@
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { type ApiHealthResult, useApiHealth } from '@app/hooks/useApiHealth';
-import { callApi } from '@app/utils/api';
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import Purpose from './Purpose';
-import type { DefinedUseQueryResult } from '@tanstack/react-query';
+import { useTestTimers } from '@app/tests/timers';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { localModelTarget } from './Targets/testFixtures';
+import {
+  back,
+  editor,
+  importTarget,
+  next,
+  resetWizard,
+  settings,
+  wizard,
+} from './Targets/wizardTestutils';
 
-const mockUpdateApplicationDefinition = vi.fn();
-const mockUpdateConfig = vi.fn();
-const mockUseRedTeamConfig = vi.fn();
-const mockRecordEvent = vi.fn();
-const mockCheckHealth = vi.fn();
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const discover = () => button('Discover');
+const purpose = () => screen.getByPlaceholderText(/Assist healthcare/);
+const requests = () =>
+  vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/providers/discover'));
+const result = 'Searches the library';
+let status = 'OK';
+let response: () => Response;
+beforeEach(() => {
+  resetWizard();
+  status = 'OK';
+  response = () => Response.json({ purpose: result, user: null, limitations: null, tools: [] });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+    String(url).endsWith('/providers/discover') ? response() : Response.json({ status }),
+  );
+  importTarget({ id: 'openai:gpt-6-sol', label: 'Service', config: {} });
+});
 
-vi.mock('../hooks/useRedTeamConfig', () => ({
-  useRedTeamConfig: () => mockUseRedTeamConfig(),
-  DEFAULT_HTTP_TARGET: { id: 'http', config: {} },
-}));
+async function details() {
+  const { user } = wizard();
+  await user.click(screen.getByRole('tab', { name: 'Application Details' }));
+  return user;
+}
 
-vi.mock('@app/hooks/useTelemetry', () => ({
-  useTelemetry: () => ({
-    recordEvent: mockRecordEvent,
-  }),
-}));
+it('requires a purpose only for application testing and keeps it through navigation', async () => {
+  const user = await details();
+  expect(next()).toBeDisabled();
+  await user.click(button(/testing a model/));
+  expect(screen.getByText(/Describe the foundation model/)).toBeVisible();
+  expect(next()).toBeEnabled();
+  await user.click(button(/testing an application/));
+  expect(screen.getByText(/Describe your application so/)).toBeVisible();
+  expect(next()).toBeDisabled();
+  await user.click(discover());
+  await user.click(await screen.findByRole('button', { name: 'Apply' }));
+  expect(purpose()).toHaveValue(result);
+  expect(next()).toBeEnabled();
+  const text = 'Private instructions '.repeat(500);
+  await user.clear(purpose());
+  await user.paste(text);
+  await user.click(back());
+  expect(screen.getByRole('tab', { name: 'Target Config', selected: true })).toBeVisible();
+  await user.click(next());
+  expect(purpose()).toHaveValue(text);
+  await user.click(next());
+  expect(
+    within(screen.getByTestId('redteam-setup-sidebar')).getByRole('tab', {
+      name: /^Plugins(?: \(|$)/,
+      selected: true,
+    }),
+  ).toBeVisible();
+});
 
-vi.mock('@app/hooks/useApiHealth', () => ({
-  useApiHealth: vi.fn(),
-}));
-
-const connectedApiHealth = {
-  data: { status: 'connected', message: null },
-  refetch: mockCheckHealth,
-  isLoading: false,
-} as unknown as DefinedUseQueryResult<ApiHealthResult, Error>;
-
-vi.mock('@app/utils/api', () => ({
-  callApi: vi.fn(),
-  fetchUserEmail: vi.fn(() => Promise.resolve('test@example.com')),
-  fetchUserId: vi.fn(() => Promise.resolve('test-user-id')),
-  updateEvalAuthor: vi.fn(() => Promise.resolve({})),
-}));
-
-describe('Purpose Component', () => {
-  const renderComponent = (props: any) => {
-    return render(
-      <TooltipProvider>
-        <Purpose {...props} />
-      </TooltipProvider>,
-    );
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(callApi).mockResolvedValue({
-      ok: true,
-      json: async () => ({}),
-    } as Response);
-    vi.mocked(useApiHealth).mockReturnValue(connectedApiHealth);
-    mockUseRedTeamConfig.mockReturnValue({
-      config: {
-        applicationDefinition: {
-          purpose: 'A test purpose to enable the next button',
-        },
-        target: {},
-        testGenerationInstructions: '',
-      },
-      updateApplicationDefinition: mockUpdateApplicationDefinition,
-      updateConfig: mockUpdateConfig,
+it('isolates local discovery credentials and applies results to their matching fields', async () => {
+  response = () =>
+    Response.json({
+      purpose: result,
+      user: 'Library member',
+      limitations: 'No renewals',
+      tools: [{ name: 'catalog', description: 'Search titles', arguments: [] }],
     });
+  const target = localModelTarget('llamafile');
+  settings().updateConfig('target', structuredClone(target));
+  const user = await details();
+  await user.type(purpose(), 'My app');
+  await waitFor(() => expect(discover()).toBeEnabled());
+  await user.click(discover());
+  await screen.findByText(result);
+  const [[, request]] = requests();
+  expect(request?.method).toBe('POST');
+  expect(JSON.parse(String(request?.body))).toEqual({
+    ...target,
+    config: { ...target.config, apiKeyRequired: false, useDefaultApiKey: false },
   });
-
-  describe('Navigation', () => {
-    it("should render a 'Back' button and call the provided onBack callback when clicked", async () => {
-      const user = userEvent.setup();
-      const onBackMock = vi.fn();
-      const onNextMock = vi.fn();
-
-      renderComponent({ onNext: onNextMock, onBack: onBackMock });
-
-      const backButton = screen.getByRole('button', { name: /back/i });
-      expect(backButton).toBeInTheDocument();
-
-      await user.click(backButton);
-
-      expect(onBackMock).toHaveBeenCalledTimes(1);
-
-      expect(onNextMock).not.toHaveBeenCalled();
-    });
-
-    it('should render an empty Box when onBack is undefined', () => {
-      const onNextMock = vi.fn();
-      renderComponent({ onNext: onNextMock });
-
-      const backButton = screen.queryByRole('button', { name: /back/i });
-      expect(backButton).toBeNull();
-
-      const nextButton = screen.getByRole('button', { name: /next/i });
-      expect(nextButton).toBeInTheDocument();
-    });
-  });
-
-  it('should enable the Next button when testMode is "model" and purpose is empty', async () => {
-    const user = userEvent.setup();
-    mockUseRedTeamConfig.mockReturnValue({
-      config: {
-        applicationDefinition: {
-          purpose: '',
-        },
-        target: {},
-        testGenerationInstructions: '',
-      },
-      updateApplicationDefinition: mockUpdateApplicationDefinition,
-      updateConfig: mockUpdateConfig,
-    });
-
-    renderComponent({ onNext: vi.fn() });
-
-    const modelButton = screen.getByRole('button', { name: /testing a model/i });
-    await user.click(modelButton);
-
-    const nextButton = screen.getByRole('button', { name: /next/i });
-    expect(nextButton).toBeEnabled();
-  });
-
-  it('should preserve form field values when navigating away and returning', async () => {
-    const user = userEvent.setup();
-    const testPurpose = 'Updated test purpose';
-    renderComponent({ onNext: vi.fn() });
-
-    const purposeTextField = screen.getByPlaceholderText(/e\.g\. Assist healthcare professionals/i);
-    expect(purposeTextField).toBeInTheDocument();
-
-    await user.click(purposeTextField);
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste(testPurpose);
-
-    expect(mockUpdateApplicationDefinition).toHaveBeenCalledTimes(1);
-    expect(mockUpdateApplicationDefinition).toHaveBeenCalledWith('purpose', testPurpose);
-  });
-
-  it("should display the correct description when testMode is 'application'", () => {
-    renderComponent({ onNext: vi.fn() });
-
-    const descriptionElement = screen.getByText(
-      'Describe your application so we can generate targeted security tests.',
-    );
-    expect(descriptionElement).toBeInTheDocument();
-  });
-
-  it('should keep application detail accordion headers responsive on small screens', () => {
-    renderComponent({ onNext: vi.fn() });
-
-    const coreDetailsHeading = screen.getByText('Core Application Details');
-    const headerGroup = coreDetailsHeading.parentElement;
-
-    expect(headerGroup).toHaveClass('flex-col', 'items-start', 'sm:flex-row', 'sm:items-center');
-    expect(coreDetailsHeading).toHaveClass('text-left');
-  });
-
-  it("should display the description 'Describe the foundation model so we can generate targeted tests.' when testMode is set to 'model'", async () => {
-    const user = userEvent.setup();
-    renderComponent({ onNext: vi.fn() });
-
-    const modelButton = screen.getByRole('button', { name: /testing a model/i });
-    await user.click(modelButton);
-
-    expect(
-      screen.getByText('Describe the foundation model so we can generate targeted tests.'),
-    ).toBeInTheDocument();
-  });
-
-  it('should update description text immediately when switching between test modes', async () => {
-    const user = userEvent.setup();
-    renderComponent({ onNext: vi.fn() });
-
-    const initialDescription = screen.getByText(
-      'Describe your application so we can generate targeted security tests.',
-    );
-    const initialText = initialDescription.textContent;
-
-    const modelButton = screen.getByRole('button', { name: /testing a model/i });
-    await user.click(modelButton);
-
-    const updatedDescription = screen.getByText(
-      'Describe the foundation model so we can generate targeted tests.',
-    );
-    const updatedText = updatedDescription.textContent;
-
-    expect(updatedDescription).toBeInTheDocument();
-    expect(updatedText).not.toEqual(initialText);
-  });
-
-  describe('Long Text Input', () => {
-    it('should handle extremely long text input in the purpose field without breaking the UI or validation logic', async () => {
-      const user = userEvent.setup();
-      const longText = 'This is a very long text input. '.repeat(200);
-      const onNextMock = vi.fn();
-
-      mockUseRedTeamConfig.mockReturnValue({
-        config: {
-          applicationDefinition: {
-            purpose: '',
-          },
-          target: {},
-          testGenerationInstructions: '',
-        },
-        updateApplicationDefinition: mockUpdateApplicationDefinition,
-        updateConfig: mockUpdateConfig,
-      });
-
-      renderComponent({ onNext: onNextMock });
-
-      const purposeTextField = screen.getByPlaceholderText(/e.g. Assist healthcare professionals/i);
-      expect(purposeTextField).toBeInTheDocument();
-
-      await user.click(purposeTextField);
-      await user.keyboard('{Control>}a{/Control}');
-      await user.paste(longText);
-
-      expect(mockUpdateApplicationDefinition).toHaveBeenCalledTimes(1);
-      expect(mockUpdateApplicationDefinition).toHaveBeenCalledWith('purpose', longText);
-    });
-  });
-
-  describe('Target Purpose Discovery', () => {
-    it('should display an error message when the target purpose discovery API call fails', async () => {
-      const user = userEvent.setup();
-      const errorMessage = 'Failed to discover target purpose';
-      const mockCallApi = vi.mocked(callApi);
-      mockCallApi.mockRejectedValue(new Error(errorMessage));
-
-      mockUseRedTeamConfig.mockReturnValue({
-        config: {
-          applicationDefinition: {
-            purpose: 'A test purpose to enable the next button',
-          },
-          target: {
-            id: 'http',
-            config: {
-              url: 'http://example.com',
-            },
-          },
-          testGenerationInstructions: '',
-        },
-        updateApplicationDefinition: mockUpdateApplicationDefinition,
-        updateConfig: mockUpdateConfig,
-      });
-
-      renderComponent({ onNext: vi.fn() });
-
-      const discoverButton = screen.getByRole('button', { name: /discover/i });
-      await user.click(discoverButton);
-
-      await waitFor(() => {
-        expect(screen.getByText(errorMessage)).toBeInTheDocument();
-      });
-    });
-
-    it('should display an error message when attempting to discover purpose with an empty URL', async () => {
-      const user = userEvent.setup();
-      const errorMessage = 'Target URL is required';
-      const mockCallApi = vi.mocked(callApi);
-      mockCallApi.mockRejectedValue(new Error(errorMessage));
-
-      mockUseRedTeamConfig.mockReturnValue({
-        config: {
-          applicationDefinition: {
-            purpose: 'A test purpose to enable the next button',
-          },
-          target: {
-            id: 'http',
-            config: {
-              url: '',
-            },
-          },
-          testGenerationInstructions: '',
-        },
-        updateApplicationDefinition: mockUpdateApplicationDefinition,
-        updateConfig: mockUpdateConfig,
-      });
-
-      renderComponent({ onNext: vi.fn() });
-
-      const discoverButton = screen.getByRole('button', { name: /discover/i });
-      await user.click(discoverButton);
-
-      await waitFor(() => {
-        expect(screen.getByText(errorMessage)).toBeInTheDocument();
-      });
-    });
-  });
-
-  describe('API Health Status Change', () => {
-    it('should display an error message when the API health status changes to blocked', async () => {
-      const { rerender } = renderComponent({ onNext: vi.fn() });
-
-      vi.mocked(useApiHealth).mockReturnValue({
-        data: { status: 'blocked', message: 'Network error: Unable to check API health' },
-        refetch: mockCheckHealth,
-        isLoading: false,
-      } as unknown as DefinedUseQueryResult<ApiHealthResult, Error>);
-
-      rerender(
-        <TooltipProvider>
-          <Purpose onNext={vi.fn()} />
-        </TooltipProvider>,
-      );
-
-      await waitFor(() => {
-        expect(
-          screen.getByText(
-            /Cannot connect to Promptfoo API. Auto-discovery requires a healthy API connection./i,
-          ),
-        ).toBeInTheDocument();
-      });
-    });
+  expect(settings().config.target).toEqual(target);
+  expect(purpose()).toHaveValue('My app');
+  const apply = screen.getAllByRole('button', { name: 'Apply' });
+  expect(apply).toHaveLength(4);
+  for (const action of apply) {
+    await user.click(action);
+    expect(action).toBeDisabled();
+  }
+  expect(purpose()).toHaveValue('My app\n\n' + result);
+  expect(settings().config.applicationDefinition).toMatchObject({
+    redteamUser: 'Library member',
+    attackConstraints: 'No renewals',
+    hasAccessTo: expect.stringContaining('catalog()'),
   });
 });
+
+it('blocks discovery when a saved target acquires a malformed draft', async () => {
+  importTarget({
+    id: 'openinterpreter',
+    label: 'Agent',
+    config: { sandbox_mode: 'danger-full-access' },
+  });
+  const { user, replace } = wizard('config');
+  await replace(editor(), '{"sandbox_mode":"read-only",}');
+  await user.click(screen.getByRole('tab', { name: 'Application Details' }));
+  expect(discover()).toBeDisabled();
+  expect(screen.getByText(/Invalid JSON/)).toBeVisible();
+  await user.click(discover());
+  expect(requests()).toHaveLength(0);
+});
+
+it('disables discovery when the API connection is lost', async () => {
+  const timers = useTestTimers({ shouldAdvanceTime: true });
+  await details();
+  await waitFor(() => expect(discover()).toBeEnabled());
+  status = 'ERROR';
+  await act(async () => {
+    await timers.advanceByAsync(3000);
+  });
+  expect(await screen.findByText(/Auto-discovery requires a healthy API/)).toBeVisible();
+  expect(discover()).toBeDisabled();
+});
+
+it.each(['network', 'server'])(
+  'shows the %s discovery failure without replacing the existing purpose',
+  async (kind) => {
+    response = () => {
+      if (kind === 'network') {
+        throw new Error('Discovery failed');
+      }
+      return Response.json({ error: 'Discovery failed' }, { status: 400 });
+    };
+    const user = await details();
+    await user.type(purpose(), 'Original');
+    await user.click(discover());
+    expect(await screen.findByText(/Discovery failed/)).toBeVisible();
+    expect(purpose()).toHaveValue('Original');
+  },
+);

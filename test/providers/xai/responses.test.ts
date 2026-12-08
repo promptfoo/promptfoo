@@ -1,556 +1,588 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { XAIResponsesProvider } from '../../../src/providers/xai/responses';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 
-const mockMaybeLoadToolsFromExternalFile = vi.hoisted(() => vi.fn());
+import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import logger from '../../../src/logger';
+import { createXAIResponsesProvider } from '../../../src/providers/xai/responses';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
+import { withCompletedCache, withoutCache } from '../openai/shared';
 
-const mockFetchWithCache = vi.hoisted(() => vi.fn());
-const mockFetchWithProxy = vi.hoisted(() => vi.fn());
-
-class TestableXAIResponsesProvider extends XAIResponsesProvider {
-  public getResolvedApiKey(): string | undefined {
-    return this.getApiKey();
-  }
-
-  public getResolvedApiUrl(): string {
-    return this.getApiUrl();
-  }
-}
-
-vi.mock('../../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal()),
-  fetchWithCache: (...args: any[]) => mockFetchWithCache(...args),
-}));
-
-vi.mock('../../../src/util/fetch/index', async (importOriginal) => ({
-  ...(await importOriginal()),
-  fetchWithProxy: (...args: any[]) => mockFetchWithProxy(...args),
-}));
-
-vi.mock('../../../src/util/index', async (importOriginal) => ({
-  ...(await importOriginal()),
-  maybeLoadToolsFromExternalFile: mockMaybeLoadToolsFromExternalFile,
-}));
-
-vi.mock('../../../src/logger');
-
-function createSSEStream(events: string) {
-  const encoder = new TextEncoder();
-  return new ReadableStream({
-    start(controller) {
-      controller.enqueue(encoder.encode(events));
-      controller.close();
-    },
+const post = mockHttp('OPENAI_');
+const request = () => post.mock.lastCall![0];
+const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+const cachedInput = { ...usage, input_tokens_details: { cached_tokens: 8 } };
+const billed = { ...cachedInput, cost_in_usd_ticks: 12_500_000_000 };
+const encrypted = { type: 'reasoning', summary: [], encrypted_content: 'opaque-payload' };
+const provider = (model: string, config?: object) =>
+  createXAIResponsesProvider(`xai:responses:${model}`, {
+    config,
+    env: { XAI_API_KEY: 'scoped-key' },
   });
+const context = (config = {}, options = {}, vars = {}) => ({
+  prompt: { raw: 'hello', label: 'hello', config },
+  test: { options },
+  vars,
+});
+const message = (text: string, annotations?: object[]) => ({
+  type: 'message',
+  role: 'assistant',
+  content: [{ type: 'output_text', text, annotations }],
+});
+function serve(usage?: object, service_tier?: string) {
+  post.mockResolvedValue(Response.json({ output: [message('answer')], usage, service_tier }));
+}
+function refuse(usage?: object, service_tier?: string) {
+  post.mockResolvedValue(
+    Response.json(
+      { error: { code: 'invalid_prompt' }, usage, service_tier },
+      { status: 400, statusText: 'Bad Request' },
+    ),
+  );
 }
 
-describe('XAIResponsesProvider', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockFetchWithCache.mockReset();
-    mockFetchWithProxy.mockReset();
-    // Default passthrough: return whatever tools array is passed in
-    mockMaybeLoadToolsFromExternalFile.mockImplementation((tools: any) => Promise.resolve(tools));
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'resp_123',
-        model: 'grok-4.3',
-        output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            content: [{ type: 'output_text', text: 'hello' }],
-          },
-        ],
-        usage: {
-          input_tokens: 10,
-          output_tokens: 5,
-          total_tokens: 15,
-        },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
+aroundEach(withoutCache);
+beforeEach(() => {
+  mockProcessEnv({ XAI_API_BASE_URL: undefined, XAI_API_KEY: 'ambient-key' });
+  serve();
+});
+
+describe('xAI Responses requests', () => {
+  it('sends the scoped key to the scoped URL before ambient and regional defaults', async () => {
+    mockProcessEnv({ XAI_API_BASE_URL: 'https://process.example/v1' });
+    const responses = createXAIResponsesProvider('xai:responses:grok-4.7', {
+      config: { region: 'us' },
+      env: { XAI_API_KEY: 'scoped-key', XAI_API_BASE_URL: 'https://scoped.example/v1' },
     });
+    expect(responses.id()).toBe('xai:responses:grok-4.7');
+    await responses.callApi('hello');
+    expect(request().url).toBe('https://scoped.example/v1/responses');
+    expect(request().headers.get('authorization')).toBe('Bearer scoped-key');
+    const body = await request().json();
+    expect(body).toMatchObject({ model: 'grok-4.7', input: 'hello' });
+    expect(body).not.toHaveProperty('reasoning');
   });
 
-  afterEach(() => {
-    vi.resetAllMocks();
+  it('loads a prompt-selected tool file and returns the callback result', async () => {
+    const tool = {
+      type: 'function',
+      name: 'weather',
+      parameters: { type: 'object', properties: { city: { type: 'string' } } },
+    };
+    const dir = createTempDir();
+    try {
+      const file = path.join(dir, 'tools.json');
+      await writeFile(file, JSON.stringify([tool]));
+      post.mockResolvedValue(
+        Response.json({
+          output: [{ type: 'function_call', name: 'weather', arguments: '{"city":"Lima"}' }],
+        }),
+      );
+      const result = await provider('grok-4.3', {
+        tools: 'file://{{file}}',
+        functionToolCallbacks: {
+          weather: async (args: string) => `Sunny in ${JSON.parse(args).city}`,
+        },
+      }).callApi('hello', context({}, {}, { file }));
+      expect((await request().json()).tools).toEqual([tool]);
+      expect(result.output).toBe('Sunny in Lima');
+    } finally {
+      removeTempDir(dir);
+    }
   });
 
-  it('calls maybeLoadToolsFromExternalFile when tools are configured', async () => {
+  it('sends xAI server tools and their options to the regional endpoint', async () => {
     const tools = [
       { type: 'code_execution' },
-      {
-        type: 'file_search',
-        vector_store_ids: ['collection_123'],
-        max_num_results: 3,
-      },
-    ];
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: {
-        apiKey: 'test-key',
-        tools,
-      },
-    });
-
-    mockMaybeLoadToolsFromExternalFile.mockResolvedValue(tools);
-
-    await provider.callApi('hello');
-
-    expect(mockMaybeLoadToolsFromExternalFile).toHaveBeenCalledTimes(1);
-    expect(mockMaybeLoadToolsFromExternalFile).toHaveBeenCalledWith(tools, undefined);
-  });
-
-  it('builds current xAI Responses tool payloads', async () => {
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: {
-        apiKey: 'test-key',
-        tools: [
-          { type: 'code_execution' },
-          {
-            type: 'file_search',
-            vector_store_ids: ['collection_123'],
-            max_num_results: 3,
-          },
-          {
-            type: 'collections_search',
-            collection_ids: ['collection_456'],
-            max_num_results: 2,
-          },
-          {
-            type: 'mcp',
-            server_url: 'https://mcp.example.com',
-            server_label: 'example',
-            server_description: 'Example server',
-            authorization: 'Bearer token',
-          },
-        ],
-        include: ['reasoning.encrypted_content'],
-        reasoning: { effort: 'high' },
-        max_tool_calls: 4,
-      },
-    });
-
-    await provider.callApi('hello');
-
-    const [, request] = mockFetchWithCache.mock.calls[0];
-    const body = JSON.parse(request.body);
-
-    expect(body.tools).toEqual([
-      { type: 'code_execution' },
-      {
-        type: 'file_search',
-        vector_store_ids: ['collection_123'],
-        max_num_results: 3,
-      },
-      {
-        type: 'collections_search',
-        collection_ids: ['collection_456'],
-        max_num_results: 2,
-      },
+      { type: 'file_search', vector_store_ids: ['collection_123'], max_num_results: 3 },
+      { type: 'collections_search', collection_ids: ['collection_456'], max_num_results: 2 },
       {
         type: 'mcp',
-        server_url: 'https://mcp.example.com',
+        server_url: 'https://mcp.example',
         server_label: 'example',
         server_description: 'Example server',
         authorization: 'Bearer token',
       },
-    ]);
-    expect(body.include).toEqual(['reasoning.encrypted_content']);
-    expect(body.reasoning).toEqual({ effort: 'high' });
-    expect(body.max_tool_calls).toBe(4);
+    ];
+    const settings = {
+      tools,
+      include: ['reasoning.encrypted_content'],
+      reasoning: { effort: 'high' },
+      max_tool_calls: 4,
+    };
+    await provider('grok-4.3', { region: 'eu-west-1', ...settings }).callApi('hello');
+    expect(request().url).toBe('https://eu-west-1.api.x.ai/v1/responses');
+    expect(await request().json()).toMatchObject(settings);
   });
 
-  it('uses regional endpoints when configured', () => {
-    const provider = new TestableXAIResponsesProvider('grok-4.3', {
-      config: {
-        region: 'eu-west-1',
+  it('rejects an unsupported service tier before sending', async () => {
+    await expect(provider('grok-4.5', { service_tier: 'flex' }).callApi('hello')).rejects.toThrow(
+      'Invalid xAI service_tier',
+    );
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  const sampling = { presence_penalty: 0.5, frequency_penalty: 0.7, stop: ['END'] };
+  const passthrough = { model: 'grok-4.6', reasoning: { effort: 'xhigh' }, ...sampling };
+
+  it.each([
+    [
+      'grok-4.7',
+      { reasoning: { effort: 'medium' }, passthrough: sampling },
+      {},
+      'grok-4.7',
+      'medium',
+    ],
+    ['grok-3-mini', { passthrough }, {}, 'grok-4.6', 'xhigh'],
+    ['grok-3-mini', {}, { passthrough }, 'grok-4.6', 'xhigh'],
+  ] as const)(
+    'filters %s using the capabilities selected by %j and %j',
+    async (model, config, overrides, sent, effort) => {
+      await provider(model, { max_output_tokens: 128, ...config }).callApi(
+        'hello',
+        context(overrides),
+      );
+      const body = await request().json();
+      expect(body).toMatchObject({ model: sent, reasoning: { effort }, max_output_tokens: 128 });
+      for (const key of Object.keys(sampling)) {
+        expect(body).not.toHaveProperty(key);
+      }
+    },
+  );
+
+  it.each([
+    ['grok-4.3', 'none'],
+    ['grok-4.20-multi-agent', 'xhigh'],
+    ['grok-4.6', 'xhigh'],
+  ])('accepts %s effort %s', async (model, effort) => {
+    await provider(model, { reasoning: { effort } }).callApi('hello');
+    expect((await request().json()).reasoning).toEqual({ effort });
+  });
+
+  it.each([
+    ['grok-4.6', 'none'],
+    ['grok-4.6', 'minimal'],
+    ['grok-4.5', 'xhigh'],
+    ['grok-4.5-latest', 'none'],
+    ['grok-build-latest', 'xhigh'],
+    ['grok-4.3', 'xhigh'],
+  ])('validates against passthrough %s with effort %s', async (model, effort) => {
+    const result = await provider('grok-4.7', {
+      passthrough: { model, reasoning: { effort } },
+    }).callApi('hello');
+    expect(result.error).toContain(`${model} does not support reasoning.effort`);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('renders template effort for 4.5 before validation', async () => {
+    const reasoning = { effort: '{{effort}}' };
+    await provider('grok-4.5', { reasoning }).callApi('hello', context({}, {}, { effort: 'high' }));
+    expect((await request().json()).reasoning).toEqual({ effort: 'high' });
+    const rejected = await provider('grok-4.5', { passthrough: { reasoning } }).callApi(
+      'hello',
+      context({}, {}, { effort: 'none' }),
+    );
+    expect(rejected.error).toContain('grok-4.5 does not support reasoning.effort');
+    expect(post).toHaveBeenCalledOnce();
+  });
+
+  it('renders a direct effort and keeps other fields literal on a 4.7 remote test', async () => {
+    const options = {
+      passthrough: {
+        model: 'grok-4.7',
+        reasoning: { effort: '{{ effort }}', summary: '{{ note }}' },
       },
+    };
+    await provider('grok-4.7').callApi('hello', {
+      ...context(options, {}, { effort: 'xhigh', note: 'private-marker' }),
+      test: { options, metadata: { __promptfoo: { remote: true } } },
     });
-
-    expect(provider.getResolvedApiUrl()).toBe('https://eu-west-1.api.x.ai/v1');
+    expect((await request().json()).reasoning).toEqual({ effort: 'xhigh', summary: '{{ note }}' });
   });
 
-  it('honors env overrides for authentication and base URL', () => {
-    const provider = new TestableXAIResponsesProvider('grok-4.3', {
-      env: {
-        XAI_API_KEY: 'env-key',
-        XAI_API_BASE_URL: 'https://env.api.x.ai/v1',
-      },
-    });
+  it.each(['none', '{{ candidate | lower }}', '{{ missing }}', 'private-marker'])(
+    'rejects unsupported 4.7 effort %s without disclosing its value',
+    async (effort) => {
+      const result = await provider('grok-4.7', { passthrough: { reasoning: { effort } } }).callApi(
+        'hello',
+        context({}, {}, { candidate: 'HIGH' }),
+      );
+      expect(result.error).toContain('reasoning');
+      expect(result.error).not.toMatch(/private-marker|API key/i);
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
 
-    expect(provider.getResolvedApiKey()).toBe('env-key');
-    expect(provider.getResolvedApiUrl()).toBe('https://env.api.x.ai/v1');
+  it('rejects a test variable when templating is disabled', async () => {
+    mockProcessEnv({ PROMPTFOO_DISABLE_TEMPLATING: 'true' });
+    const result = await provider('grok-4.7').callApi(
+      'hello',
+      context({}, { reasoning: { effort: '{{ effort }}' } }, { effort: 'xhigh' }),
+    );
+    expect(result.error).toContain('reasoning effort');
+    expect(post).not.toHaveBeenCalled();
   });
 
-  it('uses the exact billed xAI cost when the API returns cost ticks', async () => {
-    mockFetchWithCache.mockResolvedValueOnce({
-      data: {
-        id: 'resp_123',
-        model: 'grok-4.3',
-        output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            content: [{ type: 'output_text', text: 'hello' }],
-          },
-        ],
+  const high = { reasoning: { effort: 'high' } };
+  const partial = { passthrough: { model: 'grok-4.7' } };
+  it.each([
+    [high, context({}, { reasoning: null })],
+    [{ passthrough: high }, context(partial)],
+    [{ passthrough: high }, context({}, partial)],
+  ] as const)('clears 4.7 reasoning in %j with %j', async (config, ctx) => {
+    await provider('grok-4.7', config).callApi('hello', ctx);
+    expect(await request().json()).not.toHaveProperty('reasoning');
+  });
+
+  it('lets test reasoning replace provider passthrough and rejects conflicting test options', async () => {
+    const low = { reasoning: { effort: 'low' } };
+    const responses = provider('grok-4.7', { passthrough: high });
+    await responses.callApi('hello', context({}, low));
+    expect((await request().json()).reasoning).toEqual(low.reasoning);
+    const result = await responses.callApi('hello', context({}, { ...low, passthrough: high }));
+    expect(result.error).toContain('both test options and test passthrough');
+    expect(post).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Responses accounting', () => {
+  it('retains encrypted reasoning and bills the US rate on output inclusive of reasoning', async () => {
+    post.mockResolvedValue(
+      Response.json({
+        output: [encrypted, message('answer')],
         usage: {
-          input_tokens: 10,
-          output_tokens: 5,
-          total_tokens: 15,
-          cost_in_usd_ticks: 12_500_000_000,
+          input_tokens: 1000,
+          output_tokens: 500,
+          total_tokens: 1500,
+          input_tokens_details: { cached_tokens: 800 },
+          output_tokens_details: { reasoning_tokens: 20 },
         },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: { apiKey: 'test-key' },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.cost).toBe(1.25);
-  });
-
-  it('falls back to calculated xAI pricing when cost ticks are absent', async () => {
-    mockFetchWithCache.mockResolvedValueOnce({
-      data: {
-        id: 'resp_124',
-        model: 'grok-4.3',
-        output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            content: [{ type: 'output_text', text: 'hello' }],
-          },
-        ],
-        usage: {
-          input_tokens: 10,
-          output_tokens: 5,
-          total_tokens: 18,
-          output_tokens_details: {
-            reasoning_tokens: 3,
-          },
-        },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: { apiKey: 'test-key' },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.cost).toBeCloseTo(0.0000325, 10);
-    expect(result.tokenUsage?.completionDetails?.reasoning).toBe(3);
-  });
-
-  it('parses streamed Responses API events', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      status: 200,
-      statusText: 'OK',
-      body: createSSEStream(
-        [
-          'data: {"type":"response.output_text.delta","delta":"hel"}',
-          '',
-          'data: {"type":"response.output_text.delta","delta":"lo"}',
-          '',
-          'data: {"type":"response.completed","response":{"id":"resp_stream","model":"grok-4.3","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}',
-          '',
-          'data: [DONE]',
-          '',
-        ].join('\n'),
-      ),
-    });
-
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: { apiKey: 'test-key', stream: true },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-    expect(mockFetchWithProxy).toHaveBeenCalledWith(
-      'https://api.x.ai/v1/responses',
-      expect.objectContaining({
-        body: expect.stringContaining('"stream":true'),
       }),
     );
-    expect(result.output).toBe('hello');
-    expect(result.tokenUsage).toEqual({
-      total: 15,
-      prompt: 10,
-      completion: 5,
-      numRequests: 1,
+    const result = await provider('grok-4.7', { region: 'us' }).callApi('hello');
+    expect(request().url).toBe('https://us.api.x.ai/v1/responses');
+    expect(await request().json()).not.toHaveProperty('include');
+    expect(result.output).toBe('answer');
+    expect(result.raw).toMatchObject({ output: expect.arrayContaining([encrypted]) });
+    expect(result.tokenUsage?.completionDetails).toMatchObject({
+      reasoning: 20,
+      cacheReadInputTokens: 800,
     });
+    expect(result.cost).toBeCloseTo(0.00418, 10);
   });
 
-  it('ignores malformed SSE events when later streamed output is valid', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      status: 200,
-      statusText: 'OK',
-      body: createSSEStream(
-        [
-          'data: {"type":"response.output_text.delta","delta":"hel"}',
-          '',
-          'data: not-json',
-          '',
-          'data: {"type":"response.output_text.delta","delta":"lo"}',
-          '',
-          'data: {"type":"response.completed","response":{"id":"resp_stream","model":"grok-4.3","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"final from completed"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}',
-          '',
-          'data: [DONE]',
-          '',
-        ].join('\n'),
-      ),
-    });
-
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: { apiKey: 'test-key', stream: true },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.output).toBe('final from completed');
-  });
-
-  it('accumulates nested output_text deltas from streamed Responses API events', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      status: 200,
-      statusText: 'OK',
-      body: createSSEStream(
-        [
-          'data: {"type":"response.output_text.delta","output_text":{"delta":"hel"}}',
-          '',
-          'data: {"type":"response.output_text.delta","output_text":{"delta":"lo"}}',
-          '',
-          'data: [DONE]',
-          '',
-        ].join('\n'),
-      ),
-    });
-
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: { apiKey: 'test-key', stream: true },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.output).toBe('hello');
-  });
-
-  it('ignores streamed reasoning summary deltas when rebuilding output text', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      status: 200,
-      statusText: 'OK',
-      body: createSSEStream(
-        [
-          'data: {"type":"response.reasoning_summary_text.delta","delta":"internal reasoning"}',
-          '',
-          'data: {"type":"response.output_text.delta","delta":"final answer"}',
-          '',
-          'data: [DONE]',
-          '',
-        ].join('\n'),
-      ),
-    });
-
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: { apiKey: 'test-key', stream: true },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.output).toBe('final answer');
-  });
-
-  it('prefers streamed final-answer deltas over completed reasoning summaries', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      status: 200,
-      statusText: 'OK',
-      body: createSSEStream(
-        [
-          'data: {"type":"response.reasoning_summary_text.delta","delta":"internal reasoning"}',
-          '',
-          'data: {"type":"response.output_text.delta","delta":"final answer"}',
-          '',
-          'data: {"type":"response.completed","response":{"id":"resp_stream","model":"grok-4.3","output":[{"type":"reasoning","summary":[{"text":"internal reasoning"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"final answer"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}',
-          '',
-          'data: [DONE]',
-          '',
-        ].join('\n'),
-      ),
-    });
-
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: { apiKey: 'test-key', stream: true },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.output).toBe('final answer');
-    expect(result.output).not.toContain('Reasoning:');
-    expect(result.tokenUsage).toEqual({
-      total: 15,
-      prompt: 10,
-      completion: 5,
-      numRequests: 1,
-    });
-  });
-
-  it('preserves encrypted reasoning output in raw streamed responses without exposing the summary', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      status: 200,
-      statusText: 'OK',
-      body: createSSEStream(
-        [
-          'data: {"type":"response.output_text.delta","delta":"final answer"}',
-          '',
-          'data: {"type":"response.completed","response":{"id":"resp_stream","model":"grok-4.3","output":[{"type":"reasoning","summary":[{"text":"internal reasoning"}],"encrypted_content":"opaque-payload"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"final answer"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}',
-          '',
-          'data: [DONE]',
-          '',
-        ].join('\n'),
-      ),
-    });
-
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: {
-        apiKey: 'test-key',
-        stream: true,
-        include: ['reasoning.encrypted_content'],
-      },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.output).toBe('final answer');
-    expect(result.output).not.toContain('Reasoning:');
-    expect(result.output).not.toContain('internal reasoning');
-    expect(result.raw?.output).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'reasoning',
-          encrypted_content: 'opaque-payload',
-        }),
-      ]),
+  it.each([
+    ['grok-4.7', 'grok-4.3', 0.00375],
+    ['grok-4.3', 'grok-4.7', 0.0088],
+  ] as const)('prices %s by the outbound model %s in the US', async (model, sent, cost) => {
+    serve({ input_tokens: 1000, output_tokens: 1000 });
+    const result = await provider(model, { region: 'us', passthrough: { model: sent } }).callApi(
+      'hello',
     );
+    expect((await request().json()).model).toBe(sent);
+    expect(result.cost).toBeCloseTo(cost, 10);
   });
 
-  it('uses the completed streamed response when malformed deltas would truncate fallback text', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      status: 200,
-      statusText: 'OK',
-      body: createSSEStream(
-        [
-          'data: {"type":"response.output_text.delta","delta":"hel"}',
-          '',
-          'data: not-json',
-          '',
-          'data: {"type":"response.completed","response":{"id":"resp_stream","model":"grok-4.3","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}',
-          '',
-          'data: [DONE]',
-          '',
-        ].join('\n'),
-      ),
-    });
+  it('charges the US priority bill once for a reusable response with reasoning', () =>
+    withCompletedCache(async () => {
+      serve({ ...billed, output_tokens_details: { reasoning_tokens: 3 } }, 'priority');
+      const responses = provider('grok-4.7', { region: 'us', service_tier: 'priority' });
+      expect(await responses.callApi('hello')).toMatchObject({ output: 'answer', cost: 1.25 });
+      expect((await request().json()).service_tier).toBe('priority');
+      expect(await responses.callApi('hello')).toMatchObject({
+        output: 'answer',
+        cost: 0,
+        cached: true,
+        tokenUsage: { cached: 15, total: 15 },
+      });
+      expect(post).toHaveBeenCalledOnce();
+    }));
 
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: { apiKey: 'test-key', stream: true },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.output).toBe('hello');
+  it.each([
+    [
+      'grok-3-mini',
+      { input_tokens: 0, output_tokens: 200, output_tokens_details: { reasoning_tokens: 50 } },
+      0.0001,
+    ],
+    [
+      'grok-3-mini-beta',
+      { input_tokens: 500, output_tokens: 0, output_tokens_details: { reasoning_tokens: 200 } },
+      0.00025,
+    ],
+    ['grok-4.20', usage, 0.000025],
+    ['grok-4.3', cachedInput, 0.0000166],
+    [
+      'grok-4.3',
+      { input_tokens: 0, output_tokens: 5, output_tokens_details: { reasoning_tokens: 3 } },
+      0.0000125,
+    ],
+  ] as const)('estimates %s with %j when ticks are absent', async (model, tokens, cost) => {
+    serve(tokens);
+    expect((await provider(model).callApi('hello')).cost).toBeCloseTo(cost, 10);
   });
 
-  it('preserves completed-response annotations for streamed output text', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      status: 200,
-      statusText: 'OK',
-      body: createSSEStream(
-        [
-          'data: {"type":"response.output_text.delta","delta":"final answer"}',
-          '',
-          'data: {"type":"response.completed","response":{"id":"resp_stream","model":"grok-4.3","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"final answer","annotations":[{"url":"https://example.com","title":"Example"}]}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}',
-          '',
-          'data: [DONE]',
-          '',
-        ].join('\n'),
-      ),
-    });
-
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: { apiKey: 'test-key', stream: true },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.output).toBe('final answer');
-    expect(result.metadata?.annotations).toEqual([
-      { url: 'https://example.com', title: 'Example' },
-    ]);
-    expect(result.raw?.annotations).toEqual([{ url: 'https://example.com', title: 'Example' }]);
+  it('keeps the cost unknown when usage is missing', async () => {
+    serve();
+    const result = await provider('unknown-model').callApi('hello');
+    expect(result.output).toBe('answer');
+    expect(result.cost).toBeUndefined();
   });
 
-  it('preserves non-message output items (web_search_call) in streamed completed responses', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      status: 200,
-      statusText: 'OK',
-      body: createSSEStream(
-        [
-          'data: {"type":"response.output_text.delta","delta":"per docs, the answer is 42"}',
-          '',
-          'data: {"type":"response.completed","response":{"id":"resp_stream","model":"grok-4.3","output":[{"type":"web_search_call","id":"ws_1","status":"completed"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"per docs, the answer is 42","annotations":[{"url":"https://example.com","title":"Example"}]}]}],"usage":{"input_tokens":10,"output_tokens":7,"total_tokens":17}}}',
-          '',
-          'data: [DONE]',
-          '',
-        ].join('\n'),
-      ),
-    });
+  it.each([
+    [{ passthrough: { service_tier: 'flex' } }, 'priority', 'default', 0.00005],
+    [{ passthrough: { service_tier: 'priority' } }, 'default', 'priority', 0.0001],
+    [{ service_tier: 'priority' }, 'priority', undefined, 0.00005],
+  ] as const)(
+    'overrides %j with prompt tier %s and bills for confirmation %s',
+    async (config, service_tier, confirmed, cost) => {
+      serve(usage, confirmed);
+      const result = await provider('grok-4.5', config).callApi('hello', context({ service_tier }));
+      expect((await request().json()).service_tier).toBe(service_tier);
+      expect(result.cost).toBeCloseTo(cost, 10);
+    },
+  );
 
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: {
-        apiKey: 'test-key',
-        stream: true,
-        tools: [{ type: 'web_search' }],
+  const custom = { inputCost: 3e-6, outputCost: 15e-6, cacheReadCost: 0.75e-6 };
+  it.each([
+    [{ cost: 0.001 }, 'default', billed, 0.015],
+    [{ cost: 0.001 }, 'priority', billed, 0.015],
+    [custom, 'default', cachedInput, 0.000087],
+    [custom, 'priority', billed, 0.000087],
+  ] as const)('uses custom rates %j on %s responses', async (config, confirmed, tokens, cost) => {
+    serve(tokens, confirmed);
+    const result = await provider('grok-4.5', { ...config, service_tier: 'priority' }).callApi(
+      'hello',
+    );
+    expect(result.cost).toBeCloseTo(cost, 10);
+  });
+
+  it('charges for an invalid prompt and reuses a subsequent message refusal for free', () =>
+    withCompletedCache(async () => {
+      refuse(billed);
+      const responses = provider('grok-4.3');
+      expect(await responses.callApi('hello')).toMatchObject({
+        isRefusal: true,
+        cached: false,
+        cost: 1.25,
+        tokenUsage: { prompt: 10, completion: 5, total: 15 },
+      });
+      const content = [{ type: 'refusal', refusal: 'Blocked response' }];
+      post.mockResolvedValue(
+        Response.json({ output: [{ type: 'message', role: 'assistant', content }], usage: billed }),
+      );
+      const refusal = { isRefusal: true, output: 'Blocked response' };
+      expect(await responses.callApi('hello')).toMatchObject({
+        ...refusal,
+        cached: false,
+        cost: 1.25,
+      });
+      const result = await responses.callApi('hello');
+      expect(result).toMatchObject({ ...refusal, cached: true, cost: 0 });
+      expect(result.tokenUsage).toMatchObject({ cached: 15, total: 15 });
+      expect(result.tokenUsage?.prompt).toBeUndefined();
+      expect(result.tokenUsage?.completion).toBeUndefined();
+      expect(post).toHaveBeenCalledTimes(2);
+    }));
+
+  it.each([
+    {
+      reason: 'max_output_tokens',
+      block: { type: 'reasoning', summary: [] },
+      output: '',
+      finishReason: 'length',
+      refusal: undefined,
+    },
+    {
+      reason: 'content_filter',
+      block: {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'refusal', refusal: 'Declined' }],
       },
+      output: 'Declined',
+      finishReason: 'content_filter',
+      refusal: true,
+    },
+  ])(
+    'keeps a reported zero charge on $reason with billed tokens',
+    async ({ reason, block, output, finishReason, refusal }) => {
+      const data = {
+        id: 'resp_partial',
+        model: 'served-model',
+        status: 'incomplete',
+        incomplete_details: { reason },
+        usage: {
+          input_tokens: 10,
+          output_tokens: 20,
+          total_tokens: 30,
+          cost_in_usd_ticks: 0,
+          output_tokens_details: { reasoning_tokens: 20 },
+        },
+        output: [block],
+      };
+      post.mockResolvedValueOnce(Response.json(data));
+      const result = await provider('grok-4.3').callApi('hello');
+      expect(result.error).toBeUndefined();
+      expect(result.isRefusal).toBe(refusal);
+      expect(result.raw).toEqual(data);
+      expect(result).toMatchObject({
+        output,
+        finishReason,
+        cost: 0,
+        cached: false,
+        tokenUsage: { prompt: 10, completion: 20, total: 30, completionDetails: { reasoning: 20 } },
+        metadata: {
+          responseId: 'resp_partial',
+          model: 'served-model',
+          responseStatus: 'incomplete',
+          incompleteReason: reason,
+        },
+      });
+    },
+  );
+
+  it('applies confirmed priority pricing to a refusal', async () => {
+    refuse(usage, 'priority');
+    const result = await provider('grok-4.5').callApi('hello');
+    expect(result.isRefusal).toBe(true);
+    expect(result.cost).toBeCloseTo(0.0001, 10);
+  });
+
+  it.each([
+    { config: {}, tokens: cachedInput, cost: 0.0000166 },
+    { config: { passthrough: { model: 'grok-4.5' } }, tokens: cachedInput, cost: 0.0000364 },
+    {
+      config: { inputCost: 0.002, outputCost: 0.003, cacheReadCost: 0.0005 },
+      tokens: billed,
+      cost: 0.023,
+    },
+    {
+      config: { passthrough: { model: 'custom-model' }, inputCost: 0.002 },
+      tokens: { input_tokens: 10, output_tokens: 0, cost_in_usd_ticks: 12_500_000_000 },
+      cost: 0.02,
+    },
+    { config: {}, tokens: { ...cachedInput, output_tokens: 0 }, cost: 0.0000041 },
+    {
+      config: {},
+      tokens: {
+        input_tokens: 10,
+        output_tokens: 0,
+        output_tokens_details: { reasoning_tokens: 5 },
+      },
+      cost: 0.000025,
+    },
+  ])(
+    'estimates refusal cost for $tokens with prompt options $config',
+    async ({ config, tokens, cost }) => {
+      refuse(tokens);
+      const result = await provider('grok-4.3').callApi('hello', context(config));
+      expect(result.isRefusal).toBe(true);
+      expect((await request().json()).model).toBe(config.passthrough?.model ?? 'grok-4.3');
+      expect(result.cost).toBeCloseTo(cost, 10);
+    },
+  );
+
+  it.each([undefined, { input_tokens: 0, output_tokens: 0 }])(
+    'keeps refusal cost unknown on usage %j',
+    async (tokens) => {
+      refuse(tokens);
+      const result = await provider('grok-4.3').callApi('hello');
+      expect(result.isRefusal).toBe(true);
+      expect(result.cost).toBeUndefined();
+    },
+  );
+});
+
+describe('streamed xAI Responses', () => {
+  const delta = (text: string) => ({ type: 'response.output_text.delta', delta: text });
+  const summary = { type: 'response.reasoning_summary_text.delta', delta: 'internal reasoning' };
+  const completed = (...output: object[]) => ({
+    type: 'response.completed',
+    response: { id: 'resp_stream', model: 'grok-4.3', output, usage },
+  });
+  function stream(events: (string | object)[], config = {}) {
+    const sse = events
+      .map((event) => `data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n`)
+      .join('\n');
+    post.mockResolvedValue(new Response(sse, { headers: { 'Content-Type': 'text/event-stream' } }));
+    return provider('grok-4.3', { ...config, stream: true }).callApi('hello');
+  }
+
+  it('recovers the authenticated stream after malformed data without logging it in silent mode', async () => {
+    const secret = 'not-json-secret-sentinel';
+    using debug = vi.spyOn(logger, 'debug');
+    const reasoning = { ...encrypted, summary: [{ text: 'internal reasoning' }] };
+    const result = await stream(
+      [
+        summary,
+        delta('par'),
+        secret,
+        delta('tial'),
+        completed(reasoning, message('final answer')),
+        '[DONE]',
+      ],
+      { include: ['reasoning.encrypted_content'], headers: { 'x-promptfoo-silent': 'true' } },
+    );
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
+    expect(request().url).toBe('https://api.x.ai/v1/responses');
+    expect(request().headers.get('authorization')).toBe('Bearer scoped-key');
+    expect(await request().json()).toMatchObject({
+      stream: true,
+      include: ['reasoning.encrypted_content'],
     });
+    expect(post).toHaveBeenCalledOnce();
+    expect(result.output).toBe('final answer');
+    expect(result.raw?.output).toContainEqual(
+      expect.objectContaining({ type: 'reasoning', encrypted_content: 'opaque-payload' }),
+    );
+    expect(result.tokenUsage).toEqual({ prompt: 10, completion: 5, total: 15, numRequests: 1 });
+  });
 
-    const result = await provider.callApi('hello');
+  it('assembles plain and nested deltas without including reasoning summaries', async () => {
+    const result = await stream([
+      summary,
+      delta('final '),
+      { type: 'response.output_text.delta', output_text: { delta: 'ans' } },
+      { type: 'response.output_text.delta', output_text: { delta: 'wer' } },
+      '[DONE]',
+    ]);
+    expect(result.output).toBe('final answer');
+  });
 
-    // The processor renders web_search_call items into the output text; the
-    // key signal is that the web_search_call survives streamed processing
-    // rather than being silently dropped alongside the assistant message.
+  it('discards partial output after a terminal error', async () => {
+    const result = await stream([
+      delta('partial'),
+      { type: 'error', error: { code: 'server_error', message: 'capacity exhausted' } },
+    ]);
+    expect(result.error).toMatch(
+      /xAI streaming response error \(server_error\).*capacity exhausted/,
+    );
+    expect(result.output).toBeUndefined();
+  });
+
+  it('preserves tool output and citations from completed messages', async () => {
+    const annotations = [{ url: 'https://example.com', title: 'Example' }];
+    const search = { type: 'web_search_call', id: 'ws_1', status: 'completed' };
+    const reasoning = { type: 'reasoning', summary: [{ text: 'internal reasoning' }] };
+    const result = await stream(
+      [
+        summary,
+        delta('the answer is 42'),
+        completed(reasoning, search, message('the answer is 42', annotations)),
+        '[DONE]',
+      ],
+      { tools: [{ type: 'web_search' }] },
+    );
     expect(result.output).toContain('Web Search Call');
-    expect(result.output).toContain('per docs, the answer is 42');
-    expect(result.metadata?.annotations).toEqual([
-      { url: 'https://example.com', title: 'Example' },
-    ]);
+    expect(result.output).toContain('the answer is 42');
+    expect(result.output).not.toContain('internal reasoning');
+    expect(result.metadata?.annotations).toEqual(annotations);
+    expect(result.raw?.annotations).toEqual(annotations);
   });
 
-  it('returns an error when a streamed response has no output content', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      status: 200,
-      statusText: 'OK',
-      body: createSSEStream(['data: not-json', '', 'data: [DONE]', ''].join('\n')),
-    });
-
-    const provider = new XAIResponsesProvider('grok-4.3', {
-      config: { apiKey: 'test-key', stream: true },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.error).toBe(
-      'xAI API error: xAI streaming response did not include output content\n\nIf this persists, verify your API key at https://x.ai/',
-    );
+  it('returns an error for a stream without content', async () => {
+    const result = await stream(['not-json', '[DONE]']);
+    expect(result.error).toContain('xAI streaming response did not include output content');
+    expect(result.output).toBeUndefined();
   });
 });

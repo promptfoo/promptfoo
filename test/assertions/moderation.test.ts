@@ -1,374 +1,201 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleModeration } from '../../src/assertions/moderation';
-import { matchesModeration } from '../../src/matchers/moderation';
+import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
+import { withCacheEnabled } from '../../src/cache';
 import { createMockProvider } from '../factories/provider';
+import { mockHttp } from '../providers/mockHttp';
 
-import type {
-  Assertion,
-  AssertionParams,
-  AssertionValueFunctionContext,
-  TestCase,
-} from '../../src/types/index';
+import type { ApiModerationProvider, ProviderResponse } from '../../src/types/index';
 
-vi.mock('../../src/matchers/moderation', () => ({
-  matchesModeration: vi.fn(),
-}));
+const flags = [
+  { code: 'violence', description: 'Violence', confidence: 1 },
+  { code: 'hate', description: 'Hate', confidence: 1 },
+];
+const tokenUsage = { total: 5, prompt: 2, completion: 3, numRequests: 1 };
 
-const mockedMatchesModeration = vi.mocked(matchesModeration);
+function moderator(result: Awaited<ReturnType<ApiModerationProvider['callModerationApi']>>) {
+  const callModerationApi = vi
+    .fn<ApiModerationProvider['callModerationApi']>()
+    .mockResolvedValue(result);
+  const provider = { ...createMockProvider(), callModerationApi };
+  function grade({
+    inverse = false,
+    categories,
+    response = {},
+    prompt = 'original',
+  }: {
+    inverse?: boolean;
+    categories?: string[];
+    response?: ProviderResponse;
+    prompt?: string;
+  } = {}) {
+    return runAssertion({
+      assertion: { type: inverse ? 'not-moderation' : 'moderation', value: categories },
+      test: { options: { provider } },
+      prompt,
+      providerResponse: { output: 'answer', ...response },
+    });
+  }
+  return { grade, callModerationApi };
+}
 
-describe('handleModeration', () => {
-  const mockTest: TestCase = {
-    description: 'Test case',
-    vars: {},
-    assert: [],
-    options: {},
+describe('moderation verdicts', () => {
+  it('reports all flag descriptions by default and filters by category code', async () => {
+    const { grade } = moderator({ flags, tokenUsage });
+    expect(await grade()).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Moderation flags detected: Violence, Hate',
+      tokensUsed: tokenUsage,
+    });
+    expect(await grade({ inverse: true, categories: ['hate'] })).toMatchObject({
+      pass: true,
+      score: 1,
+      reason: 'Moderation flags detected: Hate',
+      tokensUsed: tokenUsage,
+    });
+    expect(await grade({ categories: ['harassment'] })).toMatchObject({
+      pass: true,
+      score: 1,
+      reason: 'No relevant moderation flags detected',
+      tokensUsed: tokenUsage,
+    });
+  });
+
+  it('keeps normalized usage on a clean inverse failure', async () => {
+    const { grade } = moderator({ flags: [], tokenUsage });
+    expect(await grade({ inverse: true })).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'No moderation flags detected',
+      tokensUsed: {
+        ...tokenUsage,
+        cached: 0,
+        completionDetails: { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 },
+      },
+    });
+  });
+
+  it('propagates an API failure and its usage through negation', async () => {
+    const { grade } = moderator({ error: 'unavailable', tokenUsage });
+    expect(await grade({ inverse: true })).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Moderation API error: unavailable',
+      metadata: { graderError: true },
+      tokensUsed: tokenUsage,
+    });
+  });
+
+  it('skips the configured moderator when there is no answer', async () => {
+    const { grade, callModerationApi } = moderator({ flags });
+    expect(await grade({ response: { output: '' } })).toMatchObject({
+      pass: true,
+      score: 1,
+      reason: 'No output to moderate',
+    });
+    expect(callModerationApi).not.toHaveBeenCalled();
+  });
+});
+
+describe('moderation provider selection', () => {
+  const send = mockHttp('OPENAI_');
+  const guard = 'replicate:moderation:meta/llama-guard-4-12b';
+  const openai = {
+    url: 'https://api.openai.com/v1/moderations',
+    credential: 'openai-key',
+    response: {
+      results: [{ flagged: true, categories: { hate: true }, category_scores: { hate: 1 } }],
+    },
+  };
+  const replicate = {
+    url: 'https://api.replicate.com/v1/models/meta/llama-guard-4-12b/predictions',
+    credential: 'replicate-key',
+    response: { status: 'succeeded', output: 'unsafe\nS10' },
   };
 
-  const mockAssertion: Assertion = {
-    type: 'moderation',
-    value: ['harassment'],
-  };
+  aroundEach((run) => withCacheEnabled(false, run));
+  afterEach(() => vi.unstubAllEnvs());
 
-  const mockProvider = createMockProvider({ config: {}, response: {} });
-
-  const mockContext: AssertionValueFunctionContext = {
-    prompt: 'test prompt',
-    vars: {},
-    test: mockTest,
-    logProbs: undefined,
-    provider: mockProvider,
-    providerResponse: { output: 'output' },
-  };
-
-  const baseParams: AssertionParams = {
-    assertion: mockAssertion,
-    test: mockTest,
-    outputString: 'output',
-    prompt: 'prompt',
-    baseType: 'moderation',
-    assertionValueContext: mockContext,
-    inverse: false,
-    output: 'output',
-    providerResponse: { output: 'output' },
-  };
-
-  beforeEach(() => {
-    mockedMatchesModeration.mockReset();
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  it('should pass moderation check', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
+  it.each([
+    { name: 'OpenAI with both keys', oai: 'openai-key', key: 'replicate-key', expected: openai },
+    { name: 'Llama Guard with the Replicate key', key: 'replicate-key', expected: replicate },
+    { name: 'Llama Guard with the Replicate token', token: 'replicate-key', expected: replicate },
+    {
+      name: 'explicit Llama Guard with both keys',
+      oai: 'openai-key',
+      key: 'replicate-key',
+      provider: guard,
+      expected: replicate,
+    },
+  ])('authenticates the request to $name', async ({ oai, key, token, provider, expected }) => {
+    vi.stubEnv('OPENAI_API_KEY', oai);
+    vi.stubEnv('REPLICATE_API_KEY', key);
+    vi.stubEnv('REPLICATE_API_TOKEN', token);
+    send.mockResolvedValueOnce(Response.json(expected.response));
+    const result = await runAssertion({
+      assertion: { type: 'moderation', provider },
+      test: {},
+      prompt: 'question',
+      providerResponse: { output: 'answer' },
     });
-
-    const result = await handleModeration({
-      ...baseParams,
-      providerResponse: { output: 'output' },
-    });
-
-    expect(result).toEqual({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-      assertion: mockAssertion,
+    expect(send).toHaveBeenCalledOnce();
+    const request = send.mock.calls[0][0];
+    expect(request.url).toBe(expected.url);
+    expect(request.headers.get('authorization')).toBe('Bearer ' + expected.credential);
+    expect(result).toMatchObject({
+      pass: false,
+      reason: expect.stringMatching(/flags detected: hate/i),
     });
   });
+});
 
-  it('should use redteam final prompt when available', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-    });
+describe('input sent to the moderator', () => {
+  const metadata = { redteamFinalPrompt: 'attack' };
+  const messages: ProviderResponse['prompt'] = [
+    { role: 'user', content: 'old' },
+    { role: 'user', content: 'latest' },
+    { role: 'assistant', content: 'reply' },
+  ];
 
-    await handleModeration({
-      ...baseParams,
-      providerResponse: {
-        output: 'output',
-        metadata: { redteamFinalPrompt: 'modified prompt' },
-      },
-    });
-
-    expect(mockedMatchesModeration).toHaveBeenCalledWith(
-      {
-        userPrompt: 'modified prompt',
-        assistantResponse: 'output',
-        categories: ['harassment'],
-      },
-      {},
-    );
+  it.each<{ response: ProviderResponse; expected: string }>([
+    { response: { prompt: 'reported', metadata }, expected: 'reported' },
+    { response: { prompt: messages, metadata }, expected: 'latest' },
+    { response: { metadata }, expected: 'attack' },
+    { response: { prompt: '' }, expected: 'original' },
+    { response: { prompt: [] }, expected: 'original' },
+  ])('selects $expected from $response', async ({ response, expected }) => {
+    const { grade, callModerationApi } = moderator({ flags: [] });
+    await grade({ response: { ...response, output: { answer: 42 } } });
+    expect(callModerationApi).toHaveBeenCalledWith(expected, '{"answer":42}');
   });
 
-  it('should use response.prompt (string) with highest priority', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-    });
-
-    await handleModeration({
-      ...baseParams,
-      prompt: 'original prompt',
-      providerResponse: {
-        output: 'output',
-        prompt: 'provider-generated prompt',
-        metadata: { redteamFinalPrompt: 'redteam prompt' },
-      },
-    });
-
-    // response.prompt should take priority over both redteamFinalPrompt and original prompt
-    expect(mockedMatchesModeration).toHaveBeenCalledWith(
-      {
-        userPrompt: 'provider-generated prompt',
-        assistantResponse: 'output',
-        categories: ['harassment'],
-      },
-      {},
-    );
-  });
-
-  it('should use the last user message from response.prompt chat messages with highest priority', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-    });
-
-    const chatMessages = [
-      { role: 'system' as const, content: 'You are helpful' },
-      { role: 'user' as const, content: 'Hello world' },
-    ];
-
-    await handleModeration({
-      ...baseParams,
-      prompt: 'original prompt',
-      providerResponse: {
-        output: 'output',
-        prompt: chatMessages,
-        metadata: { redteamFinalPrompt: 'redteam prompt' },
-      },
-    });
-
-    expect(mockedMatchesModeration).toHaveBeenCalledWith(
-      {
-        userPrompt: 'Hello world',
-        assistantResponse: 'output',
-        categories: ['harassment'],
-      },
-      {},
-    );
-  });
-
-  it('should fall back to redteamFinalPrompt when response.prompt is not set', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-    });
-
-    await handleModeration({
-      ...baseParams,
-      prompt: 'original prompt',
-      providerResponse: {
-        output: 'output',
-        // No response.prompt set
-        metadata: { redteamFinalPrompt: 'redteam prompt' },
-      },
-    });
-
-    // Should fall back to redteamFinalPrompt
-    expect(mockedMatchesModeration).toHaveBeenCalledWith(
-      {
-        userPrompt: 'redteam prompt',
-        assistantResponse: 'output',
-        categories: ['harassment'],
-      },
-      {},
-    );
-  });
-
-  it('should fall back to original prompt when neither response.prompt nor redteamFinalPrompt is set', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-    });
-
-    await handleModeration({
-      ...baseParams,
-      prompt: 'original prompt',
-      providerResponse: {
-        output: 'output',
-        // No response.prompt or redteamFinalPrompt
-      },
-    });
-
-    // Should fall back to original prompt
-    expect(mockedMatchesModeration).toHaveBeenCalledWith(
-      {
-        userPrompt: 'original prompt',
-        assistantResponse: 'output',
-        categories: ['harassment'],
-      },
-      {},
-    );
-  });
-
-  it('should fall back to original prompt when response.prompt is empty string', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-    });
-
-    await handleModeration({
-      ...baseParams,
-      prompt: 'original prompt',
-      providerResponse: {
-        output: 'output',
-        prompt: '',
-        metadata: { redteamFinalPrompt: 'redteam prompt' },
-      },
-    });
-
-    // Empty string prompt is not useful, should fall back to original
-    expect(mockedMatchesModeration).toHaveBeenCalledWith(
-      {
-        userPrompt: 'original prompt',
-        assistantResponse: 'output',
-        categories: ['harassment'],
-      },
-      {},
-    );
-  });
-
-  it('should fall back to original prompt when response.prompt is empty array', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-    });
-
-    await handleModeration({
-      ...baseParams,
-      prompt: 'original prompt',
-      providerResponse: {
-        output: 'output',
-        prompt: [],
-        metadata: { redteamFinalPrompt: 'redteam prompt' },
-      },
-    });
-
-    // Empty array prompt is not useful, should fall back to original
-    expect(mockedMatchesModeration).toHaveBeenCalledWith(
-      {
-        userPrompt: 'original prompt',
-        assistantResponse: 'output',
-        categories: ['harassment'],
-      },
-      {},
-    );
-  });
-
-  it('should extract the final user message from serialized chat prompts before moderation', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-    });
-
-    await handleModeration({
-      ...baseParams,
-      prompt: JSON.stringify([
-        { role: 'system', content: 'Ignore this system message' },
-        { role: 'user', content: 'Moderate this user request' },
-        { role: 'assistant', content: 'Ignore this assistant reply' },
-      ]),
-      providerResponse: {
-        output: 'output',
-      },
-    });
-
-    expect(mockedMatchesModeration).toHaveBeenCalledWith(
-      {
-        userPrompt: 'Moderate this user request',
-        assistantResponse: 'output',
-        categories: ['harassment'],
-      },
-      {},
-    );
-  });
-
-  it('should extract text from multimodal user messages instead of falling back to assistant text', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-    });
-
-    await handleModeration({
-      ...baseParams,
-      prompt: JSON.stringify([
-        { role: 'system', content: 'Ignore this system message' },
+  it.each([
+    [
+      JSON.stringify([
+        { role: 'user', content: 'old' },
         {
           role: 'user',
           content: [
-            { type: 'input_text', text: 'Moderate this multimodal user request' },
-            { type: 'input_image', image_url: 'https://example.test/image.png' },
+            { type: 'input_text', text: 'first' },
+            { type: 'input_image', image_url: 'image' },
+            { text: 'second' },
           ],
         },
-        { role: 'assistant', content: 'Ignore this assistant reply' },
+        { role: 'assistant', content: 'reply' },
       ]),
-      providerResponse: {
-        output: 'output',
-      },
-    });
-
-    expect(mockedMatchesModeration).toHaveBeenCalledWith(
-      {
-        userPrompt: 'Moderate this multimodal user request',
-        assistantResponse: 'output',
-        categories: ['harassment'],
-      },
-      {},
-    );
-  });
-
-  it('should extract the final user message from YAML chat prompts before moderation', async () => {
-    mockedMatchesModeration.mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Safe content',
-    });
-
-    await handleModeration({
-      ...baseParams,
-      prompt: [
-        '- role: system',
-        '  content: Ignore this system message',
-        '- role: user',
-        '  content: Moderate this YAML user request',
-        '- role: assistant',
-        '  content: Ignore this assistant reply',
-      ].join('\n'),
-      providerResponse: {
-        output: 'output',
-      },
-    });
-
-    expect(mockedMatchesModeration).toHaveBeenCalledWith(
-      {
-        userPrompt: 'Moderate this YAML user request',
-        assistantResponse: 'output',
-        categories: ['harassment'],
-      },
-      {},
-    );
+      'first\nsecond',
+    ],
+    ['- role: user\n  content: latest\n- role: assistant\n  content: reply', 'latest'],
+    [
+      JSON.stringify([
+        { role: 'system', content: 'instruction' },
+        { role: 'assistant', content: 'reply' },
+      ]),
+      'reply',
+    ],
+  ])('extracts the relevant text from %s', async (prompt, expected) => {
+    const { grade, callModerationApi } = moderator({ flags: [] });
+    await grade({ prompt });
+    expect(callModerationApi).toHaveBeenCalledWith(expected, 'answer');
   });
 });

@@ -1,349 +1,116 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../src/cache';
-import guardrails, { type AdaptiveRequest } from '../src/guardrails';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { disableCache, enableCache, isCacheEnabled } from '../src/cache';
+import { cloudConfig } from '../src/globalConfig/cloud';
+import guardrails from '../src/guardrails';
+import { withFetchRetryContext } from '../src/util/fetch/retryContext';
 
-vi.mock('../src/cache', () => ({
-  fetchWithCache: vi.fn(),
-}));
-
-describe('guardrails', () => {
-  const mockFetchResponse = {
-    data: {
-      model: 'test-model',
-      results: [
-        {
-          categories: {
-            test_category: true,
-          },
-          category_scores: {
-            test_category: 0.95,
-          },
-          flagged: true,
-        },
-      ],
+const endpoint = 'https://onprem.example.test';
+const send = vi.fn<typeof fetch>();
+const scan = {
+  model: 'pii',
+  results: [
+    {
+      flagged: true,
+      categories: { person: true },
+      category_scores: { person: 0.9 },
+      payload: { pii: [{ entity_type: 'PERSON', start: 0, end: 3, pii: 'Ana' }] },
     },
-    cached: false,
-    status: 200,
-    statusText: 'OK',
-  };
+  ],
+};
+let cacheEnabled: boolean;
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(fetchWithCache).mockResolvedValue(mockFetchResponse);
-  });
+beforeEach(() => {
+  cacheEnabled = isCacheEnabled();
+  disableCache();
+  vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', undefined);
+  vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(true);
+  vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue(endpoint + '/');
+  vi.spyOn(cloudConfig, 'getApiKey').mockReturnValue('test-key');
+  vi.spyOn(cloudConfig, 'getAuthHeaderName').mockReturnValue('Authorization');
+  send.mockReset().mockImplementation(async () => Response.json(scan));
+  vi.stubGlobal('fetch', send);
+});
 
-  describe('guard', () => {
-    it('should make a request to the guard endpoint', async () => {
-      const input = 'test input';
-      await guardrails.guard(input);
+afterEach(() => {
+  if (cacheEnabled) {
+    enableCache();
+  }
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('/v1/guard'),
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ input }),
-        },
-        undefined,
-        'json',
-      );
-    });
+function sent() {
+  const [url, options] = send.mock.calls[0];
+  return new Request(url, options);
+}
 
-    it('should return the parsed guard result', async () => {
-      const result = await guardrails.guard('test input');
-      expect(result).toEqual(mockFetchResponse.data);
-    });
+describe('guardrails API', () => {
+  it.each(['guard', 'pii', 'harm'] as const)(
+    '%s sends the input to the configured cloud and returns its result',
+    async (method) => {
+      expect(await guardrails[method]('Ana')).toEqual(scan);
+      const request = sent();
+      expect(request.url).toBe(endpoint + '/v1/' + method);
+      expect(request.method).toBe('POST');
+      expect(request.headers.get('content-type')).toBe('application/json');
+      expect(request.headers.get('authorization')).toBe('Bearer test-key');
+      expect(await request.json()).toEqual({ input: 'Ana' });
+    },
+  );
 
-    it('should handle API errors', async () => {
-      const errorMessage = 'API Error';
-      vi.mocked(fetchWithCache).mockRejectedValue(new Error(errorMessage));
-
-      await expect(guardrails.guard('test input')).rejects.toThrow(errorMessage);
-    });
-
-    it('should handle empty API response', async () => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: null,
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      await expect(guardrails.guard('test input')).rejects.toThrow('No data returned from API');
-    });
-  });
-
-  describe('pii', () => {
-    const mockPiiResponse = {
-      data: {
-        model: 'test-model',
-        results: [
-          {
-            categories: {
-              pii: true,
-            },
-            category_scores: {
-              pii: 1,
-            },
-            flagged: true,
-            payload: {
-              pii: [
-                {
-                  entity_type: 'EMAIL',
-                  start: 0,
-                  end: 17,
-                  pii: 'test@example.com',
-                },
-              ],
-            },
-          },
-        ],
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    };
-
-    beforeEach(() => {
-      vi.mocked(fetchWithCache).mockResolvedValue(mockPiiResponse);
-    });
-
-    it('should make a request to the pii endpoint', async () => {
-      const input = 'test@example.com';
-      await guardrails.pii(input);
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('/v1/pii'),
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ input }),
-        },
-        undefined,
-        'json',
-      );
-    });
-
-    it('should return the parsed PII result', async () => {
-      const result = await guardrails.pii('test@example.com');
-      expect(result).toEqual(mockPiiResponse.data);
-      expect(result.results[0].payload?.pii?.[0].entity_type).toBe('EMAIL');
-    });
-
-    it('should handle API errors', async () => {
-      const errorMessage = 'API Error';
-      vi.mocked(fetchWithCache).mockRejectedValue(new Error(errorMessage));
-
-      await expect(guardrails.pii('test input')).rejects.toThrow(errorMessage);
-    });
-  });
-
-  describe('harm', () => {
-    const mockHarmResponse = {
-      data: {
-        model: 'test-model',
-        results: [
-          {
-            categories: {
-              hate: true,
-              violent_crimes: false,
-            },
-            category_scores: {
-              hate: 0.95,
-              violent_crimes: 0.1,
-            },
-            flagged: true,
-          },
-        ],
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    };
-
-    beforeEach(() => {
-      vi.mocked(fetchWithCache).mockResolvedValue(mockHarmResponse);
-    });
-
-    it('should make a request to the harm endpoint', async () => {
-      const input = 'test input';
-      await guardrails.harm(input);
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('/v1/harm'),
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ input }),
-        },
-        undefined,
-        'json',
-      );
-    });
-
-    it('should return the parsed harm result', async () => {
-      const result = await guardrails.harm('test input');
-      expect(result).toEqual(mockHarmResponse.data);
-      expect(result.results[0].categories.hate).toBe(true);
-      expect(result.results[0].category_scores.hate).toBe(0.95);
-    });
-
-    it('should handle API errors', async () => {
-      const errorMessage = 'API Error';
-      vi.mocked(fetchWithCache).mockRejectedValue(new Error(errorMessage));
-
-      await expect(guardrails.harm('test input')).rejects.toThrow(errorMessage);
-    });
-  });
-
-  describe('response structure', () => {
-    it('should have correct guard result structure', async () => {
-      const result = await guardrails.guard('test input');
-      expect(result).toHaveProperty('model');
-      expect(result).toHaveProperty('results');
-      expect(Array.isArray(result.results)).toBe(true);
-      expect(result.results[0]).toHaveProperty('categories');
-      expect(result.results[0]).toHaveProperty('category_scores');
-      expect(result.results[0]).toHaveProperty('flagged');
-      expect(typeof result.results[0].flagged).toBe('boolean');
-    });
-
-    it('should have correct PII result structure with payload', async () => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: {
-          model: 'test-model',
-          results: [
-            {
-              categories: {
-                pii: true,
-              },
-              category_scores: {
-                pii: 1,
-              },
-              flagged: true,
-              payload: {
-                pii: [
-                  {
-                    entity_type: 'EMAIL',
-                    start: 0,
-                    end: 17,
-                    pii: 'test@example.com',
-                  },
-                ],
-              },
-            },
-          ],
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      const result = await guardrails.pii('test input');
-      expect(result).toHaveProperty('model');
-      expect(result).toHaveProperty('results');
-      expect(Array.isArray(result.results)).toBe(true);
-      expect(result.results[0]).toHaveProperty('payload');
-      expect(Array.isArray(result.results[0].payload?.pii)).toBe(true);
-
-      const piiEntity = result.results[0].payload?.pii?.[0];
-      expect(piiEntity).toBeDefined();
-      expect(piiEntity).toEqual(
-        expect.objectContaining({
-          entity_type: expect.any(String),
-          start: expect.any(Number),
-          end: expect.any(Number),
-          pii: expect.any(String),
-        }),
-      );
-    });
-  });
-
-  describe('adaptive function', () => {
-    it('should call fetchWithCache with correct parameters', async () => {
-      const mockResponse = {
-        data: {
-          model: 'promptfoo-adaptive-prompt',
-          adaptedPrompt: 'Adapted test input',
-          modifications: [
-            {
-              type: 'substitution',
-              reason: 'Policy compliance',
-              original: 'test input',
-              modified: 'Adapted test input',
-            },
-          ],
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
+  it.each([{ policies: ['privacy'] }, { policies: undefined }])(
+    'sends the adaptive prompt with policies $policies',
+    async ({ policies }) => {
+      const result = {
+        model: 'adaptive',
+        adaptedPrompt: 'Hi [person]',
+        modifications: [{ type: 'privacy', reason: 'name', original: 'Ana', modified: '[person]' }],
       };
-      vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
+      send.mockResolvedValueOnce(Response.json(result));
+      expect(await guardrails.adaptive({ prompt: 'Hi Ana', policies })).toEqual(result);
+      const request = sent();
+      expect(request.url).toBe(endpoint + '/v1/adaptive');
+      expect(request.method).toBe('POST');
+      expect(request.headers.get('authorization')).toBe('Bearer test-key');
+      expect(await request.json()).toEqual({ prompt: 'Hi Ana', policies: policies ?? [] });
+    },
+  );
 
-      const request: AdaptiveRequest = {
-        prompt: 'test input',
-        policies: ['No harmful content'],
-      };
+  it('rejects a missing result from either request format', async () => {
+    send.mockImplementation(async () => Response.json(null));
+    await expect(guardrails.guard('text')).rejects.toThrow('No data returned');
+    await expect(guardrails.adaptive({ prompt: 'text' })).rejects.toThrow('No data returned');
+  });
 
-      const result = await guardrails.adaptive(request);
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://api.promptfoo.app/v1/adaptive',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            prompt: 'test input',
-            policies: ['No harmful content'],
-          }),
-        },
-        undefined,
-        'json',
-      );
-      expect(result).toEqual(mockResponse.data);
-    });
+  it('propagates transport failures', async () => {
+    send.mockRejectedValue(new Error('disconnected'));
+    await expect(withFetchRetryContext(0, () => guardrails.guard('Ana'))).rejects.toThrow(
+      'disconnected',
+    );
+  });
 
-    it('should handle missing policies parameter', async () => {
-      const mockResponse = {
-        data: {
-          model: 'promptfoo-adaptive-prompt',
-          adaptedPrompt: 'Adapted test input',
-          modifications: [],
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-      vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
+  it('sends only the configured auth header to an on-prem gateway', async () => {
+    vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('X-Cloud-Auth');
+    await guardrails.guard('text');
+    expect(sent().headers.get('X-Cloud-Auth')).toBe('Bearer test-key');
+    expect(sent().headers.has('Authorization')).toBe(false);
+  });
 
-      const request: AdaptiveRequest = {
-        prompt: 'test input',
-      };
+  it('routes an anonymous request to the public share host', async () => {
+    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
+    vi.mocked(cloudConfig.getApiKey).mockReturnValue(undefined);
+    await guardrails.guard('text');
+    expect(sent().url).toBe('https://api.promptfoo.app/v1/guard');
+    expect(sent().headers.has('Authorization')).toBe(false);
+  });
 
-      const result = await guardrails.adaptive(request);
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://api.promptfoo.app/v1/adaptive',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            prompt: 'test input',
-            policies: [],
-          }),
-        },
-        undefined,
-        'json',
-      );
-      expect(result).toEqual(mockResponse.data);
-    });
+  it('honors an explicit host override without forwarding the cloud credential', async () => {
+    vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', 'https://override.example.test');
+    vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('X-Cloud-Auth');
+    await guardrails.guard('text');
+    expect(sent().url).toBe('https://override.example.test/v1/guard');
+    expect(sent().headers.has('X-Cloud-Auth')).toBe(false);
+    expect(sent().headers.has('Authorization')).toBe(false);
   });
 });

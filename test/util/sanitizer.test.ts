@@ -1,60 +1,410 @@
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { sanitizeBody, sanitizeObject, sanitizeUrl } from '../../src/util/sanitizer';
+import { format } from 'node:util';
 
-// Mock console methods to prevent test noise
-const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  sanitizeBody,
+  sanitizeConfigForOutput,
+  sanitizeHeaders,
+  sanitizeObject,
+  sanitizeQueryParams,
+  sanitizeTracingConfigForPersistence,
+  sanitizeUrl,
+  sanitizeUrlForLogging,
+} from '../../src/util/sanitizer';
+import { gradingProvidersByRole } from '../factories/provider';
+
+function captureWarnings() {
+  return vi.spyOn(console, 'warn').mockImplementation(() => {});
+}
 
 afterEach(() => {
-  consoleErrorSpy.mockClear();
-  consoleWarnSpy.mockClear();
+  vi.restoreAllMocks();
 });
 
-afterAll(() => {
-  consoleErrorSpy.mockRestore();
-  consoleWarnSpy.mockRestore();
+describe('sanitizeConfigForOutput', () => {
+  it('redacts credentials on saved provider endpoints and preserves public resource URLs', () => {
+    const resourceUrl = 'https://gateway.example/resources/2e163f4d-28e2-4f84-b6d2-05e13058d6aa';
+    const settings = (address: string, user: string) => ({
+      providers: [
+        {
+          id: 'http',
+          config: {
+            gatewayUrl: address,
+            api_host: address,
+            endpoint: address,
+            url: 'https://' + user + '@example.com/api',
+            originUrl: 'https://:@example.com/api',
+            resourceUrl,
+          },
+        },
+      ],
+      env: { MONGODB_URI: address, HTTPS_PROXY: address, CALLBACK_URL: resourceUrl },
+    });
+    const config = settings('gateway.example?token=short', 'user');
+    expect(sanitizeConfigForOutput(config)).toEqual(settings('[REDACTED]', '***:***'));
+  });
+
+  it('protects subprocess credentials in nested MCP settings and keeps public environment values (#10628)', () => {
+    const names = [
+      'PFX',
+      'GITHUB_TOKEN',
+      'STRIPE_SECRET_KEY',
+      'PGPASSWORD',
+      'MY_SERVICE_SECRET',
+      'DB_PASSWD',
+      'OPENAI_API_KEY',
+      'SIGNING_PASSPHRASE',
+      'github_token',
+      'Database_Password',
+      '_GITHUB_TOKEN',
+      'AWS_SECRETKEY',
+      'GCP_PRIVATEKEY',
+      'APP_ENCRYPTIONKEY',
+      'VENDOR_CERTKEY',
+      'SVC_SIGNINGKEY',
+      'DBPWD',
+      'DATABASEDSN',
+      'MLFLOW_BASIC_AUTH',
+      'NPM_CONFIG__AUTH',
+    ];
+    const publicEnv = {
+      MAX_TOKENS: '4096',
+      RETRY_KEYS: '2',
+      PORTKEY_API_BASE_URL: 'https://api.portkey.ai/v1',
+      MONKEY: 'ordinary',
+      WATSONX_AI_AUTH_TYPE: 'iam',
+      OAUTH_SCOPE: 'read',
+      maxTokens: '42',
+      tokenCount: '3',
+      keyName: 'info',
+      cacheKey: 'lookup',
+    };
+    const variables = (value: string) => ({
+      ...publicEnv,
+      ...Object.fromEntries(names.map((name) => [name, value])),
+    });
+    const settings = (env: Record<string, string>) => ({
+      providers: [
+        {
+          id: 'openai:agents-api',
+          config: { github_token: 'ordinary field', mcp: { servers: [{ command: 'tool', env }] } },
+        },
+      ],
+    });
+    const config = settings(variables('short'));
+    expect(sanitizeConfigForOutput(config)).toEqual(settings(variables('[REDACTED]')));
+    expect(config.providers[0].config.mcp.servers[0].env.GITHUB_TOKEN).toBe('short');
+  });
+
+  it.each([
+    { prompts: 'literal', providers: { id: 'echo', text: 'alias', prompts: ['selector'] } },
+    { prompts: ['literal'], providers: [{ id: 'echo', prompts: ['selector'] }] },
+    { prompts: { literal: 'public' }, providers: [{ echo: { prompts: ['selector'] } }] },
+    {
+      prompts: [{ raw: 'literal', label: 'public' }],
+      providers: [{ id: () => 'echo', callApi: vi.fn(), prompts: ['selector'] }],
+    },
+  ])('hides the configured prompt source and its selectors together: $prompts', (sources) => {
+    const input = {
+      ...(sources as Parameters<typeof sanitizeConfigForOutput>[0]),
+      metadata: { prompts: ['public note'] },
+      providerPromptMap: { echo: ['mapped selector'] },
+    };
+    const original = JSON.stringify(input);
+    const stripped = sanitizeConfigForOutput(input, { shouldStripPromptText: true });
+    expect(stripped).not.toHaveProperty('prompts');
+    expect(stripped).not.toHaveProperty('providerPromptMap');
+    expect(JSON.stringify(stripped.providers)).not.toContain('selector');
+    expect(stripped.metadata).toEqual({ prompts: ['public note'] });
+    expect(sanitizeConfigForOutput(input)).toEqual(JSON.parse(original));
+    expect(JSON.stringify(input)).toBe(original);
+  });
+
+  it.each([true, false])(
+    'projects live grading maps before output serialization (strip: %s)',
+    (strip) => {
+      const callApi = vi.fn();
+      const graders = gradingProvidersByRole((role) => ({
+        id: () => role,
+        callApi,
+        prompts: [role + ' selector'],
+        config: { prompts: [role + ' payload'] },
+      }));
+      const target = {
+        id: 'echo',
+        prompts: ['target selector'],
+        config: { prompts: ['target payload'] },
+      };
+      const test = {
+        provider: target,
+        options: { provider: graders },
+        metadata: { prompts: ['ordinary note'] },
+        assert: [
+          { type: 'assert-set' as const, assert: [{ type: 'equals' as const, provider: graders }] },
+        ],
+      };
+      const config = {
+        tests: [test],
+        defaultTest: test,
+        scenarios: [{ config: [test], tests: [test] }],
+      };
+      const before = JSON.stringify(config);
+      const expected = gradingProvidersByRole((role) => ({
+        config: { prompts: [role + ' payload'] },
+        ...(!strip && { prompts: [role + ' selector'] }),
+      }));
+      const saved = {
+        provider: strip ? { id: 'echo', config: { prompts: ['target payload'] } } : target,
+        options: { provider: expected },
+        metadata: { prompts: ['ordinary note'] },
+        assert: [{ type: 'assert-set', assert: [{ type: 'equals', provider: expected }] }],
+      };
+      expect(sanitizeConfigForOutput(config, { shouldStripPromptText: strip })).toEqual({
+        tests: [saved],
+        defaultTest: saved,
+        scenarios: [{ config: [saved], tests: [saved] }],
+      });
+      expect(JSON.stringify(config)).toBe(before);
+      expect(graders.text.id()).toBe('text');
+      expect(callApi).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ text: { config: {} } }, { text: '' }, { text: undefined }])(
+    'strips selectors from serialized provider options with an unusable text role $text',
+    (fields) => {
+      const provider = {
+        ...fields,
+        label: 'judge',
+        prompts: ['selector'],
+        config: { prompts: ['payload'] },
+      };
+      const output = sanitizeConfigForOutput(
+        { defaultTest: { options: { provider } } },
+        { shouldStripPromptText: true },
+      );
+      expect(output.defaultTest).toEqual({
+        options: { provider: { ...fields, label: 'judge', config: { prompts: ['payload'] } } },
+      });
+    },
+  );
+
+  it('preserves application prompts on serialized provider options without selectors', () => {
+    const provider = { label: 'grader', config: { prompts: ['ordinary application payload'] } };
+    // A persisted runtime provider can have no id after its method is serialized away.
+    const config = { defaultTest: { options: { provider } } } as Parameters<
+      typeof sanitizeConfigForOutput
+    >[0];
+    const output = sanitizeConfigForOutput(config, { shouldStripPromptText: true });
+    expect(output.defaultTest).toEqual({ options: { provider } });
+    expect(config.defaultTest).toEqual({ options: { provider } });
+  });
+
+  it('preserves the local replay directory even when it resembles an opaque token', () => {
+    const basePath = `/home/${'nested/'.repeat(15)}project`;
+    expect(sanitizeConfigForOutput({ basePath }).basePath).toBe(basePath);
+  });
+
+  it.each([false, true])(
+    'preserves imported provider origins in every test location (strip metadata: %s)',
+    (stripMetadata) => {
+      const root = `/home/${'nested/'.repeat(15)}project/`;
+      const imported = (file: string) => ({
+        provider: 'python:provider.py',
+        metadata: { note: 'private-note', __promptfoo: { providerBasePath: root + file } },
+      });
+      const config = {
+        tests: [imported('tests')],
+        defaultTest: imported('default'),
+        scenarios: [{ config: [imported('config')], tests: [imported('scenario')] }],
+      };
+      const output = sanitizeConfigForOutput(config, { shouldStripMetadata: stripMetadata });
+      const expected = (file: string) => ({
+        provider: 'python:provider.py',
+        metadata: {
+          ...(!stripMetadata && { note: 'private-note' }),
+          __promptfoo: { providerBasePath: root + file },
+        },
+      });
+      expect(output.tests).toEqual([expected('tests')]);
+      expect(output.defaultTest).toEqual(expected('default'));
+      expect(output.scenarios).toEqual([
+        { config: [expected('config')], tests: [expected('scenario')] },
+      ]);
+      expect(config.tests[0].metadata.note).toBe('private-note');
+    },
+  );
+
+  it('keeps redaction and remote safety for untrusted origin metadata', () => {
+    const secret = `sk-${'a'.repeat(32)}`;
+    const remotePath = `/home/${'nested/'.repeat(15)}remote`;
+    const config = {
+      tests: [
+        { metadata: { apiKey: secret, __promptfoo: { providerBasePath: secret } } },
+        {
+          vars: { input: 'private' },
+          providerOutput: 'recorded',
+          metadata: {
+            note: 'private',
+            __promptfoo: { remote: true, providerBasePath: remotePath },
+          },
+        },
+      ],
+    };
+    const output = sanitizeConfigForOutput(config);
+    expect(JSON.stringify(output)).not.toContain(secret);
+    expect(JSON.stringify(output)).not.toContain(remotePath);
+    const stripped = sanitizeConfigForOutput(config, {
+      shouldStripMetadata: true,
+      shouldStripResponseOutput: true,
+      shouldStripTestVars: true,
+    });
+    expect(Array.isArray(stripped.tests) && stripped.tests[1]).toEqual({
+      metadata: { __promptfoo: { remote: true } },
+    });
+  });
+
+  it('keeps distinct URL map entries when their redacted keys collide', () => {
+    const redacted = 'https://example.com/?token=%5BREDACTED%5D';
+    const values = {
+      'https://example.com/?token=first-private-value': 'first',
+      'https://example.com/?token=second-private-value': 'second',
+      [redacted]: 'original',
+      [redacted + '#1']: 'original-fragment',
+    };
+    const output = sanitizeObject(values, { sanitizeUrls: true });
+    expect(Object.values(output).sort()).toEqual(Object.values(values).sort());
+    expect(output[redacted]).toBe('original');
+    expect(output[redacted + '#1']).toBe('original-fragment');
+    expect(JSON.stringify(output)).not.toContain('private-value');
+  });
+
+  it.each([
+    [
+      'https://alice:first-private-value@gw.example',
+      'https://alice:second-private-value@gw.example',
+    ],
+    ['http://a b?apiKey=first-private-value', 'http://c d?apiKey=second-private-value'],
+  ])('keeps colliding userinfo or malformed URL keys: %s', (a, b) => {
+    const output = sanitizeConfigForOutput({
+      providers: [{ [a]: { label: 'first' }, [b]: { label: 'second' } }],
+    });
+    expect(Array.isArray(output.providers) && Object.values(output.providers[0])).toEqual([
+      { label: 'first' },
+      { label: 'second' },
+    ]);
+    expect(JSON.stringify(output)).not.toContain('private-value');
+  });
+
+  it.each([
+    ['shouldStripTestVars', 'vars'],
+    ['shouldStripResponseOutput', 'providerOutput'],
+  ] as const)(
+    'applies %s to every test location while retaining other replay fields',
+    (flag, field) => {
+      const test = {
+        vars: { input: 'test vars' },
+        metadata: { note: 'metadata', __promptfoo: { remote: true } },
+        providerOutput: 'recorded output',
+        assert: [{ type: 'equals' as const, value: 'answer' }],
+      };
+      const config = {
+        tests: [test],
+        defaultTest: test,
+        scenarios: [{ config: [test], tests: [test] }],
+      };
+      const before = structuredClone(config);
+      const { [field]: _omitted, ...expected } = test;
+      expect(sanitizeConfigForOutput(config, { [flag]: true })).toEqual({
+        tests: [expected],
+        defaultTest: expected,
+        scenarios: [{ config: [expected], tests: [expected] }],
+      });
+      expect(config).toEqual(before);
+    },
+  );
+
+  it.each(['https', 'http', 'ws', 'wss'])(
+    'redacts credentials in %s provider IDs and map keys without changing safe IDs',
+    (scheme) => {
+      const url = `${scheme}://gateway.example/v1?tenantClientSecret=short-value`;
+      const safeUrl = 'HTTPS://Safe.Example/v1?oauth=true&useSession=false&sameSiteCookie=lax';
+      const config = { providers: [url, { id: url }, { [url]: {} }, { id: safeUrl }] };
+      const output = sanitizeConfigForOutput(config);
+      expect(output.providers).toEqual([
+        `${scheme}://gateway.example/v1?tenantClientSecret=%5BREDACTED%5D`,
+        { id: `${scheme}://gateway.example/v1?tenantClientSecret=%5BREDACTED%5D` },
+        { [`${scheme}://gateway.example/v1?tenantClientSecret=%5BREDACTED%5D`]: {} },
+        { id: safeUrl },
+      ]);
+      expect(config.providers[0]).toBe(url);
+    },
+  );
+});
+
+describe('sanitizeTracingConfigForPersistence', () => {
+  it('handles cyclic credential environment references without looping', () => {
+    const config = {
+      env: {
+        TEMPO_READER: '{{ env.TEMPO_SOURCE }}',
+        TEMPO_SOURCE: '{{ env.TEMPO_READER }}',
+      },
+      tracing: {
+        enabled: true,
+        provider: {
+          id: 'tempo' as const,
+          endpoint: 'https://tempo.example.com',
+          auth: { token: '{{ env.TEMPO_READER }}' },
+        },
+      },
+    };
+
+    expect(sanitizeTracingConfigForPersistence(config).env).toEqual(config.env);
+  });
 });
 
 describe('sanitizeObject', () => {
+  describe('environment variable maps', () => {
+    it.each([
+      'HTTPS://GW.Example.COM/v1',
+      'https://gw.example/v1?design=blue&assignment=a1',
+      '127.0.0.1:11434',
+      '{{ env.GATEWAY_URL }}',
+    ])('preserves non-secret URL field %s without warnings', (value) => {
+      const consoleWarnSpy = captureWarnings();
+      const input = { apiBaseUrl: value, env: { OLLAMA_BASE_URL: value } };
+      expect(sanitizeObject(input)).toEqual(input);
+      expect(consoleWarnSpy).not.toHaveBeenCalled();
+    });
+
+    it('redacts JSON-shaped URL values', () => {
+      const data = { baseUrl: 'https://gw.example/v1', api_key: 'short-secret' };
+      const value = JSON.stringify(data);
+      const result = sanitizeObject({ url: value, apiBaseUrl: value, env: { GATEWAY_URL: value } });
+      for (const sanitized of [result.url, result.apiBaseUrl, result.env.GATEWAY_URL]) {
+        expect(JSON.parse(sanitized)).toEqual({ ...data, api_key: '[REDACTED]' });
+      }
+    });
+  });
+
   describe('primitives and basic types', () => {
-    it('should handle null', () => {
-      expect(sanitizeObject(null)).toBeNull();
+    it.each([null, undefined, false, 0, ''])('preserves falsy value %s', (value) => {
+      expect(sanitizeObject(value)).toBe(value);
     });
 
-    it('should handle undefined', () => {
-      expect(sanitizeObject(undefined)).toBeUndefined();
+    it('redacts a JSON-encoded secret string', () => {
+      const secret = 'sk-proj-abcdefghijklmnopqrstuvwxyz1234567890';
+      expect(sanitizeObject(JSON.stringify(secret))).toBe('"[REDACTED]"');
     });
 
-    it('should handle strings', () => {
-      expect(sanitizeObject('test string')).toBe('test string');
-    });
-
-    it('should handle numbers', () => {
-      expect(sanitizeObject(42)).toBe(42);
-      expect(sanitizeObject(0)).toBe(0);
-      expect(sanitizeObject(-1)).toBe(-1);
-      expect(sanitizeObject(3.14)).toBe(3.14);
-      expect(sanitizeObject(Number.POSITIVE_INFINITY)).toBe(Number.POSITIVE_INFINITY);
-      expect(sanitizeObject(Number.NEGATIVE_INFINITY)).toBe(Number.NEGATIVE_INFINITY);
-      expect(sanitizeObject(Number.NaN)).toBeNaN();
-    });
-
-    it('should handle booleans', () => {
-      expect(sanitizeObject(true)).toBe(true);
-      expect(sanitizeObject(false)).toBe(false);
-    });
-
-    it('should handle empty string', () => {
-      expect(sanitizeObject('')).toBe('');
-    });
-
-    it('should parse and sanitize JSON strings', () => {
-      const jsonString = JSON.stringify({ password: 'secret', data: 'public' });
-      const result = sanitizeObject(jsonString);
-      // Result should be a JSON string with sensitive fields redacted
-      expect(typeof result).toBe('string');
-      const parsed = JSON.parse(result);
-      expect(parsed).toEqual({ password: '[REDACTED]', data: 'public' });
+    it('bounds nested JSON-encoded string sanitization', () => {
+      const nested = Array.from({ length: 10 }, () => '"').reduce(
+        (value) => JSON.stringify(value),
+        'sk-proj-abcdefghijklmnopqrstuvwxyz1234567890',
+      );
+      const sanitized = sanitizeObject(nested, { maxDepth: 3 });
+      expect(sanitized).not.toContain('sk-proj-');
+      expect(sanitized).toContain('[REDACTED]');
     });
 
     it('should return invalid JSON strings unchanged', () => {
@@ -63,1310 +413,391 @@ describe('sanitizeObject', () => {
     });
   });
 
-  describe('function handling', () => {
-    it('should convert named functions to string representation', () => {
-      function namedFunction() {
-        return 'test';
-      }
-      const result = sanitizeObject({ func: namedFunction });
-      // Functions get lost during JSON.parse/stringify cycle
-      expect(result.func).toBeUndefined();
-    });
-
-    it('should convert anonymous functions to string representation', () => {
-      const anonymousFunc = function () {
-        return 'test';
-      };
-      const result = sanitizeObject({ func: anonymousFunc });
-      // Functions get lost during JSON.parse/stringify cycle
-      expect(result.func).toBeUndefined();
-    });
-
-    it('should convert arrow functions to string representation', () => {
-      const arrowFunc = () => 'test';
-      const result = sanitizeObject({ func: arrowFunc });
-      // Functions get lost during JSON.parse/stringify cycle
-      expect(result.func).toBeUndefined();
-    });
-
-    it('should handle functions at multiple nesting levels', () => {
-      const input = {
-        level1: {
-          func: () => 'test',
-          level2: {
-            func: function namedFunc() {
-              return 'nested';
-            },
-          },
-        },
-      };
-      const result = sanitizeObject(input);
-      // Functions get lost during JSON.parse/stringify cycle
-      expect(result.level1.func).toBeUndefined();
-      expect(result.level1.level2.func).toBeUndefined();
-    });
+  it('redacts credentials at the depth limit and truncates deeper objects', () => {
+    const leaf = { token: 'outer', child: { name: 'public', token: 'inner' } };
+    const input = { a: { b: { c: { d: leaf } } } };
+    expect(sanitizeObject(input).a.b.c.d).toEqual({ token: '[REDACTED]', child: '[...]' });
+    const full = sanitizeObject(input, { maxDepth: Number.POSITIVE_INFINITY });
+    expect(full.a.b.c.d.child).toEqual({ name: 'public', token: '[REDACTED]' });
   });
 
-  describe('sensitive field redaction', () => {
-    describe('password variants', () => {
-      it('should redact password', () => {
-        expect(sanitizeObject({ password: 'secret123' })).toEqual({ password: '[REDACTED]' });
-      });
-
-      it('should redact passwd', () => {
-        expect(sanitizeObject({ passwd: 'secret123' })).toEqual({ passwd: '[REDACTED]' });
-      });
-
-      it('should redact pwd', () => {
-        expect(sanitizeObject({ pwd: 'secret123' })).toEqual({ pwd: '[REDACTED]' });
-      });
-
-      it('should handle case-insensitive password variants', () => {
-        const input = { Password: 'secret', PASSWORD: 'secret2', PaSsWoRd: 'secret3' };
-        const result = sanitizeObject(input);
-        expect(result.Password).toBe('[REDACTED]');
-        expect(result.PASSWORD).toBe('[REDACTED]');
-        expect(result.PaSsWoRd).toBe('[REDACTED]');
-      });
-    });
-
-    describe('secret variants', () => {
-      it('should redact secret', () => {
-        expect(sanitizeObject({ secret: 'hidden' })).toEqual({ secret: '[REDACTED]' });
-      });
-
-      it('should redact secrets', () => {
-        expect(sanitizeObject({ secrets: 'hidden' })).toEqual({ secrets: '[REDACTED]' });
-      });
-
-      it('should redact client_secret with underscore', () => {
-        expect(sanitizeObject({ client_secret: 'hidden' })).toEqual({
-          client_secret: '[REDACTED]',
-        });
-      });
-
-      it('should redact client-secret with hyphen', () => {
-        expect(sanitizeObject({ 'client-secret': 'hidden' })).toEqual({
-          'client-secret': '[REDACTED]',
-        });
-      });
-
-      it('should redact clientSecret in camelCase', () => {
-        expect(sanitizeObject({ clientSecret: 'hidden' })).toEqual({ clientSecret: '[REDACTED]' });
-      });
-
-      it('should redact webhook_secret', () => {
-        expect(sanitizeObject({ webhook_secret: 'hidden' })).toEqual({
-          webhook_secret: '[REDACTED]',
-        });
-      });
-    });
-
-    describe('api keys and tokens', () => {
-      it('should redact apiKey', () => {
-        expect(sanitizeObject({ apiKey: 'key123' })).toEqual({ apiKey: '[REDACTED]' });
-      });
-
-      it('should redact api_key', () => {
-        expect(sanitizeObject({ api_key: 'key123' })).toEqual({ api_key: '[REDACTED]' });
-      });
-
-      it('should redact api-key', () => {
-        expect(sanitizeObject({ 'api-key': 'key123' })).toEqual({ 'api-key': '[REDACTED]' });
-      });
-
-      it('should redact token', () => {
-        expect(sanitizeObject({ token: 'token123' })).toEqual({ token: '[REDACTED]' });
-      });
-
-      it('should redact accessToken', () => {
-        expect(sanitizeObject({ accessToken: 'token123' })).toEqual({ accessToken: '[REDACTED]' });
-      });
-
-      it('should redact access_token', () => {
-        expect(sanitizeObject({ access_token: 'token123' })).toEqual({
-          access_token: '[REDACTED]',
-        });
-      });
-
-      it('should redact refreshToken', () => {
-        expect(sanitizeObject({ refreshToken: 'token123' })).toEqual({
-          refreshToken: '[REDACTED]',
-        });
-      });
-
-      it('should redact idToken', () => {
-        expect(sanitizeObject({ idToken: 'token123' })).toEqual({ idToken: '[REDACTED]' });
-      });
-
-      it('should redact bearerToken', () => {
-        expect(sanitizeObject({ bearerToken: 'token123' })).toEqual({ bearerToken: '[REDACTED]' });
-      });
-
-      it('should redact authToken', () => {
-        expect(sanitizeObject({ authToken: 'token123' })).toEqual({ authToken: '[REDACTED]' });
-      });
-
-      it('should redact AWS_BEARER_TOKEN_BEDROCK', () => {
-        expect(sanitizeObject({ AWS_BEARER_TOKEN_BEDROCK: 'bedrock-token' })).toEqual({
-          AWS_BEARER_TOKEN_BEDROCK: '[REDACTED]',
-        });
-      });
-
-      it('should redact ANTHROPIC_API_KEY', () => {
-        expect(sanitizeObject({ ANTHROPIC_API_KEY: 'anthropic-key' })).toEqual({
-          ANTHROPIC_API_KEY: '[REDACTED]',
-        });
-      });
-    });
-
-    describe('authorization and auth variants', () => {
-      it('should redact authorization', () => {
-        expect(sanitizeObject({ authorization: 'Bearer token' })).toEqual({
-          authorization: '[REDACTED]',
-        });
-      });
-
-      it('should redact auth', () => {
-        expect(sanitizeObject({ auth: 'token' })).toEqual({ auth: '[REDACTED]' });
-      });
-
-      it('should redact bearer', () => {
-        expect(sanitizeObject({ bearer: 'token' })).toEqual({ bearer: '[REDACTED]' });
-      });
-    });
-
-    describe('header-specific patterns', () => {
-      it('should redact x-api-key', () => {
-        expect(sanitizeObject({ 'x-api-key': 'key123' })).toEqual({ 'x-api-key': '[REDACTED]' });
-      });
-
-      it('should redact x-auth-token', () => {
-        expect(sanitizeObject({ 'x-auth-token': 'token123' })).toEqual({
-          'x-auth-token': '[REDACTED]',
-        });
-      });
-
-      it('should redact x-access-token', () => {
-        expect(sanitizeObject({ 'x-access-token': 'token123' })).toEqual({
-          'x-access-token': '[REDACTED]',
-        });
-      });
-
-      it('should redact x-auth', () => {
-        expect(sanitizeObject({ 'x-auth': 'token123' })).toEqual({ 'x-auth': '[REDACTED]' });
-      });
-
-      it('should redact cookie', () => {
-        expect(sanitizeObject({ cookie: 'session=abc123' })).toEqual({ cookie: '[REDACTED]' });
-      });
-
-      it('should redact set-cookie', () => {
-        expect(sanitizeObject({ 'set-cookie': 'session=abc123' })).toEqual({
-          'set-cookie': '[REDACTED]',
-        });
-      });
-    });
-
-    describe('certificate and encryption keys', () => {
-      it('should redact privateKey', () => {
-        expect(sanitizeObject({ privateKey: '-----BEGIN' })).toEqual({ privateKey: '[REDACTED]' });
-      });
-
-      it('should redact private_key', () => {
-        expect(sanitizeObject({ private_key: '-----BEGIN' })).toEqual({
-          private_key: '[REDACTED]',
-        });
-      });
-
-      it('should redact certificatePassword', () => {
-        expect(sanitizeObject({ certificatePassword: 'pass' })).toEqual({
-          certificatePassword: '[REDACTED]',
-        });
-      });
-
-      it('should redact pfxPassword', () => {
-        expect(sanitizeObject({ pfxPassword: 'pass' })).toEqual({ pfxPassword: '[REDACTED]' });
-      });
-
-      it('should redact keystorePassword', () => {
-        expect(sanitizeObject({ keystorePassword: 'pass' })).toEqual({
-          keystorePassword: '[REDACTED]',
-        });
-      });
-
-      it('should redact encryptionKey', () => {
-        expect(sanitizeObject({ encryptionKey: 'key' })).toEqual({ encryptionKey: '[REDACTED]' });
-      });
-
-      it('should redact signingKey', () => {
-        expect(sanitizeObject({ signingKey: 'key' })).toEqual({ signingKey: '[REDACTED]' });
-      });
-
-      it('should redact signature', () => {
-        expect(sanitizeObject({ signature: 'sig' })).toEqual({ signature: '[REDACTED]' });
-      });
-
-      it('should redact sig', () => {
-        expect(sanitizeObject({ sig: 'sig' })).toEqual({ sig: '[REDACTED]' });
-      });
-
-      it('should redact passphrase', () => {
-        expect(sanitizeObject({ passphrase: 'phrase' })).toEqual({ passphrase: '[REDACTED]' });
-      });
-
-      it('should redact certificateContent', () => {
-        expect(sanitizeObject({ certificateContent: 'content' })).toEqual({
-          certificateContent: '[REDACTED]',
-        });
-      });
-
-      it('should redact pfx', () => {
-        expect(sanitizeObject({ pfx: 'content' })).toEqual({ pfx: '[REDACTED]' });
-      });
-
-      it('should redact pfxContent', () => {
-        expect(sanitizeObject({ pfxContent: 'content' })).toEqual({ pfxContent: '[REDACTED]' });
-      });
-
-      it('should redact certKey', () => {
-        expect(sanitizeObject({ certKey: 'key' })).toEqual({ certKey: '[REDACTED]' });
-      });
-    });
-
-    it('should redact multiple sensitive fields in same object', () => {
-      const input = {
-        username: 'user',
-        password: 'pass123',
-        token: 'token456',
-        secret: 'secret789',
-        apiKey: 'key000',
-        publicData: 'visible',
-        id: 123,
-      };
-      const result = sanitizeObject(input);
-      expect(result).toEqual({
-        username: 'user',
-        password: '[REDACTED]',
-        token: '[REDACTED]',
-        secret: '[REDACTED]',
-        apiKey: '[REDACTED]',
-        publicData: 'visible',
-        id: 123,
-      });
-    });
-
-    it('should preserve non-sensitive fields', () => {
-      const input = {
-        name: 'test',
-        value: 42,
-        active: true,
-        items: ['a', 'b'],
-        metadata: { key: 'value' },
-      };
-      const result = sanitizeObject(input);
-      expect(result).toEqual(input);
-    });
+  it('keeps secrets out of the fallback for a non-serializable value', () => {
+    const result = sanitizeObject({ bigNum: BigInt(9007199254740991), password: 'private' });
+    expect(JSON.stringify(result)).not.toContain('private');
   });
 
-  describe('array handling', () => {
-    it('should sanitize arrays', () => {
-      const input = ['item1', 'item2', 'item3'];
-      const result = sanitizeObject(input);
-      expect(result).toEqual(['item1', 'item2', 'item3']);
-    });
-
-    it('should sanitize objects within arrays', () => {
-      const input = [{ password: 'secret1' }, { password: 'secret2' }, { data: 'public' }];
-      const result = sanitizeObject(input);
-      expect(result).toEqual([
-        { password: '[REDACTED]' },
-        { password: '[REDACTED]' },
-        { data: 'public' },
-      ]);
-    });
-
-    it('should sanitize nested arrays', () => {
-      const input = [[1, 2], [3, 4], [{ token: 'secret' }]];
-      const result = sanitizeObject(input);
-      expect(result).toEqual([[1, 2], [3, 4], [{ token: '[REDACTED]' }]]);
-    });
-
-    it('should handle empty arrays', () => {
-      expect(sanitizeObject([])).toEqual([]);
-    });
-
-    it('should handle arrays with functions', () => {
-      const input = [
-        1,
-        function test() {
-          return 'test';
-        },
-        3,
-      ];
-      const result = sanitizeObject(input);
-      expect(result[0]).toBe(1);
-      // Functions get lost during JSON.parse/stringify cycle
-      expect(result[1]).toBeNull();
-      expect(result[2]).toBe(3);
-    });
-
-    it('should handle sparse arrays', () => {
-      const input = [1, , 3]; // eslint-disable-line no-sparse-arrays
-      const result = sanitizeObject(input);
-      expect(result[0]).toBe(1);
-      // Sparse arrays become null during JSON.parse/stringify cycle
-      expect(result[1]).toBeNull();
-      expect(result[2]).toBe(3);
-    });
+  it('fails closed and reports the context when a getter throws', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const input = {
+      password: 'private',
+      get broken() {
+        throw new Error('Getter failed');
+      },
+    };
+    expect(sanitizeObject(input, { context: 'provider config' })).toBe('[REDACTED]');
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('provider config'),
+      expect.any(Error),
+    );
+    expect(() => sanitizeObject(input, { throwOnError: true })).toThrow('Getter failed');
   });
 
-  describe('deep object sanitization', () => {
-    it('should sanitize deeply nested objects', () => {
-      const input = {
-        level1: {
-          level2: {
-            level3: {
-              level4: {
-                password: 'secret',
-                data: 'public',
-              },
-            },
-          },
-        },
+  describe('provider endpoint and request fields', () => {
+    it.each([
+      'gateway.example:8443',
+      'gateway.example/path',
+      'gateway.example/path/',
+      'https://api.azure.com',
+      'https://api.azure.com/',
+      'http://gateway.example:8080',
+    ])('preserves apiHost formatting for %s', (apiHost) => {
+      expect(sanitizeObject({ apiHost })).toEqual({ apiHost });
+    });
+
+    it.each([
+      [
+        'fixture-user-secret:@gateway.example/auth-supersecretvalue123',
+        '***:***@gateway.example/%5BREDACTED%5D',
+      ],
+      ['gateway.example/auth/opaquegateway7294', 'gateway.example/auth/%5BREDACTED%5D'],
+      ['gateway-user:gateway-password@gateway.example', '***:***@gateway.example'],
+    ])('redacts credentials in gateway fields for %s', (host, safeHost) => {
+      const fields = (apiHost: string, key: string) => {
+        const url = `https://${apiHost}/v1?key=${key}`;
+        return {
+          apiHost,
+          apiBaseUrl: url,
+          server_url: url,
+          env: { OPENAI_API_HOST: apiHost, OPENAI_API_BASE_URL: url, OPENAI_BASE_URL: url },
+        };
       };
-      const result = sanitizeObject(input);
-      expect(result.level1.level2.level3.level4.password).toBe('[REDACTED]');
-      expect(result.level1.level2.level3.level4.data).toBe('public');
+      const config = fields(host, 's3cr3t');
+      expect(sanitizeObject(config)).toEqual(fields(safeHost, '%5BREDACTED%5D'));
+      expect(config.apiHost).toBe(host);
     });
 
-    it('should enforce max depth limit', () => {
-      const input = {
-        l1: {
-          l2: {
-            l3: {
-              l4: {
-                l5: {
-                  l6: {
-                    data: 'too deep',
-                  },
-                },
-              },
-            },
-          },
-        },
-      };
-      const result = sanitizeObject(input);
-      expect(result.l1.l2.l3.l4.l5).toBe('[...]');
-    });
+    it.each(['/auth/proxy/v1', '/token/count/v1', '/auth/configuration/v1'])(
+      'preserves ordinary route %s',
+      (path) => {
+        const endpoint = 'https://gateway.example' + path;
+        expect(sanitizeObject({ apiBaseUrl: endpoint, apiHost: endpoint })).toEqual({
+          apiBaseUrl: endpoint,
+          apiHost: endpoint,
+        });
+      },
+    );
 
-    it('should allow overriding max depth limit', () => {
-      const input = {
-        l1: {
-          l2: {
-            l3: {
-              l4: {
-                l5: {
-                  l6: {
-                    data: 'reachable',
-                    token: 'secret',
-                  },
-                },
-              },
-            },
-          },
-        },
-      };
-      const result = sanitizeObject(input, { maxDepth: Number.POSITIVE_INFINITY });
-      expect(result.l1.l2.l3.l4.l5.l6.data).toBe('reachable');
-      expect(result.l1.l2.l3.l4.l5.l6.token).toBe('[REDACTED]');
-    });
-
-    it('should sanitize at all depth levels within limit', () => {
-      const input = {
-        password: 'level0',
-        l1: {
-          password: 'level1',
-          l2: {
-            password: 'level2',
-            l3: {
-              password: 'level3',
-              l4: {
-                password: 'level4',
-              },
-            },
-          },
-        },
-      };
-      const result = sanitizeObject(input);
-      expect(result.password).toBe('[REDACTED]');
-      expect(result.l1.password).toBe('[REDACTED]');
-      expect(result.l1.l2.password).toBe('[REDACTED]');
-      expect(result.l1.l2.l3.password).toBe('[REDACTED]');
-      expect(result.l1.l2.l3.l4.password).toBe('[REDACTED]');
-    });
-
-    it('should handle mixed nested structures', () => {
-      const input = {
-        users: [
-          { name: 'user1', password: 'pass1' },
-          { name: 'user2', token: 'token2' },
-        ],
-        config: {
-          api: { apiKey: 'key123' },
-          database: { host: 'localhost', password: 'dbpass' },
-        },
-      };
-      const result = sanitizeObject(input);
-      expect(result.users[0].password).toBe('[REDACTED]');
-      expect(result.users[1].token).toBe('[REDACTED]');
-      expect(result.config.api.apiKey).toBe('[REDACTED]');
-      expect(result.config.database.password).toBe('[REDACTED]');
-      expect(result.config.database.host).toBe('localhost');
-    });
-  });
-
-  describe('class instances and prototypes', () => {
-    it('should convert class instances to plain objects via JSON', () => {
-      class TestClass {
-        public data: string;
-        constructor() {
-          this.data = 'test';
-        }
-        method() {
-          return 'method';
-        }
-      }
-      const instance = new TestClass();
-      const result = sanitizeObject({ obj: instance });
-      // Class instances get serialized to their enumerable properties
-      expect(result.obj).toEqual({ data: 'test' });
-    });
-
-    it('should convert Date objects to ISO strings via JSON', () => {
-      const date = new Date('2023-01-01T00:00:00.000Z');
-      const result = sanitizeObject({ date });
-      // Dates get serialized to ISO strings
-      expect(result.date).toBe('2023-01-01T00:00:00.000Z');
-    });
-
-    it('should convert RegExp objects to empty objects via JSON', () => {
-      const regex = /test/gi;
-      const result = sanitizeObject({ regex });
-      // RegExp objects get serialized to empty objects
-      expect(result.regex).toEqual({});
-    });
-
-    it('should serialize Error objects with name and message', () => {
-      const error = new Error('test error');
-      const result = sanitizeObject({ error });
-      // Error objects are properly serialized with their properties
-      expect(result.error).toEqual({
-        name: 'Error',
-        message: 'test error',
-      });
-    });
-
-    it('should convert Map objects to empty objects via JSON', () => {
-      const map = new Map([['key', 'value']]);
-      const result = sanitizeObject({ map });
-      // Map objects get serialized to empty objects
-      expect(result.map).toEqual({});
-    });
-
-    it('should convert Set objects to empty objects via JSON', () => {
-      const set = new Set([1, 2, 3]);
-      const result = sanitizeObject({ set });
-      // Set objects get serialized to empty objects
-      expect(result.set).toEqual({});
-    });
-
-    it('should handle objects with null prototype', () => {
-      const obj = Object.create(null);
-      obj.password = 'secret';
-      obj.data = 'public';
-      const result = sanitizeObject(obj);
-      expect(result.password).toBe('[REDACTED]');
-      expect(result.data).toBe('public');
-    });
-
-    it('should handle plain objects from Object.create', () => {
-      const obj = Object.create(Object.prototype);
-      obj.password = 'secret';
-      obj.data = 'public';
-      const result = sanitizeObject(obj);
-      expect(result.password).toBe('[REDACTED]');
-      expect(result.data).toBe('public');
-    });
-  });
-
-  describe('circular references', () => {
-    it('should handle circular references', () => {
-      const obj: any = { name: 'test', data: 'value' };
-      obj.self = obj;
-      const result = sanitizeObject(obj);
-      expect(result.name).toBe('test');
-      expect(result.data).toBe('value');
-      // Circular reference handling via safeStringify
-      expect(result).toHaveProperty('self');
-    });
-
-    it('should handle circular references with sensitive data', () => {
-      const obj: any = { name: 'test', password: 'secret' };
-      obj.self = obj;
-      const result = sanitizeObject(obj);
-      expect(result.name).toBe('test');
-      expect(result.password).toBe('[REDACTED]');
-      expect(result).toHaveProperty('self');
-    });
-
-    it('should handle deep circular references', () => {
-      const obj: any = { level1: { level2: { data: 'test' } } };
-      obj.level1.level2.circular = obj;
-      const result = sanitizeObject(obj);
-      expect(result.level1.level2.data).toBe('test');
-      expect(result).toHaveProperty('level1');
-    });
-
-    it('should handle multiple circular references', () => {
-      const obj1: any = { name: 'obj1' };
-      const obj2: any = { name: 'obj2' };
-      obj1.ref = obj2;
-      obj2.ref = obj1;
-      const result = sanitizeObject({ obj1, obj2 });
-      expect(result).toHaveProperty('obj1');
-      expect(result).toHaveProperty('obj2');
-    });
-  });
-
-  describe('edge cases', () => {
-    it('should handle empty object', () => {
-      expect(sanitizeObject({})).toEqual({});
-    });
-
-    it('should handle object with only sensitive fields', () => {
-      const input = { password: 'pass', token: 'token', secret: 'secret' };
-      const result = sanitizeObject(input);
-      expect(result).toEqual({
-        password: '[REDACTED]',
-        token: '[REDACTED]',
-        secret: '[REDACTED]',
-      });
-    });
-
-    it('should handle objects with falsy sensitive values', () => {
-      const input = { password: '', token: null, secret: undefined, apiKey: 0 };
-      const result = sanitizeObject(input);
-      // undefined values are lost during JSON.parse/stringify cycle
-      expect(result).toEqual({
-        password: '[REDACTED]',
-        token: '[REDACTED]',
-        apiKey: '[REDACTED]',
-      });
-    });
-
-    it('should handle objects with boolean sensitive values', () => {
-      const input = { password: false, token: true };
-      const result = sanitizeObject(input);
-      expect(result).toEqual({ password: '[REDACTED]', token: '[REDACTED]' });
-    });
-
-    it('should not mutate original object', () => {
-      const input = { password: 'secret', data: 'public' };
-      const result = sanitizeObject(input);
-      expect(input.password).toBe('secret');
-      expect(result.password).toBe('[REDACTED]');
-      expect(result).not.toBe(input);
-    });
-
-    it('should handle objects with symbol keys', () => {
-      const sym = Symbol('test');
-      const input = { [sym]: 'value', password: 'secret' };
-      const result = sanitizeObject(input);
-      expect(result.password).toBe('[REDACTED]');
-      // Symbols are not enumerable in Object.entries
-    });
-
-    it('should handle objects with numeric keys', () => {
-      const input = { 0: 'value0', 1: 'value1', password: 'secret' };
-      const result = sanitizeObject(input);
-      expect(result).toEqual({ 0: 'value0', 1: 'value1', password: '[REDACTED]' });
-    });
-
-    it('should handle objects with special characters in keys', () => {
-      const input = {
-        'key-with-dashes': 'value',
-        key_with_underscores: 'value',
-        'key.with.dots': 'value',
-        'api-key': 'secret',
-      };
-      const result = sanitizeObject(input);
-      expect(result['key-with-dashes']).toBe('value');
-      expect(result['key_with_underscores']).toBe('value');
-      expect(result['key.with.dots']).toBe('value');
-      expect(result['api-key']).toBe('[REDACTED]');
-    });
-
-    it('should handle very large objects', () => {
-      const input: any = { password: 'secret' };
-      for (let i = 0; i < 1000; i++) {
-        input[`key${i}`] = `value${i}`;
-      }
-      const result = sanitizeObject(input);
-      expect(result.password).toBe('[REDACTED]');
-      expect(result.key500).toBe('value500');
-      expect(Object.keys(result).length).toBe(1001);
-    });
-
-    it('should handle objects with undefined values', () => {
-      const input = { key1: undefined, key2: 'value', password: undefined };
-      const result = sanitizeObject(input);
-      // undefined values are lost during JSON.parse/stringify cycle
-      expect(result).toEqual({ key2: 'value' });
-    });
-
-    it('should handle BigInt values', () => {
-      const input = { bigNum: BigInt(9007199254740991), password: 'secret' };
-      const result = sanitizeObject(input);
-      // BigInt is not JSON serializable, safe-stringify returns a string
-      expect(result).toBe('[unable to serialize, circular reference is too complex to analyze]');
-    });
-  });
-
-  describe('error handling', () => {
-    it('should handle errors gracefully with throwOnError false', () => {
-      const input = { key: 'value' };
-      // Mock safeStringify to throw
-      vi.spyOn(JSON, 'parse').mockImplementationOnce(() => {
-        throw new Error('Parse error');
-      });
-
-      const result = sanitizeObject(input, { throwOnError: false });
-      expect(result).toEqual(input);
-    });
-
-    it('should throw errors when throwOnError is true', () => {
-      const input = { key: 'value' };
-      vi.spyOn(JSON, 'parse').mockImplementationOnce(() => {
-        throw new Error('Parse error');
-      });
-
-      expect(() => sanitizeObject(input, { throwOnError: true })).toThrow('Parse error');
-    });
-
-    it('should log context in error messages', () => {
-      const input = { key: 'value' };
-      vi.spyOn(JSON, 'parse').mockImplementationOnce(() => {
-        throw new Error('Parse error');
-      });
-
-      sanitizeObject(input, { context: 'test context', throwOnError: false });
-      expect(consoleErrorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('test context'),
-        expect.any(Error),
+    it('redacts credential path values even when adjacent URL escapes are malformed', () => {
+      expect(sanitizeUrlForLogging('https://gateway.example/auth/opaque%ZZ')).not.toContain(
+        'opaque',
       );
-    });
-  });
-
-  describe('real-world scenarios', () => {
-    it('should sanitize HTTP request config', () => {
-      const requestConfig = {
-        method: 'POST',
-        url: 'https://api.example.com/v1/resource',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer secret-token',
-          'x-api-key': 'api-key-value',
-        },
-        body: {
-          username: 'user',
-          password: 'pass123',
-          data: 'public-data',
-        },
-      };
-      const result = sanitizeObject(requestConfig);
-      expect(result.method).toBe('POST');
-      expect(result.url).toBe('https://api.example.com/v1/resource');
-      expect(result.headers.Authorization).toBe('[REDACTED]');
-      expect(result.headers['x-api-key']).toBe('[REDACTED]');
-      expect(result.body.password).toBe('[REDACTED]');
-      expect(result.body.data).toBe('public-data');
+      expect(
+        sanitizeUrlForLogging('https://gateway.example/%ZZ/auth-supersecretvalue123'),
+      ).not.toContain('supersecretvalue123');
     });
 
-    it('should sanitize URLs with sensitive query parameters in url field', () => {
-      const requestConfig = {
-        method: 'GET',
-        url: 'https://api.example.com/v1/resource?api_key=secret123&token=bearer-token&data=public',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+    it('preserves public headers and credential references while scrubbing literal credentials', () => {
+      const headers = {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer secret-token',
+        'X-Opaque': 'short',
+        'X-Tenant-Id': 'Bearer tiny',
+        'X-Gateway-Auth': 'opaque-gateway-7294',
+        'X-Scope-OrgID': 'tenant-a',
+        'X-Trace-Reader': '{{ env.TRACE_READER_KEY }}',
       };
-      const result = sanitizeObject(requestConfig);
-      expect(result.method).toBe('GET');
-      expect(result.url).toBe(
-        'https://api.example.com/v1/resource?api_key=%5BREDACTED%5D&token=%5BREDACTED%5D&data=public',
-      );
-      expect(result.url).not.toContain('secret123');
-      expect(result.url).not.toContain('bearer-token');
-      expect(result.url).toContain('data=public');
+      expect(sanitizeObject({ headers }).headers).toEqual({
+        'Content-Type': 'application/json',
+        Authorization: '[REDACTED]',
+        'X-Opaque': '[REDACTED]',
+        'X-Tenant-Id': '[REDACTED]',
+        'X-Gateway-Auth': '[REDACTED]',
+        'X-Scope-OrgID': 'tenant-a',
+        'X-Trace-Reader': '{{ env.TRACE_READER_KEY }}',
+      });
     });
 
-    it('should sanitize URLs with basic auth credentials in url field', () => {
-      const requestConfig = {
-        method: 'POST',
-        url: 'https://user:password@api.example.com/endpoint',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      };
-      const result = sanitizeObject(requestConfig);
-      expect(result.url).toBe('https://***:***@api.example.com/endpoint');
-      expect(result.url).not.toContain('user');
-      expect(result.url).not.toContain('password');
+    it('should not collapse multiline key-value diagnostic text into one form field', () => {
+      const text = 'token=short-value\nowner=user@example.com\n';
+
+      expect(sanitizeObject(text)).toBe(text);
     });
 
-    it('should sanitize database connection config', () => {
-      const dbConfig = {
-        host: 'localhost',
-        port: 5432,
-        database: 'mydb',
-        username: 'admin',
-        password: 'db-password',
-        ssl: {
-          rejectUnauthorized: true,
-          ca: 'cert-content',
-          key: 'private-key-content',
-          cert: 'certificate-content',
-        },
-      };
-      const result = sanitizeObject(dbConfig);
-      expect(result.host).toBe('localhost');
-      expect(result.username).toBe('admin');
-      expect(result.password).toBe('[REDACTED]');
-      expect(result.ssl.rejectUnauthorized).toBe(true);
-    });
+    it('should not URL-encode prose strings that happen to contain "="', () => {
+      // Regression: previously, any string containing `=` was parsed by
+      // URLSearchParams and re-serialized, mangling prose like shell commands
+      // and breaking downstream regex-based redaction (e.g. Codex trace text).
+      const command =
+        'curl -H "Authorization: Bearer abc" https://example.test?api_key=sk-xyz user@example.com';
 
-    it('should sanitize OAuth token response', () => {
-      const tokenResponse = {
-        access_token: 'access-token-value',
-        refresh_token: 'refresh-token-value',
-        id_token: 'id-token-value',
-        token_type: 'Bearer',
-        expires_in: 3600,
-        scope: 'read write',
-      };
-      const result = sanitizeObject(tokenResponse);
-      expect(result.access_token).toBe('[REDACTED]');
-      expect(result.refresh_token).toBe('[REDACTED]');
-      expect(result.id_token).toBe('[REDACTED]');
-      expect(result.token_type).toBe('Bearer');
-      expect(result.expires_in).toBe(3600);
-    });
-
-    it('should sanitize AWS credentials', () => {
-      const awsConfig = {
-        region: 'us-east-1',
-        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
-        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
-        sessionToken: 'session-token-value',
-      };
-      const result = sanitizeObject(awsConfig);
-      expect(result.region).toBe('us-east-1');
-      // These don't match the predefined patterns, so they won't be redacted
-      // unless we add specific patterns for them
-    });
-
-    it('should sanitize provider response with metadata', () => {
-      const providerResponse = {
-        cached: false,
-        cost: 0.0001,
-        logProbs: null,
-        output: 'Generated response',
-        tokenUsage: { total: 100, prompt: 50, completion: 50 },
-        metadata: {
-          headers: {
-            authorization: 'Bearer token',
-            'content-type': 'application/json',
-          },
-          requestBody: {
-            model: 'gpt-4',
-            messages: [{ role: 'user', content: 'test' }],
-            api_key: 'secret-key',
-          },
-        },
-      };
-      const result = sanitizeObject(providerResponse);
-      expect(result.output).toBe('Generated response');
-      expect(result.metadata.headers.authorization).toBe('[REDACTED]');
-      expect(result.metadata.requestBody.api_key).toBe('[REDACTED]');
-      expect(result.metadata.requestBody.model).toBe('gpt-4');
-    });
-
-    it('should sanitize JSON string request body with apiKey', () => {
-      // Simulating a log context where requestBody is a JSON string
-      const logContext = {
-        message: 'API request',
-        url: 'https://example.com/api',
-        method: 'POST',
-        requestBody: JSON.stringify({
-          message: 'test message',
-          conversationId: '12345',
-          email: 'user@example.com',
-          apiKey: 'secret-api-key-value',
-        }),
-        status: 200,
-        statusText: 'OK',
-      };
-
-      const result = sanitizeObject(logContext);
-
-      // requestBody should still be a string
-      expect(typeof result.requestBody).toBe('string');
-
-      // Parse the string and verify apiKey is redacted
-      const parsedBody = JSON.parse(result.requestBody);
-      expect(parsedBody.apiKey).toBe('[REDACTED]');
-      expect(parsedBody.message).toBe('test message');
-      expect(parsedBody.email).toBe('user@example.com');
-      expect(parsedBody.conversationId).toBe('12345');
+      expect(sanitizeObject(command)).toBe(command);
     });
   });
 });
 
-describe('sanitizeBody', () => {
-  it('should be an alias for sanitizeObject', () => {
-    const input = { password: 'secret', data: 'public' };
-    expect(sanitizeBody(input)).toEqual(sanitizeObject(input));
+it.each([
+  ['body', sanitizeBody],
+  ['headers', sanitizeHeaders],
+  ['query parameters', sanitizeQueryParams],
+] as const)('redacts secrets through the legacy %s export', (_, sanitize) => {
+  expect(
+    sanitize({ apiKey: 'private', model: 'echo', nested: { name: 'inner' } }, { maxDepth: 0 }),
+  ).toEqual({
+    apiKey: '[REDACTED]',
+    model: 'echo',
+    nested: '[...]',
   });
 });
 
 describe('sanitizeUrl', () => {
-  describe('invalid inputs', () => {
-    it('should handle non-string inputs', () => {
-      expect(sanitizeUrl(null as any)).toBeNull();
-      expect(sanitizeUrl(undefined as any)).toBeUndefined();
-      expect(sanitizeUrl(123 as any)).toBe(123);
-      expect(sanitizeUrl({} as any)).toEqual({});
-      expect(sanitizeUrl([] as any)).toEqual([]);
-    });
+  it('redacts credentials hidden behind a semicolon query separator', () => {
+    // URLSearchParams only splits on `&`, so the `;`-delimited credential hides
+    // inside the first param's value; the whole suspect value is redacted.
+    expect(sanitizeUrl('https://example.com/api?data=ok;cursor=sk-1234567890abcdefghij')).toBe(
+      'https://example.com/api?data=%5BREDACTED%5D',
+    );
+    expect(sanitizeUrl('https://example.com/api?data=ok;password=plain-secret')).toBe(
+      'https://example.com/api?data=%5BREDACTED%5D',
+    );
+  });
 
-    it('should handle empty string', () => {
-      expect(sanitizeUrl('')).toBe('');
-    });
+  it('redacts credentials carried in the URL fragment', () => {
+    // OAuth implicit-flow shape: the token lives in the hash, not the query.
+    const oauthUrl = 'https://example.com/callback#access_token=sk-1234567890abcdefghij&state=ok';
+    expect(sanitizeUrl(oauthUrl)).toBe(
+      'https://example.com/callback#access_token=%5BREDACTED%5D&state=ok',
+    );
+    // A plain anchor fragment is left intact.
+    expect(sanitizeUrl('https://example.com/api?data=public#section')).toBe(
+      'https://example.com/api?data=public#section',
+    );
+  });
 
-    it('should handle whitespace-only string', () => {
-      expect(sanitizeUrl('   ')).toBe('   ');
-    });
+  it.each(['https://gateway.example/{{ path }}?', '{{ protocol }}://{{ host }}/{{ path }}?'])(
+    'preserves credential placeholders beside literal secrets in exported HTTP settings for %s (#6089)',
+    (base) => {
+      const template = 'subscription-key={{ env.GATEWAY_SUBSCRIPTION_KEY }}';
+      const body = template + '&subscriptionKey=literal{{ suffix }}';
+      const expected = template + '&subscriptionKey=%5BREDACTED%5D';
+      const settings = (form: string) => ({
+        providers: [{ id: 'http', config: { body: form, url: base + form } }],
+      });
+      expect(sanitizeConfigForOutput(settings(body))).toEqual(settings(expected));
+    },
+  );
 
-    it('should handle malformed URLs gracefully', () => {
-      const malformedUrl = 'not-a-valid-url';
-      expect(sanitizeUrl(malformedUrl)).toBe(malformedUrl);
-    });
+  it('redacts named fields and URLs embedded in JSON query and form values', () => {
+    const value = {
+      password: 'short-value',
+      auth: { password: 'short-value' },
+      endpoint: 'https://inner.example/?tenantClientSecret=short-value',
+      redirect: '/callback?access_token=short-value',
+      alternatives: ['/callback#access_token=short-value'],
+      '/callback?access_token=short-value': 'public',
+      path: '/some benign path',
+    };
+    const pair = 'payload=' + encodeURIComponent(JSON.stringify(value));
+    for (const result of [
+      sanitizeUrl('https://outer.example/?' + pair),
+      sanitizeUrl('/v1?' + pair),
+      sanitizeObject({ body: pair }).body,
+    ]) {
+      const payload = new URLSearchParams(result.split('?').pop()).get('payload');
+      expect(JSON.parse(payload!)).toEqual({
+        password: '[REDACTED]',
+        auth: '[REDACTED]',
+        endpoint: 'https://inner.example/?tenantClientSecret=%5BREDACTED%5D',
+        redirect: '/callback?access_token=%5BREDACTED%5D',
+        alternatives: ['/callback#access_token=%5BREDACTED%5D'],
+        '/callback?access_token=%5BREDACTED%5D': 'public',
+        path: '/some benign path',
+      });
+    }
+  });
 
-    it('should handle protocol-relative URLs', () => {
-      const url = '//example.com/api?api_key=secret123';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
+  it('preserves the spelling and encoding of public metadata in URLs and form bodies', () => {
+    const query = [
+      'filter=' + encodeURIComponent('{ "limit": 10 }'),
+      'subscription_id=tenant-a&subscription_type=basic&subscriptionEnabled=true',
+      'subscriptionKeyType=header&subscriptionKeyEnabled=true&includeSubscriptionKey=false',
+      'publicKey=0123456789abcdef0123456789abcdef&idempotencyKey=request-123',
+      'tokens_available=10&monkey=yes&api_key_version=2&googleApiKeys=3&signatureVersion=2',
+      'tokenizer=bpe&secretsEnabled=true&authType=oauth&oauth=true&useSession=false&sameSiteCookie=lax',
+    ].join('&');
+    const url = 'HTTPS://Safe.Example?' + query;
+    const body =
+      query +
+      '&stop_token=###&eos_token=</s>&pageToken=CAESBk1vcmU&nextPageToken=abc&MAX_TOKEN=4096';
+    expect(sanitizeObject({ url, body })).toEqual({ url, body });
+    expect(sanitizeUrl('/api?' + query)).toBe('/api?' + query);
+    expect(sanitizeUrlForLogging(url)).toBe(url);
+  });
 
-    it('should handle URLs with invalid protocols', () => {
-      const url = 'invalid://example.com';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
+  it.each(['auth[tenantClientSecret]', 'auth%5BtenantClientSecret%5D'])(
+    'redacts bracketed parameter %s in URLs and templates',
+    (key) => {
+      for (const prefix of ['https://gateway.example/v1', '/v1', '{{ base }}/v1']) {
+        const result = sanitizeUrl(`${prefix}?${key}=short-value`);
+        expect(result).not.toContain('short-value');
+        expect(result).toContain('%5BREDACTED%5D');
+      }
+    },
+  );
 
-    it('should handle URLs with Nunjucks template variables', () => {
-      const url = '{{ api_base }}/api/v1/endpoint';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
+  it('redacts namespaced parameters in paths, templates, fragments and malformed URLs', () => {
+    const pair = 'tenantClientSecret=short';
+    const masked = 'tenantClientSecret=%5BREDACTED%5D';
+    expect(sanitizeUrl(`/api?${pair}`)).toBe(`/api?${masked}`);
+    expect(sanitizeUrl(`invalid url?${pair}`)).toBe('[REDACTED]');
+    expect(sanitizeUrl(`{{ base }}/api?${pair}#${pair}`)).toBe(
+      `{{ base }}/api?${masked}#${masked}`,
+    );
+    expect(sanitizeUrl(`https://example.com/#${pair}`)).toBe(`https://example.com/#${masked}`);
+  });
 
-    it('should handle URLs with template variables in path', () => {
-      const url = 'https://example.com/{{ path }}/endpoint';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
+  it('preserves boolean request controls while redacting credential values', () => {
+    const controls =
+      'includeCredentials=false&requireAuthorization=true&with_credentials=false&includecredentials=false&IncludeCredentials=true';
+    for (const base of ['https://example.com/?', '/api?', '{{ base }}/api?', 'invalid url?']) {
+      expect(sanitizeUrl(base + controls)).toBe(base + controls);
+    }
+    expect(sanitizeUrl('https://example.com/#' + controls)).toBe(
+      'https://example.com/#' + controls,
+    );
+    expect(sanitizeUrl('https://example.com/?includeCredentials=short-private-value')).toContain(
+      'includeCredentials=%5BREDACTED%5D',
+    );
+    expect(sanitizeUrl('https://example.com/?authorization=false')).toContain(
+      'authorization=%5BREDACTED%5D',
+    );
+    expect(sanitizeUrl('https://example.com/?includeCredentials[password]=false')).toContain(
+      'includeCredentials%5Bpassword%5D=%5BREDACTED%5D',
+    );
+  });
 
-    it('should handle URLs with template variables in query params', () => {
-      const url = 'https://example.com/api?key={{ api_key }}';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
+  it('fails closed on credential-bearing malformed or protocol-relative addresses without logging the secret', () => {
+    const warnings = captureWarnings();
+    for (const url of [
+      'https://[bad]/?api_key=sentinel',
+      'ht!tp://x?private_token=sentinel',
+      'http://[bad]/?github%5Ftoken=sentinel',
+      'http://[::1?Ocp%2DApim%2DSubscription%2DKey=sentinel',
+      'http://[::1?cursor=sk-sentinel0123456789abcdefghijklmnop',
+      '//example.com/api?api_key=sentinel',
+    ]) {
+      expect(sanitizeUrl(url), url).toBe('[REDACTED]');
+    }
+    expect(warnings.mock.calls.map((args) => format(...args)).join('\n')).not.toContain('sentinel');
+  });
 
-    it('should handle URLs with multiple template variables', () => {
-      const url = '{{ protocol }}://{{ host }}/{{ path }}?key={{ api_key }}';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
+  it('keeps ordinary URL-named values even when they contain a credential word (#9764)', () => {
+    const warnings = captureWarnings();
+    for (const url of [
+      '',
+      '   ',
+      'ht!tp://invalid',
+      'example.com',
+      '/relative/path',
+      'my-tokenizer-model',
+      'secrets/config.yaml',
+      'gpt-4-32k-token-limit',
+      'design-system',
+      'authentication-guide',
+      'signature-pad-component',
+      'ht!tp://x?design-system=ok',
+      'ht!tp://x?access-tokenizer=ok',
+      'ht!tp://x?authentication-guide=ok',
+    ]) {
+      expect(sanitizeObject({ vars: { url } }).vars.url).toBe(url);
+    }
+    expect(warnings).not.toHaveBeenCalled();
+  });
 
-    it('should skip sanitization for URLs with template variables', () => {
-      // Template URLs are configuration, not runtime secrets
-      // They get rendered by Nunjucks before actual use, then sanitized
-      const url = '{{ api_base }}/api?token=secret123&user_id=42';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
-
-    it('should skip sanitization for URLs with templates and credentials', () => {
-      const url = 'https://user:pass@{{ host }}/api';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
-
-    it('should skip sanitization for mixed template and sensitive params', () => {
-      const url = 'https://admin:secret@{{ api_base }}/api?api_key=key123&data=public';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
-
-    it('should skip sanitization for templates with sensitive param names', () => {
-      const url = 'https://example.com/{{ path }}?password={{ user_password }}&data=public';
-      expect(sanitizeUrl(url)).toBe(url);
+  describe('templated URLs', () => {
+    it.each([
+      'https://user:pass@{{ host }}/api',
+      'https://short-api-key@gateway.example/{{ vars.path }}',
+      'wss://short-api-key@{{ host }}/api',
+    ])('should fail closed for templated URLs with userinfo credentials: %s', (url) => {
+      expect(sanitizeUrl(url)).toBe('[REDACTED]');
     });
   });
 
   describe('basic authentication', () => {
-    it('should redact username and password', () => {
-      const url = 'https://user:pass@example.com/api';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://***:***@example.com/api');
-    });
-
-    it('should redact username only', () => {
-      const url = 'https://user@example.com/api';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://***:***@example.com/api');
-    });
-
-    it('should handle empty username/password', () => {
-      const url = 'https://:@example.com/api';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://example.com/api');
-    });
-
-    it('should preserve URL without auth', () => {
-      const url = 'https://example.com/api';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
-
-    it('should handle special characters in credentials', () => {
-      const url = 'https://user%40email:p%40ss%24word@example.com/api';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://***:***@example.com/api');
+    it('sanitizes encoded userinfo and query parameters while retaining route details', () => {
+      const url =
+        'https://user%40email:p%40ss%24word@example.com:8080/path/hello%20world?api%5Fkey=secret&data=public#section';
+      expect(sanitizeUrl(url)).toBe(
+        'https://***:***@example.com:8080/path/hello%20world?api_key=%5BREDACTED%5D&data=public#section',
+      );
     });
   });
 
   describe('query parameter sanitization', () => {
-    describe('api key patterns', () => {
-      it('should redact api_key parameter', () => {
-        const url = 'https://example.com/api?api_key=secret123&data=public';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?api_key=%5BREDACTED%5D&data=public');
-      });
-
-      it('should redact apiKey parameter', () => {
-        const url = 'https://example.com/api?apiKey=secret123&data=public';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?apiKey=%5BREDACTED%5D&data=public');
-      });
-
-      it('should redact api-key parameter', () => {
-        const url = 'https://example.com/api?api-key=secret123&data=public';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?api-key=%5BREDACTED%5D&data=public');
-      });
-    });
-
-    describe('token patterns', () => {
-      it('should redact token parameter', () => {
-        const url = 'https://example.com/api?token=abc123';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?token=%5BREDACTED%5D');
-      });
-
-      it('should redact access_token parameter', () => {
-        const url = 'https://example.com/api?access_token=token123';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?access_token=%5BREDACTED%5D');
-      });
-
-      it('should redact access-token parameter', () => {
-        const url = 'https://example.com/api?access-token=token123';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?access-token=%5BREDACTED%5D');
-      });
-
-      it('should redact refresh_token parameter', () => {
-        const url = 'https://example.com/api?refresh_token=refresh123';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?refresh_token=%5BREDACTED%5D');
-      });
-
-      it('should redact id_token parameter', () => {
-        const url = 'https://example.com/api?id_token=id123';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?id_token=%5BREDACTED%5D');
-      });
-    });
-
-    describe('password and secret patterns', () => {
-      it('should redact password parameter', () => {
-        const url = 'https://example.com/api?password=secret';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?password=%5BREDACTED%5D');
-      });
-
-      it('should redact secret parameter', () => {
-        const url = 'https://example.com/api?secret=hidden';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?secret=%5BREDACTED%5D');
-      });
-
-      it('should redact client_secret parameter', () => {
-        const url = 'https://example.com/api?client_secret=client123';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?client_secret=%5BREDACTED%5D');
-      });
-
-      it('should redact client-secret parameter', () => {
-        const url = 'https://example.com/api?client-secret=client123';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?client-secret=%5BREDACTED%5D');
-      });
-    });
-
-    describe('signature patterns', () => {
-      it('should redact signature parameter', () => {
-        const url = 'https://example.com/api?signature=sig123';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?signature=%5BREDACTED%5D');
-      });
-
-      it('should redact sig parameter', () => {
-        const url = 'https://example.com/api?sig=sig123';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?sig=%5BREDACTED%5D');
-      });
-    });
-
-    describe('authorization patterns', () => {
-      it('should redact authorization parameter', () => {
-        const url = 'https://example.com/api?authorization=Bearer%20token123';
-        const result = sanitizeUrl(url);
-        expect(result).toBe('https://example.com/api?authorization=%5BREDACTED%5D');
-      });
-    });
-
-    it('should be case insensitive for parameter matching', () => {
-      const url = 'https://example.com/api?API_KEY=secret123&Token=token123&SECRET=hidden';
-      const result = sanitizeUrl(url);
-      expect(result).toBe(
-        'https://example.com/api?API_KEY=%5BREDACTED%5D&Token=%5BREDACTED%5D&SECRET=%5BREDACTED%5D',
-      );
-    });
-
-    it('should redact multiple sensitive parameters', () => {
+    it('masks both credential names and secret values while preserving public data', () => {
       const url =
-        'https://example.com/api?api_key=secret123&token=token456&data=public&password=pass789';
-      const result = sanitizeUrl(url);
-      expect(result).toBe(
-        'https://example.com/api?api_key=%5BREDACTED%5D&token=%5BREDACTED%5D&data=public&password=%5BREDACTED%5D',
+        'https://example.com/api?api_key=&cursor=sk-123456789012345678901234567890&secret_santa=john&tokens_available=100';
+      expect(sanitizeUrl(url)).toBe(
+        'https://example.com/api?api_key=%5BREDACTED%5D&cursor=%5BREDACTED%5D&secret_santa=%5BREDACTED%5D&tokens_available=100',
       );
     });
 
-    it('should preserve non-sensitive parameters', () => {
-      const url = 'https://example.com/api?limit=10&page=1&sort=name&filter=active';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://example.com/api?limit=10&page=1&sort=name&filter=active');
-    });
-
-    it('should handle parameters with empty values', () => {
-      const url = 'https://example.com/api?api_key=&data=public';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://example.com/api?api_key=%5BREDACTED%5D&data=public');
-    });
-
-    it('should handle duplicate parameter names', () => {
+    it('redacts every value of a repeated credential parameter', () => {
       const url = 'https://example.com/api?token=first&token=second';
       const result = sanitizeUrl(url);
-      // URLSearchParams.set replaces all occurrences
-      expect(result).toBe('https://example.com/api?token=%5BREDACTED%5D');
+      const values = new URL(result).searchParams.getAll('token');
+      expect(new Set(values)).toEqual(new Set(['[REDACTED]']));
     });
   });
 
-  describe('complex URLs', () => {
-    it('should sanitize both auth and query parameters', () => {
-      const url = 'https://user:pass@example.com/api?api_key=secret123&data=public';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://***:***@example.com/api?api_key=%5BREDACTED%5D&data=public');
-    });
+  it.each([
+    'token_privateTenantCredential123',
+    '2e163f4d-28e2-4f84-b6d2-05e13058d6aa',
+    '2e163f4d28e24f84b6d205e13058d6aa',
+  ])('should redact opaque credential path segments', (credential) => {
+    const result = sanitizeUrlForLogging(`https://gateway.example/v1/${credential}/responses`);
 
-    it('should handle URLs with ports', () => {
-      const url = 'https://user:pass@example.com:8080/api?token=secret';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://***:***@example.com:8080/api?token=%5BREDACTED%5D');
-    });
-
-    it('should handle URLs with fragments', () => {
-      const url = 'https://example.com/api?api_key=secret#section';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://example.com/api?api_key=%5BREDACTED%5D#section');
-    });
-
-    it('should handle URLs with paths', () => {
-      const url = 'https://example.com/api/v1/users?token=secret123';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://example.com/api/v1/users?token=%5BREDACTED%5D');
-    });
-
-    it('should handle localhost URLs', () => {
-      const url = 'http://localhost:3000/api?token=secret123';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('http://localhost:3000/api?token=%5BREDACTED%5D');
-    });
-
-    it('should handle IP address URLs', () => {
-      const url = 'http://192.168.1.1:8080/api?api_key=secret';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('http://192.168.1.1:8080/api?api_key=%5BREDACTED%5D');
-    });
-
-    it('should handle file URLs', () => {
-      const url = 'file:///path/to/file';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
-
-    it('should handle data URLs', () => {
-      const url = 'data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
+    expect(result).toBe('https://gateway.example/v1/%5BREDACTED%5D/responses');
   });
 
-  describe('URL encoding edge cases', () => {
-    it('should handle special characters in query values', () => {
-      const url = 'https://example.com/api?query=hello%20world&api_key=secret123';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://example.com/api?query=hello+world&api_key=%5BREDACTED%5D');
-    });
-
-    it('should handle URL-encoded sensitive parameters', () => {
-      const url = 'https://example.com/api?api%5Fkey=secret123';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://example.com/api?api_key=%5BREDACTED%5D');
-    });
-
-    it('should handle encoding in paths', () => {
-      const url = 'https://example.com/api/hello%20world?api_key=secret123';
-      const result = sanitizeUrl(url);
-      expect(result).toContain('hello%20world');
-      expect(result).toContain('api_key=%5BREDACTED%5D');
-    });
-
-    it('should handle plus signs in query values', () => {
-      const url = 'https://example.com/api?query=hello+world&token=secret';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://example.com/api?query=hello+world&token=%5BREDACTED%5D');
-    });
-
-    it('should handle very long URLs', () => {
-      const longParam = 'a'.repeat(1000);
-      const url = `https://example.com/api?data=${longParam}&api_key=secret123`;
-      const result = sanitizeUrl(url);
-      expect(result).toContain('data=' + longParam);
-      expect(result).toContain('api_key=%5BREDACTED%5D');
-    });
+  it('scrubs credentials from path-only diagnostics while retaining the relative route', () => {
+    expect(sanitizeUrlForLogging('/auth/opaquegateway7294/v1?key=short#section')).toBe(
+      '/auth/%5BREDACTED%5D/v1?key=%5BREDACTED%5D#section',
+    );
   });
 
-  describe('edge cases', () => {
-    it('should handle URLs with no search params', () => {
-      const url = 'https://example.com/api/endpoint';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
-
-    it('should handle URLs with empty search params', () => {
-      const url = 'https://example.com/api?';
-      expect(sanitizeUrl(url)).toBe(url);
-    });
-
-    it('should handle URLs with trailing slashes', () => {
-      const url = 'https://example.com/api/?token=secret';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://example.com/api/?token=%5BREDACTED%5D');
-    });
-
-    it('should handle international domain names', () => {
-      const url = 'https://例え.テスト/api?token=secret123';
-      const result = sanitizeUrl(url);
-      expect(result).toContain('%5BREDACTED%5D');
-    });
-
-    it('should handle URLs with only credentials', () => {
-      const url = 'https://user:pass@example.com';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('https://***:***@example.com/');
-    });
-
-    it('should handle URLs with all components', () => {
-      const url = 'https://user:pass@example.com:8080/path/to/resource?api_key=secret#section';
-      const result = sanitizeUrl(url);
-      expect(result).toBe(
-        'https://***:***@example.com:8080/path/to/resource?api_key=%5BREDACTED%5D#section',
-      );
-    });
-
-    it('should sanitize parameters containing sensitive words', () => {
-      const url = 'https://example.com/api?tokens_available=100&secret_santa=john';
-      const result = sanitizeUrl(url);
-      // The regex in sanitizeUrl is broad and matches substrings, so these will be redacted
-      expect(result).toContain('tokens_available=%5BREDACTED%5D');
-      expect(result).toContain('secret_santa=%5BREDACTED%5D');
-    });
+  it('redacts opaque cursor values at the boundary, including a literal plus in the query', () => {
+    const below = 'a'.repeat(63);
+    const token = 'a'.repeat(31) + '+' + 'b'.repeat(32);
+    const base = 'https://example.com/api?cursor=';
+    expect(sanitizeUrl(base + below)).toBe(base + below);
+    expect(sanitizeUrl(base + token)).toBe(base + '%5BREDACTED%5D');
   });
 
-  describe('path-only URLs', () => {
-    it('should handle simple path-only URLs', () => {
-      const url = '/api/openai/completion';
-      expect(sanitizeUrl(url)).toBe('/api/openai/completion');
-    });
-
-    it('should not emit a warning for path-only URLs', () => {
-      sanitizeUrl('/api/openai/completion');
-      expect(consoleWarnSpy).not.toHaveBeenCalled();
-    });
-
-    it('should sanitize sensitive query params in path-only URLs', () => {
-      const url = '/api/endpoint?api_key=secret123&data=public';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('/api/endpoint?api_key=%5BREDACTED%5D&data=public');
-    });
-
-    it('should handle path-only URL with fragment', () => {
-      const url = '/api/endpoint?token=secret#section';
-      const result = sanitizeUrl(url);
-      expect(result).toBe('/api/endpoint?token=%5BREDACTED%5D#section');
-    });
-
-    it('should handle path-only URL with no query params', () => {
-      const url = '/api/v1/users';
-      expect(sanitizeUrl(url)).toBe('/api/v1/users');
-    });
-
-    it('should handle root path', () => {
-      expect(sanitizeUrl('/')).toBe('/');
-    });
-
-    it('should not treat protocol-relative URLs as path-only', () => {
-      const url = '//example.com/api?api_key=secret123';
-      // Protocol-relative URLs fail new URL() and fall through to the catch
-      expect(sanitizeUrl(url)).toBe(url);
-    });
-  });
-
-  describe('error handling', () => {
-    it('should handle URL parsing errors gracefully', () => {
-      const invalidUrl = 'ht!tp://invalid';
-      const result = sanitizeUrl(invalidUrl);
-      expect(result).toBe(invalidUrl);
-      expect(consoleWarnSpy).toHaveBeenCalled();
-    });
-
-    it('should log warning on URL parsing failure', () => {
-      const invalidUrl = 'totally-invalid-url';
-      sanitizeUrl(invalidUrl);
-      expect(consoleWarnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to sanitize URL'),
-      );
-    });
+  it('keeps the relative route, public parameters and anchor without a warning (#7752)', () => {
+    const warnings = captureWarnings();
+    const opaque = 'a'.repeat(64);
+    expect(sanitizeUrl(`/api/endpoint?token=short&cursor=${opaque}&data=public#section`)).toBe(
+      '/api/endpoint?token=%5BREDACTED%5D&cursor=%5BREDACTED%5D&data=public#section',
+    );
+    expect(warnings).not.toHaveBeenCalled();
   });
 });
+
+it.each(['AccountKey', 'SharedAccessSignature'])(
+  'redacts Azure Storage connection strings containing %s in exports and request logs',
+  (credentialName) => {
+    const credential = 'synthetic-storage-credential';
+    const env = {
+      AZURE_STORAGE_CONNECTION_STRING: `DefaultEndpointsProtocol=https;AccountName=fixture;${credentialName}=${credential}`,
+      AZURE_CLIENT_ID: 'fixture-client',
+    };
+    const config = { env, providers: [{ id: 'echo', env }] };
+    const safeEnv = { ...env, AZURE_STORAGE_CONNECTION_STRING: '[REDACTED]' };
+    for (const output of [sanitizeConfigForOutput(config), sanitizeObject(config)]) {
+      expect(output).toMatchObject({ env: safeEnv, providers: [{ env: safeEnv }] });
+      expect(JSON.stringify(output)).not.toContain(credential);
+    }
+    expect(config.env.AZURE_STORAGE_CONNECTION_STRING).toContain(credential);
+  },
+);

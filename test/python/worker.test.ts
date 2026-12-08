@@ -1,259 +1,179 @@
-import fs from 'fs';
-import path from 'path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import cliState from '../../src/cliState';
+import logger from '../../src/logger';
+import { MAX_STDERR_BUFFER_LENGTH, PythonStderrLogger } from '../../src/python/stderr';
 import { PythonWorker } from '../../src/python/worker';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 vi.mock('../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-  },
+  default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
+afterEach(() => vi.clearAllMocks());
 
-afterEach(() => {
-  vi.clearAllMocks();
-});
-
-// Windows CI has severe filesystem delays (antivirus, etc.) - allow up to 90s
-// Non-Windows CI can also have timing variance with Python IPC, so use 15s (matching windows-path.test.ts)
-const TEST_TIMEOUT = process.platform === 'win32' ? 90000 : 15000;
-
-// Skip on Windows CI due to aggressive file security policies blocking temp file IPC
-// Works fine on local Windows and all other platforms
-const describeOrSkip = process.platform === 'win32' && process.env.CI ? describe.skip : describe;
-
-describeOrSkip('PythonWorker', () => {
-  let sharedWorker: PythonWorker;
-  let multiApiWorker: PythonWorker;
-  let errorWorker: PythonWorker;
-  let nonexistentFunctionWorker: PythonWorker;
-  let wrongNameWorker: PythonWorker;
-  let embeddingsOnlyWorker: PythonWorker;
-  const fixturesDir = path.join(__dirname, 'fixtures');
-  const testScriptPath = path.join(__dirname, 'fixtures', 'simple_provider.py');
-  const multiApiPath = path.join(__dirname, 'fixtures', 'multi_api_provider.py');
-  const errorPath = path.join(__dirname, 'fixtures', 'error_provider.py');
-  const nonexistentPath = path.join(__dirname, 'fixtures', 'test_nonexistent_function.py');
-  const wrongNamePath = path.join(__dirname, 'fixtures', 'test_wrong_function_name.py');
-  const embeddingsOnlyPath = path.join(__dirname, 'fixtures', 'test_embeddings_only.py');
-
-  beforeAll(async () => {
-    // Create test fixture
-    if (!fs.existsSync(fixturesDir)) {
-      fs.mkdirSync(fixturesDir, { recursive: true });
-    }
-
-    fs.writeFileSync(
-      testScriptPath,
-      `
-def call_api(prompt, options, context):
-    return {"output": f"Echo: {prompt}"}
-`,
+describe('Python stderr stream', () => {
+  const traceback = 'Traceback (most recent call last):';
+  it('routes complete logging records by severity across partial headers, UTF-8 and carriage returns', () => {
+    const stream = new PythonStderrLogger();
+    const text = Buffer.from('FO:root:error in café');
+    stream.handleData('IN');
+    stream.handleData(text.subarray(0, -1));
+    expect(logger.info).not.toHaveBeenCalled();
+    stream.handleData(text.subarray(-1));
+    stream.handleData(
+      '\rDEBUG:error budget\rWARNING:urllib3:pool full\nERROR:one-line error\n  progress\r',
     );
-
-    fs.writeFileSync(
-      multiApiPath,
-      `
-def call_api(prompt, options, context):
-    return {"output": f"text: {prompt}", "type": "text"}
-
-def call_embedding_api(prompt, options, context):
-    return {"output": [0.1, 0.2, 0.3], "type": "embedding"}
-
-def call_classification_api(prompt, options, context):
-    return {"output": "positive", "type": "classification"}
-`,
-    );
-
-    fs.writeFileSync(
-      errorPath,
-      `
-def call_api(prompt, options, context):
-    if prompt == "error":
-        raise ValueError("Intentional error for testing")
-    return {"output": f"Success: {prompt}"}
-`,
-    );
-
-    sharedWorker = new PythonWorker(testScriptPath, 'call_api');
-    multiApiWorker = new PythonWorker(multiApiPath, 'call_api');
-    errorWorker = new PythonWorker(errorPath, 'call_api');
-    nonexistentFunctionWorker = new PythonWorker(nonexistentPath, 'call_api');
-    wrongNameWorker = new PythonWorker(wrongNamePath, 'call_api');
-    embeddingsOnlyWorker = new PythonWorker(embeddingsOnlyPath, 'call_api');
-
-    await Promise.all([
-      sharedWorker.initialize(),
-      multiApiWorker.initialize(),
-      errorWorker.initialize(),
-      nonexistentFunctionWorker.initialize(),
-      wrongNameWorker.initialize(),
-      embeddingsOnlyWorker.initialize(),
+    stream.flush();
+    expect(logger.info).toHaveBeenCalledExactlyOnceWith('INFO:root:error in café');
+    expect(logger.debug).toHaveBeenCalledExactlyOnceWith('DEBUG:error budget');
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith('ERROR:one-line error');
+    expect(vi.mocked(logger.warn).mock.calls).toEqual([
+      ['WARNING:urllib3:pool full'],
+      ['  progress'],
     ]);
   });
 
-  afterAll(async () => {
-    await Promise.all(
-      [
-        sharedWorker,
-        multiApiWorker,
-        errorWorker,
-        nonexistentFunctionWorker,
-        wrongNameWorker,
-        embeddingsOnlyWorker,
-      ]
-        .filter((worker): worker is PythonWorker => Boolean(worker))
-        .map((worker) => worker.shutdown()),
+  it('preserves traceback severity across split CRLF, chained errors and an indented log-like source line', () => {
+    const stream = new PythonStderrLogger();
+    const chain = 'During handling of the above exception, another exception occurred:';
+    stream.handleData(traceback + '\r');
+    stream.handleData(
+      '\n  File "x", line 1\r\n    INFO: source\nValueError: inner\n\n' +
+        chain +
+        '\n\n' +
+        traceback +
+        '\nRuntimeError: outer\n',
     );
-
-    for (const fixturePath of [testScriptPath, multiApiPath, errorPath]) {
-      if (fs.existsSync(fixturePath)) {
-        fs.unlinkSync(fixturePath);
-      }
-    }
+    stream.handleData('progress from the next call\n');
+    expect(vi.mocked(logger.error).mock.calls.map(([line]) => line)).toEqual([
+      traceback,
+      '  File "x", line 1',
+      '    INFO: source',
+      'ValueError: inner',
+      chain,
+      traceback,
+      'RuntimeError: outer',
+    ]);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith('progress from the next call');
   });
 
-  it(
-    'should initialize and become ready',
-    async () => {
-      expect(sharedWorker.isReady()).toBe(true);
-    },
-    TEST_TIMEOUT,
-  );
+  it('flushes an unterminated traceback and starts the next stream with fresh state', () => {
+    const stream = new PythonStderrLogger();
+    stream.handleData(traceback + '\n  final frame');
+    stream.flush();
+    stream.handleData('  next process\n');
+    expect(logger.error).toHaveBeenCalledWith('  final frame');
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith('  next process');
+  });
 
-  it(
-    'should execute a function call',
-    async () => {
-      const result = (await sharedWorker.call('call_api', ['Hello world', {}, {}])) as {
-        output: string;
-      };
-      expect(result.output).toBe('Echo: Hello world');
-    },
-    TEST_TIMEOUT,
-  );
+  it('bounds an unterminated line before the process exits', () => {
+    const stream = new PythonStderrLogger();
+    const limit = 'x'.repeat(MAX_STDERR_BUFFER_LENGTH);
+    stream.handleData(limit);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(limit);
+    stream.handleData('tail\r');
+    stream.flush();
+    expect(logger.warn).toHaveBeenLastCalledWith('tail');
+  });
+});
 
-  it(
-    'should reuse the same process for multiple calls',
-    async () => {
-      const result1 = (await sharedWorker.call('call_api', ['First', {}, {}])) as {
-        output: string;
-      };
-      const result2 = (await sharedWorker.call('call_api', ['Second', {}, {}])) as {
-        output: string;
-      };
+describe('persistent Python worker', () => {
+  let directory: string;
+  const workers: PythonWorker[] = [];
+  beforeEach(() => {
+    directory = createTempDir();
+  });
+  afterEach(async () => {
+    await Promise.all(workers.splice(0).map((w) => w.shutdown()));
+    removeTempDir(directory);
+    vi.unstubAllEnvs();
+  });
+  async function start(body: string, timeout = 5000) {
+    const file = path.join(directory, 'provider' + workers.length + '.py');
+    writeFileSync(file, body);
+    const worker = new PythonWorker(file, 'call_api', undefined, timeout);
+    workers.push(worker);
+    await worker.initialize();
+    return worker;
+  }
 
-      expect(result1.output).toBe('Echo: First');
-      expect(result2.output).toBe('Echo: Second');
-      // Same process should be used (we'll verify in implementation)
-    },
-    TEST_TIMEOUT,
-  );
+  it('finishes cleanup when the validated interpreter is no longer available', async () => {
+    const missing = path.join(directory, 'missing-python');
+    const worker = new PythonWorker('unused.py', 'call_api', missing);
+    workers.push(worker);
+    await expect(worker.initialize(missing)).rejects.toThrow(/ENOENT/);
+    await worker.shutdown();
+    expect(worker.isReady()).toBe(false);
+  });
 
-  it(
-    'should call different function names dynamically per request',
-    async () => {
-      // Call different functions in the same worker
-      const textResult = await multiApiWorker.call('call_api', ['hello', {}, {}]);
-      const embeddingResult = await multiApiWorker.call('call_embedding_api', ['hello', {}, {}]);
-      const classResult = await multiApiWorker.call('call_classification_api', ['hello', {}, {}]);
+  it('routes real Python logging and flushes the final buffered line when the worker closes', async () => {
+    const worker = await start(`import logging,sys
+logging.basicConfig(level=logging.INFO)
+def call_api():
+    logging.info("starting")
+    logging.warning("retry")
+    sys.stderr.write("DEBUG:last line")
+    return "response"
+`);
+    expect(await worker.call('call_api', [])).toBe('response');
+    await worker.shutdown();
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('INFO:root:starting'));
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('WARNING:root:retry'));
+    expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('DEBUG:last line'));
+    expect(logger.error).not.toHaveBeenCalled();
+  });
 
-      // Verify each function was called correctly
-      expect((textResult as Record<string, unknown>).type).toBe('text');
-      expect((textResult as Record<string, unknown>).output).toBe('text: hello');
+  it('keeps file defaults separate for concurrent Python workers', async () => {
+    const key = 'PROMPTFOO_TEST_SOURCE';
+    vi.stubEnv(key, 'host');
+    const outputs = await Promise.all(
+      ['one', 'two'].map((value) =>
+        cliState.withEnvFileOverrides({ [key]: value }, async () => {
+          const worker = await start(
+            'import os\ndef call_api():\n    return os.environ["PROMPTFOO_TEST_SOURCE"]',
+          );
+          return worker.call('call_api', []);
+        }),
+      ),
+    );
+    expect(outputs).toEqual(['one', 'two']);
+    expect(process.env[key]).toBe('host');
+  });
 
-      expect((embeddingResult as Record<string, unknown>).type).toBe('embedding');
-      expect((embeddingResult as Record<string, unknown>).output).toEqual([0.1, 0.2, 0.3]);
+  it('fails startup promptly for an unimportable script', async () => {
+    await expect(start('raise RuntimeError("invalid module")')).rejects.toThrow(
+      /before becoming ready.*exit code 1/,
+    );
+  });
 
-      expect((classResult as Record<string, unknown>).type).toBe('classification');
-      expect((classResult as Record<string, unknown>).output).toBe('positive');
-    },
-    TEST_TIMEOUT,
-  );
+  it('settles an interrupted dispatch and rejects later calls after shutdown', async () => {
+    const worker = await start('def call_api():\n    return 1');
+    const dispatched = worker.call('call_api', []);
+    const stopped = worker.shutdown();
+    await expect(dispatched).rejects.toThrow(/shutting down/);
+    await stopped;
+    expect(worker.isReady()).toBe(false);
+    await expect(worker.call('call_api', [])).rejects.toThrow(/shutting down/);
+  });
 
-  it(
-    'should handle Python errors gracefully',
-    async () => {
-      // Should succeed
-      const goodResult = (await errorWorker.call('call_api', ['good', {}, {}])) as Record<
-        string,
-        unknown
-      >;
-      expect(goodResult.output).toBe('Success: good');
-
-      // Should throw error
-      await expect(errorWorker.call('call_api', ['error', {}, {}])).rejects.toThrow(
-        'Intentional error',
-      );
-
-      // Worker should still be usable after error
-      const afterErrorResult = (await errorWorker.call('call_api', [
-        'still works',
-        {},
-        {},
-      ])) as Record<string, unknown>;
-      expect(afterErrorResult.output).toBe('Success: still works');
-    },
-    TEST_TIMEOUT,
-  );
-
-  it(
-    'should handle calling non-existent function gracefully',
-    async () => {
-      // Try to call a function that doesn't exist
-      // This should throw an error about the function not existing, not ENOENT
-      await expect(
-        nonexistentFunctionWorker.call('call_nonexistent_api', ['test', {}]),
-      ).rejects.toThrow(/has no attribute|AttributeError/);
-    },
-    TEST_TIMEOUT,
-  );
-
-  it(
-    'should provide helpful error message with function name suggestions',
-    async () => {
-      // User has 'get_embedding_api' but we're looking for 'call_embedding_api'
-      try {
-        await wrongNameWorker.call('call_embedding_api', ['test', {}]);
-        expect.fail('Should have thrown an error');
-      } catch (error: any) {
-        const errorMessage = error.message;
-
-        // Should include helpful information
-        expect(errorMessage).toContain("Function 'call_embedding_api' not found");
-        expect(errorMessage).toContain('Available functions in your module');
-        expect(errorMessage).toContain('get_embedding_api'); // Shows what they have
-        expect(errorMessage).toContain('Expected function names for promptfoo');
-        expect(errorMessage).toContain('call_api'); // Shows valid options
-        expect(errorMessage).toContain('call_embedding_api');
-        expect(errorMessage).toContain('call_classification_api');
-        expect(errorMessage).toContain('Did you mean to rename'); // Fuzzy match suggestion
-        expect(errorMessage).toContain('promptfoo.dev/docs/providers/python'); // Doc link
-
-        // Should NOT be generic ENOENT error
-        expect(errorMessage).not.toContain('ENOENT');
-        expect(errorMessage).not.toContain('no such file or directory');
-      }
-    },
-    TEST_TIMEOUT,
-  );
-
-  it(
-    'should support embeddings-only provider without call_api defined',
-    async () => {
-      // Call the embedding function directly
-      const result: any = await embeddingsOnlyWorker.call('call_embedding_api', [
-        'test prompt',
-        {},
-      ]);
-
-      // Should return valid embedding
-      expect(result).toHaveProperty('embedding');
-      expect(Array.isArray(result.embedding)).toBe(true);
-      expect(result.embedding.length).toBeGreaterThan(0);
-    },
-    TEST_TIMEOUT,
-  );
+  it('waits for a timed-out worker ignoring interrupts to die before shutdown resolves', async () => {
+    const worker = await start(
+      `import signal, os, time
+from pathlib import Path
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path(__file__).with_name("worker.pid").write_text(str(os.getpid()))
+def call_api():
+    time.sleep(60)
+`,
+      1000,
+    );
+    const pid = Number(readFileSync(path.join(directory, 'worker.pid'), 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    await expect(worker.call('call_api', [])).rejects.toThrow(/timed out/);
+    await worker.shutdown();
+    expect(() => process.kill(pid, 0)).toThrow();
+  });
 });

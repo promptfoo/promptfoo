@@ -1,663 +1,396 @@
-import React from 'react';
-
+import { ToastProvider } from '@app/contexts/ToastContext';
+import AddProviderDialog from '@app/pages/eval-creator/components/AddProviderDialog';
+import {
+  createTargetOverwriteSetItem,
+  mockLocalStorageQuotaExceeded,
+} from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
-import { act, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import ProviderConfigEditor from './ProviderConfigEditor';
+import { act, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { expect, it, vi } from 'vitest';
+import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
+import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
+import { renderTarget, savedConfig } from './testutils';
 
 import type { ProviderOptions } from '../../types';
 
-vi.mock('./HttpEndpointConfiguration', () => ({
-  default: () => <div data-testid="http-config" />,
-}));
-vi.mock('./WebSocketEndpointConfiguration', () => ({
-  default: () => <div data-testid="ws-config" />,
-}));
-vi.mock('./CustomTargetConfiguration', () => ({
-  default: () => <div data-testid="custom-config" />,
-}));
-vi.mock('./BrowserAutomationConfiguration', () => ({
-  default: () => <div data-testid="browser-config" />,
-}));
-vi.mock('./FoundationModelConfiguration', () => ({
-  default: ({
-    providerType,
-    updateCustomTarget,
-  }: {
-    providerType: string;
-    updateCustomTarget: (field: string, value: unknown) => void;
-  }) => (
-    <div data-testid="fm-config">
-      {providerType === 'bedrock' && (
-        <button
-          data-testid="switch-bedrock-invoke"
-          onClick={() => updateCustomTarget('id', 'bedrock:anthropic.claude-3-5-sonnet')}
-        >
-          Switch Bedrock InvokeModel
-        </button>
-      )}
-    </div>
-  ),
-}));
-vi.mock('./AgentFrameworkConfiguration', () => ({
-  default: () => <div data-testid="agent-config" />,
-}));
-vi.mock('./CommonConfigurationOptions', () => ({
-  default: ({ onValidationChange }: { onValidationChange?: (hasErrors: boolean) => void }) => {
-    React.useEffect(() => {
-      if (onValidationChange) {
-        onValidationChange(false);
-      }
-    }, [onValidationChange]);
-    return <div data-testid="common-config" />;
+const field = (name: string | RegExp) => screen.getByLabelText(name);
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const next = () => button('Next');
+const raw = () => screen.getByPlaceholderText(/^\{/);
+const saved = () => savedConfig().target;
+const validation = useRedTeamTargetConfigValidation.getState;
+const store = useRedTeamConfig.getState;
+const codex = 'openai:codex-security';
+const repository = '/repos/service';
+const scan = 'security-scan';
+const diff = 'security-diff-scan';
+const operation = () => field('Security operation');
+const paths = () => field('Scoped paths');
+const renderCodex = (config: ProviderOptions['config'], id = codex) =>
+  renderTarget('codex-security', { id, config });
+
+function load(type: string, target: ProviderOptions) {
+  act(() =>
+    useRedTeamConfig.setState({ config: { ...store().config, target }, providerType: type }),
+  );
+}
+
+it.each([
+  [{ reasoning_effort: 'extreme' }, /Unsupported Codex Security reasoning/],
+  [{ repository: '', working_dir: '/repos/legacy' }, /Repository path is required/],
+  [{ operation: diff }, /base Git reference or working tree target is required/],
+  [{ max_cost_usd: 0 }, /scan cost must be greater than 0/],
+  [
+    { operation: diff, working_tree: true, head_ref: 'feature' },
+    /Working-tree scans cannot specify/,
+  ],
+  [{ base_ref: 'main' }, /Git diff target options require the diff scan operation/],
+  [
+    { operation: diff, base_ref: 'main', paths: ['src/auth'] },
+    /Scoped repository paths cannot be combined/,
+  ],
+  [
+    { model_reasoning_effort: 'high', reasoning_effort: 'low' },
+    /Reasoning effort settings must match/,
+  ],
+] as const)('rejects imported scan settings %j before continuing', async (config, error) => {
+  const { user, onNext } = renderCodex({ operation: scan, repository, ...config });
+  await user.click(next());
+  expect(screen.getByText(error)).toBeVisible();
+  expect(next()).toBeDisabled();
+  expect(onNext).not.toHaveBeenCalled();
+});
+
+it('requires correcting unsupported imported operations, authentication and reasoning before saving', async () => {
+  const { user, replace, onNext } = renderCodex({
+    operation: 'fix-finding',
+    repository,
+    auth: 'oauth',
+    model_reasoning_effort: 'extreme',
+  });
+  await user.click(next());
+  expect(next()).toBeDisabled();
+  expect(onNext).not.toHaveBeenCalled();
+  expect(screen.getByText(/Unsupported Codex Security operation/)).toBeVisible();
+  expect(screen.getByText(/Unsupported Codex Security authentication/)).toBeVisible();
+  expect(screen.getByText(/Unsupported Codex Security reasoning/)).toBeVisible();
+  for (const [label, unsupported, choice] of [
+    ['Security operation', 'Unsupported security operation', 'deep-security-scan'],
+    ['Reasoning effort', 'Unsupported reasoning effort', 'max'],
+    ['Authentication', 'Unsupported authentication method', 'api-key'],
+  ]) {
+    expect(field(label)).toHaveValue('');
+    expect(screen.getByRole('option', { name: unsupported })).toBeDisabled();
+    await user.selectOptions(field(label), choice);
+  }
+  await replace(field('Model'), ' gpt-5.6-terra ');
+  await replace(field('Maximum cost (USD)'), '2');
+  await user.click(next());
+  expect(onNext).toHaveBeenCalled();
+  expect(saved()).toEqual({
+    id: codex + ':gpt-5.6-terra',
+    label: 'Target',
+    config: {
+      operation: 'deep-security-scan',
+      repository,
+      auth: 'api-key',
+      model_reasoning_effort: 'max',
+      max_cost_usd: 2,
+    },
+  });
+});
+
+it('loads legacy scan aliases and removes each one as its canonical field is edited', async () => {
+  const { user, replace, onNext } = renderCodex({
+    working_dir: '/repos/legacy',
+    model: 'gpt-5.6-sol',
+    reasoning_effort: 'low',
+  });
+  const path = field(/Repository path/);
+  expect(path).toHaveValue('/repos/legacy');
+  expect(field('Model')).toHaveValue('gpt-5.6-sol');
+  expect(field('Reasoning effort')).toHaveValue('low');
+  await user.click(next());
+  expect(onNext).toHaveBeenCalled();
+  await user.clear(path);
+  expect(saved().config.repository).toBe('');
+  expect(saved().config).not.toHaveProperty('working_dir');
+  expect(next()).toBeDisabled();
+  await replace(path, repository);
+  await user.selectOptions(field('Reasoning effort'), 'high');
+  await replace(field('Model'), '   ');
+  expect(field('Model')).toHaveValue('');
+  expect(saved()).toEqual({
+    id: codex,
+    label: 'Target',
+    config: { repository, model_reasoning_effort: 'high' },
+  });
+});
+
+it('removes incompatible paths, refs and findings as scan operations change', async () => {
+  const { user, replace } = renderCodex({ repository, paths: ['src/auth'], max_cost_usd: 1 });
+  await user.clear(field('Maximum cost (USD)'));
+  await user.selectOptions(operation(), diff);
+  expect(screen.queryByLabelText('Scoped paths')).toBeNull();
+  expect(saved().config).toEqual({ repository, operation: diff });
+  await replace(field('Base Git reference'), 'origin/main');
+  await replace(field('Head Git reference'), 'feature/auth');
+  expect(saved().config.head_ref).toBe('feature/auth');
+  const working = screen.getByRole('checkbox', { name: /working-tree changes/ });
+  await user.click(working);
+  expect(screen.queryByLabelText('Head Git reference')).toBeNull();
+  const config = { repository, operation: diff, base_ref: 'origin/main' };
+  expect(saved().config).toEqual({ ...config, working_tree: true });
+  await user.click(working);
+  expect(field('Head Git reference')).toHaveValue('');
+  expect(saved().config).toEqual(config);
+  await user.click(working);
+  await user.selectOptions(operation(), 'validation');
+  expect(saved().config).toEqual({ repository, operation: 'validation' });
+  expect(screen.queryByLabelText('Maximum cost (USD)')).toBeNull();
+  const finding = field('Finding file');
+  await replace(finding, '/tmp/finding.json');
+  expect(saved().config.finding_file).toBe('/tmp/finding.json');
+  await user.clear(finding);
+  expect(saved().config).not.toHaveProperty('finding_file');
+  await replace(finding, '/tmp/other.json');
+  await user.selectOptions(operation(), scan);
+  expect(saved().config).toEqual({ repository, operation: scan });
+});
+
+it('preserves an incomplete path separator across local model, repository and label edits', async () => {
+  const { user, replace } = renderCodex({ repository, paths: ['src/auth'] });
+  await user.type(paths(), ', ');
+  await replace(field(/Repository path/), '/repos/renamed');
+  await replace(field('Model'), 'gpt-5.6-sol');
+  act(() => store().updateConfig('target', { ...store().config.target, label: 'Renamed' }));
+  expect(paths()).toHaveValue('src/auth, ');
+  await user.type(paths(), 'src/api');
+  expect(saved()).toEqual({
+    label: 'Renamed',
+    id: codex + ':gpt-5.6-sol',
+    config: { repository: '/repos/renamed', paths: ['src/auth', 'src/api'] },
+  });
+  await replace(paths(), ' , , ');
+  expect(paths()).toHaveValue('');
+  expect(saved().config).not.toHaveProperty('paths');
+});
+
+it('refreshes an unfinished path draft for an external replacement with equal path contents', async () => {
+  const { user } = renderCodex({ repository, paths: ['src/auth'] });
+  await user.type(paths(), ', ');
+  expect(paths()).toHaveValue('src/auth, ');
+  const imported = {
+    id: codex,
+    label: 'Imported',
+    config: { repository: '/repos/second', paths: ['src/auth'], auth: 'chatgpt' },
+  };
+  load('codex-security', imported);
+  expect(paths()).toHaveValue('src/auth');
+  await user.type(paths(), ', tests');
+  expect(saved()).toEqual({
+    ...imported,
+    config: { ...imported.config, paths: ['src/auth', 'tests'] },
+  });
+  expect(imported.config.paths).toEqual(['src/auth']);
+  load('codex-security', { ...imported, config: { repository } });
+  expect(paths()).toHaveValue('');
+});
+
+const url = 'https://agent.example.test/a2a/v1';
+it.each([
+  ['a2a', { url: '{{ env.A2A_URL }}' }],
+  ['a2a', { agentCardUrl: 'https://{{ env.A2A_HOST }}/.well-known/agent-card.json' }],
+  ['a2a:{{ env.A2A_URL }}', {}],
+] as const)('accepts a templated A2A destination %s %j', async (id, config) => {
+  const { user, onNext } = renderTarget('a2a', { id, config });
+  await user.click(next());
+  expect(onNext).toHaveBeenCalled();
+  expect(saved()).toEqual({ id, config, label: 'Target' });
+});
+
+it.each([
+  ['a2a', 'a2a', {}, /valid A2A endpoint URL or Agent Card URL is required/],
+  ['a2a', 'a2a', { url: 'invalid', agentCardUrl: url }, /A2A endpoint URL must be a valid HTTP/],
+  ['a2a', 'a2a:' + url, { agentCardUrl: 'invalid' }, /A2A Agent Card URL must be a valid HTTP/],
+  ['a2a', 'a2a:ftp://bad.test', { url }, /A2A shorthand URL must be a valid HTTP/],
+  ['a2a', 'http', { url }, /A2A Provider ID must be/],
+  ['http', 'http', {}, /Valid URL is required/],
+  ['openai', '   ', {}, /Model ID is required/],
+  ['openinterpreter', 'other:model', {}, /Open Interpreter Provider ID must be/],
+  ['openinterpreter', '', {}, /Provider ID is required/],
+  ['go', '', {}, /Provider ID is required/],
+  ['bedrock-agent', '', {}, /Provider ID is required/],
+  ['claude-agent-sdk', '', {}, /Provider ID is required/],
+] as const)('blocks an invalid %s destination %j %j', async (type, id, config, error) => {
+  const { user, onNext } = renderTarget(type, { id, config });
+  await user.click(next());
+  expect(screen.getAllByText(error)[0]).toBeVisible();
+  expect(onNext).not.toHaveBeenCalled();
+});
+
+it('keeps the configure step blocked for an unnamed imported target', () => {
+  renderTarget('openai', { id: 'openai:gpt-6-sol', label: '', config: {} });
+  expect(next()).toBeDisabled();
+  expect(screen.getByRole('heading', { name: /Unnamed Target/ })).toBeVisible();
+});
+
+it('directs a saved GitHub Models target to the migration instructions', () => {
+  renderTarget('github', { id: 'github:openai/gpt-5', config: {} });
+  expect(screen.getByText(/GitHub retired GitHub Models/)).toBeVisible();
+  expect(screen.getByRole('link', { name: /GitHub Models documentation/ })).toHaveAttribute(
+    'href',
+    'https://www.promptfoo.dev/docs/providers/github',
+  );
+  expect(screen.queryByRole('link', { name: 'View the documentation' })).toBeNull();
+  expect(screen.queryByLabelText(/Model ID|Target ID/)).toBeNull();
+});
+
+const interpreter = 'openinterpreter';
+const stale = { id: interpreter, label: 'Target', config: { sandbox_mode: 'danger-full-access' } };
+const corrected = '{"sandbox_mode":"read-only"}';
+const malformed = '{"sandbox_mode":"read-only",}';
+const invalid = 'Invalid JSON configuration';
+const replacement = { id: 'openai:gpt-6-sol', label: 'Replacement', config: {} };
+
+it('blocks each malformed edit without attempting a full config write under storage pressure', async () => {
+  const { replace } = renderTarget(interpreter, stale);
+  const writes = mockLocalStorageQuotaExceeded('redTeamConfig');
+  await replace(raw(), '{');
+  await replace(raw(), malformed);
+  expect(writes).not.toHaveBeenCalledWith('redTeamConfig', expect.anything());
+  expect(saved()).toEqual(stale);
+  expect(validation().targetConfigError).toBe(invalid);
+  expect(validation().targetConfigDraft).toBe(malformed);
+  expect(next()).toBeDisabled();
+});
+
+it.each([
+  ['JSON correction', malformed, corrected],
+  ['provider replacement', malformed, malformed],
+  ['provider replacement without an earlier draft', null, '{}'],
+] as const)(
+  'keeps %s blocked if the durable target is overwritten',
+  async (action, initialDraft, expectedDraft) => {
+    const { replace } = renderTarget(interpreter, stale);
+    if (initialDraft) {
+      await replace(raw(), initialDraft);
+    }
+    const overwrite = createTargetOverwriteSetItem(Storage.prototype.setItem, stale);
+    const write = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(overwrite.implementation);
+    if (action === 'JSON correction') {
+      await replace(raw(), corrected);
+    } else {
+      load('openai', replacement);
+    }
+    write.mockRestore();
+    expect(overwrite.state.raced).toBe(true);
+    expect(saved()).toEqual(stale);
+    expect(validation().targetConfigError).toBe(invalid);
+    expect(validation().targetConfigDraft).toBe(expectedDraft);
+    expect(localStorage.getItem('redTeamTargetConfigValidation')).toMatch(/^invalid-json:/);
+    expect(next()).toBeDisabled();
   },
-}));
+);
 
-describe('ProviderConfigEditor', () => {
-  describe('validate method', () => {
-    it('should return true from validate() for a valid http provider', () => {
-      const mockSetProvider = vi.fn();
-      const mockSetError = vi.fn();
-      const mockOnValidate = vi.fn();
-      let validateFn: (() => boolean) | null = null;
-
-      const validHttpProvider: ProviderOptions = {
-        id: 'http',
-        config: {
-          url: 'https://api.example.com/chat',
-          body: {
-            messages: [{ role: 'user', content: '{{prompt}}' }],
-          },
-        },
-      };
-
-      renderWithProviders(
-        <ProviderConfigEditor
-          provider={validHttpProvider}
-          setProvider={mockSetProvider}
-          setError={mockSetError}
-          onValidate={mockOnValidate}
-          onValidationRequest={(validator) => {
-            validateFn = validator;
-          }}
-          providerType="http"
-        />,
-      );
-
-      const isValid = validateFn!();
-
-      expect(isValid).toBe(true);
-      expect(mockSetError).toHaveBeenCalledWith(null);
-      expect(mockOnValidate).toHaveBeenCalledWith(true);
-    });
-
-    it('should return false from validate() when provider ID contains only whitespace characters for foundation model providers', () => {
-      const mockSetProvider = vi.fn();
-      const mockSetError = vi.fn();
-      const mockOnValidate = vi.fn();
-      let validateFn: (() => boolean) | null = null;
-
-      const whitespaceProvider: ProviderOptions = {
-        id: '   ',
-        config: {},
-      };
-
-      renderWithProviders(
-        <ProviderConfigEditor
-          provider={whitespaceProvider}
-          setProvider={mockSetProvider}
-          setError={mockSetError}
-          onValidate={mockOnValidate}
-          onValidationRequest={(validator) => {
-            validateFn = validator;
-          }}
-          providerType="openai"
-        />,
-      );
-
-      const isValid = validateFn!();
-
-      expect(isValid).toBe(false);
-      expect(mockSetError).toHaveBeenCalledWith('Model ID is required');
-      expect(mockOnValidate).toHaveBeenCalledWith(false);
-    });
-
-    it("should return true from validate() for a valid 'go' custom provider with a non-empty provider ID when providerType is 'go'", () => {
-      const mockSetProvider = vi.fn();
-      const mockSetError = vi.fn();
-      const mockOnValidate = vi.fn();
-      let validateFn: (() => boolean) | null = null;
-
-      const validGoProvider: ProviderOptions = {
-        id: 'go-provider',
-        config: {},
-      };
-
-      renderWithProviders(
-        <ProviderConfigEditor
-          provider={validGoProvider}
-          setProvider={mockSetProvider}
-          setError={mockSetError}
-          onValidate={mockOnValidate}
-          onValidationRequest={(validator) => {
-            validateFn = validator;
-          }}
-          providerType="go"
-        />,
-      );
-
-      const isValid = validateFn!();
-
-      expect(isValid).toBe(true);
-      expect(mockSetError).toHaveBeenCalledWith(null);
-      expect(mockOnValidate).toHaveBeenCalledWith(true);
-    });
-
-    it("should return true from validate() for a valid agent framework provider (e.g., providerType is 'langchain', provider.id is 'file://path/to/agent.py')", () => {
-      const mockSetProvider = vi.fn();
-      const mockSetError = vi.fn();
-      const mockOnValidate = vi.fn();
-      let validateFn: (() => boolean) | null = null;
-
-      const validAgentProvider: ProviderOptions = {
-        id: 'file://path/to/agent.py',
-        config: {},
-      };
-
-      renderWithProviders(
-        <ProviderConfigEditor
-          provider={validAgentProvider}
-          setProvider={mockSetProvider}
-          setError={mockSetError}
-          onValidate={mockOnValidate}
-          onValidationRequest={(validator) => {
-            validateFn = validator;
-          }}
-          providerType="langchain"
-        />,
-      );
-
-      const isValid = validateFn!();
-
-      expect(isValid).toBe(true);
-      expect(mockSetError).toHaveBeenCalledWith(null);
-      expect(mockOnValidate).toHaveBeenCalledWith(true);
-    });
+it('clears stale raw JSON and its error when the mounted editor changes provider types', async () => {
+  const { replace, user, onNext } = renderTarget('http', {
+    id: 'http',
+    config: { url, body: '{{prompt}}' },
   });
-
-  it('should render without crashing when provider is an empty object', () => {
-    const mockSetProvider = vi.fn();
-    const mockSetError = vi.fn();
-    const mockOnValidate = vi.fn();
-
-    const emptyProvider: ProviderOptions = {
-      id: '',
-      config: {},
-    };
-
-    const { container } = renderWithProviders(
-      <ProviderConfigEditor
-        provider={emptyProvider}
-        setProvider={mockSetProvider}
-        setError={mockSetError}
-        onValidate={mockOnValidate}
-        providerType="custom"
-        validateAll={true}
-      />,
-    );
-
-    expect(container).toBeInTheDocument();
-    expect(mockSetError).toHaveBeenCalledWith('Provider ID is required');
-    expect(mockOnValidate).toHaveBeenCalledWith(false);
-  });
-
-  it('should call setError and onValidate when validateAll is true and the provider config is invalid', () => {
-    const mockSetProvider = vi.fn();
-    const mockSetError = vi.fn();
-    const mockOnValidate = vi.fn();
-
-    const invalidHttpProvider: ProviderOptions = {
-      id: 'http',
-      config: {
-        body: {
-          messages: [{ role: 'user', content: '{{prompt}}' }],
-        },
-      },
-    };
-
-    renderWithProviders(
-      <ProviderConfigEditor
-        provider={invalidHttpProvider}
-        setProvider={mockSetProvider}
-        setError={mockSetError}
-        onValidate={mockOnValidate}
-        validateAll={true}
-        providerType="http"
-      />,
-    );
-
-    expect(mockSetError).toHaveBeenCalledTimes(1);
-    expect(mockSetError).toHaveBeenCalledWith('Valid URL is required');
-    expect(mockOnValidate).toHaveBeenCalledTimes(1);
-    expect(mockOnValidate).toHaveBeenCalledWith(false);
-  });
-
-  it("should set error and render CustomTargetConfiguration when validateAll is true and a 'go' provider has an empty ID", () => {
-    const mockSetProvider = vi.fn();
-    const mockSetError = vi.fn();
-    const mockOnValidate = vi.fn();
-
-    const goProvider: ProviderOptions = {
-      id: '',
-      config: {},
-    };
-
-    const { getByTestId } = renderWithProviders(
-      <ProviderConfigEditor
-        provider={goProvider}
-        setProvider={mockSetProvider}
-        setError={mockSetError}
-        onValidate={mockOnValidate}
-        validateAll={true}
-        providerType="go"
-      />,
-    );
-
-    expect(mockSetError).toHaveBeenCalledTimes(1);
-    expect(mockSetError).toHaveBeenCalledWith('Provider ID is required');
-    expect(mockOnValidate).toHaveBeenCalledTimes(1);
-    expect(mockOnValidate).toHaveBeenCalledWith(false);
-    expect(getByTestId('custom-config')).toBeInTheDocument();
-  });
-
-  it('should update validation rules and rendered component when providerType changes', () => {
-    const mockSetProvider = vi.fn();
-    const mockSetError = vi.fn();
-    const mockOnValidate = vi.fn();
-    let validateFn: (() => boolean) | null = null;
-
-    const validGoProvider: ProviderOptions = {
-      id: 'go-provider',
-      config: {},
-    };
-
-    const { rerender } = renderWithProviders(
-      <ProviderConfigEditor
-        provider={validGoProvider}
-        setProvider={mockSetProvider}
-        setError={mockSetError}
-        onValidate={mockOnValidate}
-        onValidationRequest={(validator) => {
-          validateFn = validator;
-        }}
-        providerType="go"
-      />,
-    );
-
-    rerender(
-      <ProviderConfigEditor
-        provider={validGoProvider}
-        setProvider={mockSetProvider}
-        setError={mockSetError}
-        onValidate={mockOnValidate}
-        onValidationRequest={(validator) => {
-          validateFn = validator;
-        }}
-        providerType="custom"
-      />,
-    );
-
-    const isValid = validateFn!();
-
-    expect(isValid).toBe(true);
-    expect(mockSetError).toHaveBeenCalledWith(null);
-    expect(mockOnValidate).toHaveBeenCalledWith(true);
-  });
-
-  it('should update the rendered configuration component when providerType prop changes', async () => {
-    const mockSetProvider = vi.fn();
-    const mockSetError = vi.fn();
-    const mockOnValidate = vi.fn();
-
-    const initialProvider: ProviderOptions = {
-      id: 'initial',
-      config: {},
-    };
-
-    const TestComponent = () => {
-      const [providerType, setProviderType] = React.useState('custom');
-
-      return (
-        <>
-          <ProviderConfigEditor
-            provider={initialProvider}
-            setProvider={mockSetProvider}
-            setError={mockSetError}
-            onValidate={mockOnValidate}
-            providerType={providerType}
-          />
-          <button data-testid="change-provider-type" onClick={() => setProviderType('http')}>
-            Change Provider Type
-          </button>
-        </>
-      );
-    };
-
-    renderWithProviders(<TestComponent />);
-
-    expect(screen.getByTestId('custom-config')).toBeInTheDocument();
-
-    const changeProviderTypeButton = screen.getByTestId('change-provider-type');
-    act(() => {
-      changeProviderTypeButton.click();
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('http-config')).toBeInTheDocument();
-    });
-  });
-
-  it('should update validation rules and rendered component when switching from agent framework to non-agent provider type', async () => {
-    const mockSetProvider = vi.fn();
-    const mockSetError = vi.fn();
-    const mockOnValidate = vi.fn();
-    // Use vi.fn() to capture the validator - this works better with React Compiler
-    const captureValidator = vi.fn();
-
-    const initialProvider: ProviderOptions = {
-      id: 'file://path/to/agent.py',
-      config: {},
-    };
-
-    const TestComponent = () => {
-      const [providerType, setProviderType] = React.useState('langchain');
-      const [provider, setProvider] = React.useState(initialProvider);
-
-      return (
-        <>
-          <ProviderConfigEditor
-            provider={provider}
-            setProvider={setProvider}
-            setError={mockSetError}
-            onValidate={mockOnValidate}
-            onValidationRequest={captureValidator}
-            providerType={providerType}
-          />
-          <button data-testid="change-provider-type" onClick={() => setProviderType('http')}>
-            Change to HTTP Provider
-          </button>
-        </>
-      );
-    };
-
-    renderWithProviders(<TestComponent />);
-
-    expect(screen.getByTestId('agent-config')).toBeInTheDocument();
-
-    const changeProviderTypeButton = screen.getByTestId('change-provider-type');
-    act(() => {
-      changeProviderTypeButton.click();
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('http-config')).toBeInTheDocument();
-    });
-
-    const updatedProvider: ProviderOptions = {
-      id: 'http',
-      config: {
-        url: 'https://api.example.com/chat',
-        body: {
-          messages: [{ role: 'user', content: '{{prompt}}' }],
-        },
-      },
-    };
-
-    renderWithProviders(
-      <ProviderConfigEditor
-        provider={updatedProvider}
-        setProvider={mockSetProvider}
-        setError={mockSetError}
-        onValidate={mockOnValidate}
-        onValidationRequest={captureValidator}
-        providerType="http"
-      />,
-    );
-
-    // Get the validator from the mock's most recent call
-    const validateFn = captureValidator.mock.calls[captureValidator.mock.calls.length - 1][0];
-    const isValid = validateFn();
-
-    expect(isValid).toBe(true);
-    expect(mockSetError).toHaveBeenCalledWith(null);
-    expect(mockOnValidate).toHaveBeenCalledWith(true);
-  });
-
-  it('should render without crashing and apply default validation rules when providerType is undefined', () => {
-    const mockSetProvider = vi.fn();
-    const mockSetError = vi.fn();
-    const mockOnValidate = vi.fn();
-    let validateFn: (() => boolean) | null = null;
-
-    const emptyProvider: ProviderOptions = {
-      id: '',
-      config: {},
-    };
-
-    const { getByTestId } = renderWithProviders(
-      <ProviderConfigEditor
-        provider={emptyProvider}
-        setProvider={mockSetProvider}
-        setError={mockSetError}
-        onValidate={mockOnValidate}
-        onValidationRequest={(validator) => {
-          validateFn = validator;
-        }}
-        validateAll={true}
-      />,
-    );
-
-    expect(getByTestId('common-config')).toBeInTheDocument();
-
-    const isValid = validateFn!();
-    expect(isValid).toBe(true);
-    expect(mockSetError).toHaveBeenCalledWith(null);
-    expect(mockOnValidate).toHaveBeenCalledWith(true);
-  });
-
-  it('should render Bedrock with the foundation model configuration', () => {
-    const mockSetProvider = vi.fn();
-
-    renderWithProviders(
-      <ProviderConfigEditor
-        provider={{ id: 'bedrock:anthropic.claude-3-5-sonnet-20241022-v2:0', config: {} }}
-        setProvider={mockSetProvider}
-        providerType="bedrock"
-      />,
-    );
-
-    expect(screen.getByTestId('fm-config')).toBeInTheDocument();
-    expect(screen.queryByTestId('custom-config')).not.toBeInTheDocument();
-  });
-
-  it('should remove Bedrock MCP config when switching back to InvokeModel ids', () => {
-    const mockSetProvider = vi.fn();
-
-    renderWithProviders(
-      <ProviderConfigEditor
-        provider={{
-          id: 'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0',
-          config: {
-            mcp: {
-              enabled: true,
-              servers: [{ name: 'server-1', command: 'npx', args: ['mcp-server'] }],
-            },
-          },
-        }}
-        setProvider={mockSetProvider}
-        providerType="bedrock"
-      />,
-    );
-
-    act(() => {
-      screen.getByTestId('switch-bedrock-invoke').click();
-    });
-
-    expect(mockSetProvider).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'bedrock:anthropic.claude-3-5-sonnet',
-        config: {},
-      }),
-    );
-  });
-
-  it('should preserve Bedrock MCP config when provider is already using InvokeModel id format', () => {
-    const mockSetProvider = vi.fn();
-    const mcpConfig = {
-      enabled: true,
-      servers: [{ name: 'server-1', command: 'npx', args: ['mcp-server'] }],
-    };
-
-    renderWithProviders(
-      <ProviderConfigEditor
-        provider={{
-          id: 'bedrock:anthropic.claude-3-5-sonnet',
-          config: {
-            mcp: mcpConfig,
-          },
-        }}
-        setProvider={mockSetProvider}
-        providerType="bedrock"
-      />,
-    );
-
-    act(() => {
-      screen.getByTestId('switch-bedrock-invoke').click();
-    });
-
-    expect(mockSetProvider).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'bedrock:anthropic.claude-3-5-sonnet',
-        config: {
-          mcp: mcpConfig,
-        },
-      }),
-    );
-  });
-
-  describe('updateCustomTarget inputs handling', () => {
-    it('should render CommonConfigurationOptions with proper props', () => {
-      const mockSetProvider = vi.fn();
-
-      const httpProvider: ProviderOptions = {
-        id: 'http',
-        config: {
-          url: 'https://api.example.com',
-          body: { message: 'test' },
-        },
-      };
-
-      renderWithProviders(
-        <ProviderConfigEditor
-          provider={httpProvider}
-          setProvider={mockSetProvider}
-          providerType="http"
-        />,
-      );
-
-      // Verify CommonConfigurationOptions is rendered
-      expect(screen.getByTestId('common-config')).toBeInTheDocument();
-    });
-
-    it('should handle inputs field correctly when set to undefined (deletion)', () => {
-      // This tests the logic in updateCustomTarget for the inputs field
-      // We test the conditional logic directly since we can't easily test through mocks
-
-      // Test case 1: value is undefined -> should delete inputs field
-      const updatedTarget: any = { id: 'test', config: {}, inputs: { old: 'value' } };
-
-      delete updatedTarget.inputs;
-
-      expect(updatedTarget.inputs).toBeUndefined();
-      expect('inputs' in updatedTarget).toBe(false);
-    });
-
-    it('should handle inputs field correctly when set to an object', () => {
-      // Test case 2: value is an object -> should set inputs field
-      const updatedTarget = { id: 'test', config: {} } as any;
-      const value = { user_id: 'A user ID', role: 'A role' };
-
-      updatedTarget.inputs = value;
-
-      expect(updatedTarget.inputs).toEqual({ user_id: 'A user ID', role: 'A role' });
-    });
-
-    it('should clear body error when inputs with keys are provided', () => {
-      // Test the conditional logic: if Object.keys(value).length > 0, setBodyError(null)
-      const inputsValue = { user_id: 'A user ID', role: 'A role' };
-      const shouldClearError = Object.keys(inputsValue).length > 0;
-
-      expect(shouldClearError).toBe(true);
-      // When true, the code calls: setBodyError(null)
-    });
-
-    it('should not clear body error when inputs object is empty', () => {
-      // Test the conditional logic with empty object
-      const inputsValue = {};
-      const shouldClearError = Object.keys(inputsValue).length > 0;
-
-      expect(shouldClearError).toBe(false);
-      // When false, setBodyError(null) is not called
-    });
-
-    it('should validate body allowing multi-input mode without {{prompt}}', () => {
-      // Test the validation logic for body field when inputs are present
-      const updatedTarget = {
-        config: { body: { userId: '{{user_id}}' } },
-        inputs: { user_id: 'User ID' },
-      };
-
-      const bodyStr = JSON.stringify(updatedTarget.config.body);
-      const hasInputs = updatedTarget.inputs && Object.keys(updatedTarget.inputs).length > 0;
-
-      // Body validation: if (bodyStr.includes('{{prompt}}') || hasInputs)
-      const shouldClearBodyError = bodyStr.includes('{{prompt}}') || hasInputs;
-
-      expect(shouldClearBodyError).toBe(true);
-      // When true, setBodyError(null) is called
-    });
-
-    it('should validate raw request allowing multi-input mode without {{prompt}}', () => {
-      // Test the validation logic for request field when inputs are present
-      const updatedTarget = {
-        config: { request: 'POST /api\nUser-ID: {{user_id}}' },
-        inputs: { user_id: 'User ID' },
-      };
-
-      const request = updatedTarget.config.request;
-      const hasInputs = updatedTarget.inputs && Object.keys(updatedTarget.inputs).length > 0;
-
-      // Request validation: if (value && !value.includes('{{prompt}}') && !hasInputs)
-      const shouldSetError = request && !request.includes('{{prompt}}') && !hasInputs;
-
-      expect(shouldSetError).toBe(false);
-      // When false, no error is set (body error is cleared or remains null)
-    });
-
-    it('should require {{prompt}} in body when no inputs are present', () => {
-      // Test validation when inputs are NOT present
-      const updatedTarget = {
-        config: { body: { message: 'hello' } },
-        inputs: undefined,
-      };
-
-      const bodyStr = JSON.stringify(updatedTarget.config.body);
-      const hasInputs = updatedTarget.inputs && Object.keys(updatedTarget.inputs).length > 0;
-
-      const shouldClearBodyError = bodyStr.includes('{{prompt}}') || !!hasInputs;
-
-      expect(shouldClearBodyError).toBe(false);
-      // When false, body error should be set requiring {{prompt}}
-    });
-  });
+  load(interpreter, stale);
+  expect(JSON.parse((raw() as HTMLTextAreaElement).value)).toEqual(stale.config);
+  await replace(raw(), malformed);
+  expect(next()).toBeDisabled();
+  load('openai', replacement);
+  expect(field(/Model ID/)).toHaveValue(replacement.id);
+  expect(validation().targetConfigDraft).toBeNull();
+  expect(validation().targetConfigError).toBeNull();
+  await user.click(next());
+  expect(onNext).toHaveBeenCalled();
+});
+
+it('keeps an invalid eval-creator edit isolated from the red-team draft', async () => {
+  validation().replaceTargetConfigValidation(invalid, malformed);
+  const user = userEvent.setup();
+  const onSave = vi.fn();
+  renderWithProviders(
+    <ToastProvider>
+      <AddProviderDialog open initialProvider={stale} onClose={vi.fn()} onSave={onSave} />
+    </ToastProvider>,
+  );
+  const input = raw() as HTMLTextAreaElement;
+  expect(input.value).toContain('danger-full-access');
+  await user.clear(input);
+  await user.paste('[]');
+  expect(button('Save Changes')).toBeDisabled();
+  expect(validation().targetConfigError).toBe(invalid);
+  expect(validation().targetConfigDraft).toBe(malformed);
+  await user.clear(input);
+  await user.paste(corrected);
+  await user.click(button('Save Changes'));
+  expect(onSave).toHaveBeenCalledWith({ ...stale, config: { sandbox_mode: 'read-only' } });
+  expect(validation().targetConfigDraft).toBe(malformed);
+});
+
+it.each([
+  ['custom', 'custom'],
+  ['python', 'file://provider.py'],
+  ['sagemaker', 'sagemaker:my-endpoint'],
+  ['claude-agent-sdk', 'anthropic:claude-agent-sdk'],
+])('blocks invalid %s JSON and saves the corrected config', async (type, id) => {
+  const { replace, user, onNext } = renderTarget(type, { id, config: { retained: 'original' } });
+  expect(JSON.parse((raw() as HTMLTextAreaElement).value)).toEqual({ retained: 'original' });
+  await replace(raw(), '{');
+  expect(next()).toBeDisabled();
+  await replace(raw(), '{"new":"value"}');
+  await user.click(next());
+  expect(saved().config).toEqual({ new: 'value' });
+  expect(onNext).toHaveBeenCalled();
+});
+
+const rawRequest = 'POST /api HTTP/1.1\nHost: agent.example.test\n\n';
+it.each([
+  ['body', { url, body: '{"user":"{{prompt}}"}' }, '{"user":"{{variable}}"}'],
+  ['request', { request: rawRequest + '{{prompt}}' }, rawRequest + '{{variable}}'],
+] as const)(
+  'accepts a %s referencing a generated variable once the input is declared',
+  async (key, config, value) => {
+    const { user, replace, onNext } = renderTarget('http', { id: 'http', config });
+    const editor =
+      key === 'body'
+        ? screen.getByDisplayValue(config.body)
+        : screen.getByPlaceholderText(/Enter your HTTP request/);
+    await replace(editor, value);
+    await user.click(next());
+    expect(onNext).not.toHaveBeenCalled();
+    expect(next()).toBeDisabled();
+    await user.click(button(/Test Generation/));
+    await user.click(button('Add Variable'));
+    expect(next()).toBeEnabled();
+    await replace(editor, value + ' ');
+    await user.click(next());
+    expect(saved()).toMatchObject({ inputs: { variable: '' }, config: { [key]: value + ' ' } });
+    expect(onNext).toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ['bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0', 'bedrock:converse:'],
+  ['bedrock:runtime:chat:qwen.qwen3-coder-next', 'bedrock:runtime:chat:'],
+  ['bedrock:mantle:openai.gpt-oss-120b', 'bedrock:mantle:'],
+  ['bedrock:messages:us.anthropic.claude-fable-5-2', 'bedrock:messages:'],
+  ['bedrock:anthropic.claude-3-5-sonnet', 'bedrock:'],
+  ['bedrock:converse:openai.gpt-5.5', 'bedrock:responses:'],
+])('retains the imported MCP configuration when editing the model ID in %s', async (id, prefix) => {
+  const config = {
+    mcp: { enabled: true, servers: [{ name: 'server-1', command: 'npx', args: ['mcp-server'] }] },
+  };
+  const { replace } = renderTarget('bedrock', { id, config });
+  const replacement = 'anthropic.claude-3-5-sonnet';
+  await replace(field(/Model ID/), replacement);
+  expect(savedConfig().target).toEqual({ id: prefix + replacement, label: 'Target', config });
 });

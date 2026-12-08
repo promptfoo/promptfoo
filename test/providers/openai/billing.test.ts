@@ -1,447 +1,896 @@
 import { describe, expect, it } from 'vitest';
 import {
-  calculateObservableOpenAIToolCost,
   calculateOpenAIUsageCost,
-  extractOpenAIBillingUsage,
+  type OpenAIProcessingTier,
 } from '../../../src/providers/openai/billing';
 
-describe('OpenAI billing helpers', () => {
-  it('extracts multimodal usage details from responses payloads', () => {
+function catalogCost(
+  model: string,
+  usage: unknown,
+  options?: Parameters<typeof calculateOpenAIUsageCost>[3],
+) {
+  return calculateOpenAIUsageCost(model, {}, usage, options);
+}
+
+const mixedCache = {
+  input_tokens: 2000,
+  output_tokens: 1000,
+  input_tokens_details: { cached_tokens: 500, cache_write_tokens: 250 },
+};
+const chatUsage = {
+  prompt_tokens: 2000,
+  completion_tokens: 1000,
+  prompt_tokens_details: { cached_tokens: 500 },
+};
+const inputRate = { inputCost: 2 / 1e6 };
+const outputRate = { outputCost: 3 / 1e6 };
+const rates = { ...inputRate, ...outputRate };
+const flatRate = { cost: 2 / 1e6 };
+const native = 'https://api.openai.com/v1';
+const eu = 'https://eu.api.openai.com/v1';
+const us = 'https://us.api.openai.com/v1';
+const gateway = 'https://gateway.example/v1';
+
+// The short request has 200K regular, 60K read, 12K written and 1K output tokens.
+// One extra regular token moves the whole request to long-context prices.
+const short = {
+  input_tokens: 272_000,
+  input_tokens_details: { cached_tokens: 60_000, cache_write_tokens: 12_000 },
+  output_tokens: 1000,
+};
+const long = { ...short, input_tokens: 272_001 };
+
+describe('native trusted-access models', () => {
+  const blue = 'gpt-daybreak-blue-latest';
+  const red = 'gpt-daybreak-red-latest';
+  const options = { apiUrl: native };
+  it.each([
+    [blue, 0.02645],
+    [red, 0.09515625],
+    ['gpt-5.6-cyber', 0.09515625],
+  ] as const)(
+    'requires native standard processing and a complete token breakdown for %s',
+    (model, cost) => {
+      for (const serviceTier of [undefined, null, 'default', 'standard']) {
+        expect(catalogCost(model, mixedCache, { ...options, serviceTier })).toBeCloseTo(cost, 10);
+      }
+      for (const serviceTier of ['auto', 'batch', 'flex', 'priority', 'fast', 'future-tier']) {
+        expect(catalogCost(model, short, { ...options, serviceTier }), serviceTier).toBeUndefined();
+      }
+      for (const apiUrl of [
+        undefined,
+        eu,
+        us,
+        gateway,
+        'https://api.openai.com.example/v1',
+        'https://gateway.example/api.openai.com',
+      ]) {
+        expect(catalogCost(model, short, { apiUrl }), apiUrl).toBeUndefined();
+      }
+      const audio = {
+        ...mixedCache,
+        input_tokens_details: { ...mixedCache.input_tokens_details, audio_tokens: 10 },
+      };
+      for (const usage of [
+        undefined,
+        chatUsage,
+        audio,
+        { ...mixedCache, audio_input_tokens: 10 },
+      ]) {
+        expect(catalogCost(model, usage, options)).toBeUndefined();
+      }
+      expect(catalogCost(model, short, { ...options, regionalProcessing: true })).toBeUndefined();
+      expect(catalogCost(model, short, { ...options, cachedResponse: true })).toBe(0);
+    },
+  );
+
+  it.each([
+    ['gpt-5.6-cyber', 272000, 3.47015625],
+    ['gpt-rosalind-research', 2000, 0.03275],
+    ['gpt-rosalind-discovery', 2000, 0.03275],
+  ] as const)('prices %s with %s input tokens and reported writes', (model, input_tokens, cost) => {
+    expect(catalogCost(model, { ...mixedCache, input_tokens }, options)).toBeCloseTo(cost, 10);
+  });
+  it('allows zero input prices on native requests and complete overrides outside catalog scope', () => {
+    const freeInput = { inputCost: 0 };
+    const proxy = { apiUrl: gateway, serviceTier: 'flex' };
     expect(
-      extractOpenAIBillingUsage({
-        input_tokens: 220,
-        output_tokens: 460,
-        input_tokens_details: {
-          text_tokens: 20,
-          image_tokens: 194,
-          audio_tokens: 6,
-          cached_tokens: 12,
-        },
-        output_tokens_details: {
-          text_tokens: 180,
-          image_tokens: 272,
-          audio_tokens: 8,
-        },
-      }),
-    ).toEqual({
-      totalInputTokens: 220,
-      cachedInputTokens: 12,
-      cachedTextInputTokens: 0,
-      cachedAudioInputTokens: 0,
-      cachedImageInputTokens: 0,
-      textInputTokens: 20,
-      audioInputTokens: 6,
-      imageInputTokens: 194,
-      totalOutputTokens: 460,
-      textOutputTokens: 180,
-      audioOutputTokens: 8,
-      imageOutputTokens: 272,
-    });
+      calculateOpenAIUsageCost(red, freeInput, mixedCache, { ...options, serviceTier: 'standard' }),
+    ).toBeCloseTo(0.075, 10);
+    expect(calculateOpenAIUsageCost(red, freeInput, mixedCache, proxy)).toBeUndefined();
+    expect(calculateOpenAIUsageCost(red, rates, mixedCache, proxy)).toBeCloseTo(0.007, 10);
+    expect(calculateOpenAIUsageCost(blue, { cost: 0 }, mixedCache, proxy)).toBe(0);
   });
 
-  it('extracts multimodal usage details from realtime payloads', () => {
-    expect(
-      extractOpenAIBillingUsage({
-        input_tokens: 30,
-        output_tokens: 23,
-        input_token_details: {
-          text_tokens: 21,
-          audio_tokens: 9,
-          cached_tokens: 4,
-          cached_tokens_details: {
-            text_tokens: 3,
-            audio_tokens: 1,
-            image_tokens: 0,
-          },
-        },
-        output_token_details: {
-          text_tokens: 16,
-          audio_tokens: 7,
-        },
-      }),
-    ).toEqual({
-      totalInputTokens: 30,
-      cachedInputTokens: 4,
-      cachedTextInputTokens: 3,
-      cachedAudioInputTokens: 1,
-      cachedImageInputTokens: 0,
-      textInputTokens: 21,
-      audioInputTokens: 9,
-      imageInputTokens: 0,
-      totalOutputTokens: 23,
-      textOutputTokens: 16,
-      audioOutputTokens: 7,
-      imageOutputTokens: 0,
-    });
+  it('requires an exact alias and a known platform', () => {
+    for (const model of [`openai/${blue}`, `bedrock:${blue}`, `${red}-custom`]) {
+      expect(catalogCost(model, short, options), model).toBeUndefined();
+    }
   });
+});
 
-  it('applies provider-side cached-input discounts to standard text usage', () => {
-    const cost = calculateOpenAIUsageCost(
-      'gpt-5-mini',
-      {},
-      {
-        prompt_tokens: 1_000,
-        completion_tokens: 100,
-        prompt_tokens_details: { cached_tokens: 400 },
-      },
-      {},
-    );
+describe('cache-write model catalogs', () => {
+  const regionalImage = {
+    ...short,
+    input_tokens_details: {
+      ...short.input_tokens_details,
+      image_tokens: 600,
+      cached_tokens_details: { text_tokens: 59_600, image_tokens: 400 },
+    },
+  };
+  // USD totals from the rates in site/docs/providers/openai.md.
+  it.each([
+    ['gpt-6.1-sol', 0.4906, 0.443502, 1.774008],
+    ['gpt-6-astra', 2.486, 2.24751, 8.99004],
+    ['gpt-6-sol', 0.4972, 0.449502, 1.798008],
+    ['gpt-6-luna', 0.02486, 0.0224751, 0.0899004],
+    ['gpt-5.6', 0.9944, 0.899004, 3.596016],
+    ['gpt-5.6-sol', 0.9944, 0.899004, 3.596016],
+    ['gpt-5.6-terra', 0.4994, 0.451002, 1.804008],
+    ['gpt-5.6-luna', 0.04994, 0.0451002, 0.1804008],
+  ] as const)(
+    'bills %s at 272K with regional image input and above it on Flex and Priority',
+    (model, regional, flex, priority) => {
+      const missingWrites = { ...mixedCache, input_tokens_details: { cached_tokens: 500 } };
+      expect(catalogCost(model, missingWrites)).toBeUndefined();
+      expect(catalogCost(model, regionalImage, { apiUrl: eu })).toBeCloseTo(regional, 10);
+      expect(catalogCost(model, long, { serviceTier: 'flex' })).toBeCloseTo(flex, 10);
+      expect(catalogCost(model, long, { serviceTier: 'priority' })).toBeCloseTo(priority, 10);
+    },
+  );
 
-    expect(cost).toBeCloseTo((600 * 0.25 + 400 * 0.025 + 100 * 2) / 1e6, 10);
-  });
-
-  it('prices cached input for GPT-5.3 coding models', () => {
-    expect(
-      calculateOpenAIUsageCost(
-        'gpt-5.3-codex',
-        {},
-        {
-          prompt_tokens: 2_000,
-          completion_tokens: 1_000,
-          prompt_tokens_details: { cached_tokens: 500 },
-        },
-      ),
-    ).toBeCloseTo((1_500 * 1.75 + 500 * 0.175 + 1_000 * 14) / 1e6, 10);
-
-    expect(
-      calculateOpenAIUsageCost(
-        'gpt-5.3-codex-spark',
-        {},
-        {
-          prompt_tokens: 2_000,
-          completion_tokens: 1_000,
-          prompt_tokens_details: { cached_tokens: 500 },
-        },
-      ),
-    ).toBeCloseTo((1_500 * 0.5 + 500 * 0.05 + 1_000 * 4) / 1e6, 10);
-  });
-
-  it('uses returned service tiers when pricing flex and priority work', () => {
-    const usage = {
-      input_tokens: 1_000,
-      output_tokens: 100,
-      input_tokens_details: { cached_tokens: 400 },
+  it('bills fast across the context boundary and discounts long-context writes in batch processing', () => {
+    const large = {
+      input_tokens: 300_000,
+      output_tokens: 1000,
+      input_tokens_details: { cached_tokens: 100_000, cache_write_tokens: 50_000 },
     };
+    for (const [model, discounted, longDiscounted, fast, longFast] of [
+      ['gpt-5.6-terra', 0.227, 0.451002, 0.908, 1.816],
+      ['gpt-5.6-luna', 0.0227, 0.0451002, 0.0908, 0.1816],
+    ] as const) {
+      for (const serviceTier of ['batch', 'flex']) {
+        expect(catalogCost(model, short, { serviceTier })).toBeCloseTo(discounted, 10);
+        expect(catalogCost(model, long, { serviceTier })).toBeCloseTo(longDiscounted, 10);
+      }
+      for (const serviceTier of ['fast', 'priority']) {
+        expect(catalogCost(model, short, { serviceTier })).toBeCloseTo(fast, 10);
+        expect(catalogCost(model, large, { serviceTier })).toBeCloseTo(longFast, 10);
+      }
+    }
+  });
 
-    expect(calculateOpenAIUsageCost('gpt-5-mini', {}, usage, { serviceTier: 'flex' })).toBeCloseTo(
-      (600 * 0.125 + 400 * 0.0125 + 100 * 1) / 1e6,
+  it('distinguishes missing cache writes from a top-level zero or a custom input price', () => {
+    expect(catalogCost('gpt-5.6', chatUsage)).toBeUndefined();
+    expect(calculateOpenAIUsageCost('gpt-5.6', inputRate, chatUsage)).toBeCloseTo(0.024, 10);
+    expect(catalogCost('gpt-5.6-terra', { ...chatUsage, cache_write_input_tokens: 0 })).toBeCloseTo(
+      0.0151,
+      10,
+    );
+  });
+
+  it('requires an exact published GPT-6 ID even when cache-write counts are available', () => {
+    for (const variant of ['gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-6.1-sol']) {
+      expect(catalogCost(`${variant}-unpublished`, short), variant).toBeUndefined();
+    }
+  });
+});
+
+describe('Ultrafast', () => {
+  const options = { serviceTier: 'ultrafast' };
+  const astra = 'gpt-6-astra';
+  it('prices both contexts at six times the standard Astra rates', () => {
+    expect(catalogCost(astra, short, options)).toBeCloseTo(13.56, 10);
+    expect(catalogCost(astra, long, options)).toBeCloseTo(26.97012, 10);
+    expect(calculateOpenAIUsageCost(astra, inputRate, chatUsage, options)).toBeCloseTo(0.304, 10);
+    expect(catalogCost(astra, chatUsage, { ...options, cachedResponse: true })).toBe(0);
+  });
+
+  it('requires explicit prices for models without published Ultrafast rates', () => {
+    for (const model of [
+      'gpt-5.6-sol',
+      'gpt-6.1-terra',
+      'gpt-6-sol',
+      'gpt-6-luna',
+      'gpt-4o',
+      'gpt-image-1',
+    ]) {
+      expect(catalogCost(model, mixedCache, options), model).toBeUndefined();
+    }
+    expect(calculateOpenAIUsageCost('gpt-6-luna', inputRate, mixedCache, options)).toBeUndefined();
+    expect(calculateOpenAIUsageCost('gpt-5.6-sol', rates, mixedCache, options)).toBeCloseTo(
+      0.007,
+      10,
+    );
+  });
+});
+
+describe('regional pricing', () => {
+  it('bills GPT-5.6 on the FedRAMP endpoint at its regional rate', () => {
+    expect(
+      catalogCost('gpt-5.6', mixedCache, {
+        apiUrl: 'https://gov.api.openai.com/v1',
+      }),
+    ).toBeCloseTo(0.029095, 10);
+  });
+  it.each([
+    ['gpt-5.2', 0.0167125],
+    ['gpt-5.4', 0.0207625],
+    ['gpt-5.4-2026-03-05', 0.0207625],
+    ['gpt-5.4-mini', 0.00622875],
+    ['gpt-5.4-mini-2026-03-17', 0.00622875],
+    ['gpt-5.4-nano', 0.001716],
+    ['gpt-5.4-nano-2026-03-17', 0.001716],
+    ['gpt-5.4-pro', 0.264],
+    ['gpt-5.4-pro-2026-03-05', 0.264],
+    ['gpt-5.5', 0.041525],
+    ['gpt-5.5-2026-04-23', 0.041525],
+    ['gpt-5.5-pro', 0.264],
+    ['gpt-5.5-pro-2026-04-23', 0.264],
+  ] as const)('prices %s with the regional uplift starting at GPT-5.4', (model, cost) => {
+    expect(
+      calculateOpenAIUsageCost(model, { apiHost: 'eu.api.openai.com' }, chatUsage),
+    ).toBeCloseTo(cost, 10);
+  });
+
+  it('uplifts catalog rates on regional hosts and preserves explicit rates', () => {
+    expect(
+      calculateOpenAIUsageCost(
+        'gpt-6-sol',
+        { apiBaseUrl: us },
+        { ...chatUsage, prompt_tokens_details: { cached_tokens: 500, cache_write_tokens: 250 } },
+      ),
+    ).toBeCloseTo(0.0145475, 10);
+    expect(catalogCost('gpt-6-luna', mixedCache, { apiUrl: eu })).toBeCloseTo(0.000727375, 10);
+    expect(catalogCost('gpt-6.1-sol', mixedCache, { apiUrl: us })).toBeCloseTo(0.0144925, 10);
+    expect(
+      calculateOpenAIUsageCost('gpt-6.1-sol', inputRate, mixedCache, { apiUrl: eu }),
+    ).toBeCloseTo(0.015, 10);
+    expect(
+      calculateOpenAIUsageCost('gpt-5.6', { apiHost: 'au.api.openai.com' }, mixedCache),
+    ).toBeCloseTo(0.02645, 10);
+    expect(
+      calculateOpenAIUsageCost('gpt-5.6', { apiHost: 'proxy.api.openai.com' }, mixedCache),
+    ).toBeCloseTo(0.02645, 10);
+  });
+
+  const bedrock = { provider: 'bedrock' };
+  it('fills in partial Bedrock rates only for models with a known price', () => {
+    expect(calculateOpenAIUsageCost('gpt-6-sol', inputRate, mixedCache, bedrock)).toBeCloseTo(
+      0.014,
       10,
     );
     expect(
-      calculateOpenAIUsageCost('gpt-5-mini', {}, usage, { serviceTier: 'priority' }),
-    ).toBeCloseTo((600 * 0.45 + 400 * 0.045 + 100 * 3.6) / 1e6, 10);
-  });
-
-  it('uses current long-context flex rates for supported pro models', () => {
-    expect(
-      calculateOpenAIUsageCost(
-        'gpt-5.5-pro',
-        {},
-        {
-          input_tokens: 300_000,
-          output_tokens: 1_000,
-        },
-        { serviceTier: 'flex' },
-      ),
-    ).toBeCloseTo((300_000 * 30 + 1_000 * 135) / 1e6, 10);
-  });
-
-  it('does not invent flex pricing for unsupported models', () => {
-    expect(
-      calculateOpenAIUsageCost(
-        'gpt-4.1',
-        {},
-        {
-          input_tokens: 1_000,
-          output_tokens: 100,
-        },
-        { serviceTier: 'flex' },
-      ),
+      calculateOpenAIUsageCost('gpt-6.1-sol-unpublished', inputRate, mixedCache, bedrock),
     ).toBeUndefined();
+    expect(calculateOpenAIUsageCost('gpt-6.1-sol', rates, mixedCache, bedrock)).toBeCloseTo(
+      0.007,
+      10,
+    );
   });
 
-  it('applies the Batch API discount to standard rates', () => {
+  const region = 'us-gov-east-1';
+  const gov = { apiUrl: 'https://bedrock-mantle.us-gov-west-1.api.aws/v1' };
+  const terra = 'gpt-5.6-terra';
+  it('prices the full ledger at GovCloud Mantle rates on either side of the threshold', () => {
+    expect(catalogCost('bedrock:gpt-5.6-terra', short, gov)).toBeCloseTo(0.6129, 10);
+    expect(
+      calculateOpenAIUsageCost('bedrock:gpt-5.6-terra', { apiBaseUrl: gov.apiUrl }, long),
+    ).toBeCloseTo(1.2177054, 10);
+    expect(catalogCost('gpt-5.6-luna', long, gov)).toBeCloseTo(0.12177054, 10);
+    expect(calculateOpenAIUsageCost(terra, inputRate, mixedCache, gov)).toBeCloseTo(0.0202, 10);
+  });
+
+  it('uses the configured or resolved region without a recognized endpoint', () => {
+    const proxy = { ...bedrock, apiUrl: gateway, regionalProcessing: true };
+    expect(
+      calculateOpenAIUsageCost(terra, { region }, short, { ...bedrock, regionalProcessing: true }),
+    ).toBeCloseTo(0.6129, 10);
+    expect(
+      calculateOpenAIUsageCost(terra, { region: 'us-east-1' }, short, { ...proxy, region }),
+    ).toBeCloseTo(0.6129, 10);
+  });
+
+  it('prefers a recognized endpoint to a configured GovCloud region', () => {
+    expect(
+      calculateOpenAIUsageCost(terra, { region }, mixedCache, {
+        ...bedrock,
+        apiUrl: 'https://bedrock-mantle.us-east-1.api.aws/openai/v1',
+        regionalProcessing: true,
+      }),
+    ).toBeCloseTo(0.0167475, 10);
+    for (const host of [
+      'bedrock-runtime.us-gov-east-1.amazonaws.com',
+      'bedrock-runtime.us-gov-west-1.api.aws',
+      'bedrock-runtime-fips.us-gov-east-1.amazonaws.com',
+    ]) {
+      expect(
+        calculateOpenAIUsageCost(terra, { region }, mixedCache, {
+          ...bedrock,
+          apiUrl: `https://${host}/openai/v1`,
+          regionalProcessing: true,
+        }),
+        host,
+      ).toBeUndefined();
+    }
+  });
+});
+
+describe('Azure pricing', () => {
+  const azure = { provider: 'azure' };
+  const model = 'gpt-6-sol';
+  const cloudflare = 'https://gateway.ai.cloudflare.com/v1/account/gateway';
+  it('requires explicit rates for all used directions on Azure', () => {
+    expect(calculateOpenAIUsageCost(model, inputRate, mixedCache, azure)).toBeUndefined();
+    expect(calculateOpenAIUsageCost('gpt-6.1-sol', outputRate, mixedCache, azure)).toBeUndefined();
+    expect(catalogCost('gpt-6-luna', mixedCache, { provider: 'azure-openai' })).toBeUndefined();
+    expect(
+      calculateOpenAIUsageCost(model, inputRate, { input_tokens: 1000, output_tokens: 0 }, azure),
+    ).toBeCloseTo(0.002, 10);
+    expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, azure)).toBeCloseTo(0.006, 10);
+    expect(calculateOpenAIUsageCost('gpt-6.1-sol', rates, mixedCache, azure)).toBeCloseTo(
+      0.007,
+      10,
+    );
+    expect(
+      calculateOpenAIUsageCost(model, rates, mixedCache, { ...azure, cachedResponse: true }),
+    ).toBe(0);
+  });
+
+  it('recognizes Azure hosts and Cloudflare routes', () => {
+    for (const apiHost of ['example.openai.azure.com', 'example.services.ai.azure.com']) {
+      expect(calculateOpenAIUsageCost(model, { apiHost }, mixedCache), apiHost).toBeUndefined();
+    }
+    expect(
+      catalogCost(model, mixedCache, {
+        apiUrl: `${cloudflare}/azure-openai/resource/deployment`,
+      }),
+    ).toBeUndefined();
+    for (const apiUrl of [
+      'https://example.openai.azure.com.invalid/openai/v1',
+      'https://example.services.ai.azure.com.invalid/openai/v1',
+      `${cloudflare}/openai`,
+      'https://gateway.ai.cloudflare.com.invalid/v1/account/gateway/azure-openai/resource/deployment',
+    ]) {
+      expect(catalogCost(model, mixedCache, { apiUrl }), apiUrl).toBeCloseTo(0.013225, 10);
+    }
+  });
+});
+
+describe('text and embedding pricing', () => {
+  it.each([
+    ['chat-latest', 0.03775],
+    ['gpt-5.3-codex', 0.0167125],
+  ] as const)('bills cached input for %s at a discount', (model, cost) => {
+    expect(catalogCost(model, chatUsage)).toBeCloseTo(cost, 10);
+  });
+
+  it('keeps Codex-only Spark and unsupported Flex pricing unknown', () => {
+    expect(catalogCost('gpt-5.3-codex-spark', chatUsage)).toBeUndefined();
+    expect(catalogCost('gpt-4.1', chatUsage, { serviceTier: 'flex' })).toBeUndefined();
+  });
+
+  it('prices GPT-5 mini cache reads at each published tier', () => {
+    const model = 'gpt-5-mini';
+    const legacyTier: OpenAIProcessingTier = 'priority';
+    expect(catalogCost(model, chatUsage)).toBeCloseTo(0.0023875, 10);
+    expect(catalogCost(model, chatUsage, { serviceTier: 'flex' })).toBeCloseTo(0.00119375, 10);
+    expect(catalogCost(model, chatUsage, { serviceTier: legacyTier })).toBeCloseTo(0.0042975, 10);
+  });
+
+  it('requires custom rates above 272K for GPT-5.5 Pro Batch and Flex', () => {
+    const batch = { serviceTier: 'batch' };
+    const flex = { serviceTier: 'flex' };
+    const model = 'gpt-5.5-pro';
+    expect(catalogCost(model, short, batch)).toBeCloseTo(4.17, 10);
+    expect(catalogCost(model, long, batch)).toBeUndefined();
+    expect(catalogCost('gpt-5.5-pro-2026-04-23', long, flex)).toBeUndefined();
+    expect(calculateOpenAIUsageCost(model, flatRate, long, batch)).toBeCloseTo(0.546002, 10);
+    expect(calculateOpenAIUsageCost(model, rates, long, flex)).toBeCloseTo(0.547002, 10);
+  });
+
+  it('prices embedding prompt tokens with a batch discount', () => {
+    const model = 'text-embedding-3-large';
+    const usage = { prompt_tokens: 1000, total_tokens: 1000 };
+    expect(catalogCost(model, usage)).toBeCloseTo(0.00013, 12);
+    expect(catalogCost(model, usage, { serviceTier: 'batch' })).toBeCloseTo(0.000065, 12);
+  });
+});
+
+const mixedAudio = {
+  prompt_tokens: 30,
+  completion_tokens: 23,
+  prompt_tokens_details: { text_tokens: 21, audio_tokens: 9, cached_tokens: 5 },
+  completion_tokens_details: { text_tokens: 16, audio_tokens: 7 },
+};
+
+describe('custom pricing', () => {
+  const model = 'third-party/gpt-4o';
+  const audioRates = { audioInputCost: 11 / 1e6, audioOutputCost: 19 / 1e6 };
+  it('applies explicit rates without tier or cache discounts on an unknown gateway', () => {
+    expect(
+      calculateOpenAIUsageCost(model, rates, mixedCache, { serviceTier: 'batch' }),
+    ).toBeCloseTo(0.007, 10);
+    expect(
+      calculateOpenAIUsageCost(model, flatRate, mixedCache, { serviceTier: 'flex' }),
+    ).toBeCloseTo(0.006, 10);
+    expect(
+      calculateOpenAIUsageCost(model, { ...flatRate, inputCost: 0, ...outputRate }, mixedCache, {
+        serviceTier: 'priority',
+      }),
+    ).toBeCloseTo(0.003, 10);
+  });
+
+  it('requires a text rate only for used directions', () => {
+    expect(calculateOpenAIUsageCost(model, inputRate, mixedCache)).toBeUndefined();
+    expect(calculateOpenAIUsageCost(model, outputRate, mixedCache)).toBeUndefined();
+    expect(calculateOpenAIUsageCost(model, inputRate, { prompt_tokens: 2000 })).toBeCloseTo(
+      0.004,
+      10,
+    );
+    expect(calculateOpenAIUsageCost(model, outputRate, { output_tokens: 1000 })).toBeCloseTo(
+      0.003,
+      10,
+    );
+  });
+
+  it('reports zero for priced local replays and leaves unpriced replays unknown', () => {
+    const replay = { cachedResponse: true };
+    expect(catalogCost(model, mixedCache, replay)).toBeUndefined();
+    expect(calculateOpenAIUsageCost(model, { ...rates, ...audioRates }, mixedAudio, replay)).toBe(
+      0,
+    );
+    expect(calculateOpenAIUsageCost(model, inputRate, { prompt_tokens: 2000 }, replay)).toBe(0);
+  });
+
+  it('uses custom audio alongside explicit or catalog text rates', () => {
+    expect(calculateOpenAIUsageCost(model, { ...rates, ...audioRates }, mixedAudio)).toBeCloseTo(
+      0.000322,
+      12,
+    );
+    expect(calculateOpenAIUsageCost('gpt-4o', audioRates, mixedAudio)).toBeCloseTo(0.00043825, 12);
+    expect(calculateOpenAIUsageCost(model, { cost: 0, audioCost: 0 }, mixedAudio)).toBe(0);
+    expect(calculateOpenAIUsageCost(model, audioRates, mixedAudio)).toBeUndefined();
+    expect(calculateOpenAIUsageCost(model, rates, mixedAudio)).toBeUndefined();
+  });
+
+  it('allows shared and directional rates for audio-only usage', () => {
     const usage = {
-      input_tokens: 1_000,
-      output_tokens: 100,
-      input_tokens_details: { cached_tokens: 400 },
+      input_tokens: 9,
+      output_tokens: 7,
+      input_tokens_details: { audio_tokens: 9 },
+      output_tokens_details: { audio_tokens: 7 },
     };
-
-    expect(calculateOpenAIUsageCost('gpt-5-mini', {}, usage, { serviceTier: 'batch' })).toBeCloseTo(
-      (600 * 0.125 + 400 * 0.0125 + 100 * 1) / 1e6,
-      10,
-    );
+    const audioCost = 20 / 1e6;
+    expect(calculateOpenAIUsageCost(model, { audioCost }, usage)).toBeCloseTo(0.00032, 10);
     expect(
       calculateOpenAIUsageCost(
-        'text-embedding-3-large',
-        {},
-        { prompt_tokens: 10, total_tokens: 10 },
-        { serviceTier: 'batch' },
+        model,
+        { audioCost, audioInputCost: 0, audioOutputCost: 30 / 1e6 },
+        usage,
       ),
-    ).toBeCloseTo((10 * 0.065) / 1e6, 12);
+    ).toBeCloseTo(0.00021, 10);
   });
 
-  it('keeps cached responses for unknown models unpriced', () => {
-    expect(
-      calculateOpenAIUsageCost(
-        'third-party/model',
-        {},
+  it.each(['prompt_tokens_details', 'completion_tokens_details'])(
+    'leaves unknown image rates unpriced for %s',
+    (field) => {
+      expect(
+        calculateOpenAIUsageCost(model, rates, { ...chatUsage, [field]: { image_tokens: 10 } }),
+      ).toBeUndefined();
+    },
+  );
+});
+
+describe('multimodal catalogs', () => {
+  it('prices mixed text and audio in Chat usage', () => {
+    expect(catalogCost('gpt-4o-mini-audio-preview', mixedAudio)).toBeCloseTo(0.00024275, 10);
+  });
+
+  const imageUsage = {
+    input_tokens: 222,
+    output_tokens: 453,
+    input_tokens_details: { text_tokens: 28, image_tokens: 194 },
+  };
+  it.each(['gpt-image-1.5', 'chatgpt-image-latest'])(
+    'prices %s from the output breakdown',
+    (model) => {
+      const usage = {
+        ...imageUsage,
+        output_tokens_details: { text_tokens: 181, image_tokens: 272 },
+      };
+      expect(catalogCost(model, usage)).toBeCloseTo(0.012206, 10);
+    },
+  );
+
+  it('requires an output breakdown for GPT Image 1.5', () => {
+    expect(catalogCost('gpt-image-1.5', imageUsage)).toBeUndefined();
+  });
+});
+
+describe('Bedrock OpenAI model card rates', () => {
+  it.each([
+    ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-2', 'default', 1.217095, 2.4231988],
+    ['gpt-6.2-astra', 'us-east-1', 'default', 2.43397, 4.8459576],
+    ['gpt-6.2-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
+    ['gpt-6.1-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
+    ['gpt-6.1-sol', 'us-east-1', 'ultrafast', 3.650955, 7.2689364],
+    ['gpt-6-astra', 'us-west-2', 'default', 3.0427375, 6.057997],
+    ['gpt-6-astra', 'us-east-1', 'ultrafast', 18.256425, 36.347982],
+  ] as const)(
+    'prices %s on Mantle in %s (%s)',
+    (model, region, serviceTier, standard, longContext) => {
+      const usage = mixedCache;
+      const options = {
+        apiUrl: `https://bedrock-mantle.${region}.api.aws/openai/v1`,
+        serviceTier,
+      };
+      for (const [tokens, expected] of [
+        [272_000, standard],
+        [272_001, longContext],
+      ]) {
+        expect(catalogCost(model, { ...usage, input_tokens: tokens }, options)).toBeCloseTo(
+          expected,
+          10,
+        );
+      }
+      expect(catalogCost(model, usage, { ...options, serviceTier: 'flex' })).toBeUndefined();
+    },
+  );
+  it.each([
+    ['gpt-6.2-sol', 'us-east-1', 'ultrafast'],
+    ['gpt-6.2-astra', 'us-gov-west-1', 'default'],
+    ['gpt-6.2-astra', 'cn-north-1', 'default'],
+    ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-1', 'default'],
+    ['gpt-6.1-sol', 'us-east-2', 'default'],
+    ['gpt-6-astra', 'us-west-2', 'ultrafast'],
+  ])('leaves unsupported %s %s %s rates unknown', (model, region, serviceTier) => {
+    const options = { provider: 'bedrock', region, serviceTier };
+    expect(catalogCost(model, mixedCache, options)).toBeUndefined();
+    expect(calculateOpenAIUsageCost(model, { cost: 0 }, mixedCache, options)).toBe(0);
+  });
+  it('prices Bedrock GPT-6.2 Astra Ultrafast using the creation time of the response', () => {
+    const usage = mixedCache;
+    const options = { apiUrl: 'https://bedrock-mantle.us-east-1.api.aws/openai/v1' };
+    const standard = 0.05797;
+    const listPriceStart = Date.parse('2027-03-01T08:00:00Z') / 1000;
+    for (const [createdAt, multiplier] of [
+      [listPriceStart - 1, 3],
+      [listPriceStart, 6],
+    ]) {
+      expect(
+        catalogCost('gpt-6.2-astra', usage, {
+          ...options,
+          serviceTier: 'ultrafast',
+          createdAt,
+        }),
+      ).toBeCloseTo(standard * multiplier, 10);
+    }
+  });
+
+  it('leaves Bedrock GPT-6.2 unpriced when cache writes are missing or use an unpriced lifetime', () => {
+    const options = { apiUrl: 'https://bedrock-mantle.us-east-1.api.aws/openai/v1' };
+    for (const details of [
+      { cached_tokens: 500 },
+      {
+        cached_tokens: 500,
+        cache_write_tokens: 250,
+        cache_write_tokens_details: { ttl_12h_tokens: 250 },
+      },
+    ]) {
+      const usage = { input_tokens: 2000, output_tokens: 1000, input_tokens_details: details };
+      expect(catalogCost('gpt-6.2-sol', usage, options)).toBeUndefined();
+      expect(
+        calculateOpenAIUsageCost('gpt-6.2-sol', { inputCost: 3 / 1e6 }, usage, options),
+      ).toBeCloseTo(0.017, 10);
+    }
+  });
+
+  it('prices GPT-5.4 short-context input in GovCloud West including cache reads', () => {
+    const options = { apiUrl: 'https://bedrock-mantle.us-gov-west-1.api.aws/openai/v1' };
+    const usage = {
+      input_tokens: 272_000,
+      input_tokens_details: { cached_tokens: 500 },
+      output_tokens: 1000,
+    };
+    expect(catalogCost('gpt-5.4', usage, options)).toBeCloseTo(0.93673125, 10);
+    expect(catalogCost('gpt-5.4', { ...usage, input_tokens: 272_001 }, options)).toBeUndefined();
+  });
+  it.each([
+    ['gpt-6.2-astra', 'global', 'default', 0.0527],
+    ['gpt-6.2-astra', 'us', 'default', 0.05797],
+    ['gpt-6.2-sol', 'global', 'default', 0.013175],
+    ['gpt-6.2-sol', 'us', 'default', 0.0144925],
+    ['gpt-6.1-sol', 'us', 'default', 0.0144925],
+    ['gpt-6.1-sol', 'global', 'default', 0.013175],
+    ['gpt-6-astra', 'us', 'ultrafast', 0.436425],
+    ['gpt-6-astra', 'global', 'ultrafast', 0.39675],
+  ] as const)(
+    'prices %s Runtime %s profile, %s tier',
+    (model, bedrockProfile, serviceTier, cost) => {
+      expect(
+        catalogCost(model, mixedCache, {
+          apiUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
+          bedrockProfile,
+          serviceTier,
+        }),
+      ).toBeCloseTo(cost, 10);
+    },
+  );
+});
+
+describe('Bedrock GPT-5.6 Cyber', () => {
+  const model = 'bedrock:gpt-5.6-cyber';
+  const usage = mixedCache;
+  const govCloudUrl = 'https://bedrock-mantle.us-gov-east-1.api.aws/openai/v1';
+
+  it.each([
+    ['us-east-2', 3.817171875, 0.11, 0.0825],
+    ['us-gov-east-1', 4.6847109375, 0.135, 0.10125],
+  ] as const)(
+    'prices Standard short-context usage in %s',
+    (region, expected, chatCost, outputCost) => {
+      const apiUrl = `https://bedrock-mantle.${region}.api.aws/openai/v1`;
+      const inputs = 272_000;
+
+      for (const options of [
+        { apiUrl, region: 'us-gov-west-1', regionalProcessing: true },
         {
-          prompt_tokens: 10,
-          completion_tokens: 5,
+          apiUrl: `https://bedrock-mantle-fips.${region}.amazonaws.com/openai/v1`,
+          region: 'us-east-2',
         },
-        { cachedResponse: true },
-      ),
+        {
+          apiUrl: `https://vpce-example.bedrock-mantle.${region}.vpce.amazonaws.com./openai/v1`,
+          region: 'us-east-2',
+        },
+        { apiUrl: 'https://proxy.example/v1', region, serviceTier: 'default' },
+      ]) {
+        expect(catalogCost(model, { ...usage, input_tokens: inputs }, options)).toBeCloseTo(
+          expected,
+          10,
+        );
+      }
+      expect(
+        catalogCost(model, { prompt_tokens: 2000, completion_tokens: 1000 }, { apiUrl }),
+      ).toBeCloseTo(chatCost, 10);
+      expect(
+        catalogCost(model, { input_tokens: 2000, output_tokens: 1000 }, { apiUrl }),
+      ).toBeUndefined();
+      expect(calculateOpenAIUsageCost(model, { inputCost: 0 }, usage, { apiUrl })).toBeCloseTo(
+        outputCost,
+        10,
+      );
+      expect(catalogCost(model, usage, { apiUrl, cachedResponse: true })).toBe(0);
+    },
+  );
+
+  it('requires a supported region, tier, and context to estimate charges', () => {
+    for (const options of [
+      {},
+      {
+        apiUrl: 'https://bedrock-mantle.us-gov-west-1.api.aws/openai/v1',
+        region: 'us-gov-east-1',
+      },
+      {
+        apiUrl: 'https://bedrock-runtime.us-gov-east-1.amazonaws.com/openai/v1',
+        region: 'us-gov-east-1',
+      },
+      {
+        apiUrl:
+          'https://vpce-example.bedrock-runtime-fips.us-gov-east-1.vpce.amazonaws.com/openai/v1',
+        region: 'us-east-2',
+      },
+      { apiUrl: 'https://proxy.example/v1' },
+      ...['flex', 'priority', 'auto', 'future-tier'].map((serviceTier) => ({
+        apiUrl: govCloudUrl,
+        serviceTier,
+      })),
+    ]) {
+      expect(catalogCost(model, usage, options)).toBeUndefined();
+      expect(calculateOpenAIUsageCost(model, flatRate, usage, options)).toBeCloseTo(0.006, 10);
+    }
+    expect(
+      catalogCost(model, { ...usage, input_tokens: 272_001 }, { apiUrl: govCloudUrl }),
     ).toBeUndefined();
-  });
-
-  it('prices audio text and audio tokens separately', () => {
-    const cost = calculateOpenAIUsageCost(
-      'gpt-4o-mini-audio-preview',
-      {},
-      {
-        prompt_tokens: 30,
-        completion_tokens: 23,
-        prompt_tokens_details: {
-          text_tokens: 21,
-          audio_tokens: 9,
-        },
-        completion_tokens_details: {
-          text_tokens: 16,
-          audio_tokens: 7,
-        },
-      },
-      {},
-    );
-
-    expect(cost).toBeCloseTo((21 * 0.15 + 9 * 10 + 16 * 0.6 + 7 * 20) / 1e6, 10);
-  });
-
-  it('uses current gpt-realtime-mini multimodal and cached rates', () => {
-    const cost = calculateOpenAIUsageCost(
-      'gpt-realtime-mini',
-      {},
-      {
-        input_tokens: 1_030,
-        output_tokens: 30,
-        input_tokens_details: {
-          text_tokens: 1_000,
-          audio_tokens: 20,
-          image_tokens: 10,
-          cached_tokens: 100,
-        },
-        output_tokens_details: {
-          text_tokens: 20,
-          audio_tokens: 10,
-        },
-      },
-      {},
-    );
-
-    expect(cost).toBeCloseTo(
-      (900 * 0.6 + 100 * 0.06 + 20 * 10 + 10 * 0.8 + 20 * 2.4 + 10 * 20) / 1e6,
-      10,
-    );
-  });
-
-  it('uses current gpt-realtime-2 multimodal and cached rates', () => {
-    const cost = calculateOpenAIUsageCost(
-      'gpt-realtime-2',
-      {},
-      {
-        input_tokens: 1_030,
-        output_tokens: 30,
-        input_tokens_details: {
-          text_tokens: 1_000,
-          audio_tokens: 20,
-          image_tokens: 10,
-          cached_tokens: 100,
-        },
-        output_tokens_details: {
-          text_tokens: 20,
-          audio_tokens: 10,
-        },
-      },
-      {},
-    );
-
-    expect(cost).toBeCloseTo(
-      (900 * 4 + 100 * 0.4 + 20 * 32 + 10 * 5 + 20 * 24 + 10 * 64) / 1e6,
-      10,
-    );
-  });
-
-  it('uses explicit cached modality splits when realtime payloads provide them', () => {
-    const cost = calculateOpenAIUsageCost(
-      'gpt-realtime-mini',
-      {},
-      {
-        input_tokens: 1_030,
-        output_tokens: 30,
-        input_token_details: {
-          text_tokens: 1_000,
-          audio_tokens: 20,
-          image_tokens: 10,
-          cached_tokens: 100,
-          cached_tokens_details: {
-            text_tokens: 70,
-            audio_tokens: 20,
-            image_tokens: 10,
-          },
-        },
-        output_token_details: {
-          text_tokens: 20,
-          audio_tokens: 10,
-        },
-      },
-      {},
-    );
-
-    expect(cost).toBeCloseTo(
-      (930 * 0.6 + 70 * 0.06 + 20 * 0.3 + 10 * 0.08 + 20 * 2.4 + 10 * 20) / 1e6,
-      10,
-    );
-  });
-
-  it('uses realtime singular usage detail keys when pricing', () => {
-    const cost = calculateOpenAIUsageCost(
-      'gpt-realtime-mini',
-      {},
-      {
-        input_tokens: 30,
-        output_tokens: 23,
-        input_token_details: {
-          text_tokens: 21,
-          audio_tokens: 9,
-        },
-        output_token_details: {
-          text_tokens: 16,
-          audio_tokens: 7,
-        },
-      },
-      {},
-    );
-
-    expect(cost).toBeCloseTo((21 * 0.6 + 9 * 10 + 16 * 2.4 + 7 * 20) / 1e6, 10);
-  });
-
-  it('prices GPT Image usage from the returned token ledger', () => {
-    const cost = calculateOpenAIUsageCost(
-      'gpt-image-1.5',
-      {},
-      {
-        input_tokens: 222,
-        output_tokens: 453,
-        input_tokens_details: {
-          text_tokens: 28,
-          image_tokens: 194,
-        },
-        output_tokens_details: {
-          text_tokens: 181,
-          image_tokens: 272,
-        },
-      },
-      {},
-    );
-
-    expect(cost).toBeCloseTo((28 * 5 + 194 * 8 + 181 * 10 + 272 * 32) / 1e6, 10);
-  });
-
-  it('does not claim exact GPT Image 1.5 cost without an output-token breakdown', () => {
     expect(
-      calculateOpenAIUsageCost(
-        'gpt-image-1.5',
-        {},
+      catalogCost(
+        model,
         {
-          input_tokens: 222,
-          output_tokens: 453,
+          ...usage,
           input_tokens_details: {
-            text_tokens: 28,
-            image_tokens: 194,
+            ...usage.input_tokens_details,
+            cache_write_tokens_details: { ttl_12h_tokens: 250 },
           },
         },
-        {},
+        { apiUrl: govCloudUrl },
       ),
     ).toBeUndefined();
   });
+});
 
-  it('prices embeddings from prompt tokens', () => {
-    expect(
-      calculateOpenAIUsageCost(
-        'text-embedding-3-large',
-        {},
-        {
-          prompt_tokens: 10,
-          total_tokens: 10,
+describe('mixed cache lifetimes', () => {
+  // 500 reads, 200 short-lived writes and 50 long-lived writes in each ledger.
+  it.each([
+    ['gpt-6.2-astra', 272_000, 2.2132],
+    ['gpt-6.2-astra', 272_001, 4.406416],
+    ['gpt-6.2-sol', 272_000, 0.5533],
+    ['gpt-6.2-sol', 272_001, 1.101604],
+  ] as const)(
+    'prices %s at %s input tokens across tiers and the Ultrafast promotion',
+    (model, input_tokens, standard) => {
+      const usage = {
+        ...mixedCache,
+        input_tokens,
+        input_tokens_details: {
+          ...mixedCache.input_tokens_details,
+          cache_write_tokens_details: { ttl_12h_tokens: 50 },
         },
-        {},
-      ),
-    ).toBeCloseTo((10 * 0.13) / 1e6, 12);
+      };
+      const cutoff = Date.parse('2027-03-01T08:00:00Z') / 1000;
+      for (const [options, multiplier] of [
+        [{ serviceTier: 'default' }, 1],
+        [{ serviceTier: 'batch' }, 0.5],
+        [{ serviceTier: 'fast' }, 2],
+        [{ apiUrl: eu }, 1.1],
+        [{ apiUrl: eu, completionWindow: '2h', serviceTier: 'default' }, 0.77],
+        [{ serviceTier: 'ultrafast', createdAt: cutoff - 1 }, 3],
+        [{ serviceTier: 'ultrafast', createdAt: cutoff }, 6],
+      ] as const) {
+        expect(catalogCost(model, usage, options), JSON.stringify(options)).toBeCloseTo(
+          standard * multiplier,
+          10,
+        );
+      }
+    },
+  );
+
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol'])(
+    'requires explicit prices for unpublished %s rates',
+    (model) => {
+      for (const options of [
+        { serviceTier: 'flex' },
+        { apiUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1' },
+        { provider: 'bedrock' },
+        { provider: 'azure' },
+      ]) {
+        expect(catalogCost(model, mixedCache, options)).toBeUndefined();
+        expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, options)).toBeCloseTo(
+          0.006,
+          10,
+        );
+      }
+    },
+  );
+
+  it.each([
+    [272_000, 0.27995, 0.821],
+    [272_001, 0.557402, 0.823503],
+  ])(
+    'prices regional GPT-6.1 Terra at %s input tokens with both lifetimes',
+    (input_tokens, standard, custom) => {
+      const usage = {
+        input_tokens,
+        output_tokens: 1000,
+        input_tokens_details: {
+          cached_tokens: 4000,
+          cache_write_tokens: 7000,
+          cache_write_tokens_details: { ttl_30m_tokens: 3000, ttl_12h_tokens: 4000 },
+        },
+      };
+      for (const [serviceTier, multiplier] of [
+        ['default', 1],
+        ['flex', 0.5],
+        ['batch', 0.5],
+        ['priority', 2],
+      ] as const) {
+        expect(catalogCost('gpt-6.1-terra', usage, { apiUrl: eu, serviceTier })).toBeCloseTo(
+          standard * 1.1 * multiplier,
+          10,
+        );
+      }
+      expect(calculateOpenAIUsageCost('gpt-6.1-terra', { inputCost: 3 / 1e6 }, usage)).toBeCloseTo(
+        custom,
+        10,
+      );
+    },
+  );
+});
+
+describe('Bedrock GPT-6.1 Terra', () => {
+  const model = 'gpt-6.1-terra';
+  const provider = 'bedrock';
+  it.each([
+    [272_000, 0.27395, 0.8215],
+    [272_001, 0.545402, 0.824253],
+  ])(
+    'bills standard or regional processing at %s input tokens',
+    (input_tokens, standard, custom) => {
+      const usage = {
+        input_tokens,
+        output_tokens: 1000,
+        input_tokens_details: { cached_tokens: 4000, cache_write_tokens: 3000 },
+      };
+      for (const serviceTier of [undefined, null, 'default', 'standard']) {
+        expect(catalogCost(model, usage, { provider, serviceTier })).toBeCloseTo(standard, 10);
+        expect(
+          catalogCost(model, usage, {
+            provider,
+            serviceTier,
+            regionalProcessing: true,
+          }),
+        ).toBeCloseTo(standard * 1.1, 10);
+      }
+      expect(
+        calculateOpenAIUsageCost(model, { inputCost: 3 / 1e6 }, usage, {
+          provider,
+          regionalProcessing: true,
+        }),
+      ).toBeCloseTo(custom, 10);
+      expect(catalogCost(model, usage, { provider, cachedResponse: true })).toBe(0);
+    },
+  );
+
+  it('requires explicit input and output rates outside standard processing', () => {
+    for (const serviceTier of [
+      'priority',
+      'fast',
+      'flex',
+      'batch',
+      'ultrafast',
+      'reserved',
+      'unknown',
+    ]) {
+      const options = { provider, serviceTier, regionalProcessing: true };
+      expect(catalogCost(model, mixedCache, options), serviceTier).toBeUndefined();
+      expect(calculateOpenAIUsageCost(model, inputRate, mixedCache, options)).toBeUndefined();
+      expect(calculateOpenAIUsageCost(model, rates, mixedCache, options)).toBeCloseTo(0.007, 10);
+    }
   });
 
-  it('does not bill promptfoo cache hits again', () => {
+  it('requires a published model ID and reported cache writes', () => {
     expect(
-      calculateOpenAIUsageCost(
-        'gpt-5-mini',
-        {},
-        {
-          prompt_tokens: 1_000,
-          completion_tokens: 100,
-        },
-        { cachedResponse: true },
-      ),
-    ).toBe(0);
+      catalogCost(model, { input_tokens: 1000, output_tokens: 1000 }, { provider }),
+    ).toBeUndefined();
+    expect(catalogCost(model + '-unpublished', mixedCache, { provider })).toBeUndefined();
+    expect(catalogCost(model, undefined, { provider })).toBeUndefined();
   });
+});
 
-  it('adds observable call-based tool fees', () => {
-    expect(
-      calculateObservableOpenAIToolCost(
-        {
-          output: [
-            { type: 'web_search_call', action: { type: 'search' } },
-            { type: 'web_search_call', action: { type: 'search' } },
-            { type: 'file_search_call' },
-          ],
-        },
-        'gpt-5-mini',
-        { tools: [{ type: 'web_search_preview' }] },
-      ),
-    ).toBeCloseTo(0.0225, 10);
-    expect(
-      calculateObservableOpenAIToolCost(
-        {
-          output: [{ type: 'web_search_call', action: { type: 'search' } }],
-        },
-        'gpt-4o',
-        { tools: [{ type: 'web_search_preview' }] },
-      ),
-    ).toBeCloseTo(0.025, 10);
-  });
+it.each([
+  [short, 2.676],
+  [long, 5.322024],
+] as const)('charges GPT-6.1 Sol Ultrafast by context for %j', (usage, cost) => {
+  expect(catalogCost('gpt-6.1-sol', usage, { serviceTier: 'ultrafast' })).toBeCloseTo(cost, 10);
+});
+describe('background completion windows', () => {
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'])(
+    'discounts the catalog rates and preserves custom overrides for %s',
+    (model) => {
+      const usage = mixedCache;
+      const standard = catalogCost(model, usage)!;
+      expect(catalogCost(model, usage, { completionWindow: '8h' })).toBeCloseTo(standard * 0.6, 10);
+      expect(
+        calculateOpenAIUsageCost(model, flatRate, usage, { completionWindow: '8h' }),
+      ).toBeCloseTo(0.006, 10);
+    },
+  );
 
-  it('uses non-preview web search pricing when configured', () => {
-    expect(
-      calculateObservableOpenAIToolCost(
-        {
-          output: [{ type: 'web_search_call', action: { type: 'search' } }],
-        },
-        'gpt-4o',
-        { tools: [{ type: 'web_search' }] },
-      ),
-    ).toBeCloseTo(0.01, 10);
-  });
-
-  it('does not charge non-search web actions', () => {
-    expect(
-      calculateObservableOpenAIToolCost(
-        {
-          output: [
-            { type: 'web_search_call', action: { type: 'open_page' } },
-            { type: 'web_search_call', action: { type: 'find_in_page' } },
-          ],
-        },
-        'o3',
-        { tools: [{ type: 'web_search_preview' }] },
-      ),
-    ).toBe(0);
+  it.each([
+    { model: 'gpt-6.1-sol', options: { completionWindow: '2h' } },
+    { model: 'gpt-6.2-sol', options: { completionWindow: 'soonest' } },
+    {
+      model: 'gpt-6.2-sol',
+      options: { completionWindow: '8h', apiUrl: 'https://gateway.example/v1' },
+    },
+    { model: 'gpt-6.2-sol', options: { completionWindow: '2h', serviceTier: 'fast' } },
+    { model: 'gpt-6.2-sol', options: { completionWindow: '2h', serviceTier: 'auto' } },
+    { model: 'gpt-6.1-terra', options: { completionWindow: '2h', provider: 'bedrock' } },
+  ])('preserves pricing for ineligible $model requests with $options', ({ model, options }) => {
+    const usage = mixedCache;
+    const withoutWindow = catalogCost(model, usage, {
+      ...options,
+      completionWindow: undefined,
+    });
+    expect(catalogCost(model, usage, options)).toBe(withoutWindow);
   });
 });

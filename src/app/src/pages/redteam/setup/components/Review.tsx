@@ -24,33 +24,36 @@ import { Spinner } from '@app/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { EVAL_ROUTES, REDTEAM_ROUTES } from '@app/constants/routes';
 import { useApiHealth } from '@app/hooks/useApiHealth';
-import { useEmailVerification } from '@app/hooks/useEmailVerification';
-import { useEvalHistoryRefresh } from '@app/hooks/useEvalHistoryRefresh';
 import { useTelemetry } from '@app/hooks/useTelemetry';
 import { useToast } from '@app/hooks/useToast';
 import { cn } from '@app/lib/utils';
 import YamlEditor from '@app/pages/eval-creator/components/YamlEditor';
 import { useRedteamJobStore } from '@app/stores/redteamJobStore';
 import { callApi } from '@app/utils/api';
+import { checkEmailStatus } from '@app/utils/emailVerification';
 import { isFoundationModelProvider } from '@promptfoo/providers/constants';
 import { REDTEAM_DEFAULTS, strategyDisplayNames } from '@promptfoo/redteam/constants';
 import {
   isValidPolicyObject,
   makeDefaultPolicyName,
 } from '@promptfoo/redteam/plugins/policy/utils';
-import { getUnifiedConfig } from '@promptfoo/redteam/sharedFrontend';
+import isEqual from 'fast-deep-equal';
 import { BarChart2, ChevronDown, Eye, Info, Play, Save, Search, Sliders, X } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
-import { generateOrderedYaml } from '../utils/yamlHelpers';
+import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
+import { generateOrderedYaml, getRuntimeRedteamConfig } from '../utils/yamlHelpers';
 import DefaultTestVariables from './DefaultTestVariables';
 import { EmailVerificationDialog } from './EmailVerificationDialog';
 import EstimationsDisplay from './EstimationsDisplay';
 import { LogViewer } from './LogViewer';
 import PageWrapper from './PageWrapper';
 import { RunOptionsContent } from './RunOptions';
+import { getVertexResponsesModelIdError } from './Targets/providerCatalog';
 import type { PluginConfig, Policy, PolicyObject, RedteamPlugin } from '@promptfoo/redteam/types';
 import type { Job, RedteamRunOptions } from '@promptfoo/types';
+
+import type { ProviderOptions } from '../types';
 
 interface ReviewProps {
   onBack?: () => void;
@@ -68,6 +71,19 @@ interface JobStatusResponse {
   hasRunningJob: boolean;
   jobId?: string;
 }
+
+const getRunTargetValidationError = (
+  targetConfigError: string | null,
+  confirmedTarget: ProviderOptions,
+  latestTarget: ProviderOptions,
+): string | null => {
+  if (targetConfigError) {
+    return targetConfigError;
+  }
+  return isEqual(confirmedTarget, latestTarget)
+    ? null
+    : 'Target configuration changed while preparing the run. Review and try again.';
+};
 
 interface IntentEntry {
   display: string;
@@ -147,13 +163,14 @@ export default function Review({
   navigateToPurpose,
 }: ReviewProps) {
   const { config, updateConfig } = useRedTeamConfig();
+  const { targetConfigError: targetDraftError } = useRedTeamTargetConfigValidation();
+  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
   const { recordEvent } = useTelemetry();
   const {
     data: { status: apiHealthStatus },
     isLoading: isCheckingApiHealth,
   } = useApiHealth();
   const { jobId: savedJobId, setJob, clearJob, _hasHydrated } = useRedteamJobStore();
-  const { signalEvalCompleted } = useEvalHistoryRefresh();
   const pollIntervalRef = useRef<number | null>(null);
   const [isYamlDialogOpen, setIsYamlDialogOpen] = React.useState(false);
   const yamlContent = useMemo(() => generateOrderedYaml(config), [config]);
@@ -168,9 +185,9 @@ export default function Review({
   );
   const [isJobStatusDialogOpen, setIsJobStatusDialogOpen] = useState(false);
   const [isEmailDialogOpen, setIsEmailDialogOpen] = useState(false);
+  const confirmedRunTargetRef = useRef<ProviderOptions | null>(null);
   const [emailVerificationMessage, setEmailVerificationMessage] = useState('');
   const [emailVerificationError, setEmailVerificationError] = useState<string | null>(null);
-  const { checkEmailStatus } = useEmailVerification();
   const [isPurposeExpanded, setIsPurposeExpanded] = useState(false);
   const [isTestInstructionsExpanded, setIsTestInstructionsExpanded] = useState(false);
   const [isRunOptionsExpanded, setIsRunOptionsExpanded] = useState(true);
@@ -335,6 +352,11 @@ export default function Review({
   }, [_hasHydrated]); // Run once after hydration completes
 
   const handleSaveYaml = () => {
+    if (targetConfigError) {
+      showToast(targetConfigError, 'error');
+      return;
+    }
+
     const blob = new Blob([yamlContent], { type: 'text/yaml' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -351,6 +373,11 @@ export default function Review({
   };
 
   const handleOpenYamlDialog = () => {
+    if (targetConfigError) {
+      showToast(targetConfigError, 'error');
+      return;
+    }
+
     setIsYamlDialogOpen(true);
   };
 
@@ -421,12 +448,20 @@ export default function Review({
   }, [config.strategies]);
 
   const isRunNowDisabled = useMemo(() => {
-    return isRunning || ['blocked', 'disabled', 'unknown'].includes(apiHealthStatus);
-  }, [isRunning, apiHealthStatus]);
+    return (
+      isRunning ||
+      Boolean(targetConfigError) ||
+      ['blocked', 'disabled', 'unknown'].includes(apiHealthStatus)
+    );
+  }, [isRunning, apiHealthStatus, targetConfigError]);
 
   const runNowTooltipMessage = useMemo((): string | undefined => {
     if (isRunning) {
       return undefined;
+    }
+
+    if (targetConfigError) {
+      return targetConfigError;
     }
 
     switch (apiHealthStatus) {
@@ -439,7 +474,7 @@ export default function Review({
       default:
         return undefined;
     }
-  }, [isRunning, apiHealthStatus]);
+  }, [isRunning, apiHealthStatus, targetConfigError]);
 
   const checkForRunningJob = async (): Promise<JobStatusResponse> => {
     try {
@@ -487,8 +522,6 @@ export default function Review({
 
             if (status.status === 'complete' && status.result && status.evalId) {
               setEvalId(status.evalId);
-              signalEvalCompleted();
-
               recordEvent('funnel', {
                 type: 'redteam',
                 step: 'webui_evaluation_completed',
@@ -515,10 +548,19 @@ export default function Review({
 
       pollIntervalRef.current = interval;
     },
-    [clearJob, recordEvent, showToast, signalEvalCompleted],
+    [clearJob, recordEvent, showToast],
   );
 
   const handleRunWithSettings = async () => {
+    if (targetConfigError) {
+      confirmedRunTargetRef.current = null;
+      showToast(targetConfigError, 'error');
+      return;
+    }
+    const confirmedTarget =
+      confirmedRunTargetRef.current ?? structuredClone(useRedTeamConfig.getState().config.target);
+    confirmedRunTargetRef.current = confirmedTarget;
+
     // Check email verification first
     const emailResult = await checkEmailStatus();
 
@@ -544,10 +586,25 @@ export default function Review({
 
     const { hasRunningJob } = await checkForRunningJob();
 
+    const { config: latestConfig } = useRedTeamConfig.getState();
+    const { targetConfigError: latestTargetConfigError } =
+      useRedTeamTargetConfigValidation.getState();
+    const runTargetValidationError = getRunTargetValidationError(
+      latestTargetConfigError ?? getVertexResponsesModelIdError(latestConfig.target),
+      confirmedTarget,
+      latestConfig.target,
+    );
+    if (runTargetValidationError) {
+      confirmedRunTargetRef.current = null;
+      showToast(runTargetValidationError, 'error');
+      return;
+    }
+
     if (hasRunningJob) {
       setIsJobStatusDialogOpen(true);
       return;
     }
+    confirmedRunTargetRef.current = null;
 
     // Clear any existing polling interval before starting a new job
     if (pollIntervalRef.current) {
@@ -557,12 +614,15 @@ export default function Review({
 
     recordEvent('feature_used', {
       feature: 'redteam_config_run',
-      numPlugins: config.plugins.length,
-      numStrategies: config.strategies.length,
-      targetType: config.target.id,
+      numPlugins: latestConfig.plugins.length,
+      numStrategies: latestConfig.strategies.length,
+      targetType: latestConfig.target.id,
     });
 
-    if (config.target.id === 'http' && config.target.config.url?.includes('promptfoo.app')) {
+    if (
+      latestConfig.target.id === 'http' &&
+      latestConfig.target.config?.url?.includes('promptfoo.app')
+    ) {
       // Track report export
       recordEvent('webui_action', {
         action: 'redteam_run_with_example',
@@ -573,9 +633,9 @@ export default function Review({
       type: 'redteam',
       step: 'webui_evaluation_started',
       source: 'webui',
-      numPlugins: config.plugins.length,
-      numStrategies: config.strategies.length,
-      targetType: config.target.id,
+      numPlugins: latestConfig.plugins.length,
+      numStrategies: latestConfig.strategies.length,
+      targetType: latestConfig.target.id,
     });
 
     setIsRunning(true);
@@ -589,11 +649,11 @@ export default function Review({
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          config: getUnifiedConfig(config),
+          config: getRuntimeRedteamConfig(latestConfig),
           force: forceRegeneration,
-          verbose: config.target.config.verbose,
+          verbose: latestConfig.target.config?.verbose,
           maxConcurrency,
-          delay: config.target.config.delay,
+          delay: latestConfig.target.config?.delay,
         }),
       });
 
@@ -922,22 +982,9 @@ export default function Review({
                   <Info className="size-4 shrink-0 text-muted-foreground" />
                   <h3 className="min-w-0 text-lg font-semibold">Application Details</h3>
                 </div>
-                {config.purpose && (
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      'text-xs',
-                      config.purpose.length < 100
-                        ? 'border-amber-500 text-amber-600'
-                        : 'border-green-500 text-green-600',
-                    )}
-                  >
-                    {config.purpose.length < 100 ? 'Needs more detail' : 'Configured'}
-                  </Badge>
-                )}
-                {!config.purpose && (
-                  <Badge variant="outline" className="border-destructive text-xs text-destructive">
-                    Not configured
+                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) && (
+                  <Badge variant="outline" className="text-xs">
+                    No details added
                   </Badge>
                 )}
               </div>
@@ -972,14 +1019,12 @@ export default function Review({
                   </div>
                 )}
 
-                {(!config.purpose?.trim() || config.purpose.length < 100) &&
-                !isFoundationModelProvider(config.target.id) ? (
+                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) ? (
                   <div className="mb-4">
                     <Alert variant="warning">
                       <AlertContent>
                         <AlertDescription>
-                          Application details are required to generate a high quality red team. Go
-                          to the Application Details section and add a purpose.{' '}
+                          Describe what your application does so Promptfoo can tailor its tests.{' '}
                           <Link
                             className="underline"
                             target="_blank"
@@ -1128,8 +1173,8 @@ export default function Review({
                   maxCharsPerMessage={config.maxCharsPerMessage}
                   runOptions={{
                     maxConcurrency: config.maxConcurrency,
-                    delay: config.target.config.delay,
-                    verbose: config.target.config.verbose,
+                    delay: config.target.config?.delay,
+                    verbose: config.target.config?.verbose,
                   }}
                   updateConfig={updateConfig}
                   updateRunOption={(
@@ -1172,11 +1217,20 @@ export default function Review({
             </p>
             <Code>promptfoo redteam run</Code>
             <div className="mt-4 flex gap-3">
-              <Button onClick={handleSaveYaml} className="gap-2">
+              <Button
+                onClick={handleSaveYaml}
+                disabled={Boolean(targetConfigError)}
+                className="gap-2"
+              >
                 <Save className="size-4" />
                 Save YAML
               </Button>
-              <Button variant="outline" onClick={handleOpenYamlDialog} className="gap-2">
+              <Button
+                variant="outline"
+                onClick={handleOpenYamlDialog}
+                disabled={Boolean(targetConfigError)}
+                className="gap-2"
+              >
                 <Eye className="size-4" />
                 View YAML
               </Button>
@@ -1210,7 +1264,10 @@ export default function Review({
                   <TooltipTrigger asChild>
                     <span>
                       <Button
-                        onClick={handleRunWithSettings}
+                        onClick={() => {
+                          confirmedRunTargetRef.current = null;
+                          handleRunWithSettings();
+                        }}
                         disabled={isRunNowDisabled}
                         className="gap-2"
                       >
@@ -1262,7 +1319,15 @@ export default function Review({
         </Dialog>
 
         {/* Job Status Dialog */}
-        <Dialog open={isJobStatusDialogOpen} onOpenChange={setIsJobStatusDialogOpen}>
+        <Dialog
+          open={isJobStatusDialogOpen}
+          onOpenChange={(open) => {
+            setIsJobStatusDialogOpen(open);
+            if (!open) {
+              confirmedRunTargetRef.current = null;
+            }
+          }}
+        >
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Job Already Running</DialogTitle>
@@ -1272,7 +1337,13 @@ export default function Review({
               a new one?
             </p>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setIsJobStatusDialogOpen(false)}>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setIsJobStatusDialogOpen(false);
+                  confirmedRunTargetRef.current = null;
+                }}
+              >
                 Cancel
               </Button>
               <Button onClick={handleCancelExistingAndRun}>Cancel Existing & Run New</Button>
@@ -1290,7 +1361,10 @@ export default function Review({
 
         <EmailVerificationDialog
           open={isEmailDialogOpen}
-          onClose={() => setIsEmailDialogOpen(false)}
+          onClose={() => {
+            setIsEmailDialogOpen(false);
+            confirmedRunTargetRef.current = null;
+          }}
           onSuccess={() => {
             setIsEmailDialogOpen(false);
             handleRunWithSettings();

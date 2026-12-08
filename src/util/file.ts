@@ -3,20 +3,70 @@ import { access } from 'fs/promises';
 import * as path from 'path';
 
 import { type Options as CsvOptions, parse as csvParse } from 'csv-parse/sync';
-import { globSync, hasMagic } from 'glob';
-import yaml from 'js-yaml';
+import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
-import { getEnvBool } from '../envars';
+import {
+  getEnvBool,
+  getEnvOverrides,
+  getProcessEnv,
+  isTemplateProcessEnvDisabled,
+} from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
 import { isJavascriptFile } from './fileExtensions';
-import { parseFileUrl } from './functions/loadFunction';
-import { safeResolve } from './pathUtils';
+import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
+import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
+import { loadYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
+
+export { localFilePath };
+
+const loadedFileMimeTypes = Symbol('loadedFileMimeTypes');
+type VarsWithFileMimeTypes = Record<string, unknown> & {
+  [loadedFileMimeTypes]?: ReadonlyMap<string, string>;
+};
+
+/** Preserve loaded-file provenance through object copies, outside serialized vars. */
+export function setLoadedFileMimeTypes(
+  vars: Record<string, unknown>,
+  mimeTypes?: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const current = (vars as VarsWithFileMimeTypes)[loadedFileMimeTypes];
+  const next = new Map(mimeTypes);
+  if (!mimeTypes) {
+    // Rerenders keep only unchanged loaded values. Each render owns a fresh map so
+    // pruning or loading another file cannot mutate a sibling copy of vars.
+    for (const value of Object.values(vars)) {
+      if (typeof value === 'string') {
+        const mimeType = current?.get(value);
+        if (mimeType) {
+          next.set(value, mimeType);
+        }
+      }
+    }
+  }
+  if (next.size > 0) {
+    Object.defineProperty(vars, loadedFileMimeTypes, {
+      value: next,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    delete (vars as VarsWithFileMimeTypes)[loadedFileMimeTypes];
+  }
+  return next;
+}
+
+export function getLoadedFileMimeType(
+  vars: Record<string, unknown>,
+  value: string,
+): string | undefined {
+  return (vars as VarsWithFileMimeTypes)[loadedFileMimeTypes]?.get(value);
+}
 
 type CsvParseOptionsWithColumns<T> = Omit<CsvOptions<T>, 'columns'> & {
   columns: Exclude<CsvOptions['columns'], undefined | false>;
@@ -51,8 +101,10 @@ export function getNunjucksEngineForFilePath(): nunjucks.Environment {
 
   // Add environment variables as template globals
   env.addGlobal('env', {
-    ...process.env,
-    ...cliState.config?.env,
+    ...(isTemplateProcessEnvDisabled() ? {} : getProcessEnv()),
+    ...Object.fromEntries(
+      Object.entries(getEnvOverrides() ?? {}).filter(([, value]) => value !== undefined),
+    ),
   });
 
   return env;
@@ -91,7 +143,9 @@ export function maybeLoadFromExternalFile(
   }
 
   // Render the file path using Nunjucks
-  const renderedFilePath = getNunjucksEngineForFilePath().renderString(filePath, {});
+  const renderedFilePath = getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')
+    ? filePath
+    : getNunjucksEngineForFilePath().renderString(filePath, {});
 
   // Parse the file URL to extract file path and function name using existing utility
   // This handles colon splitting correctly, including Windows drive letters (C:\path)
@@ -130,9 +184,14 @@ export function maybeLoadFromExternalFile(
   const resolvedPath = path.resolve(cliState.basePath || '', pathToUse);
 
   // Check if the path contains glob patterns
-  if (hasMagic(pathToUse)) {
+  if (!fs.existsSync(resolvedPath) && hasMagic(pathToUse, { windowsPathsNoEscape: true })) {
     // Use globSync to expand the pattern
-    const matchedFiles = globSync(resolvedPath, {
+    const basePath = path.resolve(cliState.basePath || '');
+    const pattern = path.resolve(
+      escapeGlob(basePath, { windowsPathsNoEscape: true }),
+      path.relative(basePath, resolvedPath),
+    );
+    const matchedFiles = globSync(pattern, {
       windowsPathsNoEscape: true,
     });
 
@@ -162,7 +221,7 @@ export function maybeLoadFromExternalFile(
           allContents.push(parsed);
         }
       } else if (matchedFile.endsWith('.yaml') || matchedFile.endsWith('.yml')) {
-        const parsed = yaml.load(contents);
+        const parsed = loadYaml(contents);
         if (parsed === null || parsed === undefined) {
           continue; // Skip empty files
         }
@@ -211,7 +270,7 @@ export function maybeLoadFromExternalFile(
   }
   if (finalPath.endsWith('.yaml') || finalPath.endsWith('.yml')) {
     try {
-      return yaml.load(contents);
+      return loadYaml(contents);
     } catch (error) {
       throw new Error(`Failed to parse YAML file ${finalPath}: ${error}`);
     }
@@ -253,12 +312,17 @@ export function getResolvedRelativePath(filePath: string, isCloudConfig?: boolea
  *
  * @param config - The configuration object to process
  * @param context - Optional context to control file loading behavior
+ * @param basePath - Optional file resolution scope; inherits the caller scope when omitted
  * @returns The configuration with external file references resolved
  */
 export function maybeLoadConfigFromExternalFile(
   config: any,
   context?: 'assertion' | 'general' | 'vars',
+  basePath?: string,
 ): any {
+  if (basePath !== undefined) {
+    return cliState.withBasePath(basePath, () => maybeLoadConfigFromExternalFile(config, context));
+  }
   if (Array.isArray(config)) {
     return config.map((item) => maybeLoadConfigFromExternalFile(item, context));
   }
@@ -302,46 +366,22 @@ export function maybeLoadConfigFromExternalFile(
  * prompt.py:myFunction or prompts.js:myFunction.
  * @param basePath - The base path for file resolution.
  * @param promptPath - The path or glob pattern.
+ * @param labelBasePath - Optional base for the path displayed in prompt labels.
  * @returns Parsed details including function name, file extension, and directory status.
  */
-export function parsePathOrGlob(
-  basePath: string,
-  promptPath: string,
-): {
-  extension?: string;
-  functionName?: string;
-  isPathPattern: boolean;
-  filePath: string;
-} {
-  if (promptPath.startsWith('file://')) {
-    promptPath = promptPath.slice('file://'.length);
-  }
-  const filePath = path.resolve(basePath, promptPath);
-
-  let filename = path.relative(basePath, filePath);
-  let functionName: string | undefined;
-
-  if (filename.includes(':')) {
-    // Windows-aware path parsing: check if colon is part of drive letter
-    const lastColonIndex = filename.lastIndexOf(':');
-    if (lastColonIndex > 1) {
-      const pathWithoutFunction = filename.slice(0, lastColonIndex);
-      if (
-        isJavascriptFile(pathWithoutFunction) ||
-        pathWithoutFunction.endsWith('.py') ||
-        pathWithoutFunction.endsWith('.go') ||
-        pathWithoutFunction.endsWith('.rb')
-      ) {
-        functionName = filename.slice(lastColonIndex + 1);
-        filename = pathWithoutFunction;
-      }
-    }
-  }
+export function parsePathOrGlob(basePath: string, promptPath: string, labelBasePath?: string) {
+  const sourcePath = localFilePath(promptPath);
+  const resolved = path.resolve(basePath, sourcePath);
+  const { filePath: filename, functionName } = parsePromptScriptPath(
+    relativeFilePath(basePath, resolved),
+  );
+  // Across Windows drives, path.relative returns the absolute target.
+  const filePath = safeJoin(basePath, filename);
 
   // verify that filename without function exists
   let stats;
   try {
-    stats = fs.statSync(path.join(basePath, filename));
+    stats = fs.statSync(filePath);
   } catch (err) {
     if (getEnvBool('PROMPTFOO_STRICT_FILES')) {
       throw err;
@@ -350,13 +390,13 @@ export function parsePathOrGlob(
 
   // Check for glob patterns in the original path or the resolved path
   // On Windows, normalize separators for cross-platform glob pattern detection
-  const normalizedFilePath = filePath.replace(/\\/g, '/');
+  const normalizedFilePath = resolved.replace(/\\/g, '/');
   const isPathPattern =
-    stats?.isDirectory() || hasMagic(promptPath) || hasMagic(normalizedFilePath);
-  const safeFilename = path.relative(basePath, safeResolve(basePath, filename));
+    stats?.isDirectory() || hasMagic(sourcePath) || hasMagic(normalizedFilePath);
   return {
-    extension: isPathPattern ? undefined : path.parse(safeFilename).ext,
-    filePath: path.join(basePath, safeFilename),
+    extension: isPathPattern ? undefined : path.extname(filename),
+    filePath,
+    ...(labelBasePath !== undefined && { labelPath: safeJoin(labelBasePath, filename) }),
     functionName,
     isPathPattern,
   };
@@ -481,13 +521,16 @@ export function maybeLoadResponseFormatFromExternalFile(
  *
  * @param tools - The tools configuration object or array to process.
  * @param vars - Variables to use for rendering.
+ * @param abortSignal - Prevents starting executable tool functions after cancellation.
  * @returns The processed tools configuration with variables rendered and content loaded from files if needed.
  * @throws {Error} If the loaded tools are in an invalid format
  */
 export async function maybeLoadToolsFromExternalFile(
   tools: any,
   vars?: Record<string, VarValue>,
+  abortSignal?: AbortSignal,
 ): Promise<any> {
+  abortSignal?.throwIfAborted();
   const rendered = renderVarsInObject(tools, vars);
 
   // Check if this is a Python/JS file reference with function name
@@ -509,13 +552,14 @@ export async function maybeLoadToolsFromExternalFile(
           // Resolve Python path relative to config base directory (same as JavaScript)
           const absPath = safeResolve(cliState.basePath || process.cwd(), filePath);
           logger.debug(`[maybeLoadToolsFromExternalFile] Resolved Python path: ${absPath}`);
-          toolDefinitions = await runPython(absPath, functionName, []);
+          toolDefinitions = await runPython(absPath, functionName, [], { abortSignal });
         } else {
           // Use safeResolve for security (prevents path traversal)
           const absPath = safeResolve(cliState.basePath || process.cwd(), filePath);
           logger.debug(`[maybeLoadToolsFromExternalFile] Resolved JavaScript path: ${absPath}`);
 
           const module = await importModule(absPath);
+          abortSignal?.throwIfAborted();
           const fn = module[functionName] || module.default?.[functionName];
 
           if (typeof fn !== 'function') {
@@ -550,6 +594,9 @@ export async function maybeLoadToolsFromExternalFile(
         );
         return toolDefinitions;
       } catch (err) {
+        if (abortSignal?.aborted && err === abortSignal.reason) {
+          throw err;
+        }
         const errorMessage = err instanceof Error ? err.message : String(err);
         const basePath = cliState.basePath || process.cwd();
         throw new Error(
@@ -577,10 +624,10 @@ export async function maybeLoadToolsFromExternalFile(
     }
   }
 
-  // Handle arrays by recursively processing each item
+  // Array entries are already rendered; only load their file references.
   if (Array.isArray(rendered)) {
     const results = await Promise.all(
-      rendered.map((item) => maybeLoadToolsFromExternalFile(item, vars)),
+      rendered.map((item) => maybeLoadToolsFromExternalFile(item, undefined, abortSignal)),
     );
     // Flatten if all items are arrays (common case: multiple file:// references)
     if (results.every((r) => Array.isArray(r))) {
