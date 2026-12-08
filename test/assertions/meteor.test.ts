@@ -78,8 +78,8 @@ describe('METEOR matching', () => {
     expect(result.reason).toBe('METEOR score 0.4762 did not meet threshold 0.5');
   });
 
-  it('excludes multiword WordNet synonyms containing underscores', async () => {
-    const result = await score('feline', 'house_cat');
+  it('rejects an unknown word and a multiword WordNet synonym', async () => {
+    const result = await score('unknown feline', 'house_cat');
 
     expect(result.score).toBe(0);
     expect(result.pass).toBe(false);
