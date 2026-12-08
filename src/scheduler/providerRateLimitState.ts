@@ -176,6 +176,7 @@ export class ProviderRateLimitState extends EventEmitter {
           }
         };
         const startTime = Date.now();
+        let latencyMs: number | undefined;
         let retryError: Error | undefined;
         let retryResult: T | undefined;
         let isRateLimited: boolean;
@@ -219,10 +220,10 @@ export class ProviderRateLimitState extends EventEmitter {
           }
           // Completed calls retain their result and quota even if cancellation arrived
           // during completion. Cancellation still prevents another attempt.
-          if (this.latencies.push(Date.now() - startTime) > 100) {
+          latencyMs = Date.now() - startTime;
+          if (this.latencies.push(latencyMs) > 100) {
             this.latencies.shift();
           }
-          releaseSlot();
 
           // Keep an independent failure's diagnostic and metadata intact, but
           // never retry it once the caller has cancelled.
@@ -241,15 +242,13 @@ export class ProviderRateLimitState extends EventEmitter {
             } catch (finalizerError) {
               throw new ResultFinalizationError(finalizerError);
             }
-            this.applyConcurrencyChange(this.adaptiveConcurrency.recordSuccess());
+            this.applyConcurrencyChange(this.adaptiveConcurrency.recordSuccess(latencyMs));
             this.completedRequests++;
             return finalizedResult;
           }
         } catch (error) {
-          if (ownsSlot) {
-            if (this.latencies.push(Date.now() - startTime) > 100) {
-              this.latencies.shift();
-            }
+          if (latencyMs === undefined && this.latencies.push(Date.now() - startTime) > 100) {
+            this.latencies.shift();
           }
 
           if (isResponseHeadersObserverError(onResponseHeaders, error)) {

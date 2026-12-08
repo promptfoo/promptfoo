@@ -734,6 +734,23 @@ describe('SlotQueue', () => {
       expect(queue.getQueueDepth()).toBe(0);
     });
 
+    it('cancels the selected waiter when request IDs repeat', async () => {
+      queue = new SlotQueue({ maxConcurrency: 1, minConcurrency: 1 });
+      await queue.acquire('active');
+      const controller = new AbortController();
+      const first = queue.acquire('repeated');
+      const second = queue.acquire('repeated', controller.signal);
+
+      controller.abort(new Error('cancel second'));
+      await expect(second).rejects.toThrow('cancel second');
+      expect(queue.getQueueDepth()).toBe(1);
+
+      queue.release();
+      await expect(first).resolves.toBeUndefined();
+      queue.release();
+      expect(queue.getActiveCount()).toBe(0);
+    });
+
     it('should handle timeout value of 0 as disabled', async () => {
       queue = new SlotQueue({
         maxConcurrency: 1,
