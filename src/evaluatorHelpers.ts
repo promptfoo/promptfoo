@@ -15,6 +15,7 @@ import {
   type ApiProvider,
   type CompletedPrompt,
   type EvaluateResult,
+  isApiProvider,
   type NunjucksFilterMap,
   type Prompt,
   type TestCase,
@@ -23,6 +24,7 @@ import {
   type VarValue,
 } from './types/index';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
+import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
 import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
@@ -1458,6 +1460,136 @@ export type ExtensionHookContextMap = {
  * If an extension specifies a custom function name (e.g., file://path:myHandler),
  * it will run for ALL hooks and use the LEGACY calling convention: (hookName, context).
  */
+type LiveValueMapper = (value: unknown) => unknown;
+
+function mapGraderProviders(provider: unknown, map: LiveValueMapper): unknown {
+  if (!isProviderTypeMap(provider)) {
+    return map(provider);
+  }
+  const mapped: Record<string, unknown> = { ...provider };
+  for (const key of GRADING_PROVIDER_TYPE_KEYS) {
+    if (mapped[key] !== undefined) {
+      mapped[key] = map(mapped[key]);
+    }
+  }
+  return mapped;
+}
+
+function mapAssertionProviders(assertion: unknown, map: LiveValueMapper): unknown {
+  if (!assertion || typeof assertion !== 'object') {
+    return assertion;
+  }
+  const { type, assert, provider } = assertion as Record<string, unknown>;
+  if (type === 'assert-set' && Array.isArray(assert)) {
+    return { ...assertion, assert: assert.map((child) => mapAssertionProviders(child, map)) };
+  }
+  return provider === undefined
+    ? assertion
+    : { ...assertion, provider: mapGraderProviders(provider, map) };
+}
+
+/** Copies a test case, passing its providers, graders and scoring function through `map`. */
+function mapTestLiveValues<T>(test: T, map: LiveValueMapper): T {
+  if (!test || typeof test !== 'object' || Array.isArray(test)) {
+    return test;
+  }
+  const { provider, options, assert, assertScoringFunction } = test as TestCase;
+  return {
+    ...test,
+    ...(provider !== undefined && { provider: map(provider) }),
+    ...(options?.provider !== undefined && {
+      options: { ...options, provider: mapGraderProviders(options.provider, map) },
+    }),
+    ...(Array.isArray(assert) && {
+      assert: assert.map((assertion) => mapAssertionProviders(assertion, map)),
+    }),
+    ...(assertScoringFunction !== undefined && {
+      assertScoringFunction: map(assertScoringFunction),
+    }),
+  };
+}
+
+type BeforeHookContext = Partial<BeforeEachExtensionHookContext & BeforeAllExtensionHookContext>;
+
+/**
+ * Passes the live values a before-hook context carries through `map`: each test case's
+ * providers, graders and scorer (in tests, defaultTest and scenarios) and nunjucks filters.
+ */
+function mapHookLiveValues<C>(hookName: string, context: C, map: LiveValueMapper): C {
+  const { test, suite } = (context ?? {}) as BeforeHookContext;
+  const mapTest = <T>(value: T) => mapTestLiveValues(value, map);
+  const mapTests = <T>(values: T) => (Array.isArray(values) ? values.map(mapTest) : values);
+  if (hookName === 'beforeEach' && test) {
+    return { ...context, test: mapTest(test) };
+  }
+  if (hookName !== 'beforeAll' || !suite) {
+    return context;
+  }
+  const { defaultTest, tests, scenarios, nunjucksFilters } = suite;
+  return {
+    ...context,
+    suite: {
+      ...suite,
+      defaultTest: mapTest(defaultTest),
+      tests: mapTests(tests),
+      ...(Array.isArray(scenarios) && {
+        scenarios: scenarios.map((scenario) =>
+          scenario && typeof scenario === 'object'
+            ? { ...scenario, config: mapTests(scenario.config), tests: mapTests(scenario.tests) }
+            : scenario,
+        ),
+      }),
+      ...(nunjucksFilters &&
+        typeof nunjucksFilters === 'object' && {
+          nunjucksFilters: Object.fromEntries(
+            Object.entries(nunjucksFilters).map(([name, filter]) => [name, map(filter)]),
+          ),
+        }),
+    },
+  };
+}
+
+const LIVE_VALUE_REF = '__promptfoo_ref';
+
+/**
+ * Python hooks receive their context as JSON, which flattens live provider instances into
+ * plain objects that can neither run nor be resolved, and drops functions such as a loaded
+ * scorer or nunjucks filter. Send each one as a stand-in tagged with a reference (providers
+ * keep their id and label) and put the live value back wherever its stand-in returns with the
+ * same id, so hooks can still add, remove or reorder tests and assertions. A stand-in the hook
+ * re-pointed loses its tag, so a later hook cannot match it to an unrelated value.
+ */
+function prepareSerializedHookContext<C>(hookName: string, context: C) {
+  const live: { value: unknown; id?: string }[] = [];
+  const toStandIn = (value: unknown) => {
+    if (isApiProvider(value)) {
+      const id = value.id();
+      live.push({ value, id });
+      return { id, label: value.label, [LIVE_VALUE_REF]: live.length - 1 };
+    }
+    if (typeof value === 'function') {
+      live.push({ value });
+      return { [LIVE_VALUE_REF]: live.length - 1 };
+    }
+    return value;
+  };
+  const fromStandIn = (value: unknown) => {
+    if (!value || typeof value !== 'object' || !(LIVE_VALUE_REF in value)) {
+      return value;
+    }
+    const { [LIVE_VALUE_REF]: ref, ...rest } = value as Record<string, unknown>;
+    const entry = Number.isInteger(ref) ? live[ref as number] : undefined;
+    if (entry && rest.id === entry.id) {
+      return entry.value;
+    }
+    return Object.keys(rest).length > 0 ? rest : undefined;
+  };
+  return {
+    input: mapHookLiveValues(hookName, context, toStandIn),
+    restore: <R>(returned: R): R => mapHookLiveValues(hookName, returned, fromStandIn),
+  };
+}
+
 const EXTENSION_HOOK_NAMES = new Set(['beforeAll', 'beforeEach', 'afterEach', 'afterAll']);
 
 /**
@@ -1620,15 +1752,22 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
       `Running extension ${extension} for hook ${hookName} (${useNewCallingConvention ? 'new' : 'legacy'} convention)`,
     );
 
+    const extensionPath = extensionHookName
+      ? extension.slice(0, -extensionHookName.length - 1)
+      : extension;
+
     let extensionReturnValue;
     try {
+      const { input, restore } = extensionPath.endsWith('.py')
+        ? prepareSerializedHookContext(hookName, updatedContext)
+        : { input: updatedContext, restore: <R>(returned: R): R => returned };
       if (useNewCallingConvention) {
         // NEW convention: fn(context, { hookName })
         // Use updatedContext so each extension sees changes from previous extensions
-        extensionReturnValue = await transform(extension, updatedContext, { hookName }, false);
+        extensionReturnValue = restore(await transform(extension, input, { hookName }, false));
       } else {
         // LEGACY convention: fn(hookName, context) - backwards compatible with pre-v0.102 hooks
-        extensionReturnValue = await transform(extension, hookName, updatedContext, false);
+        extensionReturnValue = restore(await transform(extension, hookName, input, false));
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
