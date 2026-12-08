@@ -35,6 +35,20 @@ const exhausted = /crashed and could not be restarted/;
 const python = 'fixture-python';
 const version = { stdout: 'Python 3.12.0', stderr: '' };
 
+function readCall(command: string) {
+  const [type, id, request, response] = command.split('|');
+  if (type === 'CALL_FILE') {
+    const file = Buffer.from(id, 'base64').toString('utf8');
+    const { functionName, args } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { method: functionName, value: args[0], request: file, response: file, replyToken: id };
+  }
+  if (type === 'CALL') {
+    const [value] = JSON.parse(fs.readFileSync(request, 'utf8'));
+    return { method: id, value, request, response, replyToken: response };
+  }
+  throw new Error('Unexpected child command');
+}
+
 // Let python-shell frame commands, decode stdout and wait for both pipes after exit.
 // The child echoes the first argument from the actual request file unless we hold the reply.
 class Child extends EventEmitter {
@@ -62,16 +76,11 @@ class Child extends EventEmitter {
         this.shutdown();
         return;
       }
-      if (!command.startsWith('CALL_FILE|')) {
-        throw new Error('Unexpected child command');
-      }
-      const id = command.slice('CALL_FILE|'.length);
-      const request = Buffer.from(id, 'base64').toString('utf8');
-      const { functionName, args } = JSON.parse(fs.readFileSync(request, 'utf8'));
-      const result = functionName === 'generate' ? { output: args[0] } : args[0];
+      const { method, value, request, response, replyToken } = readCall(command);
+      const result = method === 'generate' ? { output: value } : value;
       const reply = (ending = os.EOL) => {
-        fs.writeFileSync(request, JSON.stringify({ type: 'result', data: result }));
-        this.stdout.write(`DONE|${id}${ending}`);
+        fs.writeFileSync(response, JSON.stringify({ type: 'result', data: result }));
+        this.stdout.write(`DONE|${replyToken}${ending}`);
       };
       this.received.resolve({ request, reply });
       if (this.autoReply) {
@@ -492,11 +501,16 @@ function pausePreparation(stage: 'directory' | 'response file') {
       return dir;
     });
   } else {
-    vi.spyOn(files, 'writeSecureTempFile').mockImplementationOnce(async (dir, name, contents) => {
-      const file = await writeSecureTempFile(dir, name, contents);
-      await pause.hold(dir);
-      return file;
-    });
+    const write = vi
+      .spyOn(files, 'writeSecureTempFile')
+      .mockImplementation(async (dir, name, contents) => {
+        const file = await writeSecureTempFile(dir, name, contents);
+        if (name === 'response.json' || name === 'call.json') {
+          write.mockRestore();
+          await pause.hold(dir);
+        }
+        return file;
+      });
   }
   return pause;
 }
