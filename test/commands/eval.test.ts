@@ -2163,7 +2163,7 @@ describe('evalCommand', () => {
         { filterProviders: 'selected-target' },
         latestEval.config,
       );
-      expect(deleteErrorResults).toHaveBeenCalledWith(['result-1', 'result-2']);
+      expect(deleteErrorResults).toHaveBeenCalledWith(['result-1', 'result-2'], latestEval);
       expect(recalculatePromptMetrics).toHaveBeenCalledWith(latestEval);
     } finally {
       latestSpy.mockRestore();
@@ -2358,6 +2358,53 @@ describe('evalCommand', () => {
       vi.mocked(evaluate).mockReset();
     }
   });
+
+  it.each(['resume', 'retry-errors'] as const)(
+    'writes the explicit final outputs on %s and still finalizes the saved JSONL stream',
+    async (mode) => {
+      const savedOutputPaths = ['original.json', 'original.jsonl'];
+      const record = new Eval({ outputPath: savedOutputPaths });
+      const findById = vi.spyOn(Eval, 'findById').mockResolvedValueOnce(record);
+      const latest = vi.spyOn(Eval, 'latest').mockResolvedValueOnce(record);
+      if (mode === 'retry-errors') {
+        vi.mocked(getErrorResultIds).mockResolvedValueOnce(['saved-error']);
+      }
+      vi.mocked(resolveConfigs).mockResolvedValueOnce({
+        config: record.config as UnifiedConfig,
+        testSuite: {
+          prompts: [],
+          providers: [{ id: () => 'echo', callApi: async () => ({ output: 'ok' }) }],
+        },
+        basePath: path.resolve('/'),
+      });
+      vi.mocked(evaluate).mockImplementationOnce(async (_suite, evalRecord) => evalRecord as Eval);
+
+      try {
+        await doEval(
+          {
+            ...(mode === 'resume' ? { resume: record.id } : { retryErrors: true }),
+            output: ['replay.json', 'original.jsonl', 'replay.jsonl'],
+            share: false,
+            table: false,
+          },
+          {},
+          undefined,
+          {},
+        );
+
+        expect(writeMultipleOutputs).toHaveBeenCalledOnce();
+        expect(writeMultipleOutputs).toHaveBeenCalledWith(
+          ['original.jsonl', 'replay.json', 'replay.jsonl'],
+          record,
+          null,
+        );
+        expect(record.config.outputPath).toEqual(savedOutputPaths);
+      } finally {
+        findById.mockRestore();
+        latest.mockRestore();
+      }
+    },
+  );
 
   it('should return the latest eval when retry-errors finds no error results', async () => {
     const latestEval = new Eval({ prompts: [] } as UnifiedConfig);
@@ -3120,6 +3167,30 @@ describe('evalCommand', () => {
       expect.anything(),
     );
     expect(loadApiProvider).not.toHaveBeenCalled();
+  });
+
+  it('keeps CLI variable overrides in the config used to replay an eval', async () => {
+    const vars = { word: 'amber', style: 'plain' };
+    const config: UnifiedConfig = {
+      prompts: ['{{word}}'],
+      providers: ['echo'],
+      defaultTest: { vars, options: { prefix: 'Card ' } },
+    };
+    vi.mocked(resolveConfigs).mockResolvedValue({
+      config,
+      testSuite: { prompts: [], providers: [], defaultTest: { vars: { ...vars } } },
+      basePath: path.resolve('/'),
+    });
+    vi.mocked(evaluate).mockImplementationOnce(async (_suite, record) => record as Eval);
+
+    await doEval({ var: { word: 'blue' }, write: true, table: false }, config, undefined, {});
+
+    const [suite, record] = vi.mocked(evaluate).mock.lastCall!;
+    expect(suite.defaultTest).toMatchObject({ vars: { word: 'blue', style: 'plain' } });
+    expect((record as Eval).config.defaultTest).toEqual({
+      vars: { word: 'blue', style: 'plain' },
+      options: { prefix: 'Card ' },
+    });
   });
 
   it('should handle repeat option', async () => {

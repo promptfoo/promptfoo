@@ -101,6 +101,7 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: &test-node-version ${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || matrix.node }}
+          check-latest: ${{ matrix.node == '24.x' }}
           # Windows already caches node_modules below; compressing npm's download cache
           # again can stall post-job cleanup long after the tests finish.
           cache: ${{ runner.os != 'Windows' && 'npm' || '' }}
@@ -152,6 +153,12 @@ jobs:
         # with test forks. Run these unchanged suites once per Windows Node version.
         if: startsWith(matrix.os, 'windows-') && matrix.shard == 1
         run: npm run test -- test/release-artifact.test.ts test/examples/integrationCrewai.test.ts test/examples/integrationInspectOsworldProvider.test.ts test/python/python-subprocess-cancellation.test.ts test/python/worker.lifecycle.test.ts --maxWorkers=1
+
+      - name: Test real filesystem MCP integration
+        # Linux runs this in the integration job. Also cover Windows Node 24 on
+        # PRs and main, plus the existing macOS Node 24 main lane.
+        if: matrix.node == '24.x' && ((runner.os == 'Windows' && matrix.shard == 1) || runner.os == 'macOS')
+        run: npm run test:integration -- test/codeScans/mcp/filesystem.integration.test.ts --maxWorkers=1 --reporter=verbose
 
       - name: Run built agent skill examples
         if: runner.os != 'Linux' && (!matrix.shard || matrix.shard == '1')
