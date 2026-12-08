@@ -94,6 +94,8 @@ it('decodes the response on the HTTP provider’s mutual TLS connection', async 
 it.each([
   ['file', undefined],
   ['inline base64', pfx],
+  ['line-wrapped base64', pfx.replace(/.{1,76}/g, '$&\n')],
+  ['unpadded base64', pfx.replace(/=+$/, '')],
   ['inline Buffer', bytes],
 ] as const)('authenticates using the %s PFX and its passphrase', async (_, value) => {
   const dir = configDirectory(value ? {} : { 'client.pfx': bytes });
@@ -126,13 +128,18 @@ it('negotiates TLS controls for a raw request', async () => {
 });
 
 it.each([
-  ['untrusted certificate', { cert: clientCert, key }, /self.signed/i],
   [
-    'version below the requested minimum',
+    'a stray character in the inline PFX',
+    { ca: cert, pfx: '!' + pfx, passphrase: password },
+    undefined,
+  ],
+  ['an untrusted certificate', { cert: clientCert, key }, /self.signed/i],
+  [
+    'a version below the requested minimum',
     { ...credentials, minVersion: 'TLSv1.3' },
     /protocol version/i,
   ],
-] as const)('rejects a server with %s', async (_label, tls, diagnostic) => {
+] as const)('rejects a TLS connection with %s', async (_label, tls, diagnostic) => {
   const url = await endpoint({ maxVersion: 'TLSv1.2' });
   const provider = new HttpProvider(url, { config: { method: 'GET', tls, maxRetries: 0 } });
   await expect(provider.callApi('test')).rejects.toThrow(diagnostic);
