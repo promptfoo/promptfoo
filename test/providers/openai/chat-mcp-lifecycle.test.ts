@@ -161,6 +161,8 @@ describe('Chat MCP lifetime', () => {
       vi.spyOn(transport, 'close').mockImplementationOnce(async () => {
         await close.promise;
         await release();
+        // The linked SDK peer calls close back during release. Count subsequent closes separately.
+        vi.mocked(transport.close).mockClear();
       });
       const cleanup = target.cleanup();
       expect(await Promise.race([cleanup, nextTurn('waiting')])).toBe('waiting');
@@ -168,6 +170,7 @@ describe('Chat MCP lifetime', () => {
       close.resolve();
       await cleanup;
       await target.cleanup();
+      expect(transport.close).not.toHaveBeenCalled();
       expectClosed(1);
       expect(http).toHaveBeenCalledOnce();
     } finally {
