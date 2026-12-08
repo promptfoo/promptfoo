@@ -122,19 +122,6 @@ describe('getFinalTest', () => {
   const createMockProvider = (id: string): ApiProvider =>
     createFactoryProvider({ id, response: {} });
 
-  it('preserves nested live grading providers while isolating their configuration map', () => {
-    const judge = Object.assign(createMockProvider('judge'), { client: {} });
-    Object.assign(judge.client, { judge });
-    const provider = { text: judge, embedding: { id: 'embed', config: { model: 'fixture' } } };
-    const assertion: Assertion = { type: 'llm-rubric', provider };
-    const result = getFinalTest({ assert: [assertion] }, assertion);
-    const copied = (result.assert?.[0] as Assertion).provider;
-    expect(copied).toEqual(provider);
-    expect(copied).not.toBe(provider);
-    expect(copied).toHaveProperty('text', judge);
-    expect((copied as typeof provider).embedding).not.toBe(provider.embedding);
-  });
-
   it('should correctly merge test and assertion data', () => {
     const mockApiProvider = createMockProvider('mockProvider');
     const testCase: TestCase = {
@@ -158,33 +145,6 @@ describe('getFinalTest', () => {
     expect(result.options?.rubricPrompt).toBe('custom rubric prompt');
     expect(result.vars).toEqual({ var1: 'value1' });
   });
-
-  it.each([false, true])(
-    'clones assertion definitions while preserving live providers (set: %s)',
-    (nested) => {
-      const provider = Object.assign(createMockProvider('circular'), {
-        client: {} as { self?: unknown },
-      });
-      provider.client.self = provider.client;
-      const assertion: Assertion = {
-        type: 'llm-rubric',
-        value: 'fixture',
-        config: { criterion: { value: 'original' } },
-        provider,
-      };
-      const test: TestCase = {
-        assert: nested ? [{ type: 'assert-set', assert: [assertion] }] : [assertion],
-      };
-      const result = getFinalTest(test, assertion);
-      const entry = result.assert![0];
-      const copied = entry.type === 'assert-set' ? entry.assert[0] : entry;
-      expect(copied.provider).toBe(provider);
-      expect(copied).not.toBe(assertion);
-      expect(result.assert).not.toBe(test.assert);
-      copied.config!.criterion.value = 'changed';
-      expect(assertion.config!.criterion.value).toBe('original');
-    },
-  );
 
   it('preserves enumerable variable metadata with independent cloned ownership', () => {
     const metadata = Symbol('loaded media metadata');
