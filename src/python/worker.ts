@@ -49,10 +49,25 @@ type RequestState =
   | { phase: 'idle' | 'preparing' | 'finishing' }
   | {
       phase: 'dispatched';
+      /** ASCII file identifier echoed by the wrapper. */
       responseFile: string;
       resolve: (result: unknown) => void;
       reject: (error: Error) => void;
     };
+
+// Python closes the call file before sending DONE. Retry transient lookup failures at the reader.
+async function readCallFile(file: string, signal: AbortSignal): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fs.readFile(file, { encoding: 'utf-8', signal });
+    } catch (error) {
+      if (attempt >= 16 || (error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw error;
+      }
+      await sleep(Math.min(2 ** (attempt - 1), 5000), undefined, { signal });
+    }
+  }
+}
 
 export class PythonWorker {
   private state: WorkerState = { phase: 'idle' };
@@ -351,15 +366,13 @@ export class PythonWorker {
 
     try {
       tempDirectory = await createSecureTempDirectory('promptfoo-worker-');
-      const requestFile = await writeSecureTempFile(
+      const responseFile = await writeSecureTempFile(
         tempDirectory,
-        'request.json',
-        safeJsonStringify(args) as string,
+        'call.json',
+        safeJsonStringify({ functionName, args }) as string,
       );
-      const responseFile = await writeSecureTempFile(tempDirectory, 'response.json', '');
 
-      // The process may have crashed, timed out, or been shut down while the request
-      // files were being written.
+      // The process may have stopped while the call file was being written.
       signal.throwIfAborted();
       if (this.process !== pythonProcess || !this.isReady() || hasExited(pythonProcess)) {
         if (this.shuttingDown) {
@@ -372,64 +385,26 @@ export class PythonWorker {
         );
       }
 
-      // Send CALL command with function name
-      // Note: PythonShell.send() adds newline automatically in 'text' mode
-      // Using pipe (|) delimiter to avoid conflicts with Windows drive letters (C:)
-      const command = `CALL|${functionName}|${requestFile}|${responseFile}`;
+      // Keep filenames out of the line framing and Python's locale-dependent text encoding.
+      const fileId = Buffer.from(responseFile).toString('base64');
       await new Promise<unknown>((resolve, reject) => {
-        this.request = { phase: 'dispatched', responseFile, resolve, reject };
-        pythonProcess.send(command);
+        this.request = { phase: 'dispatched', responseFile: fileId, resolve, reject };
+        pythonProcess.send(`CALL_FILE|${fileId}`);
       });
 
-      // Read response with exponential backoff retry.
-      // Python verifies file readability before sending DONE, but OS-level delays may still occur.
-      let responseData: string | undefined;
-      let lastError: unknown;
-
-      // Exponential backoff: 1ms, 2ms, 4ms, 8ms, 16ms, 32ms, 64ms, 128ms, 256ms, 512ms, 1024ms, 2048ms, 4096ms, 5000ms (capped)...
-      // Total max wait: ~18 seconds (handles severe filesystem delays)
-      for (let attempt = 0, delay = 1; attempt < 16; attempt++, delay = Math.min(delay * 2, 5000)) {
-        try {
-          responseData = await fs.readFile(responseFile, { encoding: 'utf-8', signal });
-          if (attempt > 0) {
-            logger.debug(`Response file read succeeded on attempt ${attempt + 1}`);
-          }
-          break;
-        } catch (error: unknown) {
-          lastError = error;
-          if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-            // File doesn't exist yet, wait and retry with exponential backoff.
-            await sleep(delay, undefined, { signal });
-            continue;
-          }
-          // Non-ENOENT error, don't retry.
-          throw error;
-        }
-      }
-
-      // If we exhausted all retries, throw with debugging info
+      const responseData = await readCallFile(responseFile, signal);
       if (!responseData) {
-        try {
-          const files = await fs.readdir(tempDirectory);
-          logger.error(
-            `Failed to read response file after 16 attempts (~18s). Expected: ${path.basename(responseFile)}, Found in temporary directory: ${files.join(', ')}`,
-          );
-        } catch {
-          logger.error(
-            `Failed to read Python worker response file: ${path.basename(responseFile)}`,
-          );
-        }
-        throw lastError instanceof Error
-          ? lastError
-          : new Error('Python worker response file was empty after completion signal');
+        throw new Error('Python worker response file was empty after completion signal');
       }
-
       const response = JSON.parse(responseData);
 
       if (response.type === 'error') {
         throw new Error(`Python error: ${response.error}\n${response.traceback || ''}`);
       }
 
+      if (response.type !== 'result') {
+        throw new Error('Python worker did not write a result to the call file');
+      }
       return response.data;
     } finally {
       if (tempDirectory) {

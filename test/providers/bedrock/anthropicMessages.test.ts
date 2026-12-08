@@ -1,992 +1,464 @@
-import fs from 'node:fs';
-import os from 'node:os';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import Anthropic from '@anthropic-ai/sdk';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, disableCache, enableCache } from '../../../src/cache';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as cache from '../../../src/cache';
+import { createDiskCache } from '../../../src/cache/storage';
 import { setEnvOverridesProvider } from '../../../src/envOverrides';
-import {
-  BedrockAnthropicMessagesProvider,
-  createBedrockAnthropicMessagesProvider,
-  getBedrockAnthropicBaseUrl,
-} from '../../../src/providers/bedrock/anthropicMessages';
-import { isBedrockAnthropicMessagesModel } from '../../../src/providers/bedrock/routing';
+import { createBedrockAnthropicMessagesProvider as createProvider } from '../../../src/providers/bedrock/anthropicMessages';
+import { AwsBedrockCompletionProvider } from '../../../src/providers/bedrock/index';
+import { awsProviderFactories } from '../../../src/providers/families/aws';
 import { mockProcessEnv } from '../../util/utils';
+import { installTracerSpy } from '../openai/tracing';
 
-const createMessagesRequest = () => ({
-  method: 'post',
-  path: '/v1/messages',
-  body: { model: 'anthropic.claude-fable-5', max_tokens: 1, messages: [] },
+const opus = 'anthropic.claude-opus-5';
+const opus48 = 'anthropic.claude-opus-4-8';
+const fable = 'anthropic.claude-fable-5';
+const mythos = 'anthropic.claude-mythos-5';
+const preview = 'anthropic.claude-mythos-preview';
+const fable51 = 'anthropic.claude-fable-5-1';
+const mythos51 = 'anthropic.claude-mythos-5-1';
+const apiKey = 'bedrock-key';
+const mantle = 'https://bedrock-mantle.us-east-1.api.aws/anthropic';
+const gov = 'https://bedrock-mantle.us-gov-west-1.api.aws/anthropic';
+const runtime = 'https://bedrock-runtime.us-west-2.amazonaws.com/anthropic';
+const proxy = 'https://proxy.example/anthropic';
+const sampling = { temperature: 0.5, top_p: 0.9, top_k: 40 };
+const prompt = (config: Record<string, unknown>) => ({
+  vars: {},
+  prompt: { raw: 'hello', label: 'fixture', config },
+});
+const send = vi.fn<typeof fetch>();
+
+function reply(model: string, usage: object = { input_tokens: 5, output_tokens: 1 }) {
+  return Response.json({
+    model,
+    id: 'msg-1',
+    role: 'assistant',
+    type: 'message',
+    stop_reason: 'end_turn',
+    stop_sequence: null,
+    content: [{ type: 'text', text: 'ok' }],
+    usage,
+  });
+}
+
+function sent() {
+  const [url, init] = send.mock.lastCall!;
+  return { url, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) };
+}
+
+function load(id: string, config: object) {
+  return awsProviderFactories.find((factory) => factory.test(id))!.create(id, { config }, {});
+}
+
+let restoreEnv: () => void;
+beforeEach(() => {
+  restoreEnv = mockProcessEnv({}, { clearPrefixes: ['ANTHROPIC_', 'AWS_'] });
+  send
+    .mockReset()
+    .mockImplementation(async (_url, init) => reply(JSON.parse(String(init?.body)).model));
+  vi.spyOn(globalThis, 'fetch').mockImplementation(send);
+});
+afterEach(() => {
+  restoreEnv();
+  setEnvOverridesProvider(undefined);
+  vi.restoreAllMocks();
 });
 
-describe('Bedrock Anthropic Messages provider', () => {
+describe('Bedrock Messages routes and request bodies', () => {
   it.each([
-    { region: 'us-gov-west-1', apiBaseUrl: undefined, expected: 0.0717 },
-    { region: 'us-east-1', apiBaseUrl: undefined, expected: 0.065725 },
-    {
-      region: 'us-east-1',
-      apiBaseUrl: 'https://bedrock-mantle.us-gov-west-1.api.aws/anthropic',
-      expected: 0.0717,
+    [fable, 'us-east-1', mantle],
+    [mythos, 'us-east-1', mantle],
+    [`us.${fable51}`, 'us-west-2', runtime],
+    [`us.${mythos51}`, 'us-west-2', runtime],
+  ])('suppresses unsupported sampling and thinking and prices %s', async (model, region, base) => {
+    const provider = await load(`bedrock:messages:${model}`, {
+      region,
+      apiKey,
+      max_tokens: 4096,
+      ...sampling,
+      thinking: { type: 'disabled' },
+    });
+    const result = await provider.callApi('hello');
+    expect(sent().url).toBe(`${base}/v1/messages`);
+    expect(sent().body).toMatchObject({ model, max_tokens: 4096 });
+    const { body } = sent();
+    for (const field of ['temperature', 'top_p', 'top_k', 'thinking']) {
+      expect(body).not.toHaveProperty(field);
+    }
+    expect(provider.id()).toBe(`bedrock:messages:${model}`);
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeCloseTo(0.00011, 8);
+  });
+
+  it.each([
+    [fable51, 'us-gov-west-1', gov],
+    [preview, 'ap-southeast-4', 'https://bedrock-mantle.ap-southeast-4.api.aws/anthropic'],
+    ['anthropic.claude-opus-4-7', 'us-east-1', mantle],
+    [opus48, 'us-east-1', mantle],
+    [`global.${fable51}`, 'us-west-2', runtime],
+    [`global.${mythos51}`, 'us-west-2', runtime],
+  ])('dispatches %s to its Messages host in %s', async (model, region, base) => {
+    const provider = await load(`bedrock:messages:${model}`, { apiKey, region });
+    await provider.callApi('hello');
+    expect(sent().url).toBe(`${base}/v1/messages`);
+    expect(sent().body.model).toBe(model);
+  });
+
+  it.each(['anthropic.claude-sonnet-4-6', mythos51])(
+    'rejects an unsupported explicit Messages ID %s',
+    async (model) => {
+      await expect(load(`bedrock:messages:${model}`, { apiKey })).rejects.toThrow(
+        /not supported by the Anthropic Messages/,
+      );
     },
-    {
-      region: 'us-gov-west-1',
-      apiBaseUrl: 'https://bedrock-mantle.us-east-1.api.aws/anthropic',
-      expected: 0.065725,
+  );
+
+  it('routes explicit Sonnet 5 to Messages and the bare selector to IAM', async () => {
+    const model = 'anthropic.claude-sonnet-5';
+    const provider = await load(`bedrock:messages:${model}`, {
+      apiKey,
+      thinking: { type: 'adaptive' },
+    });
+    expect((await provider.callApi('hello')).output).toBe('ok');
+    expect(sent().url).toBe(`${mantle}/v1/messages`);
+    expect(sent().body).toMatchObject({ model, thinking: { type: 'adaptive' } });
+    expect(sent().body).not.toHaveProperty('temperature');
+    expect(await load(`bedrock:${model}`, {})).toBeInstanceOf(AwsBedrockCompletionProvider);
+  });
+
+  it.each([
+    [mythos, 'only available in us-east-1'],
+    [preview, 'only available in us-east-1 and ap-southeast-4'],
+    [fable, 'only in us-east-1 and eu-north-1'],
+    [fable51, 'uses Mantle only in us-gov-west-1'],
+  ])('rejects %s in us-west-2', (model, error) => {
+    expect(() => createProvider(model, { config: { region: 'us-west-2', apiKey } })).toThrow(error);
+  });
+
+  it('validates the region before interpolating a Runtime hostname', () => {
+    expect(() =>
+      createProvider(`us.${fable51}`, { config: { region: 'evil.example/x', apiKey } }),
+    ).toThrow(/Invalid AWS region/);
+  });
+
+  it('honors a provisioned Fable 5.1 endpoint outside GovCloud', async () => {
+    const provider = createProvider(fable51, {
+      config: { region: 'us-west-2', apiKey, apiBaseUrl: proxy },
+    });
+    await provider.callApi('hello');
+    expect(sent().url).toBe(`${proxy}/v1/messages`);
+  });
+
+  it.each([
+    [
+      {
+        ...sampling,
+        max_tokens: 4096,
+        thinking: { type: 'enabled', budget_tokens: 2048, display: 'summarized' },
+      },
+      { type: 'adaptive', display: 'summarized' },
+      4096,
+    ],
+    [{ max_tokens: 4096, thinking: { type: 'adaptive' } }, { type: 'adaptive' }, 4096],
+    [{ top_p: 0.7, thinking: { type: 'disabled' } }, undefined, 2048],
+  ] as const)(
+    'adjusts thinking and output headroom for Mythos Preview with %j',
+    async (config, thinking, max_tokens) => {
+      await createProvider(preview, { config: { apiKey, ...config } }).callApi('hello');
+      const { body } = sent();
+      expect(body).toMatchObject({ model: preview, max_tokens });
+      expect(body.thinking).toEqual(thinking);
+      for (const field of ['temperature', 'top_p', 'top_k']) {
+        expect(body).not.toHaveProperty(field);
+      }
     },
-    { region: 'us-gov-west-1', apiBaseUrl: 'https://proxy.example/anthropic', expected: 0.0717 },
-    {
-      region: 'us-gov-west-1',
-      apiBaseUrl: 'https://proxy.example/anthropic',
-      overrideModel: 'global.anthropic.claude-opus-4-8',
-      expected: 0.05975,
-    },
-    {
-      region: 'us-gov-west-1',
-      apiBaseUrl: 'https://proxy.example/anthropic',
-      overrideModel: 'claude-opus-4-8',
-      expected: 0.05975,
-    },
-  ])(
-    'uses the Opus 4.8 Messages hosting rate and cache TTLs in $region',
-    async ({ region, apiBaseUrl, expected, overrideModel }) => {
-      enableCache();
-      const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-opus-4-8', {
+  );
+
+  it('posts Opus 5 through the SDK and reports usage, price and trace identity', async () => {
+    const spans = installTracerSpy();
+    send.mockResolvedValueOnce(
+      reply(opus, {
+        input_tokens: 1000,
+        output_tokens: 500,
+        cache_read_input_tokens: 200,
+        cache_creation_input_tokens: 100,
+      }),
+    );
+    const provider = await load(`bedrock:messages:${opus}`, { apiKey, max_tokens: 4096 });
+    const result = await provider.callApi('hello');
+    expect(sent().url).toBe(`${mantle}/v1/messages`);
+    expect(sent().body).toMatchObject({
+      model: opus,
+      max_tokens: 4096,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+    });
+    expect(sent().headers.get('x-api-key')).toBe(apiKey);
+    expect(sent().headers.get('authorization')).toBeNull();
+    expect(result.output).toBe('ok');
+    expect(result.tokenUsage).toEqual({
+      total: 1800,
+      prompt: 1300,
+      completion: 500,
+      completionDetails: { cacheReadInputTokens: 200, cacheCreationInputTokens: 100 },
+    });
+    expect(result.cost).toBeCloseTo(0.0200475, 10);
+    expect(
+      spans.find((span) => span.name === `chat ${opus}`)?.attributes['gen_ai.provider.name'],
+    ).toBe('aws.bedrock');
+  });
+
+  it('returns a rejected Messages request with the HTTP status and service error type', async () => {
+    send.mockResolvedValueOnce(
+      Response.json(
+        {
+          type: 'error',
+          error: { type: 'invalid_request_error', message: 'Opus request rejected' },
+        },
+        { status: 400 },
+      ),
+    );
+    const result = await createProvider(opus, { config: { apiKey } }).callApi('hello');
+    expect(result).toEqual({
+      error: 'API call error: Opus request rejected, status 400, type invalid_request_error',
+    });
+    expect(send).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Opus 4.8 Messages billing', () => {
+  beforeEach(() => {
+    send.mockImplementation(async () =>
+      reply(opus48, {
+        input_tokens: 1000,
+        output_tokens: 1000,
+        cache_read_input_tokens: 2000,
+        cache_creation_input_tokens: 4000,
+        cache_creation: { ephemeral_5m_input_tokens: 3000, ephemeral_1h_input_tokens: 1000 },
+      }),
+    );
+  });
+
+  it.each([
+    ['us-gov-west-1', undefined, undefined, 0.0717],
+    ['us-east-1', undefined, undefined, 0.065725],
+    ['us-east-1', gov, undefined, 0.0717],
+    ['us-gov-west-1', mantle, undefined, 0.065725],
+    ['us-gov-west-1', proxy, undefined, 0.0717],
+    ['us-gov-west-1', proxy, `global.${opus48}`, 0.05975],
+    ['us-gov-west-1', proxy, 'claude-opus-4-8', 0.05975],
+  ] as const)(
+    'prices both cache TTLs for the selected region, host and model (%s, %s, %s)',
+    async (region, apiBaseUrl, model, cost) => {
+      const provider = createProvider(opus48, {
         env: { AWS_REGION: region },
-        config: {
-          apiKey: 'bedrock-key',
-          ...(apiBaseUrl && { apiBaseUrl }),
-          ...(overrideModel && { extra_body: { model: overrideModel } }),
-        },
+        config: { apiKey, apiBaseUrl, ...(model && { extra_body: { model } }) },
       });
-      const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        id: 'msg-opus48-hosting',
-        type: 'message',
-        role: 'assistant',
-        model: 'anthropic.claude-opus-4-8',
-        content: [{ type: 'text', text: 'ok' }],
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        usage: {
-          input_tokens: 1000,
-          output_tokens: 1000,
-          cache_read_input_tokens: 2000,
-          cache_creation_input_tokens: 4000,
-          cache_creation: { ephemeral_5m_input_tokens: 3000, ephemeral_1h_input_tokens: 1000 },
-        },
-      } as Anthropic.Messages.Message);
-      const first = await provider.callApi('hosting cost');
-      const repeated = await provider.callApi('hosting cost');
-      expect(first.error).toBeUndefined();
-      expect(first.cost).toBeCloseTo(expected, 12);
-      expect(repeated.cost).toBeCloseTo(expected, 12);
-      expect(repeated.cached).not.toBe(true);
-      expect(create).toHaveBeenCalledTimes(2);
-      expect(create.mock.calls[0]?.[0].model).toBe(overrideModel ?? 'anthropic.claude-opus-4-8');
-      const zero = await provider.callApi('explicit pricing', {
-        vars: {},
-        prompt: {
-          raw: 'explicit pricing',
-          label: 'zero',
-          config: { cost: 0 },
-        },
-      });
-      expect(zero.cost).toBe(0);
-      const perTokenZero = await provider.callApi('explicit per-token pricing', {
-        vars: {},
-        prompt: {
-          raw: 'explicit per-token pricing',
-          label: 'zero rates',
-          config: { inputCost: 0, outputCost: 0 },
-        },
-      });
-      expect(perTokenZero.cost).toBe(0);
+      const result = await provider.callApi('hello');
+      expect(sent().body.model).toBe(model ?? opus48);
+      expect(result.cost).toBeCloseTo(cost, 12);
     },
   );
 
   it('requires a complete price override for Haiku 4.5 on GovCloud Mantle', async () => {
     const model = 'anthropic.claude-haiku-4-5';
-    const provider = createBedrockAnthropicMessagesProvider(model, {
-      config: { region: 'us-gov-west-1', apiKey: 'fixture-key' },
-    });
-    vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-      id: 'fixture',
-      model,
-      role: 'assistant',
-      type: 'message',
-      stop_reason: 'end_turn',
-      stop_sequence: null,
-      content: [{ type: 'text', text: 'ready' }],
-      usage: { input_tokens: 100, output_tokens: 10 },
-    } as Anthropic.Messages.Message);
+    send.mockImplementation(async () => reply(model, { input_tokens: 100, output_tokens: 10 }));
+    const provider = createProvider(model, { config: { apiKey, region: 'us-gov-west-1' } });
     for (const [pricing, expected] of [
       [{}, undefined],
       [{ inputCost: 0.01 }, undefined],
       [{ cost: 0 }, 0],
       [{ inputCost: 0.01, outputCost: 0.02 }, 1.2],
     ] as const) {
-      const response = await provider.callApi('rate', {
-        vars: {},
-        prompt: { raw: 'rate', label: 'rate', config: pricing },
-      });
-      expect(response.error).toBeUndefined();
+      const response = await provider.callApi('rate', prompt(pricing));
+      expect(response.output).toBe('ok');
       expect(response.cost).toBe(expected);
     }
   });
 
-  let restoreEnv: (() => void) | undefined;
+  it.each([{ cost: 0 }, { inputCost: 0, outputCost: 0 }])(
+    'honors zero prompt-level rates %j in GovCloud',
+    async (rates) => {
+      const provider = createProvider(opus48, { config: { apiKey, region: 'us-gov-west-1' } });
+      expect((await provider.callApi('hello', prompt(rates))).cost).toBe(0);
+    },
+  );
+});
 
-  afterEach(async () => {
-    restoreEnv?.();
-    restoreEnv = undefined;
-    setEnvOverridesProvider(undefined);
-    vi.restoreAllMocks();
-    await clearCache();
-  });
+describe('Bedrock Messages authentication', () => {
+  const hostile = {
+    aUtHoRiZaTiOn: 'Bearer unrelated',
+    'X-Api-Key': 'unrelated',
+    'aNtHrOpIc-VeRsIoN': 'wrong-version',
+    'X-Tenant': 'safe',
+  };
+  const scoped =
+    'Authorization: Bearer scoped-token\nx-api-key: scoped-key\nX-Scoped-Secret: scoped-only\nAnthropic-Version: wrong-version';
 
-  it('recognizes only the Anthropic models served by the Bedrock Messages endpoint', () => {
-    expect(isBedrockAnthropicMessagesModel('anthropic.claude-fable-5')).toBe(true);
-    expect(isBedrockAnthropicMessagesModel('anthropic.claude-mythos-5')).toBe(true);
-    expect(isBedrockAnthropicMessagesModel('anthropic.claude-mythos-preview')).toBe(true);
-    expect(isBedrockAnthropicMessagesModel('anthropic.claude-opus-4-7')).toBe(true);
-    expect(isBedrockAnthropicMessagesModel('anthropic.claude-opus-4-8')).toBe(true);
-    expect(isBedrockAnthropicMessagesModel('anthropic.claude-opus-5')).toBe(true);
-    expect(isBedrockAnthropicMessagesModel('anthropic.claude-sonnet-5')).toBe(true);
-    expect(isBedrockAnthropicMessagesModel('anthropic.claude-sonnet-4-6')).toBe(false);
-    expect(isBedrockAnthropicMessagesModel('anthropic.claude-fable-5-1')).toBe(true);
-    expect(isBedrockAnthropicMessagesModel('global.anthropic.claude-mythos-5-1')).toBe(true);
-    expect(isBedrockAnthropicMessagesModel('us.anthropic.claude-fable-5-1')).toBe(true);
-    expect(isBedrockAnthropicMessagesModel('anthropic.claude-mythos-5-1')).toBe(false);
-  });
-
-  it('routes explicit Sonnet 5 Messages while preserving its bare IAM provider', async () => {
-    // The disk-cache test resets the module registry. Use one current module graph
-    // for the factory's lazy imports, constructor assertions, and cache controls.
-    const [
-      { disableCache: disableCurrentCache },
-      { BedrockAnthropicMessagesProvider: CurrentMessagesProvider },
-      { AwsBedrockCompletionProvider },
-      { awsProviderFactories },
-    ] = await Promise.all([
-      import('../../../src/cache'),
-      import('../../../src/providers/bedrock/anthropicMessages'),
-      import('../../../src/providers/bedrock/index'),
-      import('../../../src/providers/families/aws'),
-    ]);
-    disableCurrentCache();
-    const model = 'anthropic.claude-sonnet-5';
-    const factory = awsProviderFactories.find((entry) => entry.test(`bedrock:${model}`))!;
-    const provider = await factory.create(
-      `bedrock:messages:${model}`,
-      { config: { region: 'us-east-1', apiKey: 'bedrock-key', thinking: { type: 'adaptive' } } },
-      {} as any,
-    );
-    expect(provider).toBeInstanceOf(CurrentMessagesProvider);
-    const messagesProvider = provider as BedrockAnthropicMessagesProvider;
-    const createSpy = vi.spyOn(messagesProvider.anthropic.messages, 'create').mockResolvedValue({
-      content: [{ type: 'text', text: 'Sonnet response' }],
-      model,
-      id: 'msg-sonnet-5',
-      role: 'assistant',
-      stop_reason: 'end_turn',
-      stop_sequence: null,
-      type: 'message',
-      usage: { input_tokens: 2, output_tokens: 1 },
-    } as Anthropic.Messages.Message);
-
-    const result = await provider.callApi('hello');
-
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('Sonnet response');
-    expect(messagesProvider.getApiBaseUrl()).toBe(
-      'https://bedrock-mantle.us-east-1.api.aws/anthropic',
-    );
-    expect(createSpy.mock.calls[0][0]).toMatchObject({ model, thinking: { type: 'adaptive' } });
-    expect(createSpy.mock.calls[0][0]).not.toHaveProperty('temperature');
-
-    const bareProvider = await factory.create(
-      `bedrock:${model}`,
-      { config: { region: 'us-east-1' } },
-      {} as any,
-    );
-    expect(bareProvider).toBeInstanceOf(AwsBedrockCompletionProvider);
-  });
-
-  it('builds and validates the regional Anthropic endpoint', () => {
-    expect(getBedrockAnthropicBaseUrl('us-east-1')).toBe(
-      'https://bedrock-mantle.us-east-1.api.aws/anthropic',
-    );
-    expect(() => getBedrockAnthropicBaseUrl('evil.example/x')).toThrow(/Invalid AWS region/);
-    expect(getBedrockAnthropicBaseUrl('us-west-2', true)).toBe(
-      'https://bedrock-runtime.us-west-2.amazonaws.com/anthropic',
-    );
-    expect(() => getBedrockAnthropicBaseUrl('evil.example/x', true)).toThrow(/Invalid AWS region/);
-  });
-
-  it('defers AWS credential resolution when no Bedrock API key is configured', () => {
-    restoreEnv = mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    expect(() =>
-      createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5', {
-        config: { region: 'us-east-1' },
-      }),
-    ).not.toThrow();
-  });
-
-  it('restricts Mythos to us-east-1', () => {
-    expect(() =>
-      createBedrockAnthropicMessagesProvider('anthropic.claude-mythos-5', {
-        config: { region: 'us-west-2', apiKey: 'bedrock-key' },
-      }),
-    ).toThrow(/only available in us-east-1/);
-  });
-
-  it('supports Mythos Preview only in its two published Bedrock Mantle regions', () => {
-    expect(() =>
-      createBedrockAnthropicMessagesProvider('anthropic.claude-mythos-preview', {
-        config: { region: 'us-west-2', apiKey: 'bedrock-key' },
-      }),
-    ).toThrow(/only available in us-east-1 and ap-southeast-4/);
-
-    expect(
-      createBedrockAnthropicMessagesProvider('anthropic.claude-mythos-preview', {
-        config: { region: 'ap-southeast-4', apiKey: 'bedrock-key' },
-      }),
-    ).toBeInstanceOf(BedrockAnthropicMessagesProvider);
-  });
-
-  it('restricts Fable Messages requests to its two in-region endpoints', () => {
-    expect(() =>
-      createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5', {
-        config: { region: 'us-west-2', apiKey: 'bedrock-key' },
-      }),
-    ).toThrow(/only in us-east-1 and eu-north-1/);
-  });
-
-  it('rejects a Fable 5.1 Mantle ID outside GovCloud West', () => {
-    expect(() =>
-      createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5-1', {
-        config: { region: 'us-west-2', apiKey: 'bedrock-key' },
-      }),
-    ).toThrow(/uses Mantle only in us-gov-west-1/);
-  });
-
-  it('uses Mantle for the Fable 5.1 GovCloud West deployment', () => {
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5-1', {
-      config: { region: 'us-gov-west-1', apiKey: 'bedrock-key' },
-    });
-    expect(provider.getApiBaseUrl()).toBe('https://bedrock-mantle.us-gov-west-1.api.aws/anthropic');
-  });
-
-  it.each([
-    'global.anthropic.claude-fable-5-1',
-    'us.anthropic.claude-fable-5-1',
-    'global.anthropic.claude-mythos-5-1',
-    'us.anthropic.claude-mythos-5-1',
-  ])('uses the requested Runtime region for %s', (model) => {
-    const provider = createBedrockAnthropicMessagesProvider(model, {
-      config: { region: 'us-west-2', apiKey: 'bedrock-key' },
-    });
-    expect(provider.getApiBaseUrl()).toBe(
-      'https://bedrock-runtime.us-west-2.amazonaws.com/anthropic',
-    );
-  });
-
-  it('allows a provisioned Fable 5.1 endpoint to override the default region restriction', () => {
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5-1', {
-      config: {
-        region: 'us-west-2',
-        apiKey: 'bedrock-key',
-        apiBaseUrl: 'https://provisioned.example/anthropic',
-      },
-    });
-    expect(provider.getApiBaseUrl()).toBe('https://provisioned.example/anthropic');
-  });
-
-  it('uses promptfoo env overrides for the key and region', async () => {
-    using resolveProfile = vi
+  it('uses scoped Bedrock credentials at dispatch without resolving a local Anthropic profile', async () => {
+    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'other-account' });
+    const resolveProfile = vi
       .spyOn(
         Anthropic.prototype as unknown as { _resolveDefaultCredentials(): Promise<void> },
         '_resolveDefaultCredentials',
       )
       .mockResolvedValue(undefined);
-    restoreEnv = mockProcessEnv({
-      AWS_BEARER_TOKEN_BEDROCK: undefined,
-      AWS_BEDROCK_REGION: undefined,
-      AWS_REGION: undefined,
-      AWS_DEFAULT_REGION: undefined,
+    const provider = createProvider(fable, {
+      env: { AWS_BEARER_TOKEN_BEDROCK: 'override', AWS_REGION: 'eu-north-1' },
     });
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5', {
-      env: { AWS_BEARER_TOKEN_BEDROCK: 'override-key', AWS_REGION: 'eu-north-1' },
-    });
-
-    expect(provider).toBeInstanceOf(BedrockAnthropicMessagesProvider);
-    expect(provider['getGenAISystem']()).toBe('bedrock');
-    expect(resolveProfile).not.toHaveBeenCalled();
-    expect(provider.apiKey).toBe('override-key');
     expect(provider.anthropic.apiKey).toBeNull();
     expect(provider.anthropic.authToken).toBeNull();
-    expect(provider.getApiBaseUrl()).toBe('https://bedrock-mantle.eu-north-1.api.aws/anthropic');
-
-    const { req } = await (
-      provider.anthropic as unknown as {
-        buildRequest(options: {
-          method: string;
-          path: string;
-          body: Record<string, unknown>;
-        }): Promise<{ req: Request }>;
-      }
-    ).buildRequest(createMessagesRequest());
-    // Credentials are added by the transport at dispatch, not captured by the SDK.
-    expect(req.headers.get('x-api-key')).toBeNull();
-    expect(req.headers.get('authorization')).toBeNull();
+    await provider.callApi('hello');
+    expect(resolveProfile).not.toHaveBeenCalled();
+    expect(sent().url).toBe('https://bedrock-mantle.eu-north-1.api.aws/anthropic/v1/messages');
+    expect(sent().headers.get('x-api-key')).toBe('override');
+    expect(sent().headers.get('authorization')).toBeNull();
   });
 
-  it.each(['process', 'provider'] as const)(
-    'does not forward %s-scoped Anthropic custom headers to Bedrock',
-    async (scope) => {
-      const customHeaders =
-        'Authorization: Bearer anthropic-proxy-secret\nX-Api-Key: wrong-key\nX-Proxy-Secret: tenant-secret';
-      if (scope === 'process') {
-        restoreEnv = mockProcessEnv({ ANTHROPIC_CUSTOM_HEADERS: customHeaders });
-      }
-      const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5', {
-        config: { apiKey: 'bedrock-key', region: 'us-east-1' },
-        ...(scope === 'provider' ? { env: { ANTHROPIC_CUSTOM_HEADERS: customHeaders } } : {}),
-      });
-
-      const { req } = await (
-        provider.anthropic as unknown as {
-          buildRequest(options: {
-            method: string;
-            path: string;
-            body: Record<string, unknown>;
-          }): Promise<{ req: Request }>;
-        }
-      ).buildRequest(createMessagesRequest());
-
-      expect(req.headers.get('x-api-key')).toBeNull();
-      expect(req.headers.get('authorization')).toBeNull();
-      expect(req.headers.get('x-proxy-secret')).toBeNull();
-    },
-  );
-
-  it('preserves Bedrock API-key auth when ambient and scoped Anthropic headers differ only by casing', async () => {
-    restoreEnv = mockProcessEnv({ ANTHROPIC_CUSTOM_HEADERS: 'X-Api-Key: ambient-wrong-key' });
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5', {
-      config: { apiKey: 'bedrock-key', region: 'us-east-1' },
-      env: { ANTHROPIC_CUSTOM_HEADERS: 'x-api-key: scoped-wrong-key' },
+  it('keeps the response and credential identifiers out of an enabled disk cache', async ({
+    onTestFinished,
+  }) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'bedrock-cache-'));
+    const file = path.join(dir, 'cache.json');
+    const disk = createDiskCache(file, 60_000);
+    onTestFinished(async () => {
+      await disk.disconnect();
+      await rm(dir, { force: true, recursive: true });
     });
-    const { req } = await (
-      provider.anthropic as unknown as {
-        buildRequest: (request: Record<string, unknown>) => Promise<{ req: Request }>;
-      }
-    ).buildRequest(createMessagesRequest());
-
-    expect(req.headers.get('x-api-key')).toBeNull();
+    vi.spyOn(cache, 'getCache').mockReturnValue(disk);
+    await disk.set('existing', 'response');
+    const before = await readFile(file);
+    const provider = createProvider(opus, { config: { apiKey } });
+    await cache.withCacheEnabled(true, async () => {
+      expect((await provider.callApi('hello')).output).toBe('ok');
+      const again = await provider.callApi('hello');
+      expect(again.output).toBe('ok');
+      expect(again.cached).not.toBe(true);
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(await readFile(file)).toEqual(before);
   });
 
-  it('suppresses every duplicate-case Anthropic header before calling Bedrock', async () => {
-    restoreEnv = mockProcessEnv({
-      ANTHROPIC_CUSTOM_HEADERS:
-        'x-api-key: first-wrong-key\nX-Api-Key: second-wrong-key\nX-Proxy-Secret: first-proxy\nx-proxy-secret: second-proxy',
-    });
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5', {
-      config: { apiKey: 'bedrock-key', region: 'us-east-1' },
-    });
-    const { req } = await (provider.anthropic as any).buildRequest(createMessagesRequest());
-
-    expect(req.headers.get('x-api-key')).toBeNull();
-    expect(req.headers.get('x-proxy-secret')).toBeNull();
-  });
-
-  it('bypasses response caching because a Bedrock credential source can rotate', async () => {
-    restoreEnv = mockProcessEnv({ ANTHROPIC_CUSTOM_HEADERS: 'X-Proxy-Secret: do-not-forward' });
-    enableCache();
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5', {
-      config: { apiKey: 'bedrock-key', region: 'us-east-1', stream: false },
-    });
-    const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-      content: [{ type: 'text', text: 'cached response' }],
-      model: 'anthropic.claude-fable-5',
-      id: 'msg-cache',
-      role: 'assistant',
-      stop_reason: 'end_turn',
-      stop_details: null,
-      stop_sequence: null,
-      type: 'message',
-      usage: { input_tokens: 2, output_tokens: 1 },
-    } as Anthropic.Messages.Message);
-
-    const first = await provider.callApi('Cache this prompt');
-    const second = await provider.callApi('Cache this prompt');
-
-    expect(first.cached).not.toBe(true);
-    expect(second.cached).not.toBe(true);
-    expect(create).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([
-    'anthropic.claude-fable-5',
-    'anthropic.claude-mythos-5',
-    'us.anthropic.claude-fable-5-1',
-    'us.anthropic.claude-mythos-5-1',
-  ])('sends %s while reusing Anthropic compatibility and billing logic', async (bedrockModel) => {
-    disableCache();
-    const provider = createBedrockAnthropicMessagesProvider(bedrockModel, {
-      id: `bedrock:${bedrockModel}`,
-      config: {
-        region: 'us-east-1',
-        apiKey: 'bedrock-key',
-        max_tokens: 4096,
-        temperature: 0.5,
-        top_p: 0.9,
-        top_k: 40,
-        thinking: { type: 'disabled' },
-      },
-    });
-    const response = {
-      content: [{ type: 'text', text: 'ok' }],
-      model: bedrockModel,
-      id: 'msg-1',
-      role: 'assistant',
-      stop_reason: 'end_turn',
-      stop_details: null,
-      stop_sequence: null,
-      type: 'message',
-      usage: { input_tokens: 5, output_tokens: 1 },
-    } as Anthropic.Messages.Message;
-    const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(response);
-
-    const result = await provider.callApi('hello');
-
-    const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-    expect(provider.id()).toBe(`bedrock:${bedrockModel}`);
-    expect(provider['getGenAISystem']()).toBe('bedrock');
-    expect(params.model).toBe(bedrockModel);
-    expect(params).not.toHaveProperty('temperature');
-    expect(params).not.toHaveProperty('top_p');
-    expect(params).not.toHaveProperty('top_k');
-    expect(params).not.toHaveProperty('thinking');
-    expect(result.output).toBe('ok');
-    expect(result.cost).toBeCloseTo(0.00011, 8);
-  });
-
-  it('does not forward Anthropic custom headers to the Bedrock Messages endpoint', async () => {
-    restoreEnv = mockProcessEnv({
-      ANTHROPIC_CUSTOM_HEADERS:
-        'Authorization: Bearer anthropic-proxy-secret\n' +
-        'X-Proxy-Secret: hunter2\n' +
-        'X-Api-Key: anthropic-wrong-key\n' +
-        'Anthropic-Version: wrong-version',
-    });
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
-      async () =>
-        new Response(
-          JSON.stringify({
-            id: 'msg-header-isolation',
-            type: 'message',
-            role: 'assistant',
-            model: 'anthropic.claude-opus-5',
-            content: [{ type: 'text', text: 'ok' }],
-            stop_reason: 'end_turn',
-            stop_sequence: null,
-            usage: { input_tokens: 1, output_tokens: 1 },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
-    );
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-opus-5', {
-      config: { region: 'us-east-1', apiKey: 'bedrock-key' },
-    });
-
-    const result = await provider.callApi('hello');
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('ok');
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const headers = new Headers(fetchSpy.mock.calls[0][1]?.headers);
-
-    expect(headers.get('x-api-key')).toBe('bedrock-key');
+  function expectNativeAuth(headers: Headers) {
+    expect(headers.get('x-api-key')).toBe(apiKey);
     expect(headers.get('authorization')).toBeNull();
+    expect(headers.get('anthropic-version')).toBe('2023-06-01');
+  }
+
+  it('isolates duplicate case variants in ambient and configured Anthropic headers', async () => {
+    mockProcessEnv({
+      ANTHROPIC_CUSTOM_HEADERS:
+        'x-api-key: first\nX-Api-Key: second\nX-Proxy-Secret: first\nx-proxy-secret: second\nAuthorization: Bearer ambient\nAnthropic-Version: wrong-version',
+    });
+    setEnvOverridesProvider(() => ({ ANTHROPIC_CUSTOM_HEADERS: scoped }));
+    await createProvider(opus, { config: { apiKey } }).callApi('hello');
+    const { headers } = sent();
+    expectNativeAuth(headers);
     expect(headers.get('x-proxy-secret')).toBeNull();
-    expect(headers.get('anthropic-version')).toBe('2023-06-01');
+    expect(headers.get('x-scoped-secret')).toBeNull();
   });
 
-  it('does not persist bearer-token-derived identifiers in the disk cache', async () => {
-    const cachePath = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-bedrock-cache-'));
-    const apiKey = 'bedrock-bearer-token-for-cache-regression';
-    const restoreDiskCacheEnv = mockProcessEnv({
-      PROMPTFOO_CACHE_ENABLED: 'true',
-      PROMPTFOO_CACHE_PATH: cachePath,
-      PROMPTFOO_CACHE_TYPE: 'disk',
-    });
-
-    try {
-      vi.resetModules();
-      const [
-        { enableCache, clearCache: clearDiskCache },
-        { createBedrockAnthropicMessagesProvider: createDiskCacheProvider },
-      ] = await Promise.all([
-        import('../../../src/cache'),
-        import('../../../src/providers/bedrock/anthropicMessages'),
-      ]);
-      enableCache();
-
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            content: [{ type: 'text', text: 'uncached' }],
-            model: 'anthropic.claude-opus-5',
-            id: 'msg-disk-cache',
-            role: 'assistant',
-            stop_reason: 'end_turn',
-            stop_sequence: null,
-            type: 'message',
-            usage: { input_tokens: 1, output_tokens: 1 },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
-      );
-      const provider = createDiskCacheProvider('anthropic.claude-opus-5', {
-        config: { region: 'us-east-1', apiKey },
-      });
-
-      await provider.callApi('hello');
-      await provider.callApi('hello');
-
-      const cacheFile = path.join(cachePath, 'cache.json');
-      const persistedCache = fs.existsSync(cacheFile) ? fs.readFileSync(cacheFile, 'utf8') : '';
-      expect(persistedCache).not.toContain(apiKey);
-      expect(fetchSpy).toHaveBeenCalledTimes(2);
-
-      await clearDiskCache();
-    } finally {
-      restoreDiskCacheEnv();
-      fs.rmSync(cachePath, { force: true, recursive: true });
-      vi.resetModules();
+  it.each(['provider', 'process'])('suppresses Anthropic defaults from %s alone', async (scope) => {
+    const env = { ANTHROPIC_CUSTOM_HEADERS: scoped };
+    if (scope === 'process') {
+      mockProcessEnv(env);
     }
+    const provider = createProvider(fable, {
+      config: { apiKey },
+      env: scope === 'provider' ? env : undefined,
+    });
+    await provider.callApi('hello');
+    const { headers } = sent();
+    expectNativeAuth(headers);
+    expect(headers.get('x-scoped-secret')).toBeNull();
   });
 
-  it('suppresses both configured and process-level Anthropic custom headers', async () => {
-    restoreEnv = mockProcessEnv({
+  it.each([
+    ['provider', 'wrong-version'],
+    ['prompt', 'wrong-version'],
+    ['provider', '2023-06-01'],
+  ])('restores the required version and preserves safe %s headers (%s)', async (scope, version) => {
+    const requested = { ...hostile, 'aNtHrOpIc-VeRsIoN': version };
+    mockProcessEnv({
       ANTHROPIC_CUSTOM_HEADERS:
-        'Authorization: Bearer process-secret\n' +
-        'X-Process-Secret: process-only\n' +
-        'Anthropic-Version: process-wrong-version',
+        'anthropic-version: 2023-06-01\nAuthorization: Bearer ambient\nX-Ambient-Secret: ambient-only\nX-Api-Key: ambient-key',
     });
-    setEnvOverridesProvider(() => ({
-      ANTHROPIC_CUSTOM_HEADERS:
-        'Authorization: Bearer configured-secret\nX-Configured-Secret: configured-only',
-    }));
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
-      async () =>
-        new Response(
-          JSON.stringify({
-            id: 'msg-header-isolation',
-            type: 'message',
-            role: 'assistant',
-            model: 'anthropic.claude-opus-5',
-            content: [{ type: 'text', text: 'ok' }],
-            stop_reason: 'end_turn',
-            stop_sequence: null,
-            usage: { input_tokens: 1, output_tokens: 1 },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
+    const provider = createProvider(opus, {
+      env: { ANTHROPIC_CUSTOM_HEADERS: scoped },
+      config: { apiKey, ...(scope === 'provider' && { headers: requested }) },
+    });
+    await provider.callApi(
+      'hello',
+      scope === 'prompt' ? prompt({ headers: requested }) : undefined,
     );
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-opus-5', {
-      config: { region: 'us-east-1', apiKey: 'bedrock-key' },
-    });
-
-    const result = await provider.callApi('hello');
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('ok');
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const headers = new Headers(fetchSpy.mock.calls[0][1]?.headers);
-
-    expect(headers.get('x-api-key')).toBe('bedrock-key');
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-process-secret')).toBeNull();
-    expect(headers.get('x-configured-secret')).toBeNull();
-    expect(headers.get('anthropic-version')).toBe('2023-06-01');
+    const { headers } = sent();
+    expectNativeAuth(headers);
+    expect(headers.get('x-ambient-secret')).toBeNull();
+    expect(headers.get('x-scoped-secret')).toBeNull();
+    expect(headers.get('x-tenant')).toBe('safe');
   });
 
   it.each([
-    { configSource: 'provider', version: 'wrong-version' },
-    { configSource: 'prompt', version: 'wrong-version' },
-    { configSource: 'provider', version: '2023-06-01' },
-  ])(
-    'restores the required version after isolating ambient headers and filtering $configSource config ($version)',
-    async ({ configSource, version }) => {
-      disableCache();
-      restoreEnv = mockProcessEnv({
-        ANTHROPIC_CUSTOM_HEADERS:
-          'anthropic-version: 2023-06-01\nAuthorization: Bearer ambient-secret\nX-Ambient-Secret: ambient-only',
-      });
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            content: [{ type: 'text', text: 'ok' }],
-            model: 'anthropic.claude-opus-5',
-            id: 'msg-filtered-headers',
-            role: 'assistant',
-            stop_reason: 'end_turn',
-            stop_sequence: null,
-            type: 'message',
-            usage: { input_tokens: 1, output_tokens: 1 },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
-      );
-      const hostileHeaders = {
-        Authorization: 'Bearer anthropic-secret',
-        'X-Api-Key': 'anthropic-wrong-key',
-        'aNtHrOpIc-VeRsIoN': version,
-        'X-Tenant': 'safe-tenant',
-      };
-      const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-opus-5', {
-        env: {
-          ANTHROPIC_CUSTOM_HEADERS:
-            'Anthropic-Version: scoped-wrong-version\nX-Scoped-Secret: scoped-only',
-        },
-        config: {
-          region: 'us-east-1',
-          apiKey: 'bedrock-key',
-          ...(configSource === 'provider' ? { headers: hostileHeaders } : {}),
-        },
-      });
-
-      await provider.callApi(
-        'hello',
-        configSource === 'prompt'
-          ? ({ prompt: { config: { headers: hostileHeaders } }, vars: {} } as any)
-          : undefined,
-      );
-
-      const headers = new Headers(fetchSpy.mock.calls[0][1]?.headers);
-      expect(headers.get('x-api-key')).toBe('bedrock-key');
-      expect(headers.get('authorization')).toBeNull();
-      expect(headers.get('x-ambient-secret')).toBeNull();
-      expect(headers.get('x-scoped-secret')).toBeNull();
-      expect(headers.get('x-tenant')).toBe('safe-tenant');
-      expect(headers.get('anthropic-version')).toBe('2023-06-01');
-    },
-  );
-
-  it.each([
-    {
-      name: 'provider Authorization',
-      apiBaseUrl: 'https://proxy.example/anthropic',
-      headerName: 'Authorization',
-      apiKeyHeaderName: undefined,
-      promptHeaders: false,
-    },
-    {
-      name: 'prompt mixed-case authorization',
-      apiBaseUrl: 'https://proxy.example/anthropic',
-      headerName: 'aUtHoRiZaTiOn',
-      apiKeyHeaderName: 'x-ApI-kEy',
-      promptHeaders: true,
-    },
-    {
-      name: 'an AWS API Gateway proxy',
-      apiBaseUrl: 'https://gateway.execute-api.us-east-1.amazonaws.com/anthropic',
-      headerName: 'Authorization',
-      apiKeyHeaderName: 'X-API-Key',
-      promptHeaders: false,
-    },
-    {
-      name: 'a proxy with a lowercase API key header',
-      apiBaseUrl: 'https://proxy.example/anthropic',
-      headerName: 'Authorization',
-      apiKeyHeaderName: 'x-api-key',
-      promptHeaders: false,
-    },
-  ])(
-    'preserves explicit proxy credentials from $name while isolating Anthropic defaults',
-    async ({ apiBaseUrl, headerName, apiKeyHeaderName, promptHeaders }) => {
-      disableCache();
-      restoreEnv = mockProcessEnv({
-        ANTHROPIC_AUTH_TOKEN: 'ambient-anthropic-token',
+    [proxy, 'Authorization', undefined, 'provider'],
+    [proxy, 'aUtHoRiZaTiOn', 'x-ApI-kEy', 'prompt'],
+    [
+      'https://gateway.execute-api.us-east-1.amazonaws.com/anthropic',
+      'Authorization',
+      'X-API-Key',
+      'provider',
+    ],
+    [proxy, 'Authorization', 'x-api-key', 'provider'],
+  ] as const)(
+    'allows explicit proxy credentials at %s via %s / %s (%s)',
+    async (apiBaseUrl, auth, key, scope) => {
+      mockProcessEnv({
+        ANTHROPIC_AUTH_TOKEN: 'anthropic-token',
         ANTHROPIC_CUSTOM_HEADERS:
           'Authorization: Bearer ambient-token\nX-API-Key: ambient-key\nX-Ambient-Secret: ambient-only',
       });
-      const expectedApiKey = apiKeyHeaderName ? 'explicit-proxy-key' : null;
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-        if (new Headers(init?.headers).get('x-api-key') !== expectedApiKey) {
-          return new Response(
-            JSON.stringify({
-              type: 'error',
-              error: { type: 'permission_error', message: 'Incorrect gateway X-API-Key' },
-            }),
-            { status: 403, headers: { 'content-type': 'application/json' } },
-          );
-        }
-        return new Response(
-          JSON.stringify({
-            content: [{ type: 'text', text: 'ok' }],
-            model: 'anthropic.claude-fable-5',
-            id: 'msg-proxy-authorization',
-            role: 'assistant',
-            stop_reason: 'end_turn',
-            stop_sequence: null,
-            type: 'message',
-            usage: { input_tokens: 1, output_tokens: 1 },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        );
-      });
-      const explicitHeaders = {
-        [headerName]: 'Bearer explicit-proxy-token',
-        ...(apiKeyHeaderName ? { [apiKeyHeaderName]: 'explicit-proxy-key' } : {}),
+      const headers = {
+        [auth]: 'Bearer proxy-token',
+        ...(key && { [key]: 'proxy-key' }),
         'Anthropic-Version': 'wrong-version',
-        'X-Tenant': 'configured-tenant',
+        'X-Tenant': 'safe',
       };
-      const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5', {
-        config: {
-          region: 'us-east-1',
-          apiKey: 'bedrock-key',
-          apiBaseUrl,
-          ...(promptHeaders ? {} : { headers: explicitHeaders }),
-        },
-        env: {
-          ANTHROPIC_CUSTOM_HEADERS:
-            'Authorization: Bearer scoped-token\nx-api-key: scoped-key\nX-Scoped-Secret: scoped-only',
-        },
+      const provider = createProvider(fable, {
+        env: { ANTHROPIC_CUSTOM_HEADERS: scoped },
+        config: { apiKey, apiBaseUrl, ...(scope === 'provider' && { headers }) },
       });
-
       const result = await provider.callApi(
         'hello',
-        promptHeaders
-          ? ({ prompt: { config: { headers: explicitHeaders } }, vars: {} } as any)
-          : undefined,
+        scope === 'prompt' ? prompt({ headers }) : undefined,
       );
-
-      expect(result.error).toBeUndefined();
       expect(result.output).toBe('ok');
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      expect(String(fetchSpy.mock.calls[0][0])).toBe(`${apiBaseUrl}/v1/messages`);
-      const headers = new Headers(fetchSpy.mock.calls[0][1]?.headers);
-      expect(headers.get('authorization')).toBe('Bearer explicit-proxy-token');
-      expect(headers.get('x-api-key')).toBe(expectedApiKey);
-      expect(headers.get('anthropic-version')).toBe('2023-06-01');
-      expect(headers.get('x-tenant')).toBe('configured-tenant');
-      expect(headers.get('x-ambient-secret')).toBeNull();
-      expect(headers.get('x-scoped-secret')).toBeNull();
+      expect(sent().url).toBe(`${apiBaseUrl}/v1/messages`);
+      const req = sent().headers;
+      expect(req.get('authorization')).toBe('Bearer proxy-token');
+      expect(req.get('x-api-key')).toBe(key ? 'proxy-key' : null);
+      expect(req.get('anthropic-version')).toBe('2023-06-01');
+      expect(req.get('x-tenant')).toBe('safe');
+      expect(req.get('x-ambient-secret')).toBeNull();
+      expect(req.get('x-scoped-secret')).toBeNull();
       expect(provider.anthropic.authToken).toBeNull();
     },
   );
 
   it.each([
-    'https://bedrock-mantle.us-east-1.api.aws/anthropic',
-    'https://bedrock-mantle.us-gov-west-1.api.aws/anthropic',
+    mantle,
+    gov,
     'https://bedrock-runtime.us-east-1.amazonaws.com/anthropic',
     'https://bedrock-runtime.us-east-1.api.aws/anthropic',
     'https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com/anthropic',
     'https://bedrock-runtime.cn-north-1.amazonaws.com.cn/anthropic',
     'https://vpce-example.bedrock-runtime.us-east-1.vpce.amazonaws.com/anthropic',
     'https://BEDROCK-MANTLE.US-EAST-1.API.AWS.:443/anthropic',
-  ])('protects native Bedrock credentials with explicit apiBaseUrl %s', async (apiBaseUrl) => {
-    disableCache();
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          content: [{ type: 'text', text: 'ok' }],
-          model: 'anthropic.claude-fable-5',
-          id: 'msg-native-header-isolation',
-          role: 'assistant',
-          stop_reason: 'end_turn',
-          stop_sequence: null,
-          type: 'message',
-          usage: { input_tokens: 1, output_tokens: 1 },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
+  ])('protects native Bedrock headers at %s', async (apiBaseUrl) => {
+    await createProvider(fable, { config: { apiKey, apiBaseUrl, headers: hostile } }).callApi(
+      'hello',
     );
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-fable-5', {
-      config: {
-        region: 'us-east-1',
-        apiKey: 'bedrock-key',
-        apiBaseUrl,
-        headers: {
-          aUtHoRiZaTiOn: 'Bearer unrelated-token',
-          'X-Api-Key': 'wrong-api-key',
-          'Anthropic-Version': 'wrong-version',
-        },
-      },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.error).toBeUndefined();
-    const headers = new Headers(fetchSpy.mock.calls[0][1]?.headers);
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-api-key')).toBe('bedrock-key');
-    expect(headers.get('anthropic-version')).toBe('2023-06-01');
-  });
-
-  it.each([
-    {
-      name: 'manual thinking with explicit sampling',
-      thinking: { type: 'enabled', budget_tokens: 2048, display: 'summarized' },
-      sampling: { temperature: 0.5, top_p: 0.7, top_k: 40 },
-      expectedThinking: { type: 'adaptive', display: 'summarized' },
-    },
-    {
-      name: 'adaptive thinking with default sampling',
-      thinking: { type: 'adaptive' },
-      sampling: {},
-      expectedThinking: { type: 'adaptive' },
-    },
-  ] as const)(
-    'keeps shared Mythos Preview sampling suppression with $name',
-    async ({ thinking, sampling, expectedThinking }) => {
-      disableCache();
-      const model = 'anthropic.claude-mythos-preview';
-      const provider = createBedrockAnthropicMessagesProvider(model, {
-        config: {
-          region: 'us-east-1',
-          apiKey: 'bedrock-key',
-          max_tokens: 4096,
-          ...sampling,
-          thinking,
-        },
-      });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'ok' }],
-        model,
-        id: 'msg-mythos-preview-manual-thinking',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 5, output_tokens: 1 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('hello');
-
-      const params = createSpy.mock.calls[0][0];
-      expect(params).toMatchObject({
-        model,
-        max_tokens: 4096,
-        thinking: expectedThinking,
-      });
-      expect(params).not.toHaveProperty('temperature');
-      expect(params).not.toHaveProperty('top_p');
-      expect(params).not.toHaveProperty('top_k');
-    },
-  );
-
-  it('omits disabled thinking and reserves default output headroom for Mythos Preview', async () => {
-    disableCache();
-    const model = 'anthropic.claude-mythos-preview';
-    const provider = createBedrockAnthropicMessagesProvider(model, {
-      config: {
-        region: 'us-east-1',
-        apiKey: 'bedrock-key',
-        top_p: 0.7,
-        thinking: { type: 'disabled' },
-      },
-    });
-    const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-      content: [{ type: 'text', text: 'ok' }],
-      model,
-      id: 'msg-mythos-preview-disabled-thinking',
-      role: 'assistant',
-      stop_reason: 'end_turn',
-      stop_sequence: null,
-      type: 'message',
-      usage: { input_tokens: 5, output_tokens: 1 },
-    } as Anthropic.Messages.Message);
-
-    await provider.callApi('hello');
-
-    const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-    expect(params).toMatchObject({ model, max_tokens: 2048 });
-    expect(params).not.toHaveProperty('thinking');
-    expect(params).not.toHaveProperty('temperature');
-    expect(params).not.toHaveProperty('top_p');
-    expect(params).not.toHaveProperty('top_k');
-  });
-
-  it('sends a bare Opus 5 request through Bedrock Messages with usage and cost', async () => {
-    disableCache();
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          content: [{ type: 'text', text: 'Opus response' }],
-          model: 'anthropic.claude-opus-5',
-          id: 'msg-opus-5',
-          role: 'assistant',
-          stop_reason: 'end_turn',
-          stop_sequence: null,
-          type: 'message',
-          usage: {
-            input_tokens: 1_000,
-            output_tokens: 500,
-            cache_read_input_tokens: 200,
-            cache_creation_input_tokens: 100,
-          },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
-    );
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-opus-5', {
-      id: 'bedrock:anthropic.claude-opus-5',
-      config: { region: 'us-east-1', apiKey: 'bedrock-key', max_tokens: 4096 },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(fetchSpy).toHaveBeenCalledOnce();
-    const [requestUrl, requestInit] = fetchSpy.mock.calls[0];
-    expect(String(requestUrl)).toBe(
-      'https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages',
-    );
-    const headers = new Headers(requestInit?.headers);
-    expect(headers.get('x-api-key')).toBe('bedrock-key');
-    expect(headers.get('authorization')).toBeNull();
-    expect(JSON.parse(String(requestInit?.body))).toMatchObject({
-      model: 'anthropic.claude-opus-5',
-      max_tokens: 4096,
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
-    });
-    expect(result.output).toBe('Opus response');
-    expect(result.tokenUsage).toEqual({
-      total: 1_800,
-      prompt: 1_300,
-      completion: 500,
-      completionDetails: {
-        cacheReadInputTokens: 200,
-        cacheCreationInputTokens: 100,
-      },
-    });
-    expect(result.cost).toBeCloseTo(0.0200475, 10);
-  });
-
-  it('returns a Bedrock Messages API error for a rejected bare Opus 5 request', async () => {
-    disableCache();
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          type: 'error',
-          error: { type: 'invalid_request_error', message: 'Opus request rejected' },
-        }),
-        {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: { 'content-type': 'application/json' },
-        },
-      ),
-    );
-    const provider = createBedrockAnthropicMessagesProvider('anthropic.claude-opus-5', {
-      config: { region: 'us-east-1', apiKey: 'bedrock-key' },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(fetchSpy).toHaveBeenCalledOnce();
-    expect(result).toEqual({
-      error: 'API call error: Opus request rejected, status 400, type invalid_request_error',
-    });
+    expectNativeAuth(sent().headers);
   });
 });

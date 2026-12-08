@@ -36,13 +36,7 @@ import {
 } from '../functionCallbackUtils';
 import { McpClientSession } from '../mcp/session';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
-import {
-  isOpenAIToolArray,
-  isOpenAIToolChoice,
-  type OpenAIToolChoice,
-  openaiToolChoiceToBedrock,
-  openaiToolsToBedrock,
-} from '../shared';
+import { isOpenAIToolChoice, type OpenAIToolChoice, openaiToolChoiceToBedrock } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
 import {
   calculateBedrockCost,
@@ -67,6 +61,7 @@ import type {
 } from '@aws-sdk/client-bedrock-runtime';
 import type { DocumentType } from '@smithy/types';
 
+import type { BedrockConverseConfigInput } from '../../contracts/providerConfig/bedrock';
 import type { EnvOverrides } from '../../types/env';
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../types/providers';
 import type { TokenUsage, VarValue } from '../../types/shared';
@@ -88,15 +83,13 @@ function getOneHourCacheWriteTokens(
  * Configuration options for the Bedrock Converse API provider
  * Extends base BedrockOptions with Converse-specific parameters
  */
-export interface BedrockConverseOptions extends BedrockOptions {
+export interface BedrockConverseOptions
+  extends BedrockOptions,
+    Pick<
+      BedrockConverseConfigInput,
+      'maxTokens' | 'max_tokens' | 'temperature' | 'topP' | 'top_p' | 'stopSequences' | 'stop'
+    > {
   // Inference configuration (standard Converse API params)
-  maxTokens?: number;
-  max_tokens?: number; // Alias for compatibility
-  temperature?: number;
-  topP?: number;
-  top_p?: number; // Alias for compatibility
-  stopSequences?: string[];
-  stop?: string[]; // Alias for compatibility
 
   // Shared with the Anthropic Messages and Bedrock InvokeModel providers.
   thinking?: ClaudeThinkingConfig;
@@ -145,6 +138,7 @@ export interface BedrockConverseToolConfig {
     inputSchema?: {
       json: DocumentType;
     };
+    strict?: boolean;
   };
   // Support for OpenAI-compatible format
   type?: 'function';
@@ -152,11 +146,26 @@ export interface BedrockConverseToolConfig {
     name: string;
     description?: string;
     parameters?: Record<string, unknown>;
+    strict?: boolean;
   };
-  // Support for Anthropic format
+  // Support for Anthropic and shorthand formats
   name?: string;
   description?: string;
   input_schema?: Record<string, unknown>;
+  parameters?: Record<string, unknown>;
+}
+
+// File and prompt tools can reach the converter without portable config validation.
+function converseToolInput(schema: Record<string, unknown> = {}): DocumentType {
+  if (schema && typeof schema === 'object' && !Array.isArray(schema)) {
+    if (schema.type === 'object') {
+      return schema as DocumentType;
+    }
+    if (Object.keys(schema).length === 0) {
+      return { type: 'object', properties: {} };
+    }
+  }
+  throw new Error('Bedrock Converse tool input schemas must declare type: object');
 }
 
 /**
@@ -164,11 +173,6 @@ export interface BedrockConverseToolConfig {
  * Supports OpenAI, Anthropic, and native Bedrock formats.
  */
 function convertToolsToConverseFormat(tools: BedrockConverseToolConfig[]): Tool[] {
-  // Check if entire array is OpenAI format
-  if (isOpenAIToolArray(tools)) {
-    return openaiToolsToBedrock(tools) as Tool[];
-  }
-
   return tools.map((tool): Tool => {
     // Already in Converse format - cast to expected type
     if (tool.toolSpec) {
@@ -180,38 +184,23 @@ function convertToolsToConverseFormat(tools: BedrockConverseToolConfig[]): Tool[
       return {
         toolSpec: {
           name: tool.function.name,
-          description: tool.function.description,
-          inputSchema: {
-            json: (tool.function.parameters || {}) as DocumentType,
-          },
+          ...(tool.function.description ? { description: tool.function.description } : {}),
+          ...(tool.function.strict === undefined ? {} : { strict: tool.function.strict }),
+          inputSchema: { json: converseToolInput(tool.function.parameters) },
         },
-      } as Tool;
+      };
     }
 
-    // Shorthand tool format (has 'name' and 'parameters' but no 'input_schema')
-    if (tool.name && 'parameters' in tool && !('input_schema' in tool)) {
-      return {
-        toolSpec: {
-          name: tool.name,
-          description: tool.description,
-          inputSchema: {
-            json: (tool.parameters || { type: 'object', properties: {} }) as DocumentType,
-          },
-        },
-      } as Tool;
-    }
-
-    // Anthropic format (has 'name' and 'input_schema')
+    // Anthropic input_schema takes precedence over shorthand parameters.
     if (tool.name) {
+      const schema = 'input_schema' in tool ? tool.input_schema : tool.parameters;
       return {
         toolSpec: {
           name: tool.name,
           description: tool.description,
-          inputSchema: {
-            json: (tool.input_schema || {}) as DocumentType,
-          },
+          inputSchema: { json: converseToolInput(schema) },
         },
-      } as Tool;
+      };
     }
 
     throw new Error(`Invalid tool configuration: ${JSON.stringify(tool)}`);
@@ -967,9 +956,8 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     }
 
     return {
-      // YAML can deserialize unquoted guardrail values as numbers despite their TypeScript types.
-      guardrailIdentifier: String(this.config.guardrailIdentifier as unknown),
-      guardrailVersion: String((this.config.guardrailVersion || 'DRAFT') as unknown),
+      guardrailIdentifier: String(this.config.guardrailIdentifier),
+      guardrailVersion: String(this.config.guardrailVersion || 'DRAFT'),
       ...(this.config.trace ? { trace: this.config.trace as GuardrailTrace } : {}),
     };
   }

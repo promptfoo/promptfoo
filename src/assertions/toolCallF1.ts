@@ -1,4 +1,3 @@
-import invariant from '../util/invariant';
 import { type JsonStringState, nextJsonStringState } from '../util/jsonStringState';
 
 import type { AssertionParams, GradingResult } from '../types/index';
@@ -373,14 +372,15 @@ export const handleToolCallF1 = ({
       .map((name) => name.trim())
       .filter(Boolean);
   } else {
-    invariant(
-      false,
-      '"tool-call-f1" assertion requires a value: array of tool names or comma-separated string',
+    throw new Error(
+      'Invariant failed: "tool-call-f1" assertion requires a value: array of tool names or comma-separated string',
     );
   }
 
   if (expectedTools.length === 0) {
-    invariant(false, '"tool-call-f1" assertion requires at least one expected tool name');
+    throw new Error(
+      'Invariant failed: "tool-call-f1" assertion requires at least one expected tool name',
+    );
   }
 
   const expected = new Set(expectedTools);
