@@ -5,6 +5,8 @@ import dedent from 'dedent';
 import semverSatisfies from 'semver/functions/satisfies.js';
 import { z } from 'zod';
 import manifest from '../../../package.json' with { type: 'json' };
+import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
+import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { providerRegistry } from '../providerRegistry';
 import {
@@ -123,6 +125,7 @@ type CodexSecurityModule = typeof import('@openai/codex-security');
 
 interface ScanObservers {
   cost?: ScanCost;
+  onCost?: () => void;
   progress?: unknown;
   warnings: string[];
 }
@@ -355,6 +358,55 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
   ): Promise<ProviderResponse> {
     const cleanupGeneration = this.cleanupGeneration;
     const observers: ScanObservers = { warnings: [] };
+    const executionContext = getProviderCallExecutionContext();
+    const signal = callOptions?.abortSignal;
+    const onTargetResponse =
+      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    const responseScope = {};
+    let observing = true;
+    let published = false;
+    let completedResponse: ProviderResponse | undefined;
+    const publishObservedWork = (error: unknown) => {
+      if (!observing || !onTargetResponse) {
+        return;
+      }
+      const observedCost = observers.cost;
+      let response = completedResponse;
+      if (!response && observedCost) {
+        if (
+          ![
+            observedCost.estimatedUsd,
+            observedCost.inputTokens,
+            observedCost.outputTokens,
+            observedCost.cachedInputTokens,
+            observedCost.cacheWriteInputTokens,
+          ].some((value) => (value ?? 0) > 0)
+        ) {
+          return;
+        }
+        response = {
+          error: `Codex Security operation failed: ${safeSdkDiagnostic(error)}`,
+          cost: observedCost.estimatedUsd,
+          tokenUsage: getTokenUsage(undefined, observedCost),
+        };
+      }
+      if (response) {
+        onTargetResponse(prompt, response, {
+          scopes: [responseScope],
+          ...(published ? { replaces: responseScope } : {}),
+        });
+        published = true;
+      }
+    };
+    const onAbort = () => publishObservedWork(signal?.reason);
+    observers.onCost = () => {
+      if (signal?.aborted) {
+        publishObservedWork(signal.reason);
+      }
+    };
+    if (onTargetResponse) {
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }
 
     try {
       const mergedConfig = { ...this.config, ...context?.prompt?.config };
@@ -370,7 +422,10 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
         (typeof repositoryVariable === 'string' ? repositoryVariable : undefined);
       const repository = resolveConfigPath(configuredRepository, config.basePath) ?? process.cwd();
 
-      if (callOptions?.abortSignal?.aborted) {
+      if (signal?.aborted) {
+        if (executionContext?.onTargetResponse) {
+          throw getCallerAbortError(signal);
+        }
         return { error: 'Codex Security operation was aborted before it started.' };
       }
 
@@ -409,20 +464,31 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       this.activeClients.add(client);
 
       try {
-        if (operation === 'validation') {
-          return await this.runValidation(client, prompt, repository, config, context, callOptions);
+        completedResponse =
+          operation === 'validation'
+            ? await this.runValidation(client, prompt, repository, config, context, callOptions)
+            : await this.runScan(
+                client,
+                module,
+                prompt,
+                repository,
+                operation,
+                config,
+                observers,
+                callOptions,
+              );
+        if (signal?.aborted) {
+          publishObservedWork(signal.reason);
         }
-
-        return await this.runScan(
-          client,
-          module,
-          prompt,
-          repository,
-          operation,
-          config,
-          observers,
-          callOptions,
-        );
+        return completedResponse;
+      } catch (error) {
+        if (executionContext?.onTargetResponse && signal && isCallerAbortError(error, signal)) {
+          publishObservedWork(error);
+          // Link SDK cancellation before asynchronous cleanup can race with a
+          // later caller pause and change an independent failure's meaning.
+          throw getCallerAbortError(signal);
+        }
+        throw error;
       } finally {
         if (this.activeClients.delete(client)) {
           try {
@@ -435,6 +501,13 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
         }
       }
     } catch (error) {
+      if (
+        executionContext?.onTargetResponse &&
+        signal &&
+        isCallerAbortError(error, signal, { requireReasonMatch: true })
+      ) {
+        throw getCallerAbortError(signal);
+      }
       const observedCost = observers.cost;
       const tokenUsage = observedCost ? getTokenUsage(undefined, observedCost) : undefined;
 
@@ -443,6 +516,9 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
         ...(observedCost ? { cost: observedCost.estimatedUsd } : {}),
         ...(tokenUsage ? { tokenUsage } : {}),
       };
+    } finally {
+      observing = false;
+      signal?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -547,6 +623,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       ...(callOptions?.abortSignal ? { signal: callOptions.abortSignal } : {}),
       onCost: (cost) => {
         observers.cost = { ...cost };
+        observers.onCost?.();
       },
       onProgress: (progress) => {
         observers.progress = progress;

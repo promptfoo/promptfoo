@@ -20,6 +20,7 @@ import {
   withTargetProviderCall,
 } from '../scheduler/providerCallExecutionContext';
 import { type ProviderCallQueue } from '../scheduler/providerCallQueue';
+import { isProviderResponseRateLimited } from '../scheduler/types';
 import { generateTraceContextIfNeeded } from '../tracing/evaluatorTracing';
 import { flushOtel } from '../tracing/otelSdk';
 import { isExternalTraceProvider } from '../tracing/providers';
@@ -653,6 +654,25 @@ function preserveKnownTargetCosts(
   };
 }
 
+function isRetryOnlyTargetResponse(response: ProviderResponse): boolean {
+  const { numRequests: _requests, incurredTokenUsage, ...usage } = response.tokenUsage ?? {};
+  const { numRequests: _incurredRequests, ...incurredUsage } = incurredTokenUsage ?? {};
+  const hasUsage = (value: unknown): boolean =>
+    typeof value === 'number'
+      ? value !== 0
+      : value !== null && typeof value === 'object' && Object.values(value).some(hasUsage);
+  // A rejected HTTP request alone is not completed target work. Preserve any
+  // output, known cost, tokens, or separately completed attacker/grader usage.
+  return (
+    isProviderResponseRateLimited(response, undefined) &&
+    response.output === undefined &&
+    (response.cost ?? 0) === 0 &&
+    (response.incurredCost ?? 0) === 0 &&
+    !hasUsage(usage) &&
+    !hasUsage(incurredUsage)
+  );
+}
+
 function createTargetResponseRecorder(
   completedTargets: { prompt: string; response: ProviderResponse }[],
 ) {
@@ -681,6 +701,7 @@ function createTargetResponseRecorder(
     if (metadata?.scopes) {
       scopes.set(target, metadata.scopes);
     }
+    return target;
   };
 }
 
@@ -736,14 +757,23 @@ async function callActiveProvider({
   const completedTargets: { prompt: string; response: ProviderResponse }[] = [];
   const recordTargetResponse = createTargetResponseRecorder(completedTargets);
   let collectingTargets = true;
-  const onTargetResponse: typeof recordTargetResponse = (...args) => {
-    if (collectingTargets) {
-      recordTargetResponse(...args);
-    }
-  };
+  let attemptTargets = new Set<(typeof completedTargets)[number]>();
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
     // A previous response belongs only to backoff until the next attempt starts.
     completedResponse = undefined;
+    for (let index = completedTargets.length - 1; index >= 0; index--) {
+      const target = completedTargets[index];
+      if (attemptTargets.has(target) && isRetryOnlyTargetResponse(target.response)) {
+        completedTargets.splice(index, 1);
+      }
+    }
+    const currentTargets = new Set<(typeof completedTargets)[number]>();
+    attemptTargets = currentTargets;
+    const onTargetResponse = (...args: Parameters<typeof recordTargetResponse>) => {
+      if (collectingTargets && attemptTargets === currentTargets) {
+        currentTargets.add(recordTargetResponse(...args));
+      }
+    };
     const callApiOptions =
       abortSignal || onResponseHeaders ? { abortSignal, onResponseHeaders } : undefined;
     const invoke = () =>

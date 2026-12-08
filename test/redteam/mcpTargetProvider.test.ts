@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MCPProvider } from '../../src/providers/mcp';
 import { maybeWrapMcpProviderForRedteam } from '../../src/redteam/mcpTargetProvider';
 import {
+  getProviderCallExecutionContext,
+  withProviderCallExecutionContext,
+} from '../../src/scheduler/providerCallExecutionContext';
+import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../src/util/tokenUsageUtils';
@@ -107,6 +111,35 @@ describe('maybeWrapMcpProviderForRedteam', () => {
     providerManagerMocks.getProvider.mockReset();
     promptfooProviderMocks.materializeMcpToolCallRemote.mockReset();
   });
+
+  it.each(
+    [false, true].flatMap((hasTools) => [false, true].map((isTarget) => ({ hasTools, isTarget }))),
+  )(
+    'forwards only an existing target scope (tools: $hasTools, target: $isTarget)',
+    async ({ hasTools, isTarget }) => {
+      const target = new FakeMcpProvider(hasTools ? [searchCompaniesTool] : []);
+      const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('custom'));
+      const otherTarget = new FakeMcpProvider([]);
+      const onTargetResponse = vi.fn();
+      const call = vi.spyOn(target, 'callApi').mockImplementation(async (prompt) => {
+        const execution = getProviderCallExecutionContext();
+        expect(execution?.targetProvider).toBe(isTarget ? target : otherTarget);
+        const response = { output: 'completed target' };
+        if (execution?.targetProvider === target) {
+          execution.onTargetResponse?.(prompt, response);
+        }
+        return response;
+      });
+      const prompt = JSON.stringify(searchCompaniesCall);
+      await withProviderCallExecutionContext(
+        { targetProvider: isTarget ? wrapped : otherTarget, onTargetResponse },
+        () => wrapped.callApi(prompt, redteamContext(prompt)),
+      );
+      expect(call).toHaveBeenCalledOnce();
+      expect(onTargetResponse).toHaveBeenCalledTimes(isTarget ? 1 : 0);
+      expect(promptfooProviderMocks.materializeMcpToolCallRemote).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not begin materialization or invoke the target after cancellation during tool discovery', async () => {
     let finish!: () => void;

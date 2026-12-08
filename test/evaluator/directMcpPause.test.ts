@@ -10,6 +10,7 @@ import { type AfterEachExtensionHookContext, runExtensionHook } from '../../src/
 import Eval from '../../src/models/eval';
 import { MCPProvider } from '../../src/providers/mcp';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
+import * as mcpExtraction from '../../src/redteam/extraction/util';
 import telemetry from '../../src/telemetry';
 import {
   type ApiProvider,
@@ -148,6 +149,28 @@ describeEvaluator('Direct MCP pause accounting', () => {
       await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
       await expectRetained(record, suite);
       expect(writes).toEqual(['stored-1']);
+    },
+  );
+
+  it.each(['pluginId', 'strategyId'] as const)(
+    'retains a completed write through the redteam wrapper selected by %s',
+    async (metadataKey) => {
+      const materialize = vi
+        .spyOn(mcpExtraction, 'materializeMcpToolCallRemote')
+        .mockResolvedValue({ prompt: JSON.stringify(payload) });
+      const controller = new AbortController();
+      sdk.callTool.mockImplementation(async ({ arguments: args }) => {
+        controller.abort(new Error('pause as the wrapped write completes'));
+        return toolResult(args.value);
+      });
+      const suite = suiteFor(targetWithMcp());
+      suite.tests = [
+        { vars: { prompt: JSON.stringify(payload) }, metadata: { [metadataKey]: 'custom' } },
+      ];
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+      await expectRetained(record, suite);
+      expect(materialize).toHaveBeenCalledOnce();
     },
   );
 

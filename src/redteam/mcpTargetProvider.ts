@@ -1,6 +1,10 @@
 import logger from '../logger';
 import { MCPProvider } from '../providers/mcp';
 import {
+  getProviderCallExecutionContext,
+  withTargetProviderCall,
+} from '../scheduler/providerCallExecutionContext';
+import {
   accumulateAttackerTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
@@ -90,6 +94,19 @@ class RedteamMcpTargetProvider implements ApiProvider {
     return this.target.toString?.() ?? this.id();
   }
 
+  private callTarget(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const call = () => this.target.callApi(prompt, context, options);
+    // Preserve an existing target invocation through this adapter without
+    // promoting materialization or other auxiliary calls to target work.
+    return getProviderCallExecutionContext()?.targetProvider === this
+      ? withTargetProviderCall(this.target, call)
+      : call();
+  }
+
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
@@ -101,7 +118,7 @@ class RedteamMcpTargetProvider implements ApiProvider {
     signal?.throwIfAborted();
 
     if (tools.length === 0) {
-      return this.target.callApi(prompt, context, options);
+      return this.callTarget(prompt, context, options);
     }
 
     let materializationUsage: MaterializationUsage | undefined;
@@ -186,7 +203,7 @@ class RedteamMcpTargetProvider implements ApiProvider {
         : undefined;
 
       targetWasCalled = true;
-      const response = await this.target.callApi(materializedPrompt, materializedContext, options);
+      const response = await this.callTarget(materializedPrompt, materializedContext, options);
       signal?.throwIfAborted();
       return mergeMaterializationTokenUsage(response, materializationUsage, targetWasCalled);
     } catch (error) {
