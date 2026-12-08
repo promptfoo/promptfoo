@@ -46,7 +46,7 @@ class DeliveryPausingFireworks extends FireworksProvider {
 }
 
 describeCancellationEvaluator('Fireworks completed response billing during pause', () => {
-  let requests: number;
+  let requests = 0;
 
   beforeEach(() => {
     cache.disableCache();

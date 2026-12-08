@@ -134,11 +134,15 @@ export class FireworksProvider extends OpenAiChatCompletionProvider {
 // `completionDetails.cacheReadInputTokens`. Prefer the larger of the two so the
 // discount lands whichever source the deployment populates. See:
 // https://docs.fireworks.ai/guides/prompt-caching
-export function readFireworksCachedPromptTokens(response: ProviderResponse): number {
+export function readFireworksCachedPromptTokens(
+  response:
+    | ProviderResponse
+    | (Pick<ProviderResponse, 'tokenUsage'> & {
+        metadata?: { http?: { headers?: Record<string, unknown> } };
+      }),
+): number {
   const fromUsageDetails = response.tokenUsage?.completionDetails?.cacheReadInputTokens ?? 0;
-  const headerRecord = (
-    response.metadata as { http?: { headers?: Record<string, unknown> } } | undefined
-  )?.http?.headers;
+  const headerRecord = response.metadata?.http?.headers;
   const headerValue =
     headerRecord?.['fireworks-cached-prompt-tokens'] ??
     headerRecord?.['Fireworks-Cached-Prompt-Tokens'];
