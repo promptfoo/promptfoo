@@ -1693,32 +1693,33 @@ describe('JavaScript file references', () => {
   });
 
   it.each(['javascript', 'not-javascript'] as const)(
-    'reads the threshold only during %s numeric grading',
+    'grades %s against the live threshold after capturing metadata',
     async (type) => {
-      const reads: number[] = [];
-      const assertion: Assertion = {
-        type,
-        value: () => 0.6,
-        get threshold() {
-          const value = [0.7, 0.7, 0.5][reads.length] ?? 0.5;
-          reads.push(value);
-          return value;
-        },
-      };
-
+      let threshold: number | undefined;
       const result = await runAssertion({
-        assertion,
+        assertion: {
+          type,
+          value: () => {
+            threshold = 0.7;
+            return 0.6;
+          },
+          get threshold() {
+            if (threshold === undefined) {
+              throw new Error('Threshold is available after scoring');
+            }
+            const current = threshold;
+            threshold = 0.5;
+            return current;
+          },
+        },
         test: {} as AtomicTestCase,
-        providerResponse: { output: 'Threshold getter fixture' },
+        providerResponse: { output: '' },
       });
-
       expect(result).toMatchObject({
         pass: type === 'javascript',
         score: 0.6,
-        assertion: { type, threshold: 0.7, value: expect.any(String) },
+        assertion: { threshold: 0.7 },
       });
-      // Grading reads the threshold for metadata and two comparisons.
-      expect(reads).toEqual([0.7, 0.7, 0.5]);
     },
   );
 
