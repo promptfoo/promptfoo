@@ -64,6 +64,7 @@ describe('scope of model overrides', () => {
       await expect(instance.callApi('Classify')).rejects.toThrow(/guardrail/i);
       const expected = { model: 'classifier', temperature: 0.05, top_p: 0.6 };
       expect(requests).toMatchObject(phase === 'input' ? [expected] : [overridden, expected]);
+      expect(requests.at(-1)).not.toHaveProperty('max_output_tokens');
     },
   );
 
@@ -139,6 +140,7 @@ describe('scope of model overrides', () => {
     outputs.push(functionOutput('delegate', '{"input":"Task"}'));
     await provider(new Agent({ name: 'Root', tools: [delegate] })).callApi('Delegate');
     expect(requests).toMatchObject([overridden, { temperature: 0.9 }, overridden]);
+    expect(requests[1]).not.toHaveProperty('max_output_tokens');
     expect(requests[1].model).not.toBe('evaluation');
     expect(JSON.stringify(requests[1].input)).toContain('Classified task');
     expect(JSON.stringify(requests[2].input)).toContain('Classified answer');
