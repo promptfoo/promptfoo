@@ -279,7 +279,13 @@ it('keeps bulk actions on screen while selecting and downloading', async () => {
   expect(document.documentElement.scrollWidth).toBe(window.innerWidth);
   // Measure the progress controls before the download loop advances to the next file.
   fireEvent.click(button('Download (8)').element());
-  expect(button('Cancel download').element()).toBeVisible();
+  const cancel = button('Cancel download').element();
+  expect(cancel).toBeVisible();
+  const bounds = cancel.getBoundingClientRect();
+  expect(bounds.top).toBeGreaterThanOrEqual(0);
+  expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight);
+  expect(bounds.left).toBeGreaterThanOrEqual(0);
+  expect(bounds.right).toBeLessThanOrEqual(window.innerWidth);
   expect(document.documentElement.scrollWidth).toBe(window.innerWidth);
 });
 

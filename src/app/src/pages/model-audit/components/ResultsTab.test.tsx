@@ -6,12 +6,17 @@ import { parse } from 'csv-parse/browser/esm/sync';
 import { expect, it, vi } from 'vitest';
 import ResultsTab from './ResultsTab';
 
-import type { ScanResult } from '../ModelAudit.types';
+import type { HistoricalScan, ScanResult } from '../ModelAudit.types';
 
-function show(results: Partial<ScanResult>) {
+function show(
+  results: Partial<ScanResult>,
+  counts: Pick<HistoricalScan, 'totalChecks' | 'passedChecks' | 'failedChecks'> = {},
+) {
   const scanResults = { path: '/model', success: true, issues: [], ...results };
   const user = userEvent.setup();
-  renderWithProviders(<ResultsTab scanResults={scanResults} onShowFilesDialog={vi.fn()} />);
+  renderWithProviders(
+    <ResultsTab scanResults={scanResults} onShowFilesDialog={vi.fn()} {...counts} />,
+  );
   const filter = async (name: string) => {
     await user.click(screen.getByRole('combobox'));
     await user.click(screen.getByRole('option', { name }));
@@ -55,28 +60,60 @@ it('keeps every critical and legacy error row when filtering, with debug hidden'
   expect(visible()).toEqual(all);
 });
 
-it('distinguishes an empty severity filter from a clean scan', async () => {
-  const { filter } = show({});
-  expect(screen.getByText('Your model passed all security checks.')).toBeVisible();
+const incomplete = 'Check coverage incomplete';
+const clean = 'No issues found';
+const passed = { name: 'Integrity', status: 'passed', message: '' } as const;
+const skipped = { name: 'Format', status: 'skipped', message: '' } as const;
+
+it('distinguishes an empty severity filter from missing check results', async () => {
+  const { filter } = show({ checks: [] });
+  expect(screen.getByRole('heading', { name: incomplete })).toBeVisible();
+  expect(screen.getByText('No security checks were reported.')).toBeVisible();
   expect(screen.queryByText('Security Checks')).not.toBeInTheDocument();
   await filter('Critical only');
   expect(screen.getByText('No critical issues')).toBeVisible();
-  expect(screen.queryByText('Your model passed all security checks.')).not.toBeInTheDocument();
+  expect(screen.queryByText(incomplete)).not.toBeInTheDocument();
 });
 
 it.each([
-  { total_checks: 10, passed_checks: 8, failed_checks: 2 },
-  { totalChecks: 10, passedChecks: 8, failedChecks: 2 },
+  [{ checks: [skipped] }, incomplete, '0 passed, 1 skipped.'],
+  [{ checks: [passed, skipped] }, incomplete, '1 passed, 1 skipped.'],
+  [{ checks: [passed, { ...passed, name: 'Format' }] }, clean, '2 of 2 checks passed.'],
+  [{ total_checks: 2 }, incomplete, 'Pass counts unavailable.'],
+  [{ total_checks: 2, passed_checks: 1 }, incomplete, '1 of 2 checks passed.'],
+  [{ total_checks: 2, passed_checks: 2 }, clean, '2 of 2 checks passed.'],
+  [
+    { success: false, total_checks: 2, passed_checks: 2 },
+    'Scan incomplete',
+    '2 of 2 checks passed.',
+  ],
+] satisfies [Partial<ScanResult>, string, string][])(
+  'summarizes %j as %s',
+  (results, title, detail) => {
+    show(results);
+    expect(screen.getByRole('heading', { name: title })).toBeVisible();
+    expect(screen.getByText(detail)).toBeVisible();
+  },
+);
+
+const historicalCounts = { totalChecks: 10, passedChecks: 8, failedChecks: 2 };
+it.each([
+  [{ total_checks: 10, passed_checks: 8, failed_checks: 2 }, {}],
+  [historicalCounts, {}],
+  [{ total_checks: 1, passed_checks: 1, failed_checks: 0 }, historicalCounts],
 ])(
-  'shows a finding and expandable assets when only summary counts are available (%j)',
-  async (counts) => {
-    const { user } = show({
-      ...counts,
-      assets: [{ type: 'pickle', path: '/cache/weights.bin' }],
-      files_scanned: 4,
-    });
+  'shows a finding and expandable assets with result counts %j and history counts %j',
+  async (counts, history) => {
+    const { user } = show(
+      {
+        ...counts,
+        assets: [{ type: 'pickle', path: '/cache/weights.bin' }],
+        files_scanned: 4,
+      },
+      history,
+    );
     expect(screen.getByText('No issue rows returned')).toBeVisible();
-    expect(screen.queryByText('Your model passed all security checks.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: clean })).not.toBeInTheDocument();
     for (const text of [
       'Total: 10',
       'Passed: 8',

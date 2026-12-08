@@ -58,5 +58,5 @@ it('keeps checks with no severity and explains a passed-only filter result', asy
   expect(row).toHaveTextContent('C:\\models\\weights.pkl');
   expect(row).toHaveTextContent('Passed');
   await user.click(screen.getByRole('button', { name: 'Show Failed/Skipped Only' }));
-  expect(screen.getByText('All checks passed')).toBeVisible();
+  expect(screen.getByText('No failed or skipped checks to display')).toBeVisible();
 });
