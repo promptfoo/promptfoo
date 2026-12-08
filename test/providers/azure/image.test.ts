@@ -92,6 +92,8 @@ describe('Azure MAI images', () => {
   });
 
   it.each([
+    [0, 1024, 'at least 768'],
+    [1024, 0, 'at least 768'],
     [767, 1024, 'at least 768'],
     [1024, 767, 'at least 768'],
     [1024, 1025, 'must not exceed'],
