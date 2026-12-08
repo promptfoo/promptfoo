@@ -325,6 +325,7 @@ describe('Vertex Responses', () => {
       'json',
       true,
       undefined,
+      undefined,
     );
   });
 
