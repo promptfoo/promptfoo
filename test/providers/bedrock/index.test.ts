@@ -1004,7 +1004,7 @@ describe('Claude InvokeModel parameters', () => {
   const adaptive = { type: 'adaptive' } as const;
   const betweenTools = { type: 'between_tools' } as const;
 
-  it('extracts system text and preserves native image and text blocks', async () => {
+  it('extracts system text and preserves the image and assistant turn', async () => {
     const message = {
       role: 'user',
       content: [
@@ -1012,11 +1012,14 @@ describe('Claude InvokeModel parameters', () => {
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ==' } },
       ],
     };
-    const prompt = JSON.stringify([{ role: 'system', content: 'Be concise' }, message]);
-    expect(await request(claude, {}, prompt)).toMatchObject({
-      system: [{ type: 'text', text: 'Be concise' }],
-      messages: [message],
-    });
+    const reply = { role: 'assistant', content: 'A blue boat.' };
+    const prompt = JSON.stringify([{ role: 'system', content: 'Be concise' }, message, reply]);
+    const { system, messages } = await request(claude, {}, prompt);
+    expect(system).toEqual([{ type: 'text', text: 'Be concise' }]);
+    expect(messages).toEqual([
+      message,
+      { role: 'assistant', content: [{ type: 'text', text: 'A blue boat.' }] },
+    ]);
   });
 
   it('translates developer messages and tool history like the Messages API', async () => {
