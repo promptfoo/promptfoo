@@ -71,6 +71,8 @@ export interface AnthropicBaseOptions {
   cost?: number;
   inputCost?: number;
   outputCost?: number;
+  /** Unset propagates promptfoo's span. True or options enable SDK tracing. False disables both. */
+  openTelemetry?: AnthropicMessagesConfigInput['openTelemetry'];
 }
 
 export interface AnthropicMessageOptions extends AnthropicBaseOptions {
@@ -105,6 +107,11 @@ export interface AnthropicMessageOptions extends AnthropicBaseOptions {
    */
   max_tool_calls?: number;
   output_format?: OutputFormat | AnthropicMessagesConfigInput['output_format']; // Structured outputs - JSON schema for response format
+  /** The Messages API's native field; its `format` and `effort` win over the aliases above. */
+  output_config?: {
+    format?: AnthropicMessageOptions['output_format'];
+    effort?: ClaudeEffort;
+  };
 }
 
 export interface AnthropicCompletionOptions

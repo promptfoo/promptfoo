@@ -77,7 +77,6 @@ function FeaturesSection() {
   return (
     <section className={styles.featuresSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>COMPREHENSIVE SECURITY COVERAGE</div>
         <h2 className={styles.sectionTitle}>Full spectrum AI vulnerability testing</h2>
         <p className={styles.sectionSubtitle}>
           From prompt injections to data exfiltration, we test for 50+ vulnerability types that
@@ -149,7 +148,6 @@ function DifferentiatorsSection() {
   return (
     <section className={styles.benefitsSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>THE PROMPTFOO ADVANTAGE</div>
         <h2 className={styles.sectionTitle}>Why teams choose Promptfoo for red teaming</h2>
         <p className={styles.sectionSubtitle}>
           Battle-tested technology that scales from startups to Fortune 500 enterprises
@@ -244,7 +242,6 @@ function ActionOrientedSection() {
   return (
     <section className={`${styles.actionOrientedSection} ${styles.carouselWrapper}`}>
       <div className={`container ${styles.carouselContainer}`}>
-        <div className={styles.sectionEyebrow}>HOW IT WORKS</div>
         <h2 className={styles.sectionTitle}>
           We implement the latest ML research so you don't have to
         </h2>
@@ -309,7 +306,6 @@ function ContinuousMonitoringSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>CONTINUOUS PROTECTION</div>
         <h2 className={styles.sectionTitle}>Real-time threat monitoring</h2>
         <p className={styles.sectionSubtitle}>
           Detect and respond to new vulnerabilities as they emerge with continuous security
@@ -331,7 +327,6 @@ function ComplianceSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>REGULATORY COMPLIANCE</div>
         <h2 className={styles.sectionTitle}>Built-in framework compliance</h2>
         <p className={styles.sectionSubtitle}>
           Automatically map findings to OWASP, NIST, EU AI Act, and custom frameworks for
