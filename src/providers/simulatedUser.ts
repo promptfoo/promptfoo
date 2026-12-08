@@ -338,6 +338,22 @@ export class SimulatedUser implements ApiProvider {
     }
     let response: ProviderResponse;
     let completedTargetResponses: typeof targetResponses = [];
+    let representedErrorResponses: typeof targetResponses | undefined;
+    const captureCompletedResponses = (response: ProviderResponse) => {
+      if (published !== 0) {
+        return;
+      }
+      if (!response.error && response.cost === undefined) {
+        completedTargetResponses = targetResponses.slice();
+      } else if (
+        response.error &&
+        targetResponses.some(
+          (completed) => completed.response === response && completed.metadata?.aggregateOnly,
+        )
+      ) {
+        representedErrorResponses = targetResponses.slice();
+      }
+    };
     try {
       response = onTargetResponse
         ? await withProviderCallExecutionContext(
@@ -365,9 +381,7 @@ export class SimulatedUser implements ApiProvider {
             invokeTarget,
           )
         : await invokeTarget();
-      if (published === 0 && !response.error && response.cost === undefined) {
-        completedTargetResponses = targetResponses.slice();
-      }
+      captureCompletedResponses(response);
     } catch (error) {
       // Some targets create a fresh abort error. Keep the caller's reason linked
       // so a CLI pause can retain responses from earlier completed turns.
@@ -388,7 +402,13 @@ export class SimulatedUser implements ApiProvider {
       ({ response: child, metadata }) =>
         !metadata?.aggregateOnly && (child.cost !== undefined || child.incurredCost !== undefined),
     );
-    if (hasKnownChildCosts) {
+    if (representedErrorResponses) {
+      // A child may already represent its error with detailed paid snapshots.
+      // Forward their scopes and terminal marker instead of dropping its prefix.
+      for (const completed of representedErrorResponses) {
+        onTargetResponse?.(completed.prompt, completed.response, completed.metadata);
+      }
+    } else if (hasKnownChildCosts) {
       // Reconcile through the existing recorder so nested replacements and
       // cached costs are respected without changing the public return value.
       const costScope = {};

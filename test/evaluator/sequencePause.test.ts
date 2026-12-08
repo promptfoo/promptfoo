@@ -313,9 +313,15 @@ describeCancellationEvaluator('sequence target pause accounting', () => {
           tokenUsage: { prompt: 12, completion: 8, total: 20 },
         },
       });
-      // A normally completed Sequence keeps its existing aggregate cost contract.
-      expect(snapshots[0].response.cost).toBeUndefined();
-      expect(rows[0].response?.cost).toBeUndefined();
+      // The public aggregate stays costless; the interrupted strategy's ledger
+      // retains the known billing from its completed children exactly once.
+      const publicResponse = await sequenceCall.mock.results[0].value;
+      expect(publicResponse.cost).toBeUndefined();
+      const totalCost = (12 * 3 + 8 * 15) / 1e6;
+      expect(snapshots[0].response.cost).toBeCloseTo(totalCost, 8);
+      expect(rows[0].cost).toBeCloseTo(totalCost, 8);
+      expect(rows[0].response?.cost).toBeCloseTo(totalCost, 8);
+      expect(rows[0].response?.incurredCost).toBeCloseTo(totalCost, 8);
 
       cliState.resume = true;
       await evaluate(suite, record, { maxConcurrency: 1 });

@@ -26,7 +26,7 @@ interface SequenceProviderConfig {
 function createChildResponseMetadata(
   scope: object,
   response: ProviderResponse,
-  replacingPublishedChild: boolean,
+  replacingChild: boolean,
   previousScopes: readonly object[],
   nestedRetainedScopes: readonly object[] = [],
 ): TargetResponseMetadata {
@@ -35,9 +35,15 @@ function createChildResponseMetadata(
   const retains = [...nestedRetainedScopes, ...(response.error ? previousScopes : [])];
   return {
     scopes: [scope],
-    ...(replacingPublishedChild || response.error ? { replaces: scope } : {}),
+    ...(replacingChild || response.error ? { replaces: scope } : {}),
     ...(retains.length > 0 && { retains }),
   };
+}
+
+function hasKnownTargetCosts(response: ProviderResponse, metadata?: TargetResponseMetadata) {
+  return (
+    !metadata?.aggregateOnly && (response.cost !== undefined || response.incurredCost !== undefined)
+  );
 }
 
 export class SequenceProvider implements ApiProvider {
@@ -84,6 +90,7 @@ export class SequenceProvider implements ApiProvider {
     let abortFlushScheduled = false;
     let abortFlushStarted = false;
     let completedSequence = false;
+    let retainedErrorScopes: readonly object[] | undefined;
     const publishResponses = () => {
       if (settled || !onTargetResponse) {
         return;
@@ -156,24 +163,37 @@ export class SequenceProvider implements ApiProvider {
           : await invokeChild();
         if (onTargetResponse) {
           const replacingPublishedChild = start < published;
+          const nestedRetainedScopes = returnedResponseScopes.get(response);
+          const preserveChildCosts =
+            !response.error &&
+            response.cost === undefined &&
+            targetResponses
+              .slice(start)
+              .some(({ response, metadata }) => hasKnownTargetCosts(response, metadata));
           const completedChild = {
             prompt: renderedInput,
             response,
             metadata: createChildResponseMetadata(
               childScope,
               response,
-              replacingPublishedChild,
+              replacingPublishedChild || preserveChildCosts,
               completedChildScopes,
-              returnedResponseScopes.get(response),
+              nestedRetainedScopes,
             ),
           };
-          if (replacingPublishedChild) {
+          if (
+            replacingPublishedChild ||
+            preserveChildCosts ||
+            (response.error && nestedRetainedScopes?.length)
+          ) {
             // A later full response can add work beyond an already-published
-            // partial snapshot, including when this child returns an error.
+            // partial snapshot. Keep buffered costs and nested error prefixes
+            // available for scoped reconciliation by the recorder.
             targetResponses.push(completedChild);
           } else {
             targetResponses.splice(start, targetResponses.length - start, completedChild);
           }
+          retainedErrorScopes = completedChild.metadata.retains;
           if (signal?.aborted) {
             if (abortFlushStarted) {
               publishResponses();
@@ -224,10 +244,24 @@ export class SequenceProvider implements ApiProvider {
         },
         callSequence,
       );
-      if (published > 0 && completedSequence) {
-        // A later nextTick can fulfill after cancellation has already published
-        // children. Replace only this invocation's snapshots with its full usage.
+      const hasKnownChildCosts = targetResponses.some(({ response, metadata }) =>
+        hasKnownTargetCosts(response, metadata),
+      );
+      if (completedSequence && (published > 0 || hasKnownChildCosts)) {
+        // Reconcile known child costs through the existing recorder, including
+        // nested replacements and snapshots published by an earlier abort flush.
+        // The successful public response keeps its original costless contract.
+        publishResponses();
         onTargetResponse(prompt, response, { scopes: [responseScope], replaces: responseScope });
+      } else if (response.error) {
+        // A normal error omits earlier completed steps. Keep their snapshots for
+        // a later strategy pause, while marking the returned error as represented.
+        publishResponses();
+        onTargetResponse(prompt, response, {
+          scopes: [responseScope],
+          aggregateOnly: true,
+          ...(retainedErrorScopes && { retains: retainedErrorScopes }),
+        });
       }
       return response;
     } catch (error) {

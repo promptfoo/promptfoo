@@ -1,4 +1,5 @@
 import { OpenAiChatCompletionProvider } from '../openai/chat';
+import { getTokenUsage } from '../openai/util';
 import { FireworksEmbeddingProvider } from './embedding';
 import {
   buildFireworksProviderConfig,
@@ -7,13 +8,9 @@ import {
 } from './shared';
 
 import type { EnvOverrides } from '../../types/env';
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  CallApiOptionsParams,
-  ProviderOptions,
-  ProviderResponse,
-} from '../../types/providers';
+import type { ApiProvider, ProviderOptions, ProviderResponse } from '../../types/providers';
+import type { OpenAiChatCompletionCostData } from '../openai/chat';
+import type { OpenAiBillingConfig } from '../openai/config';
 import type { OpenAiCompletionOptions } from '../openai/types';
 
 // `embedding`/`embeddings` route to the dedicated Fireworks embedding provider.
@@ -107,34 +104,26 @@ export class FireworksProvider extends OpenAiChatCompletionProvider {
     return resolveFireworksApiUrl(this.config);
   }
 
-  override async callApi(
-    prompt: string,
-    context?: CallApiContextParams,
-    callApiOptions?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
-    const response = await super.callApi(prompt, context, callApiOptions);
-    if (response.error && (response.metadata?.errorOrigin !== 'tool' || !response.tokenUsage)) {
-      return response;
-    }
-
-    const config = {
-      ...this.config,
-      ...context?.prompt?.config,
-    };
+  protected override calculateResponseCost(
+    data: OpenAiChatCompletionCostData,
+    config: OpenAiBillingConfig & { cacheReadInputCost?: number },
+    cached: boolean,
+    responseHeaders?: Record<string, string>,
+  ): number | undefined {
+    const tokenUsage = getTokenUsage(data, cached);
     const cost = calculateFireworksCost(
       config,
-      response.tokenUsage?.prompt,
-      response.tokenUsage?.completion,
-      response.cached,
-      readFireworksCachedPromptTokens(response),
+      tokenUsage.prompt,
+      tokenUsage.completion,
+      cached,
+      readFireworksCachedPromptTokens({
+        tokenUsage,
+        metadata: { http: { headers: responseHeaders } },
+      }),
     );
-    // Only overwrite when we actually computed a cost; otherwise leave whatever
-    // the superclass derived in place rather than clobbering it with undefined.
-    if (cost !== undefined) {
-      response.cost = cost;
-    }
-
-    return response;
+    // Price the model before success, tool errors, or cancellation can publish it.
+    // Preserve the superclass estimate when the Fireworks rate is unknown.
+    return cost ?? super.calculateResponseCost(data, config, cached, responseHeaders);
   }
 }
 

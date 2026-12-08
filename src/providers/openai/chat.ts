@@ -715,11 +715,13 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
    *
    * OpenAI-compatible providers can override this hook when their API exposes
    * authoritative billing data or uses provider-specific token accounting.
+   * Response headers are included for providers that report cache usage there.
    */
   protected calculateResponseCost(
     data: OpenAiChatCompletionCostData,
     config: OpenAiBillingConfig,
     cached: boolean,
+    _responseHeaders?: Record<string, string>,
   ): number | undefined {
     if (this.usesOpenRouter()) {
       return calculateOpenRouterResponseCost(data, config);
@@ -925,7 +927,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       if (!message || (!message.refusal && finishReason !== FINISH_REASON_MAP.content_filter)) {
         return undefined;
       }
-      const cost = this.calculateResponseCost(data, config, cached);
+      const cost = this.calculateResponseCost(data, config, cached, responseHeaders);
       return {
         output: message.refusal || message.content || 'Content filtered by provider',
         tokenUsage: getTokenUsage(data, cached),
@@ -1047,7 +1049,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       const gatewayErrorFormat = this.usesGatewayErrorFormat();
       const policy = getOpenAiPolicyRefusal(data, gatewayErrorFormat);
       if (policy) {
-        const cost = this.calculateResponseCost(data, config, cached);
+        const cost = this.calculateResponseCost(data, config, cached, responseHeaders);
         return {
           output:
             policy.partialOutput === undefined
@@ -1082,7 +1084,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           : undefined;
       if (choiceError) {
         await deleteFromCache?.();
-        const cost = this.calculateResponseCost(data, config, cached);
+        const cost = this.calculateResponseCost(data, config, cached, responseHeaders);
         const rateLimitKind = getOpenAiGatewayRateLimitKind(data);
         return {
           error: `API error: ${choiceError.error.message}`,
@@ -1110,7 +1112,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           !this.usesOpenRouter() &&
           (!gatewayErrorFormat || getOpenAiGatewayErrorType(data) === undefined)
         ) {
-          const cost = this.calculateResponseCost(data, config, cached);
+          const cost = this.calculateResponseCost(data, config, cached, responseHeaders);
 
           return {
             output: errorMessage,
@@ -1243,7 +1245,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
       const message = data.choices[0].message;
       const finishReason = normalizeFinishReason(data.choices[0].finish_reason);
-      const cost = this.calculateResponseCost(data, config, cached);
+      const cost = this.calculateResponseCost(data, config, cached, responseHeaders);
       const providerMetadata = this.getProviderResponseMetadata(data);
       completedModelAccounting = {
         tokenUsage: getTokenUsage(data, cached),

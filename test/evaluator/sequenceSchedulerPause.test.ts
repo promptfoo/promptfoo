@@ -238,10 +238,14 @@ describeCancellationEvaluator('sequence snapshots before scheduler cancellation'
           output: 'completed first step\n---\ncompleted second step',
           tokenUsage: { prompt: 9, completion: 7, total: 16, numRequests: 2 },
         });
-        expect(rows[0].response?.cost).toBeUndefined();
+        const publicResponse = await sequenceCall.mock.results[0].value;
+        expect(publicResponse.cost).toBeUndefined();
         if (nested) {
           expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+          expect(rows[0].response?.cost).toBe(0.75);
+          expect(rows[0].response?.incurredCost).toBe(0.75);
         } else {
+          expect(rows[0].response?.cost).toBeUndefined();
           expect(rows[0].response?.metadata?.interruptedStrategy).toBeUndefined();
         }
         cliState.resume = true;
