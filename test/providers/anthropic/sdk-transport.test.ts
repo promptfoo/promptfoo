@@ -161,7 +161,7 @@ function messageEvents(text: string) {
         id: 'msg_stream',
         type: 'message',
         role: 'assistant',
-        model: 'claude-sonnet-4-6',
+        model: 'claude-sonnet-4-6-20260101',
         content: [],
         stop_reason: null,
         stop_sequence: null,
@@ -296,7 +296,6 @@ describe('Anthropic Messages SDK transport', () => {
   ) {
     const { baseUrl, requests } = await createMessagesServer(serverOptions);
     const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
-      id: 'customer:reviewer',
       config: { apiKey: 'local-qa-key', apiBaseUrl: baseUrl, ...config },
       ...(env && { env }),
     });
@@ -667,44 +666,59 @@ describe('Anthropic Messages SDK transport', () => {
     },
   );
 
-  it("sends a third-party host none of the custom headers it suppresses when the SDK's spans are on", async () => {
+  async function createGateway(openTelemetry: AnthropicMessageOptions['openTelemetry']) {
     const { baseUrl, requests } = await createMessagesServer({});
     // The gateway's URL is fixed, so its requests go to the loopback server instead.
     const loopbackFetch = globalThis.fetch;
     const gatewayUrls: string[] = [];
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       gatewayUrls.push(String(input));
       return loopbackFetch(`${baseUrl}/v1/messages`, init);
     });
+    // Anthropic-scoped custom headers never reach a third-party host.
+    const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-6', {
+      config: {
+        accountId: 'account',
+        gatewayId: 'gateway',
+        apiKey: 'local-qa-key',
+        openTelemetry,
+      },
+      env: {
+        ANTHROPIC_CUSTOM_HEADERS:
+          'baggage: tenant=private\ntraceparent: 00-11111111111111111111111111111111-2222222222222222-01',
+      },
+    });
+    return { gateway, gatewayUrls, requests };
+  }
+
+  it('disables SDK spans and trace propagation through Cloudflare when openTelemetry is false', async () => {
+    const { gateway, requests } = await createGateway(false);
+    expect((await gateway.callApi('ping', tracedCall)).output).toBe('pong');
+    await tracerProvider.forceFlush();
+
+    expect(exporter.getFinishedSpans().map((span) => span.name)).toEqual([
+      'chat claude-sonnet-4-6',
+    ]);
+    expect(requests[0].traceparent).toBeUndefined();
+  });
+
+  it('records message content in SDK spans and suppresses scoped headers through Cloudflare', async () => {
+    const { gateway, gatewayUrls, requests } = await createGateway({
+      traces: { contentMode: 'content' },
+      propagation: true,
+    });
+    await insideApplicationSpan((callContext) => gateway.callApi('ping', callContext));
+    const restore = mockProcessEnv({ ANTHROPIC_CUSTOM_HEADERS: 'X-Proxy-Secret: private' });
     try {
-      // Anthropic-scoped custom headers never reach a third-party host.
-      const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-6', {
-        config: {
-          accountId: 'account',
-          gatewayId: 'gateway',
-          apiKey: 'local-qa-key',
-          openTelemetry: true,
-        },
-        env: {
-          ANTHROPIC_CUSTOM_HEADERS:
-            'baggage: tenant=private\ntraceparent: 00-11111111111111111111111111111111-2222222222222222-01',
+      await gateway.callApi('ping', {
+        ...tracedCall,
+        prompt: {
+          ...tracedCall.prompt,
+          config: { headers: { traceparent: tracedCall.traceparent } },
         },
       });
-      await insideApplicationSpan((callContext) => gateway.callApi('ping', callContext));
-      const restore = mockProcessEnv({ ANTHROPIC_CUSTOM_HEADERS: 'X-Proxy-Secret: private' });
-      try {
-        await gateway.callApi('ping', {
-          ...tracedCall,
-          prompt: {
-            ...tracedCall.prompt,
-            config: { headers: { traceparent: tracedCall.traceparent } },
-          },
-        });
-      } finally {
-        restore();
-      }
     } finally {
-      fetchSpy.mockRestore();
+      restore();
     }
     await tracerProvider.forceFlush();
 
@@ -714,10 +728,9 @@ describe('Anthropic Messages SDK transport', () => {
       traceparent: tracedCall.traceparent,
       proxySecret: undefined,
     });
-    // The suppressed trace context leaves the SDK to send its own.
-    expect(requests[0].traceparent).toBe(
-      traceparentOf(sdkSpanOf(exporter.getFinishedSpans())!.spanContext()),
-    );
+    const span = sdkSpanOf(exporter.getFinishedSpans())!;
+    expect(span.attributes['gen_ai.input.messages']).toContain('ping');
+    expect(requests[0].traceparent).toBe(traceparentOf(span.spanContext()));
     expect(requests[0].baggage).toBeUndefined();
   });
 
@@ -943,6 +956,7 @@ describe('Anthropic Messages SDK transport', () => {
       .join('');
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(fragmentedResponse(sse));
     const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      id: 'customer:reviewer',
       config: {
         apiKey: 'local-qa-key',
         apiBaseUrl: 'http://127.0.0.1:12345',
@@ -964,6 +978,7 @@ describe('Anthropic Messages SDK transport', () => {
       messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
     });
     expect(result.output).toBe(output);
+    expect(result.metadata).toEqual({ model: 'claude-sonnet-4-6-20260101' });
     expect(result.error).toBeUndefined();
     expect(result.cached).not.toBe(true);
     expect(result.tokenUsage).toMatchObject({ prompt: 3, completion: 5, total: 8 });
@@ -971,7 +986,12 @@ describe('Anthropic Messages SDK transport', () => {
     expect(exporter.getFinishedSpans()).toMatchObject([
       {
         instrumentationScope: { name: 'promptfoo.providers' },
-        attributes: { 'gen_ai.usage.input_tokens': 3, 'gen_ai.usage.output_tokens': 5 },
+        attributes: {
+          'promptfoo.provider.id': 'customer:reviewer',
+          'gen_ai.provider.name': 'anthropic',
+          'gen_ai.usage.input_tokens': 3,
+          'gen_ai.usage.output_tokens': 5,
+        },
         status: { code: SpanStatusCode.OK },
       },
     ]);
