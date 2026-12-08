@@ -737,6 +737,30 @@ describe('trajectory utilities', () => {
 
 describe('trajectory assertions', () => {
   describe('trajectory:tool-used', () => {
+    it.each([
+      ['delete_order', 0, false, true],
+      ['delete_order', 2, false, true],
+      ['search_orders', 0, false, false],
+      ['search*', 1, false, false],
+      ['search*', 2, false, true],
+      ['delete_order', 0, true, false],
+      ['search_orders', 0, true, true],
+    ] as const)(
+      'applies maximum-only bounds for %s, max %i, inverse %s',
+      (pattern, max, inverse, pass) => {
+        const value = { pattern, max };
+        const result = handleTrajectoryToolUsed({
+          ...defaultParams,
+          baseType: 'trajectory:tool-used',
+          assertion: { type: 'trajectory:tool-used', value },
+          renderedValue: value,
+          inverse,
+        });
+        expect(result.pass).toBe(pass);
+        expect(result.score).toBe(pass ? 1 : 0);
+      },
+    );
+
     it('throws when trace data is not available', () => {
       const params: AssertionParams = {
         ...defaultParams,

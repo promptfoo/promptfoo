@@ -791,7 +791,9 @@ tests:
 
 - A string, such as `search_orders`
 - An array of strings, such as `['search_orders', 'compose_reply']`
-- An object with `pattern`, `min`, and optional `max`
+- An object with `name` or `pattern` and optional `min` and `max` call counts
+
+The minimum defaults to one unless you set `max`, in which case it defaults to zero. For example, `{ name: delete_order, max: 0 }` forbids calls to `delete_order`.
 
 ### trajectory:tool-args-match {#trajectorytool-args-match}
 
