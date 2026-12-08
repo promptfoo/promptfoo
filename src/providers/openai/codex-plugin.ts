@@ -147,7 +147,7 @@ function pathExists(pathToCheck: string): boolean {
 }
 
 function resolveExistingDirectory(inputPath: string, label: string): string {
-  const resolvedPath = fs.realpathSync(path.resolve(inputPath));
+  const resolvedPath = fs.realpathSync.native(path.resolve(inputPath));
   const stat = fs.statSync(resolvedPath);
   if (!stat.isDirectory()) {
     throw new Error(`${label} must be a directory: ${resolvedPath}`);
@@ -646,7 +646,7 @@ function ensureContainedDirectory(root: string, directory: string, label: string
     if (!pathExists(current)) {
       fs.mkdirSync(current);
     }
-    current = fs.realpathSync(current);
+    current = fs.realpathSync.native(current);
     assertContainedPath(root, current, label);
   }
   return current;
@@ -661,7 +661,7 @@ function resolveArtifactExportDir(
   }
   const configuredArtifactsDir = path.resolve(config.artifacts_dir);
   fs.mkdirSync(configuredArtifactsDir, { recursive: true });
-  const resolvedArtifactsDir = fs.realpathSync(configuredArtifactsDir);
+  const resolvedArtifactsDir = fs.realpathSync.native(configuredArtifactsDir);
   const artifactExportDir = path.join(resolvedArtifactsDir, namespace);
   return ensureContainedDirectory(
     resolvedArtifactsDir,
@@ -950,8 +950,9 @@ export class OpenAICodexPluginProvider implements ApiProvider {
       config.workspace ?? config.working_dir ?? process.cwd(),
       'Codex plugin workspace',
     );
+    // Match fs.promises.realpath when the temp path includes a Windows short name.
     const root = fs.mkdtempSync(
-      path.join(fs.realpathSync(os.tmpdir()), CODEX_PLUGIN_RUNTIME_PREFIX),
+      path.join(fs.realpathSync.native(os.tmpdir()), CODEX_PLUGIN_RUNTIME_PREFIX),
     );
     try {
       throwIfAborted(signal);

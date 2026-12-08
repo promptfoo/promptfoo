@@ -45,7 +45,9 @@ describe('OpenAICodexPluginProvider', () => {
   let pluginRoot: string;
 
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'promptfoo-codex-plugin-test-'));
+    root = fs.mkdtempSync(
+      path.join(fs.realpathSync.native(os.tmpdir()), 'promptfoo-codex-plugin-test-'),
+    );
     workspace = path.join(root, 'workspace');
     fs.mkdirSync(workspace);
     pluginRoot = writePlugin(root);
@@ -154,11 +156,13 @@ describe('OpenAICodexPluginProvider', () => {
     );
   });
 
-  it('exports only provider-owned artifacts even when the temporary directory is a symlink', async () => {
-    const temp = path.join(root, 'temp');
-    const alias = path.join(root, 'temp-alias');
+  it('exports only provider-owned artifacts when the temporary directory is aliased', async () => {
+    const temp = path.join(root, 'temporary directory');
+    const alias = path.join(root, 'TEMPOR~1');
     fs.mkdirSync(temp);
-    fs.symlinkSync(temp, alias, 'junction');
+    if (!fs.existsSync(alias)) {
+      fs.symlinkSync(temp, alias, 'junction');
+    }
     vi.spyOn(os, 'tmpdir').mockReturnValue(alias);
     const exportedArtifacts = path.join(root, 'exported-artifacts');
     mocks.callApi.mockImplementationOnce(async () => {
@@ -289,6 +293,8 @@ describe('OpenAICodexPluginProvider', () => {
         promptIdx: 0,
       }),
     ]);
+    expect(left.error).toBeUndefined();
+    expect(right.error).toBeUndefined();
     const leftPath = left.metadata?.codexPlugin.artifacts[0].path;
     const rightPath = right.metadata?.codexPlugin.artifacts[0].path;
     expect(leftPath).not.toBe(rightPath);
