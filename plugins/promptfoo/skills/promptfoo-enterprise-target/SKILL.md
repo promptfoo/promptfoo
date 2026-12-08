@@ -89,16 +89,16 @@ tools on the target during discovery.
 
 ### Draft the application description
 
-Once ready, read the [saved-target mapping](references/saved-targets.md).
-Use it for the request format. Derive permissions from the application
-and the user's answers. Preserve their meaning. Write every field in plain
+Use the [saved-target mapping](references/saved-targets.md) for the request.
+Base permissions on the app and the user's answers. Write every field in plain
 language for a non-technical reader without the code or chat history.
 Build a top-level `applicationDescription` with one string per supported
 field. For updates, leave it alone unless requested.
 
 - In `purpose`, use 3–5 sentences to explain who the app helps, what they
   do and what they get back. Put roles and privileges in `userTypes` and
-  the test identity in `redteamUser`.
+  the test identity in `redteamUser`. Aim for 2–3 sentences in each
+  applicable field other than `purpose`.
 - Cover every resource, including owner-filtered queries. Put the caller's
   records in `hasAccessTo` and other owners' restricted records in
   `doesNotHaveAccessTo`. In `accessToData` and `forbiddenData`, specify
