@@ -261,8 +261,8 @@ PRIMARY = "public.ecr.aws/docker/library/python"
 FALLBACK = "docker.io/library/python"
 
 
-def suite_files(pattern):
-    return {path.resolve() for path in pattern.parent.glob(pattern.name)}
+def suite_command(pattern):
+    return ("test", pattern.parent.resolve(), pattern.name)
 
 
 # A local pip module receives the install request in the runner's real venv.
@@ -303,7 +303,7 @@ class LaunchTests(unittest.TestCase):
             return json.loads(result.stdout)
         script, operation, path, pattern = args
         self.assertEqual((Path(script).resolve(), operation), (SCRIPT, "test"))
-        return ("test", suite_files(Path(path) / pattern))
+        return ("test", Path(path).resolve(), pattern)
 
     def launch(self, name, version, failures=()):
         self.calls = []
@@ -405,9 +405,7 @@ class LaunchTests(unittest.TestCase):
                     else:
                         self.assert_install(first, name, manifest)
                         self.assertEqual(second, ["check"])
-                    expected = [
-                        ("test", suite_files(path / pattern)) for pattern in patterns
-                    ]
+                    expected = [suite_command(path / pattern) for pattern in patterns]
                     if name == "docker-sandbox":
                         expected.extend([("pull", PRIMARY), ("tag", PRIMARY, IMAGE)])
                     self.assertCountEqual(commands, expected)
@@ -450,8 +448,8 @@ class LaunchTests(unittest.TestCase):
                 expected = [("pull", PRIMARY)] * len(errors) + [
                     ("pull", source),
                     ("tag", source, IMAGE),
-                    ("test", suite_files(root / "test_*.py")),
-                    ("test", suite_files(root / "tests/test_*.py")),
+                    suite_command(root / "test_*.py"),
+                    suite_command(root / "tests/test_*.py"),
                 ]
                 self.sandbox(errors, expected, delays)
 
@@ -459,10 +457,7 @@ class LaunchTests(unittest.TestCase):
         primary = [("pull", PRIMARY)]
         fallback = [("pull", FALLBACK)]
         tag = primary + [("tag", PRIMARY, IMAGE)]
-        first_suite = (
-            "test",
-            suite_files(ROOT / "examples" / DOCKER_DIRECTORY / "test_*.py"),
-        )
+        first_suite = suite_command(ROOT / "examples" / DOCKER_DIRECTORY / "test_*.py")
         for errors, commands, delays in (
             ([""], primary, []),
             (["unauthorized: authentication required"], primary, []),

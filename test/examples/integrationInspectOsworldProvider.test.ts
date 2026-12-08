@@ -1,14 +1,10 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { PythonProvider } from '../../src/providers/pythonCompletion';
-import {
-  getConfiguredPythonPath,
-  getSysExecutable,
-  validatePythonPath,
-} from '../../src/python/pythonUtils';
+import { getConfiguredPythonPath, getSysExecutable } from '../../src/python/pythonUtils';
 import { removeTempDir } from '../util/utils';
 
 const example = path.resolve(__dirname, '../../examples/integration-inspect-osworld');
@@ -42,10 +38,21 @@ else:
 `;
 
 beforeAll(async () => {
-  const configured = getConfiguredPythonPath() || process.env.PYTHON || process.env.PYTHON3;
-  python = configured
-    ? await validatePythonPath(configured, false)
-    : ((await getSysExecutable()) ?? 'python');
+  // Inspect changes directories, so resolve the interpreter from the checkout first.
+  for (const command of [getConfiguredPythonPath(), process.env.PYTHON, process.env.PYTHON3]) {
+    if (!command) {
+      continue;
+    }
+    const probe = spawnSync(command, ['-S', '-c', 'import sys; print(sys.executable)'], {
+      encoding: 'utf8',
+      timeout: 2500,
+    });
+    if (probe.status === 0 && probe.stdout.trim()) {
+      python = probe.stdout.trim();
+      return;
+    }
+  }
+  python = (await getSysExecutable()) ?? 'python';
 });
 
 beforeEach(() => {
@@ -261,9 +268,9 @@ it.each([
 );
 
 it.each([
-  ['Failure executing command:', 'Inspect computer tool failed'],
+  ['RuntimeError: Failure executing command:', 'Inspect computer tool failed'],
   ['FileNotFoundError: image_original.png', 'expected image artifact'],
-  ["'OSWorldDesktopEnv' object has no attribute 'vm_ip'", 'VLC desktop state'],
+  ["AttributeError: 'OSWorldDesktopEnv' object has no attribute 'vm_ip'", 'VLC desktop state'],
   ['unknown error', 'unscored sample error'],
 ])(
   'summarizes %s without retaining the raw traceback',
@@ -274,7 +281,7 @@ it.each([
         {
           ...sample,
           scores: {},
-          error: { message: message + '\nprivate-trace-' + 'x'.repeat(5000) },
+          error: { message: message + ' private-input\nprivate-trace-' + 'x'.repeat(5000) },
         },
       ],
     });
@@ -285,7 +292,7 @@ it.each([
       sample_id: sample.id,
       inspect_error: expect.stringContaining(diagnostic),
     });
-    expect(JSON.stringify(result)).not.toMatch(/private-trace|xxxxx/);
+    expect(JSON.stringify(result)).not.toMatch(/private-input|private-trace|xxxxx/);
     expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 3, total: 13 });
   },
   20_000,
