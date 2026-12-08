@@ -144,6 +144,7 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
       githubPr: options.githubPr,
     });
 
+  const unregisterSignals = registerCleanupHandlers(abortController);
   try {
     outputFormat = resolveOutputFormat(options);
     // Structured modes reserve stdout for the payload. src/entrypoint.ts already pre-sets
@@ -179,9 +180,6 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
     }
 
     logger.debug(`Repository: ${absoluteRepoPath}`);
-
-    // Register cleanup handlers for signals (SIGINT, SIGTERM, etc.)
-    registerCleanupHandlers(abortController);
 
     // Initialize spinner (hidden for non-text formats so machine-readable output stays clean)
     spinner = createSpinner({
@@ -419,6 +417,7 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
         .catch(() => logger.warn('Could not remove the private full-scan snapshot.'));
     }
 
+    unregisterSignals();
     if (client) {
       client.disconnect();
       logger.debug('Agent client disconnected');
