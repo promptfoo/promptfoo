@@ -6326,6 +6326,17 @@ describe('VertexChatProvider.callClaudeApi', () => {
       });
       expect(provider.getApiHost()).toBe('config.example.com');
     });
+
+    it.each([
+      ['apiHost', { apiHost: 'proxy.example/' }, undefined],
+      ['VERTEX_API_HOST', {}, { VERTEX_API_HOST: 'proxy.example//' }],
+    ])('should strip trailing slashes from %s', (_source, config, env) => {
+      const chat = new VertexChatProvider('gemini-pro', { config, env });
+      const embedding = new VertexEmbeddingProvider('gemini-embedding-001', { config, env });
+
+      expect(chat.getApiHost()).toBe('proxy.example');
+      expect(embedding.getApiHost()).toBe('proxy.example');
+    });
   });
 
   it('prices the Vertex-only Sonnet 4.5 latest alias without changing request routing', async () => {
