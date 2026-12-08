@@ -57,25 +57,42 @@ it('copies the submitted prompt in read-only mode and enables editing when acces
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-it('shows and copies the red-team fallback when the provider prompt is absent', async () => {
-  const user = userEvent.setup();
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  mockClipboard({ writeText });
-  const { unmount } = renderWithProviders(
-    drawer({ metadata: { redteamFinalPrompt: 'legacy input' } }),
-  );
-  expect(screen.queryByRole('heading', { name: 'Actual Prompt Sent' })).not.toBeInTheDocument();
+it.each([
+  ['Actual Prompt Sent', { providerPrompt: 'target input' }],
+  ['Modified User Input (Red Team)', { metadata: { redteamFinalPrompt: 'target input' } }],
+] as const)('shows and copies %s without an answer', async (title, props) => {
+  mockClipboard();
+  const { unmount } = renderWithProviders(drawer(props));
+  expect(screen.getByRole('heading', { name: title })).toBeVisible();
   expect(screen.queryByRole('heading', { name: 'Original Output' })).not.toBeInTheDocument();
-  await user.hover(screen.getByText('legacy input'));
-  const copy = button('Copy modified user input (red team)');
+  const copy = button('Copy ' + title.toLowerCase());
   const timers = useTestTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   await act(async () => copy.click());
-  expect(writeText).toHaveBeenCalledWith('legacy input');
+  expect(navigator.clipboard.writeText).toHaveBeenCalledWith('target input');
   expect(copy.querySelector('.lucide-check')).toBeInTheDocument();
   unmount();
   // Let the closing sheet restore focus on the next frame.
   await timers.advanceByAsync(16);
   expect(timers.getTimerCount()).toBe(0);
+});
+
+it('ignores late writes from another prompt and lets the user retry a rejected copy', async () => {
+  const user = userEvent.setup();
+  const pending = deferred<void>();
+  const writeText = vi.fn().mockReturnValueOnce(pending.promise).mockRejectedValueOnce('denied');
+  mockClipboard({ writeText });
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { rerender } = renderWithProviders(drawer());
+  await user.click(button('Copy'));
+  rerender(drawer({ prompt: 'Next' }));
+  await act(async () => pending.resolve());
+  const copy = button('Copy');
+  await user.click(copy);
+  expect(error).toHaveBeenCalledWith('Failed to copy to clipboard:', 'denied');
+  expect(copy.querySelector('.lucide-copy')).toBeInTheDocument();
+  await user.click(copy);
+  expect(writeText).toHaveBeenLastCalledWith('Next');
+  expect(copy.querySelector('.lucide-check')).toBeInTheDocument();
 });
 
 it('restarts copy feedback only for the repeated field and ignores late writes after unmount', async () => {
