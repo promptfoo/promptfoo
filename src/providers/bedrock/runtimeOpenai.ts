@@ -285,6 +285,7 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
     if (!data || !report) {
       return undefined;
     }
+    // Runtime inherits Mantle's unconditional response-cache bypass.
     const cost =
       report.valid && hasValidOpenAITokenBreakdown(report.billingUsage)
         ? this.calculateResponseCost(data, config, false, report.billingUsage)

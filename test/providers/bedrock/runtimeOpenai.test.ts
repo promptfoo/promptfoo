@@ -1039,6 +1039,12 @@ describe('Runtime Chat streaming', () => {
     [{ cached_tokens_details: { text_tokens: 30, image_tokens: 11 } }, {}, undefined],
     [{ cached_tokens_details: { text_tokens: 39 } }, {}, undefined],
     [
+      { cached_tokens_details: { text_tokens: 0, audio_tokens: 0, image_tokens: 0 } },
+      {},
+      undefined,
+    ],
+    [{ cached_tokens_details: {} }, {}, 0.0007216],
+    [
       { text_tokens: 20, image_tokens: 80, cached_tokens_details: { text_tokens: 40 } },
       {},
       undefined,

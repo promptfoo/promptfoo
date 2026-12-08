@@ -1033,6 +1033,12 @@ type OpenAIUsageParts = {
   hasOutputBreakdown: boolean;
 };
 
+function hasModalityCounts(details?: Record<string, unknown>) {
+  return ['text_tokens', 'image_tokens', 'audio_tokens'].some(
+    (key) => typeof details?.[key] === 'number',
+  );
+}
+
 function getOpenAIUsageParts(rawUsage: any): OpenAIUsageParts {
   const usage = rawUsage?.usage ?? rawUsage ?? {};
   const inputDetails =
@@ -1047,9 +1053,7 @@ function getOpenAIUsageParts(rawUsage: any): OpenAIUsageParts {
     usage,
     inputDetails,
     outputDetails,
-    hasOutputBreakdown: ['text_tokens', 'image_tokens', 'audio_tokens'].some(
-      (key) => typeof outputDetails[key] === 'number',
-    ),
+    hasOutputBreakdown: hasModalityCounts(outputDetails),
   };
 }
 
@@ -1440,7 +1444,7 @@ export function hasValidOpenAITokenBreakdown(rawUsage: unknown) {
     predictions <= output &&
     getNumericValue(outputDetails.reasoning_tokens) <= output &&
     usage.cachedInputTokens + usage.cacheWriteInputTokens <= usage.totalInputTokens &&
-    (reads === 0 || reads === usage.cachedInputTokens) &&
+    (!hasModalityCounts(inputDetails.cached_tokens_details) || reads === usage.cachedInputTokens) &&
     usage.cachedTextInputTokens <= usage.textInputTokens &&
     usage.cachedAudioInputTokens <= usage.audioInputTokens &&
     usage.cachedImageInputTokens <= usage.imageInputTokens &&
