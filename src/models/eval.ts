@@ -1,7 +1,10 @@
+import { toUSVString } from 'node:util';
+
 import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
 import { DEFAULT_QUERY_LIMIT, HUMAN_ASSERTION_TYPE } from '../constants';
-import { deleteTraceRecordsForEvals } from '../database/evalDeletion';
+import { deleteEvalRecords } from '../database/evalDeletion';
 import { getDb } from '../database/index';
+import { selectEvalIds } from '../database/selectEvalIds';
 import {
   datasetsTable,
   evalResultsTable,
@@ -142,8 +145,7 @@ export async function insertEvalDatasetAndTags(
 }
 
 /** Result from queries extracting variable keys with eval IDs */
-export interface VarKeyWithEvalIdResult {
-  key: string;
+export interface VarKeyWithEvalIdResult extends VarKeyResult {
   eval_id: string;
 }
 
@@ -208,58 +210,40 @@ export function combineFilterConditions(
 }
 
 export class EvalQueries {
-  static async getVarsFromEvals(evals: Eval[]) {
-    const db = await getDb();
-
-    // Handle empty array case to avoid SQL syntax error
+  static async getVarsFromEvals(evals: readonly Pick<Eval, 'id'>[]) {
+    // Imports can use arbitrary IDs, including names such as 'constructor'.
+    const vars: Record<string, string[]> = Object.create(null);
     if (evals.length === 0) {
-      return {};
+      return vars;
     }
 
-    const evalIds = evals.map((e) => e.id);
-
-    // Use parameterized query to prevent SQL injection
-    const query = sql`
-      SELECT DISTINCT j.key, eval_id
-      FROM (
-        SELECT eval_id, json_extract(eval_results.test_case, '$.vars') as vars
+    const db = await getDb();
+    const ids = selectEvalIds(evals.map((e) => e.id));
+    // Some imports contain file references or serialized objects under vars.
+    // Flag 2 accepts the same JSON text (including JSON5) that json_each parses.
+    const rows = await db.all<VarKeyWithEvalIdResult>(sql`
+      WITH cases AS (
+        SELECT eval_id, json_extract(test_case, '$.vars') AS vars
         FROM eval_results
-        WHERE eval_id IN (${sql.join(evalIds, sql`, `)})
-      ) t, json_each(t.vars) j
-    `;
-
-    const results = await db.all<VarKeyWithEvalIdResult>(query);
-    const vars = results.reduce((acc: Record<string, string[]>, r) => {
-      acc[r.eval_id] = acc[r.eval_id] || [];
-      acc[r.eval_id].push(r.key);
-      return acc;
-    }, {});
-    // Legacy evals have no persisted display order, so backfill a stable
-    // (lexicographic) order per eval; keep in sync with getVarsFromEval.
-    for (const list of Object.values(vars)) {
-      list.sort();
+        WHERE eval_id IN ${ids}
+      )
+      SELECT DISTINCT cases.eval_id, j.key
+      FROM cases, json_each(CASE WHEN json_valid(cases.vars, 2) THEN cases.vars END) AS j
+      WHERE typeof(j.key) = 'text'
+    `);
+    for (const { eval_id, key } of rows) {
+      (vars[eval_id] ??= []).push(key);
+    }
+    // Legacy evals have no persisted display order.
+    for (const keys of Object.values(vars)) {
+      keys.sort();
     }
     return vars;
   }
 
   static async getVarsFromEval(evalId: string) {
-    const db = await getDb();
-
-    // Use parameterized query to prevent SQL injection
-    const query = sql`
-      SELECT DISTINCT j.key
-      FROM (
-        SELECT json_extract(eval_results.test_case, '$.vars') as vars
-        FROM eval_results
-        WHERE eval_results.eval_id = ${evalId}
-      ) t, json_each(t.vars) j
-    `;
-
-    const results = await db.all<VarKeyResult>(query);
-    // Legacy evals have no persisted display order, so backfill a stable one.
-    const vars = results.map((r) => r.key).sort();
-
-    return vars;
+    const vars = await EvalQueries.getVarsFromEvals([{ id: evalId }]);
+    return vars[toUSVString(evalId)] ?? [];
   }
 
   static async setVars(evalId: string, vars: string[]) {
@@ -1619,14 +1603,7 @@ export default class Eval {
 
   async delete({ notify = true }: { notify?: boolean } = {}) {
     const db = await getDb();
-    await db.transaction(async (tx) => {
-      await deleteTraceRecordsForEvals(tx, [this.id]);
-      await tx.delete(evalsToDatasetsTable).where(eq(evalsToDatasetsTable.evalId, this.id)).run();
-      await tx.delete(evalsToPromptsTable).where(eq(evalsToPromptsTable.evalId, this.id)).run();
-      await tx.delete(evalsToTagsTable).where(eq(evalsToTagsTable.evalId, this.id)).run();
-      await tx.delete(evalResultsTable).where(eq(evalResultsTable.evalId, this.id)).run();
-      await tx.delete(evalsTable).where(eq(evalsTable.id, this.id)).run();
-    });
+    await db.transaction((tx) => deleteEvalRecords(tx, [this.id]));
     if (notify) {
       notifyEvaluationsDeleted([this.id]);
     }
