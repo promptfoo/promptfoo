@@ -1,6 +1,7 @@
 import { aroundEach, describe, expect, it } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
 import {
+  ANTHROPIC_MODELS,
   calculateAnthropicCost,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
@@ -23,6 +24,11 @@ import { textResponse } from './wireMessage';
 
 describe('Anthropic utilities', () => {
   describe('calculateAnthropicCost', () => {
+    it('keeps a separate cost object for every model in the catalog', () => {
+      const costs = ANTHROPIC_MODELS.map((model) => model.cost);
+      expect(new Set(costs).size).toBe(costs.length);
+    });
+
     it.each([
       ['claude-3-5-haiku-20241022', 0.8, 4, 1],
       ['claude-sonnet-4-0', 3, 15, 1],
