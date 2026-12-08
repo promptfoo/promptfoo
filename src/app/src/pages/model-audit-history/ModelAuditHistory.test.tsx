@@ -255,6 +255,21 @@ describe('ModelAuditHistory', () => {
     expect(screen.getByText('Issues Found')).toBeInTheDocument();
   });
 
+  it('marks scans with missing or partial coverage as incomplete', () => {
+    const scans = [
+      { ...createMockScan('empty', 'Empty'), totalChecks: 0, passedChecks: 0 },
+      { ...createMockScan('partial', 'Partial'), passedChecks: 4 },
+    ];
+    mockUseHistoryStore.mockReturnValue({
+      ...getDefaultHistoryState(),
+      historicalScans: scans,
+      totalCount: scans.length,
+    } as any);
+    renderComponent();
+    expect(screen.getAllByText('Incomplete')).toHaveLength(2);
+    expect(screen.queryByText('Clean')).not.toBeInTheDocument();
+  });
+
   it('should show issues found for persisted failed-check-only scans', () => {
     const failedChecksOnly = {
       ...createMockScan('failed', 'Failed Checks Only', true),

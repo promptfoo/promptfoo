@@ -696,7 +696,30 @@ describe('AwsBedrockGenericProvider', () => {
           ],
         },
       ]);
-      expect(params.system).toBe('You are a helpful assistant.');
+      expect(params.system).toEqual([{ type: 'text', text: 'You are a helpful assistant.' }]);
+    });
+
+    it('should handle YAML chat prompts', async () => {
+      const config: BedrockClaudeMessagesCompletionOptions = createRegionConfig();
+      const prompt = dedent`
+        - role: system
+          content: You are a helpful assistant.
+        - role: user
+          content: My name is Zed.
+        - role: assistant
+          content: Hello, Zed.
+        - role: user
+          content: What is my name?
+      `;
+
+      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(config, prompt);
+
+      expect(params.system).toEqual([{ type: 'text', text: 'You are a helpful assistant.' }]);
+      expect(params.messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: 'My name is Zed.' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Hello, Zed.' }] },
+        { role: 'user', content: [{ type: 'text', text: 'What is my name?' }] },
+      ]);
     });
 
     it('omits temperature for Claude Opus 4.7 on Bedrock invokeModel path', async () => {
@@ -1128,6 +1151,45 @@ describe('AwsBedrockGenericProvider', () => {
         },
       ]);
       expect(paramsWithArray.system).toBeUndefined();
+    });
+
+    it('translates developer messages and tool history like the Messages API', async () => {
+      const prompt = JSON.stringify([
+        { role: 'system', content: 'Be brief.' },
+        { role: 'developer', content: 'Use the tool result.' },
+        { role: 'user', content: 'Where is the Louvre?' },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [
+            { id: 'call_1', type: 'function', function: { name: 'city', arguments: '{}' } },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call_1', content: 'Paris' },
+      ]);
+      const params = await modelHandler.params(createRegionConfig(), prompt);
+      expect(params.system).toEqual([
+        { type: 'text', text: 'Be brief.' },
+        { type: 'text', text: 'Use the tool result.' },
+      ]);
+      expect(params.messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: 'Where is the Louvre?' }] },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'call_1', name: 'city', input: {} }],
+        },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'Paris' }],
+        },
+      ]);
+    });
+
+    it('sends a JSON array that is not a conversation as one user message', async () => {
+      const params = await modelHandler.params(createRegionConfig(), '[1, 2, 3]');
+      expect(params.messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: '[1, 2, 3]' }] },
+      ]);
     });
   });
 
@@ -4063,6 +4125,32 @@ describe('AwsBedrockCompletionProvider', () => {
 
   afterEach(() => {
     AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'] = originalModelHandler;
+  });
+
+  it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
+    const provider = new AwsBedrockCompletionProvider('anthropic.claude-sonnet-4-6');
+    const responseJson = JSON.stringify({
+      content: [{ type: 'text', text: 'Partial response' }],
+      stop_reason: 'refusal',
+      stop_details: null,
+      usage: { input_tokens: 10, output_tokens: 5 },
+      'amazon-bedrock-guardrailAction': 'NONE',
+    });
+    const body = Object.assign(new TextEncoder().encode(responseJson), {
+      transformToString: () => responseJson,
+    });
+    mockInvokeModel.mockResolvedValueOnce({ body });
+    vi.mocked(isCacheEnabled).mockReturnValue(true);
+    const expected = {
+      output: 'Partial response',
+      isRefusal: true,
+      finishReason: 'content_filter',
+      guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
+    };
+    await expect(provider.callApi('Hello')).resolves.toMatchObject(expected);
+    mockCache.get.mockResolvedValue(responseJson);
+    await expect(provider.callApi('Hello')).resolves.toMatchObject({ ...expected, cached: true });
+    expect(mockInvokeModel).toHaveBeenCalledOnce();
   });
 
   it.each(
