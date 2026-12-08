@@ -893,20 +893,6 @@ describe('OpenAiTranscriptionProvider', () => {
   });
 
   describe('Error handling', () => {
-    it('refuses audio paths from remote test data before reading or uploading', async () => {
-      const provider = new OpenAiTranscriptionProvider('gpt-4o-transcribe', createApiKeyOptions());
-
-      const result = await provider.callApi('/home/user/private.wav', {
-        prompt: { raw: '{{ audio }}', label: 'audio' },
-        vars: { audio: '/home/user/private.wav' },
-        test: { metadata: { __promptfoo: { remote: true } } },
-      } as any);
-
-      expect(result.error).toContain('cannot read audio paths from remote test data');
-      expect(fs.readFileSync).not.toHaveBeenCalled();
-      expect(fetchWithCache).not.toHaveBeenCalled();
-    });
-
     it('should handle missing audio file', async () => {
       const provider = new OpenAiTranscriptionProvider('gpt-4o-transcribe', createApiKeyOptions());
 

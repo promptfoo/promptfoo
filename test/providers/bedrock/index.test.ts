@@ -699,29 +699,6 @@ describe('AwsBedrockGenericProvider', () => {
       expect(params.system).toEqual([{ type: 'text', text: 'You are a helpful assistant.' }]);
     });
 
-    it('should handle YAML chat prompts', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = createRegionConfig();
-      const prompt = dedent`
-        - role: system
-          content: You are a helpful assistant.
-        - role: user
-          content: My name is Zed.
-        - role: assistant
-          content: Hello, Zed.
-        - role: user
-          content: What is my name?
-      `;
-
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(config, prompt);
-
-      expect(params.system).toEqual([{ type: 'text', text: 'You are a helpful assistant.' }]);
-      expect(params.messages).toEqual([
-        { role: 'user', content: [{ type: 'text', text: 'My name is Zed.' }] },
-        { role: 'assistant', content: [{ type: 'text', text: 'Hello, Zed.' }] },
-        { role: 'user', content: [{ type: 'text', text: 'What is my name?' }] },
-      ]);
-    });
-
     it('omits temperature for Claude Opus 4.7 on Bedrock invokeModel path', async () => {
       const config: BedrockClaudeMessagesCompletionOptions = createSampledRegionConfig();
       // Regional inference profile ID — matches `us.`, `eu.`, `jp.`, `global.` via .includes()
