@@ -1,9 +1,10 @@
-import { execFileSync } from 'node:child_process';
+import { type ChildProcess, execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -116,21 +117,21 @@ it.runIf(Number.parseInt(process.versions.node, 10) >= 24)(
   },
 );
 
-// Directory listings are anchored on POSIX. The upstream Windows race remains a
-// documented limitation; the existing test above still exercises Windows stdio.
+// These replacements persist through the identity checks on every supported platform.
+// Transient swap-and-restore races remain an upstream limitation.
 it
-  .runIf(Number.parseInt(process.versions.node, 10) >= 24 && process.platform !== 'win32')
+  .runIf(Number.parseInt(process.versions.node, 10) >= 24)
   .each(['list_directory', 'list_directory_with_sizes', 'search_files'])(
-  '%s refuses a POSIX directory replaced after validation',
+  '%s refuses a directory replaced after validation',
   async (tool) => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
     const require = createRequire(import.meta.url);
     const { createServer } = await import(
       pathToFileURL(require.resolve('@modelcontextprotocol/server-filesystem/dist/server.js')).href
     );
     const fixture = realpathSync(createTempDir('promptfoo-filesystem-listing-'));
-    onTestFinished(() => removeTempDir(fixture));
     const root = join(fixture, 'root');
     const listed = join(root, 'listed');
     const outside = join(fixture, 'outside');
@@ -140,11 +141,62 @@ it
     writeFileSync(join(outside, 'outside-name-canary.txt'), 'outside');
 
     const server = createServer([root], { readOnly: true, confineRoots: true });
-    onTestFinished(() => server.close());
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const serverTransport = new StdioServerTransport(stdin, stdout);
+    const socket = Object.assign(new EventEmitter(), { connected: true });
+    const bridge = new SocketIoMcpBridge(
+      { stdin, stdout } as ChildProcess,
+      socket as unknown as Socket,
+      'listing-regression',
+    );
     const client = new Client({ name: 'listing-regression', version: '1' });
-    onTestFinished(() => client.close());
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const [clientTransport, scannerTransport] = InMemoryTransport.createLinkedPair();
+    const forwardResponse = ({
+      message,
+    }: {
+      message: Parameters<typeof scannerTransport.send>[0];
+    }) => scannerTransport.send(message);
+    const previousCwd = process.cwd();
+    let restoreRealpath = () => {};
+    onTestFinished(async () => {
+      scannerTransport.onmessage = undefined;
+      socket.off('mcp:response', forwardResponse);
+      socket.removeAllListeners('mcp:request');
+      try {
+        await bridge.disconnect();
+      } finally {
+        try {
+          const closed = await Promise.allSettled([
+            server.close(),
+            client.close(),
+            scannerTransport.close(),
+          ]);
+          const failures = closed.filter((result) => result.status === 'rejected');
+          if (failures.length) {
+            throw new AggregateError(
+              failures.map((result) => result.reason),
+              'Failed to close filesystem MCP test transports',
+            );
+          }
+        } finally {
+          // Keep stdout draining until the upstream server has stopped.
+          stdout.removeAllListeners();
+          stdin.removeAllListeners();
+          stdout.destroy();
+          stdin.destroy();
+          restoreRealpath();
+          process.chdir(previousCwd);
+          removeTempDir(fixture);
+        }
+      }
+    });
+    await server.connect(serverTransport);
+    await bridge.connect();
+    scannerTransport.onmessage = (message) => socket.emit('mcp:request', message);
+    socket.on('mcp:response', forwardResponse);
+    await scannerTransport.start();
+    await client.connect(clientTransport);
     const call = () =>
       client.callTool({
         name: tool,
@@ -162,32 +214,21 @@ it
       const resolved = await realRealpath(path, options);
       if (String(path) === listed && swaps === 0) {
         renameSync(listed, join(root, 'original'));
-        symlinkSync(outside, listed);
+        symlinkSync(outside, listed, 'junction');
         swaps++;
       }
       return resolved;
     });
-    onTestFinished(() => realpathSpy.mockRestore());
+    restoreRealpath = () => realpathSpy.mockRestore();
 
-    const previousCwd = process.cwd();
-    try {
-      const changed = await call();
-      expect(process.cwd()).toBe(previousCwd);
-      expect(swaps).toBe(1);
-      expect(JSON.stringify(changed)).not.toContain('outside-name-canary.txt');
-      expect(changed).toMatchObject({
-        isError: true,
-        content: [
-          {
-            type: 'text',
-            text: expect.stringContaining(
-              'Access denied - a directory on the path changed during the operation',
-            ),
-          },
-        ],
-      });
-    } finally {
-      process.chdir(previousCwd);
-    }
+    const changed = await call();
+    expect(process.cwd()).toBe(previousCwd);
+    expect(swaps).toBe(1);
+    expect(JSON.stringify(changed)).not.toContain('outside-name-canary.txt');
+    expect(JSON.stringify(changed)).not.toContain(JSON.stringify(outside).slice(1, -1));
+    expect(changed).toEqual({
+      isError: true,
+      content: [{ type: 'text', text: 'Filesystem request failed' }],
+    });
   },
 );
