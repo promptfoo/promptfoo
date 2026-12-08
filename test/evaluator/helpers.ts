@@ -1,6 +1,11 @@
-import { vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 
-import type { ApiProvider, Prompt, ProviderResponse } from '../../src/types/index';
+import { vi } from 'vitest';
+import { evaluate } from '../../src/evaluator';
+import Eval from '../../src/models/eval';
+
+import type { ApiProvider, Prompt, ProviderResponse, TestSuite } from '../../src/types/index';
+import type { InternalEvaluateOptions } from '../../src/types/internal';
 
 const mockApiProvider: ApiProvider = {
   id: vi.fn<ApiProvider['id']>(),
@@ -41,6 +46,11 @@ function defaultProviderResponse(): ProviderResponse {
 function resetProvider(provider: ApiProvider, id: string, response: ProviderResponse) {
   vi.mocked(provider.id).mockReset().mockReturnValue(id);
   vi.mocked(provider.callApi).mockReset().mockResolvedValue(response);
+}
+
+export async function evaluateSuite(suite: TestSuite, options: InternalEvaluateOptions = {}) {
+  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+  return evaluate(suite, record, options);
 }
 
 function resetMockProviders() {

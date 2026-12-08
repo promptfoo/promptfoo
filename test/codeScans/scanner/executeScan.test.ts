@@ -13,6 +13,7 @@ import { codeScansCommand } from '../../../src/codeScan';
 import * as gitDiff from '../../../src/codeScan/git/diff';
 import * as diffs from '../../../src/codeScan/git/diffProcessor';
 import * as filesystem from '../../../src/codeScan/mcp/filesystem';
+import { SocketIoMcpBridge } from '../../../src/codeScan/mcp/transport';
 import { executeScan, type ScanOptions } from '../../../src/codeScan/scanner';
 import * as output from '../../../src/codeScan/scanner/output';
 import logger, { getLogLevel, setLogLevel } from '../../../src/logger';
@@ -356,6 +357,8 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
     onTestFinished,
   }) => {
     mockProcessEnv({ GITHUB_OIDC_TOKEN: 'fresh' });
+    const disconnectBridge = vi.spyOn(SocketIoMcpBridge.prototype, 'disconnect');
+    const stopServer = vi.spyOn(filesystem, 'stopFilesystemMcpServer');
     const privateDir = path.join(root, 'repo-private');
     const link = path.join(repo, 'linked');
     await mkdir(privateDir, { recursive: true });
@@ -439,6 +442,8 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
       expect.objectContaining({ auth: { agent: 'code-scan', oidcToken: 'fresh' } }),
     );
     expect(result()).toEqual(clear);
+    expect(disconnectBridge).toHaveBeenCalledOnce();
+    expect(disconnectBridge).toHaveBeenCalledBefore(stopServer);
     expect(disconnect).toHaveReturnedWith(expect.objectContaining({ code: 'ESRCH' }));
   });
 
