@@ -43,6 +43,7 @@ function createChild() {
   return Object.assign(new ChildProcess(), {
     pid: 1234,
     kill: vi.fn<ChildProcess['kill']>(),
+    stdin: new PassThrough(),
     stderr: new PassThrough(),
   });
 }
@@ -75,6 +76,7 @@ describe('filesystem MCP lifecycle', () => {
     expect(child.listeners('error')).toEqual([listener]);
     expect(child.listeners('exit')).toEqual([listener]);
     expect(child.stderr?.listenerCount('data') ?? 0).toBe(0);
+    expect(child.stdin.listenerCount('error')).toBe(0);
   });
 
   it('waits for the complete marker across stderr chunks', async () => {
