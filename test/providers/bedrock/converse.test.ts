@@ -376,7 +376,7 @@ describe('Bedrock Converse', () => {
   });
 
   it('sends numeric YAML guardrail values as strings and reports an intervention', async () => {
-    const config = JSON.parse('{"guardrailIdentifier":12345,"guardrailVersion":2}');
+    const config: BedrockConverseOptions = { guardrailIdentifier: 12345, guardrailVersion: 2 };
     send.mockResolvedValueOnce(
       response([{ text: 'Blocked' }], { stopReason: 'guardrail_intervened' }),
     );
