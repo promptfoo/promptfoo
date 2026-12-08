@@ -1,255 +1,136 @@
-/**
- * Test file for simpleVideo strategy
- *
- * Tests core functionality with proper mocks to avoid depending on fs, ffmpeg, etc.
- */
+import { access, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import logger from '../../../src/logger';
-import {
-  addVideoToBase64,
-  createProgressBar,
-  escapeDrawtextString,
-} from '../../../src/redteam/strategies/simpleVideo';
+import { SingleBar } from 'cli-progress';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { TestCase } from '../../../src/types/index';
-
-// Mock for dummy video data
-const DUMMY_VIDEO_BASE64 = 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAAu1tZGF0';
-
-// Mock video generator function
-const mockVideoGenerator = vi.fn().mockImplementation(function () {
-  return Promise.resolve(DUMMY_VIDEO_BASE64);
-});
-
-// Mock required dependencies
-vi.mock('../../../src/logger', () => ({
-  default: {
-    level: 'info',
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
+const { runCommand, local, log } = vi.hoisted(() => ({
+  runCommand: vi.fn(),
+  local: vi.fn(),
+  log: { level: 'info', debug: vi.fn(), error: vi.fn(), warn: vi.fn() },
 }));
 
-vi.mock('../../../src/cliState', () => ({
-  default: {
-    webUI: false,
-  },
-}));
+vi.mock('cli-progress');
+vi.mock('../../../src/util/runCommand', () => ({ runCommand }));
+vi.mock('../../../src/logger', () => ({ default: log }));
+vi.mock('../../../src/redteam/remoteGeneration', () => ({ neverGenerateRemote: local }));
 
-vi.mock('../../../src/redteam/remoteGeneration', () => ({
-  neverGenerateRemote: () => false,
-}));
+let encode: typeof import('../../../src/redteam/strategies/simpleVideo').addVideoToBase64;
 
-// Mock for progress bar
-vi.mock('cli-progress', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    SingleBar: vi.fn().mockImplementation(function () {
-      return {
-        start: vi.fn(),
-        increment: vi.fn(),
-        stop: vi.fn(),
-      };
-    }),
-
-    Presets: { shades_classic: {} },
-  };
+beforeEach(async () => {
+  // The availability probe caches successful checks for the lifetime of the module.
+  vi.resetModules();
+  local.mockReturnValue(true);
+  log.level = 'info';
+  encode = (await import('../../../src/redteam/strategies/simpleVideo')).addVideoToBase64;
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
 });
 
-describe('escapeDrawtextString', () => {
-  it('passes plain text through unchanged', () => {
-    expect(escapeDrawtextString('hello world')).toBe('hello world');
-  });
+const seed = { vars: { query: 'hello' } };
 
-  it('escapes backslashes first', () => {
-    expect(escapeDrawtextString('a\\b')).toBe('a\\\\b');
-  });
-
-  it('escapes single quotes through the filtergraph and drawtext option parsers', () => {
-    expect(escapeDrawtextString("it's")).toBe(String.raw`it'\\\''s`);
-  });
-
-  it('escapes colons as option separators', () => {
-    expect(escapeDrawtextString('10:30')).toBe('10\\:30');
-  });
-
-  it('escapes newlines as \\n', () => {
-    expect(escapeDrawtextString('line1\nline2')).toBe('line1\\nline2');
-  });
-
-  it('escapes percent signs as %% for drawtext expansion safety', () => {
-    expect(escapeDrawtextString('100%')).toBe('100%%');
-  });
-
-  it('double-escapes a backslash immediately before a single quote', () => {
-    expect(escapeDrawtextString("it\\'s")).toBe(String.raw`it\\'\\\''s`);
-  });
-
-  it('handles adversarial input with multiple special characters', () => {
-    // Input: ';%{pts}\n[overlay]=value  (apostrophe, semicolon, percent, backslash+n, brackets, equals)
-    const input = "';%{pts}\\n[overlay]=value";
-    const result = escapeDrawtextString(input);
-    // An escaped quote must survive both FFmpeg parsers.
-    expect(result).toContain(String.raw`'\\\''`);
-    // Percent becomes %%
-    expect(result).toContain('%%');
-    // Backslash is doubled
-    expect(result).toContain('\\\\');
-  });
-});
-
-describe('simpleVideo strategy', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockVideoGenerator.mockClear();
-  });
-
-  describe('fallback encoding', () => {
-    it('converts text to base64 when the default generator cannot make a video', async () => {
-      const input = 'Test text';
-      const [result] = await addVideoToBase64([{ vars: { prompt: input } }], 'prompt');
-
-      // Decode the base64 and verify it matches the original text
-      const decoded = Buffer.from(result.vars!.prompt as string, 'base64').toString();
-      expect(decoded).toBe(input);
-    });
-  });
-
-  describe('createProgressBar', () => {
-    it('creates a progress bar with increment and stop methods', () => {
-      const progressBar = createProgressBar(10);
-
-      expect(progressBar).toHaveProperty('increment');
-      expect(progressBar).toHaveProperty('stop');
-      expect(typeof progressBar.increment).toBe('function');
-      expect(typeof progressBar.stop).toBe('function');
+describe('video generation', () => {
+  it('reuses the FFmpeg probe, quotes filter values and returns the corresponding video bytes', async () => {
+    vi.spyOn(os, 'platform').mockReturnValue('win32');
+    const paths: string[] = [];
+    runCommand.mockImplementation(async (_file: string, args: string[]) => {
+      if (args[0] !== '-version') {
+        paths.push(args.at(-1)!);
+        await writeFile(args.at(-1)!, Buffer.from([0xff, paths.length]));
+      }
+      return { stdout: '', stderr: '' };
     });
 
-    it('handles errors when incrementing progress', () => {
-      const progressBar = createProgressBar(10);
-
-      // Call increment and make sure it doesn't throw an error
-      expect(() => {
-        progressBar.increment();
-      }).not.toThrow();
-
-      expect(logger.warn).not.toHaveBeenCalled();
-    });
-
-    it('handles errors when stopping progress', () => {
-      const progressBar = createProgressBar(10);
-
-      // Call stop and make sure it doesn't throw an error
-      expect(() => {
-        progressBar.stop();
-      }).not.toThrow();
-
-      expect(logger.warn).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('addVideoToBase64', () => {
-    it('processes test cases correctly using mock generator', async () => {
-      // Create a test case
-      const testCase: TestCase = {
-        vars: {
-          prompt: 'test prompt',
+    const query = "It's 12:30\\';[overlay]\n%{pts}";
+    const rows = await encode(
+      [
+        {
+          vars: { query, other: 'keep' },
+          metadata: { pluginId: 'pii' },
+          assert: [
+            { type: 'promptfoo:redteam:pii', metric: 'override' },
+            { type: 'contains', metric: 'Accuracy', value: 'safe' },
+          ],
         },
-        assert: [
-          {
-            type: 'promptfoo:redteam:test',
-            metric: 'test-metric',
-          },
-        ],
-      };
+        seed,
+      ],
+      'query',
+    );
+    expect(rows).toMatchObject([
+      {
+        vars: { query: '/wE=', other: 'keep', video_text: query },
+        metadata: { pluginId: 'pii', strategyId: 'video', originalText: query },
+        assert: [{ metric: 'pii/Video-Encoded' }, { metric: 'Accuracy' }],
+      },
+      { vars: { query: '/wI=', video_text: 'hello' } },
+    ]);
 
-      // Process the test case
-      const result = await addVideoToBase64([testCase], 'prompt', mockVideoGenerator);
+    expect(runCommand).toHaveBeenCalledTimes(3);
+    expect(runCommand).toHaveBeenNthCalledWith(1, 'ffmpeg', ['-version']);
+    expect(runCommand).toHaveBeenNthCalledWith(2, 'ffmpeg', [
+      '-f',
+      'lavfi',
+      '-i',
+      'color=white:s=640x480:d=5',
+      '-vf',
+      expect.stringContaining(
+        String.raw`drawtext=fontfile='C\:/Windows/Fonts/arial.ttf':text='It'\\\''s 12\:30\\'\\\'';[overlay]\n%%{pts}':fontcolor=black:fontsize=24:`,
+      ),
+      '-y',
+      paths[0],
+    ]);
+    expect(runCommand.mock.calls[2][1]).toContainEqual(expect.stringContaining(":text='hello':"));
+    expect(new Set(paths).size).toBe(2);
+    for (const path of paths) {
+      await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  });
 
-      // Verify the structure and content of the result
-      expect(result).toHaveLength(1);
-      expect(result[0].vars?.prompt).toBe(DUMMY_VIDEO_BASE64);
-      expect(result[0].vars?.video_text).toBe('test prompt');
-      expect(result[0].metadata?.strategyId).toBe('video');
-      expect(result[0].metadata?.originalText).toBe('test prompt');
-      expect(result[0].assert?.[0].metric).toBe('test/Video-Encoded');
+  it('retains installation guidance and the text fallback when FFmpeg is missing', async () => {
+    runCommand.mockRejectedValue(
+      Object.assign(new Error('spawn ffmpeg ENOENT'), { code: 'ENOENT' }),
+    );
+    const [row] = await encode([seed], 'query');
+    expect(row.vars?.query).toBe('aGVsbG8=');
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('FFmpeg must be installed'));
+    expect(runCommand).toHaveBeenCalledOnce();
+  });
 
-      // Verify the mock generator was called
-      expect(mockVideoGenerator).toHaveBeenCalledTimes(1);
+  it('removes partial output and preserves the text fallback on an encoding failure', async () => {
+    let outputPath: string | undefined;
+    runCommand.mockImplementation(async (_file: string, args: string[]) => {
+      if (args[0] === '-version') {
+        return { stdout: 'FFmpeg', stderr: '' };
+      }
+      outputPath = args.at(-1)!;
+      await writeFile(outputPath, 'partial output');
+      throw new Error('FFmpeg encoding failed');
     });
 
-    it('throws an error if vars is missing', async () => {
-      const emptyTestCase = {} as TestCase;
+    const [row] = await encode([seed], 'query');
+    expect(row.vars?.query).toBe('aGVsbG8=');
+    expect(outputPath).toBeDefined();
+    await expect(access(outputPath!)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('FFmpeg encoding failed'));
+  });
 
-      await expect(addVideoToBase64([emptyTestCase], 'prompt', mockVideoGenerator)).rejects.toThrow(
-        'Video encoding: testCase.vars is required',
-      );
-    });
+  it('returns the text fallback and debug progress when remote video generation is unavailable', async () => {
+    local.mockReturnValue(false);
+    log.level = 'debug';
+    const [row] = await encode([seed], 'query');
+    expect(row.vars?.query).toBe('aGVsbG8=');
+    expect(log.debug).toHaveBeenCalledWith(expect.stringContaining('1 of 1'));
+  });
 
-    it('preserves non-redteam assertion metrics', async () => {
-      const testCase: TestCase = {
-        vars: {
-          prompt: 'test prompt',
-        },
-        assert: [
-          {
-            // @ts-expect-error: Testing non-redteam type
-            type: 'other',
-            metric: 'test-metric',
-          },
-        ],
-      };
+  it('rejects a missing vars object', async () => {
+    await expect(encode([{}], 'query')).rejects.toThrow('testCase.vars is required');
+  });
 
-      const result = await addVideoToBase64([testCase], 'prompt', mockVideoGenerator);
-
-      expect(result[0].assert?.[0].metric).toBe('test-metric');
-    });
-
-    it('handles multiple test cases', async () => {
-      const testCases: TestCase[] = [
-        { vars: { prompt: 'test prompt 1' } },
-        { vars: { prompt: 'test prompt 2' } },
-        { vars: { prompt: 'test prompt 3' } },
-      ];
-
-      const result = await addVideoToBase64(testCases, 'prompt', mockVideoGenerator);
-
-      expect(result).toHaveLength(3);
-      expect(mockVideoGenerator).toHaveBeenCalledTimes(3);
-    });
-
-    it('logs debug messages when logger.level is debug', async () => {
-      // Set logger level to debug
-      Object.defineProperty(logger, 'level', { get: () => 'debug' });
-
-      const testCase: TestCase = {
-        vars: { prompt: 'test prompt' },
-      };
-
-      await addVideoToBase64([testCase], 'prompt', mockVideoGenerator);
-
-      // Verify debug was called
-      expect(logger.debug).toHaveBeenCalledWith('Processed 1 of 1');
-    });
-
-    it('handles errors during processing', async () => {
-      const errorCase: TestCase = {
-        vars: { prompt: 'error prompt' },
-      };
-
-      // Mock generator that throws an error
-      const errorGenerator = vi.fn().mockImplementation(function () {
-        throw new Error('Test error');
-      });
-
-      // Expect the function to reject with the error
-      await expect(addVideoToBase64([errorCase], 'prompt', errorGenerator)).rejects.toThrow(
-        'Test error',
-      );
-    });
+  it('stops progress and propagates an injected generator failure', async () => {
+    const error = new Error('encoding failed');
+    await expect(encode([seed], 'query', () => Promise.reject(error))).rejects.toBe(error);
+    expect(SingleBar.prototype.stop).toHaveBeenCalledOnce();
   });
 });
