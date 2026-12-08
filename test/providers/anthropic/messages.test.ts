@@ -595,11 +595,16 @@ describe('AnthropicMessagesProvider', () => {
     }
     const text = (text: string) => ({ type: 'text', text });
 
-    it('sends empty text as a user message', async () => {
-      const prompt = '';
-      expect(await submit(prompt)).toMatchObject({
-        messages: [{ role: 'user', content: [text(prompt)] }],
-      });
+    it.each([
+      '',
+      '  def f():\n    return 1\n\nprint(f())\n',
+      '[1, 2, 3]',
+      '[{"name":"Ada"},{"name":"Sam"}]',
+      '[{"role":"user","content":"sample"},{"score":2}]',
+    ])('sends a prompt without chat structure verbatim: %j', async (prompt) => {
+      const request = await submit(prompt);
+      expect(request.messages).toEqual([{ role: 'user', content: [text(prompt)] }]);
+      expect(request).not.toHaveProperty('system');
     });
 
     it('reads role headers, keeping repeated turns and continuation lines', async () => {
@@ -2502,7 +2507,9 @@ describe('AnthropicMessagesProvider', () => {
           server_tool_use: { web_search_requests: 3, web_fetch_requests: 2 },
         },
       });
-      expect((await provider.callApi('Search the web')).cost).toBeCloseTo(tokens + 0.03, 10);
+      const result = await provider.callApi('Search the web');
+      expect(await body()).toMatchObject({ model: 'claude-opus-5-5', speed: 'fast' });
+      expect(result.cost).toBeCloseTo(tokens + 0.03, 10);
     });
 
     it('prices a Foundry fast deployment at fast mode rates and sends its own ID', async () => {
@@ -2521,7 +2528,7 @@ describe('AnthropicMessagesProvider', () => {
         additionalProperties: false as const,
       },
     };
-    it('lets native output_config win over provider effort and format aliases', async () => {
+    it('prefers native output_config within the provider and aliases on the next prompt', async () => {
       const provider = createProvider('claude-opus-5', {
         config: {
           output_config: { format: nameFormat, effort: 'xhigh' },
@@ -2536,14 +2543,9 @@ describe('AnthropicMessagesProvider', () => {
       expect(params.output_config).toEqual({ format: nameFormat, effort: 'xhigh' });
       expect(params).not.toHaveProperty('thinking');
       expect(result.output).toEqual({ name: 'John' });
-    });
 
-    it('lets prompt aliases override native provider output_config', async () => {
-      const provider = createProvider('claude-opus-5', {
-        config: { output_config: { format: nameFormat, effort: 'high' } },
-      });
       reply(textResponse('{"status":"ok"}'));
-      await provider.callApi('Report status', {
+      const overridden = await provider.callApi('Report status', {
         prompt: {
           raw: 'Report status',
           label: 'test',
@@ -2551,7 +2553,10 @@ describe('AnthropicMessagesProvider', () => {
         },
         vars: {},
       });
-      expect((await body()).output_config).toEqual({ format: statusFormat, effort: 'low' });
+      expect(overridden.output).toEqual({ status: 'ok' });
+      const second = await body(1);
+      expect(second.output_config).toEqual({ format: statusFormat, effort: 'low' });
+      expect(second.thinking).toEqual({ type: 'disabled' });
     });
 
     it('bills completed web searches on an otherwise unbilled refusal', async () => {
@@ -2572,43 +2577,41 @@ describe('AnthropicMessagesProvider', () => {
       );
     });
 
-    it('preserves partial text and classifier signals on fresh and cached refusals with null details', async () => {
-      enableCache();
-      const provider = createProvider('claude-sonnet-4-6', { config: {} });
-      reply({ ...textResponse('Partial response'), stop_reason: 'refusal', stop_details: null });
-      const expected = {
-        output: 'Partial response',
-        isRefusal: true,
-        finishReason: 'content_filter',
-        guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
-      };
-      expect(await provider.callApi('Hello')).toMatchObject(expected);
-      expect(await provider.callApi('Hello')).toMatchObject({ ...expected, cached: true });
-      expect(http).toHaveBeenCalledOnce();
-    });
-
-    it.each([false, true])('records the served model with streaming %s', async (stream) => {
-      enableCache();
-      const served = { ...textResponse('Paris', 4, 1), model: 'claude-sonnet-4-6-20260101' };
-      reply(stream ? streamed(served) : served);
-      const provider = createProvider('claude-sonnet-4-6', { config: { stream } });
-      const fresh = await provider.callApi('Capital of France?');
-      expect(fresh).toMatchObject({ output: 'Paris', metadata: { model: served.model } });
-      if (!stream) {
-        expect(await provider.callApi('Capital of France?')).toMatchObject({
-          cached: true,
-          output: 'Paris',
-          metadata: { model: served.model },
-        });
+    it.each([
+      ['end_turn', 'Paris', { finishReason: 'stop' }],
+      [
+        'refusal',
+        'Partial response',
+        {
+          isRefusal: true,
+          finishReason: 'content_filter',
+          guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
+        },
+      ],
+    ] as const)(
+      'retains the served model, text and %s signals on cache hits',
+      async (stop_reason, output, expected) => {
+        enableCache();
+        const model = 'claude-sonnet-4-6-20260101';
+        reply({ ...textResponse(output), model, stop_reason, stop_details: null });
+        const provider = createProvider('claude-sonnet-4-6', { config: { stream: false } });
+        const fresh = await provider.callApi('Capital of France?');
+        const cached = await provider.callApi('Capital of France?');
+        expect(cached.cached).toBe(true);
+        for (const result of [fresh, cached]) {
+          expect(result.metadata).toEqual({ model });
+          expect(result).toMatchObject({ output, ...expected });
+        }
         expect(http).toHaveBeenCalledOnce();
-      }
-    });
+        expect(await body()).toMatchObject({ model: 'claude-sonnet-4-6', stream: false });
+      },
+    );
 
     it.each([undefined, ''])(
       'adds no model metadata for an absent or empty model: %j',
       async (model) => {
         disableCache();
-        reply({ ...textResponse('Paris'), ...(model === undefined ? {} : { model }) });
+        reply({ ...textResponse('Paris'), model });
         const result = await createProvider('claude-sonnet-4-6', {
           config: { stream: false },
         }).callApi('Capital of France?');
