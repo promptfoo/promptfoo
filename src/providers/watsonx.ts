@@ -242,7 +242,7 @@ function createWatsonXAuthCacheHash(authSelection: WatsonXAuthSelection): string
 }
 
 function createAbortError(signal: AbortSignal): Error {
-  const error = new Error('Request aborted', { cause: signal.reason });
+  const error = Object.assign(new Error('Request aborted'), { cause: signal.reason });
   error.name = 'AbortError';
   return error;
 }
