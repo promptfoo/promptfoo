@@ -1,6 +1,11 @@
 import dedent from 'dedent';
 import { getEnvInt } from '../../envars';
-import { renderPrompt } from '../../evaluatorHelpers';
+import {
+  carryRuntimeVars,
+  copySettledLeaves,
+  renderPrompt,
+  runtimeVarKeys,
+} from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
@@ -257,8 +262,18 @@ export async function runRedteamConversation({
     tracingOptions.enabled && (tracingOptions.includeInAttack || tracingOptions.includeInGrading);
   const traceSnapshots: TraceContextData[] = [];
 
+  // A transform can replace a register in place, so provenance has to be read
+  // before the first one runs: afterwards there is no tagged object to compare,
+  // and an iteration that snapshots again would find nothing to carry.
+  const registerKeys = runtimeVarKeys(originalVars);
   for (let i = 0; i < numIterations; i++) {
     logger.debug(`[Iterative] Starting iteration ${i + 1}/${numIterations}`);
+
+    // Standings are keyed by container identity. An in-place transform replaces a
+    // container inside `originalVars`, so snapshot the standings-bearing map
+    // before the transform runs; copying the post-transform map loses the
+    // standings on the replacement.
+    const settledSnapshot: Record<string, VarValue> = { ...originalVars };
 
     // Use the shared utility function to create iteration context
     const iterationContext = await createIterationContext({
@@ -268,6 +283,19 @@ export async function runRedteamConversation({
       iterationNumber: i + 1,
       loggerTag: '[Iterative]',
     });
+
+    // A `.py`/`.js` transform returns JSON, so `iterationVars` holds copies
+    // and the register tag — keyed on object identity — is gone. Re-apply it by
+    // key, or the per-turn render would load a `file://` string the model wrote.
+    if (iterationContext) {
+      carryRuntimeVars(registerKeys, iterationContext.vars);
+      // The transform also replaces the entry in `originalVars`, which the next
+      // iteration reads; without this its registers stay untagged from here on.
+      carryRuntimeVars(registerKeys, originalVars);
+      // Re-apply standings from the pre-transform snapshot: a JSON copy or an
+      // in-place replacement loses identity-keyed metadata.
+      copySettledLeaves(settledSnapshot, iterationContext.vars);
+    }
 
     const iterationVars = iterationContext?.vars || {};
 
@@ -445,7 +473,11 @@ export async function runRedteamConversation({
       updatedVars,
       filters,
       targetProvider,
-      [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+      // Skip template rendering for the injection variable to prevent
+      // double-evaluation, and for every value the attacker's JSON supplied:
+      // those are data, so a placeholder inside them must not be expanded and a
+      // `file://` string they contain must not be read off disk.
+      [injectVar, ...(materializedInputVars?.attackerProvidedVars ?? [])],
     );
 
     const iterationStart = Date.now();
