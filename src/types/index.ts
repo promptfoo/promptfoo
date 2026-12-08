@@ -1,12 +1,4 @@
 import { z } from 'zod';
-import { type EnvOverrides, ProviderEnvOverridesSchema } from '../contracts/env';
-import {
-  BaseTokenUsageSchema,
-  type NormalizedTokenUsage,
-  type NunjucksFilterMap,
-  type TokenUsage,
-  type VarValue,
-} from '../contracts/shared';
 import { hasTraceCredentialPath } from '../contracts/traceProviderEndpoint';
 import { PromptConfigSchema, PromptSchema } from '../contracts/validators/prompts';
 import { NunjucksFilterMapSchema, StringOrFunctionSchema } from '../contracts/validators/shared';
@@ -18,14 +10,23 @@ import {
   hasValidConfigProviders,
   normalizeConfigProviderAlias,
 } from './configAliases';
+import { type EnvOverrides, ProviderEnvOverridesSchema } from './env';
+import {
+  BaseTokenUsageSchema,
+  type NormalizedTokenUsage,
+  type NunjucksFilterMap,
+  type TokenUsage,
+  type VarValue,
+} from './shared';
 
-import type { GradingCategoryOverrides, GradingTaxonomy, TaxonomyFinding } from './grading';
-
-export type {
+import type {
+  GradingCategoryOverrides,
   GradingTaxonomy,
   StructuredGradingRubric,
   TaxonomyFinding,
-} from './grading';
+} from '../contracts/gradingTaxonomy';
+
+export type { GradingTaxonomy, StructuredGradingRubric, TaxonomyFinding };
 
 import type { ResultFailureReason } from './results';
 

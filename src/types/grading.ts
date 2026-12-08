@@ -1,8 +1,6 @@
 // Rubric users need the taxonomy at runtime, but only the types of provider and assertion inputs.
 export {
   enforceTaxonomyVerdict,
-  type GradingCategoryOverrides,
-  GradingCategoryOverridesSchema,
   type GradingTaxonomy,
   hasMatchingTaxonomy,
   parseTaxonomyFindings,
