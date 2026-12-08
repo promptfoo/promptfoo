@@ -47,7 +47,7 @@ it('labels mixed citation sources, preserving the entire link destination and te
     />,
   );
   expect(screen.getByRole('heading', { name: /Citations\s*\(7\)/ })).toBeVisible();
-  const link = screen.getByRole('link', { name: /www.example.org\/guide/ });
+  const link = screen.getByRole('link', { name: /^https:\/\/www\.example\.org\/guide\?q=/ });
   expect(link).toHaveAttribute('href', url);
   expect(link).toHaveAttribute('target', '_blank');
   expect(screen.getByText('example.org')).toBeVisible();
