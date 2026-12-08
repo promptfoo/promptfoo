@@ -1,167 +1,248 @@
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import * as files from 'fs/promises';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { writeOutput } from '../../src/util/index';
+import { assert, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import logger from '../../src/logger';
+import Eval from '../../src/models/eval';
+import { ResultFailureReason } from '../../src/types/index';
+import { writeOutput } from '../../src/util/output';
+import { createEvaluateResult } from '../factories/eval';
 import { createTempDir, removeTempDir } from './utils';
 
-// Mock dependencies
-vi.mock('../../src/database', () => ({
-  getDb: vi.fn().mockReturnValue({
-    select: vi.fn(),
-    insert: vi.fn(),
-    transaction: vi.fn(),
-  }),
-}));
+vi.mock('fs/promises', async (load) => ({ ...(await load<typeof files>()) }));
+let dir: string;
+let filename: string;
+let record: Eval;
+const write = () => writeOutput(filename, record, null);
+const read = (file = filename) => fs.readFileSync(file, 'utf8');
+const original = '{"saved":true}\n';
+const row = (output: string, testIdx = 0, promptIdx = 0) =>
+  createEvaluateResult({ testIdx, promptIdx, response: { output } });
+const denied = (code: string) => Object.assign(new Error(code), { code });
+const posix = it.runIf(process.platform !== 'win32');
 
-vi.mock('../../src/logger', () => ({
-  default: {
-    info: vi.fn(),
-    debug: vi.fn(),
-    error: vi.fn(),
-    warn: vi.fn(),
+beforeEach(async () => {
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  dir = createTempDir();
+  filename = path.join(dir, 'out.jsonl');
+  onTestFinished(() => removeTempDir(dir));
+  record = new Eval({});
+  await record.addResult(row('new'));
+});
+
+it('writes one complete JSON object per line through the 100-result batch boundary', async () => {
+  for (let i = 1; i <= 100; i++) {
+    await record.addResult(row('line\n' + i, i));
+  }
+  const cursor = record.fetchResultsBatched.bind(record);
+  record.fetchResultsBatched = async function* () {
+    yield [];
+    yield* cursor();
+    yield [];
+  };
+  await write();
+  const lines = read().split(os.EOL);
+  expect(lines.pop()).toBe('');
+  const records = lines.map((line) => JSON.parse(line));
+  expect(records).toHaveLength(101);
+  expect(records[0].response.output).toBe('new');
+  expect(records[99]).toMatchObject({ testIdx: 99, response: { output: 'line\n99' } });
+  expect(records[100]).toMatchObject({ testIdx: 100, response: { output: 'line\n100' } });
+});
+
+it('keeps the last complete artifact after the cursor fails mid-write', async () => {
+  fs.writeFileSync(filename, original);
+  const cursor = record.fetchResultsBatched.bind(record);
+  record.fetchResultsBatched = async function* () {
+    yield* cursor();
+    throw new Error('read failed');
+  };
+  await expect(write()).rejects.toThrow('read failed');
+  expect(read()).toBe(original);
+  expect(fs.readdirSync(dir)).toEqual(['out.jsonl']);
+});
+
+posix.each([0o644, 0o600])('keeps the destination mode %i when replacing a file', async (mode) => {
+  fs.writeFileSync(filename, original);
+  fs.chmodSync(filename, mode);
+  const before = process.umask(mode === 0o644 ? 0o077 : 0o022);
+  try {
+    await write();
+  } finally {
+    process.umask(before);
+  }
+  expect(fs.statSync(filename).mode & 0o777).toBe(mode);
+  expect(JSON.parse(read()).response.output).toBe('new');
+});
+
+posix(
+  'creates the target of a dangling relative link and rewrites it through an absolute link',
+  async () => {
+    const relative = path.join('nested', 'a'.repeat(240) + '.jsonl');
+    const target = path.join(dir, relative);
+    fs.symlinkSync(relative, filename);
+    await write();
+    expect(fs.readlinkSync(filename)).toBe(relative);
+    expect(JSON.parse(read(target)).response.output).toBe('new');
+
+    fs.writeFileSync(target, original);
+    const absoluteLink = path.join(dir, 'absolute.jsonl');
+    fs.symlinkSync(target, absoluteLink);
+    await writeOutput(absoluteLink, record, null);
+    expect(fs.readlinkSync(absoluteLink)).toBe(target);
+    expect(JSON.parse(read(target)).response.output).toBe('new');
   },
-}));
+);
 
-describe('JSONL output with proper line endings', () => {
-  let tempDir: string;
-  let tempFilePath: string;
-  let mockEval: any;
-
-  beforeEach(() => {
-    tempDir = createTempDir('promptfoo-jsonl-test-');
-    tempFilePath = path.join(tempDir, 'test-export.jsonl');
-
-    mockEval = {
-      id: 'test-eval-id',
-      createdAt: '2025-01-01T00:00:00.000Z',
-      author: 'test-author',
-      config: { testConfig: true },
-      prompts: [
-        { raw: 'Test prompt 1', label: 'prompt1' },
-        { raw: 'Test prompt 2', label: 'prompt2' },
-      ],
-      fetchResultsBatched: vi.fn(),
-    };
+it('merges surviving streamed, persisted and finalized rows by test and prompt after a failed save', async () => {
+  const stale = {
+    ...row('stale persisted'),
+    success: false,
+    score: 0,
+    failureReason: ResultFailureReason.ASSERT,
+  };
+  const fresh = row('fresh retry');
+  record = new Eval({});
+  await record.addResult(stale);
+  await record.addResult(row('db only', 1, 0));
+  await record.addResult(row('base score', 0, 1));
+  fs.writeFileSync(
+    filename,
+    [
+      JSON.stringify(stale),
+      JSON.stringify(fresh),
+      JSON.stringify({ testIdx: 1, promptIdx: 1, response: { output: 'file only' } }),
+      '{"testIdx":9,"response":',
+    ].join('\n'),
+  );
+  record.recordResultPersistenceFailure(fresh);
+  record.recordFinalJsonlResult(row('final score', 0, 1));
+  await write();
+  const results = read()
+    .trim()
+    .split(os.EOL)
+    .map((line) => JSON.parse(line));
+  expect(results.find((r) => r.testIdx === 0 && r.promptIdx === 0)).toMatchObject({
+    success: true,
+    score: 1,
+    failureReason: ResultFailureReason.NONE,
   });
+  const values = results.map((r) => [r.testIdx, r.promptIdx, r.response.output]);
+  expect(values).toHaveLength(4);
+  expect(values).toEqual(
+    expect.arrayContaining([
+      [0, 0, 'fresh retry'],
+      [0, 1, 'final score'],
+      [1, 0, 'db only'],
+      [1, 1, 'file only'],
+    ]),
+  );
+});
 
-  afterEach(() => {
-    removeTempDir(tempDir);
-    vi.clearAllMocks();
+function denySidecar() {
+  vi.spyOn(files, 'writeFile').mockRejectedValueOnce(denied('EACCES'));
+}
+
+it('replaces a writable file even when its directory disallows new entries', async () => {
+  fs.writeFileSync(filename, original);
+  fs.chmodSync(filename, 0o600);
+  const mode = fs.statSync(filename).mode;
+  denySidecar();
+  await write();
+  expect(JSON.parse(read()).response.output).toBe('new');
+  expect(fs.statSync(filename).mode).toBe(mode);
+  expect(fs.readdirSync(dir)).toEqual(['out.jsonl']);
+});
+
+it('uses the completed artifact if rename fails after the result cursor closes', async () => {
+  fs.writeFileSync(filename, original);
+  vi.spyOn(files, 'rename').mockImplementationOnce(async () => {
+    record.results.length = 0;
+    throw denied('EPERM');
   });
+  await write();
+  expect(JSON.parse(read()).response.output).toBe('new');
+  expect(fs.readdirSync(dir)).toEqual(['out.jsonl']);
+});
 
-  it('should produce valid JSONL with proper line endings between batches', async () => {
-    // Mock fetchResultsBatched to return multiple batches
-    const batch1 = [
-      { testIdx: 0, success: true, score: 1.0, output: 'result 1' },
-      { testIdx: 1, success: true, score: 0.9, output: 'result 2' },
-    ];
-    const batch2 = [
-      { testIdx: 2, success: true, score: 0.8, output: 'result 3' },
-      { testIdx: 3, success: false, score: 0.0, output: 'result 4' },
-    ];
+it('surfaces the destination denial on a first-time write', async () => {
+  denySidecar();
+  const copy = files.copyFile;
+  vi.spyOn(files, 'copyFile').mockImplementation(async (src, dst, mode) => {
+    if (dst === filename) {
+      throw denied('EPERM');
+    }
+    await copy(src, dst, mode);
+  });
+  await expect(write()).rejects.toMatchObject({ code: 'EPERM' });
+  expect(fs.readdirSync(dir)).toEqual([]);
+});
 
-    // Create async iterator for batches
-    const batchIterator = [batch1, batch2];
+it('leaves the destination intact if it cannot be backed up', async () => {
+  fs.writeFileSync(filename, original);
+  denySidecar();
+  vi.spyOn(files, 'copyFile').mockRejectedValueOnce(new Error('backup failed'));
+  await expect(write()).rejects.toThrow('backup failed');
+  expect(read()).toBe(original);
+});
 
-    mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-      for (const batch of batchIterator) {
-        yield batch;
+it.each([true, false])(
+  'recovers the previous bytes after a partial overwrite (restore available %s)',
+  async (canRestore) => {
+    fs.writeFileSync(filename, original);
+    denySidecar();
+    const copy = files.copyFile;
+    let backup = '';
+    vi.spyOn(files, 'copyFile').mockImplementation(async (src, dst, mode) => {
+      if (src === filename) {
+        backup = String(dst);
+        onTestFinished(() => removeTempDir(path.dirname(backup)));
       }
+      if (dst === filename) {
+        if (src !== backup) {
+          fs.writeFileSync(filename, 'partial');
+          throw new Error('write failed');
+        }
+        if (!canRestore) {
+          throw new Error('restore failed');
+        }
+      }
+      await copy(src, dst, mode);
     });
+    if (canRestore) {
+      await expect(write()).rejects.toThrow('write failed');
+      expect(read()).toBe(original);
+      expect(fs.existsSync(backup)).toBe(false);
+    } else {
+      const result = write();
+      await expect(result).rejects.toThrow(/write failed.*restore failed/);
+      await expect(result).rejects.toThrow('Backup retained at ' + backup);
+      expect(read(backup)).toBe(original);
+    }
+  },
+);
 
-    await writeOutput(tempFilePath, mockEval, null);
-
-    expect(fs.existsSync(tempFilePath)).toBe(true);
-    const content = fs.readFileSync(tempFilePath, 'utf8');
-
-    // Split by lines and filter out empty lines
-    const lines = content.split(/\r?\n/).filter((line) => line.trim() !== '');
-
-    // Should have exactly 4 JSON objects (2 per batch)
-    expect(lines).toHaveLength(4);
-
-    // Each line should be valid JSON
-    lines.forEach((line, index) => {
-      expect(() => JSON.parse(line)).not.toThrow();
-      const parsed = JSON.parse(line);
-      expect(parsed).toHaveProperty('testIdx', index);
-      expect(parsed).toHaveProperty('output', `result ${index + 1}`);
-    });
-
-    // File should end with a newline
-    expect(content.endsWith('\n')).toBe(true);
+it('reports the locations of a retained backup directory and populated sidecar after cleanup errors', async () => {
+  fs.writeFileSync(filename, original);
+  vi.spyOn(files, 'rename').mockRejectedValueOnce(denied('EPERM'));
+  vi.spyOn(files, 'rm').mockImplementation(async (file) => {
+    if (fs.statSync(file).isDirectory()) {
+      onTestFinished(() => removeTempDir(String(file)));
+    }
+    throw new Error('cannot unlink');
   });
-
-  it('should handle single batch correctly', async () => {
-    const singleBatch = [{ testIdx: 0, success: true, score: 1.0, output: 'single result' }];
-
-    mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-      yield singleBatch;
-    });
-
-    await writeOutput(tempFilePath, mockEval, null);
-
-    const content = fs.readFileSync(tempFilePath, 'utf8');
-    const lines = content.split(/\r?\n/).filter((line) => line.trim() !== '');
-
-    expect(lines).toHaveLength(1);
-    expect(() => JSON.parse(lines[0])).not.toThrow();
-    expect(content.endsWith('\n')).toBe(true);
-  });
-
-  it('should handle empty batches gracefully', async () => {
-    mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-      yield [];
-      yield [{ testIdx: 0, success: true, score: 1.0, output: 'after empty' }];
-      yield [];
-    });
-
-    await writeOutput(tempFilePath, mockEval, null);
-
-    const content = fs.readFileSync(tempFilePath, 'utf8');
-    const lines = content.split(/\r?\n/).filter((line) => line.trim() !== '');
-
-    expect(lines).toHaveLength(1);
-    expect(() => JSON.parse(lines[0])).not.toThrow();
-    const parsed = JSON.parse(lines[0]);
-    expect(parsed.output).toBe('after empty');
-  });
-
-  it('should use OS-specific line endings', async () => {
-    const batch = [{ testIdx: 0, success: true, score: 1.0, output: 'test result' }];
-
-    mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-      yield batch;
-    });
-
-    await writeOutput(tempFilePath, mockEval, null);
-
-    const content = fs.readFileSync(tempFilePath, 'utf8');
-
-    // Content should end with the OS-specific line ending
-    expect(content.endsWith(os.EOL)).toBe(true);
-
-    // For multiple results, should use OS line endings between them
-    const multiResultBatch = [
-      { testIdx: 0, success: true, score: 1.0, output: 'result 1' },
-      { testIdx: 1, success: true, score: 0.9, output: 'result 2' },
-    ];
-
-    mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-      yield multiResultBatch;
-    });
-
-    // Clear the file
-    fs.unlinkSync(tempFilePath);
-
-    await writeOutput(tempFilePath, mockEval, null);
-
-    const multiContent = fs.readFileSync(tempFilePath, 'utf8');
-    const expectedContent =
-      multiResultBatch.map((result) => JSON.stringify(result)).join(os.EOL) + os.EOL;
-
-    expect(multiContent).toBe(expectedContent);
-  });
+  const warn = vi.spyOn(logger, 'warn');
+  await write();
+  expect(JSON.parse(read()).response.output).toBe('new');
+  const contexts = warn.mock.calls.map((call) => call[1]);
+  const backup = contexts.find((c) => c?.tempDirectory);
+  const sidecar = contexts.find((c) => c?.tempOutputPath);
+  assert(typeof backup?.tempDirectory === 'string');
+  assert(typeof sidecar?.tempOutputPath === 'string');
+  expect(fs.statSync(backup.tempDirectory).isDirectory()).toBe(true);
+  expect(JSON.parse(read(sidecar.tempOutputPath)).response.output).toBe('new');
 });

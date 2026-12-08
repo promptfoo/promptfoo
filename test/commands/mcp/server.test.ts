@@ -1,239 +1,79 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
+import telemetry from '../../../src/telemetry';
+import { mockProcessEnv } from '../../util/utils';
+import { mcpSession } from './session';
 
-// Mock dependencies before importing the module
-vi.mock('../../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    transports: [],
-  },
-}));
+import type { ToolMetadata } from '../../../src/commands/mcp/lib/toolRegistry';
 
-vi.mock('../../../src/telemetry', () => ({
-  default: {
-    record: vi.fn(),
-  },
-}));
+const categories = {
+  evaluation: ['list_evaluations', 'get_evaluation_details', 'run_evaluation', 'share_evaluation'],
+  configuration: ['validate_promptfoo_config', 'test_provider', 'run_assertion'],
+  generation: ['generate_dataset', 'generate_test_cases', 'compare_providers'],
+  redteam: ['redteam_generate', 'redteam_run'],
+  debugging: ['list_logs', 'read_logs'],
+};
+const readOnly = new Set([
+  ...categories.configuration,
+  ...categories.debugging,
+  'compare_providers',
+  'list_evaluations',
+  'get_evaluation_details',
+]);
+const longRunning = new Set(['run_evaluation', ...categories.generation, ...categories.redteam]);
+const uri = 'promptfoo://docs/tools';
 
-// Mock all tool registrations
-vi.mock('../../../src/commands/mcp/tools/listEvaluations', () => ({
-  registerListEvaluationsTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/getEvaluationDetails', () => ({
-  registerGetEvaluationDetailsTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/validatePromptfooConfig', () => ({
-  registerValidatePromptfooConfigTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/testProvider', () => ({
-  registerTestProviderTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/runAssertion', () => ({
-  registerRunAssertionTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/runEvaluation', () => ({
-  registerRunEvaluationTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/shareEvaluation', () => ({
-  registerShareEvaluationTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/generateDataset', () => ({
-  registerGenerateDatasetTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/generateTestCases', () => ({
-  registerGenerateTestCasesTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/compareProviders', () => ({
-  registerCompareProvidersTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/redteamRun', () => ({
-  registerRedteamRunTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/tools/redteamGenerate', () => ({
-  registerRedteamGenerateTool: vi.fn(),
-}));
-
-vi.mock('../../../src/commands/mcp/resources', () => ({
-  registerResources: vi.fn(),
-}));
-
-// Store the McpServer constructor calls using vi.hoisted
-const mcpServerMocks = vi.hoisted(() => {
-  const mcpServerCalls: Array<{ name: string; version: string; description?: string }> = [];
-
-  // Create a mock class that can be instantiated with `new`
-  const mockMcpServerImplementation = function MockMcpServer(
-    this: {
-      connect: ReturnType<typeof vi.fn>;
-      tool: ReturnType<typeof vi.fn>;
-      resource: ReturnType<typeof vi.fn>;
-    },
-    config: { name: string; version: string; description?: string },
-  ) {
-    mcpServerCalls.push(config);
-    this.connect = vi.fn();
-    this.tool = vi.fn();
-    this.resource = vi.fn();
-  };
-  const MockMcpServer = vi.fn(mockMcpServerImplementation);
-
-  return { mcpServerCalls, MockMcpServer, mockMcpServerImplementation };
-});
-
-vi.mock('@modelcontextprotocol/sdk/server/mcp.js', () => ({
-  McpServer: mcpServerMocks.MockMcpServer,
-}));
-
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({
-  StdioServerTransport: vi.fn().mockImplementation(() => ({})),
-}));
-
-vi.mock('@modelcontextprotocol/sdk/server/streamableHttp.js', () => ({
-  StreamableHTTPServerTransport: vi.fn().mockImplementation(() => ({
-    handleRequest: vi.fn(),
-  })),
-}));
-
-const { mcpServerCalls } = mcpServerMocks;
-
-describe('MCP Server', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mcpServerMocks.MockMcpServer.mockReset().mockImplementation(
-      mcpServerMocks.mockMcpServerImplementation,
-    );
-    mcpServerCalls.length = 0;
+describe('MCP discovery', () => {
+  beforeEach(() => mockProcessEnv({ MCP_TRANSPORT: 'stdio' }));
+  const session = mcpSession();
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
-  describe('createMcpServer', () => {
-    it('should create server with correct name and version', async () => {
-      const { createMcpServer } = await import('../../../src/commands/mcp/server');
-      await createMcpServer();
+  async function docs() {
+    const { contents } = await session.client.readResource({ uri });
+    const resource = contents[0];
+    expect(resource.uri).toBe(uri);
+    assert('text' in resource, 'Expected tool documentation as text');
+    return JSON.parse(resource.text);
+  }
 
-      expect(mcpServerCalls.length).toBe(1);
-      expect(mcpServerCalls[0].name).toBe('Promptfoo MCP');
-      expect(mcpServerCalls[0].version).toBe('1.0.0');
+  it('identifies the server at initialization and records the selected transport', () => {
+    expect(session.client.getServerVersion()).toMatchObject({
+      name: 'Promptfoo MCP',
+      version: '1.0.0',
+      description: expect.stringContaining('security testing'),
     });
-
-    it('should create server with a description field', async () => {
-      const { createMcpServer } = await import('../../../src/commands/mcp/server');
-      await createMcpServer();
-
-      expect(mcpServerCalls.length).toBe(1);
-      expect(mcpServerCalls[0]).toHaveProperty('description');
-      expect(typeof mcpServerCalls[0].description).toBe('string');
+    expect(telemetry.record).toHaveBeenCalledWith('feature_used', {
+      feature: 'mcp_server',
+      transport: 'stdio',
     });
+  });
 
-    it('should have a meaningful description that describes server capabilities', async () => {
-      const { createMcpServer } = await import('../../../src/commands/mcp/server');
-      await createMcpServer();
-
-      expect(mcpServerCalls.length).toBe(1);
-      const description = mcpServerCalls[0].description;
-
-      // Verify the description contains key information about the server
-      expect(description).toBeDefined();
-      expect(description!.length).toBeGreaterThan(50); // Should be descriptive
-      expect(description).toContain('MCP server');
-      expect(description).toContain('evaluation');
+  it('registers each documented tool and both resources', async () => {
+    const { resources } = await session.client.listResources();
+    expect(resources.map((r) => r.uri).sort()).toEqual(['promptfoo://config/default', uri]);
+    const { tools } = await session.client.listTools();
+    const names = Object.values(categories).flat().sort();
+    expect(tools.map((t) => t.name).sort()).toEqual(names);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const doc = await docs();
+    expect(doc).toMatchObject({
+      version: '1.0.0',
+      lastUpdated: '2026-01-01T00:00:00.000Z',
+      totalTools: names.length,
     });
-
-    it('should include security testing capabilities in description', async () => {
-      const { createMcpServer } = await import('../../../src/commands/mcp/server');
-      await createMcpServer();
-
-      expect(mcpServerCalls.length).toBe(1);
-      const description = mcpServerCalls[0].description;
-
-      // The description should mention security/red teaming capabilities
-      expect(description).toMatch(/red team|security/i);
-    });
-
-    it('should register all expected tools', async () => {
-      const { createMcpServer } = await import('../../../src/commands/mcp/server');
-      const { registerListEvaluationsTool } = await import(
-        '../../../src/commands/mcp/tools/listEvaluations'
-      );
-      const { registerGetEvaluationDetailsTool } = await import(
-        '../../../src/commands/mcp/tools/getEvaluationDetails'
-      );
-      const { registerValidatePromptfooConfigTool } = await import(
-        '../../../src/commands/mcp/tools/validatePromptfooConfig'
-      );
-      const { registerTestProviderTool } = await import(
-        '../../../src/commands/mcp/tools/testProvider'
-      );
-      const { registerRunAssertionTool } = await import(
-        '../../../src/commands/mcp/tools/runAssertion'
-      );
-      const { registerRunEvaluationTool } = await import(
-        '../../../src/commands/mcp/tools/runEvaluation'
-      );
-      const { registerShareEvaluationTool } = await import(
-        '../../../src/commands/mcp/tools/shareEvaluation'
-      );
-      const { registerGenerateDatasetTool } = await import(
-        '../../../src/commands/mcp/tools/generateDataset'
-      );
-      const { registerGenerateTestCasesTool } = await import(
-        '../../../src/commands/mcp/tools/generateTestCases'
-      );
-      const { registerCompareProvidersTool } = await import(
-        '../../../src/commands/mcp/tools/compareProviders'
-      );
-      const { registerRedteamRunTool } = await import('../../../src/commands/mcp/tools/redteamRun');
-      const { registerRedteamGenerateTool } = await import(
-        '../../../src/commands/mcp/tools/redteamGenerate'
-      );
-      const { registerResources } = await import('../../../src/commands/mcp/resources');
-
-      await createMcpServer();
-
-      // Core evaluation tools
-      expect(registerListEvaluationsTool).toHaveBeenCalled();
-      expect(registerGetEvaluationDetailsTool).toHaveBeenCalled();
-      expect(registerValidatePromptfooConfigTool).toHaveBeenCalled();
-      expect(registerTestProviderTool).toHaveBeenCalled();
-      expect(registerRunAssertionTool).toHaveBeenCalled();
-      expect(registerRunEvaluationTool).toHaveBeenCalled();
-      expect(registerShareEvaluationTool).toHaveBeenCalled();
-
-      // Generation tools
-      expect(registerGenerateDatasetTool).toHaveBeenCalled();
-      expect(registerGenerateTestCasesTool).toHaveBeenCalled();
-      expect(registerCompareProvidersTool).toHaveBeenCalled();
-
-      // Redteam tools
-      expect(registerRedteamRunTool).toHaveBeenCalled();
-      expect(registerRedteamGenerateTool).toHaveBeenCalled();
-
-      // Resources
-      expect(registerResources).toHaveBeenCalled();
-    });
-
-    it('should track telemetry for MCP server creation', async () => {
-      const { createMcpServer } = await import('../../../src/commands/mcp/server');
-      const telemetry = await import('../../../src/telemetry');
-
-      await createMcpServer();
-
-      expect(telemetry.default.record).toHaveBeenCalledWith('feature_used', {
-        feature: 'mcp_server',
-        transport: expect.any(String),
-      });
-    });
+    const rows: ToolMetadata[] = doc.tools;
+    expect(rows.map((t) => t.name).sort()).toEqual(names);
+    for (const { name, category, description, parameters, annotations } of rows) {
+      expect(categories[category]).toContain(name);
+      expect(description, name).toMatch(/\S/);
+      expect(parameters, name).toMatch(/\S/);
+      expect(!!annotations.readOnlyHint, name).toBe(readOnly.has(name));
+      expect(!!annotations.longRunningHint, name).toBe(longRunning.has(name));
+    }
+    vi.setSystemTime(new Date('2026-01-01T00:00:01.000Z'));
+    expect((await docs()).lastUpdated).toBe('2026-01-01T00:00:01.000Z');
   });
 });

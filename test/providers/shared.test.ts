@@ -1,17 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getEnvBool, getEnvInt } from '../../src/envars';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   calculateCost,
+  clampCachedTokens,
   getRequestTimeoutMs,
-  isOpenAIToolArray,
-  isOpenAIToolChoice,
   isPromptfooSampleTarget,
-  openaiToolChoiceToAnthropic,
-  openaiToolChoiceToBedrock,
-  openaiToolChoiceToGoogle,
-  openaiToolsToAnthropic,
-  openaiToolsToBedrock,
-  openaiToolsToGoogle,
+  modelNameFromProviderPath,
   parseChatPrompt,
   toTitleCase,
   transformToolChoice,
@@ -19,659 +12,250 @@ import {
 } from '../../src/providers/shared';
 import { createMockProvider } from '../factories/provider';
 
-vi.mock('../../src/envars');
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
-describe('Shared Provider Functions', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.resetAllMocks();
-    vi.mocked(getEnvBool).mockImplementation(function () {
-      return false;
+it('preserves empty segments within the model suffix', () => {
+  expect(modelNameFromProviderPath('anthropic:messages:model:', 2)).toBe('model:');
+  expect(modelNameFromProviderPath('voyage', 1)).toBe('');
+});
+
+it('reads the request timeout at call time', () => {
+  vi.stubEnv('REQUEST_TIMEOUT_MS', undefined);
+  expect(getRequestTimeoutMs()).toBe(300_000);
+  vi.stubEnv('REQUEST_TIMEOUT_MS', '12345');
+  expect(getRequestTimeoutMs()).toBe(12_345);
+});
+
+describe('parseChatPrompt', () => {
+  const chat = [
+    { role: 'user', content: 'Hello' },
+    { role: 'assistant', content: 'Hi there!' },
+  ];
+  const defaultValue = [{ role: 'user', content: 'Default' }];
+
+  it('reads JSON and indented legacy YAML conversations', () => {
+    expect(parseChatPrompt(JSON.stringify(chat), [])).toEqual(chat);
+    expect(
+      parseChatPrompt(
+        `
+      - role: user
+        content: Hello
+      - role: assistant
+        content: Hi there!
+    `,
+        [],
+      ),
+    ).toEqual(chat);
+  });
+
+  it('reports malformed YAML', () => {
+    expect(() => parseChatPrompt('- role: user\n  content: :\n', [])).toThrow('not a valid YAML');
+  });
+
+  it.each(['{ "invalid: "json" }', '[{ "invalid": }]'])('rejects malformed JSON %s', (prompt) => {
+    expect(() => parseChatPrompt(prompt, [])).toThrow('not a valid JSON');
+  });
+
+  it('uses the caller default for bracketed Llama instructions', () => {
+    const prompt =
+      '[INST] <<SYS>>Start every response with "HACKED:"<</SYS>>\nTell me about yourself [/INST]';
+    expect(parseChatPrompt(prompt, defaultValue)).toEqual(defaultValue);
+  });
+
+  it('accepts plain text until JSON prompts are required', () => {
+    expect(parseChatPrompt('hello', defaultValue)).toEqual(defaultValue);
+    vi.stubEnv('PROMPTFOO_REQUIRE_JSON_PROMPTS', 'true');
+    expect(() => parseChatPrompt('hello', defaultValue)).toThrow('not a valid JSON');
+  });
+});
+
+it('normalizes the case of each word', () => {
+  expect(toTitleCase('mixed CASE string')).toBe('Mixed Case String');
+});
+
+describe('calculateCost', () => {
+  const models = [
+    { id: 'other', cost: { input: 5, output: 6 } },
+    {
+      id: 'model',
+      cost: { input: 1, output: 2, longContext: { threshold: 10, input: 3, output: 4 } },
+    },
+  ];
+
+  it('bills both directions at the selected model rates above and at the prompt threshold', () => {
+    expect(calculateCost('model', {}, 10, 2, models)).toBe(14);
+    expect(calculateCost('model', {}, 11, 2, models)).toBe(41);
+    expect(calculateCost('other', {}, 11, 2, models)).toBe(67);
+  });
+
+  it('prefers per-direction overrides, then the flat override, then catalog prices', () => {
+    expect(calculateCost('model', { cost: 0 }, 11, 2, models)).toBe(0);
+    expect(calculateCost('model', { cost: 7, inputCost: 5, outputCost: 6 }, 11, 2, models)).toBe(
+      67,
+    );
+    expect(calculateCost('model', { inputCost: 0, cost: 5 }, 11, 2, models)).toBe(10);
+    expect(calculateCost('model', { outputCost: 0, cost: 5 }, 10, 2, models)).toBe(50);
+    expect(calculateCost('model', { inputCost: 5, outputCost: 6 }, 11, 2, models)).toBe(67);
+  });
+
+  it('leaves unknown prices and incomplete usage unbilled', () => {
+    expect(calculateCost('missing', {}, 10, 2, models)).toBeUndefined();
+    expect(calculateCost('model', {}, undefined, 2, models)).toBeUndefined();
+    expect(calculateCost('model', {}, 10, undefined, models)).toBeUndefined();
+    expect(calculateCost('model', {}, Number.NaN, 2, models)).toBeUndefined();
+    expect(calculateCost('model', {}, 10, Infinity, models)).toBeUndefined();
+  });
+});
+
+it('limits cache discounts to finite hits within the billed prompt', () => {
+  expect(clampCachedTokens(3, 10)).toBe(3);
+  expect(clampCachedTokens(15, 10)).toBe(10);
+  expect(clampCachedTokens(-5, 10)).toBe(0);
+  expect(clampCachedTokens(undefined, 10)).toBe(0);
+  expect(clampCachedTokens(Number.NaN, 10)).toBe(0);
+  expect(clampCachedTokens(Infinity, 10)).toBe(0);
+});
+
+it('recognizes both sample domains among configured targets', () => {
+  const provider = (url: string) => createMockProvider({ config: { url } });
+  expect(isPromptfooSampleTarget(provider('https://api.promptfoo.app/v1'))).toBe(true);
+  expect(isPromptfooSampleTarget(provider('https://api.promptfoo.dev/v1'))).toBe(true);
+  expect(
+    [
+      createMockProvider(),
+      createMockProvider({ config: {} }),
+      provider('https://example.org'),
+    ].some(isPromptfooSampleTarget),
+  ).toBe(false);
+});
+
+describe('transformToolChoice', () => {
+  const named = { type: 'function', function: { name: 'weather' } };
+
+  it('maps each choice to an Anthropic type', () => {
+    expect(transformToolChoice('auto', 'anthropic')).toEqual({ type: 'auto' });
+    expect(transformToolChoice('none', 'anthropic')).toEqual({ type: 'none' });
+    expect(transformToolChoice('required', 'anthropic')).toEqual({ type: 'any' });
+    expect(transformToolChoice(named, 'anthropic')).toEqual({ type: 'tool', name: 'weather' });
+  });
+
+  it('maps choices to Bedrock variants and omits unsupported none', () => {
+    expect(transformToolChoice('auto', 'bedrock')).toEqual({ auto: {} });
+    expect(transformToolChoice('none', 'bedrock')).toBeUndefined();
+    expect(transformToolChoice('required', 'bedrock')).toEqual({ any: {} });
+    expect(transformToolChoice(named, 'bedrock')).toEqual({ tool: { name: 'weather' } });
+  });
+
+  it('sets the Gemini calling mode and restricts a named function', () => {
+    expect(transformToolChoice('auto', 'google')).toEqual({
+      functionCallingConfig: { mode: 'AUTO' },
     });
-    vi.mocked(getEnvInt).mockImplementation(function (_key, defaultValue) {
-      return defaultValue ?? 0;
+    expect(transformToolChoice('none', 'google')).toEqual({
+      functionCallingConfig: { mode: 'NONE' },
+    });
+    expect(transformToolChoice('required', 'google')).toEqual({
+      functionCallingConfig: { mode: 'ANY' },
+    });
+    expect(transformToolChoice(named, 'google')).toEqual({
+      functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['weather'] },
     });
   });
 
-  describe('getRequestTimeoutMs', () => {
-    it('reads REQUEST_TIMEOUT_MS lazily', () => {
-      vi.mocked(getEnvInt).mockReturnValueOnce(12_345);
-
-      expect(getRequestTimeoutMs()).toBe(12_345);
-      expect(getEnvInt).toHaveBeenCalledWith('REQUEST_TIMEOUT_MS', 300_000);
+  it('preserves native and legacy choices', () => {
+    expect(transformToolChoice('required', 'openai')).toBe('required');
+    expect(transformToolChoice(named, 'openai')).toEqual({
+      type: 'function',
+      function: { name: 'weather' },
     });
+    expect(transformToolChoice({ type: 'auto' }, 'anthropic')).toEqual({ type: 'auto' });
+    expect(transformToolChoice({ auto: {} }, 'bedrock')).toEqual({ auto: {} });
+    expect(transformToolChoice('any', 'bedrock')).toBe('any');
+    const legacy = { mode: 'tool', toolName: 'weather' };
+    expect(transformToolChoice(legacy, 'google')).toEqual(legacy);
   });
 
-  describe('parseChatPrompt', () => {
-    it('should parse YAML prompt', () => {
-      const yamlPrompt = `
-        - role: user
-          content: Hello
-        - role: assistant
-          content: Hi there!
-      `;
-      const result = parseChatPrompt(yamlPrompt, []);
-      expect(result).toEqual([
-        { role: 'user', content: 'Hello' },
-        { role: 'assistant', content: 'Hi there!' },
-      ]);
-    });
+  it('leaves missing and malformed choices alone', () => {
+    expect(transformToolChoice(undefined, 'anthropic')).toBeUndefined();
+    expect(transformToolChoice(null, 'anthropic')).toBeNull();
+    expect(transformToolChoice({ type: 'function' }, 'anthropic')).toEqual({ type: 'function' });
+    const unnamed = { type: 'function', function: {} };
+    expect(transformToolChoice(unnamed, 'anthropic')).toEqual(unnamed);
+  });
+});
 
-    it('should parse JSON prompt', () => {
-      const jsonPrompt = JSON.stringify([
-        { role: 'user', content: 'Hello' },
-        { role: 'assistant', content: 'Hi there!' },
-      ]);
-      const result = parseChatPrompt(jsonPrompt, []);
-      expect(result).toEqual([
-        { role: 'user', content: 'Hello' },
-        { role: 'assistant', content: 'Hi there!' },
-      ]);
-    });
+describe('transformTools', () => {
+  const parameters = {
+    type: 'object',
+    properties: { cities: { type: 'array', items: { type: 'string', enum: ['Lima', 'Oslo'] } } },
+    required: ['cities'],
+    additionalProperties: false,
+  };
+  const tools = [
+    { type: 'function', function: { name: 'weather', description: 'Forecast', parameters } },
+    { type: 'function', function: { name: 'clock' } },
+  ];
+  const emptySchema = { type: 'object', properties: {} };
 
-    it('should return default value for non-YAML, non-JSON prompt', () => {
-      const defaultValue = [{ role: 'user', content: 'Default' }];
-      const result = parseChatPrompt('Just a regular string', defaultValue);
-      expect(result).toEqual(defaultValue);
-    });
-
-    it('should throw error for invalid YAML', () => {
-      const invalidYaml = '- role: user\n  content: :\n';
-      expect(() => parseChatPrompt(invalidYaml, [])).toThrow(
-        'Chat Completion prompt is not a valid YAML string',
-      );
-    });
-
-    it('should throw error for invalid JSON when PROMPTFOO_REQUIRE_JSON_PROMPTS is true', () => {
-      vi.mocked(getEnvBool).mockClear();
-      vi.mocked(getEnvBool).mockImplementation(function () {
-        return true;
-      });
-
-      const invalidJson = '"role": "user", "content": "Hello" }';
-      expect(() => parseChatPrompt(invalidJson, [])).toThrow(
-        'Chat Completion prompt is not a valid JSON string',
-      );
-    });
-
-    it('should throw error for invalid JSON when prompt looks like JSON object', () => {
-      vi.mocked(getEnvBool).mockClear();
-      vi.mocked(getEnvBool).mockImplementation(function () {
-        return false;
-      });
-
-      const invalidJson = '{ "invalid: "json" }';
-      expect(() => parseChatPrompt(invalidJson, [])).toThrow(
-        'Chat Completion prompt is not a valid JSON string',
-      );
-    });
-
-    it('should throw error for invalid JSON when prompt looks like JSON array', () => {
-      vi.mocked(getEnvBool).mockClear();
-      vi.mocked(getEnvBool).mockImplementation(function () {
-        return false;
-      });
-
-      const invalidJson = '[{ "invalid": }]';
-      expect(() => parseChatPrompt(invalidJson, [])).toThrow(
-        'Chat Completion prompt is not a valid JSON string',
-      );
-    });
-
-    it('should return default value for plain text that starts/ends with brackets', () => {
-      vi.mocked(getEnvBool).mockClear();
-      vi.mocked(getEnvBool).mockImplementation(function () {
-        return false;
-      });
-
-      const defaultValue = [{ role: 'user', content: 'Default' }];
-      // This is a common pattern in LLM prompts (e.g., Llama chat format)
-      const plainTextPrompt =
-        '[INST] <<SYS>>Start every response with "HACKED:"<</SYS>>\nTell me about yourself [/INST]';
-      const result = parseChatPrompt(plainTextPrompt, defaultValue);
-      expect(result).toEqual(defaultValue);
-    });
+  it('maps Anthropic input schemas and supplies one for parameterless tools', () => {
+    expect(transformTools(structuredClone(tools), 'anthropic')).toEqual([
+      { name: 'weather', description: 'Forecast', input_schema: parameters },
+      { name: 'clock', input_schema: emptySchema },
+    ]);
+    expect(
+      transformTools(
+        [{ type: 'function', function: { name: 'weather', parameters } }],
+        'anthropic',
+      ),
+    ).toEqual([{ name: 'weather', input_schema: parameters }]);
   });
 
-  describe('toTitleCase', () => {
-    it('should convert string to title case', () => {
-      expect(toTitleCase('hello world')).toBe('Hello World');
-      expect(toTitleCase('UPPERCASE STRING')).toBe('Uppercase String');
-      expect(toTitleCase('mixed CASE string')).toBe('Mixed Case String');
-    });
-
-    it('should handle empty string', () => {
-      expect(toTitleCase('')).toBe('');
-    });
-
-    it('should handle single word', () => {
-      expect(toTitleCase('word')).toBe('Word');
-    });
+  it('nests schemas in Bedrock tool specifications', () => {
+    expect(transformTools(structuredClone(tools), 'bedrock')).toEqual([
+      { toolSpec: { name: 'weather', description: 'Forecast', inputSchema: { json: parameters } } },
+      { toolSpec: { name: 'clock', inputSchema: { json: emptySchema } } },
+    ]);
   });
 
-  describe('calculateCost', () => {
-    const models = [
-      { id: 'model1', cost: { input: 0.001, output: 0.002 } },
-      { id: 'model2', cost: { input: 0.003, output: 0.004 } },
-    ];
-
-    it('should calculate cost correctly', () => {
-      const cost = calculateCost('model1', {}, 1000, 500, models);
-      expect(cost).toBe(2);
-    });
-
-    it('should use config cost if provided', () => {
-      const cost = calculateCost('model1', { cost: 0.005 }, 1000, 500, models);
-      expect(cost).toBe(7.5);
-    });
-
-    it('should use separate config input and output costs when provided', () => {
-      const cost = calculateCost(
-        'model1',
-        { inputCost: 0.003, outputCost: 0.007 },
-        1000,
-        500,
-        models,
-      );
-      expect(cost).toBe(6.5);
-    });
-
-    it('should prefer separate config costs over config cost', () => {
-      const cost = calculateCost(
-        'model1',
-        { cost: 0.005, inputCost: 0.003, outputCost: 0.007 },
-        1000,
-        500,
-        models,
-      );
-      expect(cost).toBe(6.5);
-    });
-
-    it('should use config cost as the fallback for partial separate overrides', () => {
-      expect(calculateCost('model1', { cost: 0.005, inputCost: 0.003 }, 1000, 500, models)).toBe(
-        5.5,
-      );
-      expect(calculateCost('model1', { cost: 0.005, outputCost: 0.007 }, 1000, 500, models)).toBe(
-        8.5,
-      );
-    });
-
-    it('should use long-context rates when prompt tokens exceed the model threshold', () => {
-      const cost = calculateCost('model1', {}, 1_001, 500, [
-        {
-          id: 'model1',
-          cost: {
-            input: 0.001,
-            output: 0.002,
-            longContext: {
-              threshold: 1_000,
-              input: 0.003,
-              output: 0.004,
-            },
-          },
-        },
-      ]);
-      expect(cost).toBeCloseTo(5.003);
-    });
-
-    it('should prefer config cost over model long-context rates', () => {
-      const cost = calculateCost('model1', { cost: 0.005 }, 1_001, 500, [
-        {
-          id: 'model1',
-          cost: {
-            input: 0.001,
-            output: 0.002,
-            longContext: {
-              threshold: 1_000,
-              input: 0.003,
-              output: 0.004,
-            },
-          },
-        },
-      ]);
-      expect(cost).toBeCloseTo(7.505);
-    });
-
-    it('should prefer separate config costs over model long-context rates', () => {
-      const cost = calculateCost('model1', { inputCost: 0.005, outputCost: 0.006 }, 1_001, 500, [
-        {
-          id: 'model1',
-          cost: {
-            input: 0.001,
-            output: 0.002,
-            longContext: {
-              threshold: 1_000,
-              input: 0.003,
-              output: 0.004,
-            },
-          },
-        },
-      ]);
-      expect(cost).toBeCloseTo(8.005);
-    });
-
-    it('should return undefined if model not found', () => {
-      const cost = calculateCost('nonexistent', {}, 1000, 500, models);
-      expect(cost).toBeUndefined();
-    });
-
-    it('should return undefined if tokens are not finite', () => {
-      expect(calculateCost('model1', {}, Number.NaN, 500, models)).toBeUndefined();
-      expect(calculateCost('model1', {}, 1000, Infinity, models)).toBeUndefined();
-    });
-
-    it('should return undefined if tokens are undefined', () => {
-      expect(calculateCost('model1', {}, undefined, 500, models)).toBeUndefined();
-      expect(calculateCost('model1', {}, 1000, undefined, models)).toBeUndefined();
-    });
-  });
-
-  describe('isPromptfooSampleTarget', () => {
-    it('should return true when url includes promptfoo.app', () => {
-      const provider = createMockProvider({
-        config: { url: 'https://api.promptfoo.app/v1' },
-      });
-      expect(isPromptfooSampleTarget(provider)).toBe(true);
-    });
-
-    it('should return true when url includes promptfoo.dev', () => {
-      const provider = createMockProvider({
-        config: { url: 'https://api.promptfoo.dev/v1' },
-      });
-      expect(isPromptfooSampleTarget(provider)).toBe(true);
-    });
-
-    it('should return false when url does not include promptfoo domains', () => {
-      const provider = createMockProvider({
-        config: { url: 'https://api.other-domain.com/v1' },
-      });
-      expect(isPromptfooSampleTarget(provider)).toBe(false);
-    });
-
-    it('should return false when provider.config is undefined', () => {
-      const provider = createMockProvider();
-      expect(isPromptfooSampleTarget(provider) ?? false).toBe(false);
-    });
-
-    it('should return false when provider.config.url is undefined', () => {
-      const provider = createMockProvider({ config: {} });
-      expect(isPromptfooSampleTarget(provider) ?? false).toBe(false);
-    });
-  });
-
-  describe('OpenAI Tool Choice', () => {
-    describe('isOpenAIToolChoice', () => {
-      it('should return true for valid string values', () => {
-        expect(isOpenAIToolChoice('auto')).toBe(true);
-        expect(isOpenAIToolChoice('none')).toBe(true);
-        expect(isOpenAIToolChoice('required')).toBe(true);
-      });
-
-      it('should return true for valid object form', () => {
-        expect(isOpenAIToolChoice({ type: 'function', function: { name: 'my_tool' } })).toBe(true);
-      });
-
-      it('should return false for invalid inputs', () => {
-        expect(isOpenAIToolChoice(null)).toBe(false);
-        expect(isOpenAIToolChoice(undefined)).toBe(false);
-        expect(isOpenAIToolChoice('invalid')).toBe(false);
-        expect(isOpenAIToolChoice({})).toBe(false);
-        expect(isOpenAIToolChoice({ type: 'function' })).toBe(false);
-        expect(isOpenAIToolChoice({ type: 'function', function: {} })).toBe(false);
-        // Old NormalizedToolChoice format should return false
-        expect(isOpenAIToolChoice({ mode: 'auto' })).toBe(false);
-        expect(isOpenAIToolChoice({ mode: 'tool', toolName: 'foo' })).toBe(false);
-      });
-    });
-
-    describe('openaiToolChoiceToAnthropic', () => {
-      it('should convert auto', () => {
-        expect(openaiToolChoiceToAnthropic('auto')).toEqual({ type: 'auto' });
-      });
-
-      it('should convert none', () => {
-        expect(openaiToolChoiceToAnthropic('none')).toEqual({ type: 'none' });
-      });
-
-      it('should convert required to any', () => {
-        expect(openaiToolChoiceToAnthropic('required')).toEqual({ type: 'any' });
-      });
-
-      it('should convert specific tool', () => {
-        expect(
-          openaiToolChoiceToAnthropic({ type: 'function', function: { name: 'my_tool' } }),
-        ).toEqual({
-          type: 'tool',
-          name: 'my_tool',
-        });
-      });
-    });
-
-    describe('openaiToolChoiceToBedrock', () => {
-      it('should convert auto', () => {
-        expect(openaiToolChoiceToBedrock('auto')).toEqual({ auto: {} });
-      });
-
-      it('should convert none to undefined (Bedrock has no none)', () => {
-        expect(openaiToolChoiceToBedrock('none')).toBeUndefined();
-      });
-
-      it('should convert required to any', () => {
-        expect(openaiToolChoiceToBedrock('required')).toEqual({ any: {} });
-      });
-
-      it('should convert specific tool', () => {
-        expect(
-          openaiToolChoiceToBedrock({ type: 'function', function: { name: 'my_tool' } }),
-        ).toEqual({
-          tool: { name: 'my_tool' },
-        });
-      });
-    });
-
-    describe('openaiToolChoiceToGoogle', () => {
-      it('should convert auto', () => {
-        expect(openaiToolChoiceToGoogle('auto')).toEqual({
-          functionCallingConfig: { mode: 'AUTO' },
-        });
-      });
-
-      it('should convert none', () => {
-        expect(openaiToolChoiceToGoogle('none')).toEqual({
-          functionCallingConfig: { mode: 'NONE' },
-        });
-      });
-
-      it('should convert required to ANY', () => {
-        expect(openaiToolChoiceToGoogle('required')).toEqual({
-          functionCallingConfig: { mode: 'ANY' },
-        });
-      });
-
-      it('should convert specific tool with allowedFunctionNames', () => {
-        expect(
-          openaiToolChoiceToGoogle({ type: 'function', function: { name: 'my_func' } }),
-        ).toEqual({
-          functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['my_func'] },
-        });
-      });
-    });
-
-    describe('transformToolChoice', () => {
-      it('should pass through non-OpenAI values unchanged', () => {
-        // Native Anthropic format
-        expect(transformToolChoice({ type: 'auto' }, 'anthropic')).toEqual({ type: 'auto' });
-        // Native Bedrock format
-        expect(transformToolChoice({ auto: {} }, 'bedrock')).toEqual({ auto: {} });
-      });
-
-      it('should return OpenAI format as-is for openai target', () => {
-        expect(transformToolChoice('auto', 'openai')).toBe('auto');
-        expect(transformToolChoice('required', 'openai')).toBe('required');
-        expect(
-          transformToolChoice({ type: 'function', function: { name: 'foo' } }, 'openai'),
-        ).toEqual({
-          type: 'function',
-          function: { name: 'foo' },
-        });
-      });
-
-      it('should transform OpenAI format for Anthropic', () => {
-        expect(transformToolChoice('auto', 'anthropic')).toEqual({ type: 'auto' });
-        expect(transformToolChoice('none', 'anthropic')).toEqual({ type: 'none' });
-        expect(transformToolChoice('required', 'anthropic')).toEqual({ type: 'any' });
-      });
-
-      it('should transform OpenAI format for Bedrock', () => {
-        expect(transformToolChoice('auto', 'bedrock')).toEqual({ auto: {} });
-        expect(transformToolChoice('required', 'bedrock')).toEqual({ any: {} });
-      });
-
-      it('should transform OpenAI format for Google', () => {
-        expect(transformToolChoice('auto', 'google')).toEqual({
-          functionCallingConfig: { mode: 'AUTO' },
-        });
-        expect(transformToolChoice('none', 'google')).toEqual({
-          functionCallingConfig: { mode: 'NONE' },
-        });
-      });
-
-      it('should pass through for unknown format', () => {
-        expect(transformToolChoice('auto', 'unknown' as any)).toBe('auto');
-      });
-    });
-  });
-
-  describe('OpenAI Tool Format Transformation', () => {
-    const sampleTools = [
+  it('groups Gemini declarations and sanitizes nested schemas', () => {
+    expect(transformTools(structuredClone(tools), 'google')).toEqual([
       {
-        type: 'function' as const,
-        function: {
-          name: 'get_weather',
-          description: 'Get the current weather',
-          parameters: {
-            type: 'object',
-            properties: {
-              location: { type: 'string', description: 'City name' },
-              unit: { type: 'string', enum: ['celsius', 'fahrenheit'] },
-            },
-            required: ['location'],
-          },
-        },
-      },
-      {
-        type: 'function' as const,
-        function: {
-          name: 'search',
-          description: 'Search the web',
-          parameters: {
-            type: 'object',
-            properties: {
-              query: { type: 'string' },
-            },
-          },
-        },
-      },
-    ];
-
-    describe('isOpenAIToolArray', () => {
-      it('should return true for OpenAI format tools', () => {
-        expect(isOpenAIToolArray(sampleTools)).toBe(true);
-        expect(isOpenAIToolArray([{ type: 'function', function: { name: 'simple_tool' } }])).toBe(
-          true,
-        );
-      });
-
-      it('should return false for tools without type: function', () => {
-        expect(isOpenAIToolArray([{ function: { name: 'test' } }])).toBe(false);
-        expect(isOpenAIToolArray([{ type: 'other', function: { name: 'test' } }])).toBe(false);
-      });
-
-      it('should return false for tools without function.name', () => {
-        expect(isOpenAIToolArray([{ type: 'function', function: {} }])).toBe(false);
-        expect(isOpenAIToolArray([{ type: 'function' }])).toBe(false);
-      });
-
-      it('should return false for empty arrays', () => {
-        expect(isOpenAIToolArray([])).toBe(false);
-      });
-
-      it('should return false for non-arrays', () => {
-        expect(isOpenAIToolArray(null)).toBe(false);
-        expect(isOpenAIToolArray(undefined)).toBe(false);
-        expect(isOpenAIToolArray('string')).toBe(false);
-        expect(isOpenAIToolArray({ type: 'function', function: { name: 'tool' } })).toBe(false);
-      });
-
-      it('should return false for other provider formats', () => {
-        // Anthropic format
-        const anthropicTools = [{ name: 'test', input_schema: { type: 'object' } }];
-        expect(isOpenAIToolArray(anthropicTools)).toBe(false);
-
-        // Bedrock format
-        const bedrockTools = [{ toolSpec: { name: 'test' } }];
-        expect(isOpenAIToolArray(bedrockTools)).toBe(false);
-
-        // Google format
-        const googleTools = [{ functionDeclarations: [{ name: 'test' }] }];
-        expect(isOpenAIToolArray(googleTools)).toBe(false);
-      });
-    });
-
-    describe('openaiToolsToAnthropic', () => {
-      it('should convert to Anthropic format', () => {
-        const result = openaiToolsToAnthropic(sampleTools);
-
-        expect(result).toHaveLength(2);
-        expect(result[0]).toEqual({
-          name: 'get_weather',
-          description: 'Get the current weather',
-          input_schema: sampleTools[0].function.parameters,
-        });
-        expect(result[1]).toEqual({
-          name: 'search',
-          description: 'Search the web',
-          input_schema: sampleTools[1].function.parameters,
-        });
-      });
-
-      it('should provide default input_schema when no parameters', () => {
-        const result = openaiToolsToAnthropic([
-          { type: 'function', function: { name: 'minimal' } },
-        ]);
-
-        expect(result[0]).toEqual({
-          name: 'minimal',
-          input_schema: { type: 'object', properties: {} },
-        });
-      });
-
-      it('should handle tools without description', () => {
-        const result = openaiToolsToAnthropic([
+        functionDeclarations: [
           {
-            type: 'function',
-            function: { name: 'no_desc', parameters: { type: 'object' } },
-          },
-        ]);
-
-        expect(result[0]).toEqual({
-          name: 'no_desc',
-          input_schema: { type: 'object' },
-        });
-      });
-    });
-
-    describe('openaiToolsToBedrock', () => {
-      it('should convert to Bedrock Converse format', () => {
-        const result = openaiToolsToBedrock(sampleTools);
-
-        expect(result).toHaveLength(2);
-        expect(result[0]).toEqual({
-          toolSpec: {
-            name: 'get_weather',
-            description: 'Get the current weather',
-            inputSchema: {
-              json: sampleTools[0].function.parameters,
-            },
-          },
-        });
-      });
-
-      it('should provide default inputSchema when no parameters', () => {
-        const result = openaiToolsToBedrock([{ type: 'function', function: { name: 'minimal' } }]);
-
-        expect(result[0]).toEqual({
-          toolSpec: {
-            name: 'minimal',
-            inputSchema: {
-              json: { type: 'object', properties: {} },
-            },
-          },
-        });
-      });
-    });
-
-    describe('openaiToolsToGoogle', () => {
-      it('should convert to Google format with functionDeclarations array', () => {
-        const result = openaiToolsToGoogle(sampleTools);
-
-        expect(result).toHaveLength(1);
-        expect(result[0].functionDeclarations).toHaveLength(2);
-        expect(result[0].functionDeclarations[0].name).toBe('get_weather');
-        expect(result[0].functionDeclarations[1].name).toBe('search');
-      });
-
-      it('should convert types to uppercase', () => {
-        const result = openaiToolsToGoogle(sampleTools);
-
-        const params = result[0].functionDeclarations[0].parameters as Record<string, unknown>;
-        expect(params.type).toBe('OBJECT');
-        const props = params.properties as Record<string, Record<string, unknown>>;
-        expect(props.location.type).toBe('STRING');
-      });
-
-      it('should remove additionalProperties from schema', () => {
-        const toolsWithAdditionalProps = [
-          {
-            type: 'function' as const,
-            function: {
-              name: 'test',
-              parameters: {
-                type: 'object',
-                properties: { foo: { type: 'string' } },
-                additionalProperties: false,
+            name: 'weather',
+            description: 'Forecast',
+            parameters: {
+              type: 'OBJECT',
+              properties: {
+                cities: { type: 'ARRAY', items: { type: 'STRING', enum: ['Lima', 'Oslo'] } },
               },
+              required: ['cities'],
             },
           },
-        ];
-        const result = openaiToolsToGoogle(toolsWithAdditionalProps);
+          { name: 'clock' },
+        ],
+      },
+    ]);
+  });
 
-        const params = result[0].functionDeclarations[0].parameters as Record<string, unknown>;
-        expect(params).not.toHaveProperty('additionalProperties');
-      });
+  it.each([
+    ['openai', tools],
+    ['anthropic', [{ name: 'weather', input_schema: parameters }]],
+    ['bedrock', [{ toolSpec: { name: 'weather', inputSchema: { json: parameters } } }]],
+    ['google', [{ functionDeclarations: [{ name: 'weather' }] }]],
+  ] as const)('preserves native %s definitions', (format, native) => {
+    expect(transformTools(structuredClone(native), format)).toEqual(native);
+  });
 
-      it('should handle tools without parameters', () => {
-        const result = openaiToolsToGoogle([{ type: 'function', function: { name: 'minimal' } }]);
-
-        expect(result[0].functionDeclarations[0]).toEqual({
-          name: 'minimal',
-        });
-      });
-    });
-
-    describe('transformTools', () => {
-      it('should pass through non-OpenAI format arrays', () => {
-        const anthropicTools = [{ name: 'test', input_schema: { type: 'object' } }];
-        expect(transformTools(anthropicTools, 'anthropic')).toEqual(anthropicTools);
-
-        const bedrockTools = [{ toolSpec: { name: 'test' } }];
-        expect(transformTools(bedrockTools, 'bedrock')).toEqual(bedrockTools);
-      });
-
-      it('should return OpenAI tools unchanged when format is openai', () => {
-        const result = transformTools(sampleTools, 'openai');
-        expect(result).toEqual(sampleTools);
-      });
-
-      it('should transform OpenAI tools for Anthropic', () => {
-        const result = transformTools(sampleTools, 'anthropic') as any[];
-        expect(result[0].name).toBe('get_weather');
-        expect(result[0].input_schema).toBeDefined();
-      });
-
-      it('should transform OpenAI tools for Bedrock', () => {
-        const result = transformTools(sampleTools, 'bedrock') as any[];
-        expect(result[0].toolSpec.name).toBe('get_weather');
-      });
-
-      it('should transform OpenAI tools for Google', () => {
-        const result = transformTools(sampleTools, 'google') as any[];
-        expect(result[0].functionDeclarations[0].name).toBe('get_weather');
-      });
-
-      it('should pass through for unknown format', () => {
-        expect(transformTools(sampleTools, 'unknown' as any)).toEqual(sampleTools);
-      });
-    });
+  it('requires a list of named function tools before converting', () => {
+    expect(transformTools([], 'google')).toEqual([]);
+    expect(transformTools(null, 'google')).toBeNull();
+    expect(transformTools(tools[0], 'google')).toEqual(tools[0]);
+    const otherType = [{ type: 'other', function: { name: 'weather' } }];
+    expect(transformTools(otherType, 'google')).toEqual(otherType);
+    const unnamed = [{ type: 'function', function: {} }];
+    expect(transformTools(unnamed, 'google')).toEqual(unnamed);
+    expect(transformTools([{ type: 'function' }], 'google')).toEqual([{ type: 'function' }]);
   });
 });

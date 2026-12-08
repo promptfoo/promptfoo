@@ -1,0 +1,61 @@
+import { expect, it } from 'vitest';
+import { sanitizeTraceAttributes } from '../../src/tracing/sanitizeAttributes';
+
+it('preserves current and historical token metrics and redacts normalized credential names', () => {
+  const metrics = {
+    'gen_ai.usage.reasoning.output_tokens': 3,
+    'gen_ai.usage.cache_read.input_tokens': 4,
+    'gen_ai.usage.cache_creation.input_tokens': 5,
+    'gen_ai.usage.total_tokens': 12,
+    'promptfoo.usage.total_tokens': 12,
+    'promptfoo.usage.cached_response_tokens': 6,
+    'promptfoo.usage.accepted_prediction_tokens': 7,
+    'promptfoo.usage.rejected_prediction_tokens': 8,
+    'llm.usage.prompt_tokens': 9,
+    'llm.usage.completion_tokens': 10,
+    'llm.usage.total_tokens': 19,
+  };
+  expect(
+    sanitizeTraceAttributes(
+      {
+        ...metrics,
+        'X-API-Key': 'sample',
+        'client.secret': 'private',
+        'login.pass_word': 'private',
+        'pass.phrase': 'private',
+        nested: { access_token: 'sample' },
+        customer_email: 'test@example.com',
+      },
+      { redactAttributes: ['email'] },
+    ),
+  ).toEqual({
+    ...metrics,
+    'X-API-Key': '<redacted>',
+    'client.secret': '<redacted>',
+    'login.pass_word': '<redacted>',
+    'pass.phrase': '<redacted>',
+    nested: { access_token: '<redacted>' },
+    customer_email: '[REDACTED]',
+  });
+});
+
+it('applies explicit redactions with generic sanitization off and honors the truncation override', () => {
+  const full = 'x'.repeat(401);
+  const attributes = {
+    authorization: 'visible',
+    private_field: 'sample',
+    'gen_ai.tool.call.arguments': full,
+    nested: { customer_email: 'test@example.com', full_input: full },
+  };
+  const options = { redactAttributes: ['private', 'email'], sanitizeSensitiveAttributes: false };
+  const expected = (text: string) => ({
+    authorization: 'visible',
+    private_field: '[REDACTED]',
+    'gen_ai.tool.call.arguments': text,
+    nested: { customer_email: '[REDACTED]', full_input: text },
+  });
+  expect(sanitizeTraceAttributes(attributes, options)).toEqual(expected('x'.repeat(400) + '…'));
+  expect(sanitizeTraceAttributes(attributes, { ...options, truncateValues: false })).toEqual(
+    expected(full),
+  );
+});

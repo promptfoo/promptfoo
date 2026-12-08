@@ -1,110 +1,26 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getEnvString } from '../../../src/envars';
-import { getDefaultProviders } from '../../../src/providers/defaults';
-import { hasGoogleDefaultCredentials } from '../../../src/providers/google/util';
-import { hasCodexDefaultCredentials } from '../../../src/providers/openai/codexDefaults';
+import { expect, it } from 'vitest';
+import {
+  DefaultGitHubGradingJsonProvider,
+  DefaultGitHubGradingProvider,
+  DefaultGitHubSuggestionsProvider,
+} from '../../../src/providers/github/defaults';
+import { mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
 
-vi.mock('../../../src/envars');
-vi.mock('../../../src/logger', () => ({
-  __esModule: true,
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
+const send = mockHttp('GITHUB_');
+
+it.each([
+  ['grading', DefaultGitHubGradingProvider],
+  ['JSON grading', DefaultGitHubGradingJsonProvider],
+  ['suggestions', DefaultGitHubSuggestionsProvider],
+] as const)(
+  'legacy GitHub %s returns a retirement diagnostic without inference',
+  async (_role, provider) => {
+    mockProcessEnv({ GITHUB_TOKEN: 'retired-key' });
+    expect(provider.id()).toBe('openai/gpt-5');
+    expect(await provider.callApi('Hello')).toEqual({
+      error: expect.stringContaining('GitHub Models was retired on July 30, 2026'),
+    });
+    expect(send).not.toHaveBeenCalled();
   },
-}));
-vi.mock('../../../src/providers/google/util', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    hasGoogleDefaultCredentials: vi.fn().mockResolvedValue(false),
-  };
-});
-vi.mock('../../../src/providers/openai/codexDefaults', async (importOriginal) => {
-  return {
-    ...(await importOriginal<typeof import('../../../src/providers/openai/codexDefaults')>()),
-    hasCodexDefaultCredentials: vi.fn().mockReturnValue(false),
-  };
-});
-
-const mockedGetEnvString = vi.mocked(getEnvString);
-const mockedHasCodexDefaultCredentials = vi.mocked(hasCodexDefaultCredentials);
-const mockedHasGoogleDefaultCredentials = vi.mocked(hasGoogleDefaultCredentials);
-
-describe('GitHub Models Default Providers', () => {
-  beforeEach(() => {
-    mockedGetEnvString.mockReset();
-    mockedHasCodexDefaultCredentials.mockReset();
-    mockedHasCodexDefaultCredentials.mockReturnValue(false);
-    mockedHasGoogleDefaultCredentials.mockResolvedValue(false);
-  });
-
-  it('should use GitHub token for github: model when only GITHUB_TOKEN is available', async () => {
-    // Mock environment where only GITHUB_TOKEN is set
-    mockedGetEnvString.mockImplementation(function (key: string, defaultValue = '') {
-      if (key === 'GITHUB_TOKEN') {
-        return 'test-github-token';
-      }
-      return defaultValue;
-    });
-
-    const providers = await getDefaultProviders();
-
-    // Should use GitHub Models for grading and suggestions
-    expect(providers.gradingProvider.id()).toBe('openai/gpt-5');
-    expect(providers.gradingJsonProvider.id()).toBe('openai/gpt-5');
-    expect(providers.suggestionsProvider.id()).toBe('openai/gpt-5');
-
-    // Should fall back to OpenAI for embeddings and moderation (not supported by GitHub)
-    expect(providers.embeddingProvider.id()).toBe('openai:text-embedding-3-large');
-    expect(providers.moderationProvider.id()).toBe('openai:omni-moderation-latest');
-  });
-
-  it('should prefer OpenAI over GitHub when both tokens are available', async () => {
-    mockedGetEnvString.mockImplementation(function (key: string, defaultValue = '') {
-      if (key === 'OPENAI_API_KEY') {
-        return 'test-openai-key';
-      }
-      if (key === 'GITHUB_TOKEN') {
-        return 'test-github-token';
-      }
-      return defaultValue;
-    });
-
-    const providers = await getDefaultProviders();
-
-    // Should use OpenAI, not GitHub
-    expect(providers.gradingProvider.id()).toBe('openai:gpt-5.5-2026-04-23');
-  });
-
-  it('should prefer Anthropic over GitHub when Anthropic is available', async () => {
-    mockedGetEnvString.mockImplementation(function (key: string, defaultValue = '') {
-      if (key === 'ANTHROPIC_API_KEY') {
-        return 'test-anthropic-key';
-      }
-      if (key === 'GITHUB_TOKEN') {
-        return 'test-github-token';
-      }
-      return defaultValue;
-    });
-
-    const providers = await getDefaultProviders();
-
-    // Should use Anthropic
-    expect(providers.gradingProvider.id()).toContain('claude');
-  });
-
-  it('should use GitHub with env overrides', async () => {
-    mockedGetEnvString.mockImplementation(function (_key: string, defaultValue = '') {
-      return defaultValue;
-    });
-
-    const providers = await getDefaultProviders({
-      GITHUB_TOKEN: 'override-github-token',
-    });
-
-    // Should use GitHub Models
-    expect(providers.gradingProvider.id()).toBe('openai/gpt-5');
-    expect(providers.suggestionsProvider.id()).toBe('openai/gpt-5');
-  });
-});
+);

@@ -1,1218 +1,615 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { getDb } from '../../src/database';
+import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
-import EvalResult, { sanitizeProvider } from '../../src/models/evalResult';
-import { hashPrompt } from '../../src/prompts/utils';
+import Eval from '../../src/models/eval';
+import EvalResult, {
+  getStripFlags,
+  sanitizeResultForJsonlArtifact,
+} from '../../src/models/evalResult';
+import { WebSocketProvider } from '../../src/providers/websocket';
+import { type EvaluateResult, ResultFailureReason } from '../../src/types';
 import {
-  type ApiProvider,
-  type AtomicTestCase,
-  type EvaluateResult,
-  type Prompt,
-  type ProviderOptions,
-  ResultFailureReason,
-} from '../../src/types/index';
-import { createEvaluateResult } from '../factories/eval';
-import { createMockProvider, createProviderResponse } from '../factories/provider';
-import { createAtomicTestCase, createPrompt } from '../factories/testSuite';
-import { mockProcessEnv } from '../util/utils';
-
-describe('EvalResult', () => {
-  beforeAll(async () => {
-    await runDbMigrations();
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  const mockProvider: ProviderOptions = {
-    id: 'test-provider',
-    label: 'Test Provider',
-  };
-
-  const mockTestCase: AtomicTestCase = createAtomicTestCase({ provider: mockProvider });
-
-  const mockPrompt: Prompt = createPrompt('Test prompt', {
-    display: 'Test prompt',
-    label: 'Test label',
-  });
-
-  const mockEvaluateResult: EvaluateResult = createEvaluateResult({
-    prompt: mockPrompt,
-    provider: mockProvider,
-    testCase: mockTestCase,
-    latencyMs: 100,
-    cost: 0.01,
-    metadata: {},
-    id: 'test-id',
-    promptId: hashPrompt(mockPrompt),
-    response: undefined,
-  });
-
-  describe('sanitizeProvider', () => {
-    it('should handle ApiProvider objects', () => {
-      const apiProvider = createMockProvider({
-        id: 'test-provider',
-        label: 'Test Provider',
-        response: createProviderResponse({ output: 'test' }),
-        config: { apiKey: 'test-key' },
-      });
-
-      const result = sanitizeProvider(apiProvider);
-      expect(result).toEqual({
-        id: 'test-provider',
-        label: 'Test Provider',
-        config: {
-          apiKey: '[REDACTED]',
-        },
-      });
-    });
-
-    it('should handle ProviderOptions objects', () => {
-      const providerOptions: ProviderOptions = {
-        id: 'test-provider',
-        label: 'Test Provider',
-        config: {
-          apiKey: 'test-key',
-        },
-      };
-
-      const result = sanitizeProvider(providerOptions);
-      expect(result).toEqual({
-        id: 'test-provider',
-        label: 'Test Provider',
-        config: {
-          apiKey: '[REDACTED]',
-        },
-      });
-    });
-
-    it('should handle generic objects with id function', () => {
-      const provider = {
-        id: () => 'test-provider',
-        label: 'Test Provider',
-        config: {
-          apiKey: 'test-key',
-        },
-      } as ApiProvider;
-
-      const result = sanitizeProvider(provider);
-      expect(result).toEqual({
-        id: 'test-provider',
-        label: 'Test Provider',
-        config: {
-          apiKey: '[REDACTED]',
-        },
-      });
-    });
-  });
-
-  describe('createFromEvaluateResult', () => {
-    it('should create and persist an EvalResult', async () => {
-      const evalId = 'test-eval-id';
-      const result = await EvalResult.createFromEvaluateResult(evalId, mockEvaluateResult);
-
-      expect(result).toBeInstanceOf(EvalResult);
-      expect(result.evalId).toBe(evalId);
-      expect(result.promptId).toBe(hashPrompt(mockPrompt));
-      expect(result.persisted).toBe(true);
-
-      // Verify it was persisted to database
-      const retrieved = await EvalResult.findById(result.id);
-      expect(retrieved).not.toBeNull();
-      expect(retrieved?.score).toBe(mockEvaluateResult.score);
-    });
-
-    it('should create without persisting when persist option is false', async () => {
-      const evalId = 'test-eval-id';
-      const result = await EvalResult.createFromEvaluateResult(evalId, mockEvaluateResult, {
-        persist: false,
-      });
-
-      expect(result).toBeInstanceOf(EvalResult);
-      expect(result.persisted).toBe(false);
-
-      // Verify it was not persisted to database
-      const retrieved = await EvalResult.findById(result.id);
-      expect(retrieved).toBeNull();
-    });
-
-    it('should preserve response headers when persist option is false', async () => {
-      const result = await EvalResult.createFromEvaluateResult(
-        'test-eval-non-persisted-headers',
-        {
-          ...mockEvaluateResult,
-          response: createProviderResponse({
-            output: 'test',
-            metadata: {
-              http: {
-                status: 200,
-                statusText: 'OK',
-                headers: {
-                  'content-type': 'application/json',
-                  'x-request-id': 'req_in_memory',
-                },
-              },
-            },
-          }),
-        },
-        { persist: false },
-      );
-
-      expect(result.persisted).toBe(false);
-      expect(result.response?.metadata?.http?.headers).toEqual({
-        'content-type': 'application/json',
-        'x-request-id': 'req_in_memory',
-      });
-    });
-
-    it('should properly handle circular references in provider', async () => {
-      const evalId = 'test-eval-id';
-
-      // Create a provider with a circular reference
-      const circularProvider: ProviderOptions = {
-        id: 'test-provider',
-        label: 'Test Provider',
-        config: {
-          circular: undefined as any,
-        },
-      };
-      circularProvider.config.circular = circularProvider;
-
-      const testCaseWithCircular: AtomicTestCase = {
-        ...mockTestCase,
-        provider: circularProvider,
-      };
-
-      const resultWithCircular = await EvalResult.createFromEvaluateResult(
-        evalId,
-        {
-          ...mockEvaluateResult,
-          provider: circularProvider,
-          testCase: testCaseWithCircular,
-        },
-        { persist: true },
-      );
-
-      // Verify the provider was properly serialized
-      expect(resultWithCircular.provider).toEqual({
-        id: 'test-provider',
-        label: 'Test Provider',
-        config: {
-          circular: {
-            id: 'test-provider',
-            label: 'Test Provider',
-          },
-        },
-      });
-
-      // Verify it can be persisted without errors
-      const retrieved = await EvalResult.findById(resultWithCircular.id);
-      expect(retrieved).not.toBeNull();
-      expect(retrieved?.provider).toEqual({
-        id: 'test-provider',
-        label: 'Test Provider',
-        config: {
-          circular: {
-            id: 'test-provider',
-            label: 'Test Provider',
-          },
-        },
-      });
-    });
-
-    // Regression test for #7266: Node.js Timeout objects contain circular
-    // _idlePrev/_idleNext references, which previously caused
-    // "Converting circular structure to JSON" failures during result serialization.
-    it('should handle results with Timeout objects (regression test for #7266)', async () => {
-      const evalId = 'test-eval-timeout';
-
-      // Create a result with a Node.js Timeout object in metadata
-      // This simulates the issue reported in GitHub #7266 where Python providers
-      // could leak Timeout objects into results, causing "Converting circular structure to JSON" errors
-      const timeoutHandle = setTimeout(() => {}, 10000);
-
-      try {
-        const resultWithTimeout: EvaluateResult = {
-          ...mockEvaluateResult,
-          metadata: {
-            someData: 'value',
-            // Simulate a leaked timer - this has circular _idlePrev/_idleNext references
-            leakedTimer: timeoutHandle as unknown as string,
-          },
-        };
-
-        // This should NOT throw "Converting circular structure to JSON"
-        const result = await EvalResult.createFromEvaluateResult(evalId, resultWithTimeout, {
-          persist: true,
-        });
-
-        // The result should be saved successfully
-        expect(result).toBeInstanceOf(EvalResult);
-        expect(result.persisted).toBe(true);
-
-        // Verify it can be retrieved from the database
-        const retrieved = await EvalResult.findById(result.id);
-        expect(retrieved).not.toBeNull();
-
-        // The metadata should be sanitized (timer stripped or converted to empty object)
-        // Either approach is acceptable - the key is that it doesn't throw
-        expect(retrieved?.metadata).toBeDefined();
-      } finally {
-        clearTimeout(timeoutHandle);
-      }
-    });
-
-    it('should handle results with functions in response (non-serializable)', async () => {
-      const evalId = 'test-eval-function';
-
-      // Create a response with non-serializable data (functions)
-      // This simulates data that might leak from providers
-      const responseWithFunction = {
-        output: 'test output',
-        someCallback: () => {},
-      };
-
-      const resultWithFunctions: EvaluateResult = {
-        ...mockEvaluateResult,
-        // Cast to bypass type checking - simulating runtime contamination
-        response: responseWithFunction as unknown as typeof mockEvaluateResult.response,
-      };
-
-      // This should NOT throw
-      const result = await EvalResult.createFromEvaluateResult(evalId, resultWithFunctions, {
-        persist: true,
-      });
-
-      expect(result).toBeInstanceOf(EvalResult);
-      expect(result.persisted).toBe(true);
-
-      // Verify the output was preserved
-      const retrieved = await EvalResult.findById(result.id);
-      expect(retrieved).not.toBeNull();
-      expect(retrieved?.response?.output).toBe('test output');
-    });
-
-    // Regression context (PR #8688): provider credentials such as apiKey/token
-    // were leaking into persisted eval results and API-visible response payloads.
-    describe('credential redaction (regression for PR #8688 review)', () => {
-      it('redacts apiKey in testCase.options.provider.config', async () => {
-        const evalId = 'test-eval-redact-options-provider';
-        const result = await EvalResult.createFromEvaluateResult(
-          evalId,
-          {
-            ...mockEvaluateResult,
-            testCase: {
-              vars: {},
-              options: {
-                provider: {
-                  id: 'anthropic:messages:claude-3-haiku',
-                  config: { apiKey: 'sk-ant-api03-SHOULD-BE-REDACTED' },
-                },
-              },
-            } as AtomicTestCase,
-          },
-          { persist: true },
-        );
-
-        const serialized = JSON.stringify(result.testCase);
-        expect(serialized).not.toContain('sk-ant-api03-SHOULD-BE-REDACTED');
-        expect(serialized).toContain('[REDACTED]');
-
-        // Also verify the DB-persisted row is clean.
-        const retrieved = await EvalResult.findById(result.id);
-        expect(JSON.stringify(retrieved?.testCase)).not.toContain(
-          'sk-ant-api03-SHOULD-BE-REDACTED',
-        );
-      });
-
-      it('redacts apiKey in prompt.config.provider.config', async () => {
-        const evalId = 'test-eval-redact-prompt-provider';
-        const result = await EvalResult.createFromEvaluateResult(
-          evalId,
-          {
-            ...mockEvaluateResult,
-            prompt: {
-              ...mockPrompt,
-              config: {
-                provider: {
-                  id: 'anthropic:messages:claude-3-haiku',
-                  config: { apiKey: 'sk-ant-api03-PROMPT-SHOULD-BE-REDACTED' },
-                },
-              },
-            } as unknown as Prompt,
-          },
-          { persist: true },
-        );
-
-        const serialized = JSON.stringify(result.prompt);
-        expect(serialized).not.toContain('sk-ant-api03-PROMPT-SHOULD-BE-REDACTED');
-        expect(serialized).toContain('[REDACTED]');
-
-        const retrieved = await EvalResult.findById(result.id);
-        expect(JSON.stringify(retrieved?.prompt)).not.toContain(
-          'sk-ant-api03-PROMPT-SHOULD-BE-REDACTED',
-        );
-      });
-
-      it('redacts sensitive provider response headers without changing output', async () => {
-        const evalId = 'test-eval-redact-response-headers';
-        const result = await EvalResult.createFromEvaluateResult(
-          evalId,
-          {
-            ...mockEvaluateResult,
-            metadata: {
-              http: {
-                status: 200,
-                statusText: 'OK',
-                headers: {
-                  'openai-project': 'metadata_proj_should_not_persist',
-                  'set-cookie': 'metadata-session=secret',
-                  'x-ratelimit-remaining-requests': '199',
-                },
-              },
-            },
-            gradingResult: {
-              pass: true,
-              score: 1,
-              reason: 'ok',
-              componentResults: [
-                {
-                  pass: true,
-                  score: 1,
-                  reason: 'ok',
-                  metadata: {
-                    http: {
-                      status: 200,
-                      statusText: 'OK',
-                      headers: {
-                        'openai-project': 'grading_proj_should_not_persist',
-                        'set-cookie': 'grading-session=secret',
-                        'x-ratelimit-remaining-requests': '2399',
-                      },
-                    },
-                  },
-                },
-              ],
-            },
-            response: createProviderResponse({
-              output: {
-                password: 'model output should stay intact',
-              },
-              metadata: {
-                http: {
-                  status: 200,
-                  statusText: 'OK',
-                  headers: {
-                    'content-type': 'application/json',
-                    'openai-project': 'proj_should_not_persist',
-                    'set-cookie': 'session=secret',
-                    'x-ratelimit-remaining-requests': '199',
-                    'x-request-id': 'req_should_not_persist',
-                  },
-                  requestHeaders: {
-                    authorization: 'Bearer sk-should-not-persist',
-                    'x-safe-debug': 'keep-me',
-                  },
-                },
-              },
-            }),
-          },
-          { persist: true },
-        );
-
-        expect(result.response?.output).toEqual({ password: 'model output should stay intact' });
-        expect(result.response?.metadata?.http?.headers).toEqual({
-          'content-type': 'application/json',
-          'openai-project': '[REDACTED]',
-          'set-cookie': '[REDACTED]',
-          'x-ratelimit-remaining-requests': '[REDACTED]',
-          'x-request-id': '[REDACTED]',
-        });
-        expect(result.response?.metadata?.http?.requestHeaders).toEqual({
-          authorization: '[REDACTED]',
-          'x-safe-debug': 'keep-me',
-        });
-        expect(result.metadata?.http?.headers).toEqual({
-          'openai-project': '[REDACTED]',
-          'set-cookie': '[REDACTED]',
-          'x-ratelimit-remaining-requests': '[REDACTED]',
-        });
-        expect(result.gradingResult?.componentResults?.[0].metadata?.http?.headers).toEqual({
-          'openai-project': '[REDACTED]',
-          'set-cookie': '[REDACTED]',
-          'x-ratelimit-remaining-requests': '[REDACTED]',
-        });
-
-        const retrieved = await EvalResult.findById(result.id);
-        expect(JSON.stringify(retrieved?.response)).not.toContain('proj_should_not_persist');
-        expect(JSON.stringify(retrieved?.response)).not.toContain('session=secret');
-        expect(JSON.stringify(retrieved?.response)).not.toContain('req_should_not_persist');
-        expect(JSON.stringify(retrieved?.response)).not.toContain('sk-should-not-persist');
-        expect(JSON.stringify(retrieved?.metadata)).not.toContain(
-          'metadata_proj_should_not_persist',
-        );
-        expect(JSON.stringify(retrieved?.metadata)).not.toContain('metadata-session=secret');
-        expect(JSON.stringify(retrieved?.gradingResult)).not.toContain(
-          'grading_proj_should_not_persist',
-        );
-        expect(JSON.stringify(retrieved?.gradingResult)).not.toContain('grading-session=secret');
-      });
-
-      it('preserves user-controlled `http` keys nested inside response.output, response.metadata, and gradingResult', async () => {
-        // Regression: a previous implementation walked any nested `http` key in the
-        // response/metadata/gradingResult tree and rewrote `headers` /
-        // `requestHeaders`. Legitimate model output that happens to contain an
-        // `http` key (e.g. an agent describing a request it observed) must survive
-        // persistence intact. See PR #8876 review thread.
-        const evalId = 'test-eval-redact-scope-output';
-        const userOutputHttp = {
-          headers: {
-            'x-request-id': 'user-controlled-id-keep-me',
-            'set-cookie': 'user-controlled-cookie-keep-me',
-            authorization: 'Bearer user-output-token-keep-me',
-          },
-        };
-
-        const result = await EvalResult.createFromEvaluateResult(
-          evalId,
-          {
-            ...mockEvaluateResult,
-            metadata: {
-              // arbitrary user metadata path that happens to use `http` as a key
-              // — must NOT be rewritten because it isn't `metadata.http`.
-              traces: [{ http: { headers: { 'x-request-id': 'trace-keep-me' } } }],
-            },
-            gradingResult: {
-              pass: true,
-              score: 1,
-              reason: 'ok',
-              componentResults: [
-                {
-                  pass: true,
-                  score: 1,
-                  reason: 'ok',
-                  metadata: {
-                    judgeOutput: {
-                      // legitimate judge output: a model describing http traffic
-                      http: { headers: { authorization: 'Bearer keep-me-too' } },
-                    },
-                  },
-                },
-              ],
-            },
-            response: createProviderResponse({
-              output: {
-                http: userOutputHttp,
-                quote: 'cf-ray was: abc-123',
-              },
-              audio: {
-                // an arbitrary `http` key inside a nested non-metadata field
-                http: { headers: { 'set-cookie': 'audio-http-keep-me' } },
-              } as any,
-            }),
-          },
-          { persist: true },
-        );
-
-        // Output stays bit-identical
-        expect((result.response?.output as any).http).toEqual(userOutputHttp);
-        expect((result.response?.output as any).quote).toBe('cf-ray was: abc-123');
-        expect((result.response?.audio as any)?.http?.headers?.['set-cookie']).toBe(
-          'audio-http-keep-me',
-        );
-
-        // Top-level result.metadata has no metadata.http, so nothing redacts
-        expect(result.metadata?.traces?.[0]?.http?.headers?.['x-request-id']).toBe('trace-keep-me');
-
-        // gradingResult.componentResults[].metadata only redacts metadata.http,
-        // not metadata.judgeOutput.http
-        expect(
-          (result.gradingResult?.componentResults?.[0]?.metadata as Record<string, any> | undefined)
-            ?.judgeOutput?.http?.headers?.authorization,
-        ).toBe('Bearer keep-me-too');
-
-        // Round-trip through DB: nothing was rewritten
-        const retrieved = await EvalResult.findById(result.id);
-        const serialized = JSON.stringify(retrieved);
-        expect(serialized).toContain('user-controlled-id-keep-me');
-        expect(serialized).toContain('user-controlled-cookie-keep-me');
-        expect(serialized).toContain('user-output-token-keep-me');
-        expect(serialized).toContain('audio-http-keep-me');
-        expect(serialized).toContain('trace-keep-me');
-        expect(serialized).toContain('keep-me-too');
-        expect(serialized).toContain('cf-ray was: abc-123');
-      });
-
-      it('redacts headers added in this PR (proxy-authorization, x-amzn-requestid, x-trace-id, etc.)', async () => {
-        const evalId = 'test-eval-redact-extended-headers';
-        const result = await EvalResult.createFromEvaluateResult(
-          evalId,
-          {
-            ...mockEvaluateResult,
-            response: createProviderResponse({
-              output: 'hello',
-              metadata: {
-                http: {
-                  status: 200,
-                  statusText: 'OK',
-                  headers: {
-                    'content-type': 'application/json',
-                    'proxy-authorization': 'Basic proxy-secret',
-                    'x-amzn-requestid': 'req_amzn_should_redact',
-                    'x-amzn-trace-id': 'Root=trace-id',
-                    'x-amz-security-token': 'amz-token-secret',
-                    'x-amz-cf-id': 'cf-id-secret',
-                    'x-azure-ref': 'azure-ref-secret',
-                    'x-correlation-id': 'corr-secret',
-                    'x-trace-id': 'trace-secret',
-                    'cf-cache-status': 'HIT',
-                    'openai-version': '2024-01-01',
-                    via: '1.1 proxy.example',
-                    // header name that doesn't match — must be preserved
-                    'x-safe-debug': 'keep-me',
-                  },
-                },
-              },
-            }),
-          },
-          { persist: true },
-        );
-
-        expect(result.response?.metadata?.http?.headers).toEqual({
-          'content-type': 'application/json',
-          'proxy-authorization': '[REDACTED]',
-          'x-amzn-requestid': '[REDACTED]',
-          'x-amzn-trace-id': '[REDACTED]',
-          'x-amz-security-token': '[REDACTED]',
-          'x-amz-cf-id': '[REDACTED]',
-          'x-azure-ref': '[REDACTED]',
-          'x-correlation-id': '[REDACTED]',
-          'x-trace-id': '[REDACTED]',
-          'cf-cache-status': '[REDACTED]',
-          'openai-version': '[REDACTED]',
-          via: '[REDACTED]',
-          'x-safe-debug': 'keep-me',
-        });
-      });
-
-      it('redacts response headers regardless of header-name casing', async () => {
-        const evalId = 'test-eval-redact-casing';
-        const result = await EvalResult.createFromEvaluateResult(
-          evalId,
-          {
-            ...mockEvaluateResult,
-            response: createProviderResponse({
-              output: 'hello',
-              metadata: {
-                http: {
-                  status: 200,
-                  statusText: 'OK',
-                  headers: {
-                    Authorization: 'Bearer mixed-case-secret',
-                    'Set-Cookie': 'session=mixed',
-                    'CF-RAY': 'cf-mixed',
-                    'X-Request-Id': 'req-mixed',
-                    'X-RateLimit-Remaining': '99',
-                  },
-                },
-              },
-            }),
-          },
-          { persist: true },
-        );
-
-        expect(result.response?.metadata?.http?.headers).toEqual({
-          Authorization: '[REDACTED]',
-          'Set-Cookie': '[REDACTED]',
-          'CF-RAY': '[REDACTED]',
-          'X-Request-Id': '[REDACTED]',
-          'X-RateLimit-Remaining': '[REDACTED]',
-        });
-      });
-
-      it('redacts credentials from an instantiated provider object embedded in testCase.options.provider', async () => {
-        // Mimic the real Anthropic / Bedrock shape: the resolved judge provider is an
-        // ApiProvider instance whose internal SDK client carries `apiKey`, `_options`,
-        // `authToken`, and circular `_client` back-references. Before the fix, all of
-        // these survived sanitizeForDb (which only strips circular refs) and persisted
-        // through the eval results API.
-        const sdkClientA: { _client?: unknown; apiKey: string; _options: { apiKey: string } } = {
-          apiKey: 'sk-ant-api03-INSTANCE-KEY',
-          _options: { apiKey: 'sk-ant-api03-INSTANCE-KEY' },
-        };
-        sdkClientA._client = sdkClientA;
-        const instantiatedProvider = {
-          id: () => 'anthropic:messages:claude-3-haiku',
-          label: 'Judge',
-          config: { apiKey: 'sk-ant-api03-CONFIG-KEY' },
-          apiKey: 'sk-ant-api03-TOPLEVEL-KEY',
-          anthropic: sdkClientA,
-          callApi: async () => ({ output: 'ok' }),
-        };
-
-        const evalId = 'test-eval-redact-instantiated';
-        const result = await EvalResult.createFromEvaluateResult(
-          evalId,
-          {
-            ...mockEvaluateResult,
-            testCase: {
-              vars: {},
-              options: {
-                provider: instantiatedProvider as unknown as ApiProvider,
-              },
-            } as AtomicTestCase,
-          },
-          { persist: true },
-        );
-
-        const serialized = JSON.stringify(result.testCase);
-        expect(serialized).not.toContain('sk-ant-api03-INSTANCE-KEY');
-        expect(serialized).not.toContain('sk-ant-api03-CONFIG-KEY');
-        expect(serialized).not.toContain('sk-ant-api03-TOPLEVEL-KEY');
-        expect(serialized).toContain('[REDACTED]');
-      });
-
-      it('does not crash when redacting a provider with a live circular SDK client', async () => {
-        const sdkClient: { _client?: unknown; apiKey: string } = { apiKey: 'sk-live-leak' };
-        sdkClient._client = sdkClient;
-        const cyclicProvider = {
-          id: 'anthropic:messages:claude-3-haiku',
-          config: { apiKey: 'sk-live-leak', sdk: sdkClient },
-        };
-
-        const evalId = 'test-eval-redact-cyclic';
-        const result = await EvalResult.createFromEvaluateResult(
-          evalId,
-          {
-            ...mockEvaluateResult,
-            testCase: {
-              vars: {},
-              options: { provider: cyclicProvider },
-            } as AtomicTestCase,
-          },
-          { persist: true },
-        );
-
-        expect(result.persisted).toBe(true);
-        expect(JSON.stringify(result.testCase)).not.toContain('sk-live-leak');
-      });
-    });
-
-    it('should redact apiKey while preserving non-circular nested provider properties', async () => {
-      const evalId = 'test-eval-id';
-
-      const providerWithNestedData: ProviderOptions = {
-        id: 'test-provider',
-        label: 'Test Provider',
-        config: {
-          apiKey: 'secret-key',
-          options: {
-            temperature: 0.7,
-            maxTokens: 100,
-          },
-        },
-      };
-
-      const result = await EvalResult.createFromEvaluateResult(
-        evalId,
-        {
-          ...mockEvaluateResult,
-          provider: providerWithNestedData,
-          testCase: { ...mockTestCase, provider: providerWithNestedData },
-        },
-        { persist: true },
-      );
-
-      // Verify secrets are redacted while nested non-secret properties are preserved
-      expect(result.provider?.config?.apiKey).toBe('[REDACTED]');
-      expect(result.provider?.config?.options).toEqual({
-        temperature: 0.7,
-        maxTokens: 100,
-      });
-
-      // Verify it can be persisted and retrieved with redaction and nested properties intact
-      const retrieved = await EvalResult.findById(result.id);
-      expect(retrieved).not.toBeNull();
-      expect(retrieved?.provider?.config?.apiKey).toBe('[REDACTED]');
-      expect(retrieved?.provider?.config?.options).toEqual({
-        temperature: 0.7,
-        maxTokens: 100,
-      });
-    });
-  });
-
-  describe('findManyByEvalId', () => {
-    it('should retrieve multiple results for an eval ID', async () => {
-      const evalId = 'test-eval-id-multiple';
-
-      // Create multiple results
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 0,
-        testCase: mockTestCase,
-      });
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 1,
-        testCase: mockTestCase,
-      });
-
-      const results = await EvalResult.findManyByEvalId(evalId);
-      expect(results).toHaveLength(2);
-      expect(results[0]).toBeInstanceOf(EvalResult);
-      expect(results[1]).toBeInstanceOf(EvalResult);
-    });
-
-    it('should filter by testIdx when provided', async () => {
-      const evalId = 'test-eval-id-filter';
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 0,
-        testCase: mockTestCase,
-      });
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 1,
-        testCase: mockTestCase,
-      });
-
-      const results = await EvalResult.findManyByEvalId(evalId, { testIdx: 0 });
-      expect(results).toHaveLength(1);
-      expect(results[0].testIdx).toBe(0);
-    });
-  });
-
-  describe('save', () => {
-    it('should save new results', async () => {
-      const result = new EvalResult({
-        id: 'test-save-id',
-        evalId: 'test-eval-id',
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: mockTestCase,
-        prompt: mockPrompt,
-        success: true,
-        score: 1,
-        response: null,
-        gradingResult: null,
-        provider: mockProvider,
-        failureReason: ResultFailureReason.NONE,
-        namedScores: {},
-      });
-
-      await result.save();
-      expect(result.persisted).toBe(true);
-
-      const retrieved = await EvalResult.findById(result.id);
-      expect(retrieved).not.toBeNull();
-    });
-
-    it('should update existing results', async () => {
-      const result = await EvalResult.createFromEvaluateResult('test-eval-id', mockEvaluateResult);
-
-      result.score = 0.5;
-      await result.save();
-
-      const retrieved = await EvalResult.findById(result.id);
-      expect(retrieved?.score).toBe(0.5);
-    });
-  });
-
-  describe('toEvaluateResult', () => {
-    it('should convert EvalResult to EvaluateResult format', async () => {
-      const result = await EvalResult.createFromEvaluateResult('test-eval-id', mockEvaluateResult);
-
-      const evaluateResult = result.toEvaluateResult();
-
-      // Only test the specific fields we care about
-      expect(evaluateResult).toEqual(
-        expect.objectContaining({
-          promptIdx: mockEvaluateResult.promptIdx,
-          testIdx: mockEvaluateResult.testIdx,
-          prompt: mockEvaluateResult.prompt,
-          success: mockEvaluateResult.success,
-          score: mockEvaluateResult.score,
-          provider: {
-            id: mockProvider.id,
-            label: mockProvider.label,
-          },
-        }),
-      );
-    });
-
-    it('should preserve the original response object when response stripping is disabled', () => {
-      const response = {
-        output: 'provider output',
-        metadata: {
-          transformedRequest: {
-            headers: {
-              Authorization: 'Bearer nested-secret',
-            },
-          },
-        },
-      };
-
-      const result = new EvalResult({
-        id: 'test-id',
-        evalId: 'test-eval-id',
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: mockTestCase,
-        prompt: mockPrompt,
-        success: true,
-        score: 1,
-        response,
-        gradingResult: null,
-        provider: mockProvider,
-        failureReason: ResultFailureReason.NONE,
-        namedScores: {},
-      });
-
-      expect(result.toEvaluateResult().response).toBe(response);
-    });
-
-    it('should strip nested provider response metadata when metadata stripping is enabled', () => {
-      const restoreEnv = mockProcessEnv({ PROMPTFOO_STRIP_METADATA: 'true' });
-
-      try {
-        const result = new EvalResult({
-          id: 'test-id',
-          evalId: 'test-eval-id',
-          promptIdx: 0,
-          testIdx: 0,
-          testCase: mockTestCase,
-          prompt: mockPrompt,
-          success: true,
-          score: 1,
-          response: {
-            output: 'provider output',
-            latencyMs: 42,
-            metadata: {
-              transformedRequest: {
-                headers: {
-                  Authorization: 'Bearer nested-secret',
-                },
-              },
-            },
-          },
-          gradingResult: null,
-          provider: mockProvider,
-          failureReason: ResultFailureReason.NONE,
-          namedScores: {},
-          metadata: {
-            debug: 'top-level-secret',
-          },
-        });
-
-        const evaluateResult = result.toEvaluateResult();
-
-        expect(evaluateResult.metadata).toEqual({});
-        expect(evaluateResult.response).toEqual({
-          output: 'provider output',
-          latencyMs: 42,
-        });
-        expect(JSON.stringify(evaluateResult)).not.toContain('nested-secret');
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('should strip nested test-case metadata when metadata stripping is enabled', () => {
-      const restoreEnv = mockProcessEnv({
-        PROMPTFOO_STRIP_METADATA: 'true',
-        PROMPTFOO_STRIP_TEST_VARS: 'true',
-      });
-
-      try {
-        const result = new EvalResult({
-          id: 'test-id',
-          evalId: 'test-eval-id',
-          promptIdx: 0,
-          testIdx: 0,
-          testCase: {
-            ...mockTestCase,
-            vars: {
-              customerEmail: 'secret@example.com',
-            },
-            metadata: {
-              goal: 'goal testcase-secret',
-              pluginConfig: {
-                policy: 'policy testcase-secret',
-              },
-              inputMaterialization: {
-                source: 'source testcase-secret',
-              },
-            },
-          },
-          prompt: mockPrompt,
-          success: true,
-          score: 1,
-          response: {
-            output: 'provider output',
-          },
-          gradingResult: null,
-          provider: mockProvider,
-          failureReason: ResultFailureReason.NONE,
-          namedScores: {},
-          metadata: {
-            debug: 'top-level-secret',
-          },
-        });
-
-        const evaluateResult = result.toEvaluateResult();
-
-        expect(evaluateResult.metadata).toEqual({});
-        expect(evaluateResult.testCase).not.toHaveProperty('metadata');
-        expect(evaluateResult.testCase.vars).toBeUndefined();
-        expect(JSON.stringify(evaluateResult)).not.toContain('testcase-secret');
-      } finally {
-        restoreEnv();
-      }
-    });
-  });
-
-  describe('pluginId', () => {
-    it('should set pluginId from testCase metadata', () => {
-      const testCaseWithPluginId: AtomicTestCase = {
-        ...mockTestCase,
-        metadata: {
-          pluginId: 'test-plugin-123',
-        },
-      };
-
-      const result = new EvalResult({
-        id: 'test-id',
-        evalId: 'test-eval-id',
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: testCaseWithPluginId,
-        prompt: mockPrompt,
-        success: true,
-        score: 1,
-        response: null,
-        gradingResult: null,
-        provider: mockProvider,
-        failureReason: ResultFailureReason.NONE,
-        namedScores: {},
-      });
-
-      expect(result.pluginId).toBe('test-plugin-123');
-    });
-
-    it('should set pluginId to undefined when metadata is missing', () => {
-      const testCaseWithoutMetadata: AtomicTestCase = {
-        ...mockTestCase,
-        metadata: undefined,
-      };
-
-      const result = new EvalResult({
-        id: 'test-id',
-        evalId: 'test-eval-id',
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: testCaseWithoutMetadata,
-        prompt: mockPrompt,
-        success: true,
-        score: 1,
-        response: null,
-        gradingResult: null,
-        provider: mockProvider,
-        failureReason: ResultFailureReason.NONE,
-        namedScores: {},
-      });
-
-      expect(result.pluginId).toBeUndefined();
-    });
-
-    it('should set pluginId to undefined when pluginId is not in metadata', () => {
-      const testCaseWithOtherMetadata: AtomicTestCase = {
-        ...mockTestCase,
-        metadata: {
-          otherField: 'value',
-        },
-      };
-
-      const result = new EvalResult({
-        id: 'test-id',
-        evalId: 'test-eval-id',
-        promptIdx: 0,
-        testIdx: 0,
-        testCase: testCaseWithOtherMetadata,
-        prompt: mockPrompt,
-        success: true,
-        score: 1,
-        response: null,
-        gradingResult: null,
-        provider: mockProvider,
-        failureReason: ResultFailureReason.NONE,
-        namedScores: {},
-      });
-
-      expect(result.pluginId).toBeUndefined();
-    });
-
-    it('should preserve pluginId when created from EvaluateResult', async () => {
-      const testCaseWithPluginId: AtomicTestCase = {
-        ...mockTestCase,
-        metadata: {
-          pluginId: 'eval-result-plugin',
-        },
-      };
-
-      const evaluateResultWithPlugin: EvaluateResult = {
-        ...mockEvaluateResult,
-        testCase: testCaseWithPluginId,
-      };
-
-      const result = await EvalResult.createFromEvaluateResult(
-        'test-eval-id',
-        evaluateResultWithPlugin,
-        { persist: false },
-      );
-
-      expect(result.pluginId).toBe('eval-result-plugin');
-    });
-  });
-
-  describe('getCompletedIndexPairs', () => {
-    it('should return all completed pairs by default', async () => {
-      const evalId = 'test-completed-pairs-all';
-
-      // Create results with different failure reasons
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 0,
-        promptIdx: 0,
-        failureReason: ResultFailureReason.NONE,
-      });
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 1,
-        promptIdx: 0,
-        failureReason: ResultFailureReason.ERROR,
-      });
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 2,
-        promptIdx: 0,
-        failureReason: ResultFailureReason.ASSERT,
-      });
-
-      const pairs = await EvalResult.getCompletedIndexPairs(evalId);
-
-      expect(pairs.size).toBe(3);
-      expect(pairs.has('0:0')).toBe(true);
-      expect(pairs.has('1:0')).toBe(true);
-      expect(pairs.has('2:0')).toBe(true);
-    });
-
-    it('should exclude ERROR results when excludeErrors is true', async () => {
-      const evalId = 'test-completed-pairs-exclude';
-
-      // Create results with different failure reasons
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 0,
-        promptIdx: 0,
-        failureReason: ResultFailureReason.NONE,
-      });
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 1,
-        promptIdx: 0,
-        failureReason: ResultFailureReason.ERROR,
-      });
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 2,
-        promptIdx: 0,
-        failureReason: ResultFailureReason.ASSERT,
-      });
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 3,
-        promptIdx: 0,
-        failureReason: ResultFailureReason.ERROR,
-      });
-
-      const pairs = await EvalResult.getCompletedIndexPairs(evalId, { excludeErrors: true });
-
-      // Should only include non-ERROR results
-      expect(pairs.size).toBe(2);
-      expect(pairs.has('0:0')).toBe(true);
-      expect(pairs.has('1:0')).toBe(false); // ERROR - excluded
-      expect(pairs.has('2:0')).toBe(true);
-      expect(pairs.has('3:0')).toBe(false); // ERROR - excluded
-    });
-
-    it('should include ERROR results when excludeErrors is false', async () => {
-      const evalId = 'test-completed-pairs-include';
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 0,
-        promptIdx: 0,
-        failureReason: ResultFailureReason.ERROR,
-      });
-
-      const pairsExclude = await EvalResult.getCompletedIndexPairs(evalId, {
-        excludeErrors: false,
-      });
-      expect(pairsExclude.size).toBe(1);
-      expect(pairsExclude.has('0:0')).toBe(true);
-    });
-
-    it('should return empty set for non-existent eval', async () => {
-      const pairs = await EvalResult.getCompletedIndexPairs('non-existent-eval-id');
-      expect(pairs.size).toBe(0);
-    });
-
-    it('should handle multiple prompts correctly', async () => {
-      const evalId = 'test-completed-pairs-multi-prompt';
-
-      // Create results with different promptIdx
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 0,
-        promptIdx: 0,
-        failureReason: ResultFailureReason.NONE,
-      });
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 0,
-        promptIdx: 1,
-        failureReason: ResultFailureReason.ERROR,
-      });
-
-      await EvalResult.createFromEvaluateResult(evalId, {
-        ...mockEvaluateResult,
-        testIdx: 1,
-        promptIdx: 0,
-        failureReason: ResultFailureReason.NONE,
-      });
-
-      const pairsAll = await EvalResult.getCompletedIndexPairs(evalId);
-      expect(pairsAll.size).toBe(3);
-      expect(pairsAll.has('0:0')).toBe(true);
-      expect(pairsAll.has('0:1')).toBe(true);
-      expect(pairsAll.has('1:0')).toBe(true);
-
-      const pairsExcludeErrors = await EvalResult.getCompletedIndexPairs(evalId, {
-        excludeErrors: true,
-      });
-      expect(pairsExcludeErrors.size).toBe(2);
-      expect(pairsExcludeErrors.has('0:0')).toBe(true);
-      expect(pairsExcludeErrors.has('0:1')).toBe(false); // ERROR - excluded
-      expect(pairsExcludeErrors.has('1:0')).toBe(true);
-    });
+  getCachedStandaloneEvals,
+  getStandaloneEvalCacheKey,
+  setCachedStandaloneEvals,
+} from '../../src/util/standaloneEvalCache';
+import { createCompletedPrompt, createEvaluateResult } from '../factories/eval';
+import { gradingProvidersByRole } from '../factories/provider';
+
+beforeAll(async () => {
+  await runDbMigrations();
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+const create = (values: Partial<EvaluateResult>, persist = true) =>
+  EvalResult.createFromEvaluateResult('books', createEvaluateResult(values), { persist });
+async function reload(row: EvalResult) {
+  const stored = await EvalResult.findById(row.id);
+  expect(stored).not.toBeNull();
+  return stored!;
+}
+async function batch(input: EvaluateResult) {
+  const [row] = await EvalResult.createManyFromEvaluateResult([input], 'books');
+  return reload(row);
+}
+
+it('protects the WebSocket provider ID and settings when saving a templated endpoint (#10171)', async () => {
+  const base = 'ws://127.0.0.1/sessions/{{ sessionId }}?token=';
+  const config = { url: base + 'runtime-secret', messageTemplate: '{{ prompt }}' };
+  const provider = new WebSocketProvider('websocket', { config });
+  const reference = { id: provider.id(), config };
+  const row = await reload(await create({ provider: reference }));
+  const safe = base + '%5BREDACTED%5D';
+  expect(row.provider).toEqual({
+    id: safe,
+    config: { url: safe, messageTemplate: '{{ prompt }}' },
   });
 });
+
+it('keeps signed URLs as evaluation inputs while protecting configuration in stored rows and reports', async () => {
+  const url = 'https://cdn.example/image?X-Amz-Signature=short-secret&q=hello world';
+  const vars = {
+    image: url,
+    imageUrl: url,
+    noteUrl: 'see https://shop.example/?token=abc for details',
+  };
+  const provider = { id: 'images', config: { apiBaseUrl: url } };
+  const stored = await reload(await create({ testCase: { vars }, provider }));
+  expect(stored.testCase.vars).toEqual(vars);
+  expect(stored.provider.config?.apiBaseUrl).toBe(
+    'https://cdn.example/image?X-Amz-Signature=%5BREDACTED%5D&q=hello+world',
+  );
+  const report = await new Eval({ tests: [{ vars }] }).toResultsFile();
+  expect(report.config.tests).toMatchObject([
+    {
+      vars: {
+        image: 'https://cdn.example/image?X-Amz-Signature=%5BREDACTED%5D&q=hello+world',
+      },
+    },
+  ]);
+  expect(vars.image).toBe(url);
+});
+
+it('saves the public settings of named and live providers containing circular SDK clients (#8688)', async () => {
+  const secret = 'fixture-secret';
+  const sdk: { apiKey: string; _client?: unknown } = { apiKey: secret };
+  sdk._client = sdk;
+  const config = { apiKey: secret, sdk, options: { temperature: 0.7 } };
+  const options = { id: 'grader', label: 'Judge', prompts: ['selector'], config };
+  const provider = {
+    ...options,
+    id: () => 'grader',
+    client: sdk,
+    apiKey: secret,
+    callApi: async () => ({ output: 'ok' }),
+  };
+  const idOnly = { ...options, id: provider.id } as unknown as typeof provider;
+  expect(sanitizeResultForJsonlArtifact({ provider: idOnly }).provider).toMatchObject({
+    id: 'grader',
+    config: { apiKey: '[REDACTED]' },
+  });
+  for (const p of [options, provider]) {
+    const input = createEvaluateResult({
+      provider: options,
+      testCase: { provider: p, options: { provider: p } },
+      prompt: { raw: 'hello', label: 'greeting', config: { provider: p } },
+    });
+    for (const result of [
+      sanitizeResultForJsonlArtifact({ ...input, provider: p }),
+      await reload(await create(input)),
+      await batch(input),
+    ]) {
+      expect(result.provider).not.toHaveProperty('prompts');
+      expect(p.prompts).toEqual(['selector']);
+      for (const ref of [
+        result.provider,
+        result.testCase.provider,
+        result.testCase.options?.provider,
+        result.prompt.config.provider,
+      ]) {
+        expect(ref).toMatchObject({
+          id: 'grader',
+          label: 'Judge',
+          config: { apiKey: '[REDACTED]', options: { temperature: 0.7 } },
+        });
+      }
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
+  }
+});
+
+it('saves useful metadata and response output alongside a leaked Node timer and callback (#7266)', async () => {
+  const timer = setTimeout(() => {}, 10000);
+  try {
+    const response = { output: 'hello', someCallback: () => {} };
+    const saved = await reload(
+      await create({ metadata: { book: 'Dune', leakedTimer: timer }, response }),
+    );
+    expect(saved.metadata?.book).toBe('Dune');
+    expect(saved.response).toEqual({ output: 'hello' });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+it('protects grader settings without rewriting schemas or literal JSON assertions', async () => {
+  const credential = 'fixture-grader-credential';
+  const schema = {
+    type: 'object',
+    properties: { token: { type: 'string' }, password: { type: 'string' } },
+    required: ['token'],
+  };
+  const literal = '{ "token": "test input",  "number": 1 }';
+  const grader = {
+    provider: {
+      id: 'https://grader.example/check?api_key=' + credential,
+      config: { apiKey: credential },
+    },
+    config: { headers: { Authorization: credential } },
+  };
+  const grade = { pass: true, score: 1, reason: 'ok' };
+  const gradingResult = {
+    ...grade,
+    assertion: { type: 'is-json' as const, value: schema, ...grader },
+    componentResults: [
+      {
+        ...grade,
+        assertion: { type: 'equals' as const, value: literal, ...grader },
+        componentResults: [
+          {
+            ...grade,
+            assertion: { type: 'select-best' as const, value: 'most accurate', ...grader },
+          },
+        ],
+      },
+    ],
+  };
+  const input = createEvaluateResult({ gradingResult });
+  const result = await create(input);
+  const outputs = [
+    sanitizeResultForJsonlArtifact(input),
+    result,
+    await reload(result),
+    await batch(input),
+  ];
+  const edit = await reload(result);
+  edit.gradingResult = gradingResult;
+  await edit.save();
+  for (const output of [...outputs, await reload(edit)]) {
+    const provider = { config: { apiKey: '[REDACTED]' } };
+    expect(output.gradingResult).toMatchObject({
+      assertion: { value: schema, provider },
+      componentResults: [
+        {
+          assertion: { value: literal, provider },
+          componentResults: [
+            { assertion: { type: 'select-best', value: 'most accurate', provider } },
+          ],
+        },
+      ],
+    });
+    expect(JSON.stringify(output.gradingResult)).not.toContain(credential);
+  }
+  const [child] = gradingResult.componentResults;
+  for (const grade of [gradingResult, child, child.componentResults[0]]) {
+    expect(grade.assertion.provider.config.apiKey).toBe(credential);
+  }
+});
+
+it('redacts transport headers on persistence and preserves user-authored lookalikes (#8876)', async () => {
+  const protectedHeaders = [
+    'openai-project',
+    'Set-Cookie',
+    'X-Request-Id',
+    'x-ratelimit-remaining-requests',
+    'X-RateLimit-Remaining',
+    'CF-RAY',
+    'Authorization',
+    'proxy-authorization',
+    'x-amzn-requestid',
+    'x-amzn-trace-id',
+    'x-amz-security-token',
+    'x-amz-cf-id',
+    'x-azure-ref',
+    'x-correlation-id',
+    'x-trace-id',
+    'cf-cache-status',
+    'openai-version',
+    'via',
+  ];
+  const http = (value: string) => ({
+    status: 200,
+    statusText: 'OK',
+    headers: {
+      ...Object.fromEntries(protectedHeaders.map((key) => [key, value])),
+      'content-type': 'application/json',
+      'x-safe-debug': 'keep',
+    },
+    requestHeaders: {
+      authorization: value,
+      'api-key': value,
+      'X-API-Key': value,
+      'x-safe-debug': 'keep',
+    },
+  });
+  const user = {
+    http: {
+      headers: { 'set-cookie': 'cookie', authorization: 'quote', 'x-request-id': 'quoted ID' },
+    },
+  };
+  const headers = { 'set-cookie': ['user cookie'], 'x-request-id': { value: 'quoted ID' } };
+  const grade = { pass: true, score: 1, reason: 'ok' };
+  const metadata = { http: http('transport-secret') };
+  const response = {
+    metadata,
+    output: { password: 'model text', ...user },
+    audio: { data: 'audio', ...user },
+  };
+  const input = createEvaluateResult({
+    response,
+    metadata: { ...metadata, traces: [user] },
+    gradingResult: {
+      ...grade,
+      metadata: { headers },
+      componentResults: [{ ...grade, metadata: { ...metadata, headers, judgeOutput: user } }],
+    },
+  });
+  const memory = await create(input, false);
+  expect(memory.response?.metadata?.http).toEqual(http('transport-secret'));
+  expect(await EvalResult.findById(memory.id)).toBeNull();
+  const result = await create(input);
+  const safe = http('[REDACTED]');
+  for (const saved of [
+    result,
+    await reload(result),
+    await batch(input),
+    sanitizeResultForJsonlArtifact(input),
+  ]) {
+    expect(saved.response).toMatchObject({
+      output: response.output,
+      audio: user,
+      metadata: { http: safe },
+    });
+    expect(saved.metadata).toEqual({ http: safe, traces: [user] });
+    expect(saved.gradingResult?.metadata?.headers).toEqual(headers);
+    expect(saved.gradingResult?.componentResults?.[0].metadata).toEqual({
+      http: safe,
+      headers,
+      judgeOutput: user,
+    });
+    expect(JSON.stringify(saved)).not.toContain('transport-secret');
+  }
+});
+
+const linkage = {
+  traceId: 'trace',
+  evaluationId: 'execution',
+  repeatIndex: 0,
+  repeatGroupId: 'group',
+};
+it('recovers trace and repeat links alongside private-looking user metadata on single and bulk insert', async () => {
+  const metadata = {
+    __traceId: 'caller-trace',
+    __evaluationId: 'caller-id',
+    __promptfoo: { source: 'caller' },
+  };
+  const input = createEvaluateResult({
+    ...linkage,
+    metadata,
+    testCase: { metadata: { pluginId: 'policy' } },
+  });
+  for (const saved of [await reload(await create(input)), await batch(input)]) {
+    expect(saved.toEvaluateResult()).toMatchObject(linkage);
+    expect(saved.toEvaluateResult().metadata).toEqual(metadata);
+    expect(saved.pluginId).toBe('policy');
+  }
+});
+
+it('writes current linkage on save, updates the same row and removes cleared links', async () => {
+  const row = await EvalResult.createFromEvaluateResult(
+    'edits',
+    createEvaluateResult({ ...linkage, metadata: { source: 'caller' } }),
+    { persist: false },
+  );
+  const cacheKey = getStandaloneEvalCacheKey();
+  setCachedStandaloneEvals(cacheKey, []);
+  await row.save();
+  expect(getCachedStandaloneEvals(cacheKey)).toBeUndefined();
+  const id = row.id;
+  expect((await reload(row)).toEvaluateResult()).toMatchObject(linkage);
+  row.traceId = 'edited';
+  row.repeatIndex = 2;
+  row.score = 0.4;
+  setCachedStandaloneEvals(cacheKey, []);
+  await row.save();
+  expect(getCachedStandaloneEvals(cacheKey)).toBeUndefined();
+  await row.save();
+  const edits = await EvalResult.findManyByEvalId('edits');
+  expect(edits).toHaveLength(1);
+  expect(edits[0].toEvaluateResult()).toMatchObject({
+    ...linkage,
+    id,
+    score: 0.4,
+    traceId: 'edited',
+    repeatIndex: 2,
+  });
+  row.traceId = undefined;
+  row.evaluationId = undefined;
+  row.repeatIndex = undefined;
+  row.repeatGroupId = undefined;
+  await row.save();
+  const unlinked = (await reload(row)).toEvaluateResult();
+  for (const key of Object.keys(linkage)) {
+    expect(unlinked).not.toHaveProperty(key);
+  }
+  expect(unlinked.metadata).toEqual({ source: 'caller' });
+});
+
+it('ignores user-supplied internal linkage on untraced rows and reports collisions with real links', async () => {
+  const metadata = {
+    __promptfoo: { retained: 42, traceLinkage: { traceId: 'spoofed', evaluationId: 'spoofed' } },
+  };
+  const expected = { __promptfoo: { retained: 42 } };
+  const untraced = await reload(await create({ metadata }));
+  expect(untraced.traceId).toBeUndefined();
+  expect(untraced.evaluationId).toBeUndefined();
+  expect(untraced.metadata).toEqual(expected);
+  const warn = vi.spyOn(logger, 'warn');
+  const linked = await reload(await create({ metadata, traceId: 'real' }));
+  expect(linked.traceId).toBe('real');
+  expect(linked.metadata).toEqual(expected);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('metadata.__promptfoo.traceLinkage'));
+});
+
+it('accepts an evaluation ID alone and reports replacing invalid namespace data', async () => {
+  const warn = vi.spyOn(logger, 'warn');
+  const row = await reload(
+    await create({ evaluationId: 'execution', metadata: { caller: 42, __promptfoo: 'invalid' } }),
+  );
+  expect(row.toEvaluateResult().evaluationId).toBe('execution');
+  expect(row.traceId).toBeUndefined();
+  expect(row.metadata).toEqual({ caller: 42 });
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('metadata.__promptfoo'));
+});
+
+it('reads existing trace and repeat metadata and discards malformed links (#9027, #11416)', async () => {
+  const record = await create({});
+  const db = await getDb();
+  async function read(metadata: string) {
+    await db.run(sql`UPDATE eval_results SET metadata = ${metadata} WHERE id = ${record.id}`);
+    return (await reload(record)).toEvaluateResult();
+  }
+  const stored = await read(
+    '{"source":"caller","__promptfoo":{"traceLinkage":{"traceId":"trace","evaluationId":"execution"},"repeatLinkage":{"repeatIndex":0,"repeatGroupId":"group"}}}',
+  );
+  expect(stored).toMatchObject(linkage);
+  expect(stored.metadata).toEqual({ source: 'caller' });
+  const malformed = await read(
+    '{"source":"caller","__promptfoo":{"traceLinkage":{"traceId":123,"evaluationId":null}}}',
+  );
+  expect(malformed.traceId).toBeUndefined();
+  expect(malformed.evaluationId).toBeUndefined();
+  expect(malformed.metadata).toEqual({ source: 'caller' });
+});
+
+it('scopes result lookup and resume indices by evaluation, with a separate key for each prompt', async () => {
+  const seed = (testIdx: number, promptIdx: number, failureReason: ResultFailureReason) =>
+    createEvaluateResult({ testIdx, promptIdx, failureReason });
+  const { NONE, ERROR, ASSERT } = ResultFailureReason;
+  await EvalResult.createManyFromEvaluateResult(
+    [
+      seed(0, 1, NONE),
+      { ...seed(0, 2, ASSERT), testCase: { metadata: { otherField: 'value' } } },
+      seed(3, 1, ERROR),
+    ],
+    'scope',
+  );
+  await EvalResult.createFromEvaluateResult('sibling', seed(0, 4, NONE));
+  const all = new Set(['0:1', '0:2', '3:1']);
+  expect(await EvalResult.getCompletedIndexPairs('scope')).toEqual(all);
+  expect(await EvalResult.getCompletedIndexPairs('scope', { excludeErrors: false })).toEqual(all);
+  expect(await EvalResult.getCompletedIndexPairs('scope', { excludeErrors: true })).toEqual(
+    new Set(['0:1', '0:2']),
+  );
+  expect(await EvalResult.getCompletedIndexPairs('unknown')).toEqual(new Set());
+  const rows = await EvalResult.findManyByEvalId('scope', { testIdx: 0 });
+  expect(rows.map((r) => r.promptIdx).sort()).toEqual([1, 2]);
+  expect(rows.map((r) => r.pluginId)).toEqual([undefined, undefined]);
+});
+
+it.each([
+  { name: 'missing usage', tokensUsed: undefined, expected: { assertions: { numRequests: 1 } } },
+  {
+    name: 'deterministic assertion',
+    tokensUsed: { total: 0, prompt: 0, completion: 0, cached: 0, numRequests: 0 },
+    expected: { assertions: { total: 0, numRequests: 0 } },
+  },
+  {
+    name: 'legacy cache hit',
+    tokensUsed: { total: 97, cached: 97, numRequests: 0 },
+    expected: {
+      assertions: { total: 97, cached: 97, numRequests: 1 },
+      incurredTokenUsage: { assertions: { total: 0, numRequests: 0 } },
+    },
+  },
+])('reconstructs provider and grader requests for $name', async ({ tokensUsed, expected }) => {
+  const row = await reload(
+    await create({
+      response: { output: 'hello' },
+      gradingResult: { pass: true, score: 1, reason: 'ok', tokensUsed },
+    }),
+  );
+  expect(row.toEvaluateResult().tokenUsage).toMatchObject({ numRequests: 1, ...expected });
+});
+
+it.each([false, true])(
+  'exports prompt settings from the provider prototype (strip: %s)',
+  async (strip) => {
+    class Grader {
+      prompts = ['private selector'];
+      runtimeOnly = 'working state';
+      config = { a: { b: { c: { d: { e: { f: 'public' } } } } } };
+      id() {
+        return 'echo';
+      }
+      toJSON() {
+        return { id: this.id(), prompts: this.prompts, config: this.config };
+      }
+    }
+    const grader = new Grader();
+    const prompts = [grader, { text: grader }].map((provider) =>
+      createCompletedPrompt('Hello', { config: { provider } }),
+    );
+    const record = new Eval({ env: { PROMPTFOO_STRIP_PROMPT_TEXT: String(strip) } }, { prompts });
+    const output = JSON.parse(JSON.stringify(await record.toResultsFile()));
+    const expected = {
+      id: 'echo',
+      config: grader.config,
+      ...(!strip && { prompts: ['private selector'] }),
+    };
+    for (const group of [output.prompts, output.results.prompts]) {
+      expect(group[0].config.provider).toEqual(expected);
+      expect(group[1].config.provider).toEqual({ text: expected });
+    }
+    expect(grader.prompts).toEqual(['private selector']);
+    expect(grader.runtimeOnly).toBe('working state');
+  },
+);
+
+it.each([
+  { name: 'text', conversationOutput: 'native-text' },
+  {
+    name: 'media',
+    conversationOutput: [
+      { text: 'native-text', thoughtSignature: 'signed-text' },
+      { inlineData: { mimeType: 'image/png', data: 'bmF0aXZlLWltYWdl' } },
+    ],
+  },
+])('strips native conversation $name alongside display output', async ({ conversationOutput }) => {
+  const response = { output: 'display', conversationOutput };
+  const original = structuredClone(response);
+  const input = createEvaluateResult({ response });
+  const rows = [await create(input, false), await reload(await create(input))];
+  const strip = getStripFlags({ PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' });
+  for (const output of [
+    sanitizeResultForJsonlArtifact(input, strip),
+    ...rows.map((row) => row.toEvaluateResult(strip)),
+  ]) {
+    expect(output.response).toEqual({ output: '[output stripped]' });
+    expect(JSON.stringify(output)).not.toMatch(/native-text|bmF0aXZlLWltYWdl|signed-text/);
+  }
+  for (const output of [
+    sanitizeResultForJsonlArtifact(input),
+    ...rows.map((row) => row.toEvaluateResult()),
+  ]) {
+    expect(output.response).toEqual(original);
+  }
+  expect(input.response).toEqual(original);
+});
+
+it.each([false, true])(
+  'serializes distinct graders throughout the saved row (typed parent: %s)',
+  async (typedParent) => {
+    const callApi = vi.fn();
+    const live = (role: string) => ({
+      id: () => 'https://grader.example/' + role + '?mode=ordinary',
+      callApi,
+      prompts: [role + ' selector'],
+      config: { prompts: [role + ' config'] },
+      transform: 'output',
+      delay: 0,
+      inputs: { query: 'A short question' },
+      runtimeOnly: 'working state',
+      toJSON: () => ({ id: 'incomplete' }),
+    });
+    const graders = gradingProvidersByRole(live);
+    const target = live('target');
+    const direct = { type: 'equals' as const, value: 'ok', provider: live('direct') };
+    const typed = { ...direct, provider: graders };
+    const [parent, child] = typedParent ? [typed, direct] : [direct, typed];
+    const testCase = {
+      provider: target,
+      options: { provider: parent.provider },
+      assert: [{ type: 'assert-set' as const, assert: [parent, child] }],
+      metadata: { prompts: ['test note'] },
+    };
+    const payload = {
+      options: { provider: { prompts: ['custom options'] } },
+      assert: [{ provider: { prompts: ['custom assertions'] } }],
+    };
+    const grade = { pass: true, score: 1, reason: 'ok' };
+    const outer = { id: 'echo', prompts: ['outer selector'] };
+    const input = createEvaluateResult({
+      provider: outer,
+      testCase,
+      prompt: {
+        raw: 'Hello',
+        label: 'Greeting',
+        config: { provider: parent.provider, ...payload },
+      },
+      gradingResult: {
+        ...grade,
+        assertion: parent,
+        componentResults: [{ ...grade, assertion: child }],
+        metadata: { prompts: ['grade note'] },
+      },
+    });
+    const rows = [
+      await create(input, false),
+      await reload(await create(input)),
+      await batch(input),
+    ];
+    for (const persist of [false, true]) {
+      const row = await create({}, persist);
+      row.testCase = input.testCase;
+      row.prompt = input.prompt;
+      row.gradingResult = input.gradingResult ?? null;
+      await row.save();
+      rows.push(await reload(row));
+    }
+    for (const strip of [true, false]) {
+      const flags = getStripFlags({ PROMPTFOO_STRIP_PROMPT_TEXT: String(strip) });
+      const saved = (role: string) => ({
+        id: 'https://grader.example/' + role + '?mode=ordinary',
+        config: { prompts: [role + ' config'] },
+        transform: 'output',
+        delay: 0,
+        inputs: { query: 'A short question' },
+        ...(!strip && { prompts: [role + ' selector'] }),
+      });
+      const group = gradingProvidersByRole(saved);
+      const single = { type: 'equals', value: 'ok', provider: saved('direct') };
+      const mapped = { ...single, provider: group };
+      const [first, second] = typedParent ? [mapped, single] : [single, mapped];
+      for (const result of [
+        sanitizeResultForJsonlArtifact(input, flags),
+        ...rows.map((row) => row.toEvaluateResult(flags)),
+      ]) {
+        if (strip) {
+          expect(JSON.stringify(result)).not.toContain(' selector');
+        }
+        expect(result.testCase).toEqual({
+          provider: saved('target'),
+          options: { provider: first.provider },
+          assert: [{ type: 'assert-set', assert: [first, second] }],
+          metadata: { prompts: ['test note'] },
+        });
+        expect(result.prompt.config).toEqual({ provider: first.provider, ...payload });
+        expect(result.gradingResult).toEqual({
+          ...grade,
+          assertion: first,
+          componentResults: [{ ...grade, assertion: second }],
+          metadata: { prompts: ['grade note'] },
+        });
+      }
+    }
+    expect(testCase.provider.prompts).toEqual(['target selector']);
+    expect(graders.text.id()).toBe('https://grader.example/text?mode=ordinary');
+    expect(callApi).not.toHaveBeenCalled();
+  },
+);

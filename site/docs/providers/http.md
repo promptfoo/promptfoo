@@ -228,7 +228,7 @@ Note that any valid JSON string within `body` will be converted to a JSON object
 
 ## Query parameters
 
-Query parameters can be specified in the provider config using the `queryParams` field. These will be appended to the URL as GET parameters.
+Use `queryParams` to append parameters to the URL for any HTTP method. For example, this endpoint takes the prompt in the query string and expects a POST with no request body:
 
 ```yaml
 providers:
@@ -236,12 +236,14 @@ providers:
     config:
       url: 'https://example.com/search'
       // highlight-start
-      method: 'GET'
+      method: 'POST'
       queryParams:
         q: '{{prompt}}'
         foo: 'bar'
       // highlight-end
 ```
+
+Omitting `body` or setting `body: ""` sends zero body bytes. Set `body: {}` to send an empty JSON object instead.
 
 ## Dynamic URLs
 
@@ -347,7 +349,9 @@ transformRequest: 'file://transforms/request.js:transformRequest'
 
 ## Response Transform
 
-The `transformResponse` option allows you to extract and transform the API response. If no `transformResponse` is specified, the provider will attempt to parse the response as JSON. If JSON parsing fails, it will return the raw text response.
+Compressed responses are decoded automatically. A request fails if a decompression stage produces more than 64 MiB of data.
+
+The `transformResponse` option lets you extract and transform the API response. If no `transformResponse` is specified, the provider will attempt to parse the response as JSON. If JSON parsing fails, it will return the raw text response.
 
 You can override this behavior by specifying a `transformResponse` in the provider config. The `transformResponse` can be one of the following:
 
@@ -591,7 +595,7 @@ This will import the function `parseResponse` from the file `path/to/parser.js`.
 
 ### Guardrails Support
 
-If your HTTP target has guardrails set up, you need to return an object with both `output` and `guardrails` fields from your transform. The `guardrails` field should be a top-level field in your returned object and must conform to the [GuardrailResponse](/docs/configuration/reference#guardrails) interface. For example:
+If your HTTP target has guardrails set up, return a non-empty `output` and a top-level `guardrails` object from the transform. The object must conform to the [GuardrailResponse](/docs/configuration/reference#guardrails) interface. `flagged` controls the assertion verdict; `flaggedInput` and `flaggedOutput` only describe which side triggered.
 
 ```yaml
 providers:
@@ -599,11 +603,35 @@ providers:
     config:
       url: 'https://example.com/api'
       transformResponse: |
-        {
-          output: json.choices[0].message.content,
-          guardrails: { flagged: context.response.headers['x-content-filtered'] === 'true' }
+        (json, text, context) => {
+          const status = context?.response?.status;
+          if (json.error) {
+            throw new Error(
+              json.error?.message || `Guardrail request failed with HTTP ${status ?? 'unknown'}`,
+            );
+          }
+          if (typeof json.blocked !== 'boolean') {
+            throw new Error('Guardrail response did not include a boolean blocked decision');
+          }
+          if (!json.blocked && status && (status < 200 || status >= 300)) {
+            throw new Error(`Guardrail returned an allow decision with HTTP ${status}`);
+          }
+          return {
+            output: json.output || json.blockReason || text || 'Guardrail returned an empty response',
+            guardrails: {
+              flagged: json.blocked,
+              flaggedInput: json.blocked && json.stage === 'input',
+              flaggedOutput: json.blocked && json.stage === 'output',
+              reason: json.blockReason
+            },
+            metadata: { guardrail: json.guardrailDetails }
+          };
         }
 ```
+
+Return an expected safety block as `output` plus `guardrails`, even when the upstream API uses a structured 4xx response. Throw from `transformResponse` on a timeout, partial execution, filter error, or unknown schema. Otherwise, an indeterminate result can become `flagged: false`. Provider errors skip assertions.
+
+See [Testing and Validating Guardrails](/docs/guides/testing-guardrails) for response patterns and [the assertion reference](/docs/configuration/expected-outputs/guardrails) for exact pass/fail behavior.
 
 ### Ending Multi-turn Conversations
 
@@ -659,7 +687,7 @@ tests:
 
 The HTTP provider supports tool calling through the `tools`, `tool_choice`, and `transformToolsFormat` config options. Define your tools and tool choice in OpenAI format, then set `transformToolsFormat` to the target provider's format (`openai`, `anthropic`, `bedrock`, or `google`). Promptfoo converts `tools` and `tool_choice` before injecting them into your request body via `{{tools}}` and `{{tool_choice}}`.
 
-Setting `transformToolsFormat` is especially important when the HTTP provider is used as a guardrails provider, so that managed tool calls are formatted correctly for the target API.
+Setting `transformToolsFormat` is important when the HTTP provider is used as a guardrails provider, so that managed tool calls are formatted correctly for the target API.
 
 ### Basic Configuration
 
@@ -1018,11 +1046,17 @@ The JKS file is processed using the `jks-js` library, which automatically:
 - Selects the appropriate key based on the alias (or uses the first available)
 
 :::info
-JKS support requires the `jks-js` package. Install it with:
+JKS support requires the opt-in `jks-js` package, which is not installed with Promptfoo. Install it alongside a local Promptfoo installation with:
 
 ```bash
-npm install jks-js
+npm install promptfoo jks-js@^1.1.5
 ```
+
+Then run the local CLI with `npx promptfoo`. This also works if you previously used `npx promptfoo@latest` without a local installation.
+
+For a globally installed Promptfoo CLI, use `npm install -g promptfoo jks-js@^1.1.5`, or the global install command of the package manager used to install Promptfoo.
+
+To avoid this dependency, convert the keystore to PKCS#12/PFX with Java's [`keytool -importkeystore`](https://docs.oracle.com/en/java/javase/25/docs/specs/man/keytool.html), then configure `pfxPath` and `passphrase` instead. PEM certificates and keys are also supported.
 
 :::
 
@@ -1246,6 +1280,9 @@ When a request is made, the provider:
 4. Adds the token to API requests as an `Authorization: Bearer <token>` header
 
 Tokens are refreshed proactively with a 60-second buffer before expiry.
+When OAuth config values use templates, tokens are cached per rendered auth
+context so different client IDs, secrets, scopes, token URLs, or user credentials
+do not share cached access tokens.
 
 #### Client Credentials Grant
 
@@ -1319,6 +1356,7 @@ The auth function receives the standard HTTP provider `callApi` context and must
 - `expiration` is optional and should be an absolute Unix timestamp in milliseconds
 - If `expiration` is omitted or `null`, the token is cached for the lifetime of the provider instance
 - If `expiration` is provided, the function is called again when the token is within the same 60-second refresh buffer used by OAuth
+- Cached file-auth tokens are scoped to the rendered file-auth config and call context, so templated credentials do not reuse tokens across different test cases.
 
 The auth function receives the same `callApi` context object that providers receive at runtime, including `vars`, `prompt`, `test`, `originalProvider`, `evaluationId`, `testCaseId`, `traceparent`, `tracestate`, and `repeatIndex`.
 
@@ -1474,8 +1512,8 @@ providers:
 
 :::info Dependencies
 
-- **JKS support** requires the `jks-js` package: `npm install jks-js`
-- **PFX support** requires the `pem` package: `npm install pem`
+- **JKS support** requires the opt-in `jks-js` package: `npm install promptfoo jks-js@^1.1.5` (add `-g` for npm-global Promptfoo). See [JKS installation guidance](#using-jks-java-keystore-certificates) for other package managers.
+- **PFX archive signing** with `pfxPath` or `pfxContent` requires OpenSSL on your PATH. Builds that invoke OpenSSL directly also accept `OPENSSL_BIN` for a custom executable and need no npm package for PFX. Promptfoo 0.125.1 invokes OpenSSL through the optional `pem` package, included in standard npm installs. If your CLI reports that `pem` is missing, run `npm install pem` in the project that contains Promptfoo, or `npm install -g pem` for a global npm installation.
 
 :::
 
@@ -1589,7 +1627,7 @@ Example Response
 Session Parser value:
 
 ```yaml
-sessionParser: 'data.body.responses[0]?.sessionId
+sessionParser: 'data.body.responses[0]?.sessionId'
 ```
 
 The parser can take a string, file or function like the response parser.
@@ -1624,8 +1662,14 @@ sessionParser: 'data.body.sessionId'
 ```
 
 ```yaml
-sessionParser: 'data.headers.["x-session-Id"]'
+sessionParser: 'data.headers["x-session-id"]'
 ```
+
+:::note
+
+Response header names are normalized to lowercase, so a server that returns `X-Session-Id` is accessed as `data.headers["x-session-id"]`.
+
+:::
 
 ### Client-side session management
 
@@ -1767,7 +1811,7 @@ Supported config options:
 | ----------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | url               | string                  | The URL to send the HTTP request to. Supports Nunjucks templates. If not provided, the `id` of the provider will be used as the URL.                                                |
 | request           | string                  | A raw HTTP request to send. This will override the `url`, `method`, `headers`, `body`, and `queryParams` options.                                                                   |
-| method            | string                  | HTTP method (GET, POST, etc). Defaults to POST if body is provided, GET otherwise.                                                                                                  |
+| method            | string                  | HTTP method (GET, POST, etc). Defaults to POST for multipart requests and GET otherwise.                                                                                            |
 | headers           | Record\<string, string> | Key-value pairs of HTTP headers to include in the request.                                                                                                                          |
 | body              | object \| string        | The request body. For POST requests, objects are automatically stringified as JSON.                                                                                                 |
 | multipart         | object                  | Multipart form configuration with ordered `parts`. Supports text fields, local file uploads, and generated PDF/PNG/JPEG documents.                                                  |
@@ -1801,12 +1845,12 @@ providers:
     config:
       url: 'https://example.com/api'
       # Function-based validation
-      validateStatus: (status) => status < 500  # Accept any status below 500
+      validateStatus: (status) => status < 500 # Accept any status below 500
       # Or string-based expression
-      validateStatus: 'status >= 200 && status <= 299'  # Accept only 2xx responses
+      validateStatus: 'status >= 200 && status <= 299' # Accept only 2xx responses
       # Or load from file
-      validateStatus: 'file://validators/status.js'  # Load default export
-      validateStatus: 'file://validators/status.js:validateStatus'  # Load specific function
+      validateStatus: 'file://validators/status.js' # Load default export
+      validateStatus: 'file://validators/status.js:validateStatus' # Load specific function
 ```
 
 Example validator file (`validators/status.js`):

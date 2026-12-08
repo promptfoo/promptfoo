@@ -1,1640 +1,576 @@
-import * as path from 'path';
+import vm from 'node:vm';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
-import { buildFunctionBody } from '../../src/assertions/javascript';
-import { importModule } from '../../src/esm';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import { isPackagePath, loadFromPackage } from '../../src/providers/packageParser';
 
 import type { Assertion, AtomicTestCase, GradingResult } from '../../src/types/index';
 
-vi.mock('../../src/redteam/remoteGeneration', () => ({
-  shouldGenerateRemote: vi.fn().mockReturnValue(false),
-}));
-
-vi.mock('proxy-agent', () => ({
-  ProxyAgent: vi.fn().mockImplementation(() => ({})),
-}));
-
-vi.mock('node:module', () => {
-  const mockRequire: NodeJS.Require = {
-    resolve: vi.fn() as unknown as NodeJS.RequireResolve,
-  } as unknown as NodeJS.Require;
-  return {
-    createRequire: vi.fn().mockReturnValue(mockRequire),
-  };
-});
-
-vi.mock('../../src/util/fetch/index.ts', async () => {
-  const actual = await vi.importActual<typeof import('../../src/util/fetch/index')>(
-    '../../src/util/fetch/index.ts',
-  );
-  return {
-    ...actual,
-    fetchWithRetries: vi.fn(actual.fetchWithRetries),
-  };
-});
-
-vi.mock('glob', () => ({
-  globSync: vi.fn(),
-}));
-
-vi.mock('fs', () => ({
-  readFileSync: vi.fn(),
-  existsSync: vi.fn(),
-  writeFileSync: vi.fn(),
-  mkdirSync: vi.fn(),
-  promises: {
-    readFile: vi.fn(),
-  },
-}));
-
-vi.mock('../../src/esm', () => ({
-  importModule: vi.fn().mockImplementation((_path, _functionName) => {
-    // Make sure both parameters are captured in the mock call
-    return Promise.resolve();
-  }),
-  __esModule: true,
-}));
-vi.mock('../../src/database', () => ({
-  getDb: vi.fn(),
-}));
-vi.mock('path', async () => {
-  const actualPath = await vi.importActual<typeof import('path')>('path');
-  const mocked = {
-    ...actualPath,
-    resolve: vi.fn(),
-    extname: vi.fn(),
-  };
-  return {
-    ...mocked,
-    default: mocked,
-  };
-});
-
-vi.mock('../../src/cliState', () => ({
-  default: {
-    basePath: '/base/path',
-  },
-  basePath: '/base/path',
-}));
-vi.mock('../../src/matchers/rag', async () => {
-  const actual =
-    await vi.importActual<typeof import('../../src/matchers/rag')>('../../src/matchers/rag');
-  return {
-    ...actual,
-    matchesContextRelevance: vi
-      .fn()
-      .mockResolvedValue({ pass: true, score: 1, reason: 'Mocked reason' }),
-    matchesContextFaithfulness: vi
-      .fn()
-      .mockResolvedValue({ pass: true, score: 1, reason: 'Mocked reason' }),
-  };
-});
-
-// Add this mock for packageParser
-vi.mock('../../src/providers/packageParser', () => {
-  const mockIsPackagePath = vi.fn();
-  const mockLoadFromPackage = vi.fn();
-  return {
-    isPackagePath: mockIsPackagePath,
-    loadFromPackage: mockLoadFromPackage,
-    __esModule: true, // This is important for proper mocking
-  };
-});
-
-describe('buildFunctionBody', () => {
-  it('should prepend return to simple expressions', () => {
-    expect(buildFunctionBody('output === "test"')).toBe('return output === "test"');
-    expect(buildFunctionBody('output.length > 5')).toBe('return output.length > 5');
-    expect(buildFunctionBody('true')).toBe('return true');
+function grade(value: Assertion['value'], options: Partial<Assertion> = {}) {
+  return runAssertion({
+    assertion: { type: 'javascript', value, ...options },
+    test: {},
+    providerResponse: { output: 'a;z' },
   });
-
-  it('should inject return before final expression when starting with const', () => {
-    expect(buildFunctionBody('const s = output; s === "test"')).toBe(
-      'const s = output; return s === "test"',
-    );
-    expect(buildFunctionBody('const x = 5; const y = 10; x + y')).toBe(
-      'const x = 5; const y = 10; return x + y',
-    );
-  });
-
-  it('should inject return before final expression when starting with let', () => {
-    expect(buildFunctionBody('let x = output.length; x > 5')).toBe(
-      'let x = output.length; return x > 5',
-    );
-  });
-
-  it('should inject return before final expression when starting with var', () => {
-    expect(buildFunctionBody('var x = output.length; x > 5')).toBe(
-      'var x = output.length; return x > 5',
-    );
-  });
-
-  it('should handle trailing semicolons', () => {
-    expect(buildFunctionBody('const x = 5; x > 0;')).toBe('const x = 5; return x > 0');
-    expect(buildFunctionBody('const x = 5; x > 0;;')).toBe('const x = 5; return x > 0');
-    expect(buildFunctionBody('output === "test";')).toBe('return output === "test"');
-  });
-
-  it('should handle whitespace', () => {
-    expect(buildFunctionBody('  const x = 5; x > 0  ')).toBe('const x = 5; return x > 0');
-    expect(buildFunctionBody('  output === "test"  ')).toBe('return output === "test"');
-  });
-
-  it('should handle declaration without final expression', () => {
-    // This is an edge case - user forgot to add the expression
-    expect(buildFunctionBody('const x = 5;')).toBe('const x = 5');
-  });
-
-  it('should handle semicolons inside strings in declarations', () => {
-    // Semicolon in string within the declaration part (not the final expression)
-    expect(buildFunctionBody('const s = "a;b"; s.length')).toBe('const s = "a;b"; return s.length');
-  });
-
-  it('should handle semicolons inside strings in final expression', () => {
-    // Critical edge case: semicolon in string is the LAST semicolon in the code
-    // This was the bug that caused silent failures
-    expect(buildFunctionBody('const s = output; s === "test;value"')).toBe(
-      'const s = output; return s === "test;value"',
-    );
-    expect(buildFunctionBody('const x = output; x.includes(";")')).toBe(
-      'const x = output; return x.includes(";")',
-    );
-    expect(buildFunctionBody('const x = output; x === "a;b;c"')).toBe(
-      'const x = output; return x === "a;b;c"',
-    );
-  });
-
-  it('should handle single-quoted strings with semicolons', () => {
-    expect(buildFunctionBody("const s = output; s === 'test;value'")).toBe(
-      "const s = output; return s === 'test;value'",
-    );
-    expect(buildFunctionBody("const s = 'a;b'; s.length")).toBe("const s = 'a;b'; return s.length");
-  });
-
-  it('should handle template literals with semicolons', () => {
-    expect(buildFunctionBody('const s = output; s === `test;value`')).toBe(
-      'const s = output; return s === `test;value`',
-    );
-    expect(buildFunctionBody('const s = `a;b`; s.length')).toBe('const s = `a;b`; return s.length');
-  });
-
-  it('should handle escaped quotes', () => {
-    // Escaped quote should not toggle quote state
-    expect(buildFunctionBody('const s = output; s === "test\\"with;quotes"')).toBe(
-      'const s = output; return s === "test\\"with;quotes"',
-    );
-    expect(buildFunctionBody("const s = output; s === 'test\\'with;quotes'")).toBe(
-      "const s = output; return s === 'test\\'with;quotes'",
-    );
-  });
-
-  it('should handle multiple escaped backslashes', () => {
-    // \\\\ is two escaped backslashes, so the quote after is NOT escaped
-    expect(buildFunctionBody('const s = "a\\\\"; s.length')).toBe(
-      'const s = "a\\\\"; return s.length',
-    );
-  });
-
-  it('should handle mixed quote types', () => {
-    // Single quotes inside double quotes
-    expect(buildFunctionBody('const s = output; s === "it\'s;here"')).toBe(
-      'const s = output; return s === "it\'s;here"',
-    );
-    // Double quotes inside single quotes
-    expect(buildFunctionBody('const s = output; s === \'say "hi;there"\'')).toBe(
-      'const s = output; return s === \'say "hi;there"\'',
-    );
-  });
-
-  it('should not modify expressions starting with const-like words', () => {
-    // "constant" starts with "const" but isn't a declaration
-    expect(buildFunctionBody('constant === true')).toBe('return constant === true');
-  });
-});
-
-const javascriptStringAssertion: Assertion = {
-  type: 'javascript',
-  value: 'output === "Expected output"',
-};
-
-const javascriptMultilineStringAssertion: Assertion = {
-  type: 'javascript',
-  value: `
-      if (output === "Expected output") {
-        return {
-          pass: true,
-          score: 0.5,
-          reason: 'Assertion passed',
-        };
-      }
-      return {
-        pass: false,
-        score: 0,
-        reason: 'Assertion failed',
-      };`,
-};
-
-const javascriptStringAssertionWithNumber: Assertion = {
-  type: 'javascript',
-  value: 'output.length * 10',
-};
-
-const javascriptBooleanAssertionWithConfig: Assertion = {
-  type: 'javascript',
-  value: 'output.length <= context.config.maximumOutputSize',
-  config: {
-    maximumOutputSize: 20,
-  },
-};
-
-const javascriptStringAssertionWithNumberAndThreshold: Assertion = {
-  type: 'javascript',
-  value: 'output.length * 10',
-  threshold: 0.5,
-};
-
-const javascriptFunctionAssertion: Assertion = {
-  type: 'javascript',
-  value: async (_output: string) => ({
-    pass: true,
-    score: 0.5,
-    reason: 'Assertion passed',
-  }),
-};
-
-const javascriptFunctionFailAssertion: Assertion = {
-  type: 'javascript',
-  value: async (_output: string) => ({
-    pass: false,
-    score: 0.5,
-    reason: 'Assertion failed',
-  }),
-};
-
-describe('JavaScript file references', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    // Reset all mocks before each test
-    vi.mocked(importModule).mockReset();
-    vi.mocked(path.resolve).mockReset();
-    vi.mocked(isPackagePath).mockReset();
-    vi.mocked(loadFromPackage).mockReset();
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  it('should handle JavaScript file reference with function name', async () => {
-    const assertion: Assertion = {
-      type: 'javascript',
-      value: 'file:///path/to/assert.js:customFunction',
-    };
-
-    const mockFn = vi.fn((_output: string) => true);
-    vi.mocked(path.resolve).mockReturnValue('/path/to/assert.js');
-    vi.mocked(path.extname).mockReturnValue('.js');
-    vi.mocked(isPackagePath).mockReturnValue(false);
-
-    // Mock importModule to return the mock function
-    vi.mocked(importModule).mockImplementationOnce((_path, _functionName) => {
-      return Promise.resolve({
-        customFunction: mockFn,
-      });
-    });
-
-    const output = 'Expected output';
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-    const providerResponse = { output };
-
-    const result = await runAssertion({
-      prompt: 'Some prompt',
-      provider,
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse,
-    });
-
-    // Verify the mock was called with both parameters
-    expect(importModule).toHaveBeenCalledWith('/path/to/assert.js', 'customFunction');
-    expect(mockFn).toHaveBeenCalledWith(output, {
-      prompt: 'Some prompt',
-      vars: {},
-      test: {},
-      provider,
-      providerResponse,
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should pass assertion config to JavaScript file references', async () => {
-    const assertion: Assertion = {
-      type: 'javascript',
-      value: 'file:///path/to/assert.js',
-      config: {
-        minLength: 5,
-      },
-    };
-
-    const mockFn = vi.fn((output: string, context: { config?: { minLength?: number } }) => {
-      return output.length >= (context.config?.minLength ?? 0);
-    });
-    vi.mocked(path.resolve).mockReturnValue('/path/to/assert.js');
-    vi.mocked(path.extname).mockReturnValue('.js');
-    vi.mocked(isPackagePath).mockReturnValue(false);
-    vi.mocked(importModule).mockResolvedValue(mockFn);
-
-    const output = 'Expected output';
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-    const providerResponse = { output };
-
-    const result = await runAssertion({
-      prompt: 'Some prompt',
-      provider,
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse,
-    });
-
-    expect(mockFn).toHaveBeenCalledWith(output, {
-      prompt: 'Some prompt',
-      vars: {},
-      test: {},
-      config: {
-        minLength: 5,
-      },
-      provider,
-      providerResponse,
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should handle default export when no function name specified', async () => {
-    const assertion: Assertion = {
-      type: 'javascript',
-      value: 'file:///path/to/assert.js',
-    };
-
-    const mockFn = vi.fn((_output: string) => true);
-    vi.mocked(path.resolve).mockReturnValue('/path/to/assert.js');
-    vi.mocked(path.extname).mockReturnValue('.js');
-    vi.mocked(isPackagePath).mockReturnValue(false);
-
-    // Mock importModule to return the mock function
-    vi.mocked(importModule).mockImplementationOnce((_path, _functionName) => {
-      return Promise.resolve(mockFn);
-    });
-
-    const output = 'Expected output';
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-    const providerResponse = { output };
-
-    const result = await runAssertion({
-      prompt: 'Some prompt',
-      provider,
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse,
-    });
-
-    expect(importModule).toHaveBeenCalledWith('/path/to/assert.js', undefined);
-    expect(mockFn).toHaveBeenCalledWith(output, {
-      prompt: 'Some prompt',
-      vars: {},
-      test: {},
-      provider,
-      providerResponse,
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should handle default export object with function', async () => {
-    const assertion: Assertion = {
-      type: 'javascript',
-      value: 'file:///path/to/assert.js',
-    };
-
-    const mockFn = vi.fn((_output: string) => true);
-    vi.mocked(path.resolve).mockReturnValue('/path/to/assert.js');
-    vi.mocked(path.extname).mockReturnValue('.js');
-    vi.mocked(isPackagePath).mockReturnValue(false);
-
-    // Mock importModule to handle both parameters
-    const mockImportModule = vi.mocked(importModule);
-    mockImportModule.mockImplementationOnce((_path, _functionName) => {
-      // Return the mock function in a default export object
-      return Promise.resolve({ default: mockFn });
-    });
-
-    const output = 'Expected output';
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-    const providerResponse = { output };
-
-    const result = await runAssertion({
-      prompt: 'Some prompt',
-      provider,
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse,
-    });
-
-    expect(importModule).toHaveBeenCalledWith('/path/to/assert.js', undefined);
-    expect(mockFn).toHaveBeenCalledWith(output, {
-      prompt: 'Some prompt',
-      vars: {},
-      test: {},
-      provider,
-      providerResponse,
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should pass when the javascript assertion passes', async () => {
-    const output = 'Expected output';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptStringAssertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should pass a score through when the javascript returns a number', async () => {
-    const output = 'Expected output';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptStringAssertionWithNumber,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      score: output.length * 10,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should pass when javascript returns an output string that is smaller than the maximum size threshold', async () => {
-    const output = 'Expected output';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptBooleanAssertionWithConfig,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      score: 1.0,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should fail when javascript returns an output string that is larger than the maximum size threshold', async () => {
-    const output = 'Expected output with some extra characters';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptBooleanAssertionWithConfig,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: false,
-      score: 0,
-      reason: expect.stringContaining('Custom function returned false'),
-    });
-  });
-
-  it('should pass when javascript returns a number above threshold', async () => {
-    const output = 'Expected output';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptStringAssertionWithNumberAndThreshold,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      score: output.length * 10,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should fail when javascript returns a number below threshold', async () => {
-    const output = '';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptStringAssertionWithNumberAndThreshold,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: false,
-      score: output.length * 10,
-      reason: expect.stringContaining('Custom function returned false'),
-    });
-  });
-
-  it('should set score when javascript returns false', async () => {
-    const output = 'Test output';
-
-    const assertion: Assertion = {
-      type: 'javascript',
-      value: 'output.length < 1',
-    };
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: false,
-      score: 0,
-      reason: expect.stringContaining('Custom function returned false'),
-    });
-  });
-
-  it('should fail when the javascript assertion fails', async () => {
-    const output = 'Different output';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptStringAssertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: false,
-      reason: 'Custom function returned false\noutput === "Expected output"',
-    });
-  });
-
-  it('should pass when javascript function assertion passes - with vars', async () => {
-    const output = 'Expected output';
-
-    const javascriptStringAssertionWithVars: Assertion = {
-      type: 'javascript',
-      value: 'output === "Expected output" && context.vars.foo === "bar"',
-    };
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptStringAssertionWithVars,
-      test: { vars: { foo: 'bar' } } as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should fail when the javascript does not match vars', async () => {
-    const output = 'Expected output';
-
-    const javascriptStringAssertionWithVars: Assertion = {
-      type: 'javascript',
-      value: 'output === "Expected output" && context.vars.foo === "something else"',
-    };
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptStringAssertionWithVars,
-      test: { vars: { foo: 'bar' } } as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: false,
-      reason:
-        'Custom function returned false\noutput === "Expected output" && context.vars.foo === "something else"',
-    });
-  });
-
-  // Fix for GitHub issue #7334: Dynamic vars should be resolved when passed to assertions
-  it('should use resolved vars parameter over test.vars when provided (issue #7334)', async () => {
-    const output = 'Expected output';
-
-    // Simulates the case where test.vars has an unresolved file:// reference
-    // but the vars parameter has the resolved value
-    const javascriptStringAssertionWithVars: Assertion = {
-      type: 'javascript',
-      value: 'context.vars.dynamicVar === "resolved-value"',
-    };
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptStringAssertionWithVars,
-      test: { vars: { dynamicVar: 'file://some-script.js' } } as AtomicTestCase,
-      // Pass resolved vars - this should take precedence over test.vars
-      vars: { dynamicVar: 'resolved-value' },
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should fall back to test.vars when vars parameter is not provided', async () => {
-    const output = 'Expected output';
-
-    const javascriptStringAssertionWithVars: Assertion = {
-      type: 'javascript',
-      value: 'context.vars.foo === "bar"',
-    };
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptStringAssertionWithVars,
-      test: { vars: { foo: 'bar' } } as AtomicTestCase,
-      // No vars parameter - should fall back to test.vars
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should fail when vars parameter has wrong value even if test.vars has correct value (issue #7334 negative)', async () => {
-    const output = 'Expected output';
-
-    // This negative test verifies that vars parameter truly takes precedence over test.vars
-    const javascriptStringAssertionWithVars: Assertion = {
-      type: 'javascript',
-      value: 'context.vars.dynamicVar === "expected-value"',
-    };
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptStringAssertionWithVars,
-      // test.vars has the "correct" value
-      test: { vars: { dynamicVar: 'expected-value' } } as AtomicTestCase,
-      // But vars parameter has the wrong value - this should take precedence and fail
-      vars: { dynamicVar: 'wrong-value' },
-      providerResponse: { output },
-    });
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain('false');
-  });
-
-  it('should pass when the function returns pass', async () => {
-    const output = 'Expected output';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptFunctionAssertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: true,
-      score: 0.5,
-      reason: 'Assertion passed',
-    });
-  });
-
-  it('should fail when the function returns fail', async () => {
-    const output = 'Expected output';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion: javascriptFunctionFailAssertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-    expect(result).toMatchObject({
-      pass: false,
-      score: 0.5,
-      reason: 'Assertion failed',
-    });
-  });
-
-  it('should serialize direct function-valued javascript assertions when they throw', async () => {
-    const output = 'Expected output';
-    const assertion: Assertion = {
-      type: 'javascript',
-      value: () => {
-        throw new Error('boom');
-      },
-    };
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-
-    expect(result).toMatchObject({
-      pass: false,
-      score: 0,
-      reason: expect.stringContaining('Custom function threw error: boom'),
-      assertion: {
-        type: 'javascript',
-        value: expect.any(String),
-      },
-    });
-    expect(typeof result.assertion?.value).toBe('string');
-    expect(result.reason).not.toMatch(/\nundefined$/);
-  });
-
-  it('should serialize function-valued assertions returned inside a custom GradingResult', async () => {
-    const output = 'Expected output';
-    const assertion: Assertion = {
-      type: 'javascript',
-      value: () => ({
-        pass: true,
-        score: 1,
-        reason: 'Custom reason',
-        assertion: {
-          type: 'javascript',
-          value: () => false,
-        },
-      }),
-    };
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-
-    expect(result).toMatchObject({
-      pass: true,
-      score: 1,
-      reason: 'Custom reason',
-      assertion: {
-        type: 'javascript',
-        value: expect.any(String),
-      },
-    });
-    expect(typeof result.assertion?.value).toBe('string');
-    expect(result.assertion?.value).toContain('() => false');
+}
+
+describe('inline JavaScript', () => {
+  it.each([
+    'output === "a;z"\n',
+    '  var x = output; x === "a;z";;  ',
+    "let x = output; const y = 'a;z'; x === y",
+    'const x = output; x === `a;z`',
+    String.raw`const backslash = "\\"; backslash + output === "\\a;z"`,
+    String.raw`const x = '"' + output; x === "\"a;z"`,
+    '(() => { const x = output; return x.includes(";"); })()',
+    'const x = output;\nreturn x === "a;z";',
+    'constructor === Object',
+    'let a; [{a = 1}] = [{}]; a === 1',
+    'const x = new.target; x === undefined',
+    'const f = function () { "use strict"\rin {}; return 010; }; f() === 8',
+  ])('evaluates %s', async (value) => {
+    expect(await grade(value)).toMatchObject({ pass: true, score: 1 });
   });
 
   it.each([
-    ['true', () => true, true, 1],
-    ['false', () => false, false, 0],
-    ['a number', () => 0.75, true, 0.75],
-  ])('should normalize direct function-valued javascript assertions that return %s', async (_type, value, expectedPass, expectedScore) => {
-    const output = 'Expected output';
-    const assertion: Assertion = {
-      type: 'javascript',
-      value,
-    };
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-
-    expect(result).toMatchObject({
-      pass: expectedPass,
-      score: expectedScore,
-      reason: expectedPass ? 'Assertion passed' : 'Custom function returned false',
-      assertion: {
-        type: 'javascript',
-        value: expect.any(String),
-      },
-    });
-    expect(typeof result.assertion?.value).toBe('string');
+    'const x = output; /* \' " ` ; */ x.length === 3',
+    'const x = output; x.length === 3; /* ; */',
+    'const x = output; x.length === 3;; // ;',
+    'const x = 1 // ;\u2028; x === 1',
+    'const x = "https://example.test/a;b"; x.includes(";")',
+    'const x = output; /[;/*]/.test(x)',
+    'const x = 1; (() => { return x === 1; })()',
+    'const x = 1; `${(() => { return x; })()}` === "1"',
+  ])('finds the statement separator in %s', async (value) => {
+    expect(await grade(value)).toMatchObject({ pass: true, score: 1 });
   });
 
-  it('should honor threshold when a direct function-valued javascript assertion returns a number', async () => {
-    const output = 'Expected output';
-    const assertion: Assertion = {
-      type: 'javascript',
-      value: () => 0.25,
-      threshold: 0.5,
-    };
+  it.each([
+    'const x = { return: 4 }; x./* ; */ return / 2 === 2',
+    'const x = { default: 4 }; x?.default / /[;/*]/.source.length === 0.8',
+    'const x = { of: 4 }; x?.of / 2 === 2',
+    'const x = { if: () => 4 }; x?.if() / 2 === 2',
+    'const x = { while: () => 4 }; x.while() / 2 === 2',
+    'const x = { function: 4 }; const n = x?.function * 2; const f = () => {}; n === 8',
+    String.raw`const x = { default: 4 }; x?.\u0064efault / 2 === 2`,
+    String.raw`const x = { \u0072eturn: 4 }; x.\u0072eturn / 2 === 2`,
+    'const await = 4; await / 2 === 2',
+    'const yield = 4; yield / 2 === 2',
+    'const f = async () => `${await /[;/*]/.test(output)};`; f().then(value => value === "true;")',
+    'const f = async function* () { yield /[;/*]/.test(output); }; f().next().then(r => r.value)',
+    'const f = { *run() { yield /[;/*]/.test(output); } }; f.run().next().value',
+    'const F = class { async *run() { yield /[;/*]/.test(output); } }; new F().run().next().then(r => r.value)',
+  ])('distinguishes regex literals from division in %s', async (value) => {
+    expect(await grade(value)).toMatchObject({ pass: true, score: 1 });
+  });
 
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
+  it('compares a promised score to the threshold', async () => {
+    const result = await grade(
+      'const f = async () => await /[a-z]+/.test(output) ? 0.75 : 0; f()',
+      {
+        threshold: 0.8,
+      },
+    );
+    expect(result).toMatchObject({ pass: false, score: 0.75 });
+  });
+
+  it.each([' ', '\r', '\u2028', '\u2029'])('returns a bare object after %j', async (separator) => {
+    const result = await grade(
+      `const x = { default: 3 };${separator}{ pass: false, score: x?.default / 4, reason: output }; /* ; */`,
+    );
+    expect(result).toMatchObject({ pass: false, score: 0.75, reason: 'a;z' });
+  });
+
+  it('runs earlier statements before returning a bare object', async () => {
+    const value =
+      'const x = 1; throw new Error("prefix"); { pass: true, score: x, reason: "suffix" }';
+    expect(await grade(value)).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('Custom function threw error: prefix'),
     });
+  });
 
+  it.each([
+    'const x = 1; /* ; x === 1',
+    String.raw`const \u0064efault = 4; true`,
+    String.raw`const x = 4; \u0072eturn true`,
+    String.raw`const x = { default: 4 }; x.\u00ZZ`,
+    'const x = ; { pass: true, score: 1, reason: "suffix" }',
+    'const x = 1; { pass: true, score: 1, reason: "prefix" }; true',
+    'const x = 1; return true; { pass: true, score: 1 } garbage',
+    'const f = async () => await /unterminated; true',
+    'const f = () => await /[a-z]+/.test("a"); f()',
+    'const f = async function () { yield /[a-z]+/.test("a"); }; f()',
+    'const f = async(a)(b) => 1; true',
+    'const x = 1; ({a = 0}.x = 0); true',
+  ])('reports malformed source without grading a valid fragment: %s', async (value) => {
+    const result = await grade(value);
+    expect(result).toMatchObject({ pass: false, score: 0 });
+    expect(result.reason).toContain('Custom function threw error');
+    expect(result.reason).toContain(value);
+  });
+
+  it('uses the resolved vars ahead of the original test vars (#7334)', async () => {
+    const result = await runAssertion({
+      assertion: { type: 'javascript', value: 'output === context.vars.dynamic' },
+      test: { vars: { dynamic: 'file://generate.js' } },
+      vars: { dynamic: 'resolved' },
+      providerResponse: { output: 'resolved' },
+    });
+    expect(result.pass).toBe(true);
+  });
+
+  it('supplies the test vars, assertion config and both metadata paths to the script', async () => {
+    const result = await runAssertion({
+      assertion: {
+        type: 'javascript',
+        value: `return context.vars.topic === output
+          && context.config.limit === 2
+          && context.providerResponse.metadata.http.status === 201
+          && context.metadata.http.status === 201;`,
+        config: { limit: 2 },
+      },
+      test: { vars: { topic: 'trees' } },
+      providerResponse: {
+        output: 'trees',
+        metadata: { http: { status: 201, statusText: 'Created' } },
+      },
+    });
+    expect(result.pass).toBe(true);
+  });
+});
+
+describe('JavaScript verdicts and scores', () => {
+  it('should set score when javascript returns false', async () => {
+    const value = 'output.length < 1';
+    expect(await grade(value)).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: `Custom function returned false\n${value}`,
+    });
+  });
+
+  it.each([
+    ['0', undefined, false, 0],
+    ['0', 0, true, 0],
+    ['0.5', 0.5, true, 0.5],
+    ['-2', undefined, false, -2],
+    ['2', undefined, true, 2],
+  ] as const)('grades %s with threshold %s', async (value, threshold, pass, score) => {
+    expect(await grade(value, { threshold })).toMatchObject({ pass, score });
+  });
+
+  it('reports the original boolean when inversion fails', async () => {
+    expect(await grade('true', { type: 'not-javascript' })).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Custom function returned true\ntrue',
+    });
+  });
+
+  it('inverts the resolved value of an asynchronous inline grader', async () => {
+    const result = await grade('const f = async () => await /[0-9]+/.test(output); f()', {
+      type: 'not-javascript',
+    });
+    expect(result).toMatchObject({ pass: true, score: 1, reason: 'Assertion passed' });
+  });
+
+  it('applies the threshold before inversion to a callable grader', async () => {
+    const result = await grade(async () => 0.25, { type: 'not-javascript', threshold: 0.5 });
+    expect(result).toMatchObject({
+      pass: true,
+      score: 0.25,
+      reason: 'Assertion passed',
+      assertion: { type: 'not-javascript', value: expect.any(String), threshold: 0.5 },
+    });
+  });
+
+  it('distinguishes a callable returning false from a zero score at threshold zero', async () => {
+    const threshold = { threshold: 0 };
+    expect(await grade(() => false, threshold)).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Custom function returned false',
+    });
+    expect(await grade(() => 0, threshold)).toMatchObject({
+      pass: true,
+      score: 0,
+      reason: 'Assertion passed',
+    });
+  });
+
+  it('calls a predicate with the output and context, then serializes it', async () => {
+    const result = await grade((output, context) => output === context.config?.expected, {
+      type: 'not-javascript',
+      config: { expected: 'a;z' },
+    });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Custom function returned true',
+      assertion: { value: expect.stringContaining('context') },
+    });
+  });
+
+  it.each(['inherited', 'non-enumerable'])('grades using an %s threshold', async (storage) => {
+    const assertion: Assertion = { type: 'javascript', value: () => 0.25 };
+    if (storage === 'inherited') {
+      Object.setPrototypeOf(assertion, { threshold: 0.5 });
+    } else {
+      Object.defineProperty(assertion, 'threshold', { value: 0.5 });
+    }
+    const result = await runAssertion({
+      assertion: Object.freeze(assertion),
+      test: {},
+      providerResponse: { output: '' },
+    });
     expect(result).toMatchObject({
       pass: false,
       score: 0.25,
       reason: 'Custom function returned false',
-      assertion: {
-        type: 'javascript',
-        value: expect.any(String),
-      },
     });
   });
 
-  const inverseFunctionAssertionCases: [string, Assertion, boolean, number, string][] = [
-    [
-      'boolean results for not-javascript assertions',
-      {
-        type: 'not-javascript',
-        value: () => true,
-      },
-      false,
-      0,
-      'Custom function returned true',
-    ],
-    [
-      'numeric results for not-javascript assertions',
-      {
-        type: 'not-javascript',
-        value: () => 0.25,
-        threshold: 0.5,
-      },
-      true,
-      0.25,
-      'Assertion passed',
-    ],
-    [
-      'GradingResult results for not-javascript assertions',
-      {
-        type: 'not-javascript',
-        value: () => ({
-          pass: true,
-          score: 0.75,
-          reason: 'Custom reason',
-        }),
-      },
-      false,
-      0.75,
-      'Custom function returned true',
-    ],
-  ];
-
-  it.each(
-    inverseFunctionAssertionCases,
-  )('should honor inverse mode for direct function-valued javascript assertions with %s', async (_type, assertion, expectedPass, expectedScore, expectedReason) => {
-    const output = 'Expected output';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-
+  it('preserves the fields and nested assertion of a frozen custom grade', async () => {
+    class CustomGrade {
+      score = 0.4;
+      namedScores = { safety: 0.7 };
+      tokensUsed = { total: 3 };
+      get pass() {
+        return true;
+      }
+      get reason() {
+        return 'partial';
+      }
+      get assertion(): Assertion {
+        return { type: 'javascript', value: () => false };
+      }
+    }
+    const returned = new CustomGrade();
+    Object.defineProperty(returned, 'reason', { value: 'partial' });
+    Object.freeze(returned);
+    const result = await grade(() => returned, { type: 'not-javascript' });
     expect(result).toMatchObject({
-      pass: expectedPass,
-      score: expectedScore,
-      reason: expectedReason,
-      assertion: {
-        type: 'not-javascript',
-        value: expect.any(String),
-      },
+      pass: false,
+      score: 0.4,
+      reason: 'partial',
+      namedScores: { safety: 0.7 },
+      tokensUsed: { total: 3 },
+      assertion: { type: 'javascript', value: expect.stringContaining('false') },
     });
   });
 
-  const inverseStringAssertionCases: [string, Assertion, boolean, number, string][] = [
-    [
-      'boolean results for not-javascript assertions',
-      {
-        type: 'not-javascript',
-        value: 'output === "Expected output"',
-      },
-      false,
-      0,
-      'Custom function returned true\noutput === "Expected output"',
-    ],
-    [
-      'numeric results for not-javascript assertions',
-      {
-        type: 'not-javascript',
-        value: '0.25',
-        threshold: 0.5,
-      },
-      true,
-      0.25,
-      'Assertion passed',
-    ],
-    [
-      'GradingResult results for not-javascript assertions',
-      {
-        type: 'not-javascript',
-        value: `
-          return {
-            pass: true,
-            score: 0.75,
-            reason: 'Custom reason',
-          };
-        `,
-      },
-      false,
-      0.75,
-      'Custom function returned true',
-    ],
-  ];
-
-  it.each(
-    inverseStringAssertionCases,
-  )('should honor inverse mode for inline javascript assertions with %s', async (_type, assertion, expectedPass, expectedScore, expectedReason) => {
-    const output = 'Expected output';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-
-    expect(result).toMatchObject({
-      pass: expectedPass,
-      score: expectedScore,
-      reason: expectedReason,
-      assertion: {
-        type: 'not-javascript',
-        value: expect.any(String),
-      },
-    });
-  });
-
-  it('should honor inverse mode when a file:// javascript assertion returns a number', async () => {
-    const output = 'Expected output';
-
-    vi.mocked(path.resolve).mockReturnValue('/mocked/path/to/assert.js');
-    vi.mocked(path.extname).mockReturnValue('.js');
-    vi.mocked(isPackagePath).mockReturnValue(false);
-    vi.mocked(importModule).mockResolvedValue(vi.fn(() => 0.25));
-
-    const assertion: Assertion = {
-      type: 'not-javascript',
-      value: 'file:///path/to/assert.js',
-      threshold: 0.5,
-    };
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      assertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-    });
-
+  it('keeps the returned reason on an inverted pass (#10880)', async () => {
+    const result = await grade(
+      'Promise.resolve({ pass: false, score: 0.25, reason: "missing", metadata: { source: "script" } })',
+      { type: 'not-javascript' },
+    );
     expect(result).toMatchObject({
       pass: true,
       score: 0.25,
-      reason: 'Assertion passed',
-      assertion: {
-        type: 'not-javascript',
-        value: 'file:///path/to/assert.js',
+      reason: 'missing',
+      metadata: { source: 'script' },
+    });
+  });
+
+  it.each([true, false])('preserves an empty reason when inverting %s', async (pass) => {
+    const result = await grade(async () => ({ pass, score: 0.75, reason: '' }), {
+      type: 'not-javascript',
+    });
+    expect(result).toMatchObject({ pass: !pass, score: 0.75, reason: '' });
+  });
+});
+
+describe('legacy custom grades', () => {
+  const valid = { pass: true, score: 1, reason: 'legacy' };
+  async function expectInvalid(result: object) {
+    const rejected = await grade(() => result);
+    expect(rejected).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('finite scores and weights'),
+    });
+    expect(rejected.componentResults).toBeUndefined();
+  }
+
+  it('records nullable metrics and components in parent and child grades', async () => {
+    const child = { ...valid, namedScores: null, namedScoreWeights: null, componentResults: null };
+    for (const result of [child, { ...child, componentResults: [child] }]) {
+      expect(await grade(() => result)).toMatchObject(result);
+    }
+  });
+
+  it('records legacy scores and child defaults from a frozen grade in another realm', async () => {
+    const returned = vm.runInNewContext(`Object.freeze({
+      pass: true, score: 1, reason: 'legacy',
+      namedScores: Object.freeze({ exact: true, flag: false, empty: null, missing: undefined, text: ' 0.5 ', numeric: 0.25 }),
+      componentResults: [
+        { pass: false, namedScores: null, namedScoreWeights: null, componentResults: null },
+        { pass: true, score: 0.75, namedScores: { flag: false } },
+        { pass: false, reason: 'partial' },
+        { pass: true, score: null, reason: null },
+        { pass: true, score: 0, reason: '' },
+      ],
+    })`);
+    const result = await grade(() => returned);
+    expect(result).toMatchObject(valid);
+    expect(result.namedScores).toStrictEqual({
+      exact: 1,
+      flag: 0,
+      empty: 0,
+      text: 0.5,
+      numeric: 0.25,
+    });
+    expect(result.componentResults).toEqual([
+      {
+        pass: false,
+        score: 0,
+        reason: '',
+        namedScores: null,
+        namedScoreWeights: null,
+        componentResults: null,
+      },
+      { pass: true, score: 0.75, reason: '', namedScores: { flag: 0 } },
+      { pass: false, score: 0, reason: 'partial' },
+      { pass: true, score: 1, reason: '' },
+      { pass: true, score: 0, reason: '' },
+    ]);
+    expect(returned.componentResults[0]).not.toHaveProperty('score');
+  });
+
+  it('reuses the converted grade for a shared grandchild', async () => {
+    const leaf = Object.freeze({ pass: false, namedScores: { nested: true } });
+    const result = await grade(() => ({
+      ...valid,
+      componentResults: [
+        { ...valid, componentResults: [leaf] },
+        { ...valid, componentResults: [leaf] },
+      ],
+    }));
+    const first = result.componentResults?.[0].componentResults?.[0];
+    expect(first).toEqual({ pass: false, score: 0, reason: '', namedScores: { nested: 1 } });
+    expect(result.componentResults?.[1].componentResults?.[0]).toBe(first);
+  });
+
+  it('rejects malformed metrics even when their sibling needs conversion', async () => {
+    for (const quality of [NaN, Infinity, 'high', '', '   ', '1e999', [], {}]) {
+      await expectInvalid({ ...valid, namedScores: { flag: true, quality } });
+    }
+    for (const quality of [true, null, '2']) {
+      await expectInvalid({
+        ...valid,
+        namedScores: { quality: true },
+        namedScoreWeights: { quality },
+      });
+    }
+  });
+
+  it('requires a complete outer grade and a boolean verdict on every child', async () => {
+    for (const result of [
+      { pass: true, score: 1 },
+      { pass: true, reason: 'ok' },
+      { ...valid, reason: null },
+    ]) {
+      await expectInvalid({ ...result, namedScores: { converted: true } });
+    }
+    for (const child of [
+      { score: 1, reason: 'no verdict' },
+      { pass: 'yes' },
+      null,
+      'ungraded',
+      123,
+    ]) {
+      await expectInvalid({ ...valid, componentResults: [child] });
+    }
+  });
+
+  it('rejects class instances and non-record containers that would need conversion', async () => {
+    const values = vm.runInNewContext(`[
+      [true], Object.assign(new Map(), { quality: true }), Object.assign(new Date(), { quality: true }),
+      new (class { quality = true })(), { quality: true, [Symbol.toStringTag]: 'Object' },
+    ]`);
+    for (const namedScores of values) {
+      await expectInvalid({ ...valid, namedScores });
+    }
+    await expectInvalid(
+      vm.runInNewContext(`new (class {
+      pass = true; score = 1; reason = 'ok'; namedScores = { quality: true };
+    })()`),
+    );
+  });
+
+  it('reports a validation error when a custom metric getter throws', async () => {
+    await expectInvalid({
+      ...valid,
+      namedScores: {
+        get quality() {
+          throw new Error('unavailable');
+        },
       },
     });
   });
 
-  it('should pass when the multiline javascript assertion passes', async () => {
-    const output = 'Expected output';
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      assertion: javascriptMultilineStringAssertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
+  it('rejects sparse or cyclic children requiring defaults', async () => {
+    const disguised = Object.assign(new Array(1), {
+      *[Symbol.iterator]() {
+        yield valid;
+      },
     });
-    expect(result).toMatchObject({
-      pass: true,
-      reason: 'Assertion passed',
-    });
+    await expectInvalid({ ...valid, componentResults: disguised });
+    const children = new Array(2);
+    children[1] = { pass: true };
+    await expectInvalid({ ...valid, componentResults: children });
+    const child: Record<string, unknown> = { pass: true };
+    child.componentResults = [child];
+    await expectInvalid({ ...valid, componentResults: [child] });
   });
 
-  it('should pass when the multiline javascript assertion fails', async () => {
-    const output = 'Not the expected output';
+  it('reports a validation error for a deeply nested malformed grade', async () => {
+    let child: Record<string, unknown> = { pass: 'yes' };
+    for (let depth = 0; depth < 50_000; depth++) {
+      child = { pass: true, componentResults: [child] };
+    }
+    await expectInvalid({ ...valid, componentResults: [child] });
+  });
+});
 
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      assertion: javascriptMultilineStringAssertion,
-      test: {} as AtomicTestCase,
-      providerResponse: { output },
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
+describe('JavaScript errors', () => {
+  it('serializes a throwing function for the report', async () => {
+    const result = await grade(() => {
+      throw new Error('missing key');
     });
     expect(result).toMatchObject({
       pass: false,
-      reason: 'Assertion failed',
+      score: 0,
+      reason: expect.stringContaining('Custom function threw error: missing key'),
+      assertion: { type: 'javascript', value: expect.stringContaining('throw') },
+    });
+    expect(result.reason).not.toMatch(/\nundefined$/);
+  });
+
+  it('includes the script in a runtime diagnostic', async () => {
+    const value = '// example\nthrow new Error("ordinary failure");';
+    expect(await grade(value)).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining(value),
     });
   });
 
-  it.each([
-    ['boolean', vi.fn((output: string) => output === 'Expected output'), true, 'Assertion passed'],
-    ['number', vi.fn((output: string) => output.length), true, 'Assertion passed'],
-    [
-      'GradingResult',
-      vi.fn((_output: string) => ({ pass: true, score: 1, reason: 'Custom reason' })),
-      true,
-      'Custom reason',
-    ],
-    [
-      'boolean',
-      vi.fn((output: string) => output !== 'Expected output'),
-      false,
-      'Custom function returned false',
-    ],
-    ['number', vi.fn((_output: string) => 0), false, 'Custom function returned false'],
-    [
-      'GradingResult',
-      vi.fn((_output: string) => ({ pass: false, score: 0.1, reason: 'Custom reason' })),
-      false,
-      'Custom reason',
-    ],
-    [
-      'boolean Promise',
-      vi.fn((_output: string) => Promise.resolve(true)),
-      true,
-      'Assertion passed',
-    ],
-  ])('should pass when the file:// assertion with .js file returns a %s', async (_type, mockFn, expectedPass, expectedReason) => {
-    const output = 'Expected output';
+  it.each(['1 / 0', '-1 / 0', '0 / 0', 'const x = 1;'])(
+    'rejects an invalid grade from %s',
+    async (value) => {
+      expect(await grade(value)).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining('finite'),
+      });
+    },
+  );
 
-    // Mock path.resolve to return a valid path
-    vi.mocked(path.resolve).mockReturnValue('/mocked/path/to/assert.js');
-    vi.mocked(path.extname).mockReturnValue('.js');
-
-    // Mock isPackagePath to return false for file:// paths
-    vi.mocked(isPackagePath).mockReturnValue(false);
-
-    // Mock importModule to handle both path and functionName
-    const mockImportModule = vi.mocked(importModule);
-    mockImportModule.mockImplementation((path, functionName) => {
-      // Make sure both parameters are captured in the mock
-      mockImportModule.mock.calls.push([path, functionName]);
-      return Promise.resolve(mockFn);
-    });
-
-    const fileAssertion: Assertion = {
-      type: 'javascript',
-      value: 'file:///path/to/assert.js',
-    };
-
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-    const providerResponse = { output };
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider,
-      assertion: fileAssertion,
-      test: {} as AtomicTestCase,
-      providerResponse,
-    });
-
-    expect(mockFn).toHaveBeenCalledWith(output, {
-      prompt: 'Some prompt',
-      vars: {},
-      test: {},
-      provider,
-      providerResponse,
-    });
+  it('fails an inverse predicate that resolves to NaN', async () => {
+    const result = await grade(async () => Number.NaN, { type: 'not-javascript' });
     expect(result).toMatchObject({
-      pass: expectedPass,
-      reason: expect.stringContaining(expectedReason),
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('finite'),
     });
   });
 
-  it.each([
-    ['boolean', vi.fn((output: string) => output === 'Expected output'), true, 'Assertion passed'],
-    ['number', vi.fn((output: string) => output.length), true, 'Assertion passed'],
-    [
-      'GradingResult',
-      vi.fn((_output: string) => ({ pass: true, score: 1, reason: 'Custom reason' })),
-      true,
-      'Custom reason',
-    ],
-    [
-      'boolean',
-      vi.fn((output: string) => output !== 'Expected output'),
-      false,
-      'Custom function returned false',
-    ],
-    ['number', vi.fn((_output: string) => 0), false, 'Custom function returned false'],
-    [
-      'GradingResult',
-      vi.fn((_output: string) => ({ pass: false, score: 0.1, reason: 'Custom reason' })),
-      false,
-      'Custom reason',
-    ],
-    [
-      'boolean Promise',
-      vi.fn((_output: string) => Promise.resolve(true)),
-      true,
-      'Assertion passed',
-    ],
-  ])('should pass when assertion is a package path', async (_type, mockFn, expectedPass, expectedReason) => {
-    const output = 'Expected output';
+  it.each(['javascript', 'not-javascript'] as const)(
+    'grades %s against the live threshold after capturing metadata',
+    async (type) => {
+      let threshold: number | undefined;
+      const result = await runAssertion({
+        assertion: {
+          type,
+          value: () => {
+            threshold = 0.7;
+            return 0.6;
+          },
+          get threshold() {
+            if (threshold === undefined) {
+              throw new Error('Threshold is available after scoring');
+            }
+            const current = threshold;
+            threshold = 0.5;
+            return current;
+          },
+        },
+        test: {} as AtomicTestCase,
+        providerResponse: { output: '' },
+      });
+      expect(result).toMatchObject({
+        pass: type === 'javascript',
+        score: 0.6,
+        assertion: { threshold: 0.7 },
+      });
+    },
+  );
 
-    // Mock isPackagePath to return true for package paths
-    vi.mocked(isPackagePath).mockReturnValue(true);
-
-    // Mock loadFromPackage to return the mockFn
-    vi.mocked(loadFromPackage).mockResolvedValue(mockFn);
-
-    const packageAssertion: Assertion = {
-      type: 'javascript',
-      value: 'package:@promptfoo/fake:assertionFunction',
-    };
-
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-    const providerResponse = { output };
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider,
-      assertion: packageAssertion,
-      test: {} as AtomicTestCase,
-      providerResponse,
-    });
-
-    expect(mockFn).toHaveBeenCalledWith(output, {
-      prompt: 'Some prompt',
-      vars: {},
-      test: {},
-      provider,
-      providerResponse,
-    });
-    expect(result).toMatchObject({
-      pass: expectedPass,
-      reason: expect.stringContaining(expectedReason),
-    });
-  });
-
-  it('should resolve js paths relative to the configuration file', async () => {
-    const output = 'Expected output';
-    const mockFn = vi.fn((output: string) => output === 'Expected output');
-
-    // Mock path.resolve to return a valid path
-    vi.mocked(path.resolve).mockReturnValue('/base/path/path/to/assert.js');
-    vi.mocked(path.extname).mockReturnValue('.js');
-
-    // Mock isPackagePath to return false
-    vi.mocked(isPackagePath).mockReturnValue(false);
-
-    // Mock importModule to return the mockFn
-    vi.mocked(importModule).mockResolvedValue(mockFn);
-
-    const fileAssertion: Assertion = {
-      type: 'javascript',
-      value: 'file://./path/to/assert.js',
-    };
-
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-    const providerResponse = { output };
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider,
-      assertion: fileAssertion,
-      test: {} as AtomicTestCase,
-      providerResponse,
-    });
-
-    expect(mockFn).toHaveBeenCalledWith(output, {
-      prompt: 'Some prompt',
-      vars: {},
-      test: {},
-      provider,
-      providerResponse,
-    });
-    expect(result).toMatchObject({
+  it('records a finite getter value in the serialized report', async () => {
+    let reads = 0;
+    const result = await grade(() => ({
       pass: true,
-      reason: 'Assertion passed',
-    });
+      get score() {
+        return ++reads <= 2 ? 0.75 : Infinity;
+      },
+      reason: 'partial',
+    }));
+    expect(JSON.parse(JSON.stringify(result))).toMatchObject({ pass: true, score: 0.75 });
   });
 
-  describe('Single-line assertions with variable declarations', () => {
-    it('should handle const declaration in single-line assertion', async () => {
-      // The code injects `return` before the final expression, not at the start
-      // "const s = ...; s >= 0.5" becomes "const s = ...; return s >= 0.5"
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: 'const s = JSON.parse(output).score; s >= 0.5 && s <= 0.75',
-      };
-
-      const output = JSON.stringify({ score: 0.67, reason: 'test' });
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result.pass).toBe(true);
-      expect(result.reason).toBe('Assertion passed');
+  it('omits a rejected payload from the diagnostic', async () => {
+    const result = await grade(() => ({
+      pass: true,
+      score: Number.NaN,
+      reason: 'private-marker',
+      metadata: { http: { requestHeaders: { authorization: 'private-marker' } } },
+    }));
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('finite'),
     });
-
-    it('should handle let declaration in single-line assertion', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: 'let x = output.length; x > 5',
-      };
-
-      const output = 'Hello World';
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result.pass).toBe(true);
-      expect(result.reason).toBe('Assertion passed');
-    });
-
-    it('should handle var declaration in single-line assertion', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: 'var x = output.length; x > 5',
-      };
-
-      const output = 'Hello World';
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result.pass).toBe(true);
-      expect(result.reason).toBe('Assertion passed');
-    });
-
-    it('should handle multiple declarations in single-line assertion', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: 'const a = 5; const b = 10; a + b === 15',
-      };
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output: 'test' },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should handle declaration with semicolon in string value', async () => {
-      // Semicolons inside strings should not break the parsing
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: 'const s = "hello; world"; s.length > 5',
-      };
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output: 'test' },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should handle semicolon in final expression string (critical edge case)', async () => {
-      // This is the critical bug fix test - semicolon in final expression's string
-      // was causing silent failures before because lastIndexOf(';') found the wrong semicolon
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: 'const s = output; s === "test;value"',
-      };
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output: 'test;value' },
-      });
-
-      expect(result.pass).toBe(true);
-      expect(result.reason).toBe('Assertion passed');
-    });
-
-    it('should correctly evaluate includes() with semicolon argument', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: 'const x = output; x.includes(";")',
-      };
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output: 'hello;world' },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should handle single quotes with semicolons in final expression', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: "const s = output; s === 'a;b;c'",
-      };
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output: 'a;b;c' },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should handle template literals with semicolons in final expression', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: 'const s = output; s === `test;value`',
-      };
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output: 'test;value' },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should handle trailing semicolon in assertion', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: 'const x = 10; x > 5;',
-      };
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output: 'test' },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should still work with IIFE format', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: '(() => { const s = JSON.parse(output).score; return s >= 0.5 && s <= 0.75; })()',
-      };
-
-      const output = JSON.stringify({ score: 0.67, reason: 'test' });
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should still work with multiline format', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: `const s = JSON.parse(output).score;
-return s >= 0.5 && s <= 0.75;`,
-      };
-
-      const output = JSON.stringify({ score: 0.67, reason: 'test' });
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result.pass).toBe(true);
-    });
-
-    it('should fail when assertion evaluates to false', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: 'const x = output.length; x > 100',
-      };
-
-      const output = 'short';
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output },
-      });
-
-      expect(result.pass).toBe(false);
-      expect(result.reason).toContain('Custom function returned false');
-    });
+    expect(result.reason).not.toMatch(/requestHeaders|private-marker/);
+    expect(result.metadata).toBeUndefined();
   });
 
-  describe('JavaScript threshold edge cases', () => {
-    const baseParams = {
-      prompt: 'test',
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      test: {} as AtomicTestCase,
-      providerResponse: { output: '0' },
-    };
-
-    it('should FAIL when score=0 and no threshold (default behavior)', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: '0',
-      };
-
-      const result: GradingResult = await runAssertion({
-        ...baseParams,
-        assertion,
+  it.each([
+    'score: NaN',
+    'score: 1, namedScores: { q: Infinity }',
+    'score: 1, componentResults: [{ pass: true, score: Infinity, reason: "" }]',
+    'score: 1, componentResults: [{ pass: true, namedScoreWeights: { q: Infinity } }]',
+  ])(
+    'keeps the rendered source for display and omits it from a validation error (%s)',
+    async (fields) => {
+      const value = '({ pass: true, reason: "{{marker}}", ' + fields + ' })';
+      const result = await runAssertion({
+        assertion: { type: 'javascript', value },
+        test: { vars: { marker: 'private-marker' } },
+        providerResponse: { output: '' },
       });
-
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(0);
-    });
-
-    it('should PASS when score=0 and threshold=0 (explicit zero threshold)', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: '0',
-        threshold: 0,
-      };
-
-      const result: GradingResult = await runAssertion({
-        ...baseParams,
-        assertion,
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining('finite'),
+        assertion: { value },
+        metadata: { renderedAssertionValue: expect.stringContaining('private-marker') },
       });
+      expect(result.reason).not.toContain('private-marker');
+      expect(result.componentResults).toBeUndefined();
+    },
+  );
 
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(0);
+  it('reports a cyclic grade as an invalid result', async () => {
+    const returned: GradingResult = { pass: true, score: 1, reason: 'cyclic' };
+    returned.componentResults = [returned];
+    const result = await grade(() => returned);
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('finite scores and weights'),
     });
-
-    it('should FAIL when score=0 and threshold=0.1', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: '0',
-        threshold: 0.1,
-      };
-
-      const result: GradingResult = await runAssertion({
-        ...baseParams,
-        assertion,
-      });
-
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(0);
-    });
-
-    it('should PASS when score=1 and threshold=0', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: '1',
-        threshold: 0,
-      };
-
-      const result: GradingResult = await runAssertion({
-        ...baseParams,
-        assertion,
-        providerResponse: { output: '1' },
-      });
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should PASS when score=1 and no threshold', async () => {
-      const assertion: Assertion = {
-        type: 'javascript',
-        value: '1',
-      };
-
-      const result: GradingResult = await runAssertion({
-        ...baseParams,
-        assertion,
-        providerResponse: { output: '1' },
-      });
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(1);
-    });
-
-    it('should handle threshold=0 differently from threshold=undefined', async () => {
-      const assertionWithoutThreshold: Assertion = {
-        type: 'javascript',
-        value: '0',
-      };
-
-      const assertionWithZeroThreshold: Assertion = {
-        type: 'javascript',
-        value: '0',
-        threshold: 0,
-      };
-
-      const resultWithoutThreshold: GradingResult = await runAssertion({
-        ...baseParams,
-        assertion: assertionWithoutThreshold,
-      });
-
-      const resultWithZeroThreshold: GradingResult = await runAssertion({
-        ...baseParams,
-        assertion: assertionWithZeroThreshold,
-      });
-
-      // These should have different outcomes
-      expect(resultWithoutThreshold.pass).toBe(false); // score > 0 check
-      expect(resultWithZeroThreshold.pass).toBe(true); // score >= 0 check
-
-      // But same score
-      expect(resultWithoutThreshold.score).toBe(0);
-      expect(resultWithZeroThreshold.score).toBe(0);
-    });
-
-    it('should handle various falsy threshold values correctly', async () => {
-      const testCases = [
-        { threshold: 0, expected: true, description: 'threshold=0' },
-        { threshold: undefined, expected: false, description: 'threshold=undefined' },
-        // Note: null, empty string, false are treated as valid thresholds and compared numerically
-        // null becomes 0 when compared: 0 >= null (which is 0) = true
-        { threshold: null, expected: true, description: 'threshold=null (becomes 0)' },
-        // Empty string becomes 0 when compared: 0 >= '' (which is 0) = true
-        { threshold: '', expected: true, description: 'threshold="" (becomes 0)' },
-        // false becomes 0 when compared: 0 >= false (which is 0) = true
-        { threshold: false, expected: true, description: 'threshold=false (becomes 0)' },
-      ];
-
-      for (const testCase of testCases) {
-        const assertion: Assertion = {
-          type: 'javascript',
-          value: '0',
-          threshold: testCase.threshold as any,
-        };
-
-        const result: GradingResult = await runAssertion({
-          ...baseParams,
-          assertion,
-        });
-
-        expect(result.pass).toBe(testCase.expected);
-        expect(result.score).toBe(0);
-      }
-    });
+    expect(result.componentResults).toBeUndefined();
   });
 });

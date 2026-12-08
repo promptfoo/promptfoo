@@ -1,363 +1,81 @@
-import { spawnSync } from 'node:child_process';
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, disableCache, enableCache, getCache } from '../../../src/cache';
+import { afterEach, aroundEach, expect, it, vi } from 'vitest';
+import { getCache, withCacheEnabled } from '../../../src/cache';
 import logger from '../../../src/logger';
-import { AnthropicCompletionProvider } from '../../../src/providers/anthropic/completion';
+import { loadApiProvider } from '../../../src/providers';
 import { mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
+import { withCompletedCache } from '../openai/shared';
 
-vi.mock('proxy-agent', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    ProxyAgent: vi.fn().mockImplementation(function () {
-      return {};
-    }),
-  };
+const send = mockHttp('ANTHROPIC_');
+aroundEach(withCompletedCache);
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
-const originalEnv = { ...process.env };
-const TEST_API_KEY = 'test-api-key';
+it.each([
+  [0.2, '0.4', '0.6', 0.2],
+  [0, '0.4', '0.6', 0],
+  [undefined, '0.4', '0.6', 0.4],
+  [undefined, '0', '0.6', 0],
+  [undefined, undefined, '0.6', 0.6],
+  [undefined, '', '0.6', 0.6],
+  [undefined, 'invalid', '0.6', 0.6],
+  [undefined, 'invalid', undefined, 0],
+] as const)(
+  'sends a zero completion budget and resolves temperature from config=%s, scoped=%j, ambient=%j',
+  async (temperature, scoped, ambient, expected) => {
+    mockProcessEnv({
+      ANTHROPIC_API_KEY: 'ambient',
+      ANTHROPIC_MAX_TOKENS: '1024',
+      ANTHROPIC_STOP: '["END","DONE"]',
+      ANTHROPIC_TEMPERATURE: ambient,
+    });
+    const provider = await loadApiProvider('anthropic:claude-2.1', {
+      options: {
+        config: { apiKey: 'private-key', temperature, max_tokens_to_sample: 0 },
+        env: { ANTHROPIC_TEMPERATURE: scoped },
+      },
+    });
+    const debug = vi.spyOn(logger, 'debug');
+    send.mockResolvedValueOnce(Response.json({ completion: 'secret output' }));
+    expect(await provider.callApi('sensitive prompt')).toMatchObject({
+      output: 'secret output',
+      tokenUsage: { numRequests: 1 },
+    });
+    const request = send.mock.lastCall![0];
+    expect(request.url).toBe('https://api.anthropic.com/v1/complete');
+    expect(request.headers.get('x-api-key')).toBe('private-key');
+    expect(await request.json()).toEqual({
+      model: 'claude-2.1',
+      prompt: '\n\nHuman: sensitive prompt \n\nAssistant:',
+      max_tokens_to_sample: 0,
+      temperature: expected,
+      stop_sequences: ['END', 'DONE'],
+    });
+    expect(JSON.stringify(debug.mock.calls)).not.toMatch(
+      /sensitive prompt|private-key|secret output/,
+    );
+  },
+);
 
-describe('AnthropicCompletionProvider', () => {
-  beforeEach(() => {
-    mockProcessEnv({ ...originalEnv, ANTHROPIC_API_KEY: TEST_API_KEY }, { clear: true });
+it('replays a persisted completion and reports a service rejection when bypassing the cache', async () => {
+  // Captured from the completion provider at bfb96e2ee.
+  const key =
+    'anthropic:completion:claude-2.1:69266b738600992b474e878e4557602e11e8ac3fc6b690d9e0115bcc5916f9d3:33c98d55acc862fbe4946be689278bcf21ccfa9c85dde3a2e73fb180f55908c6:ba9bd3a3c8ab17f8a0bd22f173b67d6270b1d7a3204f5fccad25f2721ed275b0';
+  await getCache().set(key, '"old reply"');
+  const provider = await loadApiProvider('anthropic:completion:claude-2.1', {
+    options: { label: 'legacy', config: { apiKey: 'rotated' } },
   });
-
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-    await clearCache();
-    enableCache();
-    mockProcessEnv(originalEnv, { clear: true });
+  const ask = () => provider.callApi('Question');
+  const cached = { cached: true, output: 'old reply', tokenUsage: { numRequests: 0 } };
+  expect(await ask()).toMatchObject(cached);
+  send.mockResolvedValueOnce(Response.json({ error: { message: 'invalid key' } }, { status: 401 }));
+  expect((await withCacheEnabled(false, ask)).error).toMatch(/API call error:.*401.*invalid key/);
+  send.mockResolvedValueOnce(Response.json({ completion: 'new reply' }));
+  expect(await withCacheEnabled(false, ask)).toMatchObject({
+    output: 'new reply',
+    tokenUsage: { numRequests: 1 },
   });
-
-  describe('callApi', () => {
-    it('should return output for default behavior', async () => {
-      const provider = new AnthropicCompletionProvider('claude-1');
-      vi.spyOn(provider.anthropic.completions, 'create').mockResolvedValue({
-        id: 'test-id',
-        model: 'claude-1',
-        stop_reason: 'stop_sequence',
-        type: 'completion',
-        completion: 'Test output',
-      });
-      const result = await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.completions.create).toHaveBeenCalledTimes(1);
-      expect(result).toMatchObject({
-        output: 'Test output',
-        tokenUsage: {},
-      });
-    });
-
-    it('should return cached output with caching enabled', async () => {
-      const provider = new AnthropicCompletionProvider('claude-1');
-      vi.spyOn(provider.anthropic.completions, 'create').mockResolvedValue({
-        id: 'test-id',
-        model: 'claude-1',
-        stop_reason: 'stop_sequence',
-        type: 'completion',
-        completion: 'Test output',
-      });
-      const result = await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.completions.create).toHaveBeenCalledTimes(1);
-      expect(result).toMatchObject({
-        output: 'Test output',
-        tokenUsage: {},
-      });
-
-      vi.mocked(provider.anthropic.completions.create).mockClear();
-      const cachedResult = await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.completions.create).toHaveBeenCalledTimes(0);
-      expect(cachedResult.cached).toBe(true);
-      expect(cachedResult).toMatchObject({
-        output: 'Test output',
-        tokenUsage: {},
-      });
-    });
-
-    it('should hash request params in cache keys', async () => {
-      const provider = new AnthropicCompletionProvider('claude-1');
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get');
-      const setSpy = vi.spyOn(cache, 'set');
-      vi.spyOn(provider.anthropic.completions, 'create').mockResolvedValue({
-        id: 'test-id',
-        model: 'claude-1',
-        stop_reason: 'stop_sequence',
-        type: 'completion',
-        completion: 'Test output',
-      });
-
-      await provider.callApi('Sensitive prompt sk-ant-secret');
-
-      const cacheKey = getSpy.mock.calls[0]?.[0] as string;
-      expect(cacheKey).toMatch(
-        /^anthropic:completion:claude-1:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-      );
-      expect(cacheKey).not.toContain('Sensitive prompt');
-      expect(cacheKey).not.toContain('sk-ant-secret');
-      expect(setSpy).toHaveBeenCalledWith(cacheKey, JSON.stringify('Test output'));
-    });
-
-    it('should isolate hashed cache keys by resolved API key', async () => {
-      const providerA = new AnthropicCompletionProvider('claude-1', {
-        config: { apiKey: 'sk-ant-tenant-a' },
-      });
-      const providerB = new AnthropicCompletionProvider('claude-1', {
-        config: { apiKey: 'sk-ant-tenant-b' },
-      });
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get').mockResolvedValue(undefined);
-      vi.spyOn(cache, 'set').mockResolvedValue(undefined);
-      vi.spyOn(providerA.anthropic.completions, 'create').mockResolvedValue({
-        id: 'test-id-a',
-        model: 'claude-1',
-        stop_reason: 'stop_sequence',
-        type: 'completion',
-        completion: 'Tenant A output',
-      });
-      vi.spyOn(providerB.anthropic.completions, 'create').mockResolvedValue({
-        id: 'test-id-b',
-        model: 'claude-1',
-        stop_reason: 'stop_sequence',
-        type: 'completion',
-        completion: 'Tenant B output',
-      });
-
-      await providerA.callApi('Shared sensitive prompt');
-      await providerB.callApi('Shared sensitive prompt');
-
-      const [cacheKeyA, cacheKeyB] = getSpy.mock.calls.map(([key]) => key as string);
-      expect(cacheKeyA).toMatch(
-        /^anthropic:completion:claude-1:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-      );
-      expect(cacheKeyB).toMatch(
-        /^anthropic:completion:claude-1:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-      );
-      expect(cacheKeyA).not.toBe(cacheKeyB);
-      for (const cacheKey of [cacheKeyA, cacheKeyB]) {
-        expect(cacheKey).not.toContain('Shared sensitive prompt');
-        expect(cacheKey).not.toContain('sk-ant-tenant-a');
-        expect(cacheKey).not.toContain('sk-ant-tenant-b');
-      }
-    });
-
-    it('should keep auth cache namespace stable across module reloads', async () => {
-      async function getNamespaceFromFreshModule() {
-        vi.resetModules();
-        const anthropicGeneric = await import('../../../src/providers/anthropic/generic');
-        return {
-          getAnthropicAuthCacheNamespace: anthropicGeneric.getAnthropicAuthCacheNamespace,
-          namespace: anthropicGeneric.getAnthropicAuthCacheNamespace('sk-ant-reload-secret'),
-        };
-      }
-
-      const firstLoad = await getNamespaceFromFreshModule();
-      const secondLoad = await getNamespaceFromFreshModule();
-
-      expect(firstLoad.getAnthropicAuthCacheNamespace).not.toBe(
-        secondLoad.getAnthropicAuthCacheNamespace,
-      );
-      expect(firstLoad.namespace).toBe(secondLoad.namespace);
-      expect(firstLoad.namespace).toMatch(/^[a-f0-9]{64}$/);
-      expect(firstLoad.namespace).not.toContain('sk-ant-reload-secret');
-    });
-
-    it('should keep cache key hashes stable across fresh processes', () => {
-      const importProbe = `
-        const { getAnthropicAuthCacheNamespace, hashAnthropicCacheValue } =
-          await import('./src/providers/anthropic/generic.ts');
-        process.stdout.write(JSON.stringify({
-          authNamespace: getAnthropicAuthCacheNamespace('sk-ant-restart-secret'),
-          requestHash: hashAnthropicCacheValue({ prompt: 'same prompt' }),
-        }));
-      `;
-
-      const spawnOptions = {
-        cwd: process.cwd(),
-        encoding: 'utf8' as const,
-        timeout: 10_000,
-      };
-      const firstRun = spawnSync(
-        process.execPath,
-        ['--import', 'tsx', '-e', importProbe],
-        spawnOptions,
-      );
-      const secondRun = spawnSync(
-        process.execPath,
-        ['--import', 'tsx', '-e', importProbe],
-        spawnOptions,
-      );
-
-      expect(firstRun.error, firstRun.error?.message).toBeUndefined();
-      expect(secondRun.error, secondRun.error?.message).toBeUndefined();
-      expect(firstRun.status, firstRun.stderr || firstRun.stdout).toBe(0);
-      expect(secondRun.status, secondRun.stderr || secondRun.stdout).toBe(0);
-      expect(firstRun.stdout).toBe(secondRun.stdout);
-      expect(JSON.parse(firstRun.stdout)).toMatchObject({
-        authNamespace: expect.stringMatching(/^[a-f0-9]{64}$/),
-        requestHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-      });
-      expect(firstRun.stdout).not.toContain('sk-ant-restart-secret');
-    });
-
-    it('should produce known hex digests for fixed inputs', async () => {
-      const { getAnthropicAuthCacheNamespace, hashAnthropicCacheValue } = await import(
-        '../../../src/providers/anthropic/generic'
-      );
-
-      expect(getAnthropicAuthCacheNamespace('sk-ant-restart-secret')).toBe(
-        '7c26fdc69a372e71532057f3039c789205d499e73d7b7356842127c3f9280701',
-      );
-      expect(hashAnthropicCacheValue({ prompt: 'same prompt' })).toBe(
-        '986a0c23b9bf151804afb7cd7ff27307d4450f268f18bdd7d5cea95d52de9114',
-      );
-      expect(hashAnthropicCacheValue(undefined)).toBe(
-        '766c13d249e6c1a4c7ab9b490e2b854b2764a4d88677be73fb242f2238bd3d9d',
-      );
-      expect(getAnthropicAuthCacheNamespace('')).toBe(
-        '7b632cd5180136645b21af8e6f3708e0782bdc3a9d81f094a9385cade8ce0987',
-      );
-    });
-
-    it('should hash semantically identical objects to the same value regardless of key order', async () => {
-      const { hashAnthropicCacheValue } = await import('../../../src/providers/anthropic/generic');
-
-      expect(hashAnthropicCacheValue({ a: 1, b: 2, c: 3 })).toBe(
-        hashAnthropicCacheValue({ c: 3, a: 1, b: 2 }),
-      );
-      expect(
-        hashAnthropicCacheValue({ messages: [{ role: 'user', content: 'hi' }], model: 'claude' }),
-      ).toBe(
-        hashAnthropicCacheValue({ model: 'claude', messages: [{ content: 'hi', role: 'user' }] }),
-      );
-      // Arrays preserve order — element ordering is semantically meaningful.
-      expect(hashAnthropicCacheValue([1, 2, 3])).not.toBe(hashAnthropicCacheValue([3, 2, 1]));
-    });
-
-    it('should preserve non-plain-object semantics so distinct values do not collide', async () => {
-      const { hashAnthropicCacheValue } = await import('../../../src/providers/anthropic/generic');
-
-      // Date and Buffer expose state via toJSON / default serialization rather
-      // than enumerable own keys. Naïve canonicalization would rebuild them as
-      // empty/index-only objects and collapse distinct values to the same hash.
-      expect(hashAnthropicCacheValue(new Date('2026-01-01T00:00:00.000Z'))).not.toBe(
-        hashAnthropicCacheValue(new Date('2027-06-15T12:00:00.000Z')),
-      );
-      expect(hashAnthropicCacheValue({ ts: new Date('2026-01-01T00:00:00.000Z') })).not.toBe(
-        hashAnthropicCacheValue({ ts: new Date('2027-06-15T12:00:00.000Z') }),
-      );
-      expect(hashAnthropicCacheValue(Buffer.from('alpha'))).not.toBe(
-        hashAnthropicCacheValue(Buffer.from('beta')),
-      );
-    });
-
-    it('should avoid logging prompts and generated outputs in debug metadata', async () => {
-      const provider = new AnthropicCompletionProvider('claude-1');
-      const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
-      vi.spyOn(provider.anthropic.completions, 'create').mockResolvedValue({
-        id: 'test-id',
-        model: 'claude-1',
-        stop_reason: 'stop_sequence',
-        type: 'completion',
-        completion: 'Generated secret output',
-      });
-
-      await provider.callApi('Sensitive prompt with sk-ant-secret');
-
-      const debugLogs = JSON.stringify(debugSpy.mock.calls);
-      expect(debugLogs).not.toContain('Sensitive prompt');
-      expect(debugLogs).not.toContain('sk-ant-secret');
-      expect(debugLogs).not.toContain('Generated secret output');
-      debugSpy.mockRestore();
-    });
-
-    it('should return fresh output with caching disabled', async () => {
-      const provider = new AnthropicCompletionProvider('claude-1');
-      vi.spyOn(provider.anthropic.completions, 'create').mockResolvedValue({
-        id: 'test-id',
-        model: 'claude-1',
-        stop_reason: 'stop_sequence',
-        type: 'completion',
-        completion: 'Test output',
-      });
-      const result = await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.completions.create).toHaveBeenCalledTimes(1);
-      expect(result).toMatchObject({
-        output: 'Test output',
-        tokenUsage: {},
-      });
-
-      vi.mocked(provider.anthropic.completions.create).mockClear();
-
-      disableCache();
-
-      const freshResult = await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.completions.create).toHaveBeenCalledTimes(1);
-      expect(freshResult).toMatchObject({
-        output: 'Test output',
-        tokenUsage: {},
-      });
-    });
-
-    it('should handle API call error', async () => {
-      const provider = new AnthropicCompletionProvider('claude-1');
-      vi.spyOn(provider.anthropic.completions, 'create').mockRejectedValue(
-        new Error('API call failed'),
-      );
-
-      const result = await provider.callApi('Test prompt');
-      expect(result).toMatchObject({
-        error: 'API call error: Error: API call failed',
-      });
-    });
-
-    it('should preserve an explicit max_tokens_to_sample value of 0', async () => {
-      const restoreEnv = mockProcessEnv({ ANTHROPIC_MAX_TOKENS: '1024' });
-
-      try {
-        const provider = new AnthropicCompletionProvider('claude-2.1', {
-          config: { max_tokens_to_sample: 0 },
-        });
-        vi.spyOn(provider.anthropic.completions, 'create').mockResolvedValue({
-          id: 'test-id',
-          model: 'claude-2.1',
-          stop_reason: 'stop_sequence',
-          type: 'completion',
-          completion: 'Test output',
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(provider.anthropic.completions.create).toHaveBeenCalledWith(
-          expect.objectContaining({ max_tokens_to_sample: 0 }),
-        );
-      } finally {
-        restoreEnv();
-      }
-    });
-  });
-
-  describe('requiresApiKey', () => {
-    it('requires an API key for the Completion API even when apiKeyRequired: false is set', () => {
-      // Claude Code OAuth tokens only work on the Messages API; forwarding
-      // them to the legacy completions endpoint would fail at request time,
-      // so the completion subclass must not honor `apiKeyRequired: false`.
-      // Surface the missing key at preflight instead. The cast bypasses the
-      // `AnthropicCompletionOptions` type which deliberately does not expose
-      // the field — this test documents the runtime guard for anyone who
-      // bypasses the type system.
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      const provider = new AnthropicCompletionProvider('claude-2.1', {
-        config: { apiKeyRequired: false } as never,
-      });
-      expect(provider.requiresApiKey()).toBe(true);
-    });
-  });
+  expect(await ask()).toMatchObject(cached);
+  expect(send).toHaveBeenCalledTimes(2);
 });

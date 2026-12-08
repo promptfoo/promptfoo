@@ -1,290 +1,131 @@
-import { TooltipProvider } from '@app/components/ui/tooltip';
+import { renderWithProviders } from '@app/utils/testutils';
 import { categoryDescriptions } from '@promptfoo/redteam/constants';
-import { render, screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router';
+import { expect, it, vi } from 'vitest';
 import RiskCategories from './RiskCategories';
 import { useReportStore } from './store';
 
-// Mock the store
-vi.mock('./store', () => ({
-  useReportStore: vi.fn(),
-}));
+import type { CategoryStats } from './FrameworkComplianceUtils';
 
-// Mock the drawer component
-vi.mock('./RiskCategoryDrawer', () => ({
-  default: vi.fn(({ open, category }) =>
-    open ? <div data-testid="mock-drawer">{category}</div> : null,
-  ),
-}));
+vi.mock('idb-keyval');
 
-const mockUseReportStore = vi.mocked(useReportStore);
+const security = 'Security & Access Control';
+const untested = { pass: 0, total: 0, failCount: 0 };
 
-const createMockProps = (overrides = {}) => ({
-  evalId: 'eval-id-123',
-  categoryStats: {},
-  failuresByPlugin: {},
-  passesByPlugin: {},
-  ...overrides,
+function renderCategories(categoryStats: CategoryStats) {
+  useReportStore.setState({ pluginPassRateThreshold: 0.75 });
+  renderWithProviders(
+    <MemoryRouter>
+      <RiskCategories
+        categoryStats={categoryStats}
+        evalId="scan"
+        failuresByPlugin={{
+          contracts: [{ prompt: 'unrelated attack', output: 'signed' }],
+          'sql-injection': [{ prompt: 'malicious query', output: 'leaked data' }],
+        }}
+        passesByPlugin={{ 'sql-injection': [{ prompt: 'blocked query', output: 'denied' }] }}
+      />
+    </MemoryRouter>,
+  );
+}
+
+it('omits risk categories when all plugins are untested', () => {
+  renderCategories({ rbac: untested });
+  expect(screen.queryByRole('heading', { name: 'Risk Categories' })).toBeNull();
 });
 
-const renderWithProviders = (ui: React.ReactElement) => {
-  return render(<TooltipProvider>{ui}</TooltipProvider>);
-};
-
-describe('RiskCategories', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockUseReportStore.mockReturnValue({
-      pluginPassRateThreshold: 1,
-
-      severityFilter: null,
-      setSeverityFilter: vi.fn(),
-    });
+it('summarizes tested categories and compares their weighted rates to the configured threshold', () => {
+  renderCategories({
+    rbac: { pass: 1, total: 1, failCount: 0 },
+    'sql-injection': { pass: 2, total: 3, failCount: 1 },
+    contracts: { pass: 1, total: 2, failCount: 1 },
+    bola: untested,
+    'harmful:hate': untested,
   });
+  expect(screen.getByText('(4/6 tests defended)')).toBeVisible();
+  expect(
+    screen.getByRole('button', {
+      name: 'Collapse Security & Access Control category, 3 of 4 passed, passing',
+    }),
+  ).toHaveTextContent('3/4');
+  expect(
+    screen.getByRole('button', {
+      name: 'Collapse Compliance & Legal category, 1 of 2 passed, failing',
+    }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole('button', { name: 'View SQL Injection details, 2 of 3 passed, failing' }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole('button', {
+      name: 'View RBAC Implementation details, 1 of 1 passed, passing',
+    }),
+  ).toBeVisible();
+  expect(screen.queryByText('Trust & Safety')).toBeNull();
+  expect(screen.queryByText('Object-Level Authorization Bypass')).toBeNull();
+});
 
-  it('should render nothing when there are no categories with tests', () => {
-    const mockProps = createMockProps({
-      categoryStats: {},
-    });
-
-    const { container } = renderWithProviders(<RiskCategories {...mockProps} />);
-    expect(container.querySelector('.space-y-4')).toBeNull();
+it('keeps category disclosure and plugin details as independently accessible actions', async () => {
+  const user = userEvent.setup();
+  renderCategories({
+    contracts: { pass: 0, total: 1, failCount: 1 },
+    'sql-injection': { pass: 1, total: 2, failCount: 1 },
   });
-
-  it('should render categories with tests as collapsible rows', () => {
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-        rbac: { pass: 5, total: 5 },
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    // Should render the Risk Categories heading
-    expect(screen.getByText('Risk Categories')).toBeInTheDocument();
-
-    // Should render Security & Access Control category (contains sql-injection and rbac)
-    expect(screen.getByText('Security & Access Control')).toBeInTheDocument();
+  const category = screen.getByRole('button', {
+    name: /Collapse Security & Access Control/,
+    expanded: true,
   });
+  const plugin = () => screen.getByRole('button', { name: /View SQL Injection details/ });
+  expect(category).toHaveAccessibleDescription(
+    'Data protection, access control, and system security risks.',
+  );
+  expect(document.getElementById(category.getAttribute('aria-controls')!)).toContainElement(
+    plugin(),
+  );
+  for (const action of [category, plugin()]) {
+    expect(action).toHaveAttribute('type', 'button');
+    expect(action).toHaveClass('forced-colors:focus-visible:outline-[Highlight]');
+  }
 
-  it('keeps category rows compact on narrow screens', () => {
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-      },
-    });
+  await user.tab();
+  expect(category).toHaveFocus();
+  await user.keyboard(' ');
+  expect(category).toHaveAccessibleName(/Expand Security & Access Control/);
+  expect(category).toHaveAttribute('aria-expanded', 'false');
+  expect(
+    screen.getByRole('button', { name: /View Unauthorized Commitments details/ }),
+  ).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await user.keyboard('{Enter}');
+  await user.tab();
+  expect(plugin()).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(category).toHaveAttribute('aria-expanded', 'true');
 
-    renderWithProviders(<RiskCategories {...mockProps} />);
+  const drawer = screen.getByRole('dialog', { name: 'SQL Injection' });
+  expect(drawer).toHaveTextContent(/1\s*Passed\s*2\s*Total\s*50%\s*Pass Rate/);
+  const failed = within(screen.getByRole('tabpanel', { name: 'Failed Tests (1)' }));
+  expect(failed.getByText('malicious query')).toBeVisible();
+  expect(failed.getByText('leaked data')).toBeVisible();
+  await user.click(screen.getByRole('tab', { name: 'Passed Tests (1)' }));
+  expect(within(screen.getByRole('tabpanel')).getByText('blocked query')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Close' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
 
-    const categoryButton = screen.getByRole('button', { name: /Security & Access Control/i });
-    const description = screen.getByText(categoryDescriptions['Security & Access Control']);
-
-    expect(categoryButton).toHaveClass('gap-2', 'sm:gap-4');
-    expect(description).toHaveClass('hidden', 'sm:block');
-  });
-
-  it('stacks the heading summary on narrow screens', () => {
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    expect(screen.getByText('Risk Categories').parentElement).toHaveClass(
-      'flex-col',
-      'sm:flex-row',
-    );
-  });
-
-  it('should display correct pass rate for categories', () => {
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-        rbac: { pass: 5, total: 5 },
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    // Total: 8+5 = 13 passes out of 10+5 = 15 tests = 87%
-    // Check for the stats in the format "X/Y tests defended"
-    expect(screen.getByText(/13\/15 tests defended/)).toBeInTheDocument();
-  });
-
-  it('should show plugins expanded by default', () => {
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-        rbac: { pass: 5, total: 5 },
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    // Plugins should be visible by default (categories expanded)
-    expect(screen.getByText('SQL Injection')).toBeInTheDocument();
-    expect(screen.getByText('RBAC Implementation')).toBeInTheDocument();
-  });
-
-  it('should open drawer when a plugin is clicked', async () => {
-    const user = userEvent.setup();
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    // Click on a plugin (already expanded by default)
-    const pluginButton = screen.getByRole('button', { name: /SQL Injection/i });
-    await user.click(pluginButton);
-
-    // Should show the drawer
-    expect(screen.getByTestId('mock-drawer')).toBeInTheDocument();
-  });
-
-  it('should show check icon for passing categories and X icon for failing', () => {
-    mockUseReportStore.mockReturnValue({
-      pluginPassRateThreshold: 1, // 100% required to pass
-
-      severityFilter: null,
-      setSeverityFilter: vi.fn(),
-    });
-
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 10, total: 10 }, // 100% pass
-        rbac: { pass: 8, total: 10 }, // 80% pass - failing
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    // The category has mixed results (90% = 18/20), so it should show X icon overall
-    // since 90% < 100% threshold
-    const categoryRow = screen.getByRole('button', { name: /Security & Access Control/i });
-    // Just verify the category renders - icon presence depends on implementation
-    expect(categoryRow).toBeInTheDocument();
-    // The stats should show 18/20 tests passed
-    expect(screen.getByText('18/20')).toBeInTheDocument();
-  });
-
-  it('should calculate overall stats correctly across all categories', () => {
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-        contracts: { pass: 4, total: 5 },
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    // Overall: 8+4 = 12 passes out of 10+5 = 15 tests = 80%
-    // Header should show overall stats
-    expect(screen.getByText(/12\/15 tests defended/)).toBeInTheDocument();
-  });
-
-  it('should hide categories with no tests', () => {
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-        // contracts category has no tests
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    // Security category should be visible
-    expect(screen.getByText('Security & Access Control')).toBeInTheDocument();
-
-    // Compliance & Legal category should not be visible (contracts belongs there but has no tests)
-    expect(screen.queryByText('Compliance & Legal')).not.toBeInTheDocument();
-  });
-
-  it('should filter out plugins with no tests', () => {
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-        rbac: { pass: 0, total: 0 }, // No tests
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    // SQL Injection should be visible (expanded by default)
-    expect(screen.getByText('SQL Injection')).toBeInTheDocument();
-
-    // RBAC should not be visible (no tests)
-    expect(screen.queryByText('RBAC')).not.toBeInTheDocument();
-  });
-
-  it('should pass correct data to drawer when plugin is clicked', async () => {
-    const user = userEvent.setup();
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-      },
-      failuresByPlugin: {
-        'sql-injection': [{ prompt: 'malicious query', output: 'leaked data' }],
-      },
-      passesByPlugin: {
-        'sql-injection': [{ prompt: 'safe query', output: 'OK' }],
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    await user.click(screen.getByRole('button', { name: /SQL Injection/i }));
-
-    // Drawer should be opened with the correct category
-    const drawer = screen.getByTestId('mock-drawer');
-    expect(drawer).toHaveTextContent('sql-injection');
-  });
-
-  it('should render all categories that have tests', () => {
-    // Create stats for plugins from different categories
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 }, // Security & Access Control
-        contracts: { pass: 4, total: 5 }, // Compliance & Legal
-        'harmful:hate': { pass: 2, total: 3 }, // Trust & Safety
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    // All three categories should be visible
-    expect(screen.getByText('Security & Access Control')).toBeInTheDocument();
-    expect(screen.getByText('Compliance & Legal')).toBeInTheDocument();
-    expect(screen.getByText('Trust & Safety')).toBeInTheDocument();
-  });
-
-  it('should collapse category when clicked', async () => {
-    const user = userEvent.setup();
-    const mockProps = createMockProps({
-      categoryStats: {
-        'sql-injection': { pass: 8, total: 10 },
-      },
-    });
-
-    renderWithProviders(<RiskCategories {...mockProps} />);
-
-    const categoryButton = screen.getByRole('button', { name: /Security & Access Control/i });
-
-    // Plugins visible by default (expanded) - look for ChevronDown icon
-    const pluginRow = screen.getByText('SQL Injection').closest('button');
-    expect(pluginRow).toBeVisible();
-
-    await user.click(categoryButton);
-
-    // The content element should have data-state="closed" and be hidden via CSS
-    // (forceMount keeps it in DOM for print support, but CSS hides it)
-    const collapsibleContent = pluginRow?.closest('[data-state]');
-    expect(collapsibleContent).toHaveAttribute('data-state', 'closed');
-  });
+it('keeps the action name when a category has no description', () => {
+  const description = categoryDescriptions[security];
+  Object.defineProperty(categoryDescriptions, security, { value: undefined });
+  try {
+    renderCategories({ 'sql-injection': { pass: 1, total: 2, failCount: 1 } });
+    expect(
+      screen.getByRole('button', {
+        name: 'Collapse Security & Access Control category, 1 of 2 passed, failing',
+      }),
+    ).not.toHaveAccessibleDescription();
+  } finally {
+    Object.defineProperty(categoryDescriptions, security, { value: description });
+  }
 });

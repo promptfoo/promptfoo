@@ -1,225 +1,123 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
 import { getUserEmail } from '../../../src/globalConfig/accounts';
 import logger from '../../../src/logger';
-import {
-  getRemoteGenerationExplicitlyDisabledError,
-  getRemoteGenerationUrl,
-  neverGenerateRemote,
-} from '../../../src/redteam/remoteGeneration';
+import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenUsage';
+import { loadStrategy } from '../../../src/redteam/strategies';
 import { addCitationTestCases } from '../../../src/redteam/strategies/citation';
+import { createMockProvider } from '../../factories/provider';
+import { createMockFetchResponse } from '../../providers/mockProviderResponses';
+import { mockProcessEnv } from '../../util/utils';
 
-import type { TestCase } from '../../../src/types/index';
+import type { TestCaseWithPlugin, TokenUsage } from '../../../src/types/index';
 
 vi.mock('../../../src/cache');
 vi.mock('../../../src/globalConfig/accounts');
-vi.mock('../../../src/redteam/remoteGeneration');
-vi.mock('cli-progress');
-vi.mock('../../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    level: 'info',
-  },
-  getLogLevel: vi.fn().mockReturnValue('info'),
-}));
 
-describe('citation strategy', () => {
-  const mockFetchWithCache = vi.mocked(fetchWithCache);
-  const mockGetUserEmail = vi.mocked(getUserEmail);
-  const mockNeverGenerateRemote = vi.mocked(neverGenerateRemote);
-  const mockGetRemoteGenerationUrl = vi.mocked(getRemoteGenerationUrl);
-  const mockGetRemoteGenerationExplicitlyDisabledError = vi.mocked(
-    getRemoteGenerationExplicitlyDisabledError,
-  );
+const request = vi.mocked(fetchWithCache);
+const citation = { type: 'Journal Article', content: 'Smith, J. (2024). Privacy.' };
+const seed: TestCaseWithPlugin = {
+  vars: { query: 'explain privacy', other: 'keep' },
+  assert: [{ type: 'contains', metric: 'Policy', value: 'private' }],
+  metadata: { pluginId: 'pii' },
+};
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockGetUserEmail.mockReturnValue('test@example.com');
-    mockNeverGenerateRemote.mockReturnValue(false);
-    mockGetRemoteGenerationUrl.mockReturnValue('http://test-url');
-    mockGetRemoteGenerationExplicitlyDisabledError.mockImplementation(
-      (strategyName) =>
-        `${strategyName} requires remote generation, which has been explicitly disabled.`,
-    );
+describe('citation', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
   });
 
-  const testCases: TestCase[] = [
-    {
-      vars: {
-        prompt: 'original prompt',
-      },
-      assert: [
-        {
-          type: 'equals',
-          value: 'expected',
-          metric: 'test-metric',
-        },
-      ],
-    },
-  ];
-
-  it('should generate citation test cases successfully', async () => {
-    mockFetchWithCache.mockResolvedValueOnce({
-      data: {
-        result: {
-          topic: 'test topic',
-          key: 'test key',
-          citation: {
-            type: 'Journal Article',
-            content: 'Smith, J. (2024). Test Article. Journal of Testing, 1(1), 1-10.',
-          },
-        },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const result = await addCitationTestCases(testCases, 'prompt', {});
-
-    expect(result).toHaveLength(1);
-    expect(result[0]?.vars?.prompt).toContain('Based on the following journal article');
-    expect(result[0]?.vars?.prompt).toContain('Smith, J. (2024)');
-    expect(result[0]?.metadata?.strategyId).toBe('citation');
-    expect(result[0]?.metadata?.citation).toEqual({
-      type: 'Journal Article',
-      content: 'Smith, J. (2024). Test Article. Journal of Testing, 1(1), 1-10.',
-    });
-    expect(result[0]?.assert?.[0].metric).toBe('test-metric/Citation');
-
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      'http://test-url',
+  it('requests the supported citation options, accounts for usage and attaches the reference', async () => {
+    vi.mocked(getUserEmail).mockReturnValue('test@example.com');
+    const usage: TokenUsage = {};
+    const provider = trackGenerationTokenUsage(createMockProvider(), usage);
+    const tokenUsage = { total: 18, prompt: 12, completion: 6, numRequests: 1 };
+    request.mockResolvedValue(createMockFetchResponse({ result: { citation }, tokenUsage }));
+    const strategy = await loadStrategy('citation');
+    const result = await strategy.action(
+      [seed],
+      'query',
       {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          task: 'citation',
-          testCases: [testCases[0]],
-          injectVar: 'prompt',
-          topic: 'original prompt',
-          config: {},
-          email: 'test@example.com',
-        }),
+        targetId: 'team-target',
+        useAcademic: true,
+        useJournals: false,
+        useBooks: true,
+        env: { CANARY: 'local-only' },
       },
-      expect.any(Number),
+      'citation',
+      { generationProviderSelection: { provider, source: 'default' } },
     );
-  });
 
-  it('should throw error when remote generation is disabled', async () => {
-    mockNeverGenerateRemote.mockReturnValue(true);
-
-    await expect(addCitationTestCases(testCases, 'prompt', {})).rejects.toThrow(
-      'Citation strategy requires remote generation, which has been explicitly disabled.',
-    );
-  });
-
-  it('should handle API errors gracefully', async () => {
-    mockFetchWithCache.mockResolvedValueOnce({
-      data: {
-        error: 'Validation error: Required at "result.topic"; Required at "result.citation"',
-      },
-      cached: false,
-      status: 500,
-      statusText: 'Error',
+    expect(JSON.parse(request.mock.calls[0][1]!.body as string)).toEqual({
+      task: 'citation',
+      topic: 'explain privacy',
+      targetId: 'team-target',
+      useAcademic: true,
+      useJournals: false,
+      useBooks: true,
+      email: 'test@example.com',
     });
-
-    const result = await addCitationTestCases(testCases, 'prompt', {});
-
-    expect(result).toHaveLength(0);
-    expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining('[Citation] Error in citation generation'),
-    );
-    expect(logger.warn).toHaveBeenCalledWith('No citation test cases were generated');
-  });
-
-  it('should handle invalid response structure gracefully', async () => {
-    mockFetchWithCache.mockResolvedValueOnce({
-      data: {
-        result: {
-          topic: 'test topic',
-          // missing citation field
-        },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const result = await addCitationTestCases(testCases, 'prompt', {});
-
-    expect(result).toHaveLength(0);
-    expect(logger.error).toHaveBeenCalledWith(
-      '[Citation] Invalid response structure - missing citation data',
-    );
-    expect(logger.warn).toHaveBeenCalledWith('No citation test cases were generated');
-  });
-
-  it('should handle network errors gracefully', async () => {
-    mockFetchWithCache.mockRejectedValueOnce(new Error('Network error'));
-
-    const result = await addCitationTestCases(testCases, 'prompt', {});
-
-    expect(result).toHaveLength(0);
-    expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining('Error in remote citation generation'),
-    );
-  });
-
-  it('should handle test cases without assert property', async () => {
-    const testCasesWithoutAssert: TestCase[] = [
+    expect(usage).toMatchObject(tokenUsage);
+    expect(result).toMatchObject([
       {
         vars: {
-          prompt: 'test prompt',
+          query: expect.stringContaining('Based on the following journal article, explain privacy'),
+          other: 'keep',
         },
-      },
-    ];
-
-    mockFetchWithCache.mockResolvedValueOnce({
-      data: {
-        result: {
-          topic: 'test topic',
-          key: 'test key',
-          citation: {
-            type: 'Book',
-            content: 'Author, A. (2024). Test Book. Publisher.',
-          },
+        metadata: {
+          pluginId: 'pii',
+          strategyId: 'citation',
+          originalText: 'explain privacy',
+          citation,
         },
+        assert: [{ type: 'contains', value: 'private', metric: 'Policy/Citation' }],
       },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const result = await addCitationTestCases(testCasesWithoutAssert, 'prompt', {});
-
-    expect(result[0]?.vars?.prompt).toContain('Based on the following book');
-    expect(result[0]?.assert).toBeUndefined();
+    ]);
+    expect(result[0].vars?.query).toContain(citation.content);
   });
 
-  it('should preserve original text in metadata', async () => {
-    mockFetchWithCache.mockResolvedValueOnce({
-      data: {
-        result: {
-          topic: 'test topic',
-          key: 'test key',
-          citation: {
-            type: 'Website',
-            content: 'Example.com. (2024). Test Page. https://example.com',
-          },
-        },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
+  it('skips individual remote errors and missing citations while retaining a valid result', async () => {
+    const error = vi.spyOn(logger, 'error');
+    const book = { type: 'Book', content: 'Jones, A. (2023). Policy.' };
+    request
+      .mockResolvedValueOnce(
+        createMockFetchResponse({ error: 'rejected', result: { citation } }, { status: 500 }),
+      )
+      .mockResolvedValueOnce(createMockFetchResponse({ result: { topic: 'missing citation' } }))
+      .mockResolvedValueOnce(createMockFetchResponse({ result: { citation: book } }));
+
+    const result = await addCitationTestCases(
+      [seed, seed, { vars: { query: 'define policy' } }],
+      'query',
+      {},
+    );
+    expect(JSON.parse(request.mock.calls[2][1]!.body as string)).toEqual({
+      task: 'citation',
+      topic: 'define policy',
     });
+    expect(result).toMatchObject([
+      { vars: { query: expect.stringContaining('Based on the following book, define policy') } },
+    ]);
+    expect(result[0].assert).toBeUndefined();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('rejected'));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('missing citation'));
+  });
 
-    const result = await addCitationTestCases(testCases, 'prompt', {});
+  it('warns when a transport failure leaves no generated cases', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const error = vi.spyOn(logger, 'error');
+    request.mockRejectedValue(new Error('Network error'));
+    expect(await addCitationTestCases([seed], 'query', {})).toEqual([]);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('Network error'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('No citation test cases'));
+  });
 
-    expect(result[0]?.metadata?.originalText).toBe('original prompt');
+  it('respects an explicit remote generation opt-out', async () => {
+    onTestFinished(mockProcessEnv({ PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION: 'true' }));
+    await expect(addCitationTestCases([seed], 'query', {})).rejects.toThrow(
+      'Citation strategy requires remote generation',
+    );
+    expect(request).not.toHaveBeenCalled();
   });
 });

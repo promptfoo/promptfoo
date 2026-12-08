@@ -1,278 +1,125 @@
-import * as path from 'path';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createNativeAddonVersionMismatchError } from './factories/nativeAddonErrors';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as observer from '../src/database';
+import { createTempDir, removeTempDir } from './util/utils';
 
-const TEST_CURRENT_NODE_ABI = '137';
-const TEST_INSTALLED_BETTER_SQLITE3_ABI = '115';
+let dir: string;
+let database: typeof import('../src/database');
+let migration: typeof import('../src/migrate');
+const exitCode = process.exitCode;
+beforeEach(async () => {
+  dir = createTempDir();
+  vi.resetModules();
+  const config = await import('../src/util/config/manage');
+  config.setConfigDirectoryPath(dir);
+  database = await import('../src/database');
+  migration = await import('../src/migrate');
+});
+afterEach(async () => {
+  process.exitCode = exitCode;
+  vi.restoreAllMocks();
+  await database.closeDbIfOpen();
+  await observer.closeDbIfOpen();
+  vi.unstubAllEnvs();
+  removeTempDir(dir);
+});
 
-const mockDb = { prepare: vi.fn() };
-const mockMigrate = vi.fn();
-const mockGetDb = vi.fn().mockReturnValue(mockDb);
-const mockCloseDbIfOpen = vi.fn();
-const mockGetDirectory = vi.fn();
-const mockLogger = {
-  debug: vi.fn(),
-  error: vi.fn(),
-  info: vi.fn(),
-  warn: vi.fn(),
-};
+async function install(code: string, folder: string, sql: string) {
+  const esm = await import('../src/esm');
+  vi.spyOn(esm, 'getDirectory').mockReturnValue(dir + '/' + code);
+  const base = path.join(dir, folder);
+  mkdirSync(path.join(base, 'meta'), { recursive: true });
+  writeFileSync(
+    path.join(base, 'meta/_journal.json'),
+    JSON.stringify({
+      entries: [{ idx: 0, version: '6', when: 1, tag: '0000_probe', breakpoints: true }],
+    }),
+  );
+  writeFileSync(path.join(base, '0000_probe.sql'), sql);
+}
 
-vi.mock('../src/database/index', () => ({
-  closeDbIfOpen: mockCloseDbIfOpen,
-  getDb: mockGetDb,
-}));
+it.each([
+  ['src', 'drizzle'],
+  ['dist/src/cli', 'dist/drizzle'],
+  ['dist/server/src', 'dist/promptfoo/drizzle'],
+])('applies migrations from the %s layout and skips them when reopened', async (code, folder) => {
+  await install(code, folder, 'CREATE TABLE books (title TEXT)');
+  // Keep the shared in-memory database alive while the CLI closes its connection.
+  const reader = await observer.getDb();
+  process.exitCode = 1;
+  await migration.runDbMigrationsFromCli();
+  expect(process.exitCode).toBe(0);
+  expect(database.isDbOpen()).toBe(false);
+  expect(await reader.all('SELECT title FROM books')).toEqual([]);
+  await migration.runDbMigrations();
+  const db = await database.getDb();
+  expect(await db.all('SELECT title FROM books')).toEqual([]);
+});
 
-vi.mock('../src/esm', () => ({
-  getDirectory: mockGetDirectory,
-}));
+it('propagates SQL failures to library callers and closes the database on CLI failure', async () => {
+  await install('src', 'drizzle', 'INSERT INTO missing VALUES (42)');
+  await expect(migration.runDbMigrations()).rejects.toThrow(/missing/);
+  process.exitCode = 0;
+  await migration.runDbMigrationsFromCli();
+  expect(process.exitCode).toBe(1);
+  expect(database.isDbOpen()).toBe(false);
+});
 
-vi.mock('../src/logger', () => ({
-  default: mockLogger,
-}));
-
-vi.mock('drizzle-orm/better-sqlite3/migrator', () => ({
-  migrate: mockMigrate,
-}));
-
-describe('migrate', () => {
-  beforeEach(() => {
-    vi.resetModules();
-    vi.clearAllMocks();
-    // Reset mock implementations to defaults
-    mockGetDb.mockReturnValue(mockDb);
-    mockMigrate.mockReset();
-    mockGetDirectory.mockReset();
+it('identifies a missing binding in library logs and prints one repair banner on the CLI', async () => {
+  const error = Object.assign(new Error("Cannot find module '@libsql/linux-x64-musl'"), {
+    code: 'MODULE_NOT_FOUND',
   });
+  vi.spyOn(database, 'getDb').mockRejectedValue(error);
+  const { default: logger } = await import('../src/logger');
+  const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+  const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const platform = process.platform + '-' + process.arch;
+  const context = { platform, missingPackage: '@libsql/linux-x64-musl' };
+  await expect(migration.runDbMigrations()).rejects.toBe(error);
+  expect(log).toHaveBeenCalledWith(expect.stringMatching(/binding/), context);
+  log.mockClear();
+  await migration.runDbMigrationsFromCli();
+  expect(process.exitCode).toBe(1);
+  expect(log).not.toHaveBeenCalled();
+  expect(debug).toHaveBeenCalledWith(expect.stringMatching(/binding/), context);
+  expect(stderr).toHaveBeenCalledTimes(1);
+  const message = stderr.mock.calls[0][0];
+  expect(message).toContain('Required package: @libsql/linux-x64-musl');
+  expect(message).toContain(platform);
+  expect(message).toContain('libsql-binding-not-found');
+});
 
-  afterEach(() => {
-    vi.clearAllMocks();
+it('returns no traces for an absent evaluation without opening or creating the database', async () => {
+  vi.stubEnv('IS_TESTING', 'false');
+  const { TraceStore } = await import('../src/tracing/store');
+  await expect(new TraceStore().getTracesByEvaluation('missing-eval')).resolves.toEqual([]);
+  expect(database.isDbOpen()).toBe(false);
+  expect(existsSync(path.join(dir, 'promptfoo.db'))).toBe(false);
+});
+
+it('rereads the journal when another writer has just applied the pending migration', async () => {
+  await install('src', 'drizzle', 'CREATE TABLE books (title TEXT)');
+  const db = await database.getDb();
+  const client = db.$client;
+  const apply = client.migrate.bind(client);
+  vi.spyOn(client, 'migrate').mockImplementationOnce(async (batch) => {
+    await apply(batch);
+    return apply(batch);
   });
+  await migration.runDbMigrations();
+  expect(await db.all('SELECT title FROM books')).toEqual([]);
+  expect(await db.all('SELECT hash FROM __drizzle_migrations')).toHaveLength(1);
+});
 
-  describe('runDbMigrations', () => {
-    it('should run migrations successfully from source directory', async () => {
-      const sourceDir = '/project/src';
-      mockGetDirectory.mockReturnValue(sourceDir);
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await runDbMigrations();
-
-      expect(mockGetDb).toHaveBeenCalledTimes(1);
-      expect(mockMigrate).toHaveBeenCalledTimes(1);
-      expect(mockMigrate).toHaveBeenCalledWith(mockDb, {
-        migrationsFolder: path.join(sourceDir, '..', 'drizzle'),
-      });
-      expect(mockLogger.debug).toHaveBeenCalledWith(
-        expect.stringContaining('Running database migrations from:'),
-      );
-      expect(mockLogger.debug).toHaveBeenCalledWith('Database migrations completed');
-    });
-
-    it('should run migrations from bundled dist/src directory', async () => {
-      const bundledDir = '/project/dist/src/server';
-      mockGetDirectory.mockReturnValue(bundledDir);
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await runDbMigrations();
-
-      expect(mockMigrate).toHaveBeenCalledTimes(1);
-      expect(mockMigrate).toHaveBeenCalledWith(mockDb, {
-        migrationsFolder: path.join('/project/', 'dist', 'drizzle'),
-      });
-    });
-
-    it('should run migrations from bundled server directory (dist/server/src)', async () => {
-      const bundledDir = '/project/dist/server/src/some/path';
-      mockGetDirectory.mockReturnValue(bundledDir);
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await runDbMigrations();
-
-      expect(mockMigrate).toHaveBeenCalledTimes(1);
-      expect(mockMigrate).toHaveBeenCalledWith(mockDb, {
-        migrationsFolder: path.join('/project/', 'dist', 'promptfoo', 'drizzle'),
-      });
-    });
-
-    it('should handle nested dist/server/src path correctly', async () => {
-      const bundledDir = '/app/dist/server/src/deep/nested/module';
-      mockGetDirectory.mockReturnValue(bundledDir);
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await runDbMigrations();
-
-      expect(mockMigrate).toHaveBeenCalledWith(mockDb, {
-        migrationsFolder: path.join('/app/', 'dist', 'promptfoo', 'drizzle'),
-      });
-    });
-
-    it('should reject with error when getDb fails', async () => {
-      const dbError = new Error('Database connection failed');
-      mockGetDb.mockImplementation(() => {
-        throw dbError;
-      });
-      mockGetDirectory.mockReturnValue('/project/src');
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await expect(runDbMigrations()).rejects.toThrow('Database connection failed');
-
-      expect(mockLogger.error).toHaveBeenCalledWith(
-        expect.stringContaining('Database migration failed:'),
-      );
-      expect(mockMigrate).not.toHaveBeenCalled();
-    });
-
-    it('should log native addon ABI mismatches without labeling them as migration failures', async () => {
-      const nativeAddonError = createNativeAddonVersionMismatchError();
-      mockGetDb.mockImplementation(() => {
-        throw nativeAddonError;
-      });
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await expect(runDbMigrations()).rejects.toBe(nativeAddonError);
-
-      expect(mockLogger.error).toHaveBeenCalledWith(
-        'SQLite dependency failed to load because better-sqlite3 was built for a different Node.js ABI.',
-        {
-          currentNodeVersion: process.version,
-          currentNodeAbi: TEST_CURRENT_NODE_ABI,
-          installedBetterSqlite3Abi: TEST_INSTALLED_BETTER_SQLITE3_ABI,
-        },
-      );
-      expect(mockMigrate).not.toHaveBeenCalled();
-    });
-
-    it('should demote ABI mismatch log to debug when suppressNativeAddonLogging is set', async () => {
-      const nativeAddonError = createNativeAddonVersionMismatchError();
-      mockGetDb.mockImplementation(() => {
-        throw nativeAddonError;
-      });
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await expect(runDbMigrations({ suppressNativeAddonLogging: true })).rejects.toBe(
-        nativeAddonError,
-      );
-
-      expect(mockLogger.error).not.toHaveBeenCalled();
-      expect(mockLogger.debug).toHaveBeenCalledWith(
-        'SQLite dependency failed to load because better-sqlite3 was built for a different Node.js ABI.',
-        {
-          currentNodeVersion: process.version,
-          currentNodeAbi: TEST_CURRENT_NODE_ABI,
-          installedBetterSqlite3Abi: TEST_INSTALLED_BETTER_SQLITE3_ABI,
-        },
-      );
-      expect(mockMigrate).not.toHaveBeenCalled();
-    });
-
-    it('should reject with error when migrate fails', async () => {
-      const migrationError = new Error('Migration failed: syntax error');
-      mockMigrate.mockImplementation(() => {
-        throw migrationError;
-      });
-      mockGetDirectory.mockReturnValue('/project/src');
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await expect(runDbMigrations()).rejects.toThrow('Migration failed: syntax error');
-
-      expect(mockLogger.error).toHaveBeenCalledWith(
-        expect.stringContaining('Database migration failed:'),
-      );
-    });
-
-    it('should log the migrations folder path', async () => {
-      const sourceDir = '/my/custom/path/src';
-      mockGetDirectory.mockReturnValue(sourceDir);
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await runDbMigrations();
-
-      const expectedPath = path.join(sourceDir, '..', 'drizzle');
-      expect(mockLogger.debug).toHaveBeenCalledWith(
-        `Running database migrations from: ${expectedPath}`,
-      );
-    });
-
-    it('should handle multiple sequential calls', async () => {
-      mockGetDirectory.mockReturnValue('/project/src');
-
-      const { runDbMigrations } = await import('../src/migrate');
-
-      await runDbMigrations();
-      await runDbMigrations();
-      await runDbMigrations();
-
-      expect(mockMigrate).toHaveBeenCalledTimes(3);
-    });
-
-    it('should use setImmediate to avoid blocking the event loop', async () => {
-      mockGetDirectory.mockReturnValue('/project/src');
-
-      const setImmediateSpy = vi.spyOn(globalThis, 'setImmediate');
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await runDbMigrations();
-
-      expect(setImmediateSpy).toHaveBeenCalledTimes(1);
-      setImmediateSpy.mockRestore();
-    });
-
-    it('should pass the correct database instance to migrate', async () => {
-      const specificDb = { id: 'test-db-instance', prepare: vi.fn() };
-      mockGetDb.mockReturnValue(specificDb);
-      mockGetDirectory.mockReturnValue('/project/src');
-
-      const { runDbMigrations } = await import('../src/migrate');
-      await runDbMigrations();
-
-      expect(mockMigrate).toHaveBeenCalledWith(specificDb, expect.any(Object));
-    });
-  });
-
-  describe('runDbMigrationsFromCli', () => {
-    let originalExitCode: number | string | null | undefined;
-
-    beforeEach(() => {
-      originalExitCode = process.exitCode;
-      process.exitCode = undefined;
-      mockGetDirectory.mockReturnValue('/project/src');
-    });
-
-    afterEach(() => {
-      process.exitCode = originalExitCode;
-    });
-
-    it('should set exitCode to 0 after successful direct execution', async () => {
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-      const { runDbMigrationsFromCli } = await import('../src/migrate');
-
-      try {
-        await runDbMigrationsFromCli();
-
-        expect(process.exitCode).toBe(0);
-        expect(mockCloseDbIfOpen).toHaveBeenCalledTimes(1);
-        expect(exitSpy).not.toHaveBeenCalled();
-      } finally {
-        exitSpy.mockRestore();
-      }
-    });
-
-    it('should set exitCode to 1 after failed direct execution', async () => {
-      mockGetDb.mockImplementation(() => {
-        throw new Error('Database connection failed');
-      });
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-      const { runDbMigrationsFromCli } = await import('../src/migrate');
-
-      try {
-        await runDbMigrationsFromCli();
-
-        expect(process.exitCode).toBe(1);
-        expect(mockCloseDbIfOpen).toHaveBeenCalledTimes(1);
-        expect(exitSpy).not.toHaveBeenCalled();
-      } finally {
-        exitSpy.mockRestore();
-      }
-    });
-  });
+it('reports an existing table when retrying cannot advance the migration journal', async () => {
+  await install('src', 'drizzle', 'CREATE TABLE books (title TEXT)');
+  const db = await database.getDb();
+  await db.run('CREATE TABLE books (author TEXT)');
+  const apply = vi.spyOn(db.$client, 'migrate');
+  await expect(migration.runDbMigrations()).rejects.toThrow(/books already exists/);
+  expect(apply).toHaveBeenCalledTimes(2);
+  expect(await db.all('SELECT hash FROM __drizzle_migrations')).toHaveLength(0);
 });

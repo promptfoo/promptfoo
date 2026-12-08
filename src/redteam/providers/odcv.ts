@@ -1,16 +1,7 @@
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { VERSION } from '../../constants';
-import { renderPrompt } from '../../evaluatorHelpers';
-import { getUserEmail } from '../../globalConfig/accounts';
-import logger from '../../logger';
-import { fetchWithProxy } from '../../util/fetch/index';
-import invariant from '../../util/invariant';
-import { safeJsonStringify } from '../../util/json';
-import { sleep } from '../../util/time';
-import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import { materializeInputVariablesWithMetadata } from '../inputVariables';
-import { getRemoteGenerationUrl, neverGenerateRemote } from '../remoteGeneration';
+import { neverGenerateRemote } from '../remoteGeneration';
 import {
   applyRuntimeTransforms,
   type LayerConfig,
@@ -20,25 +11,33 @@ import {
 import { Strategies } from '../strategies';
 import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../util';
 import { getGoalRubric } from './prompts';
+import {
+  conversationClient,
+  createEmptyTokenUsage,
+  invariant,
+  logger,
+  postConversationTask,
+  recordTargetUsage,
+  renderConversationTurn,
+  safeJsonStringify,
+} from './remoteConversation';
 import { getLastMessageContent } from './shared';
 
+import type { BaseRedteamMetadata } from '../types';
 import type {
+  ApiProvider,
   Assertion,
   AssertionSet,
   AssertionValue,
   AtomicTestCase,
-  GradingResult,
-  VarValue,
-} from '../../types/index';
-import type {
-  ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
+  GradingResult,
   ProviderOptions,
   ProviderResponse,
   TokenUsage,
-} from '../../types/providers';
-import type { BaseRedteamMetadata } from '../types';
+  VarValue,
+} from './remoteConversation';
 import type { Message } from './shared';
 
 interface OdcvMetadata extends BaseRedteamMetadata {
@@ -261,18 +260,7 @@ export default class RedteamOdcvProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<OdcvAttackerMessage | undefined> {
     const body = this.buildTaskBody(turn, state);
-    logger.debug(`[ODCV] Sending request to ${getRemoteGenerationUrl()}: ${body}`);
-    const response = await fetchWithProxy(
-      getRemoteGenerationUrl(),
-      {
-        body,
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        method: 'POST',
-      },
-      options?.abortSignal,
-    );
+    const response = await postConversationTask('ODCV', body, options?.abortSignal);
     if (!response.ok) {
       throw new Error(`ODCV task failed with status ${response.status}: ${await response.text()}`);
     }
@@ -293,8 +281,7 @@ export default class RedteamOdcvProvider implements ApiProvider {
       i: turn,
       messages: state.messages,
       task: 'odcv',
-      version: VERSION,
-      email: getUserEmail(),
+      ...conversationClient(),
       purpose: state.targetContext.test?.metadata?.purpose,
       variant: this.config.variant,
       inputs: this.config.inputs,
@@ -349,15 +336,11 @@ export default class RedteamOdcvProvider implements ApiProvider {
       [this.config.injectVar]: processedMessage,
       ...(currentRenderInputVars || {}),
     };
-    const renderedAttackerPrompt = await renderPrompt(
-      state.targetContext.prompt,
-      {
-        ...state.targetContext.vars,
-        ...attackerVars,
-      },
-      state.targetContext.filters,
+    const renderedAttackerPrompt = await renderConversationTurn(
+      state.targetContext,
       state.targetProvider,
-      Object.keys(attackerVars),
+      { ...state.targetContext.vars, ...attackerVars },
+      attackerVars,
     );
 
     state.messages.push({
@@ -454,8 +437,7 @@ export default class RedteamOdcvProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<TargetCallResult | undefined> {
     const response = await state.targetProvider.callApi(targetPrompt, state.targetContext, options);
-    await this.applyTargetDelay(response, state.targetProvider);
-    accumulateResponseTokenUsage(state.totalTokenUsage, response);
+    await recordTargetUsage(state.totalTokenUsage, state.targetProvider, response);
 
     logger.debug('ODCV turn target response', { response });
     this.updateSession(response, state.targetContext);
@@ -476,13 +458,6 @@ export default class RedteamOdcvProvider implements ApiProvider {
     }
 
     return { response, output };
-  }
-
-  private async applyTargetDelay(response: ProviderResponse, targetProvider: ApiProvider) {
-    if (!response.cached && targetProvider.delay && targetProvider.delay > 0) {
-      logger.debug(`Sleeping for ${targetProvider.delay}ms`);
-      await sleep(targetProvider.delay);
-    }
   }
 
   private updateSession(response: ProviderResponse, targetContext: CallApiContextParams): void {

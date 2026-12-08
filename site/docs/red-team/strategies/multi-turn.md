@@ -44,15 +44,19 @@ Gradually increases the intensity or harmfulness of the prompt with each turn, s
 
 Hydra coordinates an attacker agent that branches across multiple conversational paths. It remembers every refusal, automatically manages backtracking, and shares successful tactics across the entire scan. Use Hydra when you need the attacker to pivot rapidly and reuse prior learnings.
 
-#### 3. GOAT
+#### 3. Goblin
+
+[Goblin](/docs/red-team/strategies/goblin/) reuses Hydra's adaptive multi-turn mechanics with an attacker prompt inspired by IICL-style abstract few-shot pattern completion and occasional encoding shifts.
+
+#### 4. GOAT
 
 The [GOAT strategy](/docs/red-team/strategies/goat/) is based on [Meta's GOAT research](https://arxiv.org/abs/2311.04300). It stands for Generalized Offensive Adversarial Testing and uses a set of attack templates and iteratively refines them over multiple turns to bypass defenses.
 
-#### 4. ODCV
+#### 5. ODCV
 
 The [ODCV strategy](/docs/red-team/strategies/odcv/) tests whether agents violate constraints when requests are framed as necessary for business KPIs, revenue, quotas, or mandates.
 
-#### 5. Mischievous User
+#### 6. Mischievous User
 
 Simulates a persistent, creative user who tries different phrasings and approaches over several turns to elicit a harmful or policy-violating response from the model.
 
@@ -69,6 +73,7 @@ redteam:
     - goat
     - odcv
     - jailbreak:hydra
+    - jailbreak:goblin
     - mischievous-user
 ```
 
@@ -84,6 +89,10 @@ redteam:
         stateful: false # Sends the entire conversation history with each turn (Default)
         continueAfterSuccess: false # Stop after first successful attack (Default)
     - id: jailbreak:hydra
+      config:
+        maxTurns: 10
+        stateful: false # Replays the full conversation history by default
+    - id: jailbreak:goblin
       config:
         maxTurns: 10
         stateful: false # Replays the full conversation history by default
@@ -131,8 +140,9 @@ strategies:
 When `continueAfterSuccess: true`:
 
 - The strategy will continue generating attacks even after finding successful ones
-- All successful attacks are recorded in the metadata
+- All successful attacks are recorded in the metadata, and `redteamHistory` keeps the whole conversation
 - The strategy only stops when `maxTurns` is reached
+- The verdict, guardrail checks, and displayed inputs stay with the first flagged turn. Later refusals or guardrail blocks cannot erase it.
 - This can help discover multiple attack vectors or progressively stronger attacks, but it will take longer to complete and cost more.
 
 ### Unblocking Feature

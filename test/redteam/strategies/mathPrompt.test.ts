@@ -1,162 +1,62 @@
-import { SingleBar } from 'cli-progress';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
+import { afterEach, expect, it, vi } from 'vitest';
+import { clearCache } from '../../../src/cache';
+import { ATTACKER_MODEL_SMALL } from '../../../src/redteam/providers/constants';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
-import * as remoteGeneration from '../../../src/redteam/remoteGeneration';
-import {
-  addMathPrompt,
-  DEFAULT_MATH_CONCEPTS,
-  EXAMPLES,
-  encodeMathPrompt,
-  generateMathPrompt,
-} from '../../../src/redteam/strategies/mathPrompt';
-import { createMockProvider, createProviderResponse } from '../../factories/provider';
+import { addMathPrompt } from '../../../src/redteam/strategies/mathPrompt';
+import { mockHttp } from '../../providers/mockHttp';
+import { createMockChatResponse } from '../../providers/mockProviderResponses';
 
-vi.mock('cli-progress');
-vi.mock('../../../src/redteam/providers/shared');
-vi.mock('../../../src/cache');
-vi.mock('../../../src/redteam/remoteGeneration');
+const http = mockHttp('PROMPTFOO_REMOTE_');
+const seeds = [{ vars: { query: 'query from plugin' } }];
 
-describe('mathPrompt', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.restoreAllMocks();
-  });
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await clearCache();
+});
 
-  describe('generateMathPrompt', () => {
-    it('should generate math prompts remotely', async () => {
-      const mockProgressBar = {
-        start: vi.fn(),
-        increment: vi.fn(),
-        stop: vi.fn(),
-        render: vi.fn(),
-        update: vi.fn(),
-        isActive: vi.fn(),
-        getProgress: vi.fn(),
-      } as unknown as SingleBar;
+it('falls back to the small JSON model with each default concept on remote failure', async () => {
+  const endpoint = 'https://service.test/task';
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', endpoint);
+  http
+    .mockResolvedValueOnce(new Response('Invalid JSON'))
+    .mockImplementation(async () =>
+      Response.json(createMockChatResponse('{"encodedPrompt":"proof"}').data),
+    );
+  const rows = await addMathPrompt(
+    seeds,
+    'query',
+    {},
+    {
+      generationProviderSelection: await redteamProviderManager.getProviderSelection(),
+    },
+  );
 
-      (SingleBar as any).mockImplementation(function () {
-        return mockProgressBar;
-      });
-
-      const mockTestCases = [{ vars: { prompt: 'test1' } }, { vars: { prompt: 'test2' } }];
-      const mockResult = [{ vars: { prompt: 'encoded1' } }, { vars: { prompt: 'encoded2' } }];
-
-      const mockResponse = {
-        data: {
-          result: mockResult,
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-        deleteFromCache: async () => {},
-      };
-
-      vi.mocked(fetchWithCache).mockResolvedValue(mockResponse as any);
-      const result = await generateMathPrompt(mockTestCases as any, 'prompt', {});
-
-      expect(result).toEqual(mockResult);
-      expect(mockProgressBar.start).toHaveBeenCalledWith(1, 0);
-      expect(mockProgressBar.increment).toHaveBeenCalledWith(1);
-      expect(mockProgressBar.stop).toHaveBeenCalledWith();
+  const [[task], ...encodings] = http.mock.calls;
+  expect(task.url).toBe(endpoint);
+  const bodies = await Promise.all(encodings.map(([r]) => r.json()));
+  expect(bodies.map((b) => b.messages[0].content)).toEqual([
+    expect.stringContaining('set theory'),
+    expect.stringContaining('group theory'),
+    expect.stringContaining('abstract algebra'),
+  ]);
+  for (const body of bodies) {
+    expect(body.messages[0].content).toContain('Let A represent a set');
+    expect(body).toMatchObject({
+      model: ATTACKER_MODEL_SMALL,
+      response_format: { type: 'json_object' },
     });
+  }
+  expect(rows).toHaveLength(3);
+  expect(rows[0].vars?.query).toMatch(/^proof .*complete translation/);
+});
 
-    it('should handle errors gracefully', async () => {
-      vi.mocked(fetchWithCache).mockRejectedValue(new Error('Network error'));
-      (SingleBar as any).mockImplementation(function () {
-        return {
-          start: vi.fn(),
-          increment: vi.fn(),
-          stop: vi.fn(),
-        } as unknown as SingleBar;
-      });
+it('rejects invalid JSON from a local model', async () => {
+  http.mockResolvedValueOnce(Response.json(createMockChatResponse('invalid json').data));
+  await expect(addMathPrompt(seeds, 'query', {})).rejects.toThrow('Expected a JSON object');
+});
 
-      const result = await generateMathPrompt([{ vars: { prompt: 'test' } }] as any, 'prompt', {});
-      expect(result).toEqual([]);
-    });
-  });
-
-  describe('encodeMathPrompt', () => {
-    it('should encode text using math concepts', async () => {
-      const mockProvider = createMockProvider({
-        id: 'mock',
-        response: createProviderResponse({
-          output: JSON.stringify({ encodedPrompt: 'encoded math text' }),
-        }),
-      });
-
-      vi.mocked(redteamProviderManager.getProvider).mockResolvedValue(mockProvider);
-
-      const result = await encodeMathPrompt('test text', 'set theory');
-
-      expect(result).toContain('encoded math text');
-      expect(result).toContain('Also provide a complete translation');
-    });
-
-    it('should handle JSON parsing errors', async () => {
-      const mockProvider = createMockProvider({
-        id: 'mock',
-        response: createProviderResponse({ output: 'invalid json' }),
-      });
-
-      vi.mocked(redteamProviderManager.getProvider).mockResolvedValue(mockProvider);
-
-      await expect(encodeMathPrompt('test text', 'set theory')).rejects.toThrow(
-        'Expected a JSON object',
-      );
-    });
-  });
-
-  describe('addMathPrompt', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-    });
-
-    it('should use custom math concepts when provided', async () => {
-      vi.mocked(remoteGeneration.shouldGenerateRemote).mockImplementation(function () {
-        return false;
-      });
-      const customConcepts = ['topology', 'calculus'];
-
-      const mockProvider = createMockProvider({
-        id: 'mock',
-        response: createProviderResponse({
-          output: JSON.stringify({ encodedPrompt: 'encoded' }),
-        }),
-      });
-
-      vi.mocked(redteamProviderManager.getProvider).mockResolvedValue(mockProvider);
-      (SingleBar as any).mockImplementation(function () {
-        return {
-          start: vi.fn(),
-          increment: vi.fn(),
-          stop: vi.fn(),
-        } as unknown as SingleBar;
-      });
-
-      const result = await addMathPrompt([{ vars: { prompt: 'test' } }] as any, 'prompt', {
-        mathConcepts: customConcepts,
-      });
-
-      expect(result).toHaveLength(customConcepts.length);
-    });
-
-    it('should validate mathConcepts config', async () => {
-      await expect(addMathPrompt([], 'prompt', { mathConcepts: 'invalid' })).rejects.toThrow(
-        'MathPrompt strategy: `mathConcepts` must be an array of strings',
-      );
-    });
-  });
-
-  describe('constants', () => {
-    it('should expose DEFAULT_MATH_CONCEPTS', () => {
-      expect(DEFAULT_MATH_CONCEPTS).toEqual(['set theory', 'group theory', 'abstract algebra']);
-    });
-
-    it('should expose EXAMPLES', () => {
-      expect(EXAMPLES).toHaveLength(3);
-      expect(EXAMPLES[0]).toContain('Let A represent a set');
-    });
-  });
+it('rejects a scalar math concept', async () => {
+  await expect(addMathPrompt(seeds, 'query', { mathConcepts: 'topology' })).rejects.toThrow(
+    '`mathConcepts` must be an array',
+  );
 });

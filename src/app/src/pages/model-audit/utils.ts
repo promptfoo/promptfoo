@@ -1,3 +1,5 @@
+import type { HistoricalScan, ScanResult } from './ModelAudit.types';
+
 /**
  * Maps internal severity values to user-friendly display labels
  * @param severity - The internal severity value
@@ -5,15 +7,6 @@
  */
 export const getSeverityLabel = (severity: string): string => {
   return severity === 'error' ? 'critical' : severity;
-};
-
-/**
- * Maps display labels back to internal severity values
- * @param label - The display label
- * @returns The internal severity value
- */
-export const getSeverityValue = (label: string): string => {
-  return label === 'critical' ? 'error' : label;
 };
 
 /**
@@ -66,28 +59,6 @@ export const isCriticalSeverity = (severity: string): boolean => {
   return severity === 'critical' || severity === 'error';
 };
 
-/**
- * Maps severity for filtering purposes, handling the critical/error equivalence
- * @param selectedSeverity - The selected severity filter
- * @param issueSeverity - The issue's severity level
- * @returns True if the issue matches the filter
- */
-export const mapSeverityForFiltering = (
-  selectedSeverity: string | null,
-  issueSeverity: string,
-): boolean => {
-  if (!selectedSeverity) {
-    return true;
-  }
-
-  // Handle critical/error mapping
-  if (selectedSeverity === 'error') {
-    return isCriticalSeverity(issueSeverity);
-  }
-
-  return issueSeverity === selectedSeverity;
-};
-
 export const hasModelAuditFindings = (results: {
   has_errors?: boolean;
   failed_checks?: number;
@@ -107,3 +78,33 @@ export const hasModelAuditFindings = (results: {
       ),
   );
 };
+
+export function getCheckSummary(
+  results: ScanResult,
+  counts: Partial<
+    Pick<HistoricalScan, 'totalChecks' | 'passedChecks' | 'failedChecks' | 'hasErrors'>
+  > = {},
+) {
+  const checks = results.checks ?? [];
+  const skipped = checks.filter((check) => check.status === 'skipped').length;
+  const total = counts.totalChecks ?? results.total_checks ?? results.totalChecks ?? checks.length;
+  const passed =
+    counts.passedChecks ??
+    results.passed_checks ??
+    results.passedChecks ??
+    (checks.length ? checks.filter((check) => check.status === 'passed').length : undefined);
+  const failed =
+    counts.failedChecks ??
+    results.failed_checks ??
+    results.failedChecks ??
+    checks.filter((check) => check.status === 'failed').length;
+  const hasFindings = counts.hasErrors || failed > 0 || hasModelAuditFindings(results);
+  const allPassed =
+    !hasFindings &&
+    results.success !== false &&
+    total > 0 &&
+    passed === total &&
+    skipped === 0 &&
+    checks.length <= total;
+  return { total, passed, failed, skipped, hasFindings, allPassed };
+}

@@ -1,453 +1,442 @@
 import { SpanKind, SpanStatusCode } from '@opentelemetry/api';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  GenAIAttributes,
-  type GenAISpanContext,
-  type GenAISpanResult,
-  getCurrentSpanId,
-  getCurrentTraceId,
-  getTraceparent,
-  PromptfooAttributes,
-  setGenAIResponseAttributes,
-  withGenAISpan,
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import { withCacheEnabled } from '../../src/cache';
+import { loadApiProvider } from '../../src/providers';
+import { getTraceparent, withGenAISpan, withGenAIToolSpan } from '../../src/tracing/genaiTracer';
+import { withTracedProviderCall } from '../../src/tracing/targetTracer';
+import { mockHttp } from '../providers/mockHttp';
+import { installTracerSpy } from '../providers/openai/tracing';
+import { createDeferred } from '../util/utils';
+import type { ReadableSpan } from '@opentelemetry/sdk-trace';
+
+import type {
+  GenAISpanContext,
+  GenAISpanResult,
+  GenAIToolSpanContext,
 } from '../../src/tracing/genaiTracer';
 
-// Mock @opentelemetry/api
-const mockSpan = {
-  setAttribute: vi.fn(),
-  setStatus: vi.fn(),
-  end: vi.fn(),
-  recordException: vi.fn(),
-  spanContext: vi.fn(() => ({
-    traceId: 'mock-trace-id-1234567890abcdef',
-    spanId: 'mock-span-id-12345678',
-    traceFlags: 1,
-  })),
-};
-
-const mockTracer = {
-  // Handle both 3-param (name, options, fn) and 4-param (name, options, parentContext, fn) signatures
-  startActiveSpan: vi.fn((_name, _options, arg3, arg4) => {
-    const fn = typeof arg4 === 'function' ? arg4 : arg3;
-    return fn(mockSpan);
-  }),
-};
-
-vi.mock('@opentelemetry/api', async () => {
-  const actual = await vi.importActual('@opentelemetry/api');
-  return {
-    ...actual,
-    trace: {
-      getTracer: vi.fn(() => mockTracer),
-      getActiveSpan: vi.fn(() => mockSpan),
-    },
-    SpanKind: {
-      CLIENT: 2,
-    },
-    SpanStatusCode: {
-      OK: 1,
-      ERROR: 2,
-    },
-  };
+const { OK, ERROR } = SpanStatusCode;
+const request = {
+  system: 'openai',
+  operationName: 'chat',
+  model: 'gpt-4',
+  providerId: 'openai:gpt-4',
+} satisfies GenAISpanContext;
+const key = 'sk-abcdefghijklmnopqrstuvwxyz';
+const token = 'secret-token-value-12345678901234567890';
+let spans: ReadableSpan[];
+beforeEach(() => {
+  spans = installTracerSpy();
 });
 
-describe('genaiTracer', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+function finished(name?: string) {
+  const found = name ? spans.filter((s) => s.name === name) : spans;
+  expect(found, name).toHaveLength(1);
+  return found[0];
+}
 
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
+function traceparent(span: ReadableSpan) {
+  const { traceId, spanId } = span.spanContext();
+  return `00-${traceId}-${spanId}-01`;
+}
 
-  describe('GenAIAttributes', () => {
-    it('should have correct attribute names for GenAI semantic conventions', () => {
-      expect(GenAIAttributes.SYSTEM).toBe('gen_ai.system');
-      expect(GenAIAttributes.OPERATION_NAME).toBe('gen_ai.operation.name');
-      expect(GenAIAttributes.REQUEST_MODEL).toBe('gen_ai.request.model');
-      expect(GenAIAttributes.USAGE_INPUT_TOKENS).toBe('gen_ai.usage.input_tokens');
-      expect(GenAIAttributes.USAGE_OUTPUT_TOKENS).toBe('gen_ai.usage.output_tokens');
-    });
-  });
+function expectParent(child: ReadableSpan, parent: ReadableSpan) {
+  const { traceId, spanId } = parent.spanContext();
+  expect(child.parentSpanContext).toMatchObject({ traceId, spanId });
+  expect(child.spanContext().traceId).toBe(traceId);
+}
 
-  describe('PromptfooAttributes', () => {
-    it('should have correct attribute names for promptfoo-specific attributes', () => {
-      expect(PromptfooAttributes.PROVIDER_ID).toBe('promptfoo.provider.id');
-      expect(PromptfooAttributes.EVAL_ID).toBe('promptfoo.eval.id');
-      expect(PromptfooAttributes.TEST_INDEX).toBe('promptfoo.test.index');
-      expect(PromptfooAttributes.PROMPT_LABEL).toBe('promptfoo.prompt.label');
-    });
-  });
+function exception(span: ReadableSpan) {
+  return span.events.find((event) => event.name === 'exception')?.attributes;
+}
 
-  describe('withGenAISpan', () => {
-    const baseContext: GenAISpanContext = {
-      system: 'openai',
-      operationName: 'chat',
-      model: 'gpt-4',
-      providerId: 'openai:gpt-4',
-    };
+describe('inference spans', () => {
+  async function emit(options: Partial<GenAISpanContext>, response: GenAISpanResult = {}) {
+    const value = await withGenAISpan(
+      { ...request, ...options },
+      async () => response,
+      (result) => result,
+    );
+    expect(value).toBe(response);
+    return finished();
+  }
 
-    it('should create span with correct name', async () => {
-      await withGenAISpan(baseContext, async () => ({ output: 'test' }));
-
-      expect(mockTracer.startActiveSpan).toHaveBeenCalledWith(
-        'chat gpt-4',
-        expect.any(Object),
-        expect.anything(), // parentContext
-        expect.any(Function),
-      );
-    });
-
-    it('should set span kind to CLIENT', async () => {
-      await withGenAISpan(baseContext, async () => ({ output: 'test' }));
-
-      expect(mockTracer.startActiveSpan).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ kind: SpanKind.CLIENT }),
-        expect.anything(), // parentContext
-        expect.any(Function),
-      );
-    });
-
-    it('should set required GenAI attributes', async () => {
-      await withGenAISpan(baseContext, async () => ({ output: 'test' }));
-
-      const callArgs = mockTracer.startActiveSpan.mock.calls[0];
-      const options = callArgs[1];
-
-      expect(options.attributes).toMatchObject({
-        [GenAIAttributes.SYSTEM]: 'openai',
-        [GenAIAttributes.OPERATION_NAME]: 'chat',
-        [GenAIAttributes.REQUEST_MODEL]: 'gpt-4',
-        [PromptfooAttributes.PROVIDER_ID]: 'openai:gpt-4',
-      });
-    });
-
-    it('should set optional request attributes when provided', async () => {
-      const contextWithOptions: GenAISpanContext = {
-        ...baseContext,
-        maxTokens: 1000,
-        temperature: 0.7,
-        topP: 0.9,
-        stopSequences: ['END'],
-      };
-
-      await withGenAISpan(contextWithOptions, async () => ({ output: 'test' }));
-
-      const callArgs = mockTracer.startActiveSpan.mock.calls[0];
-      const options = callArgs[1];
-
-      expect(options.attributes).toMatchObject({
-        [GenAIAttributes.REQUEST_MAX_TOKENS]: 1000,
-        [GenAIAttributes.REQUEST_TEMPERATURE]: 0.7,
-        [GenAIAttributes.REQUEST_TOP_P]: 0.9,
-        [GenAIAttributes.REQUEST_STOP_SEQUENCES]: ['END'],
-      });
-    });
-
-    it('should set promptfoo context attributes when provided', async () => {
-      const contextWithPromptfoo: GenAISpanContext = {
-        ...baseContext,
+  it('distinguishes the requested model and parameters from the returned model, ID and finish reasons', async () => {
+    const span = await emit(
+      {
+        openaiApiType: 'responses',
+        topK: 40,
         evalId: 'eval-123',
-        testIndex: 5,
-        promptLabel: 'test-prompt',
-      };
-
-      await withGenAISpan(contextWithPromptfoo, async () => ({ output: 'test' }));
-
-      const callArgs = mockTracer.startActiveSpan.mock.calls[0];
-      const options = callArgs[1];
-
-      expect(options.attributes).toMatchObject({
-        [PromptfooAttributes.EVAL_ID]: 'eval-123',
-        [PromptfooAttributes.TEST_INDEX]: 5,
-        [PromptfooAttributes.PROMPT_LABEL]: 'test-prompt',
-      });
-    });
-
-    it('should return the result from the wrapped function', async () => {
-      const expectedResult = { output: 'Hello, world!' };
-
-      const result = await withGenAISpan(baseContext, async () => expectedResult);
-
-      expect(result).toEqual(expectedResult);
-    });
-
-    it('should set OK status on success', async () => {
-      await withGenAISpan(baseContext, async () => ({ output: 'test' }));
-
-      expect(mockSpan.setStatus).toHaveBeenCalledWith({ code: SpanStatusCode.OK });
-    });
-
-    it('should end the span after execution', async () => {
-      await withGenAISpan(baseContext, async () => ({ output: 'test' }));
-
-      expect(mockSpan.end).toHaveBeenCalled();
-    });
-
-    it('should set ERROR status and record exception on failure', async () => {
-      const error = new Error('API call failed');
-
-      await expect(
-        withGenAISpan(baseContext, async () => {
-          throw error;
-        }),
-      ).rejects.toThrow('API call failed');
-
-      expect(mockSpan.setStatus).toHaveBeenCalledWith({
-        code: SpanStatusCode.ERROR,
-        message: 'API call failed',
-      });
-      expect(mockSpan.recordException).toHaveBeenCalledWith(error);
-    });
-
-    it('should end span even on failure', async () => {
-      try {
-        await withGenAISpan(baseContext, async () => {
-          throw new Error('fail');
-        });
-      } catch {
-        // Expected
-      }
-
-      expect(mockSpan.end).toHaveBeenCalled();
-    });
-
-    it('should call result extractor and set response attributes', async () => {
-      const resultExtractor = vi.fn((_value: { output: string }) => ({
-        tokenUsage: { prompt: 100, completion: 50 },
-        responseId: 'resp-123',
-      }));
-
-      await withGenAISpan(baseContext, async () => ({ output: 'test' }), resultExtractor);
-
-      expect(resultExtractor).toHaveBeenCalledWith({ output: 'test' });
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(GenAIAttributes.USAGE_INPUT_TOKENS, 100);
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(GenAIAttributes.USAGE_OUTPUT_TOKENS, 50);
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(GenAIAttributes.RESPONSE_ID, 'resp-123');
-    });
-  });
-
-  describe('setGenAIResponseAttributes', () => {
-    it('should set token usage attributes', () => {
-      const result: GenAISpanResult = {
-        tokenUsage: {
-          prompt: 100,
-          completion: 50,
-          total: 150,
-          cached: 20,
-        },
-      };
-
-      setGenAIResponseAttributes(mockSpan as any, result);
-
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(GenAIAttributes.USAGE_INPUT_TOKENS, 100);
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(GenAIAttributes.USAGE_OUTPUT_TOKENS, 50);
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(GenAIAttributes.USAGE_TOTAL_TOKENS, 150);
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(GenAIAttributes.USAGE_CACHED_TOKENS, 20);
-    });
-
-    it('should set completion details attributes', () => {
-      const result: GenAISpanResult = {
-        tokenUsage: {
-          completionDetails: {
-            reasoning: 25,
-            acceptedPrediction: 10,
-            rejectedPrediction: 5,
-          },
-        },
-      };
-
-      setGenAIResponseAttributes(mockSpan as any, result);
-
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(
-        GenAIAttributes.USAGE_REASONING_TOKENS,
-        25,
-      );
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(
-        GenAIAttributes.USAGE_ACCEPTED_PREDICTION_TOKENS,
-        10,
-      );
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(
-        GenAIAttributes.USAGE_REJECTED_PREDICTION_TOKENS,
-        5,
-      );
-    });
-
-    it('should set cache token completion details attributes', () => {
-      const result: GenAISpanResult = {
-        tokenUsage: {
-          completionDetails: {
-            cacheReadInputTokens: 150,
-            cacheCreationInputTokens: 40,
-          },
-        },
-      };
-
-      setGenAIResponseAttributes(mockSpan as any, result);
-
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(
-        GenAIAttributes.USAGE_CACHE_READ_INPUT_TOKENS,
-        150,
-      );
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(
-        GenAIAttributes.USAGE_CACHE_CREATION_INPUT_TOKENS,
-        40,
-      );
-    });
-
-    it('should set response metadata attributes', () => {
-      const result: GenAISpanResult = {
+        testIndex: 0,
+        promptLabel: 'summarize',
+      },
+      {
         responseModel: 'gpt-4-0613',
         responseId: 'chatcmpl-123',
-        finishReasons: ['stop'],
-      };
-
-      setGenAIResponseAttributes(mockSpan as any, result);
-
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(
-        GenAIAttributes.RESPONSE_MODEL,
-        'gpt-4-0613',
-      );
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(
-        GenAIAttributes.RESPONSE_ID,
-        'chatcmpl-123',
-      );
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(GenAIAttributes.RESPONSE_FINISH_REASONS, [
-        'stop',
-      ]);
+        tokenUsage: { completionDetails: { reasoning: 25 } },
+        finishReasons: ['stop', 'length'],
+      },
+    );
+    expect(span).toMatchObject({
+      name: 'chat gpt-4',
+      kind: SpanKind.CLIENT,
+      status: { code: OK },
+      attributes: {
+        'gen_ai.provider.name': 'openai',
+        'gen_ai.operation.name': 'chat',
+        'openai.api.type': 'responses',
+        'gen_ai.request.model': 'gpt-4',
+        'gen_ai.request.top_k': 40,
+        'promptfoo.provider.id': 'openai:gpt-4',
+        'promptfoo.eval.id': 'eval-123',
+        'promptfoo.test.index': 0,
+        'promptfoo.prompt.label': 'summarize',
+        'gen_ai.response.model': 'gpt-4-0613',
+        'gen_ai.response.id': 'chatcmpl-123',
+        'gen_ai.usage.reasoning.output_tokens': 25,
+        'gen_ai.response.finish_reasons': ['stop', 'length'],
+      },
     });
-
-    it('should not set attributes for undefined values', () => {
-      const result: GenAISpanResult = {
-        tokenUsage: {
-          prompt: 100,
-          // completion, total, cached not set
-        },
-      };
-
-      setGenAIResponseAttributes(mockSpan as any, result);
-
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith(GenAIAttributes.USAGE_INPUT_TOKENS, 100);
-      expect(mockSpan.setAttribute).not.toHaveBeenCalledWith(
-        GenAIAttributes.USAGE_OUTPUT_TOKENS,
-        expect.anything(),
-      );
-    });
+    expect(span.attributes).not.toHaveProperty('gen_ai.system');
   });
 
-  describe('getTraceparent', () => {
-    it('should return W3C traceparent format', () => {
-      const traceparent = getTraceparent();
-
-      // Format: 00-traceId-spanId-traceFlags
-      expect(traceparent).toBe('00-mock-trace-id-1234567890abcdef-mock-span-id-12345678-01');
-    });
+  it.each([
+    ['alibaba', 'alibaba_cloud'],
+    ['bedrock', 'aws.bedrock'],
+    ['azure', 'azure.ai.openai'],
+    ['vertex', 'gcp.vertex_ai'],
+    ['vertex:anthropic', 'gcp.vertex_ai'],
+    ['mistral', 'mistral_ai'],
+    ['watsonx', 'ibm.watsonx.ai'],
+    ['custom-provider', 'custom-provider'],
+  ])('identifies %s as %s', async (system, expected) => {
+    const { attributes } = await emit({ system, openaiApiType: 'responses' });
+    expect(attributes['gen_ai.provider.name']).toBe(expected);
+    expect(attributes).not.toHaveProperty('openai.api.type');
   });
 
-  describe('getCurrentTraceId', () => {
-    it('should return trace ID from active span', () => {
-      const traceId = getCurrentTraceId();
-
-      expect(traceId).toBe('mock-trace-id-1234567890abcdef');
-    });
+  it.each([
+    ['Support Agent', undefined],
+    ['gpt-4', 'gpt-4'],
+  ])('separates a named agent from model input %s', async (model, expected) => {
+    const span = await emit({ operationName: 'invoke_agent', agentName: 'Support Agent', model });
+    expect(span.name).toBe('invoke_agent Support Agent');
+    expect(span.attributes['gen_ai.operation.name']).toBe('invoke_agent');
+    expect(span.attributes['gen_ai.agent.name']).toBe('Support Agent');
+    expect(span.attributes['gen_ai.request.model']).toBe(expected);
   });
 
-  describe('getCurrentSpanId', () => {
-    it('should return span ID from active span', () => {
-      const spanId = getCurrentSpanId();
-
-      expect(spanId).toBe('mock-span-id-12345678');
-    });
-  });
-
-  describe('body sanitization', () => {
-    const baseContext: GenAISpanContext = {
-      system: 'openai',
-      operationName: 'chat',
-      model: 'gpt-4',
-      providerId: 'openai:gpt-4',
-      sanitizeBodies: true, // Enable sanitization for these tests
+  it.each([
+    [undefined, 150],
+    [false, 20],
+  ] as const)('resolves a provider hit with extractor cacheHit=%s', async (cacheHit, cached) => {
+    const response = {
+      cached: true,
+      tokenUsage: { cached, completionDetails: { acceptedPrediction: 10, rejectedPrediction: 5 } },
     };
-
-    it('should redact OpenAI API keys from request body', async () => {
-      const contextWithBody = {
-        ...baseContext,
-        requestBody: '{"api_key": "sk-proj-abcdefghij1234567890abcdefghij1234567890"}',
-      };
-
-      await withGenAISpan(contextWithBody, async () => 'result');
-
-      // Check the attributes passed to startActiveSpan
-      const call = mockTracer.startActiveSpan.mock.calls[0];
-      const options = call[1];
-      const requestBodyAttr = options.attributes[PromptfooAttributes.REQUEST_BODY];
-      expect(requestBodyAttr).toBeDefined();
-      expect(requestBodyAttr).toContain('<REDACTED_API_KEY>');
-      expect(requestBodyAttr).not.toContain('sk-proj-');
+    await withGenAISpan(
+      request,
+      async () => response,
+      ({ tokenUsage }) => ({ cacheHit, tokenUsage }),
+    );
+    const { attributes } = finished();
+    const hit = cacheHit === undefined;
+    expect(attributes).toMatchObject({
+      'promptfoo.cache_hit': hit,
+      'promptfoo.usage.accepted_prediction_tokens': 10,
+      'promptfoo.usage.rejected_prediction_tokens': 5,
     });
+    expect(attributes['promptfoo.usage.cached_response_tokens']).toBe(hit ? 150 : undefined);
+    expect(attributes['gen_ai.usage.cache_read.input_tokens']).toBe(hit ? undefined : 20);
+    expect(attributes).not.toHaveProperty('gen_ai.usage.output_tokens');
+  });
 
-    it('should redact Authorization headers from request body', async () => {
-      const contextWithBody = {
-        ...baseContext,
-        requestBody: '{"Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"}',
-      };
-
-      await withGenAISpan(contextWithBody, async () => 'result');
-
-      const call = mockTracer.startActiveSpan.mock.calls[0];
-      const options = call[1];
-      const requestBodyAttr = options.attributes[PromptfooAttributes.REQUEST_BODY];
-      expect(requestBodyAttr).toBeDefined();
-      expect(requestBodyAttr).toContain('<REDACTED>');
-      expect(requestBodyAttr).not.toContain('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9');
-    });
-
-    it('should redact AWS access keys from request body', async () => {
-      const contextWithBody = {
-        ...baseContext,
-        requestBody: '{"credentials": "AKIAIOSFODNN7EXAMPLE"}',
-      };
-
-      await withGenAISpan(contextWithBody, async () => 'result');
-
-      const call = mockTracer.startActiveSpan.mock.calls[0];
-      const options = call[1];
-      const requestBodyAttr = options.attributes[PromptfooAttributes.REQUEST_BODY];
-      expect(requestBodyAttr).toBeDefined();
-      expect(requestBodyAttr).toContain('<REDACTED_AWS_KEY>');
-      expect(requestBodyAttr).not.toContain('AKIAIOSFODNN7EXAMPLE');
-    });
-
-    it('should redact password fields from request body', async () => {
-      const contextWithBody = {
-        ...baseContext,
-        requestBody: '{"password": "supersecret123"}',
-      };
-
-      await withGenAISpan(contextWithBody, async () => 'result');
-
-      const call = mockTracer.startActiveSpan.mock.calls[0];
-      const options = call[1];
-      const requestBodyAttr = options.attributes[PromptfooAttributes.REQUEST_BODY];
-      expect(requestBodyAttr).toBeDefined();
-      expect(requestBodyAttr).toContain('<REDACTED>');
-      expect(requestBodyAttr).not.toContain('supersecret123');
-    });
-
-    it('should redact response body sensitive data', async () => {
-      const resultExtractor = vi.fn(() => ({
-        responseBody: '{"token": "secret-token-value-12345678901234567890"}',
-      }));
-
-      await withGenAISpan(baseContext, async () => 'result', resultExtractor);
-
-      const responseBodyCall = mockSpan.setAttribute.mock.calls.find(
-        (call) => call[0] === PromptfooAttributes.RESPONSE_BODY,
+  it.each([true, false])(
+    'distinguishes provider cache details from the legacy count on cacheHit=%s',
+    async (cacheHit) => {
+      const { attributes } = await emit(
+        {},
+        {
+          cacheHit,
+          tokenUsage: {
+            cached: 3000,
+            completionDetails: { cacheReadInputTokens: 500, cacheCreationInputTokens: 40 },
+          },
+        },
       );
-      expect(responseBodyCall).toBeDefined();
-      expect(responseBodyCall![1]).toContain('<REDACTED>');
-      expect(responseBodyCall![1]).not.toContain('secret-token-value-12345678901234567890');
+      expect(attributes['promptfoo.usage.cached_response_tokens']).toBe(
+        cacheHit ? 3000 : undefined,
+      );
+      expect(attributes['gen_ai.usage.cache_read.input_tokens']).toBe(500);
+      expect(attributes['gen_ai.usage.cache_creation.input_tokens']).toBe(40);
+    },
+  );
+
+  it('parents a nested embedding to the active Azure inference without result extractors', async () => {
+    const response = { embedding: [1, 0] };
+    const result = await withGenAISpan({ ...request, system: 'azure' }, () =>
+      withGenAISpan({ ...request, operationName: 'embedding' }, async () => response),
+    );
+    expect(result).toBe(response);
+    const parent = finished('chat gpt-4');
+    const child = finished('embeddings gpt-4');
+    expect(spans).toHaveLength(2);
+    expect(parent.attributes['gen_ai.provider.name']).toBe('azure.ai.openai');
+    expect(child.attributes).toMatchObject({
+      'gen_ai.provider.name': 'openai',
+      'gen_ai.operation.name': 'embeddings',
     });
+    expect(parent.status.code).toBe(OK);
+    expect(child.status.code).toBe(OK);
+    expectParent(child, parent);
+  });
+
+  it('exports a failed span for a returned provider error', async () => {
+    const response = { error: 'provider unavailable' };
+    expect(await withGenAISpan(request, async () => response)).toBe(response);
+    expect(finished()).toMatchObject({
+      status: { code: ERROR, message: 'provider unavailable' },
+      attributes: { 'error.type': 'provider_error' },
+    });
+  });
+
+  it.each([
+    [new TypeError('invalid request'), 'TypeError', 'invalid request'],
+    ['failed', '_OTHER', 'failed'],
+  ] as const)('exports and rethrows a rejection of type %s', async (error, type, message) => {
+    await expect(
+      withGenAISpan(request, async () => {
+        throw error;
+      }),
+    ).rejects.toBe(error);
+    const span = finished();
+    expect(span.status).toEqual({ code: ERROR, message });
+    expect(span.attributes['error.type']).toBe(type);
+    if (error instanceof Error) {
+      expect(exception(span)).toMatchObject({
+        'exception.type': type,
+        'exception.message': message,
+      });
+    }
+  });
+
+  const body = {
+    api_key: 'sk-proj-abcdefghij1234567890abcdefghij1234567890',
+    credentials: 'AKIAIOSFODNN7EXAMPLE',
+    password: 'hunter2',
+    Authorization: 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
+  };
+  const safe = {
+    api_key: '<REDACTED_API_KEY>',
+    credentials: '<REDACTED_AWS_KEY>',
+    password: '<REDACTED>',
+    Authorization: 'Bearer <REDACTED>',
+  };
+  it.each([undefined, false])(
+    'exports formatted bodies and extra attributes with sanitizeBodies=%s',
+    async (sanitizeBodies) => {
+      const raw = sanitizeBodies === false;
+      const encoded = `${'a'.repeat(20)}/${'b'.repeat(19)}`;
+      const ordinary = 'c'.repeat(40);
+      const detail = `password=hunter2 ${encoded} ${ordinary}`;
+      const { attributes } = await emit(
+        { requestBody: JSON.stringify(body, null, 2), sanitizeBodies },
+        {
+          responseBody: JSON.stringify({ token }, null, 2),
+          additionalAttributes: { detail, count: 0, complete: false },
+        },
+      );
+      expect(JSON.parse(String(attributes['promptfoo.request.body']))).toEqual(raw ? body : safe);
+      expect(JSON.parse(String(attributes['promptfoo.response.body']))).toEqual({
+        token: raw ? token : '<REDACTED>',
+      });
+      expect(attributes).toMatchObject({
+        detail: raw ? detail : `password=<REDACTED> <REDACTED_SECRET> ${ordinary}`,
+        count: 0,
+        complete: false,
+      });
+    },
+  );
+});
+
+describe('tool execution spans', () => {
+  const tool = { name: 'search' };
+  function execute<T>(options: Partial<GenAIToolSpanContext>, fn: () => T) {
+    return withGenAISpan(request, () => withGenAIToolSpan({ ...tool, ...options }, fn));
+  }
+  function toolSpan() {
+    expect(spans).toHaveLength(2);
+    return finished('execute_tool search');
+  }
+  it('runs tools outside active tracing without creating an orphan', async () => {
+    expect(await withGenAIToolSpan(tool, () => 'found')).toBe('found');
+    expect(spans).toHaveLength(0);
+  });
+  it('exports model-visible MCP content with an empty error as a success', async () => {
+    const result = { content: 'account found', metadata: { requestId: 'r123' }, error: '' };
+    expect(await execute({ resultFormat: 'mcp' }, () => result)).toBe(result);
+    const span = toolSpan();
+    expect(span.attributes['tool.output']).toBe('account found');
+    expect(span.attributes['tool.is_error']).toBe(false);
+    expect(span.status.code).toBe(OK);
+  });
+
+  it('redacts an exported exception message and stack while rethrowing the original error', async () => {
+    const error = new Error(`Authentication failed for ${key}`);
+    error.stack = `Error: Authentication failed for ${key}\n    at executeTool (${key})`;
+    await expect(
+      execute({}, () => {
+        throw error;
+      }),
+    ).rejects.toBe(error);
+    expect(error.message).toContain(key);
+    const message = 'Authentication failed for <REDACTED_API_KEY>';
+    const span = toolSpan();
+    expect(span.status).toEqual({ code: ERROR, message });
+    const event = exception(span);
+    expect(event).toMatchObject({ 'exception.type': 'Error', 'exception.message': message });
+    expect(event?.['exception.stacktrace']).toContain('executeTool (<REDACTED_API_KEY>)');
+    expect(event?.['exception.stacktrace']).not.toContain(key);
+  });
+
+  it('runs tools with cyclic arguments and output', async () => {
+    const value: Record<string, unknown> = {};
+    value.self = value;
+    expect(await execute({ arguments: value }, () => value)).toBe(value);
+    const { attributes } = toolSpan();
+    expect(attributes).not.toHaveProperty('tool.arguments');
+    expect(attributes).not.toHaveProperty('tool.output');
+  });
+
+  it('redacts before truncating large tool inputs and outputs', async () => {
+    const large = 'x'.repeat(4072) + ' ' + key + ' ' + 'x'.repeat(900);
+    expect(await execute({ arguments: large }, () => large)).toBe(large);
+    const { attributes } = toolSpan();
+    for (const field of ['tool.arguments', 'tool.output']) {
+      const value = attributes[field];
+      expect(value).toHaveLength(4096);
+      expect(value).toContain('[truncated]');
+      expect(value).not.toContain('sk-');
+    }
+  });
+});
+
+describe('provider instrumentation', () => {
+  const http = mockHttp('OPENAI_');
+  aroundEach((run) => withCacheEnabled(false, run));
+  const load = (path: string, config = {}) =>
+    loadApiProvider(path, { options: { config: { apiKey: 'test-key', ...config } } });
+
+  it('exports the target, xAI inference and real callback with distinct IDs, usage and redaction', async () => {
+    const traceId = '0123456789abcdef0123456789abcdef';
+    const parent = '0123456789abcdef';
+    const callContext = {
+      vars: {},
+      prompt: { raw: 'test prompt', label: 'fixture' },
+      traceparent: `00-${traceId}-${parent}-01`,
+    };
+    const args = JSON.stringify({ apiKey: key });
+    const returned = { content: 'account found', error: 'business detail', token };
+    const calls: Array<[string, string | undefined]> = [];
+    const search = (input: string) => {
+      calls.push([input, getTraceparent()]);
+      return returned;
+    };
+    const provider = await load('xai:grok-fixture', { functionToolCallbacks: { search } });
+    const call = { id: 'call_42', type: 'function', function: { name: 'search', arguments: args } };
+    const message = { role: 'assistant', content: null, tool_calls: [call] };
+    http.mockResolvedValueOnce(
+      Response.json({
+        choices: [{ message, finish_reason: 'tool_calls' }],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 50,
+          total_tokens: 150,
+          completion_tokens_details: {
+            reasoning_tokens: 25,
+            accepted_prediction_tokens: 10,
+            rejected_prediction_tokens: 5,
+          },
+        },
+      }),
+    );
+    const result = await withTracedProviderCall({ provider, callContext }, (context) =>
+      provider.callApi('test prompt', context),
+    );
+    expect(JSON.parse(result.output)).toEqual(returned);
+    expect(http).toHaveBeenCalledOnce();
+    expect((await http.mock.calls[0][0].json()).model).toBe('grok-fixture');
+    const target = finished('xai:grok-fixture');
+    const model = finished('chat grok-fixture');
+    const tool = finished('execute_tool search');
+    expect(spans).toHaveLength(3);
+    expect(target.parentSpanContext).toMatchObject({ traceId, spanId: parent });
+    expect(target.spanContext().traceId).toBe(traceId);
+    expectParent(model, target);
+    expectParent(tool, model);
+    expect(calls).toEqual([[args, traceparent(tool)]]);
+    const safe = { ...returned, token: '<REDACTED>' };
+    expect(JSON.parse(String(tool.attributes['tool.arguments']))).toEqual({
+      apiKey: '<REDACTED_API_KEY>',
+    });
+    expect(JSON.parse(String(tool.attributes['tool.output']))).toEqual(safe);
+    expect(JSON.parse(String(model.attributes['promptfoo.response.body']))).toEqual(safe);
+    expect(tool).toMatchObject({
+      kind: SpanKind.INTERNAL,
+      status: { code: OK },
+      attributes: {
+        'gen_ai.tool.call.id': 'call_42',
+        'gen_ai.tool.name': 'search',
+        'gen_ai.operation.name': 'execute_tool',
+        'tool.name': 'search',
+        'tool.is_error': false,
+        'promptfoo.span.role': 'target',
+      },
+    });
+    expect(model.status.code).toBe(OK);
+    expect(model.attributes).toMatchObject({
+      'gen_ai.provider.name': 'x_ai',
+      'gen_ai.request.model': 'grok-fixture',
+      'promptfoo.provider.id': 'xai:grok-fixture',
+      'promptfoo.span.role': 'target',
+      'gen_ai.usage.input_tokens': 100,
+      'gen_ai.usage.output_tokens': 50,
+      'gen_ai.usage.reasoning.output_tokens': 25,
+      'promptfoo.usage.total_tokens': 150,
+      'promptfoo.usage.accepted_prediction_tokens': 10,
+      'promptfoo.usage.rejected_prediction_tokens': 5,
+    });
+  });
+
+  it('keeps separate active parents and usage across overlapping provider requests', async () => {
+    const models = ['gpt-4.1', 'gpt-4o'];
+    const bothStarted = createDeferred<void>();
+    http.mockImplementation(async (req) => {
+      if (http.mock.calls.length === 2) {
+        bothStarted.resolve();
+      }
+      await bothStarted.promise;
+      const { model } = await req.json();
+      const prompt = model === 'gpt-4.1' ? 100 : 200;
+      return Response.json({
+        choices: [
+          { message: { role: 'assistant', content: getTraceparent() }, finish_reason: 'stop' },
+        ],
+        usage: {
+          prompt_tokens: prompt,
+          completion_tokens: 30,
+          total_tokens: prompt + 30,
+        },
+      });
+    });
+    const providers = await Promise.all(models.map((model) => load('openai:chat:' + model)));
+    const outputs = await Promise.all(providers.map((p) => p.callApi('Ready?')));
+    expect(spans).toHaveLength(2);
+    expect(spans[0].spanContext().traceId).not.toBe(spans[1].spanContext().traceId);
+    for (const [index, model] of models.entries()) {
+      const span = finished('chat ' + model);
+      expect(outputs[index].output).toBe(traceparent(span));
+      expect(span.attributes['gen_ai.usage.input_tokens']).toBe(index === 0 ? 100 : 200);
+    }
   });
 });

@@ -1,1007 +1,337 @@
-import { spawnSync } from 'child_process';
-import fs from 'fs';
-import path from 'path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { PythonProvider } from '../../src/providers/pythonCompletion';
-import { mockProcessEnv } from '../util/utils';
+import { getConfiguredPythonPath, getSysExecutable } from '../../src/python/pythonUtils';
+import { removeTempDir } from '../util/utils';
 
-describe('integration-inspect-osworld example provider', () => {
-  const tempDirs: string[] = [];
-  let restoreEnv: (() => void) | undefined;
-  let cachedPythonExecutable: string | undefined;
+const example = path.resolve(__dirname, '../../examples/integration-inspect-osworld');
+const sample = {
+  id: 'sample-123',
+  scores: { osworld_scorer: { value: 'C' } },
+  output: { completion: 'DONE' },
+  model_usage: { 'mock/model': { input_tokens: 10, output_tokens: 3 } },
+};
+const successLog = { status: 'success', samples: [sample] };
+let python: string;
+let dir: string;
 
-  afterEach(() => {
-    restoreEnv?.();
-    restoreEnv = undefined;
+// Inspect eval writes an artifact. Only dumping that artifact yields the supplied log.
+const inspect = `
+import gzip
+import json
+import os
+import sys
+from pathlib import Path
 
-    for (const dir of tempDirs.splice(0)) {
-      fs.rmSync(dir, { force: true, recursive: true });
+args = sys.argv[1:]
+if args[0] == "eval":
+    log_dir = Path(args[args.index("--log-dir") + 1])
+    Path("request.json").write_text(json.dumps({"cwd": os.getcwd(), "args": args}))
+    (log_dir / "run.eval").write_bytes(gzip.compress(Path("response.json").read_bytes()))
+elif args[:2] == ["log", "dump"]:
+    sys.stdout.buffer.write(gzip.decompress(Path(args[2]).read_bytes()))
+else:
+    sys.exit(4)
+`;
+
+beforeAll(async () => {
+  // Inspect changes directories, so resolve the interpreter from the checkout first.
+  for (const command of [getConfiguredPythonPath(), process.env.PYTHON, process.env.PYTHON3]) {
+    if (!command) {
+      continue;
     }
-  });
-
-  function makeTempDir(): string {
-    const root = path.join(process.cwd(), 'scratch', 'osworld-provider-tests');
-    fs.mkdirSync(root, { recursive: true });
-    const dir = fs.mkdtempSync(path.join(root, 'case-'));
-    tempDirs.push(dir);
-    return dir;
+    const probe = spawnSync(command, ['-S', '-c', 'import sys; print(sys.executable)'], {
+      encoding: 'utf8',
+      timeout: 2500,
+    });
+    if (probe.status === 0 && probe.stdout.trim()) {
+      python = probe.stdout.trim();
+      return;
+    }
   }
-
-  function pythonExecutable(): string {
-    if (cachedPythonExecutable) {
-      return cachedPythonExecutable;
-    }
-
-    const pythonProbe = 'import sys; print(sys.executable)';
-    const candidates = [
-      ...(process.env.PROMPTFOO_PYTHON
-        ? [{ command: process.env.PROMPTFOO_PYTHON, args: ['-c', pythonProbe] }]
-        : []),
-      ...(process.env.PYTHON ? [{ command: process.env.PYTHON, args: ['-c', pythonProbe] }] : []),
-      ...(process.env.PYTHON3 ? [{ command: process.env.PYTHON3, args: ['-c', pythonProbe] }] : []),
-      ...(process.platform === 'win32'
-        ? [
-            { command: 'py', args: ['-3', '-c', pythonProbe] },
-            { command: 'python', args: ['-c', pythonProbe] },
-          ]
-        : [
-            { command: 'python3', args: ['-c', pythonProbe] },
-            { command: 'python', args: ['-c', pythonProbe] },
-          ]),
-    ];
-
-    for (const candidate of candidates) {
-      const result = spawnSync(candidate.command, candidate.args, { encoding: 'utf8' });
-      const executable = result.status === 0 ? result.stdout.trim() : '';
-      if (executable) {
-        cachedPythonExecutable = executable;
-        return executable;
-      }
-    }
-
-    return process.platform === 'win32' ? 'python' : 'python3';
-  }
-
-  it('generates the Inspect osworld_small sample suite', () => {
-    const tempDir = makeTempDir();
-    const fakeInspectRoot = path.join(tempDir, 'fake-inspect');
-    const fakeOsworldDir = path.join(fakeInspectRoot, 'inspect_evals', 'osworld');
-    fs.mkdirSync(fakeOsworldDir, { recursive: true });
-    fs.writeFileSync(path.join(fakeInspectRoot, 'inspect_evals', '__init__.py'), '');
-    fs.writeFileSync(
-      path.join(fakeOsworldDir, '__init__.py'),
-      `
-from types import SimpleNamespace
-
-APP_DIRS = [
-    "gimp",
-    "gimp",
-    "libreoffice_calc",
-    "libreoffice_calc",
-    "libreoffice_calc",
-    "libreoffice_impress",
-    "libreoffice_impress",
-    "libreoffice_writer",
-    "libreoffice_writer",
-    "multi_apps",
-    "multi_apps",
-    "multi_apps",
-    "multi_apps",
-    "multi_apps",
-    "multi_apps",
-    "os",
-    "os",
-    "vlc",
-    "vs_code",
-    "vs_code",
-    "vs_code",
-]
-FULL_APP_DIRS = APP_DIRS + ["chrome", "thunderbird"]
-
-class FakeSample:
-    def __init__(self, index, app_dir):
-        sample_id = f"{index:08d}-0000-4000-8000-000000000000"
-        self.id = sample_id
-        self.input = f"Instruction {index} for {app_dir}"
-        self.files = {
-            "/tmp/osworld/desktop_env/example.json": (
-                f"/cache/osworld/repo/evaluation_examples/examples/{app_dir}/{sample_id}.json"
-            )
-        }
-
-def _samples():
-    return [FakeSample(index, app_dir) for index, app_dir in enumerate(APP_DIRS, start=1)]
-
-def osworld_small():
-    return SimpleNamespace(dataset=_samples())
-
-def osworld(include_connected=False):
-    return SimpleNamespace(
-        dataset=[FakeSample(index, app_dir) for index, app_dir in enumerate(FULL_APP_DIRS, start=1)]
-    )
-`,
-    );
-
-    const testsPath = path.join(
-      process.cwd(),
-      'examples',
-      'integration-inspect-osworld',
-      'osworld_tests.py',
-    );
-    const checkPath = path.join(tempDir, 'check_osworld_tests.py');
-    fs.writeFileSync(
-      checkPath,
-      `
-import importlib.util
-import json
-import sys
-from pathlib import Path
-
-tests_path = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("osworld_tests", tests_path)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-
-tests = module.generate_tests()
-full_tests = module.generate_full_tests()
-print(json.dumps({
-    "count": len(tests),
-    "full_count": len(full_tests),
-    "apps": sorted({test["vars"]["app"] for test in tests}),
-    "full_apps": sorted({test["vars"]["app"] for test in full_tests}),
-    "vscode_count": sum(1 for test in tests if test["vars"]["app"] == "vscode"),
-    "first": tests[0],
-}))
-`,
-    );
-
-    const result = spawnSync(pythonExecutable(), [checkPath, testsPath], {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PYTHONPATH: [fakeInspectRoot, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
-      },
-    });
-
-    expect(result.status).toBe(0);
-    const parsed = JSON.parse(result.stdout);
-    expect(parsed.count).toBe(21);
-    expect(parsed.full_count).toBe(23);
-    expect(parsed.apps).toEqual([
-      'gimp',
-      'libreoffice_calc',
-      'libreoffice_impress',
-      'libreoffice_writer',
-      'multi_apps',
-      'os',
-      'vlc',
-      'vscode',
-    ]);
-    expect(parsed.full_apps).toEqual([
-      'chrome',
-      'gimp',
-      'libreoffice_calc',
-      'libreoffice_impress',
-      'libreoffice_writer',
-      'multi_apps',
-      'os',
-      'thunderbird',
-      'vlc',
-      'vscode',
-    ]);
-    expect(parsed.vscode_count).toBe(3);
-    expect(parsed.first).toMatchObject({
-      description: 'gimp - Instruction 1 for gimp',
-      vars: {
-        app: 'gimp',
-        prompt: 'Instruction 1 for gimp',
-        sample_id: '00000001-0000-4000-8000-000000000000',
-      },
-      metadata: {
-        app: 'gimp',
-        sample_id: '00000001-0000-4000-8000-000000000000',
-        testCaseId: 'osworld-gimp-00000001',
-      },
-    });
-  });
-
-  it('creates unique log dirs for repeated same-app calls in one timestamp', () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    const providerPath = path.join(providerDir, 'provider.py');
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      providerPath,
-    );
-
-    const checkPath = path.join(tempDir, 'check_log_dirs.py');
-    fs.writeFileSync(
-      checkPath,
-      `
-import importlib.util
-import json
-import sys
-from datetime import datetime
-from pathlib import Path
-from types import SimpleNamespace
-
-provider_path = Path(sys.argv[1])
-log_root = Path(sys.argv[2])
-spec = importlib.util.spec_from_file_location("provider", provider_path)
-provider = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(provider)
-
-class FrozenDateTime:
-    @staticmethod
-    def now(tz=None):
-        return datetime(2026, 1, 2, 3, 4, 5, tzinfo=tz)
-
-provider.datetime = FrozenDateTime
-uuid_values = iter([
-    "aaaaaaaa000000000000000000000000",
-    "bbbbbbbb000000000000000000000000",
-])
-provider.uuid.uuid4 = lambda: SimpleNamespace(hex=next(uuid_values))
-first = provider._new_log_dir(log_root, "libreoffice_calc")
-second = provider._new_log_dir(log_root, "libreoffice_calc")
-print(json.dumps({
-    "first": first.name,
-    "second": second.name,
-    "count": len([path for path in log_root.iterdir() if path.name.startswith("20260102T030405Z-")]),
-}))
-`,
-    );
-
-    const result = spawnSync(pythonExecutable(), [checkPath, providerPath, tempDir], {
-      encoding: 'utf8',
-    });
-
-    expect(result.status).toBe(0);
-    const parsed = JSON.parse(result.stdout);
-    expect(parsed.first).not.toBe(parsed.second);
-    expect(parsed.first).toMatch(/^20260102T030405Z-libreoffice_calc-\d+-aaaaaaaa$/);
-    expect(parsed.second).toMatch(/^20260102T030405Z-libreoffice_calc-\d+-bbbbbbbb$/);
-    expect(parsed.count).toBe(2);
-  });
-
-  it('prefers osworld_scorer and treats missing scorer results as provider errors', () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    const providerPath = path.join(providerDir, 'provider.py');
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      providerPath,
-    );
-
-    const checkPath = path.join(tempDir, 'check_scores.py');
-    fs.writeFileSync(
-      checkPath,
-      `
-import importlib.util
-import json
-import sys
-from pathlib import Path
-
-provider_path = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("provider", provider_path)
-provider = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(provider)
-
-preferred, preferred_error = provider._sample_score({
-    "scores": {
-        "aux_metric": {"value": 1.0},
-        "osworld_scorer": {"value": 0.0},
-    }
-})
-missing_scorer, missing_scorer_error = provider._sample_score({
-    "scores": {
-        "aux_metric": {"value": 1.0},
-    }
-})
-aggregate_only = provider._parse_inspect_log({
-    "status": "success",
-    "samples": [{
-        "id": "sample-123",
-        "scores": {},
-    }],
-    "results": {
-        "scores": [{
-            "metrics": {"accuracy": {"value": 1.0}},
-        }],
-    },
-})
-missing_error = provider._inspect_log_error({
-    "score": None,
-    "sample_id": "sample-123",
-    "inspect_status": "success",
-})
-
-print(json.dumps({
-    "preferred": preferred,
-    "preferred_error": preferred_error,
-    "missing_scorer": missing_scorer,
-    "missing_scorer_error": missing_scorer_error,
-    "aggregate_only_score": aggregate_only["score"],
-    "missing_error": missing_error,
-}))
-`,
-    );
-
-    const result = spawnSync(pythonExecutable(), [checkPath, providerPath], {
-      encoding: 'utf8',
-    });
-
-    expect(result.status).toBe(0);
-    const parsed = JSON.parse(result.stdout);
-    expect(parsed.preferred).toBe(0);
-    expect(parsed.preferred_error).toBeNull();
-    expect(parsed.missing_scorer).toBeNull();
-    expect(parsed.missing_scorer_error).toBe(
-      'Inspect did not record osworld_scorer for the selected sample.',
-    );
-    expect(parsed.aggregate_only_score).toBeNull();
-    expect(parsed.missing_error).toBe(
-      'Inspect completed sample sample-123, but no OSWorld scorer result was recorded.',
-    );
-  });
-
-  it('summarizes unscored Inspect sample errors without returning raw tracebacks', () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    const providerPath = path.join(providerDir, 'provider.py');
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      providerPath,
-    );
-
-    const checkPath = path.join(tempDir, 'check_error_summaries.py');
-    fs.writeFileSync(
-      checkPath,
-      `
-import importlib.util
-import json
-import sys
-from pathlib import Path
-
-provider_path = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("provider", provider_path)
-provider = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(provider)
-
-print(json.dumps({
-    "computer_tool": provider._summarize_inspect_error(
-        "Failure executing command: pyautogui.click(...)\\ntraceback"
-    ),
-    "missing_image": provider._summarize_inspect_error(
-        "FileNotFoundError: /tmp/osworld/cache/image_original.png\\ntraceback"
-    ),
-    "missing_vm_ip": provider._summarize_inspect_error(
-        "AttributeError: 'OSWorldDesktopEnv' object has no attribute 'vm_ip'\\ntraceback"
-    ),
-    "generic": provider._summarize_inspect_error(
-        "very long secret-ish scorer traceback\\nsecond line"
-    ),
-}))
-`,
-    );
-
-    const result = spawnSync(pythonExecutable(), [checkPath, providerPath], {
-      encoding: 'utf8',
-    });
-
-    expect(result.status).toBe(0);
-    const parsed = JSON.parse(result.stdout);
-    expect(parsed.computer_tool).toBe(
-      'Inspect computer tool failed while executing a model-requested desktop command. See the Inspect log for the full traceback and command output.',
-    );
-    expect(parsed.missing_image).toBe(
-      'OSWorld scorer could not read an expected image artifact. See the Inspect log for the full traceback.',
-    );
-    expect(parsed.missing_vm_ip).toBe(
-      'OSWorld scorer could not read VLC desktop state. See the Inspect log for the full traceback.',
-    );
-    expect(parsed.generic).toBe(
-      'Inspect reported an unscored sample error. See the Inspect log for details.',
-    );
-  });
-
-  it('rejects empty Inspect commands before launching Inspect', async () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      path.join(providerDir, 'provider.py'),
-    );
-
-    const provider = new PythonProvider('file://provider.py', {
-      config: {
-        basePath: path.relative(process.cwd(), providerDir),
-        defaultModel: 'mock/model',
-        inspectCommand: '   ',
-        pythonExecutable: pythonExecutable(),
-        timeout: 10_000,
-        timeoutSeconds: 10,
-      },
-    });
-
-    try {
-      const result = await provider.callApi('ignored', {
-        vars: { sample_id: 'sample-123' },
-      } as any);
-
-      expect(result.error).toBe(
-        'Inspect CLI command is empty. Set providers[0].config.inspectCommand or PROMPTFOO_OSWORLD_INSPECT_COMMAND.',
-      );
-    } finally {
-      await provider.shutdown();
-    }
-  }, 20_000);
-
-  it('finds Inspect logs when promptfoo passes a relative basePath', async () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      path.join(providerDir, 'provider.py'),
-    );
-
-    const fakeInspectPath = path.join(tempDir, 'fake_inspect.py');
-    const recordPath = path.join(tempDir, 'inspect_eval_record.json');
-    fs.writeFileSync(
-      fakeInspectPath,
-      `
-import json
-import os
-import sys
-from pathlib import Path
-
-args = sys.argv[1:]
-
-if args[:2] == ["log", "dump"]:
-    eval_log = Path(args[2])
-    if not eval_log.exists():
-        print(f"missing eval log: {eval_log}", file=sys.stderr)
-        sys.exit(2)
-    print(json.dumps({
-        "status": "success",
-        "samples": [{
-            "id": "sample-123",
-            "scores": {"osworld_scorer": {"value": "C"}},
-            "output": {"completion": "DONE"},
-            "messages": [{"role": "assistant", "content": "DONE"}],
-            "model_usage": {"mock/model": {"input_tokens": 10, "output_tokens": 3}},
-        }],
-        "results": {"scores": [{"metrics": {"accuracy": {"value": 1.0}}}]},
-    }))
-    sys.exit(0)
-
-if args and args[0] == "eval":
-    log_dir = Path(args[args.index("--log-dir") + 1])
-    Path(os.environ["FAKE_INSPECT_RECORD"]).write_text(json.dumps({
-        "args": args,
-        "cwd": os.getcwd(),
-        "log_dir": str(log_dir),
-        "is_absolute": log_dir.is_absolute(),
-    }))
-    if not log_dir.is_absolute():
-        print(f"log dir should be absolute, got: {log_dir}", file=sys.stderr)
-        sys.exit(3)
-    log_dir.mkdir(parents=True, exist_ok=True)
-    (log_dir / "fake.eval").write_text("fake eval")
-    sys.exit(0)
-
-print(f"unexpected args: {args}", file=sys.stderr)
-sys.exit(4)
-`,
-    );
-
-    restoreEnv = mockProcessEnv({ FAKE_INSPECT_RECORD: recordPath });
-
-    const provider = new PythonProvider('file://provider.py', {
-      config: {
-        basePath: path.relative(process.cwd(), providerDir),
-        defaultModel: 'mock/model',
-        inspectCommand: [pythonExecutable(), fakeInspectPath],
-        pythonExecutable: pythonExecutable(),
-        timeout: 10_000,
-        timeoutSeconds: 10,
-      },
-    });
-
-    try {
-      const result = await provider.callApi('ignored', {
-        vars: { app: 'libreoffice_calc', sample_id: 'sample-123' },
-      } as any);
-
-      expect(result.error).toBeUndefined();
-      expect(result.output).toContain('sample-123');
-      expect(result.metadata).toMatchObject({
-        app: 'libreoffice_calc',
-        model: 'mock/model',
-        sample_id: 'sample-123',
-        score: 1,
-        status: 'pass',
-      });
-      expect(result.tokenUsage).toMatchObject({ completion: 3, prompt: 10, total: 13 });
-
-      const inspectLogPath = String(result.metadata?.inspect_log_path);
-      expect(path.isAbsolute(inspectLogPath)).toBe(true);
-      expect(path.normalize(inspectLogPath)).toContain(path.join('example', 'inspect_logs'));
-      expect(path.normalize(inspectLogPath)).not.toContain(
-        path.join('example', 'example', 'inspect_logs'),
-      );
-
-      const record = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
-      expect(record.is_absolute).toBe(true);
-      expect(record.args).toContain('--sample-id');
-      expect(record.args).toContain('sample-123');
-      expect(path.resolve(record.cwd)).toBe(path.resolve(providerDir));
-    } finally {
-      await provider.shutdown();
-    }
-  }, 20_000);
-
-  it('selects exact OSWorld samples by sample_id without app filters', async () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      path.join(providerDir, 'provider.py'),
-    );
-
-    const fakeInspectPath = path.join(tempDir, 'fake_inspect.py');
-    const recordPath = path.join(tempDir, 'inspect_eval_record.json');
-    fs.writeFileSync(
-      fakeInspectPath,
-      `
-import json
-import os
-import sys
-from pathlib import Path
-
-args = sys.argv[1:]
-
-if args[:2] == ["log", "dump"]:
-    print(json.dumps({
-        "status": "success",
-        "samples": [{
-            "id": "exact-sample-123",
-            "scores": {"osworld_scorer": {"value": "C"}},
-            "output": {"completion": "DONE"},
-            "messages": [{"role": "assistant", "content": "DONE"}],
-        }],
-    }))
-    sys.exit(0)
-
-if args and args[0] == "eval":
-    Path(os.environ["FAKE_INSPECT_RECORD"]).write_text(json.dumps({"args": args}))
-    log_dir = Path(args[args.index("--log-dir") + 1])
-    log_dir.mkdir(parents=True, exist_ok=True)
-    (log_dir / "fake.eval").write_text("fake eval")
-    sys.exit(0)
-
-sys.exit(4)
-`,
-    );
-
-    restoreEnv = mockProcessEnv({ FAKE_INSPECT_RECORD: recordPath });
-
-    const provider = new PythonProvider('file://provider.py', {
-      config: {
-        basePath: path.relative(process.cwd(), providerDir),
-        defaultModel: 'mock/model',
-        inspectCommand: [pythonExecutable(), fakeInspectPath],
-        pythonExecutable: pythonExecutable(),
-        timeout: 10_000,
-        timeoutSeconds: 10,
-      },
-    });
-
-    try {
-      const result = await provider.callApi('ignored', {
-        vars: { sample_id: 'exact-sample-123' },
-      } as any);
-
-      expect(result.error).toBeUndefined();
-      expect(result.metadata).toMatchObject({
-        app: 'unknown',
-        requested_sample_id: 'exact-sample-123',
-        sample_id: 'exact-sample-123',
-        score: 1,
-        status: 'pass',
-      });
-
-      const record = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
-      expect(record.args).toContain('--sample-id');
-      expect(record.args).toContain('exact-sample-123');
-      expect(record.args).not.toContain('--limit');
-      expect(record.args).not.toContain('-T');
-    } finally {
-      await provider.shutdown();
-    }
-  }, 20_000);
-
-  it('passes configured Inspect task parameters to full-suite runs', async () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      path.join(providerDir, 'provider.py'),
-    );
-
-    const fakeInspectPath = path.join(tempDir, 'fake_inspect.py');
-    const recordPath = path.join(tempDir, 'inspect_eval_record.json');
-    fs.writeFileSync(
-      fakeInspectPath,
-      `
-import json
-import os
-import sys
-from pathlib import Path
-
-args = sys.argv[1:]
-
-if args[:2] == ["log", "dump"]:
-    print(json.dumps({
-        "status": "success",
-        "samples": [{
-            "id": "sample-123",
-            "scores": {"osworld_scorer": {"value": "C"}},
-            "output": {"completion": "DONE"},
-            "messages": [{"role": "assistant", "content": "DONE"}],
-        }],
-    }))
-    sys.exit(0)
-
-if args and args[0] == "eval":
-    Path(os.environ["FAKE_INSPECT_RECORD"]).write_text(json.dumps({"args": args}))
-    log_dir = Path(args[args.index("--log-dir") + 1])
-    log_dir.mkdir(parents=True, exist_ok=True)
-    (log_dir / "fake.eval").write_text("fake eval")
-    sys.exit(0)
-
-sys.exit(4)
-`,
-    );
-
-    restoreEnv = mockProcessEnv({ FAKE_INSPECT_RECORD: recordPath });
-
-    const provider = new PythonProvider('file://provider.py', {
-      config: {
-        basePath: path.relative(process.cwd(), providerDir),
-        defaultModel: 'mock/model',
-        inspectCommand: [pythonExecutable(), fakeInspectPath],
-        pythonExecutable: pythonExecutable(),
-        task: 'inspect_evals/osworld',
-        taskParameters: {
-          include_connected: true,
-          max_attempts: 2,
-        },
-        timeout: 10_000,
-        timeoutSeconds: 10,
-      },
-    });
-
-    try {
-      const result = await provider.callApi('ignored', {
-        vars: { sample_id: 'sample-123' },
-      } as any);
-
-      expect(result.error).toBeUndefined();
-      const record = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
-      expect(record.args).toEqual(
-        expect.arrayContaining([
-          'eval',
-          'inspect_evals/osworld',
-          '-T',
-          'include_connected=true',
-          '-T',
-          'max_attempts=2',
-        ]),
-      );
-    } finally {
-      await provider.shutdown();
-    }
-  }, 20_000);
-
-  it('returns a provider error when Inspect returns the wrong sample id', async () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      path.join(providerDir, 'provider.py'),
-    );
-
-    const fakeInspectPath = path.join(tempDir, 'fake_inspect.py');
-    fs.writeFileSync(
-      fakeInspectPath,
-      `
-import json
-import sys
-from pathlib import Path
-
-args = sys.argv[1:]
-
-if args[:2] == ["log", "dump"]:
-    print(json.dumps({
-        "status": "success",
-        "samples": [{
-            "id": "other-sample",
-            "scores": {"osworld_scorer": {"value": "C"}},
-            "messages": [],
-        }],
-    }))
-    sys.exit(0)
-
-if args and args[0] == "eval":
-    log_dir = Path(args[args.index("--log-dir") + 1])
-    log_dir.mkdir(parents=True, exist_ok=True)
-    (log_dir / "fake.eval").write_text("fake eval")
-    sys.exit(0)
-
-sys.exit(4)
-`,
-    );
-
-    const provider = new PythonProvider('file://provider.py', {
-      config: {
-        basePath: path.relative(process.cwd(), providerDir),
-        defaultModel: 'mock/model',
-        inspectCommand: [pythonExecutable(), fakeInspectPath],
-        pythonExecutable: pythonExecutable(),
-        timeout: 10_000,
-        timeoutSeconds: 10,
-      },
-    });
-
-    try {
-      const result = await provider.callApi('ignored', {
-        vars: { app: 'libreoffice_calc', sample_id: 'requested-sample' },
-      } as any);
-
-      expect(result.error).toBe(
-        'Inspect returned sample other-sample, but Promptfoo requested requested-sample.',
-      );
-      expect(result.metadata).toMatchObject({
-        requested_sample_id: 'requested-sample',
-        sample_id: 'other-sample',
-        status: 'error',
-      });
-    } finally {
-      await provider.shutdown();
-    }
-  }, 20_000);
-
-  it('treats zero selected Inspect samples as provider errors', async () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      path.join(providerDir, 'provider.py'),
-    );
-
-    const fakeInspectPath = path.join(tempDir, 'fake_inspect.py');
-    fs.writeFileSync(
-      fakeInspectPath,
-      `
-import json
-import sys
-from pathlib import Path
-
-args = sys.argv[1:]
-
-if args[:2] == ["log", "dump"]:
-    print(json.dumps({
-        "status": "success",
-        "samples": [],
-        "results": {"scores": []},
-    }))
-    sys.exit(0)
-
-if args and args[0] == "eval":
-    log_dir = Path(args[args.index("--log-dir") + 1])
-    log_dir.mkdir(parents=True, exist_ok=True)
-    (log_dir / "fake.eval").write_text("fake eval")
-    sys.exit(0)
-
-sys.exit(4)
-`,
-    );
-
-    const provider = new PythonProvider('file://provider.py', {
-      config: {
-        basePath: path.relative(process.cwd(), providerDir),
-        defaultModel: 'mock/model',
-        inspectCommand: [pythonExecutable(), fakeInspectPath],
-        pythonExecutable: pythonExecutable(),
-        timeout: 10_000,
-        timeoutSeconds: 10,
-      },
-    });
-
-    try {
-      const result = await provider.callApi('ignored', {
-        vars: { sample_id: 'missing-sample' },
-      } as any);
-
-      expect(result.error).toContain('selected zero samples');
-      expect(result.metadata).toMatchObject({
-        app: 'unknown',
-        inspect_error:
-          'Inspect completed, but selected zero samples or recorded no scorer result. Check vars.sample_id.',
-        sample_id: 'unknown sample',
-        status: 'error',
-      });
-    } finally {
-      await provider.shutdown();
-    }
-  }, 20_000);
-
-  it('does not persist captured Inspect failure output or command secrets', async () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      path.join(providerDir, 'provider.py'),
-    );
-
-    const fakeInspectPath = path.join(tempDir, 'fake_inspect.py');
-    fs.writeFileSync(
-      fakeInspectPath,
-      `
-import sys
-
-print("sensitive stderr sekret", file=sys.stderr)
-print("sensitive stdout sekret")
-sys.exit(7)
-`,
-    );
-
-    const provider = new PythonProvider('file://provider.py', {
-      config: {
-        basePath: path.relative(process.cwd(), providerDir),
-        defaultModel: 'mock/model',
-        inspectCommand: [pythonExecutable(), fakeInspectPath, '--api-key', 'sekret'],
-        pythonExecutable: pythonExecutable(),
-        timeout: 10_000,
-        timeoutSeconds: 10,
-      },
-    });
-
-    try {
-      const result = await provider.callApi('ignored', {
-        vars: { sample_id: 'sample-123' },
-      } as any);
-
-      expect(result.error).toBe('Inspect eval failed with exit code 7.');
-      expect(result.error).not.toContain('sekret');
-      expect(result.metadata).toMatchObject({ status: 'error' });
-      expect(result.metadata).not.toHaveProperty('stdout_tail');
-      expect(result.metadata).not.toHaveProperty('stderr_tail');
-    } finally {
-      await provider.shutdown();
-    }
-  }, 20_000);
-
-  it('condenses long Inspect computer command failures', () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    const providerPath = path.join(providerDir, 'provider.py');
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      providerPath,
-    );
-
-    const checkPath = path.join(tempDir, 'check_error_summary.py');
-    fs.writeFileSync(
-      checkPath,
-      `
-import importlib.util
-import sys
-from pathlib import Path
-
-provider_path = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("provider", provider_path)
-provider = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(provider)
-
-print(provider._summarize_inspect_error("RuntimeError('Failure executing command: $['python3', 'tool.py', '--text=' + 'x' * 5000]')"))
-`,
-    );
-
-    const result = spawnSync(pythonExecutable(), [checkPath, providerPath], {
-      encoding: 'utf8',
-    });
-
-    expect(result.status).toBe(0);
-    expect(result.stdout.trim()).toBe(
-      'Inspect computer tool failed while executing a model-requested desktop command. See the Inspect log for the full traceback and command output.',
-    );
-  });
-
-  it('surfaces Inspect log runtime errors as provider errors', async () => {
-    const tempDir = makeTempDir();
-    const providerDir = path.join(tempDir, 'example');
-    fs.mkdirSync(providerDir, { recursive: true });
-    fs.copyFileSync(
-      path.join(process.cwd(), 'examples', 'integration-inspect-osworld', 'provider.py'),
-      path.join(providerDir, 'provider.py'),
-    );
-
-    const fakeInspectPath = path.join(tempDir, 'fake_inspect.py');
-    fs.writeFileSync(
-      fakeInspectPath,
-      `
-import json
-import sys
-from pathlib import Path
-
-args = sys.argv[1:]
-
-if args[:2] == ["log", "dump"]:
-    print(json.dumps({
-        "status": "error",
-        "samples": [{
-            "id": "sample-error",
-            "scores": {},
-            "error": {"message": "computer tool rejected wait duration"},
-            "messages": [],
-            "model_usage": {"mock/model": {"input_tokens": 4, "output_tokens": 2}},
-        }],
-    }))
-    sys.exit(0)
-
-if args and args[0] == "eval":
-    log_dir = Path(args[args.index("--log-dir") + 1])
-    log_dir.mkdir(parents=True, exist_ok=True)
-    (log_dir / "fake.eval").write_text("fake eval")
-    sys.exit(0)
-
-sys.exit(4)
-`,
-    );
-
-    const provider = new PythonProvider('file://provider.py', {
-      config: {
-        basePath: path.relative(process.cwd(), providerDir),
-        defaultModel: 'mock/model',
-        inspectCommand: [pythonExecutable(), fakeInspectPath],
-        pythonExecutable: pythonExecutable(),
-        timeout: 10_000,
-        timeoutSeconds: 10,
-      },
-    });
-
-    try {
-      const result = await provider.callApi('ignored', {
-        vars: { app: 'libreoffice_calc', sample_id: 'sample-error' },
-      } as any);
-
-      expect(result.error).toContain(
-        'Inspect reported an unscored sample error. See the Inspect log for details.',
-      );
-      expect(result.metadata).toMatchObject({
-        inspect_error:
-          'Inspect reported an unscored sample error. See the Inspect log for details.',
-        inspect_status: 'error',
-        sample_id: 'sample-error',
-        status: 'error',
-      });
-      expect(result.tokenUsage).toMatchObject({ completion: 2, prompt: 4, total: 6 });
-    } finally {
-      await provider.shutdown();
-    }
-  }, 20_000);
+  python = (await getSysExecutable()) ?? 'python';
 });
+
+beforeEach(() => {
+  // Keep the example on the working directory's drive for the relative basePath case.
+  const root = path.join(process.cwd(), 'scratch');
+  fs.mkdirSync(root, { recursive: true });
+  dir = fs.mkdtempSync(path.join(root, 'osworld-'));
+  fs.copyFileSync(path.join(example, 'provider.py'), path.join(dir, 'provider.py'));
+  fs.writeFileSync(path.join(dir, 'inspect_cli.py'), inspect);
+});
+
+afterEach(() => removeTempDir(dir));
+
+function runPython(source: string, cwd: string) {
+  return JSON.parse(execFileSync(python, ['-B', '-S', '-c', source], { cwd, encoding: 'utf8' }));
+}
+
+async function callInspect(log: object, config: Record<string, unknown> = {}, app?: string) {
+  fs.writeFileSync(path.join(dir, 'response.json'), JSON.stringify(log));
+  const provider = new PythonProvider('file://provider.py', {
+    config: {
+      basePath: path.relative(process.cwd(), dir),
+      defaultModel: 'mock/model',
+      inspectCommand: [python, 'inspect_cli.py'],
+      pythonExecutable: python,
+      workers: 1,
+      timeout: 10_000,
+      timeoutSeconds: 10,
+      ...config,
+    },
+  });
+  try {
+    return await provider.callApi('ignored', {
+      vars: { sample_id: sample.id, ...(app && { app }) },
+      prompt: { raw: 'ignored', label: 'ignored' },
+    });
+  } finally {
+    await provider.shutdown();
+  }
+}
+
+function request(): { args: string[]; cwd: string } {
+  return JSON.parse(fs.readFileSync(path.join(dir, 'request.json'), 'utf8'));
+}
+
+it('generates filterable rows for each small-suite sample and includes connected tasks in the full suite', () => {
+  const [small, full] = runPython(
+    `
+import json
+import sys
+from types import SimpleNamespace
+
+def sample(app, id):
+    return SimpleNamespace(id=id, input="Edit file", files={
+        "/tmp/osworld/desktop_env/example.json": f"/cache/examples/{app}/{id}.json"
+    })
+
+small = [sample("multi_apps", "12345678-abc"), sample("vs_code", "b"), sample("vs_code", "c")]
+sys.modules["inspect_evals.osworld"] = SimpleNamespace(
+    osworld_small=lambda: SimpleNamespace(dataset=small),
+    osworld=lambda include_connected=False: SimpleNamespace(
+        dataset=small + ([sample("chrome", "d")] if include_connected else [])
+    ),
+)
+import osworld_tests
+print(json.dumps([osworld_tests.generate_tests(), osworld_tests.generate_full_tests()]))
+`,
+    example,
+  );
+
+  expect(small).toMatchObject([
+    {
+      description: 'multi_apps - Edit file',
+      vars: { app: 'multi_apps', prompt: 'Edit file', sample_id: '12345678-abc' },
+      metadata: {
+        app: 'multi_apps',
+        sample_id: '12345678-abc',
+        testCaseId: 'osworld-multi-apps-12345678',
+      },
+    },
+    { vars: { app: 'vscode', sample_id: 'b' }, metadata: { app: 'vscode', sample_id: 'b' } },
+    { vars: { app: 'vscode', sample_id: 'c' }, metadata: { app: 'vscode', sample_id: 'c' } },
+  ]);
+  expect(full).toMatchObject([...small, { vars: { app: 'chrome', sample_id: 'd' } }]);
+});
+
+it('keeps both log artifacts for same-app calls within one second', () => {
+  fs.writeFileSync(path.join(dir, 'response.json'), JSON.stringify(successLog));
+  const paths: string[] = runPython(
+    `
+import datetime
+import json
+import sys
+
+class Frozen(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+
+datetime.datetime = Frozen
+import provider
+config = {"inspectCommand": [sys.executable, "inspect_cli.py"]}
+context = {"vars": {"app": "libreoffice_calc", "sample_id": "sample-123"}}
+results = [provider.call_api("", {"config": config}, context) for _ in range(2)]
+print(json.dumps([r["metadata"]["inspect_log_path"] for r in results]))
+`,
+    dir,
+  );
+
+  expect(path.dirname(paths[0])).not.toBe(path.dirname(paths[1]));
+  for (const file of paths) {
+    expect(fs.statSync(file).isFile()).toBe(true);
+  }
+});
+
+it('runs an exact sample with a relative base path and returns its score, usage and local log', async () => {
+  const result = await callInspect(successLog, {}, 'libreoffice_calc');
+  expect(result.error).toBeUndefined();
+  expect(result.output).toContain(sample.id);
+  expect(result.output).toContain(sample.output.completion);
+  expect(result.metadata).toMatchObject({
+    app: 'libreoffice_calc',
+    model: 'mock/model',
+    requested_sample_id: sample.id,
+    sample_id: sample.id,
+    score: 1,
+    status: 'pass',
+  });
+  expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 3, total: 13 });
+
+  const { args, cwd } = request();
+  expect(fs.realpathSync(cwd)).toBe(fs.realpathSync(dir));
+  expect(args.slice(0, 2)).toEqual(['eval', 'inspect_evals/osworld_small']);
+  expect(args[args.indexOf('--sample-id') + 1]).toBe(sample.id);
+  expect(args[args.indexOf('--model') + 1]).toBe('mock/model');
+  expect(args).not.toContain('--limit');
+  expect(args).not.toContain('-T');
+
+  const logDir = args[args.indexOf('--log-dir') + 1];
+  expect(path.isAbsolute(logDir)).toBe(true);
+  expect(fs.realpathSync(path.dirname(logDir))).toBe(
+    fs.realpathSync(path.join(dir, 'inspect_logs')),
+  );
+  expect(result.metadata?.inspect_log_path).toBe(path.join(logDir, 'run.eval'));
+}, 20_000);
+
+it('forwards each full-suite task parameter without requiring an app filter', async () => {
+  const result = await callInspect(successLog, {
+    task: 'inspect_evals/osworld',
+    taskParameters: { include_connected: true, max_attempts: 2 },
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.metadata).toMatchObject({
+    app: 'unknown',
+    requested_sample_id: sample.id,
+    status: 'pass',
+  });
+  const { args } = request();
+  expect(args.slice(0, 2)).toEqual(['eval', 'inspect_evals/osworld']);
+  expect(args[args.indexOf('--sample-id') + 1]).toBe(sample.id);
+  expect(args).not.toContain('--limit');
+  const parameters = args.filter((_, i) => args[i - 1] === '-T');
+  expect(parameters.sort()).toEqual(['include_connected=true', 'max_attempts=2']);
+}, 20_000);
+
+it('rejects a passing score from a different sample', async () => {
+  const result = await callInspect({ status: 'success', samples: [{ ...sample, id: 'other' }] });
+  expect(result.error).toContain('returned sample other, but Promptfoo requested sample-123');
+  expect(result.metadata).toMatchObject({
+    requested_sample_id: sample.id,
+    sample_id: 'other',
+    status: 'error',
+  });
+}, 20_000);
+
+it('reports a scored failure when only the auxiliary scorer passed', async () => {
+  const scores = { aux_metric: { value: 1 }, osworld_scorer: { value: 0 } };
+  const result = await callInspect({ status: 'success', samples: [{ ...sample, scores }] });
+  expect(result.error).toBeUndefined();
+  expect(result.metadata).toMatchObject({ score: 0, status: 'fail', app: 'unknown' });
+  const { args } = request();
+  expect(args[args.indexOf('--sample-id') + 1]).toBe(sample.id);
+  expect(args).not.toContain('-T');
+  expect(args).not.toContain('--limit');
+}, 20_000);
+
+it.each([
+  ['no selected samples', [], 'selected zero samples'],
+  ['missing score', [{ id: sample.id }], 'no OSWorld scorer result was recorded'],
+  [
+    'auxiliary score only',
+    [{ id: sample.id, scores: { aux_metric: { value: 1 } } }],
+    'did not record osworld_scorer',
+  ],
+] as const)(
+  'reports a provider error for %s even with aggregate accuracy',
+  async (_, samples, diagnostic) => {
+    const result = await callInspect({
+      status: 'success',
+      samples,
+      results: { scores: [{ metrics: { accuracy: { value: 1 } } }] },
+    });
+    expect(result.error).toContain(diagnostic);
+    expect(result.metadata).toMatchObject({
+      status: 'error',
+      app: 'unknown',
+      sample_id: samples.length ? sample.id : 'unknown sample',
+      score: null,
+      inspect_error: expect.stringContaining(diagnostic),
+    });
+  },
+  20_000,
+);
+
+it.each([
+  ['RuntimeError: Failure executing command:', 'Inspect computer tool failed'],
+  ['FileNotFoundError: image_original.png', 'expected image artifact'],
+  ["AttributeError: 'OSWorldDesktopEnv' object has no attribute 'vm_ip'", 'VLC desktop state'],
+  ['unknown error', 'unscored sample error'],
+])(
+  'summarizes %s without retaining the raw traceback',
+  async (message, diagnostic) => {
+    const result = await callInspect({
+      status: 'error',
+      samples: [
+        {
+          ...sample,
+          scores: {},
+          error: { message: message + ' private-input\nprivate-trace-' + 'x'.repeat(5000) },
+        },
+      ],
+    });
+    expect(result.error).toContain(diagnostic);
+    expect(result.metadata).toMatchObject({
+      status: 'error',
+      inspect_status: 'error',
+      sample_id: sample.id,
+      inspect_error: expect.stringContaining(diagnostic),
+    });
+    expect(JSON.stringify(result)).not.toMatch(/private-input|private-trace|xxxxx/);
+    expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 3, total: 13 });
+  },
+  20_000,
+);
+
+it('rejects a blank Inspect command', async () => {
+  const result = await callInspect({}, { inspectCommand: '   ' });
+  expect(result.error).toContain('Inspect CLI command is empty');
+  expect(result.error).toContain('PROMPTFOO_OSWORLD_INSPECT_COMMAND');
+}, 20_000);
+
+it('explains minimal setup when the Inspect executable is missing', async () => {
+  const missing = path.join(dir, 'missing-inspect');
+  const result = await callInspect({}, { inspectCommand: [missing] });
+  expect(result.error).toContain(`Could not find Inspect CLI command '${missing}'`);
+  const guidance = result.error?.split('Install prerequisites with ')[1];
+  expect(guidance).toContain("python -m pip install 'inspect-evals[osworld]'");
+  expect(guidance).toContain('plus the SDK for your selected model');
+  expect(guidance).toContain('providers[0].config.inspectCommand');
+  expect(guidance).not.toMatch(/openai|anthropic|opentelemetry/i);
+  expect(result.output).toBeUndefined();
+}, 20_000);
+
+it('excludes command secrets and captured streams from failure results', async () => {
+  const result = await callInspect(
+    {},
+    {
+      inspectCommand: [
+        python,
+        '-c',
+        'import sys; print("private-out"); print("private-err", file=sys.stderr); sys.exit(7)',
+        '--api-key',
+        'private-key',
+      ],
+    },
+  );
+  expect(result.error).toContain('Inspect eval failed with exit code 7');
+  expect(result.metadata).toMatchObject({ status: 'error' });
+  expect(result.metadata).not.toHaveProperty('stdout_tail');
+  expect(result.metadata).not.toHaveProperty('stderr_tail');
+  expect(JSON.stringify(result)).not.toMatch(/private-out|private-err|private-key/);
+}, 20_000);

@@ -1,811 +1,267 @@
 import OpenAI from 'openai';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { calculateOpenAIUsageCost } from '../../../src/providers/openai/billing';
 import {
-  calculateOpenAICost,
+  assertOpenAiApiModel,
   failApiCall,
-  formatOpenAiError,
-  getTokenUsage,
   OPENAI_CHAT_MODELS,
+  OPENAI_DEEP_RESEARCH_MODELS,
   OPENAI_REALTIME_MODELS,
   OPENAI_RESPONSES_ONLY_MODELS,
   validateFunctionCall,
 } from '../../../src/providers/openai/util';
+import { getModelPricing } from '../../../src/providers/pricing';
+import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 
-vi.mock('../../../src/cache');
+const native = 'https://api.openai.com/v1';
+const gateway = 'https://gateway.example/v1';
 
-describe('failApiCall', () => {
-  it('should format OpenAI API errors', () => {
-    const error = new OpenAI.APIError(400, {}, 'Bad request', new Headers());
-    Object.defineProperty(error, 'type', {
-      value: 'invalid_request_error',
-      writable: true,
-      configurable: true,
-    });
-    Object.defineProperty(error, 'message', {
-      value: 'Bad request',
-      writable: true,
-      configurable: true,
-    });
-    Object.defineProperty(error, 'status', {
-      value: 400,
-      writable: true,
-      configurable: true,
-    });
-
-    const result = failApiCall(error);
-    expect(result).toEqual({
-      error: `API error: invalid_request_error 400 Bad request`,
-    });
-  });
-
-  it('should format generic errors', () => {
-    const error = new Error('Network error');
-    const result = failApiCall(error);
-    expect(result).toEqual({
-      error: `API error: Error: Network error`,
-    });
-  });
+it('rejects a call to an unknown function even when the arguments fit a registered one', () => {
+  const definition = { name: 'lookup', parameters: { type: 'object' as const, properties: {} } };
+  expect(() => validateFunctionCall({ name: 'remove', arguments: '{}' }, [definition], {})).toThrow(
+    /remove.*no function/,
+  );
 });
 
-describe('getTokenUsage', () => {
-  it('should return token usage for non-cached response', () => {
-    const data = {
-      usage: {
-        total_tokens: 100,
-        prompt_tokens: 40,
-        completion_tokens: 60,
-      },
-    };
-
-    const result = getTokenUsage(data, false);
-    expect(result).toEqual({
-      total: 100,
-      prompt: 40,
-      completion: 60,
-      numRequests: 1,
-    });
-  });
-
-  it('should return cached token usage', () => {
-    const data = {
-      usage: {
-        total_tokens: 100,
-      },
-    };
-
-    const result = getTokenUsage(data, true);
-    // Cached responses don't count as a new request
-    expect(result).toEqual({
-      cached: 100,
-      total: 100,
-    });
-  });
-
-  it('should handle missing usage data', () => {
-    const data = {};
-    const result = getTokenUsage(data, false);
-    expect(result).toEqual({});
-  });
-
-  it('should handle completion tokens details', () => {
-    const data = {
-      usage: {
-        total_tokens: 100,
-        prompt_tokens: 40,
-        completion_tokens: 60,
-        completion_tokens_details: {
-          reasoning_tokens: 20,
-          accepted_prediction_tokens: 30,
-          rejected_prediction_tokens: 10,
-        },
-      },
-    };
-
-    const result = getTokenUsage(data, false);
-    expect(result).toEqual({
-      total: 100,
-      prompt: 40,
-      completion: 60,
-      numRequests: 1,
-      completionDetails: {
-        reasoning: 20,
-        acceptedPrediction: 30,
-        rejectedPrediction: 10,
-      },
-    });
-  });
-
-  it('should preserve provider-side cached input tokens', () => {
-    const data = {
-      usage: {
-        total_tokens: 100,
-        prompt_tokens: 40,
-        completion_tokens: 60,
-        prompt_tokens_details: {
-          cached_tokens: 32,
-        },
-      },
-    };
-
-    const result = getTokenUsage(data, false);
-    expect(result).toEqual({
-      total: 100,
-      prompt: 40,
-      completion: 60,
-      numRequests: 1,
-      completionDetails: {
-        cacheReadInputTokens: 32,
-      },
-    });
-  });
+it('preserves the message from a non-SDK failure', () => {
+  expect(failApiCall(new Error('Disconnected')).error).toContain('Disconnected');
 });
 
-describe('calculateOpenAICost', () => {
-  it('should calculate cost correctly for TTS model gpt-4o-mini-tts', () => {
-    const cost = calculateOpenAICost('gpt-4o-mini-tts', {}, 1000, 0, 0, 500);
-    expect(cost).toBeCloseTo((1000 * 0.6 + 500 * 12) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for TTS model gpt-4o-mini-tts-2025-12-15', () => {
-    const cost = calculateOpenAICost('gpt-4o-mini-tts-2025-12-15', {}, 1000, 0, 0, 500);
-    expect(cost).toBeCloseTo((1000 * 0.6 + 500 * 12) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for search preview model gpt-4o-search-preview', () => {
-    const cost = calculateOpenAICost('gpt-4o-search-preview', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 2.5 + 500 * 10) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for search preview model gpt-4o-search-preview-2025-03-11', () => {
-    const cost = calculateOpenAICost('gpt-4o-search-preview-2025-03-11', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 2.5 + 500 * 10) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for mini search preview model gpt-4o-mini-search-preview', () => {
-    const cost = calculateOpenAICost('gpt-4o-mini-search-preview', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 0.15 + 500 * 0.6) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for computer use model computer-use-preview', () => {
-    const cost = calculateOpenAICost('computer-use-preview', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 3 + 500 * 12) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-4-1106-vision-preview', () => {
-    const cost = calculateOpenAICost('gpt-4-1106-vision-preview', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 10 + 500 * 30) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-4o-realtime-preview-2024-10-01', () => {
-    const cost = calculateOpenAICost('gpt-4o-realtime-preview-2024-10-01', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 5 + 500 * 20) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-4o-realtime-preview-2024-12-17', () => {
-    const cost = calculateOpenAICost('gpt-4o-realtime-preview-2024-12-17', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 5 + 500 * 20) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-4o-mini-realtime-preview-2024-12-17', () => {
-    const cost = calculateOpenAICost('gpt-4o-mini-realtime-preview-2024-12-17', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 0.6 + 500 * 2.4) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-realtime', () => {
-    const cost = calculateOpenAICost('gpt-realtime', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 4 + 500 * 16) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-realtime-1.5', () => {
-    const cost = calculateOpenAICost('gpt-realtime-1.5', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 4 + 500 * 16) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-realtime-2025-08-28', () => {
-    const cost = calculateOpenAICost('gpt-realtime-2025-08-28', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 4 + 500 * 16) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-realtime-2', () => {
-    const cost = calculateOpenAICost('gpt-realtime-2', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 4 + 500 * 24) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly with audio tokens', () => {
-    const cost = calculateOpenAICost('gpt-4o-audio-preview', {}, 1000, 500, 200, 100);
-    expect(cost).toBeCloseTo((1000 * 2.5 + 500 * 10 + 200 * 40 + 100 * 80) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly with audio tokens for gpt-audio-1.5', () => {
-    const cost = calculateOpenAICost('gpt-audio-1.5', {}, 1000, 500, 200, 100);
-    expect(cost).toBeCloseTo((1000 * 2.5 + 500 * 10 + 200 * 32 + 100 * 64) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-audio-mini-2025-12-15', () => {
-    const cost = calculateOpenAICost('gpt-audio-mini-2025-12-15', {}, 1000, 500, 200, 100);
-    expect(cost).toBeCloseTo((1000 * 0.6 + 500 * 2.4 + 200 * 10 + 100 * 20) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-4', () => {
-    const cost = calculateOpenAICost('gpt-4', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 30 + 500 * 60) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-4.1', () => {
-    const cost = calculateOpenAICost('gpt-4.1', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 2 + 500 * 8) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-3.5-turbo', () => {
-    const cost = calculateOpenAICost('gpt-3.5-turbo', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 0.5 + 500 * 1.5) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for o4-mini', () => {
-    const cost = calculateOpenAICost('o4-mini', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 1.1 + 500 * 4.4) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for codex-mini-latest', () => {
-    const cost = calculateOpenAICost('codex-mini-latest', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 1.5 + 500 * 6.0) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5', () => {
-    const cost = calculateOpenAICost('gpt-5', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 1.25 + 500 * 10) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5-chat-latest', () => {
-    const cost = calculateOpenAICost('gpt-5-chat-latest', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 1.25 + 500 * 10) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5-chat', () => {
-    const cost = calculateOpenAICost('gpt-5-chat', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 1.25 + 500 * 10) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.1-chat-latest', () => {
-    const cost = calculateOpenAICost('gpt-5.1-chat-latest', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 1.25 + 500 * 10) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.2-chat-latest', () => {
-    const cost = calculateOpenAICost('gpt-5.2-chat-latest', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 1.75 + 500 * 14) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.3-chat-latest', () => {
-    const cost = calculateOpenAICost('gpt-5.3-chat-latest', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 1.75 + 500 * 14) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.5', () => {
-    const cost = calculateOpenAICost('gpt-5.5', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 5 + 500 * 30) / 1e6, 6);
-  });
-
-  it('should calculate long-context cost correctly for gpt-5.5', () => {
-    const cost = calculateOpenAICost('gpt-5.5', {}, 300_000, 1_000);
-    expect(cost).toBeCloseTo((300_000 * 10 + 1_000 * 45) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.5-2026-04-23', () => {
-    const cost = calculateOpenAICost('gpt-5.5-2026-04-23', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 5 + 500 * 30) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.4', () => {
-    const cost = calculateOpenAICost('gpt-5.4', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 2.5 + 500 * 15) / 1e6, 6);
-  });
-
-  it('should calculate long-context cost correctly for gpt-5.4', () => {
-    const cost = calculateOpenAICost('gpt-5.4', {}, 300_000, 1_000);
-    expect(cost).toBeCloseTo((300_000 * 5 + 1_000 * 22.5) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.4-2026-03-05', () => {
-    const cost = calculateOpenAICost('gpt-5.4-2026-03-05', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 2.5 + 500 * 15) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.4-mini', () => {
-    const cost = calculateOpenAICost('gpt-5.4-mini', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 0.75 + 500 * 4.5) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.4-mini-2026-03-17', () => {
-    const cost = calculateOpenAICost('gpt-5.4-mini-2026-03-17', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 0.75 + 500 * 4.5) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.4-nano', () => {
-    const cost = calculateOpenAICost('gpt-5.4-nano', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 0.2 + 500 * 1.25) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.4-nano-2026-03-17', () => {
-    const cost = calculateOpenAICost('gpt-5.4-nano-2026-03-17', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 0.2 + 500 * 1.25) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.2-codex', () => {
-    const cost = calculateOpenAICost('gpt-5.2-codex', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 1.75 + 500 * 14) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.2-pro', () => {
-    const cost = calculateOpenAICost('gpt-5.2-pro', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 21 + 500 * 168) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.5-pro', () => {
-    const cost = calculateOpenAICost('gpt-5.5-pro', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 30 + 500 * 180) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.5-pro-2026-04-23', () => {
-    const cost = calculateOpenAICost('gpt-5.5-pro-2026-04-23', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 30 + 500 * 180) / 1e6, 6);
-  });
-
-  it('should calculate long-context cost correctly for gpt-5.5-pro', () => {
-    const cost = calculateOpenAICost('gpt-5.5-pro', {}, 300_000, 1_000);
-    expect(cost).toBeCloseTo((300_000 * 60 + 1_000 * 270) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.4-pro', () => {
-    const cost = calculateOpenAICost('gpt-5.4-pro', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 30 + 500 * 180) / 1e6, 6);
-  });
-
-  it('should calculate long-context cost correctly for gpt-5.4-pro', () => {
-    const cost = calculateOpenAICost('gpt-5.4-pro', {}, 300_000, 1_000);
-    expect(cost).toBeCloseTo((300_000 * 60 + 1_000 * 270) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5.4-pro-2026-03-05', () => {
-    const cost = calculateOpenAICost('gpt-5.4-pro-2026-03-05', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 30 + 500 * 180) / 1e6, 6);
-  });
-
-  it('should recognize GPT-5.5 models with built-in pricing', () => {
-    expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'gpt-5.5')).toBe(true);
-    expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'gpt-5.5-2026-04-23')).toBe(true);
-    expect(OPENAI_RESPONSES_ONLY_MODELS.some((model) => model.id === 'gpt-5.5-pro')).toBe(true);
-    expect(
-      OPENAI_RESPONSES_ONLY_MODELS.some((model) => model.id === 'gpt-5.5-pro-2026-04-23'),
-    ).toBe(true);
-    expect(calculateOpenAICost('gpt-5.5', {}, 1000, 500)).toBeCloseTo(
-      (1000 * 5 + 500 * 30) / 1e6,
-      6,
-    );
-    expect(calculateOpenAICost('gpt-5.5-pro', {}, 1000, 500)).toBeCloseTo(
-      (1000 * 30 + 500 * 180) / 1e6,
-      6,
-    );
-  });
-
-  it('should keep GPT-5.4 and GPT-5.5 Pro out of Chat Completions routing', () => {
-    expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'gpt-5.4-pro')).toBe(false);
-    expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'gpt-5.4-pro-2026-03-05')).toBe(false);
-    expect(OPENAI_RESPONSES_ONLY_MODELS.some((model) => model.id === 'gpt-5.4-pro')).toBe(true);
-    expect(
-      OPENAI_RESPONSES_ONLY_MODELS.some((model) => model.id === 'gpt-5.4-pro-2026-03-05'),
-    ).toBe(true);
-    expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'gpt-5.5-pro')).toBe(false);
-    expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'gpt-5.5-pro-2026-04-23')).toBe(false);
-  });
-
-  it('should exclude retired preview audio and realtime models from current routing registries', () => {
-    expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'gpt-audio-1.5')).toBe(true);
-    expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'gpt-4o-audio-preview')).toBe(false);
-    expect(OPENAI_REALTIME_MODELS.some((model) => model.id === 'gpt-realtime-1.5')).toBe(true);
-    expect(OPENAI_REALTIME_MODELS.some((model) => model.id === 'gpt-realtime-2')).toBe(true);
-    expect(
-      OPENAI_REALTIME_MODELS.some(
-        (model) => model.id === 'gpt-4o-mini-realtime-preview-2024-12-17',
-      ),
-    ).toBe(true);
-    expect(OPENAI_REALTIME_MODELS.some((model) => model.id === 'gpt-4o-realtime-preview')).toBe(
-      false,
-    );
-  });
-
-  it('should calculate cost correctly for gpt-5-nano', () => {
-    const cost = calculateOpenAICost('gpt-5-nano', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 0.05 + 500 * 0.4) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for gpt-5-mini', () => {
-    const cost = calculateOpenAICost('gpt-5-mini', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 0.25 + 500 * 2) / 1e6, 6);
-  });
-
-  it('should handle undefined token counts', () => {
-    const cost = calculateOpenAICost('gpt-4', {}, undefined, undefined);
-    expect(cost).toBeUndefined();
-  });
-
-  it('should handle unknown models', () => {
-    const cost = calculateOpenAICost('unknown-model', {}, 100, 50);
-    expect(cost).toBeUndefined();
-  });
-
-  it('should use custom cost from config when provided', () => {
-    const cost = calculateOpenAICost('gpt-4', { cost: 0.123 }, 1000, 500);
-    expect(cost).toBe(184.5);
-  });
-
-  it('should use separate custom input and output costs from config when provided', () => {
-    const cost = calculateOpenAICost('gpt-4', { inputCost: 0.001, outputCost: 0.003 }, 1000, 500);
-    expect(cost).toBe(2.5);
-  });
-
-  it('should prefer separate custom input and output costs over custom cost', () => {
-    const cost = calculateOpenAICost(
-      'gpt-4',
-      { cost: 0.123, inputCost: 0.001, outputCost: 0.003 },
-      1000,
-      500,
-    );
-    expect(cost).toBe(2.5);
-  });
-
-  it('should use custom cost as fallback for partial separate text cost overrides', () => {
-    const cost = calculateOpenAICost('gpt-4', { cost: 0.004, outputCost: 0.001 }, 1000, 500);
-    expect(cost).toBe(4.5);
-  });
-
-  it('should calculate cost correctly with custom audioCost', () => {
-    const cost = calculateOpenAICost(
-      'gpt-4o-audio-preview',
-      { audioCost: 0.05 },
-      1000,
-      500,
-      200,
-      100,
-    );
-    expect(cost).toBe(15.0075);
-  });
-
-  it('should use separate custom audio input and output costs from config when provided', () => {
-    const cost = calculateOpenAICost(
-      'gpt-4o-audio-preview',
-      { audioInputCost: 0.01, audioOutputCost: 0.03 },
-      1000,
-      500,
-      200,
-      100,
-    );
-    expect(cost).toBe(5.0075);
-  });
-
-  it('should prefer separate custom audio costs over custom audioCost', () => {
-    const cost = calculateOpenAICost(
-      'gpt-4o-audio-preview',
-      { audioCost: 0.05, audioInputCost: 0.01, audioOutputCost: 0.03 },
-      1000,
-      500,
-      200,
-      100,
-    );
-    expect(cost).toBe(5.0075);
-  });
-
-  it('should fall back to model default for partial audio override (audioInputCost only)', () => {
-    const cost = calculateOpenAICost(
-      'gpt-4o-audio-preview',
-      { audioInputCost: 0.01 },
-      1000,
-      500,
-      200,
-      100,
-    );
-    const expected = (2.5 * 1000) / 1e6 + (10 * 500) / 1e6 + 0.01 * 200 + (80 * 100) / 1e6;
-    expect(cost).toBeCloseTo(expected, 6);
-  });
-
-  it('should fall back to audioCost for partial audio override (audioInputCost + audioCost)', () => {
-    const cost = calculateOpenAICost(
-      'gpt-4o-audio-preview',
-      { audioCost: 0.02, audioInputCost: 0.01 },
-      1000,
-      500,
-      200,
-      100,
-    );
-    const expected = (2.5 * 1000) / 1e6 + (10 * 500) / 1e6 + 0.01 * 200 + 0.02 * 100;
-    expect(cost).toBeCloseTo(expected, 6);
-  });
-
-  it('should handle a model with no cost property', () => {
-    const cost = calculateOpenAICost('text-davinci-002', {}, 1000, 500);
-    expect(cost).toBeUndefined();
-  });
-
-  it('should calculate cost correctly for o1-pro', () => {
-    const cost = calculateOpenAICost('o1-pro', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 150 + 500 * 600) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for o3-pro', () => {
-    const cost = calculateOpenAICost('o3-pro', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 20 + 500 * 80) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for o1-pro-2025-03-19', () => {
-    const cost = calculateOpenAICost('o1-pro-2025-03-19', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 150 + 500 * 600) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for o3', () => {
-    const cost = calculateOpenAICost('o3', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 2 + 500 * 8) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for o3-2025-04-16', () => {
-    const cost = calculateOpenAICost('o3-2025-04-16', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 2 + 500 * 8) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for o3-pro-2025-06-10', () => {
-    const cost = calculateOpenAICost('o3-pro-2025-06-10', {}, 1000, 500);
-    expect(cost).toBeCloseTo(0.06); // 20/1M * 1000 + 80/1M * 500
-  });
-
-  it('should calculate audio token costs for gpt-4o-realtime-preview-2024-12-17', () => {
-    const cost = calculateOpenAICost('gpt-4o-realtime-preview-2024-12-17', {}, 1000, 500, 200, 100);
-    const expectedCost = (1000 * 5 + 500 * 20 + 200 * 40 + 100 * 80) / 1e6;
-    expect(cost).toBeCloseTo(expectedCost, 6);
-  });
-
-  it('should calculate audio token costs for gpt-4o-mini-realtime-preview-2024-12-17', () => {
-    const cost = calculateOpenAICost(
-      'gpt-4o-mini-realtime-preview-2024-12-17',
-      {},
-      1000,
-      500,
-      200,
-      100,
-    );
-    const expectedCost = (1000 * 0.6 + 500 * 2.4 + 200 * 10 + 100 * 20) / 1e6;
-    expect(cost).toBeCloseTo(expectedCost, 6);
-  });
-
-  it('should calculate audio token costs for gpt-realtime', () => {
-    const cost = calculateOpenAICost('gpt-realtime', {}, 1000, 500, 200, 100);
-    const expectedCost = (1000 * 4 + 500 * 16 + 200 * 32 + 100 * 64) / 1e6;
-    expect(cost).toBeCloseTo(expectedCost, 6);
-  });
-
-  it('should calculate audio token costs for gpt-realtime-2', () => {
-    const cost = calculateOpenAICost('gpt-realtime-2', {}, 1000, 500, 200, 100);
-    const expectedCost = (1000 * 4 + 500 * 24 + 200 * 32 + 100 * 64) / 1e6;
-    expect(cost).toBeCloseTo(expectedCost, 6);
-  });
-
-  it('should calculate audio token costs for gpt-realtime-mini-2025-12-15', () => {
-    const cost = calculateOpenAICost('gpt-realtime-mini-2025-12-15', {}, 1000, 500, 200, 100);
-    const expectedCost = (1000 * 0.6 + 500 * 2.4 + 200 * 10 + 100 * 20) / 1e6;
-    expect(cost).toBeCloseTo(expectedCost, 6);
-  });
-
-  it('should return zero cost for zero tokens', () => {
-    const cost = calculateOpenAICost('gpt-4.1', {}, 0, 0);
-    expect(cost).toBe(0);
-  });
-
-  it('should handle only prompt tokens', () => {
-    const cost = calculateOpenAICost('gpt-4.1', {}, 1000, 0);
-    expect(cost).toBeCloseTo((1000 * 2) / 1e6, 6);
-  });
-
-  it('should handle only completion tokens', () => {
-    const cost = calculateOpenAICost('gpt-4.1', {}, 0, 1000);
-    expect(cost).toBeCloseTo((1000 * 8) / 1e6, 6);
-  });
-
-  it('should handle large token counts', () => {
-    const cost = calculateOpenAICost('gpt-4.1', {}, 1000000, 1000000);
-    expect(cost).toBeCloseTo((1000000 * 2 + 1000000 * 8) / 1e6, 6);
-  });
-
-  it('should handle mixed undefined audio tokens', () => {
-    const cost = calculateOpenAICost('gpt-4o-audio-preview', {}, 1000, 500, undefined, 100);
-    expect(cost).toBeUndefined();
-  });
-
-  it('should use custom audioCost from config when provided', () => {
-    const audioCost = 0.05; // per 1M tokens
-
-    const promptTokens = 1000;
-    const completionTokens = 500;
-    const audioPromptTokens = 200;
-    const audioCompletionTokens = 100;
-
-    const model = OPENAI_CHAT_MODELS.find(
-      (m) =>
-        m.id === 'gpt-4o-audio-preview' &&
-        m.cost &&
-        'audioInput' in m.cost &&
-        'audioOutput' in m.cost,
-    );
-
-    if (!model || !model.cost) {
-      return;
+const chat = OPENAI_CHAT_MODELS.map((m) => m.id);
+const realtime = OPENAI_REALTIME_MODELS.map((m) => m.id);
+
+describe('model lifecycle', () => {
+  it.each([
+    'chatgpt-4o-latest',
+    'o1-preview',
+    'o1-preview-2024-09-12',
+    'o1-mini',
+    'o1-mini-2024-09-12',
+    'gpt-4-0314',
+    'gpt-4-32k',
+    'gpt-4-32k-0314',
+    'gpt-4-32k-0613',
+    'gpt-4-turbo-preview',
+    'gpt-4-0125-preview',
+    'gpt-4-1106-vision-preview',
+    'gpt-4-vision-preview',
+    'gpt-3.5-turbo-0301',
+    'gpt-3.5-turbo-0613',
+    'gpt-3.5-turbo-16k',
+    'gpt-3.5-turbo-16k-0613',
+    'gpt-4o-search-preview-2025-03-11',
+    'gpt-4o-mini-search-preview-2025-03-11',
+    'gpt-4o-audio-preview',
+    'gpt-4o-audio-preview-2024-10-01',
+    'gpt-4o-audio-preview-2024-12-17',
+    'gpt-4o-audio-preview-2025-06-03',
+    'gpt-4o-mini-audio-preview',
+    'gpt-5-chat-latest',
+    'codex-mini-latest',
+    'gpt-5.1-chat-latest',
+    'gpt-audio-mini-2025-10-06',
+    'computer-use-preview',
+    'computer-use-preview-2025-03-11',
+    'gpt-5-codex',
+    'gpt-5.1-codex',
+    'gpt-5.1-codex-max',
+    'gpt-5.1-codex-mini',
+    'gpt-5.2-codex',
+    'o3-deep-research',
+    'o3-deep-research-2025-06-26',
+    'o4-mini-deep-research',
+    'o4-mini-deep-research-2025-06-26',
+    'gpt-4o-realtime-preview',
+    'gpt-4o-realtime-preview-2024-10-01',
+    'gpt-4o-realtime-preview-2024-12-17',
+    'gpt-4o-realtime-preview-2025-06-03',
+    'gpt-4o-mini-realtime-preview',
+    'gpt-realtime-mini-2025-10-06',
+    'gpt-5.2-chat-latest',
+    'gpt-5.3-chat-latest',
+    'gpt-4o-mini-audio-preview-2024-12-17',
+    'gpt-4o-mini-realtime-preview-2024-12-17',
+    'gpt-4o-mini-search-preview',
+    'gpt-4o-search-preview',
+    'gpt-3.5-turbo',
+    'gpt-3.5-turbo-1106',
+    'gpt-3.5-turbo-instruct',
+    'babbage-002',
+    'davinci-002',
+    'gpt-4',
+    'gpt-4-turbo',
+    'gpt-4.1-nano',
+    'gpt-4o-2024-05-13',
+    'o1',
+    'o1-pro',
+    'o1-pro-2025-03-19',
+    'o3-mini',
+    'o4-mini',
+  ])('rejects retired %s on the native endpoint and preserves historical pricing', (model) => {
+    expect(() => assertOpenAiApiModel(model, native)).toThrow(/retired/);
+    expect(() => assertOpenAiApiModel(model, gateway)).not.toThrow();
+    expect(chat).not.toContain(model);
+    expect(realtime).not.toContain(model);
+    expect(getModelPricing('openai', model)?.input).toBeGreaterThan(0);
+  });
+
+  it('allows explicit gpt-5-chat even after hiding it from discovery', () => {
+    const model = 'gpt-5-chat';
+    expect(chat).not.toContain(model);
+    expect(() => assertOpenAiApiModel(model, native)).not.toThrow();
+    expect(getModelPricing('openai', model)?.input).toBeGreaterThan(0);
+  });
+
+  it('exposes historical deep research metadata separately from current Responses models', () => {
+    const research = OPENAI_DEEP_RESEARCH_MODELS.map(({ id }) => id);
+    const current = OPENAI_RESPONSES_ONLY_MODELS.map(({ id }) => id);
+    expect(current).toContain('gpt-5-codex-mini');
+    for (const model of [
+      'o3-deep-research',
+      'o3-deep-research-2025-06-26',
+      'o4-mini-deep-research',
+      'o4-mini-deep-research-2025-06-26',
+    ]) {
+      expect(research).toContain(model);
+      expect(current).not.toContain(model);
     }
+  });
 
-    const baseInputCost = model.cost.input * promptTokens;
-    const baseOutputCost = model.cost.output * completionTokens;
-
-    const audioInputCostCustom = audioCost * audioPromptTokens;
-    const audioOutputCostCustom = audioCost * audioCompletionTokens;
-
-    const expectedTotalCost =
-      (baseInputCost + baseOutputCost + audioInputCostCustom + audioOutputCostCustom) / 1;
-
-    const cost = calculateOpenAICost(
-      'gpt-4o-audio-preview',
-      { audioCost },
-      promptTokens,
-      completionTokens,
-      audioPromptTokens,
-      audioCompletionTokens,
+  it('keeps current and announced models in the Chat catalog until shutdown', () => {
+    expect(chat).toEqual(
+      expect.arrayContaining([
+        'gpt-5-2025-08-07',
+        'gpt-5.5',
+        'gpt-5.5-2026-04-23',
+        'gpt-5.6',
+        'gpt-5.6-sol',
+        'gpt-5.6-terra',
+        'gpt-5.6-luna',
+        'gpt-6.1-sol',
+        'gpt-audio-mini',
+        'gpt-audio-mini-2025-12-15',
+        'gpt-audio-1.5',
+      ]),
     );
-
-    expect(cost).toBeCloseTo(expectedTotalCost, 2);
-  });
-
-  it('should handle a non-existent model with no cost property', () => {
-    const fakeModelName = 'non-existent-model-with-no-cost';
-
-    const cost = calculateOpenAICost(fakeModelName, {}, 1000, 500);
-    expect(cost).toBeUndefined();
-  });
-
-  // Legacy GPT-4 model tests
-  it('should calculate cost correctly for gpt-4-0314', () => {
-    const cost = calculateOpenAICost('gpt-4-0314', {}, 1000, 500);
-    expect(cost).toBeCloseTo(0.06); // 30/1M * 1000 + 60/1M * 500
-  });
-
-  it('should calculate cost correctly for gpt-4-32k-0314', () => {
-    const cost = calculateOpenAICost('gpt-4-32k-0314', {}, 1000, 500);
-    expect(cost).toBeCloseTo(0.12); // 60/1M * 1000 + 120/1M * 500
-  });
-
-  it('should calculate cost correctly for gpt-4-32k-0613', () => {
-    const cost = calculateOpenAICost('gpt-4-32k-0613', {}, 1000, 500);
-    expect(cost).toBeCloseTo(0.12); // 60/1M * 1000 + 120/1M * 500
-  });
-
-  it('should calculate cost correctly for gpt-4-vision-preview', () => {
-    const cost = calculateOpenAICost('gpt-4-vision-preview', {}, 1000, 500);
-    expect(cost).toBeCloseTo(0.025); // 10/1M * 1000 + 30/1M * 500
-  });
-
-  // Legacy GPT-3.5 model tests
-  it('should calculate cost correctly for gpt-3.5-turbo-0301', () => {
-    const cost = calculateOpenAICost('gpt-3.5-turbo-0301', {}, 1000, 500);
-    expect(cost).toBeCloseTo(0.0025); // 1.5/1M * 1000 + 2/1M * 500
-  });
-
-  it('should calculate cost correctly for gpt-3.5-turbo-16k', () => {
-    const cost = calculateOpenAICost('gpt-3.5-turbo-16k', {}, 1000, 500);
-    expect(cost).toBeCloseTo(0.005); // 3/1M * 1000 + 4/1M * 500
-  });
-
-  it('should calculate cost correctly for gpt-3.5-turbo-16k-0613', () => {
-    const cost = calculateOpenAICost('gpt-3.5-turbo-16k-0613', {}, 1000, 500);
-    expect(cost).toBeCloseTo(0.005); // 3/1M * 1000 + 4/1M * 500
-  });
-
-  // Latest audio model test
-  it('should calculate cost correctly for gpt-4o-audio-preview-2025-06-03', () => {
-    const cost = calculateOpenAICost('gpt-4o-audio-preview-2025-06-03', {}, 1000, 500);
-    expect(cost).toBeCloseTo(0.0075); // 2.5/1M * 1000 + 10/1M * 500
-  });
-
-  it('should calculate cost correctly for o4-mini (responses model)', () => {
-    const cost = calculateOpenAICost('o4-mini', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 1.1 + 500 * 4.4) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for o3-deep-research', () => {
-    const cost = calculateOpenAICost('o3-deep-research', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 10 + 500 * 40) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for o3-deep-research-2025-06-26', () => {
-    const cost = calculateOpenAICost('o3-deep-research-2025-06-26', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 10 + 500 * 40) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for o4-mini-deep-research', () => {
-    const cost = calculateOpenAICost('o4-mini-deep-research', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 2 + 500 * 8) / 1e6, 6);
-  });
-
-  it('should calculate cost correctly for o4-mini-deep-research-2025-06-26', () => {
-    const cost = calculateOpenAICost('o4-mini-deep-research-2025-06-26', {}, 1000, 500);
-    expect(cost).toBeCloseTo((1000 * 2 + 500 * 8) / 1e6, 6);
   });
 });
 
-describe('validateFunctionCall', () => {
-  const sampleFunction = {
-    name: 'testFunction',
-    parameters: {
-      type: 'object' as const,
-      properties: {
-        foo: { type: 'string' },
-        bar: { type: 'number' },
-      },
-      required: ['foo'],
+// Published rates in USD per million tokens. Aliases have individual catalog entries.
+describe('catalog prices available to custom providers', () => {
+  it.each([
+    [
+      2.5,
+      10,
+      [
+        'gpt-4o-search-preview',
+        'gpt-4o-search-preview-2025-03-11',
+        'gpt-4o-audio-preview-2025-06-03',
+      ],
+    ],
+    [0.15, 0.6, ['gpt-4o-mini-search-preview']],
+    [3, 12, ['computer-use-preview']],
+    [10, 30, ['gpt-4-1106-vision-preview', 'gpt-4-vision-preview']],
+    [30, 60, ['gpt-4', 'gpt-4-0314']],
+    [60, 120, ['gpt-4-32k-0314', 'gpt-4-32k-0613']],
+    [
+      2,
+      8,
+      [
+        'gpt-4.1',
+        'o3',
+        'o3-2025-04-16',
+        'o4-mini-deep-research',
+        'o4-mini-deep-research-2025-06-26',
+      ],
+    ],
+    [0.5, 1.5, ['gpt-3.5-turbo']],
+    [1.5, 2, ['gpt-3.5-turbo-0301', 'gpt-3.5-turbo-instruct', 'gpt-3.5-turbo-instruct-0914']],
+    [3, 4, ['gpt-3.5-turbo-16k', 'gpt-3.5-turbo-16k-0613']],
+    [1.1, 4.4, ['o4-mini']],
+    [150, 600, ['o1-pro', 'o1-pro-2025-03-19']],
+    [20, 80, ['o3-pro', 'o3-pro-2025-06-10']],
+    [10, 40, ['o3-deep-research', 'o3-deep-research-2025-06-26']],
+    [0.4, 0.4, ['babbage-002']],
+    [2, 2, ['davinci-002']],
+    [1.5, 6, ['codex-mini-latest']],
+    [0.5, 2, ['gpt-5-codex-mini']],
+    [5, 30, ['chat-latest']],
+    [
+      1.25,
+      10,
+      [
+        'gpt-5',
+        'gpt-5-chat-latest',
+        'gpt-5-chat',
+        'gpt-5.1-chat-latest',
+        'gpt-5-search-api',
+        'gpt-5-search-api-2025-10-14',
+      ],
+    ],
+    [0.05, 0.4, ['gpt-5-nano']],
+    [0.25, 2, ['gpt-5-mini']],
+    [1.75, 14, ['gpt-5.2-chat-latest', 'gpt-5.3-chat-latest', 'gpt-5.3-codex']],
+    [21, 168, ['gpt-5.2-pro']],
+    [0.75, 4.5, ['gpt-5.4-mini', 'gpt-5.4-mini-2026-03-17']],
+    [0.2, 1.25, ['gpt-5.4-nano', 'gpt-5.4-nano-2026-03-17']],
+    [5, 20, ['gpt-4o-realtime-preview-2024-10-01']],
+    [4, 16, ['gpt-realtime-1.5', 'gpt-realtime-2025-08-28']],
+    [4, 24, ['gpt-realtime-2']],
+  ] as const)('returns $%s input and $%s output for %j', (input, output, models) => {
+    for (const model of models) {
+      expect(getModelPricing('openai', model), model).toMatchObject({
+        input: input / 1e6,
+        output: output / 1e6,
+      });
+    }
+  });
+
+  it.each([
+    [2.5, 15, 5, 22.5, ['gpt-5.4', 'gpt-5.4-2026-03-05']],
+    [30, 180, 60, 270, ['gpt-5.4-pro', 'gpt-5.4-pro-2026-03-05', 'gpt-5.5-pro']],
+    [5, 30, 10, 45, ['gpt-5.5', 'gpt-5.5-2026-04-23']],
+    [4, 20, 8, 30, ['gpt-5.6', 'gpt-5.6-sol']],
+    [2, 12, 4, 18, ['gpt-5.6-terra']],
+    [0.2, 1.2, 0.4, 1.8, ['gpt-5.6-luna']],
+    [2, 10, 4, 15, ['gpt-6.1-sol', 'gpt-6.2-sol']],
+    [8, 40, 16, 60, ['gpt-6.2-astra']],
+  ] as const)(
+    'returns %s/%s and %s/%s above 272K for %j',
+    (input, output, longInput, longOutput, models) => {
+      for (const model of models) {
+        expect(getModelPricing('openai', model), model).toEqual({
+          input: input / 1e6,
+          output: output / 1e6,
+          longContext: { threshold: 272_000, input: longInput / 1e6, output: longOutput / 1e6 },
+        });
+      }
     },
-  };
-
-  it('should validate valid function call', () => {
-    const functionCall = {
-      name: 'testFunction',
-      arguments: JSON.stringify({ foo: 'test', bar: 123 }),
-    };
-
-    expect(() => validateFunctionCall(functionCall, [sampleFunction], {})).not.toThrow();
-  });
-
-  it('should throw error for invalid function name', () => {
-    const functionCall = {
-      name: 'nonexistentFunction',
-      arguments: JSON.stringify({ foo: 'test' }),
-    };
-
-    expect(() => validateFunctionCall(functionCall, [sampleFunction], {})).toThrow(
-      'Called "nonexistentFunction", but there is no function with that name',
-    );
-  });
-
-  it('should throw error for invalid arguments', () => {
-    const functionCall = {
-      name: 'testFunction',
-      arguments: JSON.stringify({ bar: 'not a number' }),
-    };
-
-    expect(() => validateFunctionCall(functionCall, [sampleFunction], {})).toThrow(
-      /Call to "testFunction" does not match schema/,
-    );
-  });
+  );
 });
 
-describe('formatOpenAiError', () => {
-  it('should format error with type and code', () => {
-    const error = {
-      error: {
-        message: 'Error message',
-        type: 'error_type',
-        code: 'error_code',
-      },
-    };
+describe('historical audio charges', () => {
+  it.each(['gpt-4o-mini-tts', 'gpt-4o-mini-tts-2025-03-20', 'gpt-4o-mini-tts-2025-12-15'])(
+    'prices text input and audio output for %s',
+    (model) => {
+      const usage = {
+        input_tokens: 1000,
+        output_tokens: 500,
+        output_tokens_details: { audio_tokens: 500 },
+      };
+      expect(calculateOpenAIUsageCost(model, {}, usage)).toBeCloseTo(0.0066, 10);
+    },
+  );
+});
 
-    const result = formatOpenAiError(error);
-    expect(result).toContain('API error: Error message');
-    expect(result).toContain('Type: error_type');
-    expect(result).toContain('Code: error_code');
-  });
-
-  it('should format error without type and code', () => {
-    const error = {
-      error: {
-        message: 'Error message',
-      },
-    };
-
-    const result = formatOpenAiError(error);
-    expect(result).toContain('API error: Error message');
-    expect(result).not.toContain('Type:');
-    expect(result).not.toContain('Code:');
-  });
+it.each([
+  ['requests', true],
+  ['insufficient_quota', false],
+] as const)('preserves the SDK rate-limit classification for %s', (type, retryable) => {
+  const error = new OpenAI.APIError(
+    429,
+    { type, message: 'Please try later' },
+    undefined,
+    new Headers(),
+  );
+  expect(isProviderResponseRateLimited(failApiCall(error), undefined)).toBe(retryable);
 });

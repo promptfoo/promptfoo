@@ -1,35 +1,36 @@
 import { inArray, sql } from 'drizzle-orm';
-import { spansTable, tracesTable } from './tables';
+import { selectEvalIds } from './selectEvalIds';
+import {
+  evalResultsTable,
+  evalsTable,
+  evalsToDatasetsTable,
+  evalsToPromptsTable,
+  evalsToTagsTable,
+  spansTable,
+  tracesTable,
+} from './tables';
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 
 import type { getDb } from './index';
 
-// SQLite limits a single statement to 999 bound parameters by default.
-const SQLITE_MAX_BOUND_PARAMETERS = 999;
+type EvalDeletionDb = Pick<Awaited<ReturnType<typeof getDb>>, 'delete'>;
 
-/**
- * Removes spans and traces tied to the given eval ids.
- *
- * `traces.evaluation_id -> evals.id` and `spans.trace_id -> traces.trace_id` are
- * FK-enforced (see `pragma foreign_keys = ON`) without `ON DELETE CASCADE`, so any
- * eval-deletion path must clear spans before traces before the eval row itself.
- *
- * Spans are removed via a correlated subquery so the query stays within SQLite's
- * bound-parameter limit even when an eval has many traces.
- */
-export function deleteTraceRecordsForEvals(db: ReturnType<typeof getDb>, evalIds: string[]): void {
-  for (let i = 0; i < evalIds.length; i += SQLITE_MAX_BOUND_PARAMETERS) {
-    const evalIdBatch = evalIds.slice(i, i + SQLITE_MAX_BOUND_PARAMETERS);
+/** Delete dependent records in foreign-key order within the caller's transaction. */
+export async function deleteEvalRecords(tx: EvalDeletionDb, target: readonly string[] | 'all') {
+  const ids = target === 'all' ? undefined : selectEvalIds(target);
+  const selected = (column: SQLiteColumn) => ids && inArray(column, ids);
+  const traces = selected(tracesTable.evaluationId);
+  const spans =
+    traces &&
+    sql`${spansTable.traceId} IN (
+      SELECT ${tracesTable.traceId} FROM ${tracesTable} WHERE ${traces}
+    )`;
 
-    db.delete(spansTable)
-      .where(
-        sql`${spansTable.traceId} in (
-          select ${tracesTable.traceId}
-          from ${tracesTable}
-          where ${inArray(tracesTable.evaluationId, evalIdBatch)}
-        )`,
-      )
-      .run();
-
-    db.delete(tracesTable).where(inArray(tracesTable.evaluationId, evalIdBatch)).run();
+  await tx.delete(spansTable).where(spans).run();
+  await tx.delete(tracesTable).where(traces).run();
+  const children = [evalsToPromptsTable, evalsToDatasetsTable, evalsToTagsTable, evalResultsTable];
+  for (const table of children) {
+    await tx.delete(table).where(selected(table.evalId)).run();
   }
+  return tx.delete(evalsTable).where(selected(evalsTable.id)).run();
 }
