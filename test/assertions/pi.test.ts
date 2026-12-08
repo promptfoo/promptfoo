@@ -1,133 +1,51 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handlePiScorer } from '../../src/assertions/pi';
-import { matchesClosedQa, matchesPiScore } from '../../src/matchers/llmGrading';
-import { getNunjucksEngine } from '../../src/util/templates';
-import type nunjucks from 'nunjucks';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions';
+import { withCacheEnabled } from '../../src/cache';
+import { mockProcessEnv } from '../util/utils';
 
-import type { AssertionParams } from '../../src/types/index';
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
-vi.mock('../../src/matchers/llmGrading');
-vi.mock('../../src/util/templates');
+it('rejects an invalid Pi question or missing prompt', async () => {
+  const response = { test: {}, providerResponse: { output: 'Paris' } };
+  await expect(
+    runAssertion({ ...response, prompt: 'Capital?', assertion: { type: 'pi', value: {} } }),
+  ).rejects.toThrow('"pi" assertion type must have a string value');
+  await expect(
+    runAssertion({ ...response, assertion: { type: 'pi', value: 'Correct?' } }),
+  ).rejects.toThrow('"pi" assertion must have a prompt that is a string');
+});
 
-describe('handlePiScorer', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    const mockNunjucksEnv = {
-      options: { autoescape: true },
-      render: vi.fn(),
-      renderString: vi.fn().mockImplementation((str) => str),
-      addFilter: vi.fn(),
-      getFilter: vi.fn(),
-      hasExtension: vi.fn(),
-      addExtension: vi.fn(),
-      removeExtension: vi.fn(),
-      getExtension: vi.fn(),
-      addGlobal: vi.fn(),
-      getGlobal: vi.fn(),
-      getTemplate: vi.fn(),
-      express: vi.fn(),
-      on: vi.fn(),
-    } as unknown as nunjucks.Environment;
+it('sends the rendered Pi question and applies the configured threshold to its grade', async () => {
+  onTestFinished(mockProcessEnv({ WITHPI_API_KEY: 'fixture-key' }));
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValue(Response.json({ total_score: 0.6, question_scores: { accuracy: 0.4 } }));
+  vi.stubGlobal('fetch', fetch);
+  const assertion = { type: 'pi', value: 'Does it mention {{city}}?', threshold: 0.75 } as const;
+  const result = await withCacheEnabled(false, () =>
+    runAssertion({
+      prompt: 'Capital of France?',
+      providerResponse: { output: 'Paris' },
+      assertion,
+      test: { vars: { city: 'Paris' } },
+    }),
+  );
 
-    vi.mocked(getNunjucksEngine).mockReturnValue(mockNunjucksEnv);
-    vi.mocked(matchesClosedQa).mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'test reason',
-    });
+  const [url, request] = fetch.mock.calls[0];
+  expect(String(url)).toBe('https://api.withpi.ai/v1/scoring_system/score');
+  expect(request?.method).toBe('POST');
+  expect(new Headers(request?.headers).get('x-api-key')).toBe('fixture-key');
+  expect(JSON.parse(String(request?.body))).toEqual({
+    llm_input: 'Capital of France?',
+    llm_output: 'Paris',
+    scoring_spec: [{ question: 'Does it mention Paris?' }],
   });
-
-  it('should validate string value', async () => {
-    const params: AssertionParams = {
-      assertion: { type: 'pi' },
-      baseType: 'pi',
-      assertionValueContext: {
-        prompt: 'test prompt',
-        vars: {},
-        test: { vars: {} },
-        logProbs: undefined,
-        provider: undefined,
-        providerResponse: undefined,
-      },
-      inverse: false,
-      output: 'test output',
-      outputString: 'test output',
-      prompt: 'test prompt',
-      providerResponse: {},
-      renderedValue: {},
-      test: {
-        options: {},
-        vars: {},
-      },
-    };
-
-    await expect(handlePiScorer(params)).rejects.toThrow(
-      '"pi" assertion type must have a string value',
-    );
-  });
-
-  it('should validate prompt exists', async () => {
-    const params: AssertionParams = {
-      assertion: { type: 'pi' },
-      baseType: 'pi',
-      assertionValueContext: {
-        prompt: undefined,
-        vars: {},
-        test: { vars: {} },
-        logProbs: undefined,
-        provider: undefined,
-        providerResponse: undefined,
-      },
-      inverse: false,
-      output: 'test output',
-      outputString: 'test output',
-      prompt: undefined,
-      providerResponse: {},
-      renderedValue: 'test value',
-      test: {
-        options: {},
-        vars: {},
-      },
-    };
-
-    await expect(handlePiScorer(params)).rejects.toThrow(
-      '"pi" assertion must have a prompt that is a string',
-    );
-  });
-
-  it('should call handlePiScorer with correct parameters', async () => {
-    const params: AssertionParams = {
-      assertion: { type: 'pi', value: 'test question' },
-      baseType: 'pi',
-      assertionValueContext: {
-        prompt: 'test prompt',
-        vars: { var: 'value' },
-        test: { vars: { var: 'value' } },
-        logProbs: undefined,
-        provider: undefined,
-        providerResponse: undefined,
-      },
-      inverse: false,
-      output: 'test output',
-      outputString: 'test output',
-      prompt: 'test prompt',
-      providerResponse: {},
-      renderedValue: 'test question',
-      test: {
-        options: {
-          rubricPrompt: 'test rubric',
-        },
-        vars: {
-          var: 'value',
-        },
-      },
-    };
-
-    await handlePiScorer(params);
-
-    expect(matchesPiScore).toHaveBeenCalledWith('test question', 'test prompt', 'test output', {
-      type: 'pi',
-      value: 'test question',
-    });
+  expect(result).toMatchObject({
+    pass: false,
+    score: 0.6,
+    namedScores: { accuracy: 0.4 },
+    assertion,
   });
 });

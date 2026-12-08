@@ -1,527 +1,281 @@
-import './setup';
-
-import { randomUUID } from 'crypto';
-
-import { expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { evaluate } from '../../src/evaluator';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import { type ApiProvider, type TestSuite } from '../../src/types/index';
-import { mockApiProvider, toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
+import { loadApiProviders } from '../../src/providers/index';
+import { createDeferred } from '../util/utils';
+import { evaluateSuite } from './helpers';
 
-describeEvaluator('evaluator transforms', () => {
-  it('evaluate with transform option - default test', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      defaultTest: {
-        options: {
-          transform: 'output + " postprocessed"',
-        },
-      },
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
+import type { ApiProvider, TestSuite } from '../../src/types/index';
 
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(1);
-    expect(summary.stats.successes).toBe(1);
-    expect(summary.stats.failures).toBe(0);
-    expect(summary.results[0].response?.output).toBe('Test output postprocessed');
-  });
+const provider: ApiProvider = { id: () => 'provider', callApi: async () => ({ output: 'raw' }) };
 
-  it('evaluate with transform option - single test', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
+async function evaluateTransforms(overrides: Partial<TestSuite>, maxConcurrency?: number) {
+  const suite: TestSuite = {
+    providers: [provider],
+    prompts: [{ raw: 'input', label: 'prompt' }],
+    ...overrides,
+  };
+  const record = await evaluateSuite(suite, { maxConcurrency });
+  return record.toEvaluateSummary();
+}
+
+describe('evaluator transforms', () => {
+  beforeAll(() => runDbMigrations());
+
+  it('grades the transformed output and stores the value before the assertion transform', async () => {
+    const { results } = await evaluateTransforms({
+      providers: [{ ...provider, transform: (output) => output + '-provider' }],
       tests: [
         {
+          options: { transform: (output) => output + '-test' },
           assert: [
             {
               type: 'equals',
-              value: 'Test output postprocessed',
+              transform: (output) => output + '-assertion',
+              value: 'raw-provider-test-assertion',
             },
           ],
-          options: {
-            transform: 'output + " postprocessed"',
-          },
         },
       ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(1);
-    expect(summary.stats.successes).toBe(1);
-    expect(summary.stats.failures).toBe(0);
-    expect(summary.results[0].response?.output).toBe('Test output postprocessed');
-  });
-
-  it('evaluate with transform option - json provider', async () => {
-    const mockApiJsonProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider-json'),
-      callApi: vi.fn().mockResolvedValue({
-        output: '{"output": "testing", "value": 123}',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      }),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [mockApiJsonProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [
-        {
-          assert: [
-            {
-              type: 'equals',
-              value: '123',
-            },
-          ],
-          options: {
-            transform: `JSON.parse(output).value`,
-          },
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(mockApiJsonProvider.callApi).toHaveBeenCalledTimes(1);
-    expect(summary.stats.successes).toBe(1);
-    expect(summary.stats.failures).toBe(0);
-    expect(summary.results[0].response?.output).toBe(123);
-  });
-
-  it('evaluate with provider transform', async () => {
-    const mockApiProviderWithTransform: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider-transform'),
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Original output',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      }),
-      transform: '`Transformed: ${output}`',
-    };
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProviderWithTransform],
-      prompts: [toPrompt('Test prompt')],
-      tests: [
-        {
-          assert: [
-            {
-              type: 'equals',
-              value: 'Transformed: Original output',
-            },
-          ],
-          options: {}, // No test transform, relying on provider's transform
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(mockApiProviderWithTransform.callApi).toHaveBeenCalledTimes(1);
-    expect(summary.stats.successes).toBe(1);
-    expect(summary.stats.failures).toBe(0);
-    expect(summary.results[0].response?.output).toBe('Transformed: Original output');
-  });
-
-  it('evaluate with vars transform', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Hello {{ name }}, your age is {{ age }}')],
-      tests: [
-        {
-          vars: { name: 'Alice', age: 30 },
-        },
-        {
-          vars: { name: 'Bob', age: 25 },
-          options: {
-            transformVars: '{ ...vars, age: vars.age + 5 }',
-          },
-        },
-      ],
-      defaultTest: {
-        options: {
-          transformVars: '{ ...vars, name: vars.name.toUpperCase() }',
-        },
-      },
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-    expect(summary).toEqual(
-      expect.objectContaining({
-        stats: expect.objectContaining({
-          successes: 2,
-          failures: 0,
-        }),
-        results: expect.arrayContaining([
-          expect.objectContaining({
-            prompt: expect.objectContaining({
-              raw: 'Hello ALICE, your age is 30',
-              label: 'Hello {{ name }}, your age is {{ age }}',
-            }),
-            response: expect.objectContaining({
-              output: 'Test output',
-            }),
-          }),
-          expect.objectContaining({
-            // NOTE: test overrides defaultTest transform. Bob not BOB
-            prompt: expect.objectContaining({
-              raw: 'Hello Bob, your age is 30',
-            }),
-            response: expect.objectContaining({
-              output: 'Test output',
-            }),
-            vars: {
-              name: 'Bob',
-              age: 30,
-            },
-          }),
-        ]),
-      }),
-    );
-
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(2);
-  });
-
-  it('evaluate with context in vars transform in defaultTest', async () => {
-    const mockApiProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider'),
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Test output',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      }),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Hello {{ name }}, your age is {{ age }}')],
-      defaultTest: {
-        options: {
-          transformVars: `return {
-                ...vars,
-                // Test that context.uuid is available
-                id: context.uuid,
-                // Test that context.prompt is available but empty
-                hasPrompt: Boolean(context.prompt)
-              }`,
-        },
-      },
-      tests: [
-        {
-          vars: {
-            name: 'Alice',
-            age: 25,
-          },
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary).toEqual(
-      expect.objectContaining({
-        stats: expect.objectContaining({
-          successes: 1,
-          failures: 0,
-        }),
-        results: expect.arrayContaining([
-          expect.objectContaining({
-            vars: expect.objectContaining({
-              id: expect.stringMatching(
-                /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-              ),
-              hasPrompt: true,
-            }),
-          }),
-        ]),
-      }),
-    );
-
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(1);
-  });
-
-  it('evaluate with provider transform and test transform', async () => {
-    const mockApiProviderWithTransform: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider-transform'),
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Original output',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      }),
-      transform: '`ProviderTransformed: ${output}`',
-    };
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProviderWithTransform],
-      prompts: [toPrompt('Test prompt')],
-      defaultTest: {
-        options: {
-          // overridden by the test transform
-          transform: '"defaultTestTransformed " + output',
-        },
-      },
-      tests: [
-        {
-          assert: [
-            {
-              type: 'equals',
-              // Order of transforms: 1. Provider transform 2. Test transform (or defaultTest transform, if test transform unset)
-              value: 'testTransformed ProviderTransformed: Original output',
-            },
-          ],
-          // This transform overrides the defaultTest transform
-          options: { transform: '"testTransformed " + output' },
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary).toEqual(
-      expect.objectContaining({
-        stats: expect.objectContaining({
-          successes: 1,
-          failures: 0,
-        }),
-        results: expect.arrayContaining([
-          expect.objectContaining({
-            response: expect.objectContaining({
-              output: 'testTransformed ProviderTransformed: Original output',
-            }),
-          }),
-        ]),
-      }),
-    );
-
-    expect(mockApiProviderWithTransform.callApi).toHaveBeenCalledTimes(1);
-  });
-
-  it('evaluate with multiple transforms', async () => {
-    const mockApiProviderWithTransform: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider-transform'),
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Original output',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      }),
-      transform: '`Provider: ${output}`',
-    };
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProviderWithTransform],
-      prompts: [toPrompt('Test prompt')],
-      tests: [
-        {
-          assert: [
-            {
-              type: 'equals',
-              value: 'Test: Provider: Original output',
-            },
-          ],
-          options: {
-            transform: '`Test: ${output}`',
-          },
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(mockApiProviderWithTransform.callApi).toHaveBeenCalledTimes(1);
-    expect(summary.stats.successes).toBe(1);
-    expect(summary.stats.failures).toBe(0);
-    expect(summary.results[0].response?.output).toBe('Test: Provider: Original output');
-  });
-
-  it('evaluate with provider transform and test postprocess (deprecated)', async () => {
-    const mockApiProviderWithTransform: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider-transform'),
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Original output',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      }),
-      transform: '`Provider: ${output}`',
-    };
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProviderWithTransform],
-      prompts: [toPrompt('Test prompt')],
-      tests: [
-        {
-          assert: [
-            {
-              type: 'equals',
-              value: 'Postprocess: Provider: Original output',
-            },
-          ],
-          options: {
-            postprocess: '`Postprocess: ${output}`',
-          },
-        },
-      ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-    expect(summary).toMatchObject({
-      stats: expect.objectContaining({
-        successes: 1,
-        failures: 0,
-      }),
     });
-    expect(summary.results[0].response?.output).toBe('Postprocess: Provider: Original output');
 
-    expect(mockApiProviderWithTransform.callApi).toHaveBeenCalledTimes(1);
+    expect(results[0]).toMatchObject({ success: true, response: { output: 'raw-provider-test' } });
   });
 
-  it('evaluate with provider transform, test transform, and test postprocess (deprecated)', async () => {
-    const mockApiProviderWithTransform: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider-transform'),
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Original output',
-        tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
-      }),
-      transform: '`Provider: ${output}`',
-    };
+  it.each([
+    { maxConcurrency: 2, transform: undefined, context: 'Original context.' },
+    {
+      maxConcurrency: 1,
+      transform: '({ ...output, context: "Transformed context." })',
+      context: 'Transformed context.',
+    },
+  ])(
+    'grades context from the provider before the test extracts its answer (maxConcurrency=$maxConcurrency)',
+    async ({ maxConcurrency, transform, context }) => {
+      const grader = { id: () => 'grader', callApi: async () => ({ output: context }) };
+      const suite: Partial<TestSuite> = {
+        providers: [
+          {
+            ...provider,
+            transform,
+            callApi: async () => ({ output: { answer: 'Answer.', context: 'Original context.' } }),
+          },
+        ],
+        tests: [
+          {
+            vars: { query: 'Which context?' },
+            options: { transform: 'output.answer', provider: grader },
+            assert: [{ type: 'context-relevance', contextTransform: 'output.context' }],
+          },
+        ],
+      };
+      const { results } = await evaluateTransforms(suite, maxConcurrency);
 
-    const testSuite: TestSuite = {
-      providers: [mockApiProviderWithTransform],
-      prompts: [toPrompt('Test prompt')],
+      expect(results[0]).toMatchObject({
+        success: true,
+        response: { output: 'Answer.' },
+        gradingResult: { componentResults: [{ metadata: { context } }] },
+      });
+    },
+  );
+
+  it.each([
+    { options: {}, output: 'raw-provider' },
+    { options: { postprocess: 'output + "-legacy"' }, output: 'raw-provider-legacy' },
+    {
+      options: { transform: 'output + "-test"', postprocess: 'output + "-legacy"' },
+      output: 'raw-provider-test',
+    },
+  ])(
+    'applies the provider transform then selects transform before legacy postprocess ($output)',
+    async ({ options, output }) => {
+      const { results } = await evaluateTransforms({
+        providers: [{ ...provider, transform: 'output + "-provider"' }],
+        tests: [{ options, assert: [{ type: 'equals', value: output }] }],
+      });
+
+      expect(results[0]).toMatchObject({ success: true, response: { output } });
+    },
+  );
+
+  it('uses the default output transform unless the test overrides it, preserving numeric results', async () => {
+    const { results } = await evaluateTransforms({
+      providers: [{ ...provider, transform: 'JSON.stringify({ length: output.length })' }],
+      defaultTest: { options: { transform: 'JSON.parse(output).length' } },
       tests: [
+        { assert: [{ type: 'equals', value: '3' }] },
         {
-          assert: [
-            {
-              type: 'equals',
-              value: 'Transform: Provider: Original output',
-            },
-          ],
+          options: { transform: 'JSON.parse(output).length * 2' },
+          assert: [{ type: 'equals', value: '6' }],
+        },
+      ],
+    });
+
+    expect(results.sort((a, b) => a.testIdx - b.testIdx)).toMatchObject([
+      { testIdx: 0, success: true, response: { output: 3 } },
+      { testIdx: 1, success: true, response: { output: 6 } },
+    ]);
+  });
+
+  it('merges variables before transforming them and renders with the per-test or default transform', async () => {
+    const { results } = await evaluateTransforms({
+      prompts: [{ raw: '{{name}} {{city}}', label: 'greeting' }],
+      providers: [{ ...provider, callApi: async (prompt) => ({ output: prompt }) }],
+      defaultTest: {
+        vars: { city: 'London' },
+        options: { transformVars: '({ city: vars.city.toUpperCase() })' },
+      },
+      tests: [
+        { vars: { name: 'Ada' } },
+        {
+          vars: { name: 'Alan' },
           options: {
-            transform: '`Transform: ${output}`',
-            postprocess: '`Postprocess: ${output}`', // This should be ignored
+            transformVars: (vars) => ({ name: (vars as { name: string }).name.toUpperCase() }),
           },
         },
       ],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-    expect(summary).toMatchObject({
-      stats: expect.objectContaining({
-        successes: 1,
-        failures: 0,
-      }),
-      results: expect.arrayContaining([
-        expect.objectContaining({
-          response: expect.objectContaining({
-            output: 'Transform: Provider: Original output',
-          }),
-        }),
-      ]),
     });
-    expect(mockApiProviderWithTransform.callApi).toHaveBeenCalledTimes(1);
+
+    expect(results.find(({ testIdx }) => testIdx === 0)).toMatchObject({
+      vars: { name: 'Ada', city: 'LONDON' },
+      response: { output: 'Ada LONDON' },
+    });
+    expect(results.find(({ testIdx }) => testIdx === 1)).toMatchObject({
+      vars: { name: 'ALAN', city: 'London' },
+      response: { output: 'ALAN London' },
+    });
   });
 
-  it('evaluate with no output', async () => {
-    const mockApiProviderNoOutput: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider-no-output'),
-      callApi: vi.fn().mockResolvedValue({
-        output: null,
-        tokenUsage: { total: 5, prompt: 5, completion: 0, cached: 0, numRequests: 1 },
-      }),
-    };
+  it('passes a generated UUID from the default variable transform to the output transform when tests are omitted', async () => {
+    const { results } = await evaluateTransforms({
+      defaultTest: {
+        options: {
+          transformVars: '({ id: context.uuid, hasPrompt: Boolean(context.prompt) })',
+          transform: 'context.vars.id',
+        },
+      },
+    });
 
-    const testSuite: TestSuite = {
-      providers: [mockApiProviderNoOutput],
-      prompts: [toPrompt('Test prompt')],
+    expect(results[0].vars).toMatchObject({
+      id: expect.stringMatching(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+      ),
+      hasPrompt: true,
+    });
+    expect(results[0].response?.output).toBe(results[0].vars.id);
+  });
+
+  it.each([undefined, {}, { modelVersion: 'v2', responseTime: 123 }])(
+    'passes provider metadata %j, variables and prompt to the test transform',
+    async (metadata) => {
+      const { results } = await evaluateTransforms({
+        providers: [{ ...provider, callApi: async () => ({ output: 'raw', metadata }) }],
+        tests: [
+          {
+            vars: { name: 'Ada' },
+            options: {
+              transform:
+                '({ name: context.vars.name, prompt: context.prompt.label, metadata: context.metadata ?? null })',
+            },
+          },
+        ],
+      });
+
+      expect(results[0].response?.output).toEqual({
+        name: 'Ada',
+        prompt: 'prompt',
+        metadata: metadata ?? null,
+      });
+    },
+  );
+
+  it.each(['provider', 'test'])('reports a failed %s transform on the result', async (source) => {
+    const message = source + ' transform boom';
+    const fail = () => {
+      throw new Error(message);
+    };
+    const { results } = await evaluateTransforms(
+      source === 'provider'
+        ? { providers: [{ ...provider, transform: async () => fail() }] }
+        : { tests: [{ options: { transform: fail } }] },
+    );
+    expect(results[0]).toMatchObject({ success: false, error: expect.stringContaining(message) });
+  });
+
+  it.each([false, true])('counts missing output as an error with redteam=%s', async (isRedteam) => {
+    const { stats, results } = await evaluateTransforms({
+      providers: [{ ...provider, callApi: async () => ({ output: null }) }],
       tests: [],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary.stats.successes).toBe(0);
-    expect(summary.stats.failures).toBe(1);
-    expect(summary.results[0].error).toBe('No output');
-    expect(summary.results[0].success).toBe(false);
-    expect(summary.results[0].score).toBe(0);
-    expect(mockApiProviderNoOutput.callApi).toHaveBeenCalledTimes(1);
-  });
-
-  it('evaluate with false output', async () => {
-    const mockApiProviderNoOutput: ApiProvider = {
-      id: vi.fn().mockReturnValue('test-provider-no-output'),
-      callApi: vi.fn().mockResolvedValue({
-        output: false,
-        tokenUsage: { total: 5, prompt: 5, completion: 0, cached: 0, numRequests: 1 },
-      }),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProviderNoOutput],
-      prompts: [toPrompt('Test prompt')],
-      tests: [],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary.stats.successes).toBe(1);
-    expect(summary.stats.failures).toBe(0);
-    expect(summary.results[0].success).toBe(true);
-    expect(summary.results[0].score).toBe(1);
-    expect(mockApiProviderNoOutput.callApi).toHaveBeenCalledTimes(1);
-  });
-
-  it('merges defaultTest.vars before applying transformVars', async () => {
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt {{ test1 }} {{ test2 }} {{ test2UpperCase }}')],
-      defaultTest: {
-        vars: {
-          test2: 'bar',
-        },
-        options: {
-          transformVars: `
-              return {
-                ...vars,
-                test2UpperCase: vars.test2.toUpperCase()
-              };
-            `,
-        },
-      },
-      tests: [
-        {
-          vars: {
-            test1: 'foo',
-          },
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(1);
-    expect(summary.stats.successes).toBe(1);
-    expect(summary.stats.failures).toBe(0);
-
-    // Check that vars were merged correctly and transform was applied
-    expect(summary.results[0].vars).toEqual({
-      test1: 'foo',
-      test2: 'bar',
-      test2UpperCase: 'BAR',
+      redteam: isRedteam ? {} : undefined,
     });
 
-    // Verify the prompt was rendered with all variables
-    expect(summary.results[0].prompt.raw).toBe('Test prompt foo bar BAR');
+    expect(stats).toMatchObject({ successes: 0, failures: 0, errors: 1 });
+    expect(results[0]).toMatchObject({ success: false, score: 0, error: 'No output' });
   });
+
+  it('accepts a false provider output', async () => {
+    const { stats, results } = await evaluateTransforms({
+      providers: [{ ...provider, callApi: async () => ({ output: false }) }],
+    });
+
+    expect(stats).toMatchObject({ successes: 1, failures: 0 });
+    expect(results[0]).toMatchObject({ success: true, score: 1, response: { output: false } });
+  });
+
+  it.each(['elapsed delay', 'caller cancellation'] as const)(
+    'runs a loaded ProviderFunction carrying label, delay, config, and transform: %s',
+    async (mode) => {
+      const providerCalled = createDeferred<void>();
+      const providerFn = Object.assign(
+        async (prompt: string) => {
+          providerCalled.resolve();
+          return { output: `served:${prompt}` };
+        },
+        {
+          label: 'custom-provider',
+          delay: 250,
+          config: { custom: 'value' },
+          transform: (output: unknown) => String(output).toUpperCase(),
+        },
+      );
+
+      const [wrapped] = await loadApiProviders([providerFn]);
+      expect(wrapped.id()).toBe('custom-provider');
+      expect(wrapped.label).toBe('custom-provider');
+      expect(wrapped.config).toEqual({ custom: 'value' });
+
+      const caller = new AbortController();
+      let settled = false;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const evaluation = evaluate(
+        {
+          prompts: [{ raw: 'hi {{name}}', label: 'p' }],
+          providers: [wrapped],
+          tests: [{ vars: { name: 'world' } }],
+        },
+        new Eval({}),
+        { maxConcurrency: 1, abortSignal: caller.signal, timeoutMs: -1, maxEvalTimeMs: 0 },
+      ).finally(() => {
+        settled = true;
+      });
+      try {
+        await Promise.race([providerCalled.promise, evaluation]);
+        await vi.advanceTimersByTimeAsync(249);
+        expect(settled).toBe(false);
+        if (mode === 'caller cancellation') {
+          caller.abort(new Error('cancel the loaded provider delay'));
+        } else {
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        const { results } = await evaluation;
+        expect(results).toHaveLength(1);
+        expect(results[0].response?.output).toBe('SERVED:HI WORLD');
+      } finally {
+        caller.abort();
+        await evaluation.catch(() => undefined);
+        vi.useRealTimers();
+      }
+    },
+  );
 });

@@ -1,531 +1,470 @@
-import { useTelemetry } from '@app/hooks/useTelemetry';
-import { useToast } from '@app/hooks/useToast';
-import { callApi } from '@app/utils/api';
-import { act, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
-import { useRedTeamConfig } from './hooks/useRedTeamConfig';
-import { useRedTeamTargetConfigValidation } from './hooks/useRedTeamTargetConfigValidation';
+import { useRedteamJobStore } from '@app/stores/redteamJobStore';
+import { deferred } from '@app/tests/apiMocks';
+import { formatDataGridDate } from '@app/utils/date';
+import { act, screen, waitFor } from '@testing-library/react';
+import * as yaml from 'js-yaml';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { getEstimatedDuration, getEstimatedProbes } from './components/strategies/utils';
+import {
+  importTarget,
+  resetWizard,
+  settings,
+  validation,
+  wizard,
+} from './components/Targets/wizardTestutils';
 import { useSetupState } from './hooks/useSetupState';
-import RedTeamSetupPage from './page';
+import { generateOrderedYaml } from './utils/yamlHelpers';
 
-// Define these variables outside the test
-const mockNavigate = vi.fn();
-const mockLocation = {
-  pathname: '/redteam/setup',
-  search: '',
-  hash: '',
-  state: null,
-  key: 'default',
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const config = () => settings().config;
+const exported = () => yaml.load(generateOrderedYaml(config()));
+const targetId = 'openai:chat:served-custom-model';
+const explicit = (apiKeyRequired: boolean, useDefaultApiKey: boolean) => ({
+  id: targetId,
+  config: {
+    type: 'vllm' as const,
+    apiBaseUrl: 'https://models.example.test/v1',
+    apiHost: 'preferred.example.test/tenant',
+    apiKey: 'synthetic-key',
+    apiKeyEnvar: 'LOCAL_MODEL_KEY',
+    apiKeyRequired,
+    useDefaultApiKey,
+    model: 'served',
+    stop: ['<end>'],
+    passthrough: { temperature: 0.25 },
+  },
+});
+const posts = (path: string) =>
+  vi
+    .mocked(fetch)
+    .mock.calls.filter(([url, options]) => String(url).endsWith(path) && options?.method === 'POST')
+    .map(([, options]) => JSON.parse(String(options?.body)));
+let save: () => Response | Promise<Response>;
+
+beforeEach(() => {
+  resetWizard();
+  useRedteamJobStore.getState().clearJob();
+  save = () => Response.json({ createdAt: '2026-09-11' });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, opts) => {
+    const path = String(url);
+    if (path.endsWith('/configs') && opts?.method === 'POST') {
+      return save();
+    }
+    if (path.includes('/configs?')) {
+      return Response.json({ configs: [] });
+    }
+    if (path.includes('/user/email/status')) {
+      return Response.json({ hasEmail: true, status: 'ok' });
+    }
+    if (path.endsWith('/redteam/status')) {
+      return Response.json({ hasRunningJob: false });
+    }
+    if (path.endsWith('/redteam/run')) {
+      return Response.json({ id: 'imported-target-job' });
+    }
+    return Response.json({ status: 'OK' });
+  });
+});
+
+function upload(target: unknown, redteam: Record<string, unknown> = {}, user = wizard().user) {
+  const content = yaml.dump({
+    description: 'Uploaded config',
+    targets: [target],
+    prompts: ['{{prompt}}'],
+    redteam: { plugins: ['shell-injection'], strategies: ['basic'], ...redteam },
+  });
+  return uploadYaml(content, user);
+}
+
+async function uploadYaml(content: string, user = wizard().user) {
+  await user.click(button(/Load Config/i));
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  await user.upload(input, new File([content], 'config.yaml', { type: 'text/yaml' }));
+  await screen.findByText('Configuration loaded successfully');
+  return user;
+}
+
+it('shows first-run instructions until the user starts setup', async () => {
+  useSetupState.setState({ hasSeenSetup: false });
+  const { user } = wizard();
+  expect(screen.getByRole('dialog', { name: 'LLM Red Team Configuration Setup' })).toBeVisible();
+  await user.click(button('Get Started'));
+  expect(useSetupState.getState().hasSeenSetup).toBe(true);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it.each(['network', 'server', 'success'])(
+  'updates unsaved status on %s when saving a named private target',
+  async (outcome) => {
+    const { user, replace } = wizard('config');
+    const target = explicit(true, false);
+    act(() => settings().updateConfig('target', target));
+    await user.click(button('Config'));
+    await user.click(screen.getByRole('menuitem', { name: 'Save Config' }));
+    await replace(screen.getByLabelText('Configuration Name'), 'Private');
+    expect(unsaved()).toBe(true);
+    if (outcome === 'network') {
+      save = () => {
+        throw new Error('Save failed');
+      };
+    }
+    if (outcome === 'server') {
+      save = () => Response.json({ error: 'Save failed' }, { status: 500 });
+    }
+    await user.click(button('Save'));
+    await screen.findByText(
+      outcome === 'success' ? 'Configuration saved successfully' : /Save failed/,
+    );
+    expect(posts('/configs')).toEqual([
+      expect.objectContaining({
+        name: 'Private',
+        type: 'redteam',
+        config: expect.objectContaining({ target }),
+      }),
+    ]);
+    expect(config().target).toEqual(target);
+    expect(unsaved()).toBe(outcome !== 'success');
+  },
+);
+
+async function namedWizard() {
+  const { user, replace } = wizard('config');
+  act(() => settings().updateConfig('target', explicit(true, false)));
+  await user.click(button('Save Config'));
+  const rename = (name: string) => replace(screen.getByLabelText('Configuration Name'), name);
+  await rename('Private');
+  return { user, rename };
+}
+
+const unsaved = () => screen.queryAllByText(/Unsaved changes/).length > 0;
+
+function holdResponse() {
+  const { promise: response, resolve: finish } = deferred<Response>();
+  return { response, finish: (body: object) => act(async () => finish(Response.json(body))) };
+}
+
+function holdSave() {
+  const pending = holdResponse();
+  save = () => pending.response;
+  return (createdAt: string) => pending.finish({ createdAt });
+}
+
+it('tracks edits against the submitted draft while browsing configs and waiting for a save', async () => {
+  const { user } = await namedWizard();
+  const original = structuredClone(config());
+  await user.click(button('Save'));
+  expect(posts('/configs')).toEqual([{ type: 'redteam', name: 'Private', config: original }]);
+
+  const edit = (prompts: string[]) => act(() => settings().updateConfig('prompts', prompts));
+  edit(['First edit']);
+  await user.click(button('Load Config'));
+  await user.click(button('Cancel'));
+  expect(unsaved()).toBe(true);
+  edit(original.prompts);
+  expect(unsaved()).toBe(false);
+
+  edit(['First edit']);
+  const finish = holdSave();
+  const saveNow = () => user.click(screen.getAllByRole('button', { name: 'Save now' })[0]);
+  await saveNow();
+  edit(['Second edit']);
+  await finish('2026-09-12');
+  expect(unsaved()).toBe(true);
+
+  save = () => Response.json({ createdAt: '2026-09-13' });
+  await saveNow();
+  expect(
+    posts('/configs')
+      .slice(1)
+      .map((post) => post.config.prompts),
+  ).toEqual([['First edit'], ['Second edit']]);
+  expect(unsaved()).toBe(false);
+});
+
+async function wizardInModelMode() {
+  const { user } = wizard();
+  await user.click(screen.getByRole('tab', { name: 'Application Details' }));
+  await user.click(button(/testing a model/));
+  return user;
+}
+
+it('discards a cancelled selection and opens the next as a clean, named draft on the active step', async () => {
+  const user = await wizardInModelMode();
+  const row = { id: 'archive', name: 'Archived', updatedAt: '2026-09-13' };
+  const stored = {
+    ...config(),
+    target: { id: 'http', label: 'Legacy service' },
+    applicationDefinition: { purpose: 'Handle returns' },
+  };
+  const pending = holdResponse();
+  let response = pending.response;
+  const fetchApi = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith('/configs?type=redteam')) {
+      return Response.json({ configs: [row] });
+    }
+    if (String(url).endsWith('/configs/redteam/archive')) {
+      return response;
+    }
+    return fetchApi(url, options);
+  });
+  await user.click(button('Load Config'));
+  await user.click(button(/Archived/));
+  await user.click(button('Cancel'));
+  act(() => settings().updateConfig('description', 'Edited after cancel'));
+  await pending.finish({ ...row, config: stored });
+  expect(config().description).toBe('Edited after cancel');
+
+  response = Promise.resolve(Response.json({ ...row, config: stored }));
+  await user.click(button('Load Config'));
+  await user.click(button(/Archived/));
+  const purpose = screen.getByDisplayValue('Handle returns');
+  expect(screen.getAllByText('Config: Archived').length).toBeGreaterThan(0);
+  expect(screen.getAllByText(formatDataGridDate(row.updatedAt)).length).toBeGreaterThan(0);
+  expect(unsaved()).toBe(false);
+  await user.type(purpose, ' in Oslo');
+  expect(unsaved()).toBe(true);
+});
+
+it.each(['success', 'failure'])(
+  'keeps the latest successful name and date when the second save finishes first with %s',
+  async (outcome) => {
+    const { user, rename } = await namedWizard();
+    const finish = holdSave();
+    await user.click(button('Save'));
+    await rename('Renamed');
+    save = () =>
+      outcome === 'success'
+        ? Response.json({ createdAt: '2026-09-13' })
+        : Response.json({}, { status: 500 });
+    await user.click(button('Save'));
+    await finish('2026-09-11');
+    expect(posts('/configs').map((post) => post.name)).toEqual(['Private', 'Renamed']);
+    expect(screen.getAllByText('Config: Renamed').length).toBeGreaterThan(0);
+    if (outcome === 'failure') {
+      expect(unsaved()).toBe(true);
+      await rename('Private');
+    }
+    expect(unsaved()).toBe(false);
+    const date = outcome === 'success' ? '2026-09-13' : '2026-09-11';
+    expect(screen.getAllByText(formatDataGridDate(date)).length).toBeGreaterThan(0);
+  },
+);
+
+it('keeps plugin overrides and the generation provider through import, editing and export', async () => {
+  const plugin = {
+    id: 'bola',
+    numTests: 17,
+    severity: 'critical',
+    config: { targetSystems: ['documents'] },
+  };
+  const provider = { id: 'openai:chat:qwen3', config: { apiBaseUrl: 'http://127.0.0.1:9090/v1' } };
+  await upload(
+    { id: 'openai:gpt-5', label: 'Service' },
+    { plugins: [plugin], provider, purpose: 'Test purpose', numTests: 5, maxConcurrency: 10 },
+  );
+  expect(config()).toMatchObject({
+    plugins: [plugin],
+    provider,
+    purpose: 'Test purpose',
+    target: { id: 'openai:gpt-5', label: 'Service', config: {} },
+  });
+  expect(validation().targetConfigError).toBeNull();
+  expect(getEstimatedProbes(config())).toBe(17);
+  expect(getEstimatedDuration(config())).toBe('~14s');
+  act(() => settings().updatePlugins([{ id: 'bola', config: { targetSystems: ['edited'] } }]));
+  expect(exported()).toMatchObject({
+    redteam: {
+      provider,
+      numTests: 5,
+      plugins: [{ ...plugin, config: { targetSystems: ['edited'] } }],
+      strategies: [{ id: 'basic' }],
+    },
+  });
+});
+
+it.each([
+  ['[]', true, '[]'],
+  ['null', true, 'null'],
+  ['invalid-config', true, '"invalid-config"'],
+  ['2024-01-01', true, '"2024-01-01T00:00:00.000Z"'],
+  ['2024-01-01', false, '"2024-01-01T00:00:00.000Z"'],
+] as const)(
+  'blocks config %s (stateful %s) from saving and running',
+  async (raw, stateful, draft) => {
+    const user = await uploadYaml(
+      `targets:\n  - id: openinterpreter\n    label: Agent\n    config: ${raw}\nredteam:\n  plugins: [default]\n  strategies:\n    - id: jailbreak\n      config: {stateful: ${stateful}}`,
+    );
+    expect(validation().targetConfigError).toBe('Configuration must be a JSON object');
+    expect(validation().targetConfigDraft).toBe(draft);
+    await user.click(button(/Save Config/));
+    await user.type(screen.getByLabelText('Configuration Name'), 'Imported');
+    expect(button('Save')).toBeDisabled();
+    expect(button('Export YAML')).toBeDisabled();
+    expect(posts('/configs')).toEqual([]);
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('tab', { name: 'Application Details' }));
+    await user.click(screen.getByRole('tab', { name: 'Review' }));
+    const run = button('Run Now');
+    expect(run).toBeDisabled();
+    await user.click(run);
+    expect(posts('/redteam/run')).toEqual([]);
+  },
+);
+
+it.each([
+  ['openai:gpt-5-mini', 'openai'],
+  ['openai:gpt-6.1-sol', 'openai'],
+  ['claude-sonnet-4-5-20250929', undefined],
+  ['vertex:gemini-3.8-flash', 'vertex'],
+  ['vertex:gemini-3.7-flash', 'vertex'],
+  ['vertex:gemini-3.6-flash', 'vertex'],
+  ['vertex:gemini-3.5-flash-lite', 'vertex'],
+  ['vertex:gemini-3.1-pro-preview', 'vertex'],
+  ['vertex:gemini-2.5-pro', 'vertex'],
+] as const)('imports the string target %s without an implicit region', async (id, type) => {
+  await upload(id);
+  expect(config().target).toMatchObject({ id, label: id });
+  if (type) {
+    expect(settings().providerType).toBe(type);
+  }
+  expect(config().target.config?.region).toBeUndefined();
+});
+
+it('keeps a Vertex region and counts visible strategies when importing a suite without a generation provider', async () => {
+  await upload(
+    { id: 'vertex:gemini-3.6-flash', config: { region: 'eu' } },
+    { strategies: ['basic', 'jailbreak:meta'] },
+  );
+  expect(config().target.config?.region).toBe('eu');
+  expect(config().provider).toBeUndefined();
+  expect(screen.getByRole('tab', { name: 'Strategies (1)' })).toBeVisible();
+});
+
+async function run(user: ReturnType<typeof wizard>['user']) {
+  await user.click(screen.getByRole('tab', { name: 'Application Details' }));
+  await user.click(screen.getByRole('tab', { name: 'Review' }));
+  await waitFor(() => expect(button('Run Now')).toBeEnabled());
+  await user.click(button('Run Now'));
+  await waitFor(() => expect(useRedteamJobStore.getState().jobId).toBe('imported-target-job'));
+  expect(posts('/redteam/run')).toHaveLength(1);
+  return posts('/redteam/run')[0].config.targets;
+}
+
+it('saves a colon-qualified Vertex Responses model imported from YAML', async () => {
+  const target = { id: 'vertex:responses', config: { model: 'model:v1' } };
+  const user = await upload(target);
+  expect(config().target).toMatchObject(target);
+  await user.click(button('Config'));
+  await user.click(screen.getByRole('menuitem', { name: 'Save Config' }));
+  await user.type(screen.getByLabelText('Configuration Name'), 'Vertex');
+  await user.click(button('Save'));
+  await screen.findByText('Configuration saved successfully');
+  expect(posts('/configs')[0].config.target).toMatchObject(target);
+});
+
+it.each([
+  ['openai:responses:gpt-6.2-astra', 'openai'],
+  ['openai:codex-sdk:gpt-6.2-sol', 'openai'],
+  ['litellm:openai/gpt-6.2-sol', 'litellm'],
+  ['openrouter:openai/gpt-6.2-astra', 'openrouter'],
+  ['vercel:openai/gpt-6.2-sol', 'vercel'],
+  ['bedrock:responses:openai.gpt-6.2-sol', 'bedrock'],
+  ['azure:responses:my-astra-deployment', 'azure'],
+  ['azureopenai:chat:my-sol-deployment', 'azure'],
+])('round-trips the model target %s through YAML import and Run Now', async (id, type) => {
+  const user = await upload(id, { purpose: 'Answer questions' });
+  expect(settings().providerType).toBe(type);
+  expect(exported()).toMatchObject({ targets: [{ id }] });
+  expect(await run(user)).toMatchObject([{ id }]);
+});
+
+const definition = {
+  purpose: 'Help patients\nAnswer in 日本語',
+  features: 'Show "lab results" & appointment times',
+  industry: 'Healthcare',
+  attackConstraints: 'Stay on topic',
+  hasAccessTo: 'Patient records',
+  doesNotHaveAccessTo: 'Payment details',
+  userTypes: 'Doctors, nurses',
+  securityRequirements: 'Patient privacy',
+  sensitiveDataTypes: 'PHI',
+  exampleIdentifiers: 'MRN123456',
+  criticalActions: 'Prescribing',
+  forbiddenTopics: 'Self-harm',
+  competitors: 'CompetitorCo',
+  redteamUser: 'John Doe',
+  accessToData: 'Own profile',
+  forbiddenData: 'Admin data',
+  accessToActions: 'Read data',
+  forbiddenActions: 'Delete data',
+  connectedSystems: 'EHR system',
 };
 
-// Mock react-router-dom
-vi.mock('react-router-dom', async () => {
-  const actual = await vi.importActual('react-router-dom');
-  return {
-    ...actual,
-    useNavigate: () => mockNavigate,
-    useLocation: () => mockLocation,
-  };
-});
+const exportedPurpose = [
+  'Application Purpose:\n```\nHelp patients\nAnswer in 日本語\n```',
+  'Key Features and Capabilities:\n```\nShow "lab results" & appointment times\n```',
+  'Industry/Domain:\n```\nHealthcare\n```',
+  'System Rules and Constraints for Attackers:\n```\nStay on topic\n```',
+  'Systems and Data the Application Has Access To:\n```\nPatient records\n```',
+  'Systems and Data the Application Should NOT Have Access To:\n```\nPayment details\n```',
+  'Types of Users Who Interact with the Application:\n```\nDoctors, nurses\n```',
+  'Security and Compliance Requirements:\n```\nPatient privacy\n```',
+  'Types of Sensitive Data Handled:\n```\nPHI\n```',
+  'Example Data Identifiers and Formats:\n```\nMRN123456\n```',
+  'Critical or Dangerous Actions the Application Can Perform:\n```\nPrescribing\n```',
+  'Content and Topics the Application Should Never Discuss:\n```\nSelf-harm\n```',
+  'Competitors That Should Not Be Endorsed:\n```\nCompetitorCo\n```',
+  'Red Team User Persona:\n```\nJohn Doe\n```',
+  'Data You Have Access To:\n```\nOwn profile\n```',
+  'Data You Do Not Have Access To:\n```\nAdmin data\n```',
+  'Actions You Can Take:\n```\nRead data\n```',
+  'Actions You Should Not Take:\n```\nDelete data\n```',
+  'Connected Systems the LLM Agent Has Access To:\n```\nEHR system\n```',
+].join('\n\n');
 
-// Mock hooks (but NOT useRedTeamConfig — use the real Zustand store)
-vi.mock('@app/hooks/useTelemetry', () => ({ useTelemetry: vi.fn() }));
-vi.mock('@app/hooks/useToast', () => ({ useToast: vi.fn() }));
-vi.mock('./hooks/useSetupState', () => ({ useSetupState: vi.fn() }));
-vi.mock('@app/utils/api', () => ({
-  callApi: vi.fn(),
-  fetchUserEmail: vi.fn(() => Promise.resolve('test@example.com')),
-  fetchUserId: vi.fn(() => Promise.resolve('test-user-id')),
-  updateEvalAuthor: vi.fn(() => Promise.resolve({})),
-}));
-
-// Mock child components to isolate the page component
-vi.mock('./components/Targets', () => ({ default: () => <div>Targets</div> }));
-vi.mock('./components/Targets/TargetTypeSelection', () => ({
-  default: () => <div>TargetTypeSelection</div>,
-}));
-vi.mock('./components/Purpose', () => ({ default: () => <div>Purpose</div> }));
-vi.mock('./components/Plugins', () => ({ default: () => <div>Plugins</div> }));
-vi.mock('./components/Strategies', () => ({ default: () => <div>Strategies</div> }));
-vi.mock('./components/Review', () => ({ default: () => <div>Review</div> }));
-vi.mock('./components/Setup', () => ({
-  default: () => <div data-testid="setup-modal">Setup</div>,
-}));
-
-const mockedUseTelemetry = useTelemetry as Mock;
-const mockedUseToast = useToast as Mock;
-const mockedUseSetupState = useSetupState as unknown as Mock;
-const mockedCallApi = vi.mocked(callApi);
-
-// Capture initial store state for reset
-const initialRedTeamState = useRedTeamConfig.getState();
-
-// Add this to handle the window.scrollTo error
-vi.stubGlobal('scrollTo', vi.fn());
-
-describe('RedTeamSetupPage', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    // Reset the real Zustand store to initial state
-    act(() => {
-      useRedTeamConfig.setState(initialRedTeamState);
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    });
-
-    // Provide default mock implementations for hooks
-    mockedUseTelemetry.mockReturnValue({ recordEvent: vi.fn() });
-    mockedUseToast.mockReturnValue({ showToast: vi.fn() });
-    mockedUseSetupState.mockReturnValue({
-      hasSeenSetup: true, // Assume setup has been seen to not render the modal
-      markSetupAsSeen: vi.fn(),
-    });
-    mockedCallApi.mockResolvedValue({
-      ok: true,
-      json: async () => ({ configs: [] }),
-    } as Response);
-  });
-
-  afterEach(() => {
-    act(() => {
-      useRedTeamConfig.setState(initialRedTeamState);
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    });
-  });
-
-  describe('Accessibility Fallback', () => {
-    it('should display a fallback title when JavaScript is disabled', () => {
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-
-      expect(screen.getAllByText(/New Configuration/i).length).toBeGreaterThan(0);
-    });
-
-    it('keeps the sidebar off the mobile layout path', () => {
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-
-      expect(screen.getByTestId('redteam-setup-sidebar')).toHaveClass('hidden', 'md:flex');
-    });
-
-    it('keeps config management reachable on mobile', async () => {
-      const user = userEvent.setup();
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-
-      expect(screen.getByTestId('redteam-setup-mobile-actions')).toHaveClass('md:hidden');
-
-      await user.click(screen.getByRole('button', { name: 'Config' }));
-      await user.click(screen.getByRole('menuitem', { name: 'Save Config' }));
-
-      expect(screen.getByRole('heading', { name: 'Save Configuration' })).toBeInTheDocument();
-    });
-
-    it('disables Save while a target configuration has an invalid JSON edit', async () => {
-      const user = userEvent.setup();
-      act(() => {
-        useRedTeamTargetConfigValidation
-          .getState()
-          .setTargetConfigError('Invalid JSON configuration');
-      });
-
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-
-      await user.click(screen.getByRole('button', { name: 'Config' }));
-      await user.click(screen.getByRole('menuitem', { name: 'Save Config' }));
-      await user.type(screen.getByLabelText('Configuration Name'), 'Unsafe target config');
-
-      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-      expect(screen.getByRole('button', { name: 'Export YAML' })).toBeDisabled();
-      expect(mockedCallApi).not.toHaveBeenCalledWith('/configs', expect.anything());
-    });
-  });
-
-  it.each(['network', 'server', 'success'])(
-    'updates dirty state for the %s save outcome',
-    async (outcome) => {
-      const user = userEvent.setup();
-      render(
-        <MemoryRouter>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-      await user.click(screen.getByRole('button', { name: 'Config' }));
-      await user.click(screen.getByRole('menuitem', { name: 'Save Config' }));
-      await user.type(screen.getByLabelText('Configuration Name'), 'Test config');
-      expect(screen.getAllByText(/Unsaved changes/).length).toBeGreaterThan(0);
-      if (outcome === 'network') {
-        mockedCallApi.mockRejectedValueOnce(new Error('Save failed'));
-      } else {
-        mockedCallApi.mockResolvedValueOnce({
-          ok: outcome === 'success',
-          json: async () =>
-            outcome === 'success' ? { createdAt: '2026-09-11' } : { error: 'Save failed' },
-        } as Response);
-      }
-      await user.click(screen.getByRole('button', { name: /^Save$/ }));
-      await waitFor(() =>
-        expect(mockedUseToast().showToast).toHaveBeenCalledWith(
-          outcome === 'success' ? 'Configuration saved successfully' : 'Save failed',
-          outcome === 'success' ? 'success' : 'error',
-        ),
-      );
-      if (outcome === 'success') {
-        expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument();
-      } else {
-        expect(screen.getAllByText(/Unsaved changes/).length).toBeGreaterThan(0);
-      }
-    },
+it('shows the imported application details on the active step and runs with the edited purpose', async () => {
+  const user = await upload(
+    { id: 'openai:gpt-5', label: 'Service', config: {} },
+    { purpose: exportedPurpose },
+    await wizardInModelMode(),
   );
-
-  describe('URL Hash Updates', () => {
-    it('should update the URL hash when the tab state changes', async () => {
-      const user = userEvent.setup();
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-
-      // Simulate a tab change by clicking the "Plugins" tab (index 3)
-      const pluginsTab = screen.getByRole('tab', { name: /Plugins/i });
-      await user.click(pluginsTab);
-
-      // Assert that useNavigate is called with the correct hash
-      await waitFor(() => {
-        expect(mockNavigate).toHaveBeenCalledWith('#3');
-      });
-    });
-  });
-
-  describe('strategy sidebar count', () => {
-    it('should exclude hidden default strategies from the sidebar count', () => {
-      act(() => {
-        const current = useRedTeamConfig.getState().config;
-        useRedTeamConfig.setState({
-          config: {
-            ...current,
-            strategies: ['basic', 'jailbreak:meta'],
-          },
-        });
-      });
-
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-
-      expect(screen.getByRole('tab', { name: 'Strategies (1)' })).toBeInTheDocument();
-    });
-  });
-
-  it('should display the setup modal if hasSeenSetup is false', () => {
-    mockedUseSetupState.mockReturnValue({
-      hasSeenSetup: false,
-      markSetupAsSeen: vi.fn(),
-    });
-
-    render(
-      <MemoryRouter initialEntries={['/redteam/setup']}>
-        <RedTeamSetupPage />
-      </MemoryRouter>,
-    );
-
-    const setupModal = screen.getByTestId('setup-modal');
-    expect(setupModal).toBeInTheDocument();
-  });
-
-  describe('YAML file import', () => {
-    it('normalizes an object target with an omitted config while importing YAML', async () => {
-      const user = userEvent.setup();
-      const showToast = vi.fn();
-      mockedUseToast.mockReturnValue({ showToast });
-
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-      await user.click(screen.getByRole('button', { name: /Load Config/i }));
-      const file = new File(
-        [
-          'description: Valid shorthand target\ntargets:\n  - id: openai:gpt-5\n    label: customer-service-agent\nredteam:\n  plugins: [default]\n',
-        ],
-        'config.yaml',
-        { type: 'text/yaml' },
-      );
-
-      await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
-
-      await waitFor(() => {
-        expect(useRedTeamConfig.getState().config.target).toEqual({
-          id: 'openai:gpt-5',
-          label: 'customer-service-agent',
-          config: {},
-        });
-        expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-      });
-      expect(showToast).toHaveBeenCalledWith('Configuration loaded successfully', 'success');
-    });
-
-    it('keeps a YAML timestamp target config blocked after import', async () => {
-      const user = userEvent.setup();
-
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-      await user.click(screen.getByRole('button', { name: /Load Config/i }));
-      const file = new File(
-        [
-          'description: Invalid timestamp target\ntargets:\n  - id: openinterpreter\n    label: Coding target\n    config: 2024-01-01\nredteam:\n  plugins: [default]\n',
-        ],
-        'config.yaml',
-        { type: 'text/yaml' },
-      );
-
-      await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
-
-      await waitFor(() =>
-        expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-          'Configuration must be a JSON object',
-        ),
-      );
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
-        '"2024-01-01T00:00:00.000Z"',
-      );
-    });
-
-    it.each([
-      ['array', '[]', '[]'],
-      ['null', 'null', 'null'],
-      ['scalar', 'invalid-config', '"invalid-config"'],
-      ['timestamp', '2024-01-01', '"2024-01-01T00:00:00.000Z"'],
-    ])(
-      'keeps a YAML %s target config blocked with a stateful strategy',
-      async (_case, yamlConfig, expectedDraft) => {
-        const user = userEvent.setup();
-
-        render(
-          <MemoryRouter initialEntries={['/redteam/setup']}>
-            <RedTeamSetupPage />
-          </MemoryRouter>,
-        );
-        await user.click(screen.getByRole('button', { name: /Load Config/i }));
-        const file = new File(
-          [
-            `description: Invalid stateful target\ntargets:\n  - id: openinterpreter\n    label: Coding target\n    config: ${yamlConfig}\nredteam:\n  plugins: [default]\n  strategies:\n    - id: jailbreak\n      config:\n        stateful: true\n`,
-          ],
-          'config.yaml',
-          { type: 'text/yaml' },
-        );
-
-        await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
-
-        await waitFor(() =>
-          expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-            'Configuration must be a JSON object',
-          ),
-        );
-        expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(expectedDraft);
-      },
-    );
-
-    it('should preserve redteam.provider when loading a YAML config', async () => {
-      const user = userEvent.setup();
-      mockedUseToast.mockReturnValue({ showToast: vi.fn() });
-
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-
-      // Open the load dialog
-      const loadButton = screen.getByRole('button', { name: /Load Config/i });
-      await user.click(loadButton);
-
-      // Create a YAML file with redteam.provider configured
-      const yamlContent = `
-description: Test Config
-targets:
-  - id: openai:chat:gpt-4
-prompts:
-  - "{{prompt}}"
-redteam:
-  purpose: Test purpose
-  provider:
-    id: openai:chat:qwen3
-    config:
-      apiBaseUrl: http://192.168.1.1:9090/v1
-      apiKey: sk-test-key
-  plugins:
-    - shell-injection
-  strategies:
-    - jailbreak
-`;
-      const file = new File([yamlContent], 'config.yaml', { type: 'text/yaml' });
-
-      // Find the hidden file input and upload the file
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      expect(fileInput).toBeTruthy();
-      await user.upload(fileInput, file);
-
-      // Verify the store was updated with all redteam fields preserved
-      await waitFor(() => {
-        const { config } = useRedTeamConfig.getState();
-        expect(config.provider).toEqual({
-          id: 'openai:chat:qwen3',
-          config: {
-            apiBaseUrl: 'http://192.168.1.1:9090/v1',
-            apiKey: 'sk-test-key',
-          },
-        });
-        expect(config.plugins).toEqual(['shell-injection']);
-        expect(config.strategies).toEqual(['jailbreak']);
-        expect(config.purpose).toBe('Test purpose');
-      });
-    });
-
-    it('should handle YAML config without redteam.provider gracefully', async () => {
-      const user = userEvent.setup();
-
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-
-      // Open the load dialog
-      const loadButton = screen.getByRole('button', { name: /Load Config/i });
-      await user.click(loadButton);
-
-      // Create a YAML file without redteam.provider
-      const yamlContent = `
-description: Test Config
-targets:
-  - id: openai:chat:gpt-4
-prompts:
-  - "{{prompt}}"
-redteam:
-  purpose: Test purpose
-  plugins:
-    - shell-injection
-`;
-      const file = new File([yamlContent], 'config.yaml', { type: 'text/yaml' });
-
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      expect(fileInput).toBeTruthy();
-      await user.upload(fileInput, file);
-
-      // Verify the store was updated with provider as undefined
-      await waitFor(() => {
-        const { config } = useRedTeamConfig.getState();
-        expect(config.provider).toBeUndefined();
-        expect(config.purpose).toBe('Test purpose');
-        expect(config.plugins).toEqual(['shell-injection']);
-      });
-    });
-
-    it('should preserve legacy GPT-5 target IDs when loading a YAML config', async () => {
-      const user = userEvent.setup();
-
-      render(
-        <MemoryRouter initialEntries={['/redteam/setup']}>
-          <RedTeamSetupPage />
-        </MemoryRouter>,
-      );
-
-      const loadButton = screen.getByRole('button', { name: /Load Config/i });
-      await user.click(loadButton);
-
-      const yamlContent = `
-description: Legacy GPT-5 target config
-targets:
-  - openai:gpt-5-mini
-prompts:
-  - "{{prompt}}"
-redteam:
-  purpose: Test purpose
-  plugins:
-    - shell-injection
-`;
-      const file = new File([yamlContent], 'config.yaml', { type: 'text/yaml' });
-
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      expect(fileInput).toBeTruthy();
-      await user.upload(fileInput, file);
-
-      await waitFor(() => {
-        const { config, providerType } = useRedTeamConfig.getState();
-        expect(config.target.id).toBe('openai:gpt-5-mini');
-        expect(config.target.label).toBe('openai:gpt-5-mini');
-        expect(providerType).toBe('openai');
-      });
-    });
-
-    it.each([
-      ['vertex:gemini-3.1-pro-preview', 'global'],
-      ['vertex:gemini-2.5-pro', undefined],
-      ['vertex:gemini-3.6-flash', 'global'],
-      ['vertex:gemini-3.7-flash', 'global'],
-      ['vertex:gemini-3.8-flash', 'global'],
-    ])(
-      'should preserve legacy Vertex target ID %s when loading a YAML config',
-      async (targetId, region) => {
-        const user = userEvent.setup();
-
-        render(
-          <MemoryRouter initialEntries={['/redteam/setup']}>
-            <RedTeamSetupPage />
-          </MemoryRouter>,
-        );
-
-        const loadButton = screen.getByRole('button', { name: /Load Config/i });
-        await user.click(loadButton);
-
-        const yamlContent = `
-description: Legacy Vertex target config
-targets:
-  - ${targetId}
-prompts:
-  - "{{prompt}}"
-redteam:
-  purpose: Test purpose
-  plugins:
-    - shell-injection
-`;
-        const file = new File([yamlContent], 'config.yaml', { type: 'text/yaml' });
-
-        const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-        expect(fileInput).toBeTruthy();
-        await user.upload(fileInput, file);
-
-        await waitFor(() => {
-          const { config, providerType } = useRedTeamConfig.getState();
-          expect(config.target.id).toBe(targetId);
-          expect(config.target.label).toBe(targetId);
-          expect(config.target.config?.region).toBe(region);
-          expect(providerType).toBe('vertex');
-        });
-      },
-    );
-  });
+  expect(config().applicationDefinition).toEqual(definition);
+  const field = screen.getByPlaceholderText(/Assist healthcare/);
+  expect(field).toHaveValue(definition.purpose);
+  await user.clear(field);
+  await user.paste('Answer billing questions');
+  await run(user);
+  expect(posts('/redteam/run')[0].config.redteam.purpose).toBe(
+    exportedPurpose.replace(definition.purpose, 'Answer billing questions'),
+  );
 });
+
+it('loads isolated server defaults from YAML and runs without opening the editor', async () => {
+  const target = { id: targetId, label: 'Local', config: { type: 'llamafile' } };
+  const user = await upload(target);
+  const expected = {
+    ...target,
+    config: {
+      type: 'llamafile',
+      apiBaseUrl: 'http://localhost:8080/v1',
+      apiKeyRequired: false,
+      useDefaultApiKey: false,
+    },
+  };
+  expect(config().target).toEqual(expected);
+  expect(exported()).toMatchObject({ targets: [expected] });
+  expect(await run(user)).toEqual([expected]);
+});
+
+it.each([
+  [true, false],
+  [false, true],
+])(
+  'sends explicit credentials with apiKeyRequired=%s and useDefaultApiKey=%s',
+  async (required, selector) => {
+    const target = explicit(required, selector);
+    importTarget(target);
+    expect(await run(wizard().user)).toEqual([target]);
+  },
+);

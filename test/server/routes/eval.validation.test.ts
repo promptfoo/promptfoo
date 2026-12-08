@@ -1,386 +1,282 @@
-import type { Server } from 'node:http';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-import request from 'supertest';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-
-// Mock dependencies BEFORE imports
-vi.mock('../../../src/models/eval');
-vi.mock('../../../src/globalConfig/accounts');
-
-import Eval, { EvalQueries } from '../../../src/models/eval';
-// Import after mocking
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getUserEmail, setUserEmail } from '../../../src/globalConfig/accounts';
+import { cloudConfig } from '../../../src/globalConfig/cloud';
+import { runDbMigrations } from '../../../src/migrate';
+import Eval from '../../../src/models/eval';
+import EvalResult from '../../../src/models/evalResult';
 import { createApp } from '../../../src/server/server';
-import { EVAL_TABLE_MAX_PAGE_SIZE } from '../../../src/types/api/eval';
+import * as transport from '../../../src/util/fetch/index';
+import { createEvaluateResult } from '../../factories/eval';
+import EvalFactory from '../../factories/evalFactory';
+import { clearEvalTables } from '../../util/evalDb';
+import { setupTestServer } from '../../util/testServer';
+import { createTempDir, removeTempDir } from '../../util/utils';
 
-const mockedEval = vi.mocked(Eval);
-const mockedEvalQueries = vi.mocked(EvalQueries);
+vi.mock('../../../src/telemetry');
 
-describe('Eval Routes - Zod Validation', () => {
-  let api: ReturnType<typeof request.agent>;
-  let server: Server;
-  let mockFindById: ReturnType<typeof vi.fn>;
-  let mockSave: ReturnType<typeof vi.fn>;
-  let mockGetMetadataKeysFromEval: ReturnType<typeof vi.fn>;
-  let mockGetMetadataValuesFromEval: ReturnType<typeof vi.fn>;
+const api = setupTestServer(createApp, runDbMigrations);
+const base = '/api/eval';
+beforeEach(() => clearEvalTables());
+afterEach(() => {
+  vi.restoreAllMocks();
+  cloudConfig.delete();
+});
 
-  beforeAll(async () => {
-    await new Promise<void>((resolve, reject) => {
-      server = createApp().listen(0, '127.0.0.1', (error?: Error) =>
-        error ? reject(error) : resolve(),
+describe('invalid requests to eval endpoints', () => {
+  it.each([
+    ['/ab/metadata-keys', 'id'],
+    ['/valid-id/metadata-values', 'key'],
+    ['/valid-id/metadata-values?key=', 'key'],
+    ['/job/not-a-uuid', 'id'],
+    ['/valid-id/table?format=xml', 'format'],
+    ['/valid-id/table?limit=1001', 'limit'],
+    ['/valid-id/table?limit=1.5', 'limit'],
+    ['/valid-id/table?offset=1.5', 'offset'],
+  ])('rejects GET %s before looking up the missing record', async (path, field) => {
+    const { body } = await api.get(base + path).expect(400);
+    expect(body.error).toContain(field);
+  });
+
+  it.each([
+    ['patch', '/valid-id/author', {}, 'author'],
+    ['patch', '/valid-id/author', { author: 123 }, 'author'],
+    ['patch', '/valid-id', { table: { head: 'invalid', body: [] } }, 'head'],
+    ['post', '/valid-id/copy', { description: 123 }, 'description'],
+    ['post', '/job', { prompts: ['hello'] }, 'providers'],
+    ['post', '/job', { prompts: 'hello', providers: ['echo'] }, 'prompts'],
+    ['post', '/replay', { prompt: 'test' }, 'evaluationId'],
+    ['post', '/replay', { evaluationId: 'valid-id' }, 'prompt'],
+    ['post', '/replay', { evaluationId: 'valid-id', prompt: '' }, 'prompt'],
+  ] as const)('rejects %s %s with %j', async (method, path, payload, field) => {
+    const { body } = await api[method](base + path)
+      .send(payload)
+      .expect(400);
+    expect(body.error).toContain(field);
+  });
+});
+
+it('rejects the entire deletion list before deleting any selected evaluation', async () => {
+  const first = await EvalFactory.create();
+  const other = await EvalFactory.create();
+  for (const payload of [{}, { ids: [] }, { ids: [first.id, ''] }]) {
+    const { body } = await api.delete(base).send(payload).expect(400);
+    expect(body.error).toContain('ids');
+  }
+  expect(await Eval.findById(first.id)).toBeDefined();
+  expect(await EvalResult.findManyByEvalId(first.id)).toHaveLength(2);
+  await api
+    .delete(base)
+    .send({ ids: [first.id] })
+    .expect(204);
+  expect(await Eval.findById(first.id)).toBeUndefined();
+  expect(await EvalResult.findManyByEvalId(first.id)).toEqual([]);
+  expect(await Eval.findById(other.id)).toBeDefined();
+  expect(await EvalResult.findManyByEvalId(other.id)).toHaveLength(2);
+});
+
+it('rejects a malformed results chunk before appending its first valid row', async () => {
+  const target = await Eval.create({}, []);
+  const other = await Eval.create({}, []);
+  const valid = { ...createEvaluateResult(), id: 'first', evalId: other.id };
+  const append = () => api.post(base + '/' + target.id + '/results');
+  const missing = { promptIdx: 0, success: true, score: 1 };
+  for (const [payload, field] of [
+    [{ results: [] }, 'array'],
+    [[missing], 'testIdx'],
+    [[{ ...missing, testIdx: 0, promptIdx: -1 }], 'promptIdx'],
+    [[valid, missing], 'testIdx'],
+  ] as const) {
+    const { body } = await append().send(payload).expect(400);
+    expect(body.error).toContain(field);
+  }
+  expect(await EvalResult.findManyByEvalId(target.id)).toEqual([]);
+  await append().send([valid]).expect(204);
+  expect(await EvalResult.findManyByEvalId(target.id)).toMatchObject([{ id: 'first' }]);
+  expect(await EvalResult.findManyByEvalId(other.id)).toEqual([]);
+});
+
+it('saves the new author and initializes a missing user email only once', async () => {
+  const record = await EvalFactory.create();
+  setUserEmail('');
+  for (const author of ['first@example.com', 'second@example.com']) {
+    await api
+      .patch(base + '/' + record.id + '/author')
+      .send({ author })
+      .expect(200, {
+        message: 'Author updated successfully',
+      });
+    expect((await Eval.findById(record.id))?.author).toBe(author);
+    expect(getUserEmail()).toBe('first@example.com');
+  }
+});
+
+it.each([undefined, 'Requested copy'])(
+  'copies the rows with description %s',
+  async (description) => {
+    const record = await Eval.create({}, [], { id: 'source' });
+    for (const promptIdx of [0, 1]) {
+      await record.addResult(
+        createEvaluateResult({ promptIdx, response: { output: 'answer' + promptIdx } }),
       );
-    });
-    api = request.agent(server);
-  });
-
-  afterAll(async () => {
-    if (!server.listening) {
-      return;
     }
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
+    const { body } = await api
+      .post(base + '/' + record.id + '/copy')
+      .send({ description })
+      .expect(201);
+    expect(body.id).not.toBe(record.id);
+    expect(body.distinctTestCount).toBe(1);
+    expect((await Eval.findById(body.id))?.config.description).toBe(
+      description ?? 'Evaluation (Copy)',
+    );
+    const rows = await EvalResult.findManyByEvalId(body.id);
+    expect(rows.map((row) => row.response?.output).sort()).toEqual(['answer0', 'answer1']);
+  },
+);
+
+it('returns 404 when the copy source is missing', async () => {
+  await api
+    .post(base + '/missing/copy')
+    .send({})
+    .expect(404, { error: 'Eval not found' });
+});
+
+it('accepts an empty update without changing the saved config', async () => {
+  const record = await EvalFactory.create();
+  await api
+    .patch(base + '/' + record.id)
+    .send({})
+    .expect(200);
+  expect((await Eval.findById(record.id))?.config).toEqual(record.config);
+});
+
+it('returns a JSON error when the config update fails', async () => {
+  const record = await EvalFactory.create();
+  vi.spyOn(Eval.prototype, 'save').mockRejectedValueOnce(new Error('write failed'));
+  await api
+    .patch(base + '/' + record.id)
+    .send({ config: { description: 'edit' } })
+    .expect(500, { error: 'Failed to update eval table' });
+});
+
+describe('replaying a saved provider', () => {
+  const saved = 'promptfoo://provider/saved-target';
+  const replay = (record: Eval, prompt: string, variables?: { name: string }) =>
+    api
+      .post(base + '/replay')
+      .send({ evaluationId: record.id, prompt, variables })
+      .expect(200);
+
+  it.each([
+    { provider: saved, url: 'https://provider.example' },
+    {
+      provider: {
+        [saved]: { id: 'local-alias', prompts: [], config: { url: 'https://override.example' } },
+      },
+      url: 'https://override.example',
+    },
+  ])('overrides prompt filters and gets fresh responses from $url', async ({ provider, url }) => {
+    cloudConfig.setApiKey('token');
+    cloudConfig.setApiHost('https://cloud.example');
+    const record = await Eval.create({ providers: [provider] }, []);
+    vi.spyOn(transport, 'fetchWithProxy').mockImplementation(async (request) => {
+      if (request === 'https://cloud.example/api/v1/providers/saved-target') {
+        return Response.json({
+          config: {
+            id: 'http',
+            prompts: ['other'],
+            config: {
+              url: 'https://provider.example',
+              method: 'POST',
+              body: { text: '{{prompt}}' },
+              transformResponse: 'json.answer',
+            },
+          },
+        });
+      }
+      throw new Error('Unexpected cloud request ' + request);
     });
-  });
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-
-    // Setup mock methods
-    mockFindById = vi.fn();
-    mockSave = vi.fn();
-    mockGetMetadataKeysFromEval = vi.fn();
-    mockGetMetadataValuesFromEval = vi.fn();
-
-    // Mock Eval.findById
-    mockedEval.findById = mockFindById as any;
-
-    // Mock EvalQueries methods
-    mockedEvalQueries.getMetadataKeysFromEval = mockGetMetadataKeysFromEval as any;
-    mockedEvalQueries.getMetadataValuesFromEval = mockGetMetadataValuesFromEval as any;
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  describe('PATCH /api/eval/:id/author', () => {
-    it('should return 400 when body is empty', async () => {
-      const response = await api.patch('/api/eval/test-id/author').send({});
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('author');
-    });
-
-    it('should return 400 when author is not a string', async () => {
-      const response = await api.patch('/api/eval/test-id/author').send({
-        author: 123,
+    let requests = 0;
+    vi.spyOn(transport, 'fetchWithRetries').mockImplementation(async (request, options) => {
+      const { text } = JSON.parse(String(options?.body));
+      const reply = request + ' ' + text + ' ' + ++requests;
+      return Response.json({
+        answer:
+          requests === 1
+            ? reply
+            : {
+                output: { reply },
+                tokenUsage: { total: 3 },
+                error: null,
+              },
       });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('author');
     });
-
-    it('should return 200 when author is valid', async () => {
-      const mockEval = {
-        id: 'test-id',
-        author: 'old@example.com',
-        save: mockSave,
-      };
-
-      mockFindById.mockResolvedValue(mockEval);
-      mockSave.mockResolvedValue(undefined);
-
-      const response = await api.patch('/api/eval/test-id/author').send({
-        author: 'new@example.com',
-      });
-
-      expect(response.status).toBe(200);
-      expect(response.body.message).toBe('Author updated successfully');
-      expect(mockEval.author).toBe('new@example.com');
-    });
+    const request = () => replay(record, 'hello {{name}}', { name: 'world' });
+    expect((await request()).body.output).toBe(url + ' hello world 1');
+    const { body } = await request();
+    const output = { reply: url + ' hello world 2' };
+    expect(body.output).toBe(JSON.stringify(output, null, 2));
+    expect(body.response).toMatchObject({ output, tokenUsage: { total: 3 } });
+    expect(body.error).toBeNull();
+    expect((await Eval.findById(record.id))?.config.providers).toEqual([provider]);
   });
 
-  describe('GET /api/eval/:id/metadata-values', () => {
-    it('should return 400 when key query param is missing', async () => {
-      const response = await api.get('/api/eval/test-id/metadata-values');
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('key');
-    });
-
-    it('should return 200 when key query param is provided', async () => {
-      const mockEval = {
-        id: 'test-id',
-      };
-
-      mockFindById.mockResolvedValue(mockEval);
-      mockGetMetadataValuesFromEval.mockReturnValue(['value1', 'value2']);
-
-      const response = await api.get('/api/eval/test-id/metadata-values?key=testKey');
-
-      expect(response.status).toBe(200);
-      expect(response.body.values).toEqual(['value1', 'value2']);
-    });
-  });
-
-  describe('GET /api/eval/:id/metadata-keys', () => {
-    it('should return 400 when id param is too short', async () => {
-      const response = await api.get('/api/eval/ab/metadata-keys');
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('id');
-    });
-
-    it('should return 200 with valid request', async () => {
-      const mockEval = {
-        id: 'test-id',
-      };
-
-      mockFindById.mockResolvedValue(mockEval);
-      mockGetMetadataKeysFromEval.mockResolvedValue(['key1', 'key2']);
-
-      const response = await api.get('/api/eval/test-id/metadata-keys');
-
-      expect(response.status).toBe(200);
-      expect(response.body.keys).toEqual(['key1', 'key2']);
-    });
-  });
-
-  describe('GET /api/eval/:id/table', () => {
-    it.each([
-      ['format', { format: 'xml' }],
-      ['limit', { limit: '1.5' }],
-      ['limit', { limit: String(EVAL_TABLE_MAX_PAGE_SIZE + 1) }],
-      ['offset', { offset: '1.5' }],
-    ])('should return 400 if %s query param is invalid', async (field, query) => {
-      const response = await api.get('/api/eval/test-id/table').query(query);
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain(field);
-      expect(mockFindById).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('POST /api/eval/:id/copy', () => {
-    it('should return 404 when id param is whitespace (route does not match)', async () => {
-      const response = await api.post('/api/eval/ /copy').send({});
-
-      expect(response.status).toBe(404);
-    });
-
-    it('should return 201 with valid request', async () => {
-      const mockCopy = vi.fn();
-      const mockGetResultsCount = vi.fn();
-      const mockEval = {
-        id: 'test-id',
-        copy: mockCopy,
-        getResultsCount: mockGetResultsCount,
-      };
-
-      const copiedEval = {
-        id: 'copied-id',
-      };
-
-      mockFindById.mockResolvedValue(mockEval);
-      mockGetResultsCount.mockResolvedValue(10);
-      mockCopy.mockResolvedValue(copiedEval);
-
-      const response = await api.post('/api/eval/test-id/copy').send({
-        description: 'Test copy',
-      });
-
-      expect(response.status).toBe(201);
-      expect(response.body.id).toBe('copied-id');
-      expect(response.body.distinctTestCount).toBe(10);
-    });
-
-    it('should return 400 when description is not a string', async () => {
-      const response = await api.post('/api/eval/test-id/copy').send({
-        description: 123,
-      });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('description');
-    });
-
-    it('should return 201 when description is omitted (optional field)', async () => {
-      const mockCopy = vi.fn();
-      const mockGetResultsCount = vi.fn();
-      const mockEval = {
-        id: 'test-id',
-        copy: mockCopy,
-        getResultsCount: mockGetResultsCount,
-      };
-
-      const copiedEval = {
-        id: 'copied-id',
-      };
-
-      mockFindById.mockResolvedValue(mockEval);
-      mockGetResultsCount.mockResolvedValue(5);
-      mockCopy.mockResolvedValue(copiedEval);
-
-      const response = await api.post('/api/eval/test-id/copy').send({});
-
-      expect(response.status).toBe(201);
-      expect(response.body.id).toBe('copied-id');
-      expect(mockCopy).toHaveBeenCalledWith(undefined, 5);
-    });
-  });
-
-  describe('PATCH /api/eval/:id', () => {
-    it('should accept empty body (both fields are optional)', async () => {
-      // The schema allows empty body since both table and config are optional
-      const response = await api.patch('/api/eval/test-id').send({});
-
-      // This is a valid request - validation passes, but updateResult may fail
-      // We're only testing validation behavior here
-      expect(response.status).not.toBe(400);
-    });
-
-    it('should return 400 when table has invalid structure', async () => {
-      const response = await api.patch('/api/eval/test-id').send({
-        table: {
-          head: 'invalid', // Should be an object
-        },
-      });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-    });
-
-    it('should return 500 when the eval update write fails', async () => {
-      const mockEval = {
-        id: 'test-id',
-        config: {},
-        save: mockSave,
-        setTable: vi.fn(),
-      };
-
-      mockFindById.mockResolvedValue(mockEval);
-      mockSave.mockRejectedValue(new Error('database write failed'));
-
-      const response = await api.patch('/api/eval/test-id').send({
-        config: { description: 'Updated description' },
-      });
-
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({ error: 'Failed to update eval table' });
-    });
-  });
-
-  describe('DELETE /api/eval', () => {
-    it('should return 400 when ids array is empty', async () => {
-      const response = await api.delete('/api/eval').send({
-        ids: [],
-      });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('ids');
-    });
-
-    it('should return 400 when ids is missing', async () => {
-      const response = await api.delete('/api/eval').send({});
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('ids');
-    });
-
-    it('should return 400 when ids contains empty string', async () => {
-      const response = await api.delete('/api/eval').send({
-        ids: ['valid-id', ''],
-      });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-    });
-  });
-
-  describe('POST /api/eval/replay', () => {
-    it('should return 400 when evaluationId is missing', async () => {
-      const response = await api.post('/api/eval/replay').send({
-        prompt: 'test prompt',
-      });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('evaluationId');
-    });
-
-    it('should return 400 when prompt is missing', async () => {
-      const response = await api.post('/api/eval/replay').send({
-        evaluationId: 'test-id',
-      });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('prompt');
-    });
-
-    it('should return 400 when prompt is empty string', async () => {
-      const response = await api.post('/api/eval/replay').send({
-        evaluationId: 'test-id',
-        prompt: '',
-      });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('prompt');
-    });
-  });
-
-  describe('POST /api/eval/:id/results', () => {
-    it('should return 400 when results is not an array', async () => {
-      const response = await api.post('/api/eval/test-id/results').send({
-        results: 'not an array',
-      });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-    });
-
-    it('should return 400 when result is missing required fields', async () => {
-      const response = await api.post('/api/eval/test-id/results').send([
-        {
-          promptIdx: 0,
-          // Missing testIdx, success, score
-        },
-      ]);
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-    });
-
-    it('should return 400 when promptIdx is negative', async () => {
-      const response = await api.post('/api/eval/test-id/results').send([
-        {
-          promptIdx: -1,
-          testIdx: 0,
-          success: true,
-          score: 1,
-        },
-      ]);
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('promptIdx');
-    });
-  });
-
-  describe('GET /api/eval/job/:id', () => {
-    it('should return 400 when id is not a valid UUID', async () => {
-      const response = await api.get('/api/eval/job/not-a-uuid');
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBeDefined();
-      expect(response.body.error).toContain('id');
-    });
-  });
+  it.each(['absolute', 'relative'])(
+    'loads every provider in a saved %s file',
+    async (reference) => {
+      const directory = createTempDir();
+      const path = join(directory, 'providers.json');
+      try {
+        writeFileSync(
+          path,
+          JSON.stringify([
+            {
+              id: './custom.cjs',
+              label: 'First',
+              prompts: ['other'],
+              config: { settings: 'file://./settings.json' },
+            },
+            {
+              id: 'http',
+              label: 'Second',
+              prompts: [],
+              config: {
+                url: 'https://second.example',
+                method: 'POST',
+                body: { text: '{{prompt}}' },
+              },
+            },
+          ]),
+        );
+        writeFileSync(join(directory, 'settings.json'), JSON.stringify({ greeting: 'saved' }));
+        writeFileSync(
+          join(directory, 'custom.cjs'),
+          [
+            'module.exports = class {',
+            '  constructor(options) { this.settings = options.config.settings; }',
+            "  id() { return 'custom'; }",
+            "  async callApi(prompt) { return { output: this.label + ' ' + this.settings.greeting + ' ' + prompt }; }",
+            '};',
+          ].join('\n'),
+        );
+        const record = await Eval.create(
+          {
+            providers: 'file://' + (reference === 'relative' ? './providers.json' : path),
+            basePath: directory,
+          },
+          [],
+        );
+        const second = vi.spyOn(transport, 'fetchWithRetries').mockResolvedValue(Response.json({}));
+        expect((await replay(record, 'hello world')).body.output).toBe('First saved hello world');
+        expect(second).toHaveBeenCalled();
+        const [url, options] = second.mock.calls[0];
+        expect(url).toBe('https://second.example');
+        expect(JSON.parse(String(options?.body))).toEqual({ text: 'hello world' });
+      } finally {
+        removeTempDir(directory);
+      }
+    },
+  );
 });

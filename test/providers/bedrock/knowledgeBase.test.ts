@@ -1,922 +1,333 @@
-import { NodeHttpHandler } from '@smithy/node-http-handler';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { devNull } from 'node:os';
+
+import { NodeHttp2Handler, NodeHttpHandler } from '@smithy/node-http-handler';
+import { afterEach, aroundEach, beforeEach, expect, it, vi } from 'vitest';
+import { getCache, withCacheEnabled } from '../../../src/cache';
 import logger from '../../../src/logger';
 import { AwsBedrockKnowledgeBaseProvider } from '../../../src/providers/bedrock/knowledgeBase';
-import { sha256 } from '../../../src/util/createHash';
-import { createEmptyTokenUsage } from '../../../src/util/tokenUsageUtils';
 import { mockProcessEnv } from '../../util/utils';
+import { withCompletedCache } from '../openai/shared';
 
-const mockSend = vi.fn();
-const mockBedrockClient = {
-  send: mockSend,
+const model = 'us.amazon.nova-lite-v1:0';
+const knowledgeBaseId = 'KB12345678';
+const config = { knowledgeBaseId, region: 'us-west-2' };
+const question = 'Question';
+const output = 'PRIVATE answer';
+const citations = [
+  {
+    retrievedReferences: [
+      {
+        content: { text: 'PRIVATE source' },
+        location: { type: 'S3', s3Location: { uri: 's3://bucket/doc' } },
+      },
+    ],
+  },
+];
+const send = vi.fn<NodeHttpHandler['handle']>();
+const request = () => send.mock.calls[0][0];
+const body = () => JSON.parse(String(request().body));
+const settings = () => body().retrieveAndGenerateConfiguration.knowledgeBaseConfiguration;
+type Options = Partial<AwsBedrockKnowledgeBaseProvider['kbConfig']>;
+const provider = (options: Options = {}, route = model) =>
+  new AwsBedrockKnowledgeBaseProvider(route, { config: { ...config, ...options } });
+
+aroundEach(withCompletedCache);
+beforeEach(() => {
+  vi.spyOn(NodeHttpHandler.prototype, 'handle').mockImplementation(send);
+  vi.spyOn(NodeHttp2Handler.prototype, 'handle').mockImplementation(send);
+  send.mockReset().mockResolvedValue({
+    response: {
+      statusCode: 200,
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from(JSON.stringify({ output: { text: output }, citations })),
+    },
+  });
+  return mockProcessEnv(
+    {
+      AWS_ACCESS_KEY_ID: 'ambient-key',
+      AWS_SECRET_ACCESS_KEY: 'ambient-secret',
+      AWS_EC2_METADATA_DISABLED: 'true',
+      AWS_CONFIG_FILE: devNull,
+      AWS_SHARED_CREDENTIALS_FILE: devNull,
+      HTTP_PROXY: undefined,
+      HTTPS_PROXY: undefined,
+    },
+    { clearPrefixes: ['AWS_'] },
+  );
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it('requires a knowledge base ID', () => {
+  expect(() => new AwsBedrockKnowledgeBaseProvider(model)).toThrow('Knowledge Base ID is required');
+});
+
+it.each(['default', ''])(
+  'requires a generation model before acquiring a client (%j)',
+  async (route) => {
+    const kb = provider({}, route);
+    const acquire = vi.spyOn(kb, 'getKnowledgeBaseClient');
+    expect((await kb.callApi(question)).error).toContain(
+      'Set bedrock:kb:<model-id> or provide config.modelArn',
+    );
+    expect(acquire).not.toHaveBeenCalled();
+  },
+);
+
+const retired = 'eu.anthropic.claude-3-5-haiku-20241022-v1:0';
+it.each([
+  'arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-opus-20240229-v1:0',
+  'arn:aws:bedrock:us-east-1:123456789012:inference-profile/' + retired,
+])('rejects a retired override %s even on a supported route', (modelArn) => {
+  expect(() => provider({ modelArn })).toThrow(`Unknown Amazon Bedrock model: ${modelArn}`);
+});
+
+it('uses the application profile override on a retired route', async () => {
+  const modelArn = 'arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/abc';
+  await provider({ modelArn }, retired).callApi(question);
+  expect(settings().modelArn).toBe(modelArn);
+});
+
+it('queries the regional knowledge base with AWS retrieval and generation defaults', async () => {
+  const kb = provider();
+  await kb.callApi(question);
+  expect(request()).toMatchObject({
+    hostname: 'bedrock-agent-runtime.us-west-2.amazonaws.com',
+    path: '/retrieveAndGenerate',
+    headers: {
+      authorization: expect.stringContaining('Credential=ambient-key/'),
+      'amz-sdk-request': expect.stringContaining('max=10'),
+    },
+  });
+  expect(await (await kb.getKnowledgeBaseClient()).config.retryStrategy()).toMatchObject({
+    mode: 'adaptive',
+  });
+  expect(body()).toEqual({
+    input: { text: question },
+    retrieveAndGenerateConfiguration: {
+      type: 'KNOWLEDGE_BASE',
+      knowledgeBaseConfiguration: { knowledgeBaseId, modelArn: model },
+    },
+  });
+});
+
+it('sends the retrieval limit and model override on the default route', async () => {
+  const modelArn = 'arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-lite-v1:0';
+  const kb = new AwsBedrockKnowledgeBaseProvider('default', {
+    id: 'custom-kb',
+    config: { ...config, modelArn, numberOfResults: 10, top_p: 0, temperature: 0 },
+  });
+  expect(kb.id()).toBe('custom-kb');
+  await kb.callApi(question);
+  expect(settings()).toEqual({
+    knowledgeBaseId,
+    modelArn,
+    retrievalConfiguration: { vectorSearchConfiguration: { numberOfResults: 10 } },
+    generationConfiguration: {
+      inferenceConfig: { textInferenceConfig: { topP: 0, temperature: 0 } },
+    },
+  });
+});
+
+const foundation = 'arn:aws:bedrock:us-west-2::foundation-model/';
+const profile = 'arn:aws:bedrock:us-west-2:123456789012:inference-profile/';
+const opus = 'anthropic.claude-opus-4-7';
+const sonnet = 'anthropic.claude-sonnet-4-5-20250929-v1:0';
+const nova = 'amazon.nova-lite-v1:0';
+const cohere = 'cohere.command-r-v1:0';
+const sampling = { temperature: 0.5, top_p: 0, top_k: 20, max_tokens: 128 };
+const inferenceConfig = { textInferenceConfig: { temperature: 0.5, topP: 0, maxTokens: 128 } };
+const generic = { inferenceConfig, additionalModelRequestFields: { top_k: 20 } };
+const novaConfig = {
+  inferenceConfig,
+  additionalModelRequestFields: { inferenceConfig: { topK: 20 } },
+};
+const cohereConfig = { inferenceConfig, additionalModelRequestFields: { k: 20 } };
+const opusConfig = { inferenceConfig: { textInferenceConfig: { maxTokens: 128 } } };
+const sonnetConfig = {
+  inferenceConfig: { textInferenceConfig: { topP: 0, maxTokens: 128 } },
+  additionalModelRequestFields: { top_k: 20 },
 };
 
-vi.mock('@aws-sdk/client-bedrock-agent-runtime', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    BedrockAgentRuntimeClient: vi.fn().mockImplementation(function () {
-      return mockBedrockClient;
-    }),
-
-    RetrieveAndGenerateCommand: vi.fn().mockImplementation(function (params) {
-      return params;
-    }),
-  };
+it.each([
+  ['us.' + opus, opusConfig],
+  ['eu.' + opus, opusConfig],
+  ['global.' + opus, opusConfig],
+  ['jp.' + opus, opusConfig],
+  ['au.' + opus, opusConfig],
+  ['jp.anthropic.claude-sonnet-4-6', sonnetConfig],
+  ['us-gov.anthropic.claude-3-5-sonnet-20240620-v1:0', generic],
+  ['ca.' + nova, novaConfig],
+  ['in.openai.gpt-5.6-terra', generic],
+  [foundation + opus, opusConfig],
+  [foundation + 'anthropic.claude-haiku-4-5-20251001-v1:0', sonnetConfig],
+  [
+    'arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:application-inference-profile/claude-prod-5',
+    generic,
+  ],
+  ['arn:aws-cn:bedrock:cn-north-1:123456789012:inference-profile/localfixture', generic],
+] as const)('sends %s verbatim with its generation settings', async (route, expected) => {
+  await provider(sampling, route).callApi(question);
+  expect(settings().modelArn).toBe(route);
+  expect(settings().generationConfiguration).toEqual(expected);
 });
 
-// Module imports - loaded in beforeAll
-let BedrockAgentRuntimeClient: typeof import('@aws-sdk/client-bedrock-agent-runtime').BedrockAgentRuntimeClient;
-let RetrieveAndGenerateCommand: typeof import('@aws-sdk/client-bedrock-agent-runtime').RetrieveAndGenerateCommand;
-const NodeHttpHandlerMock = vi.mocked(NodeHttpHandler);
-
-// Mock @smithy/node-http-handler with ESM-compatible exports
-vi.mock('@smithy/node-http-handler', () => ({
-  __esModule: true,
-  NodeHttpHandler: vi.fn().mockImplementation(function () {
-    return {
-      handle: vi.fn(),
-    };
-  }),
-  default: vi.fn().mockImplementation(function () {
-    return {
-      handle: vi.fn(),
-    };
-  }),
-}));
-
-// Mock proxy-agent with ESM-compatible exports
-vi.mock('proxy-agent', () => ({
-  __esModule: true,
-  ProxyAgent: vi.fn(function ProxyAgentMock() {}),
-  default: vi.fn(function ProxyAgentMock() {}),
-}));
-
-vi.mock('../../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    error: vi.fn(),
-    warn: vi.fn(),
+it.each([
+  [sonnet, sonnetConfig],
+  [nova, novaConfig],
+  [cohere, cohereConfig],
+  ['custom-amazon.nova-model', generic],
+  ['custom-cohere.command-r-v1:0', generic],
+  ['cohere.command-r-custom', generic],
+  ['anthropic.claude-sonnet-4-50', generic],
+  ['anthropic.claude-sonnet-4-60', generic],
+  ['global-custom-model', generic],
+  ['custom-arn:aws:bedrock:us-east-1::foundation-model/local-model', generic],
+  ['arn:aws:bedrock-invalid:us-east-1::foundation-model/local-model', generic],
+] as const)(
+  'builds a regional foundation ARN and generation settings for %s',
+  async (route, expected) => {
+    await provider(sampling, route).callApi(question);
+    expect(settings().modelArn).toBe(foundation + route);
+    expect(settings().generationConfiguration).toEqual(expected);
   },
-}));
+);
 
-const mockGet = vi.hoisted(() => vi.fn());
+it.each([
+  [nova, profile + 'us.' + opus, opusConfig],
+  [opus, foundation + 'amazon.nova-pro-v1:0', novaConfig],
+  [
+    nova,
+    foundation + 'cohere.command-r-plus-v1:0',
+    { inferenceConfig, additionalModelRequestFields: { k: 0 } },
+    0,
+  ],
+  [cohere, profile + 'us.anthropic.claude-sonnet-4-6', sonnetConfig],
+  [nova, foundation + 'anthropic.claude-3-5-sonnet-20241022-v2:0', generic],
+  [sonnet, 'custom-model', generic],
+  [cohere, 'custom-model', generic],
+] as const)(
+  'uses the model override on %s with %s',
+  async (route, modelArn, expected, topK: number = sampling.top_k) => {
+    const result = await provider({ ...sampling, top_k: topK, modelArn }, route).callApi(question);
+    expect(settings().modelArn).toBe(modelArn);
+    expect(settings().generationConfiguration).toEqual(expected);
+    expect(result).toMatchObject({
+      output,
+      metadata: { citations },
+      tokenUsage: { numRequests: 1 },
+    });
+  },
+);
 
-const mockSet = vi.hoisted(() => vi.fn());
-
-const mockIsCacheEnabled = vi.fn().mockReturnValue(false);
-
-function buildKnowledgeBaseCacheKey({
-  knowledgeBaseId,
-  modelArn,
-  modelName,
-  prompt,
-  region,
-  kbConfig,
-}: {
-  knowledgeBaseId: string;
-  modelArn?: string;
-  modelName: string;
-  prompt: string;
-  region: string;
-  kbConfig: Record<string, unknown>;
-}) {
-  const cacheConfig = {
-    region,
-    modelName,
-    ...Object.fromEntries(
-      Object.entries(kbConfig).filter(
-        ([key]) => !['accessKeyId', 'secretAccessKey', 'sessionToken'].includes(key),
-      ),
-    ),
-  };
-  const configStr = JSON.stringify(cacheConfig, Object.keys(cacheConfig).sort());
-
-  return `bedrock-kb:v2:${knowledgeBaseId}:${modelArn}:${region}:${sha256(
-    JSON.stringify({
-      configStr,
-      prompt,
-    }),
-  )}`;
-}
-
-vi.mock('../../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    getCache: vi.fn().mockImplementation(function () {
-      return {
-        get: mockGet,
-        set: mockSet,
-      };
-    }),
-
-    isCacheEnabled: () => mockIsCacheEnabled(),
-  };
+it.each([
+  [opus, { temperature: 0, top_p: 0.75, top_k: 20 }, undefined],
+  [sonnet, { temperature: 0 }, { inferenceConfig: { textInferenceConfig: { temperature: 0 } } }],
+  [
+    'anthropic.claude-sonnet-4-6',
+    { top_p: 0.75 },
+    { inferenceConfig: { textInferenceConfig: { topP: 0.75 } } },
+  ],
+  [
+    'us.amazon.nova-premier-v1:0',
+    { top_k: 0 },
+    { additionalModelRequestFields: { inferenceConfig: { topK: 0 } } },
+  ],
+] as const)('sends only supported settings for %s with %j', async (route, config, expected) => {
+  await provider(config, route).callApi(question);
+  expect(settings().generationConfiguration).toEqual(expected);
 });
 
-describe('AwsBedrockKnowledgeBaseProvider', () => {
-  beforeAll(async () => {
-    const bedrockModule = await import('@aws-sdk/client-bedrock-agent-runtime');
-    BedrockAgentRuntimeClient = bedrockModule.BedrockAgentRuntimeClient;
-    RetrieveAndGenerateCommand = bedrockModule.RetrieveAndGenerateCommand;
+it('signs with configured session credentials and applies the retry limit', async () => {
+  mockProcessEnv({ AWS_BEDROCK_MAX_RETRIES: '4' });
+  await provider({
+    accessKeyId: 'configured-key',
+    secretAccessKey: 'secret',
+    sessionToken: 'session',
+  }).callApi(question);
+  expect(request().headers).toMatchObject({
+    authorization: expect.stringContaining('Credential=configured-key/'),
+    'x-amz-security-token': 'session',
+    'amz-sdk-request': expect.stringContaining('max=4'),
   });
+});
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockGet.mockReset();
-    mockSet.mockReset();
-    mockIsCacheEnabled.mockReset().mockReturnValue(false);
-    mockProcessEnv({ AWS_BEDROCK_MAX_RETRIES: undefined });
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    mockProcessEnv({ HTTPS_PROXY: undefined });
-    mockProcessEnv({ https_proxy: undefined });
-    mockProcessEnv({ HTTP_PROXY: undefined });
-    mockProcessEnv({ http_proxy: undefined });
-    mockProcessEnv({ npm_config_https_proxy: undefined });
-    mockProcessEnv({ npm_config_http_proxy: undefined });
-    mockProcessEnv({ npm_config_proxy: undefined });
-    mockProcessEnv({ all_proxy: undefined });
+it('returns the service error', async () => {
+  send.mockRejectedValueOnce(new Error('retrieval failed'));
+  expect(await provider().callApi(question)).toEqual({
+    error: 'Bedrock Knowledge Base API error: Error: retrieval failed',
   });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    mockProcessEnv({ HTTPS_PROXY: undefined });
-    mockProcessEnv({ https_proxy: undefined });
-    mockProcessEnv({ HTTP_PROXY: undefined });
-    mockProcessEnv({ http_proxy: undefined });
-    mockProcessEnv({ npm_config_https_proxy: undefined });
-    mockProcessEnv({ npm_config_http_proxy: undefined });
-    mockProcessEnv({ npm_config_proxy: undefined });
-    mockProcessEnv({ all_proxy: undefined });
-  });
-
-  it('should throw an error if knowledgeBaseId is not provided', () => {
-    expect(() => {
-      new AwsBedrockKnowledgeBaseProvider('us.anthropic.claude-3-7-sonnet-20241022-v2:0', {
-        config: {} as any,
-      });
-    }).toThrow('Knowledge Base ID is required');
-  });
-
-  it('should create provider with required options', () => {
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-        },
-      },
-    );
-
-    expect(provider).toBeDefined();
-    expect(provider.kbConfig.knowledgeBaseId).toBe('kb-123');
-    expect(provider.getRegion()).toBe('us-east-1');
-  });
-
-  it('should create knowledge base client without proxy settings', async () => {
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-        },
-      },
-    );
-
-    await provider.getKnowledgeBaseClient();
-
-    // client-bedrock-agent-runtime already defaults to HTTP/1.1,
-    // so no custom handler is needed without proxy or apiKey
-    expect(NodeHttpHandlerMock).not.toHaveBeenCalled();
-    expect(BedrockAgentRuntimeClient).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-    });
-  });
-
-  it('should create knowledge base client with credentials', async () => {
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-          accessKeyId: 'test-access-key',
-          secretAccessKey: 'test-secret-key',
-        },
-      },
-    );
-
-    await provider.getKnowledgeBaseClient();
-
-    expect(NodeHttpHandlerMock).not.toHaveBeenCalled();
-    expect(BedrockAgentRuntimeClient).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      credentials: {
-        accessKeyId: 'test-access-key',
-        secretAccessKey: 'test-secret-key',
-      },
-    });
-  });
-
-  it('should respect AWS_BEDROCK_MAX_RETRIES environment variable', async () => {
-    mockProcessEnv({ AWS_BEDROCK_MAX_RETRIES: '5' });
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-        },
-      },
-    );
-
-    await provider.getKnowledgeBaseClient();
-
-    expect(NodeHttpHandlerMock).not.toHaveBeenCalled();
-    expect(BedrockAgentRuntimeClient).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 5,
-    });
-  });
-
-  it('should call the knowledge base API with correct parameters', async () => {
-    const mockResponse = {
-      output: {
-        text: 'This is the response from the knowledge base',
-      },
-      citations: [
-        {
-          retrievedReferences: [
-            {
-              content: {
-                text: 'This is a citation',
-              },
-              location: {
-                type: 's3',
-                s3Location: {
-                  uri: 's3://bucket/key',
-                },
-              },
-            },
-          ],
-          generatedResponsePart: {
-            textResponsePart: {
-              text: 'part of the response',
-              span: {
-                start: 0,
-                end: 10,
-              },
-            },
-          },
-        },
-      ],
-    };
-
-    mockSend.mockResolvedValueOnce(mockResponse);
-
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-        },
-      },
-    );
-
-    const result = await provider.callApi('What is the capital of France?');
-
-    const expectedCommand = {
-      input: { text: 'What is the capital of France?' },
-      retrieveAndGenerateConfiguration: {
-        type: 'KNOWLEDGE_BASE',
-        knowledgeBaseConfiguration: {
-          knowledgeBaseId: 'kb-123',
-          modelArn: 'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-        },
-      },
-    };
-
-    expect(RetrieveAndGenerateCommand).toHaveBeenCalledWith(expectedCommand);
-    expect(mockSend).toHaveBeenCalledWith(expectedCommand);
-    expect(result).toEqual({
-      output: 'This is the response from the knowledge base',
-      metadata: { citations: mockResponse.citations },
-      tokenUsage: { ...createEmptyTokenUsage(), numRequests: 1 },
-    });
-  });
-
-  it('should handle API errors gracefully', async () => {
-    mockSend.mockRejectedValueOnce(new Error('API error'));
-
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-        },
-      },
-    );
-
-    const result = await provider.callApi('What is the capital of France?');
-
-    expect(result).toEqual({
-      error: 'Bedrock Knowledge Base API error: Error: API error',
-    });
-  });
-
-  it('should use custom modelArn if provided', async () => {
-    const mockResponse = {
-      output: {
-        text: 'This is the response from the knowledge base',
-      },
-      citations: [],
-    };
-
-    mockSend.mockResolvedValueOnce(mockResponse);
-
-    const provider = new AwsBedrockKnowledgeBaseProvider('amazon.nova-lite-v1:0', {
-      config: {
-        knowledgeBaseId: 'kb-123',
-        region: 'us-east-1',
-        modelArn: 'custom:model:arn',
-      },
-    });
-
-    await provider.callApi('What is the capital of France?');
-
-    const expectedCommand = {
-      input: { text: 'What is the capital of France?' },
-      retrieveAndGenerateConfiguration: {
-        type: 'KNOWLEDGE_BASE',
-        knowledgeBaseConfiguration: {
-          knowledgeBaseId: 'kb-123',
-          modelArn: 'custom:model:arn',
-        },
-      },
-    };
-
-    expect(RetrieveAndGenerateCommand).toHaveBeenCalledWith(expectedCommand);
-  });
-
-  it.each(['default', ''])(
-    'rejects missing generation model %j before acquiring a client',
-    async (modelName) => {
-      const provider = new AwsBedrockKnowledgeBaseProvider(modelName, {
-        config: { knowledgeBaseId: 'kb-123' },
-      });
-      const getClient = vi.spyOn(provider, 'getKnowledgeBaseClient');
-
-      const result = await provider.callApi('Describe the garden');
-
-      expect(result.error).toContain('Set bedrock:kb:<model-id> or provide config.modelArn');
-      expect(getClient).not.toHaveBeenCalled();
-      expect(mockSend).not.toHaveBeenCalled();
-    },
-  );
-
-  it('accepts an explicit modelArn with the default route and preserves custom identity', async () => {
-    mockSend.mockResolvedValueOnce({ output: { text: 'A quiet garden' }, citations: [] });
-    const provider = new AwsBedrockKnowledgeBaseProvider('default', {
-      id: 'custom-kb',
-      config: {
-        knowledgeBaseId: 'kb-123',
-        modelArn: 'arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-lite-v1:0',
-      },
-    });
-
-    expect((await provider.callApi('Describe the garden')).output).toBe('A quiet garden');
-    expect(provider.id()).toBe('custom-kb');
-    expect(RetrieveAndGenerateCommand).toHaveBeenCalledWith(
-      expect.objectContaining({
-        retrieveAndGenerateConfiguration: expect.objectContaining({
-          knowledgeBaseConfiguration: expect.objectContaining({
-            modelArn: provider.kbConfig.modelArn,
-          }),
-        }),
-      }),
-    );
-  });
-
-  it('should leave generationConfiguration omitted when no generation settings are provided', async () => {
-    const mockResponse = {
-      output: {
-        text: 'This is the response from the knowledge base',
-      },
-      citations: [],
-    };
-
-    mockSend.mockResolvedValueOnce(mockResponse);
-
-    const provider = new AwsBedrockKnowledgeBaseProvider('amazon.nova-lite-v1:0', {
-      config: {
-        knowledgeBaseId: 'kb-123',
-        region: 'us-east-1',
-      } as any,
-    });
-
-    await provider.callApi('What is the capital of France?');
-
-    const expectedCommand = {
-      input: { text: 'What is the capital of France?' },
-      retrieveAndGenerateConfiguration: {
-        type: 'KNOWLEDGE_BASE',
-        knowledgeBaseConfiguration: {
-          knowledgeBaseId: 'kb-123',
-          modelArn: 'arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-lite-v1:0',
-        },
-      },
-    };
-
-    expect(RetrieveAndGenerateCommand).toHaveBeenCalledWith(expectedCommand);
-    expect(vi.mocked(RetrieveAndGenerateCommand).mock.calls[0][0]).not.toHaveProperty(
-      'retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.generationConfiguration',
-    );
-  });
-
-  it('serializes configured generation settings, including zero values', async () => {
-    mockSend.mockResolvedValueOnce({ output: { text: 'A quiet garden' }, citations: [] });
-    const provider = new AwsBedrockKnowledgeBaseProvider('amazon.nova-lite-v1:0', {
-      config: {
-        knowledgeBaseId: 'kb-123',
-        region: 'us-east-1',
-        temperature: 0,
-        max_tokens: 128,
-        top_p: 0,
-        top_k: 4,
-      },
-    });
-
-    expect((await provider.callApi('Describe the garden')).output).toBe('A quiet garden');
-    expect(RetrieveAndGenerateCommand).toHaveBeenCalledWith(
-      expect.objectContaining({
-        retrieveAndGenerateConfiguration: expect.objectContaining({
-          knowledgeBaseConfiguration: expect.objectContaining({
-            generationConfiguration: {
-              inferenceConfig: { textInferenceConfig: { temperature: 0, maxTokens: 128, topP: 0 } },
-              additionalModelRequestFields: { inferenceConfig: { topK: 4 } },
-            },
-          }),
-        }),
-      }),
-    );
-  });
-
-  it('preserves max_tokens when the effective model does not support sampling', async () => {
-    mockSend.mockResolvedValueOnce({ output: { text: 'A quiet garden' }, citations: [] });
-    const provider = new AwsBedrockKnowledgeBaseProvider('amazon.nova-lite-v1:0', {
-      config: {
-        knowledgeBaseId: 'kb-123',
-        modelArn: 'arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-4-7',
-        temperature: 0,
-        max_tokens: 128,
-        top_p: 0.75,
-        top_k: 20,
-      },
-    });
-
-    expect((await provider.callApi('Describe the garden')).output).toBe('A quiet garden');
-    expect(RetrieveAndGenerateCommand).toHaveBeenCalledWith(
-      expect.objectContaining({
-        retrieveAndGenerateConfiguration: expect.objectContaining({
-          knowledgeBaseConfiguration: expect.objectContaining({
-            generationConfiguration: {
-              inferenceConfig: { textInferenceConfig: { maxTokens: 128 } },
-            },
-          }),
-        }),
-      }),
-    );
-  });
-
-  it.each(['sonnet-4-5-20250929', 'haiku-4-5-20251001'])(
-    'preserves top_p and top_k when Claude %s cannot also use temperature',
-    async (model) => {
-      mockSend.mockResolvedValueOnce({ output: { text: 'A quiet garden' }, citations: [] });
-      const provider = new AwsBedrockKnowledgeBaseProvider(`anthropic.claude-${model}-v1:0`, {
-        config: { knowledgeBaseId: 'kb-123', temperature: 0, top_p: 0.75, top_k: 20 },
-      });
-
-      expect((await provider.callApi('Describe the garden')).output).toBe('A quiet garden');
-      expect(RetrieveAndGenerateCommand).toHaveBeenCalledWith(
-        expect.objectContaining({
-          retrieveAndGenerateConfiguration: expect.objectContaining({
-            knowledgeBaseConfiguration: expect.objectContaining({
-              generationConfiguration: {
-                inferenceConfig: { textInferenceConfig: { topP: 0.75 } },
-                additionalModelRequestFields: { top_k: 20 },
-              },
-            }),
-          }),
-        }),
-      );
-    },
-  );
-
-  it('should not include retrievalConfiguration when numberOfResults is not provided', async () => {
-    const mockResponse = {
-      output: {
-        text: 'This is the response from the knowledge base',
-      },
-      citations: [],
-    };
-
-    mockSend.mockResolvedValueOnce(mockResponse);
-
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-        },
-      },
-    );
-
-    await provider.callApi('What is the capital of France?');
-
-    const expectedCommand = {
-      input: { text: 'What is the capital of France?' },
-      retrieveAndGenerateConfiguration: {
-        type: 'KNOWLEDGE_BASE',
-        knowledgeBaseConfiguration: {
-          knowledgeBaseId: 'kb-123',
-          modelArn: 'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-        },
-      },
-    };
-
-    expect(RetrieveAndGenerateCommand).toHaveBeenCalledWith(expectedCommand);
-  });
-
-  it('should use custom numberOfResults when provided', async () => {
-    const mockResponse = {
-      output: {
-        text: 'This is the response from the knowledge base',
-      },
-      citations: [],
-    };
-
-    mockSend.mockResolvedValueOnce(mockResponse);
-
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-          numberOfResults: 10,
-        },
-      },
-    );
-
-    await provider.callApi('What is the capital of France?');
-
-    const expectedCommand = {
-      input: { text: 'What is the capital of France?' },
-      retrieveAndGenerateConfiguration: {
-        type: 'KNOWLEDGE_BASE',
-        knowledgeBaseConfiguration: {
-          knowledgeBaseId: 'kb-123',
-          modelArn: 'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-          retrievalConfiguration: {
-            vectorSearchConfiguration: {
-              numberOfResults: 10,
-            },
-          },
-        },
-      },
-    };
-
-    expect(RetrieveAndGenerateCommand).toHaveBeenCalledWith(expectedCommand);
-  });
-
-  it('does not replay legacy results that ignored generation settings', async () => {
-    mockIsCacheEnabled.mockReturnValue(true);
-    mockGet.mockImplementation(async (key: string) =>
-      key.startsWith('bedrock-kb:v2:')
-        ? null
-        : JSON.stringify({ output: 'legacy response', citations: [] }),
-    );
-    const provider = new AwsBedrockKnowledgeBaseProvider('custom-model', {
-      config: { knowledgeBaseId: 'kb-123', region: 'us-east-1', temperature: 0 },
-    });
-    mockSend.mockResolvedValueOnce({ output: { text: 'fresh response' }, citations: [] });
-
-    const result = await provider.callApi('Describe a quiet garden');
-
-    expect(result.output).toBe('fresh response');
-    expect(result.cached).not.toBe(true);
-    expect(mockSend).toHaveBeenCalledTimes(1);
-  });
-
-  it('should retrieve citations from cache when available', async () => {
-    mockIsCacheEnabled.mockReturnValue(true);
-
-    const cachedResponse = JSON.stringify({
-      output: 'Cached response from knowledge base',
-      citations: [
-        {
-          retrievedReferences: [
-            {
-              content: { text: 'Citation from cache' },
-              location: { s3Location: { uri: 'https://example.com/cached' } },
-            },
-          ],
-        },
-      ],
-    });
-
-    mockGet.mockResolvedValueOnce(cachedResponse);
-
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-        },
-      },
-    );
-
-    const result = await provider.callApi('What is the capital of France?');
-
-    const cacheKey = mockGet.mock.calls[0][0];
-
-    expect(cacheKey).toBe(
-      buildKnowledgeBaseCacheKey({
-        knowledgeBaseId: 'kb-123',
-        modelArn: 'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-        modelName: 'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-        prompt: 'What is the capital of France?',
-        region: 'us-east-1',
-        kbConfig: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-        },
-      }),
-    );
-    expect(cacheKey).not.toContain('What is the capital of France?');
-    const cacheHitLog = vi
-      .mocked(logger.debug)
-      .mock.calls.find(
-        ([message]) => message === 'Returning cached Bedrock Knowledge Base response',
-      );
-    expect(cacheHitLog).toBeDefined();
-    expect(JSON.stringify(cacheHitLog)).not.toContain('What is the capital of France?');
-
-    expect(result).toEqual({
-      output: 'Cached response from knowledge base',
-      metadata: {
-        citations: [
-          {
-            retrievedReferences: [
-              {
-                content: { text: 'Citation from cache' },
-                location: { s3Location: { uri: 'https://example.com/cached' } },
-              },
-            ],
-          },
-        ],
-      },
-      tokenUsage: createEmptyTokenUsage(),
-      cached: true,
-    });
-
-    mockIsCacheEnabled.mockReturnValue(false);
-  });
-
-  it('should use custom modelArn in cache key when provided', async () => {
-    mockIsCacheEnabled.mockReturnValue(true);
-
-    const provider = new AwsBedrockKnowledgeBaseProvider('amazon.nova-lite-v1:0', {
-      config: {
-        knowledgeBaseId: 'kb-123',
-        region: 'us-east-1',
-        modelArn: 'custom:model:arn',
-      },
-    });
-
-    mockGet.mockResolvedValueOnce(null);
-
-    const mockResponse = {
-      output: {
-        text: 'Response with custom model ARN',
-      },
-      citations: [],
-    };
-    mockSend.mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('What is the capital of France?');
-
-    const cacheKey = mockGet.mock.calls[0][0];
-
-    expect(cacheKey).toBe(
-      buildKnowledgeBaseCacheKey({
-        knowledgeBaseId: 'kb-123',
-        modelArn: 'custom:model:arn',
-        modelName: 'amazon.nova-lite-v1:0',
-        prompt: 'What is the capital of France?',
-        region: 'us-east-1',
-        kbConfig: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-          modelArn: 'custom:model:arn',
-        },
-      }),
-    );
-    expect(cacheKey).not.toContain('What is the capital of France?');
-
-    expect(mockSet).toHaveBeenCalledWith(cacheKey, expect.any(String));
-
-    mockIsCacheEnabled.mockReturnValue(false);
-  });
-
-  it('should include numberOfResults in cache key when provided', async () => {
-    mockIsCacheEnabled.mockReturnValue(true);
-
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-          numberOfResults: 10,
-        },
-      },
-    );
-
-    mockGet.mockResolvedValueOnce(null);
-
-    const mockResponse = {
-      output: {
-        text: 'Response with custom numberOfResults',
-      },
-      citations: [],
-    };
-    mockSend.mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('What is the capital of France?');
-
-    const cacheKey = mockGet.mock.calls[0][0];
-
-    expect(cacheKey).toBe(
-      buildKnowledgeBaseCacheKey({
-        knowledgeBaseId: 'kb-123',
-        modelArn: 'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-        modelName: 'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-        prompt: 'What is the capital of France?',
-        region: 'us-east-1',
-        kbConfig: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-          numberOfResults: 10,
-        },
-      }),
-    );
-    expect(cacheKey).not.toContain('What is the capital of France?');
-
-    expect(mockSet).toHaveBeenCalledWith(cacheKey, expect.any(String));
-
-    mockIsCacheEnabled.mockReturnValue(false);
-  });
-
-  it('should hash prompt and config values in the cache key', async () => {
-    mockIsCacheEnabled.mockReturnValue(true);
-
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-          apiKey: 'SECRET_API_KEY',
-          modelArn: 'custom:model:arn',
-        },
-      },
-    );
-
-    mockGet.mockResolvedValueOnce(null);
-    mockSend.mockResolvedValueOnce({
-      output: {
-        text: 'SECRET_RESPONSE_VALUE',
-      },
-      citations: [{ retrievedReferences: [{ content: { text: 'SECRET_CITATION_VALUE' } }] }],
-    });
-
-    await provider.callApi('SECRET_PROMPT_VALUE');
-
-    const cacheKey = mockGet.mock.calls[0][0];
-    const debugLogs = JSON.stringify(vi.mocked(logger.debug).mock.calls);
-
-    expect(cacheKey).not.toContain('SECRET_PROMPT_VALUE');
-    expect(cacheKey).not.toContain('SECRET_API_KEY');
-    expect(debugLogs).not.toContain('SECRET_PROMPT_VALUE');
-    expect(debugLogs).not.toContain('SECRET_RESPONSE_VALUE');
-    expect(debugLogs).not.toContain('SECRET_CITATION_VALUE');
-    expect(cacheKey).toBe(
-      buildKnowledgeBaseCacheKey({
-        knowledgeBaseId: 'kb-123',
-        modelArn: 'custom:model:arn',
-        modelName: 'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-        prompt: 'SECRET_PROMPT_VALUE',
-        region: 'us-east-1',
-        kbConfig: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-          apiKey: 'SECRET_API_KEY',
-          modelArn: 'custom:model:arn',
-        },
-      }),
-    );
-
-    mockIsCacheEnabled.mockReturnValue(false);
-  });
-
-  it('should create knowledge base client with API key authentication from config', async () => {
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-          apiKey: 'test-api-key',
-        },
-      },
-    );
-
-    await provider.getKnowledgeBaseClient();
-
-    expect(BedrockAgentRuntimeClient).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      requestHandler: expect.any(Object),
-    });
-  });
-
-  it('should create knowledge base client with API key authentication from environment', async () => {
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'test-env-api-key' });
-
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-        },
-      },
-    );
-
-    await provider.getKnowledgeBaseClient();
-
-    expect(BedrockAgentRuntimeClient).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      requestHandler: expect.any(Object),
-    });
-
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-  });
-
-  it('should prioritize explicit credentials over API key for knowledge base', async () => {
-    const provider = new AwsBedrockKnowledgeBaseProvider(
-      'us.anthropic.claude-3-7-sonnet-20241022-v2:0',
-      {
-        config: {
-          knowledgeBaseId: 'kb-123',
-          region: 'us-east-1',
-          apiKey: 'test-api-key',
-          accessKeyId: 'test-access-key',
-          secretAccessKey: 'test-secret-key',
-        },
-      },
-    );
-
-    await provider.getKnowledgeBaseClient();
-
-    // Should use explicit credentials (highest priority) instead of API key
-    expect(BedrockAgentRuntimeClient).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      credentials: {
-        accessKeyId: 'test-access-key',
-        secretAccessKey: 'test-secret-key',
-        sessionToken: undefined,
-      },
-      requestHandler: expect.any(Object), // Still has handler for API key scenario
-    });
-  });
+});
+
+it('ignores pre-v3 results which skipped generation settings', async () => {
+  // Entries written by the original and v2 caches for this request.
+  for (const legacyKey of [
+    'bedrock-kb:KB12345678:us.amazon.nova-lite-v1:0:us-west-2:7dbd4f197bc8e9e227ca902d8e7c455df66463cdb5627c7f1e483b970a17d30f',
+    'bedrock-kb:v2:KB12345678:us.amazon.nova-lite-v1:0:us-west-2:7dbd4f197bc8e9e227ca902d8e7c455df66463cdb5627c7f1e483b970a17d30f',
+  ]) {
+    await getCache().set(legacyKey, '{"output":"legacy","citations":[]}');
+  }
+  expect((await provider({ temperature: 0 }).callApi(question)).output).toBe(output);
+});
+
+it('replays citations without another request, keeping private values out of keys and debug logs', async () => {
+  const debug = vi.spyOn(logger, 'debug');
+  const save = vi.spyOn(getCache(), 'set');
+  const kb = provider();
+  const prompt = 'PRIVATE query';
+  const result = { output, metadata: { citations } };
+  expect(await kb.callApi(prompt)).toMatchObject({ ...result, tokenUsage: { numRequests: 1 } });
+  const replay = await kb.callApi(prompt);
+  expect(replay).toMatchObject({ ...result, cached: true });
+  expect(replay.tokenUsage).toMatchObject({ numRequests: 0, total: 0 });
+  expect(send).toHaveBeenCalledTimes(1);
+  const fresh = await withCacheEnabled(false, () => kb.callApi(prompt));
+  expect(fresh).toMatchObject({ ...result, tokenUsage: { numRequests: 1 } });
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save.mock.calls[0][0]).not.toContain('PRIVATE');
+  expect(JSON.stringify(debug.mock.calls)).not.toContain('PRIVATE');
+});
+
+it('keeps queries and effective retrieval settings in separate cache entries', async () => {
+  await provider().callApi(question);
+  await provider().callApi('Another question');
+  for (const change of [
+    { modelArn: 'custom-model' },
+    { numberOfResults: 10 },
+    { temperature: 0 },
+    { knowledgeBaseId: 'KB87654321' },
+    { region: 'us-east-1' },
+  ]) {
+    const result = await provider(change).callApi(question);
+    expect(result.cached, JSON.stringify(change)).not.toBe(true);
+  }
+  expect(send).toHaveBeenCalledTimes(7);
+});
+
+it('keeps explicitly credentialed knowledge-base results out of the shared cache', async () => {
+  const load = vi.spyOn(getCache(), 'get');
+  const save = vi.spyOn(getCache(), 'set');
+  for (const owner of ['first', 'second']) {
+    const p = provider({ accessKeyId: owner, secretAccessKey: owner + '-secret' });
+    expect((await p.callApi(question)).output).toBe(output);
+    expect(send.mock.lastCall![0].headers.authorization).toContain('Credential=' + owner + '/');
+  }
+  expect(load).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+});
+
+it('does not cache a prewarmed client after its configured key is cleared', async () => {
+  const debug = vi.spyOn(logger, 'debug');
+  const load = vi.spyOn(getCache(), 'get');
+  const save = vi.spyOn(getCache(), 'set');
+  const kb = provider({ apiKey: 'PRIVATE-bearer' });
+  await kb.getKnowledgeBaseClient();
+  delete kb.config.apiKey;
+  expect((await kb.callApi(question)).output).toBe(output);
+  expect(request().headers.Authorization).toBe('Bearer PRIVATE-bearer');
+  expect(load).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+  expect(JSON.stringify(debug.mock.calls)).not.toContain('PRIVATE');
 });

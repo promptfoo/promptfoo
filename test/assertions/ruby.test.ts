@@ -1,246 +1,84 @@
-import * as path from 'path';
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import * as rubyUtils from '../../src/ruby/rubyUtils.js';
-import { runRuby } from '../../src/ruby/rubyUtils.js';
-import { runRubyCode } from '../../src/ruby/wrapper';
 
-import type { Assertion, AtomicTestCase, GradingResult } from '../../src/types/index';
-
-vi.mock('../../src/ruby/wrapper', async () => {
-  const actual =
-    await vi.importActual<typeof import('../../src/ruby/wrapper')>('../../src/ruby/wrapper');
-  return {
-    ...actual,
-    runRubyCode: vi.fn(actual.runRubyCode),
-  };
-});
-
-vi.mock('../../src/ruby/rubyUtils.js', async () => {
-  const actual = await vi.importActual<typeof import('../../src/ruby/rubyUtils.js')>(
-    '../../src/ruby/rubyUtils.js',
-  );
-  return {
-    ...actual,
-    runRuby: vi.fn(actual.runRuby),
-  };
-});
-
-vi.mock('path', async () => {
-  const actualPath = await vi.importActual<typeof import('path')>('path');
-  const mocked = {
-    ...actualPath,
-    extname: vi.fn(),
-    resolve: vi.fn(),
-  };
-  return {
-    ...mocked,
-    default: mocked,
-  };
-});
-
-describe('Ruby assertions', () => {
-  const resetRubyMocks = () => {
-    vi.clearAllMocks();
-    vi.mocked(path.resolve).mockReset();
-    vi.mocked(path.extname).mockReset();
-    vi.mocked(runRubyCode).mockReset();
-    vi.mocked(runRuby).mockReset();
-    rubyUtils.state.cachedRubyPath = null;
-    rubyUtils.state.validationPromise = null;
-    rubyUtils.state.validatingPath = null;
-  };
-
-  beforeEach(() => {
-    resetRubyMocks();
-  });
-
-  afterEach(() => {
-    resetRubyMocks();
-  });
-
-  it.each([
-    [
-      'boolean',
-      'output == "Expected output"',
-      true,
-      undefined,
-      false,
-      0,
-      'Ruby code returned true',
-    ],
-    ['number', '0.25', 0.25, 0.5, true, 0.25, 'Assertion passed'],
-    [
-      'snake_case GradingResult object',
-      "{ pass_: true, score: 0.6, reason: 'Custom reason' }",
-      {
-        pass_: true,
-        score: 0.6,
-        reason: 'Custom reason',
-      },
-      undefined,
-      false,
-      0.6,
-      'Ruby code returned true',
-    ],
-    [
-      'JSON-stringified GradingResult below threshold',
-      '\'{"pass": true, "score": 0.25, "reason": "Custom reason"}\'',
-      '{"pass": true, "score": 0.25, "reason": "Custom reason"}',
-      0.5,
-      true,
-      0.25,
-      'Assertion passed',
-    ],
-  ])(
-    'should honor inverse mode for inline not-ruby assertions with %s results',
-    async (_type, assertionValue, rubyOutput, threshold, expectedPass, expectedScore, expectedReason) => {
-      vi.mocked(runRubyCode).mockResolvedValueOnce(rubyOutput);
-
-      const assertion: Assertion = {
-        type: 'not-ruby',
-        value: assertionValue,
-        threshold,
-      };
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider,
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output: 'Expected output' },
-      });
-
-      expect(runRubyCode).toHaveBeenCalledWith(expect.any(String), 'main', [
-        'Expected output',
-        {
-          prompt: 'Some prompt',
-          test: {},
-          vars: {},
-          provider,
-          providerResponse: { output: 'Expected output' },
-        },
-      ]);
-      expect(result).toMatchObject({
-        assertion,
-        pass: expectedPass,
-        reason: expect.stringContaining(expectedReason),
-        score: expectedScore,
-      });
-    },
-  );
-
-  it.each([
-    ['boolean', true, undefined, false, 0, 'Ruby code returned true'],
-    ['number', 0.25, 0.5, true, 0.25, 'Assertion passed'],
-    [
-      'snake_case GradingResult object',
-      {
-        pass_: true,
-        score: 0.75,
-        reason: 'Custom reason',
-      },
-      undefined,
-      false,
-      0.75,
-      'Ruby code returned true',
-    ],
-  ])(
-    'should honor inverse mode when a file:// not-ruby assertion returns a %s',
-    async (_type, rubyOutput, threshold, expectedPass, expectedScore, expectedReason) => {
-      vi.mocked(path.resolve).mockReturnValue('/path/to/assert.rb');
-      vi.mocked(path.extname).mockReturnValue('.rb');
-      vi.mocked(runRuby).mockResolvedValueOnce(rubyOutput);
-
-      const assertion: Assertion = {
-        type: 'not-ruby',
-        value: 'file:///path/to/assert.rb',
-        threshold,
-      };
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-
-      const result: GradingResult = await runAssertion({
-        prompt: 'Some prompt',
-        provider,
-        assertion,
-        test: {} as AtomicTestCase,
-        providerResponse: { output: 'Expected output' },
-      });
-
-      expect(runRuby).toHaveBeenCalledWith('/path/to/assert.rb', 'get_assert', [
-        'Expected output',
-        {
-          prompt: 'Some prompt',
-          test: {},
-          vars: {},
-          provider,
-          providerResponse: { output: 'Expected output' },
-        },
-      ]);
-      expect(result).toMatchObject({
-        assertion,
-        pass: expectedPass,
-        reason: expect.stringContaining(expectedReason),
-        score: expectedScore,
-      });
-    },
-  );
-
-  it('should pass provider metadata shortcut to a ruby assert', async () => {
-    vi.mocked(path.resolve).mockReturnValue('/path/to/assert.rb');
-    vi.mocked(path.extname).mockReturnValue('.rb');
-    vi.mocked(runRuby).mockResolvedValueOnce(true);
-
-    const metadata = { http: { status: 200, statusText: 'OK' }, customField: 5 };
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-
+describe('inline Ruby assertions', () => {
+  it('reports an interpreter syntax error on the failed grade', async () => {
+    const assertion = { type: 'not-ruby', value: 'output ==' } as const;
     const result = await runAssertion({
-      prompt: 'Some prompt',
-      provider,
-      assertion: { type: 'ruby', value: 'file:///path/to/assert.rb' },
-      test: {} as AtomicTestCase,
-      providerResponse: { output: 'Expected output', metadata },
+      assertion,
+      test: {},
+      providerResponse: { output: 'trail' },
     });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringMatching(/syntax\s?error/i),
+      assertion,
+    });
+  });
 
-    expect(runRuby).toHaveBeenCalledWith('/path/to/assert.rb', 'get_assert', [
-      'Expected output',
-      expect.objectContaining({
-        metadata,
-        providerResponse: expect.objectContaining({ metadata }),
-      }),
-    ]);
+  it('converts a legacy metric and nested score in a Ruby hash', async () => {
+    const value = `if output == context["vars"]["expected"]
+  { pass_: true, score: 0.75, reason: "found", named_scores: { exact: true },
+    named_score_weights: { exact: 5 }, namedScoreWeights: { exact: 3 },
+    component_results: [{ pass_: false, named_scores: nil, named_score_weights: { exact: 2 } }] }
+end`;
+    const result = await runAssertion({
+      assertion: { type: 'ruby', value },
+      test: { vars: { expected: 'trail' } },
+      providerResponse: { output: 'trail' },
+    });
     expect(result).toMatchObject({
       pass: true,
-      reason: 'Assertion passed',
+      score: 0.75,
+      reason: 'found',
+      namedScores: { exact: 1 },
+      namedScoreWeights: { exact: 3 },
+      componentResults: [
+        { pass: false, score: 0, reason: '', namedScores: null, namedScoreWeights: { exact: 2 } },
+      ],
     });
   });
 
-  it('should not leak rendered template variables in failed inline ruby assertion reasons', async () => {
-    vi.mocked(runRubyCode).mockResolvedValueOnce(false);
-
-    const assertion: Assertion = {
-      type: 'ruby',
-      value: "output.include?('{{secret}}')",
-    };
-    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-
-    const result: GradingResult = await runAssertion({
-      prompt: 'Some prompt',
-      provider,
-      assertion,
-      test: {
-        vars: {
-          secret: 'sk-test-secret-123',
-        },
-      } as AtomicTestCase,
-      providerResponse: { output: 'Expected output' },
+  it('compares a JSON grade to the threshold before inversion', async () => {
+    const result = await runAssertion({
+      assertion: { type: 'not-ruby', value: 'output', threshold: 0.5 },
+      test: {},
+      providerResponse: { output: '{"pass":true,"score":0.25,"reason":"partial"}' },
     });
+    expect(result).toMatchObject({ pass: true, score: 0.25, reason: 'Assertion passed' });
+  });
 
-    expect(result.pass).toBe(false);
-    expect(result.reason).toContain("output.include?('{{secret}}')");
-    expect(result.reason).not.toContain('sk-test-secret-123');
+  it('omits an invalid result from the diagnostic', async () => {
+    const result = await runAssertion({
+      assertion: {
+        type: 'ruby',
+        value:
+          '{ pass_: true, score: 1, reason: "ok", named_scores: { q: "high" }, metadata: { requestHeaders: output } }',
+      },
+      test: {},
+      providerResponse: { output: 'private-key' },
+    });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('finite scores and weights'),
+    });
+    expect(result.reason).not.toMatch(/private-key|requestHeaders/);
+    expect(result.metadata).toBeUndefined();
+  });
+
+  it('inverts the rendered expression and reports the original template on failure', async () => {
+    const value = 'output.include?("{{secret}}")';
+    const result = await runAssertion({
+      assertion: { type: 'not-ruby', value },
+      test: { vars: { secret: 'private-marker' } },
+      providerResponse: { output: 'private-marker' },
+    });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: `Ruby code returned true\n${value}`,
+    });
   });
 });

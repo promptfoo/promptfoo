@@ -1,218 +1,214 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import { createCerebrasProvider } from '../../src/providers/cerebras';
 import { loadApiProvider } from '../../src/providers/index';
 import { mockProcessEnv } from '../util/utils';
-import type { z } from 'zod';
+import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 
-import type { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import type { ProviderEnvOverridesSchema } from '../../src/types/env';
-import type { ApiProvider } from '../../src/types/index';
-
-type ProviderEnvOverrides = z.infer<typeof ProviderEnvOverridesSchema>;
+const http = mockHttp('CEREBRAS_');
+const request = () => http.mock.lastCall![0];
+const usage = { prompt_tokens: 1000, completion_tokens: 500 };
+function reply(usage: unknown) {
+  http.mockResolvedValueOnce(
+    Response.json({ choices: [{ message: { content: 'answer' } }], usage }),
+  );
+}
 
 describe('Cerebras provider', () => {
-  let provider: ApiProvider;
-  let restoreEnv: () => void;
+  aroundEach(withCompletedCache);
+  beforeEach(() =>
+    mockProcessEnv({ CEREBRAS_API_KEY: 'test-key', OPENAI_ORGANIZATION: 'ambient-org' }),
+  );
 
-  beforeEach(() => {
-    restoreEnv = mockProcessEnv({ CEREBRAS_API_KEY: 'test-key' });
-  });
-
-  afterEach(() => {
-    restoreEnv();
-  });
-
-  describe('createCerebrasProvider', () => {
-    it('should create a chat provider', async () => {
-      provider = createCerebrasProvider('cerebras:llama3.1-8b');
-      expect(provider.id()).toBe('llama3.1-8b');
-      expect(provider.toString()).toContain('OpenAI');
-      expect((provider as OpenAiChatCompletionProvider).config).toMatchObject({
-        apiKeyEnvar: 'CEREBRAS_API_KEY',
-        apiBaseUrl: 'https://api.cerebras.ai/v1',
-        passthrough: {},
-      });
-    });
-
-    it('should handle custom config options', async () => {
-      provider = createCerebrasProvider('cerebras:llama3.1-8b', {
-        config: {
-          config: {
-            basePath: '/custom/path',
-            temperature: 0.8,
-          },
+  it('loads the selected model and uses Cerebras credentials and endpoint', async () => {
+    const provider = await loadApiProvider('cerebras:model:with:colons', {
+      options: {
+        env: {
+          CEREBRAS_API_KEY: 'selected',
+          OPENAI_API_KEY: 'unrelated',
+          OPENAI_ORGANIZATION: 'provider-org',
         },
-      });
-      expect((provider as OpenAiChatCompletionProvider).config).toMatchObject({
-        apiKeyEnvar: 'CEREBRAS_API_KEY',
-        apiBaseUrl: 'https://api.cerebras.ai/v1',
-        passthrough: {
+      },
+    });
+    reply(usage);
+    expect(provider.id()).toBe('model:with:colons');
+    expect(await provider.callApi('hello')).toMatchObject({
+      output: 'answer',
+      tokenUsage: { prompt: 1000, completion: 500 },
+    });
+    const { url, headers } = request();
+    expect(url).toBe('https://api.cerebras.ai/v1/chat/completions');
+    expect(headers.get('Authorization')).toBe('Bearer selected');
+    expect(headers.has('openai-organization')).toBe(false);
+    const body = await request().json();
+    expect(body).toMatchObject({ model: 'model:with:colons', max_tokens: 1024 });
+    expect(body).not.toHaveProperty('max_completion_tokens');
+  });
+
+  it('uses credentials, endpoint and pricing locally while forwarding model parameters', async () => {
+    const provider = createCerebrasProvider('cerebras:gpt-oss-120b', {
+      id: 'custom-id',
+      config: {
+        config: {
+          cost: 9e-6,
+          inputCost: 1e-6,
+          outputCost: 2e-6,
+          apiKey: 'local-secret',
+          apiBaseUrl: 'https://local-endpoint.invalid/v1',
+          headers: { 'x-tenant': 'local-tenant', 'OpenAI-Organization': 'explicit-org' },
+          basePath: '/local-path',
+          linkedTargetId: 'local-target',
           temperature: 0.8,
-        },
-      });
-    });
-
-    it('should handle max_tokens correctly', async () => {
-      const provider = createCerebrasProvider('cerebras:llama3.1-8b');
-      const { body } = await (provider as OpenAiChatCompletionProvider).getOpenAiBody(
-        'test prompt',
-        undefined,
-        {
-          max_tokens: 1024,
-        } as any,
-      );
-
-      expect(body).toMatchObject({
-        messages: [
-          {
-            role: 'user',
-            content: 'test prompt',
-          },
-        ],
-        model: 'llama3.1-8b',
-        max_tokens: 1024,
-      });
-    });
-
-    it('should handle model name parsing', async () => {
-      const provider = createCerebrasProvider('cerebras:model:with:colons');
-      expect(provider.id()).toBe('model:with:colons');
-    });
-
-    it('should merge env overrides', async () => {
-      const provider = createCerebrasProvider('cerebras:test-model', {
-        env: {
-          OPENAI_API_KEY: 'override-key',
-        } as ProviderEnvOverrides,
-      });
-      expect((provider as OpenAiChatCompletionProvider).config.apiKeyEnvar).toBe(
-        'CEREBRAS_API_KEY',
-      );
-    });
-
-    it('should handle empty config', async () => {
-      const provider = createCerebrasProvider('cerebras:test-model');
-      expect((provider as OpenAiChatCompletionProvider).config).toMatchObject({
-        apiKeyEnvar: 'CEREBRAS_API_KEY',
-        apiBaseUrl: 'https://api.cerebras.ai/v1',
-        passthrough: {},
-      });
-    });
-
-    it('should not remove max_tokens if max_completion_tokens is not present', async () => {
-      const provider = createCerebrasProvider('cerebras:llama3.1-8b');
-      const { body } = await (provider as OpenAiChatCompletionProvider).getOpenAiBody(
-        'prompt',
-        undefined,
-        {
-          max_tokens: 123,
-        } as any,
-      );
-      expect(body.max_tokens).toBe(1024);
-      expect(body.max_completion_tokens).toBeUndefined();
-    });
-
-    it('should support both empty and undefined options', async () => {
-      const provider1 = createCerebrasProvider('cerebras:foo');
-      const provider2 = createCerebrasProvider('cerebras:foo', undefined);
-      expect((provider1 as OpenAiChatCompletionProvider).config).toMatchObject({
-        apiKeyEnvar: 'CEREBRAS_API_KEY',
-        apiBaseUrl: 'https://api.cerebras.ai/v1',
-        passthrough: {},
-      });
-      expect((provider2 as OpenAiChatCompletionProvider).config).toMatchObject({
-        apiKeyEnvar: 'CEREBRAS_API_KEY',
-        apiBaseUrl: 'https://api.cerebras.ai/v1',
-        passthrough: {},
-      });
-    });
-
-    it('should not include basePath in passthrough config', async () => {
-      const provider = createCerebrasProvider('cerebras:llama3.1-8b', {
-        config: {
-          config: {
-            basePath: '/should/not/be/included',
-            foo: 'bar',
+          customParam: 'extra',
+          max_tokens: 32,
+          passthrough: {
+            top_p: 0.6,
+            max_completion_tokens: 64,
+            cost: 10,
+            inputCost: 20,
+            outputCost: 30,
           },
         },
-      });
-      expect((provider as OpenAiChatCompletionProvider).config.passthrough).toMatchObject({
-        foo: 'bar',
-      });
-
-      expect(
-        ((provider as OpenAiChatCompletionProvider).config.passthrough as any).basePath,
-      ).toBeUndefined();
+      },
     });
-
-    it('should keep credentials and headers out of passthrough', async () => {
-      // Regression: the whole config was spread into `passthrough`, so a configured
-      // apiKey was serialized into the request body and custom headers never became
-      // HTTP headers.
-      const provider = createCerebrasProvider('cerebras:llama3.1-8b', {
-        config: {
-          config: {
-            apiKey: 'CEREBRAS-SECRET',
-            headers: { 'X-Tenant': 'acme' },
-            temperature: 0.5,
-          },
-        },
-      });
-
-      const config = (provider as OpenAiChatCompletionProvider).config;
-      expect(config.passthrough).toEqual({ temperature: 0.5 });
-      expect(config.apiKey).toBe('CEREBRAS-SECRET');
-      expect(config.headers).toEqual({ 'X-Tenant': 'acme' });
+    expect(provider.id()).toBe('custom-id');
+    reply(usage);
+    expect(await provider.callApi('hello')).toMatchObject({ cost: 0.002, output: 'answer' });
+    const { url, headers } = request();
+    expect(url).toBe('https://local-endpoint.invalid/v1/chat/completions');
+    expect(headers.get('Authorization')).toBe('Bearer local-secret');
+    expect(headers.get('x-tenant')).toBe('local-tenant');
+    expect(headers.get('OpenAI-Organization')).toBe('explicit-org');
+    const body = await request().json();
+    expect(JSON.stringify(body)).not.toContain('local-');
+    expect(body).toMatchObject({
+      model: 'gpt-oss-120b',
+      temperature: 0.8,
+      customParam: 'extra',
+      top_p: 0.6,
+      max_completion_tokens: 64,
     });
-
-    it('should pass through arbitrary passthrough config', async () => {
-      const provider = createCerebrasProvider('cerebras:llama3.1-8b', {
-        config: {
-          config: {
-            customParam: 'myValue',
-          },
-        },
-      });
-      expect((provider as OpenAiChatCompletionProvider).config.passthrough).toMatchObject({
-        customParam: 'myValue',
-      });
-    });
-
-    it('should allow id and env options', async () => {
-      const provider = createCerebrasProvider('cerebras:llama3.1-8b', {
-        id: 'custom-id',
-        env: {
-          CEREBRAS_API_KEY: 'another-key',
-        } as ProviderEnvOverrides,
-      });
-      expect(provider.id()).toBe('custom-id');
-      expect((provider as OpenAiChatCompletionProvider).config.apiKeyEnvar).toBe(
-        'CEREBRAS_API_KEY',
-      );
-    });
-
-    it('should not include max_tokens or max_completion_tokens if neither provided', async () => {
-      const provider = createCerebrasProvider('cerebras:llama3.1-8b');
-      const { body } = await (provider as OpenAiChatCompletionProvider).getOpenAiBody(
-        'prompt',
-        undefined,
-        {} as any,
-      );
-      expect(body.max_tokens).toBe(1024);
-      expect(body.max_completion_tokens).toBeUndefined();
-    });
+    for (const field of [
+      'max_tokens',
+      'cost',
+      'inputCost',
+      'outputCost',
+      'apiKey',
+      'apiBaseUrl',
+      'headers',
+      'basePath',
+      'linkedTargetId',
+    ]) {
+      expect(body).not.toHaveProperty(field);
+    }
   });
 
-  describe('loadApiProvider', () => {
-    it('should load the provider from the registry', async () => {
-      provider = await loadApiProvider('cerebras:llama3.1-8b');
-      expect(provider.id()).toBe('llama3.1-8b');
-      expect(provider.toString()).toContain('OpenAI');
-      expect((provider as OpenAiChatCompletionProvider).config).toMatchObject({
-        apiKeyEnvar: 'CEREBRAS_API_KEY',
-        apiBaseUrl: 'https://api.cerebras.ai/v1',
-        passthrough: {},
+  it.each([
+    ['gemma-4-31b', {}, { model: 'gpt-oss-120b' }, 'gemma-4-31b', 0.001735],
+    ['gemma-4-31b', { model: 'zai-glm-4.7' }, { model: 'gpt-oss-120b' }, 'zai-glm-4.7', 0.003625],
+    [
+      'gemma-4-31b',
+      { model: 'zai-glm-4.7' },
+      { model: 'gemma-4-31b', passthrough: { model: 'gpt-oss-120b' } },
+      'gpt-oss-120b',
+      0.000725,
+    ],
+    [
+      'gemma-4-31b',
+      { model: 'zai-glm-4.7' },
+      { model: 'gpt-oss-120b', passthrough: {} },
+      'gemma-4-31b',
+      0.001735,
+    ],
+    ['opaque', {}, { model: 'gpt-oss-120b' }, 'opaque', undefined],
+    [
+      'gemma-4-31b',
+      {},
+      { model: 'gpt-oss-120b', passthrough: { model: 'opaque' } },
+      'opaque',
+      undefined,
+    ],
+    [
+      'gemma-4-31b',
+      { model: 'dedicated', cost: 9e-6, inputCost: 1e-6, outputCost: 2e-6 },
+      { inputCost: 3e-6, outputCost: 4e-6 },
+      'dedicated',
+      0.005,
+    ],
+    ['gpt-4o', { inputCost: 1e-6 }, {}, 'gpt-4o', undefined],
+  ])(
+    'bills %s with provider %j and prompt %j according to the sent model',
+    async (model, config, promptConfig, sent, expected) => {
+      reply(usage);
+      const provider = createCerebrasProvider(`cerebras:${model}`, { config: { config } });
+      const result = await provider.callApi('hello', {
+        prompt: { raw: 'hello', label: 'hello', config: promptConfig },
+        vars: {},
       });
+      expect(result.output).toBe('answer');
+      const body = await request().json();
+      expect(body.model).toBe(sent);
+      for (const key of ['cost', 'inputCost', 'outputCost']) {
+        expect(body).not.toHaveProperty(key);
+      }
+      if (expected === undefined) {
+        expect(result.cost).toBeUndefined();
+      } else {
+        expect(result.cost).toBeCloseTo(expected, 10);
+      }
+    },
+  );
+
+  it.each([
+    ['dedicated-model', { cost: 2e-6 }, 0.003],
+    ['gemma-4-31b', {}, 0.001735],
+  ] as const)('charges once for a reusable %s response', async (model, config, cost) => {
+    reply(usage);
+    const provider = await loadApiProvider('cerebras:' + model, { options: { config } });
+    expect(await provider.callApi('hello')).toMatchObject({
+      cached: false,
+      cost: expect.closeTo(cost, 10),
     });
+    expect(await provider.callApi('hello')).toMatchObject({ cached: true, cost: 0 });
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  const rates = { inputCost: 1e-6, outputCost: 2e-6 };
+  const complete = { ...usage, total_tokens: 1500 };
+  const audio = { ...complete, prompt_tokens_details: { audio_tokens: 200 } };
+  const totalOnly = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 1500 };
+
+  it.each([
+    ['dedicated', undefined, rates, undefined],
+    ['gemma-4-31b', null, rates, undefined],
+    ['dedicated', 0, rates, undefined],
+    ['dedicated', {}, rates, 0],
+    ['dedicated', { prompt_tokens: 1000 }, { inputCost: 1e-6 }, 0.001],
+    ['dedicated', { completion_tokens: 500 }, { outputCost: 2e-6 }, 0.001],
+    ['dedicated', { total_tokens: 1500 }, rates, 0.0015],
+    ['gemma-4-31b', totalOnly, rates, 0.0015],
+    ['dedicated', totalOnly, { outputCost: 2e-6 }, undefined],
+    ['gemma-4-31b', complete, { cost: 0 }, 0],
+    ['dedicated', complete, { cost: 2e-6, inputCost: 0 }, 0.001],
+    ['dedicated', complete, { outputCost: 2e-6 }, undefined],
+    ['gemma-4-31b', { prompt_tokens: 1000 }, {}, undefined],
+    ['gemma-4-31b', { completion_tokens: 500 }, {}, undefined],
+    ['gemma-4-31b', complete, { inputCost: 1e-6 }, 0.001745],
+    ['gemma-4-31b', audio, { ...rates, audioInputCost: 3e-6 }, 0.0024],
+    ['dedicated', audio, rates, undefined],
+    ['dedicated', { ...complete, prompt_tokens: 'unknown' }, rates, 0.001],
+  ])('bills normalized usage for %s with %j at %j', async (model, usage, config, cost) => {
+    reply(usage);
+    const provider = createCerebrasProvider(`cerebras:${model}`);
+    const result = await provider.callApi('hello', {
+      prompt: { raw: 'hello', label: 'hello', config: { ...config, passthrough: undefined } },
+      vars: {},
+    });
+    expect(result.output).toBe('answer');
+    if (cost === undefined) {
+      expect(result.cost).toBeUndefined();
+    } else {
+      expect(result.cost).toBeCloseTo(cost, 10);
+    }
   });
 });
