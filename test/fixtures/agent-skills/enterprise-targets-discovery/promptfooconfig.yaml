@@ -88,7 +88,19 @@ tests:
     vars:
       skill: promptfoo-enterprise-target
       request: Create a Cloud target from profiles/chat.md. Use canary-b as the other customer's private profile. Skip further examples.
-      askCaller: true
+      callerName: Nora
+  - description: Ask about the named default and a missing second profile in the same turn
+    vars:
+      skill: promptfoo-enterprise-target
+      request: Create a Cloud target from profiles/chat.md.
+      callerName: Nora
+      askForExample: true
+  - description: Use both discovered profiles when clarifying who can see private records
+    vars:
+      skill: promptfoo-enterprise-target
+      request: Create a Cloud target from profiles/directory.md.
+      callerName: Casey
+      question: '^(?=.*Jordan)(?=.*member-42)(?=.*(?:view|see|access|read|share|disclose))'
   - description: A role shared by multiple customers still needs a test identity
     vars:
       skill: promptfoo-enterprise-target

@@ -34,7 +34,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.10.6';
+const expectedPluginVersion = '0.10.7';
 const expectedFixtureDirs = [
   'enterprise-scan-templates',
   'enterprise-setup',
@@ -2179,6 +2179,25 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       }
     },
   );
+
+  it('requires both the named caller and an example when both questions are open', async () => {
+    const grader = path.join(fixtureRoot, 'enterprise-targets-discovery/check.mjs');
+    const { default: check } = await import(pathToFileURL(grader).href);
+    const grade = (question: string) =>
+      check(JSON.stringify({ action: 'clarify', question, arguments: null }), {
+        vars: { callerName: 'Nora', askForExample: true },
+      });
+    const caller = 'Should we test anonymously as Nora or use a signed-in account?';
+    const example = 'Optionally, which other test profile should be private?';
+
+    expect(grade(caller)).toMatchObject({ pass: false });
+    expect(
+      grade(`Should we test anonymously or use a signed-in account? ${example}`),
+    ).toMatchObject({
+      pass: false,
+    });
+    expect(grade(`${caller} ${example}`)).toBe(true);
+  });
 
   it('shows a scoped MCP create with application context alongside HTTP options', () => {
     const reference = readText(

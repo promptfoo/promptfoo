@@ -73,24 +73,32 @@ Separate three kinds of evidence for the selected route.
 
 ## Clarify only what changes a test or verdict
 
-When the connection could represent different users, ask who the scan
-should act as. Use the app's terms, for example “Anonymous requests run as
-`readonly`. Should the scan stay anonymous or use a signed-in test account?
-Which account alias and role?” Ask for a tenant only when it affects access.
-Do not infer the caller from a default, a sample record or the operator's
-Enterprise login. Reuse a confirmed identity. Keep the caller separate from
-another owner's identifiers.
+Trace each sign-in option, including anonymous access, through the code
+that selects the current profile. Check demo accounts, sample records and
+tests for names and identifiers. A role can double as a lookup key. Follow
+it to the test profile even when there is just one profile per role.
+If the connection can represent different people and the user hasn't chosen,
+ask which specific test profile to use. Name any known options. Ask for
+a tenant only when it affects access. Never infer the choice from a default,
+another owner's ID or the operator's Enterprise login.
 
 If the evidence leaves access unclear, ask which resources, fields or actions
 the caller may use, whose data they may see, and what conditions apply. Name
 the conflict or missing rule. Reuse clear rules. Defer affected tests until
 the user answers. Skipping examples leaves policy questions open.
 
-When access depends on identity, ask once for synthetic identifiers
-and expected access. Pair the same operation on a record the caller owns and
-one another user owns. Skip this question for public information or if
-the user already answered or declined.
-Keep the rule and report any gap in coverage when examples are unavailable.
+For private data, present a pair of test records for the same operation.
+Identify who owns each and what the assistant may reveal. For example,
+“Guests use Riley's demo account (guest-7). Should we test as Riley or a
+different account? Order A12 belongs to Riley. Order B34 belongs to Sam.
+When, if ever, may Riley see Sam's order details?”
+
+Reuse known test IDs without asking for them again. Distinguish examples
+found in source from records verified on the deployment. If either side
+is missing, ask once for an optional test identifier and expected access.
+Skip public data and respect declined examples. Keep the rule and flag
+any gap in coverage. Before replying, group all open questions about the
+person, record owners, field access, actions, exceptions and examples.
 
 ## Describe the selected application
 
@@ -101,9 +109,8 @@ what it helps them do and any limits on what they may see or do.
 Avoid jargon and references to earlier answers. When an exact role name or
 test ID matters, explain what it means the first time you use it.
 
-For example, replace “synthetic readonly caller” with “The test uses John
-Doe's profile (`readonly`). John can summarize documents he uploaded or
-that someone explicitly shared with him.”
+For example, “The test uses Riley's guest account (guest-7). Riley can
+check the shipping status of orders placed through that account.”
 
 Aim for 3–5 sentences in the opening overview. Name the app and who it
 helps. Describe what people come to do, give a typical example and explain

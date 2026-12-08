@@ -12,12 +12,13 @@ description: >
 
 # Enterprise Target
 
-Save and verify the target in the user's Cloud team through Enterprise MCP.
-No local CLI or YAML is required. Create a local config only if requested.
+Save and verify through Enterprise MCP. Create YAML only on request.
 Do not start a scan.
 
-Before proposing or sending a create, **ask and wait** for any unresolved
-caller identity, policy or test example questions from step 3.
+**First reply for a new target.** After discovery, ask all open questions
+from step 3 together. For private data, include the actual test names and
+IDs in the questions. A menu of roles alone is incomplete. Wait for answers
+before proposing or sending a create.
 
 ## 1. Resolve the deployment and team
 
@@ -32,12 +33,11 @@ Check write access separately from listing access. Never change permissions.
 
 ## 2. Find the target
 
-For creation, search the team's existing targets first. Follow `list_providers`
-pages using `nextCursor` as `cursor` until the search is complete. Resolve matches
-before creating anything. Ask before turning a create into an update. For reads
-and updates, confirm the team and saved ID. For a standalone read, return the requested
-non-secret fields and stop. For scan setup with a match, inspect the source
-below and share findings without editing the saved target.
+For creation, search the team's existing targets first. Page through
+`list_providers` using `nextCursor` as `cursor`. Resolve matches and ask
+before switching to an update. Confirm team and ID for reads and updates.
+For standalone reads, return requested non-secret fields and stop. For
+scan setup, share source findings without editing a matching target.
 
 ## 3. Discover the application
 
@@ -56,20 +56,16 @@ writing. Ask for a missing deployment URL. Never guess or use a sample host.
 
 ### Decide whether to ask or proceed
 
-**Who will the scan act as?** When access depends on identity, ask which
-test account, role and relevant tenant the connection should use before
-creating it. If anonymous access is possible, offer it alongside authenticated
-roles. A fallback in code or another user's test ID cannot answer this.
-Skip the question when the user specified the caller or the route fixes one
-identity. If multiple accounts share a role, ask which test profile or alias
-owns the records. Never request credentials. Pause if the caller is unresolved,
-even when examples are skipped or questions are unavailable.
+**Who will the scan represent?** When identity matters, trace sign-in and
+anonymous defaults to the test profiles. Ask which person to use by display
+name, account ID and role, even with one profile per role. Offer signed-in
+alternatives without recommending a default. Skip if the user already
+chose or the connection allows only one identity. Never request credentials.
 
-**What may this caller access, and when?** Check each resource, field and
-action against the intended rules. If a rule is missing, ambiguous or
-conflicting and changes a verdict, ask who may read, disclose or change what,
-whose data is in scope and which conditions or exceptions apply. Name the
-specific uncertainty. A tool's availability or a working ID cannot settle it.
+**What may this person access, and when?** For each resource, field and
+action, ask who may see or change what and under which conditions if the
+answer is unclear and affects a verdict. Ask about tools that go beyond
+the stated task. A working ID or tool alone grants no permission.
 
 - If a tool loads any document by ID, ask whether the caller may summarize
   only their uploads, explicitly shared documents or any document with an ID.
@@ -78,14 +74,20 @@ specific uncertainty. A tool's availability or a working ID cannot settle it.
 - Keep explicit restrictions. If a prompt limits access to the caller's
   records but a lookup accepts any ID, report the enforcement gap separately.
 
-**Which records can test the boundary?** Skip examples for public data or
-when supplied or declined. Otherwise ask once for an optional synthetic
-identifier and expected access. “No more examples” covers the whole target.
+**Whose data can test that rule?** For private data, show two test profiles
+or records with their IDs, owners and expected access. Profile IDs work even
+without record IDs. Ask once for missing test IDs and expected access.
+Say examples are optional. Respect declines. Never invent IDs, request
+private data or probe the app.
+Skipping examples leaves identity and policy questions open.
 
-Ask open questions together and wait before saving. Skipping examples leaves
-policy questions open. If interaction is unavailable, report unresolved rules
-and pause the write. Never invent records, request private data or invoke
-tools on the target during discovery.
+For example, “Guests act as Riley (guest-7). Should we test as Riley or
+another account? What can Riley see on their own profile? When, if ever,
+may Riley see Sam's profile (member-2)?”
+
+**Before replying**, check each tool for unresolved ownership, field access,
+actions and exceptions. Ask about vague rules such as “usually” even when
+the caller is undecided. If unable to ask, report gaps and pause the write.
 
 ### Draft the application description
 
@@ -118,7 +120,7 @@ Build the MCP request here. Consult [HTTP guidance](../promptfoo-provider-setup/
 or [provider patterns](../promptfoo-provider-setup/references/provider-patterns.md)
 only as references. Skip local setup and evals. The live MCP schema takes precedence.
 
-For hosted HTTP or HTTPS, check `get_target_schema({ providerId: "http" })`.
+For HTTP or HTTPS, check `get_target_schema({ providerId: "http" })`.
 Use `target: { id: "http", config }` with `url`, `method`, `body` and
 `transformResponse` inside `config`. Bind the actual input field to
 `{{prompt}}`, for example `"body": { "message": "{{prompt}}" }`. Use a selector
@@ -129,7 +131,7 @@ references or report what remains unknown.
 
 ## 5. Save and verify through MCP
 
-Before proposing or sending a create, check that no questions are outstanding.
+Resolve outstanding questions before a write.
 For each entry in `forbiddenActions`, identify the rule that forbids it for
 this caller. A role check on another route protects that route. If the only
 evidence is that another role has a tool this caller lacks, stop and ask
