@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { createDeepSeekProvider } from '../../../src/providers/deepseek';
+import { GroqProvider } from '../../../src/providers/groq/chat';
+import { GroqResponsesProvider } from '../../../src/providers/groq/responses';
+import { HuggingfaceChatCompletionProvider } from '../../../src/providers/huggingface';
 import {
   DEFAULT_OPENAI_ORIGINATOR,
   OPENAI_ORIGINATOR_HEADER,
   OpenAiGenericProvider,
 } from '../../../src/providers/openai/index';
+import { OpenRouterProvider } from '../../../src/providers/openrouter';
+import { PerplexityProvider } from '../../../src/providers/perplexity';
+import { createXAIProvider } from '../../../src/providers/xai/chat';
 import { mockProcessEnv } from '../../util/utils';
 
 describe('OpenAI Provider', () => {
@@ -54,6 +61,29 @@ describe('OpenAI Provider', () => {
       mockProcessEnv({ OPENAI_ORGANIZATION: 'env-org' });
       const envProvider = new OpenAiGenericProvider('test-model');
       expect(envProvider.getOrganization()).toBe('env-org');
+    });
+
+    it('should send the env organization through a configured OpenAI proxy', () => {
+      mockProcessEnv({ OPENAI_ORGANIZATION: 'env-org' });
+      const proxied = new OpenAiGenericProvider('test-model', {
+        config: { apiBaseUrl: 'https://proxy.example/v1' },
+      });
+      expect(proxied.getOpenAiRequestHeaders()).toMatchObject({ 'OpenAI-Organization': 'env-org' });
+    });
+
+    it.each([
+      ['groq', () => new GroqProvider('llama-3.3-70b-versatile', {})],
+      ['groq responses', () => new GroqResponsesProvider('openai/gpt-oss-120b', {})],
+      ['xai', () => createXAIProvider('xai:grok-4')],
+      ['perplexity', () => new PerplexityProvider('sonar')],
+      ['deepseek', () => createDeepSeekProvider('deepseek:deepseek-chat')],
+      ['openrouter', () => new OpenRouterProvider('openai/gpt-4o', {})],
+      ['huggingface', () => new HuggingfaceChatCompletionProvider('meta-llama/Llama-3.3-70B')],
+    ])('should keep the OpenAI organization off %s requests', (_name, create) => {
+      mockProcessEnv({ OPENAI_ORGANIZATION: 'env-org' });
+      const vendor = create() as unknown as OpenAiGenericProvider;
+      expect(vendor.getOrganization({ organization: 'config-org' })).toBeUndefined();
+      expect(vendor.getOpenAiRequestHeaders()).not.toHaveProperty('OpenAI-Organization');
     });
 
     it('should include the default originator header and allow explicit overrides', () => {
