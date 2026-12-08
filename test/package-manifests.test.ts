@@ -237,7 +237,9 @@ const KNOWN_BAD_RELEASES = new Map([
   ['@hono/node-server', '<2.1.11'],
   ['@modelcontextprotocol/sdk', '<1.32.0'], // GHSA-6prh-2h8m-c8cw
   // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh, GHSA-rq2p-q7c4-6g27.
-  ['@modelcontextprotocol/server-filesystem', '<2.4.0 || >=2025.1.14 <=2026.8.31'],
+  // GHSA-rq2p-q7c4-6g27 marks 2.4.0 fixed; upstream release v2.6.0 adds Windows
+  // listing checks in filesystem 2.4.1. Transient swap-and-restore races remain.
+  ['@modelcontextprotocol/server-filesystem', '<2.4.1 || >=2025.1.14 <=2026.8.31'],
   ['@simple-git/argv-parser', '<2.0.1'], // GHSA-v5rq-49vh-5v5c; upstream fixes VISUAL in 2.0.1
   ['basic-ftp', '<=6.2.3'], // GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr
   ['body-parser', '<1.20.9 || >=2.0.0 <2.4.0'], // GHSA-27r3-jxmh-p828
@@ -257,7 +259,8 @@ const KNOWN_BAD_RELEASES = new Map([
   // GHSA-4m76-xfj5-7975, GHSA-46wx-v44x-9hh2, GHSA-h7mg-cq63-vhpq,
   // GHSA-4h7h-rv7c-7m2v, GHSA-3gg2-335m-rxc6.
   // GHSA-92p4-j3wq-jmqx, GHSA-39q9-qp46-w8xg, GHSA-h25j-2p75-qj33, GHSA-74fm-fwc7-3fwp.
-  ['hono', '<4.13.18'],
+  // Hono 4.13.23 fixes reserved methods, constrained alternatives, and scheme-less paths.
+  ['hono', '<4.13.23'],
   ['http-proxy-middleware', '>=2.0.9 <=2.0.10'], // GHSA-vp89-2qrg-8fwc; bounded body-helper range.
   ['ibm-cloud-sdk-core', '5.6.3'], // Escaped quotes expose JSON secret suffixes in debug logs (#11472)
   ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
