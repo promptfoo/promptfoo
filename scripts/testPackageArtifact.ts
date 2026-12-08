@@ -12,7 +12,6 @@ import { brotliCompressSync, gzipSync } from 'node:zlib';
 
 import { API } from 'typescript/unstable/sync';
 import { writePackedConsumerSbom } from './packedConsumerSbom';
-import { assertBuiltAssetsPackaged } from './packPackageArtifact';
 
 type PackFile = {
   mode: number;
@@ -104,6 +103,7 @@ function run(
       encoding: 'utf8',
       env: {
         ...process.env,
+        NODE_PATH: '',
         npm_config_audit: 'false',
         npm_config_fund: 'false',
         ...envOverrides,
@@ -146,6 +146,7 @@ async function runAsync(
         encoding: 'utf8',
         env: {
           ...process.env,
+          NODE_PATH: '',
           npm_config_audit: 'false',
           npm_config_fund: 'false',
           ...envOverrides,
@@ -198,11 +199,12 @@ function installConsumerPackages(
   );
 }
 
-function assertPackagedFiles(packResult: PackResult, compareSource: boolean): void {
+async function assertPackagedFiles(packResult: PackResult, compareSource: boolean): Promise<void> {
   const packagedPaths = new Set(packResult.files.map((file) => file.path));
   const missingPaths = requiredPackagedPaths.filter((file) => !packagedPaths.has(file));
   assert.deepEqual(missingPaths, [], `Missing packaged runtime assets: ${missingPaths.join(', ')}`);
   if (compareSource) {
+    const { assertBuiltAssetsPackaged } = await import('./packPackageArtifact');
     assertBuiltAssetsPackaged(ROOT, packResult.files);
   }
   assert(
@@ -405,11 +407,11 @@ function assertProviderTypeDocumentation(installedPackageDir: string): void {
 
 function writeConsumerScripts(consumerDir: string): void {
   const authAssertions = [
-    "const httpInput = { method: 'GET', auth: { type: 'api_key', value: '{{ KEY }}', placement: 'header', keyName: 'X-Key' }, tls: {} };",
+    "const httpInput = { method: 'POST', auth: { type: 'api_key', value: '{{ KEY }}', placement: 'header', keyName: 'X-Key' }, tls: {} };",
     "if ('rejectUnauthorized' in HttpProviderConfigInputSchema.parse(httpInput).tls) {",
     "  throw new Error('HTTP authoring schema inserted runtime defaults');",
     '}',
-    "for (const invalid of [{method: 'POST'}, {body: {}, signatureAuth: {type: 'pem'}}, {method: 'GET', typo: true}]) {",
+    "for (const invalid of [{body: null}, {body: {}, signatureAuth: {type: 'pem'}}, {method: 'GET', typo: true}]) {",
     '  if (HttpProviderConfigInputSchema.safeParse(invalid).success) {',
     "    throw new Error('HTTP authoring schema accepted invalid input');",
     '  }',
@@ -626,10 +628,17 @@ async function runInstalledCodexSecurityEval(
   consumerDir: string,
   configDir: string,
   npmEnv: NodeJS.ProcessEnv,
+  sdkRange: string,
 ): Promise<void> {
+  const supportedSdk = `@openai/codex-security@${sdkRange}`;
   const script = `const mode = process.argv[2];
 if (mode === 'missing') {
   assert.throws(() => require.resolve('@openai/codex-security'), { code: 'MODULE_NOT_FOUND' });
+}
+if (mode === 'installed') {
+  // Register the CLI's own tsx even when npm nests it under Promptfoo.
+  const fromPromptfoo = require('node:module').createRequire(require.resolve('promptfoo'));
+  await import(require('node:url').pathToFileURL(fromPromptfoo.resolve('tsx')).href);
 }
 const ordinary = await evaluate({
   prompts: ['hello fixture'],
@@ -654,9 +663,16 @@ assert.equal(summary.results[0].success, false);
 assert.equal(summary.results[0].score, 0);
 assert.ok(summary.results[0].response.error.includes(mode === 'installed'
   ? 'Repository is not a directory'
-  : 'npm install promptfoo "@openai/codex-security@>=0.2.0 <0.9.0"'));
+  : ${JSON.stringify(`npm install promptfoo "${supportedSdk}"`)}));
 if (mode === 'incompatible') {
   assert.ok(summary.results[0].response.error.includes('incompatible (0.1.31)'));
+}
+if (mode === 'installed') {
+  // A missing schema must reach the SDK's bundled scan-contract verifier under tsx.
+  const { loadContract } = await import('@openai/codex-security');
+  await assert.rejects(loadContract(process.cwd(), { pluginRoot: process.cwd() }), {
+    name: 'ContractSchemaError',
+  });
 }
 `;
   const scriptPaths = ['codex-security.mjs', 'codex-security.cjs'].map((name) =>
@@ -709,7 +725,7 @@ ${script}
     } else if (mode === 'installed') {
       installConsumerPackages(
         'install supported Codex Security SDK',
-        ['@openai/codex-security@^0.8.0'],
+        [supportedSdk],
         consumerDir,
         npmEnv,
       );
@@ -870,9 +886,6 @@ async function runInstalledCodingSdkEval(
   withOptionalDependencies: boolean,
 ): Promise<void> {
   const fixturesDir = path.join(consumerDir, 'coding-sdks');
-  fs.cpSync(path.join(ROOT, 'test/fixtures/package-artifact/coding-sdks'), fixturesDir, {
-    recursive: true,
-  });
   // The Codex SDK sends `exec` first. Let Node load that fixture on every platform.
   fs.copyFileSync(path.join(fixturesDir, 'codex.mjs'), path.join(consumerDir, 'exec'));
   const scriptPath = path.join(consumerDir, 'coding-sdks.mjs');
@@ -933,7 +946,7 @@ const { results } = await record.toEvaluateSummary();
 assert.equal(results.length, installed ? 4 : 2);
 const expectedSdkErrors = {
   'openai:codex-sdk': {
-    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.167.0"',
+    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.173.0"',
     incompatible: 'found 0.154.0',
   },
   'anthropic:claude-agent-sdk': {
@@ -987,7 +1000,7 @@ for (const result of results) {
     await runChecks('incompatible');
     installConsumerPackages(
       'install supported coding SDKs',
-      ['@openai/codex-sdk@^0.165.0', '@anthropic-ai/claude-agent-sdk@^0.3.273'],
+      ['@openai/codex-sdk@^0.172.0', '@anthropic-ai/claude-agent-sdk@^0.3.273'],
       consumerDir,
       npmEnv,
     );
@@ -1037,7 +1050,7 @@ async function runOptionalOpenAiAgentsChecks(
       await assert.rejects(
       loadApiProvider('openai:agents:gpt-4.1-mini'),
       (error) => {
-        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.21.0'), error.message);
+        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.22.0'), error.message);
         if (process.argv[2] === 'incompatible') {
           assert.match(error.message, /found 0\\.0\\.0/);
         } else {
@@ -1107,7 +1120,7 @@ async function runOptionalOpenAiAgentsChecks(
   if (withOptionalDependencies) {
     installConsumerPackages(
       'install supported OpenAI Agents SDK',
-      ['@openai/agents@^0.21.0'],
+      ['@openai/agents@^0.22.0'],
       consumerDir,
       npmEnv,
     );
@@ -1511,7 +1524,7 @@ async function main(): Promise<void> {
 
     const [packResult] = packResults;
     assert.equal(packResult.name, 'promptfoo');
-    assertPackagedFiles(packResult, !suppliedTarball);
+    await assertPackagedFiles(packResult, !suppliedTarball);
 
     const tarballPath = suppliedTarball ?? path.join(artifactsDir, packResult.filename);
     assert(fs.existsSync(tarballPath), `Missing tarball: ${tarballPath}`);
@@ -1561,6 +1574,7 @@ async function main(): Promise<void> {
       fs.readFileSync(path.join(installedPackageDir, 'package.json'), 'utf8'),
     ) as {
       version: string;
+      peerDependencies: Record<string, string>;
       exports?: unknown;
       typesVersions?: Record<string, Record<string, string[]>>;
     };
@@ -1574,7 +1588,6 @@ async function main(): Promise<void> {
     // Consumer files live outside the repository so neither workspaces nor devDependencies
     // can satisfy undeclared package imports. Keep all user state local to this fixture.
     const consumerEnv = {
-      NODE_PATH: '',
       PROMPTFOO_CONFIG_DIR: configDir,
       PROMPTFOO_CACHE_PATH: path.join(tempDir, 'cache'),
       PROMPTFOO_DISABLE_TELEMETRY: '1',
@@ -1642,6 +1655,13 @@ async function main(): Promise<void> {
         );
       }
     }
+    if (values.profile === 'default') {
+      console.log(
+        await timeAsyncPhase('check installed HTTP quickstart', () =>
+          runAsync(process.execPath, ['http-quickstart.mjs'], consumerDir, consumerEnv),
+        ),
+      );
+    }
     await timeAsyncPhase('check optional JKS support', () =>
       runOptionalJksChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default'),
     );
@@ -1699,7 +1719,12 @@ async function main(): Promise<void> {
         ),
       );
       await timeAsyncPhase('check optional Codex Security SDK', () =>
-        runInstalledCodexSecurityEval(consumerDir, configDir, consumerNpmEnv),
+        runInstalledCodexSecurityEval(
+          consumerDir,
+          configDir,
+          consumerNpmEnv,
+          installedPackageJson.peerDependencies['@openai/codex-security'],
+        ),
       );
       await timeAsyncPhase('check response compression', () =>
         runInstalledCompressionEval(consumerDir, configDir),

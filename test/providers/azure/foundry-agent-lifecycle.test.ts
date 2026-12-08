@@ -1,260 +1,235 @@
-import { AIProjectClient } from '@azure/ai-projects';
-import { ClientSecretCredential, DefaultAzureCredential } from '@azure/identity';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AzureFoundryAgentProvider } from '../../../src/providers/azure/foundry-agent';
+import { ClientSecretCredential } from '@azure/identity';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadApiProvider } from '../../../src/providers';
+import { ProviderOptionsSchema } from '../../../src/validators/providers';
 import { createDeferred } from '../../util/utils';
+import { withoutCache } from '../openai/shared';
+import {
+  agent,
+  mockFoundry,
+  projectUrl,
+  createProvider as provider,
+  token,
+} from './foundry-agent-transport';
 
-vi.mock('@azure/ai-projects', () => ({ AIProjectClient: vi.fn() }));
-vi.mock('@azure/identity', () => ({
-  ClientSecretCredential: vi.fn(),
-  DefaultAzureCredential: vi.fn(),
-}));
+const principals = vi.hoisted(() => vi.fn());
+vi.mock('@azure/identity', async (importOriginal) => {
+  const identity = await importOriginal<typeof import('@azure/identity')>();
+  return {
+    ...identity,
+    ClientSecretCredential: class extends identity.ClientSecretCredential {
+      constructor(...args: ConstructorParameters<typeof identity.ClientSecretCredential>) {
+        super(...args);
+        principals(...args);
+      }
+    },
+  };
+});
 
-const agent = { id: 'agent-id', name: 'test-agent', object: 'agent', versions: { latest: {} } };
-const response = {
-  id: 'response-id',
-  model: 'gpt-4.1',
-  error: null,
-  output: [
-    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hello' }] },
-  ],
-};
-const projectUrl = 'https://test.services.ai.azure.com/api/projects/test';
-const createProvider = (endpoint = projectUrl, name = 'test-agent') =>
-  new AzureFoundryAgentProvider(name, {
-    config: { projectUrl: endpoint, maxPollTimeMs: 1000 },
-  });
-
-async function* noAgents() {}
+const missing = () => Response.json({ error: { message: 'missing agent' } }, { status: 404 });
+const success = { output: 'ok' };
 
 describe('Foundry client lifecycle', () => {
-  const getAgent = vi.fn();
-  const listAgents = vi.fn();
-  const createResponse = vi.fn();
-  const getOpenAIClient = vi.fn();
-
-  beforeEach(async () => {
-    getAgent.mockReset().mockResolvedValue(agent);
-    listAgents.mockReset().mockImplementation(noAgents);
-    createResponse.mockReset().mockResolvedValue(response);
-    getOpenAIClient.mockReset().mockReturnValue({ responses: { create: createResponse } });
-    vi.mocked(DefaultAzureCredential)
-      .mockReset()
-      .mockImplementation(function () {
-        return Object.create(DefaultAzureCredential.prototype);
-      });
-    vi.mocked(AIProjectClient)
-      .mockReset()
-      .mockImplementation(function () {
-        return Object.assign(Object.create(AIProjectClient.prototype), {
-          agents: { get: getAgent, list: listAgents },
-          getOpenAIClient,
-        });
-      });
-    await import('@azure/ai-projects');
-    await import('@azure/identity');
+  const { lookup, respond, getToken } = mockFoundry();
+  aroundEach(withoutCache);
+  beforeEach(() => {
+    principals.mockReset();
   });
-
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
-    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
-  it('shares first-call project and agent setup, with an OpenAI client per invocation', async () => {
-    const lookup = createDeferred<typeof agent>();
-    getAgent.mockReturnValueOnce(lookup.promise);
-    const provider = createProvider();
-    const requests = Array.from({ length: 20 }, () => provider.callApi('Hello'));
-    await vi.dynamicImportSettled();
-    expect(AIProjectClient).toHaveBeenCalledTimes(1);
-    expect(DefaultAzureCredential).toHaveBeenCalledTimes(1);
-    expect(getAgent).toHaveBeenCalledTimes(1);
-    expect(createResponse).not.toHaveBeenCalled();
-    lookup.resolve(agent);
-    expect((await Promise.all(requests)).every((result) => result.output === 'Hello')).toBe(true);
-    await provider.callApi('Again');
-
-    expect(getAgent).toHaveBeenCalledTimes(1);
-    expect(getOpenAIClient).toHaveBeenCalledTimes(21);
-    expect(createResponse).toHaveBeenCalledTimes(21);
-    expect(AIProjectClient).toHaveBeenCalledWith(projectUrl, expect.any(DefaultAzureCredential));
+  it('shares pending lookup even when its first caller cancels', async () => {
+    const pending = createDeferred<Response>();
+    lookup.mockReturnValueOnce(pending.promise);
+    const p = provider();
+    const controller = new AbortController();
+    const cancelled = p.callApi('cancelled', undefined, { abortSignal: controller.signal });
+    const active = p.callApi('active');
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+    expect(respond).not.toHaveBeenCalled();
+    pending.resolve(Response.json(agent));
+    expect(await active).toMatchObject(success);
+    expect(await p.callApi('later')).toMatchObject(success);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(respond.mock.calls.map(([body]) => body.input[0].content)).toEqual(['active', 'later']);
+    expect(new Set(getToken.mock.contexts).size).toBe(1);
   });
 
-  it.each(['credential', 'project client'])(
-    'retries failed %s initialization on a later call',
-    async (failure) => {
-      const constructor = failure === 'credential' ? DefaultAzureCredential : AIProjectClient;
-      vi.mocked(constructor).mockImplementationOnce(function () {
-        throw new Error('temporary initialization failure');
-      });
-      const provider = createProvider();
-      const results = await Promise.all(
-        Array.from({ length: 20 }, () => provider.callApi('Hello')),
-      );
-      expect(
-        results.every((result) => result.error?.includes('temporary initialization failure')),
-      ).toBe(true);
-      expect(constructor).toHaveBeenCalledTimes(1);
-      expect(getAgent).not.toHaveBeenCalled();
+  it('retries project initialization after the credential chain is reconfigured', async () => {
+    vi.stubEnv('AZURE_TOKEN_CREDENTIALS', 'unknown');
+    const p = provider();
+    for (const result of await Promise.all([p.callApi('one'), p.callApi('two')])) {
+      expect(result.error).toContain('AZURE_TOKEN_CREDENTIALS');
+    }
+    expect(lookup).not.toHaveBeenCalled();
+    vi.stubEnv('AZURE_TOKEN_CREDENTIALS', 'dev');
+    expect(await p.callApi('recovered')).toMatchObject(success);
+  });
 
-      expect(await provider.callApi('Recovered')).toMatchObject({ output: 'Hello' });
-      expect(constructor).toHaveBeenCalledTimes(2);
-      expect(getAgent).toHaveBeenCalledTimes(1);
+  it('shares a failed lookup and keeps the project credential for a fresh lookup', async () => {
+    lookup
+      .mockResolvedValueOnce(missing())
+      .mockResolvedValueOnce(
+        Response.json({ error: { message: 'listing forbidden' } }, { status: 403 }),
+      );
+    const p = provider();
+    for (const result of await Promise.all([p.callApi('one'), p.callApi('two')])) {
+      expect(result.error).toContain('listing forbidden');
+    }
+    expect(respond).not.toHaveBeenCalled();
+    expect(await p.callApi('recovered')).toMatchObject(success);
+    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(new Set(getToken.mock.contexts).size).toBe(1);
+  });
+
+  it.each([
+    ['insufficient_quota', 'rate_limit'],
+    ['credit_balance_exhausted', 'quota'],
+  ])('classifies %s with retry headers from a failed project lookup', async (code, kind) => {
+    vi.useFakeTimers();
+    lookup
+      .mockResolvedValueOnce(missing())
+      .mockImplementation(async () =>
+        Response.json(
+          { error: { code, message: 'listing failed' } },
+          { status: 429, headers: { 'Retry-After': '2' } },
+        ),
+      );
+    const pending = provider().callApi('hello');
+    await vi.runAllTimersAsync();
+    const result = await pending;
+    expect(result.metadata).toMatchObject({
+      rateLimitKind: kind,
+      http: { status: 429, headers: { 'retry-after': '2' } },
+    });
+    expect(result.error).toContain(code);
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it.each([agent.name, agent.id])(
+    'resolves %s on a later page after a failed lookup',
+    async (name) => {
+      const decoy = { ...agent, id: 'other_id', name: 'other-agent' };
+      lookup
+        .mockResolvedValueOnce(missing())
+        .mockResolvedValueOnce(Response.json({ data: [decoy] }))
+        .mockResolvedValueOnce(missing())
+        .mockResolvedValueOnce(Response.json({ data: [decoy], last_id: decoy.id, has_more: true }))
+        .mockResolvedValueOnce(Response.json({ data: [agent], has_more: false }));
+      const p = provider({}, name);
+      const missingAgent = await p.callApi('missing');
+      expect(missingAgent.error).toContain(name);
+      expect(missingAgent.error).toContain('was not found');
+      expect(missingAgent.error).toContain('azure:foundry-agent:<agent-name>');
+      expect(respond).not.toHaveBeenCalled();
+      expect(await Promise.all([p.callApi('one'), p.callApi('two')])).toMatchObject([
+        success,
+        success,
+      ]);
+      const list = projectUrl + '/agents';
+      const get = list + '/' + name;
+      expect(lookup.mock.calls.map(([req]) => req.url.split('?')[0])).toEqual([
+        get,
+        list,
+        get,
+        list,
+        list,
+      ]);
+      expect(new URL(lookup.mock.calls[4][0].url).searchParams.get('after')).toBe(decoy.id);
+      for (const [body] of respond.mock.calls) {
+        expect(body.agent_reference).toEqual({ type: 'agent_reference', name: agent.name });
+        expect(body).not.toHaveProperty('agent');
+      }
     },
   );
 
-  it('shares failed agent lookup and retries it without reconstructing the client or credential', async () => {
-    const lookup = createDeferred<typeof agent>();
-    getAgent.mockReturnValueOnce(lookup.promise);
-    listAgents.mockImplementationOnce(async function* () {
-      throw new Error('temporary lookup failure');
-    });
-    const provider = createProvider();
-    const requests = Array.from({ length: 20 }, () => provider.callApi('Hello'));
-    await vi.dynamicImportSettled();
-    lookup.reject(new Error('agent get unavailable'));
-    const results = await Promise.all(requests);
-    expect(results.every((result) => result.error?.includes('temporary lookup failure'))).toBe(
-      true,
-    );
-    expect(getAgent).toHaveBeenCalledTimes(1);
-    expect(listAgents).toHaveBeenCalledTimes(1);
-    expect(createResponse).not.toHaveBeenCalled();
-
-    expect(await provider.callApi('Recovered')).toMatchObject({ output: 'Hello' });
-    expect(getAgent).toHaveBeenCalledTimes(2);
-    expect(AIProjectClient).toHaveBeenCalledTimes(1);
-    expect(DefaultAzureCredential).toHaveBeenCalledTimes(1);
-  });
-
-  it('shares legacy-ID fallback lookup and retries an earlier not-found result', async () => {
-    getAgent.mockRejectedValue(new Error('name not found'));
-    const provider = createProvider(projectUrl, agent.id);
-    expect(await provider.callApi('Missing')).toMatchObject({
-      error: expect.stringContaining('was not found'),
-    });
-    listAgents.mockImplementation(async function* () {
-      yield agent;
-    });
-    const results = await Promise.all(Array.from({ length: 20 }, () => provider.callApi('Found')));
-    expect(results.every((result) => result.output === 'Hello')).toBe(true);
-    expect(getAgent).toHaveBeenCalledTimes(2);
-    expect(listAgents).toHaveBeenCalledTimes(2);
-    expect(AIProjectClient).toHaveBeenCalledTimes(1);
-  });
-
-  it('retries OpenAI client construction without repeating successful initialization', async () => {
-    getOpenAIClient.mockImplementationOnce(() => {
-      throw new Error('temporary OpenAI client failure');
-    });
-    const provider = createProvider();
-    expect(await provider.callApi('Hello')).toMatchObject({
-      error: expect.stringContaining('temporary OpenAI client failure'),
-    });
-    expect(await provider.callApi('Recovered')).toMatchObject({ output: 'Hello' });
-    expect(getOpenAIClient).toHaveBeenCalledTimes(2);
-    expect(AIProjectClient).toHaveBeenCalledTimes(1);
-    expect(getAgent).toHaveBeenCalledTimes(1);
-  });
-
-  it('retains project and agent initialization when a model request fails', async () => {
-    createResponse.mockRejectedValueOnce(new Error('temporary token acquisition failure'));
-    const provider = createProvider();
-    expect(await provider.callApi('Hello')).toMatchObject({
-      error: expect.stringContaining('temporary token acquisition failure'),
-    });
-    expect(await provider.callApi('Recovered')).toMatchObject({ output: 'Hello' });
-    expect(createResponse).toHaveBeenCalledTimes(2);
-    expect(getOpenAIClient).toHaveBeenCalledTimes(2);
-    expect(AIProjectClient).toHaveBeenCalledTimes(1);
-    expect(DefaultAzureCredential).toHaveBeenCalledTimes(1);
-    expect(getAgent).toHaveBeenCalledTimes(1);
-  });
-
-  it('returns a later token acquisition failure through the actual SDK request', async () => {
-    const { AIProjectClient: RealAIProjectClient } =
-      await vi.importActual<typeof import('@azure/ai-projects')>('@azure/ai-projects');
+  it('returns a failed refresh of a near-expiry model token and recovers on the next call', async () => {
     vi.useFakeTimers();
-    const getToken = vi
-      .fn()
-      .mockResolvedValueOnce({ token: 'test-token', expiresOnTimestamp: Date.now() + 1500 })
-      .mockRejectedValue(new Error('simulated identity outage'));
-    const project = new RealAIProjectClient(projectUrl, { getToken });
-    vi.spyOn(project.agents, 'get').mockImplementation(getAgent);
-    vi.mocked(AIProjectClient).mockImplementationOnce(function () {
-      return project;
-    });
-    const fetch = vi
-      .fn()
-      .mockImplementation(async () =>
-        Response.json({ ...response, object: 'response', status: 'completed' }),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const provider = createProvider();
-
-    expect(await provider.callApi('First')).toMatchObject({ output: 'Hello' });
-    // The actual SDK bearer provider can return a near-expiry token while starting
-    // a detached refresh. A new OpenAI client keeps this acquisition on the request
-    // path, so its failure is returned to the caller instead of becoming unhandled.
-    expect(await provider.callApi('Second')).toMatchObject({
-      error: expect.stringContaining('simulated identity outage'),
-    });
+    getToken
+      .mockResolvedValueOnce(token('lookup'))
+      .mockResolvedValueOnce({ token: 'short-lived', expiresOnTimestamp: Date.now() + 1500 })
+      .mockRejectedValue(new Error('identity outage'));
+    const p = provider();
+    expect(await p.callApi('first')).toMatchObject(success);
+    expect((await p.callApi('second')).error).toContain('identity outage');
     await vi.advanceTimersByTimeAsync(3000);
-    expect(getToken).toHaveBeenCalledTimes(2);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(getAgent).toHaveBeenCalledTimes(1);
-
-    getToken.mockResolvedValue({
-      token: 'recovered-token',
-      expiresOnTimestamp: Date.now() + 3600000,
-    });
-    expect(await provider.callApi('Recovered')).toMatchObject({ output: 'Hello' });
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(AIProjectClient).toHaveBeenCalledTimes(1);
+    getToken.mockResolvedValue(token('recovered'));
+    expect(await p.callApi('third')).toMatchObject(success);
+    expect(respond.mock.calls.map(([, req]) => req.headers.get('authorization'))).toEqual([
+      'Bearer short-lived',
+      'Bearer recovered',
+    ]);
+    expect(lookup).toHaveBeenCalledOnce();
   });
 
+  it('uses each selected project and its credential for both agent lookup and responses', async () => {
+    const otherUrl = 'https://other.fixture.invalid/api/projects/other-project';
+    const env = { AZURE_AI_PROJECT_URL: otherUrl };
+    vi.stubEnv('AZURE_AI_PROJECT_URL', 'https://ambient.example.org');
+    const path = 'azure:foundry-agent:' + agent.name;
+    const first = await loadApiProvider(path, { options: { env, config: { projectUrl } } });
+    const second = await loadApiProvider(path, { options: ProviderOptionsSchema.parse({ env }) });
+    const credentials = new Map<object, string>();
+    getToken.mockImplementation(async function (this: object) {
+      if (!credentials.has(this)) {
+        credentials.set(this, 'token-' + credentials.size);
+      }
+      return token(credentials.get(this));
+    });
+
+    for (const p of [first, second]) {
+      expect(await p.callApi('hello')).toMatchObject(success);
+    }
+    for (const [index, url] of [projectUrl, otherUrl].entries()) {
+      const [get] = lookup.mock.calls[index];
+      const [, post] = respond.mock.calls[index];
+      expect(get.url.split('?')[0]).toBe(url + '/agents/' + agent.name);
+      expect(post.url).toBe(url + '/openai/v1/responses');
+      for (const request of [get, post]) {
+        expect(request.headers.get('authorization')).toBe('Bearer token-' + index);
+      }
+    }
+    for (const [scope] of getToken.mock.calls) {
+      expect([scope].flat()).toEqual(['https://ai.azure.com/.default']);
+    }
+  });
   it('hands explicit service principals to separate project clients without invoking ambient discovery', async () => {
-    vi.mocked(ClientSecretCredential)
-      .mockReset()
-      .mockImplementation(function () {
-        return Object.create(ClientSecretCredential.prototype);
-      });
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected network request')));
     vi.stubEnv('AZURE_AUTHORITY_HOST', 'https://login.microsoftonline.us');
     vi.stubEnv('AZURE_TOKEN_CREDENTIALS', 'prod');
-    try {
-      const create = (tenant: string) =>
-        new AzureFoundryAgentProvider('test-agent', {
-          config: {
-            projectUrl,
-            maxPollTimeMs: 1000,
-            azureTenantId: tenant,
-            azureClientId: `client-${tenant}`,
-            ...(tenant === 'two' && { azureAuthorityHost: 'https://login.chinacloudapi.cn' }),
-            azureClientSecret: `fixture-${tenant}`,
-          },
-        });
-      expect(await create('one').callApi('First')).toMatchObject({ output: 'Hello' });
-      expect(await create('two').callApi('Second')).toMatchObject({ output: 'Hello' });
-      for (const tenant of ['one', 'two']) {
-        expect(ClientSecretCredential).toHaveBeenCalledWith(
-          tenant,
-          `client-${tenant}`,
-          `fixture-${tenant}`,
-          {
-            authorityHost: tenant === 'two' ? 'https://login.chinacloudapi.cn' : undefined,
-          },
-        );
+    const owners = new Map<ClientSecretCredential, string>();
+    vi.spyOn(ClientSecretCredential.prototype, 'getToken').mockImplementation(async function (
+      this: ClientSecretCredential,
+    ) {
+      if (!owners.has(this)) {
+        owners.set(this, 'principal-' + owners.size);
       }
-      expect(DefaultAzureCredential).not.toHaveBeenCalled();
-      expect(fetch).not.toHaveBeenCalled();
-      expect(
-        new Set(vi.mocked(AIProjectClient).mock.calls.map(([, credential]) => credential)).size,
-      ).toBe(2);
-    } finally {
-      vi.unstubAllEnvs();
+      return token(owners.get(this));
+    });
+    for (const [index, tenant] of ['one', 'two'].entries()) {
+      const azureAuthorityHost = index === 1 ? 'https://login.chinacloudapi.cn' : undefined;
+      const p = provider({
+        azureTenantId: tenant,
+        azureClientId: 'client-' + tenant,
+        azureClientSecret: 'fixture-' + tenant,
+        azureAuthorityHost,
+      });
+      expect(await p.callApi('same prompt')).toMatchObject(success);
+      expect(principals).toHaveBeenCalledWith(tenant, 'client-' + tenant, 'fixture-' + tenant, {
+        authorityHost: azureAuthorityHost,
+      });
+      expect(lookup.mock.lastCall![0].headers.get('authorization')).toBe(
+        'Bearer principal-' + index,
+      );
+      expect(respond.mock.lastCall![1].headers.get('authorization')).toBe(
+        'Bearer principal-' + index,
+      );
     }
+    expect(getToken).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -265,46 +240,50 @@ describe('Foundry client lifecycle', () => {
   ])(
     'rejects incomplete explicit secret credentials before using ambient credentials or a cached response',
     (partial) => {
-      expect(
-        () => new AzureFoundryAgentProvider('test-agent', { config: { projectUrl, ...partial } }),
-      ).toThrow(/azureClientId, azureTenantId and azureClientSecret/);
-      expect(DefaultAzureCredential).not.toHaveBeenCalled();
+      expect(() => provider(partial)).toThrow(/azureClientId, azureTenantId and azureClientSecret/);
+      expect(getToken).not.toHaveBeenCalled();
     },
   );
 
   it('rejects an explicit secret when the host restricts Azure credential discovery to its CLI', async () => {
     vi.stubEnv('AZURE_TOKEN_CREDENTIALS', 'AzureCliCredential');
-    try {
-      const provider = new AzureFoundryAgentProvider('test-agent', {
-        config: {
-          projectUrl,
-          azureTenantId: 'tenant',
-          azureClientId: 'client',
-          azureClientSecret: 'fixture-secret',
-        },
-      });
-      expect(await provider.callApi('Hello')).toMatchObject({
-        error: expect.stringContaining('AZURE_TOKEN_CREDENTIALS'),
-      });
-      expect(DefaultAzureCredential).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    const p = provider({
+      azureTenantId: 'tenant',
+      azureClientId: 'client',
+      azureClientSecret: 'secret',
+    });
+    expect(await p.callApi('hello')).toMatchObject({
+      error: expect.stringContaining('AZURE_TOKEN_CREDENTIALS'),
+    });
+    expect(getToken).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
   });
 
-  it('keeps credentials and clients isolated across provider instances and project endpoints', async () => {
-    const secondUrl = 'https://test.services.ai.azure.com/api/projects/other';
-    const first = createProvider();
-    const second = createProvider(secondUrl);
-    await first.callApi('First');
-    await second.callApi('Second');
+  it('shares a project client initialization failure and retries the project', async () => {
+    const rest = await import('@azure-rest/core-client');
+    const project = vi.spyOn(rest, 'getClient').mockImplementationOnce(() => {
+      throw new Error('temporary project failure');
+    });
+    const p = provider();
+    for (const result of await Promise.all([p.callApi('one'), p.callApi('two')])) {
+      expect(result.error).toContain('temporary project failure');
+    }
+    expect(lookup).not.toHaveBeenCalled();
+    expect(project).toHaveBeenCalledOnce();
+    expect(await p.callApi('recovered')).toMatchObject(success);
+  });
 
-    expect(AIProjectClient).toHaveBeenCalledTimes(2);
-    const [firstCall, secondCall] = vi.mocked(AIProjectClient).mock.calls;
-    expect(new Set([firstCall[0], secondCall[0]])).toEqual(new Set([projectUrl, secondUrl]));
-    expect(firstCall[1]).not.toBe(secondCall[1]);
-    expect(DefaultAzureCredential).toHaveBeenCalledTimes(2);
-    expect(getAgent).toHaveBeenCalledTimes(2);
-    expect(getOpenAIClient).toHaveBeenCalledTimes(2);
+  it('retries OpenAI client construction without repeating successful initialization', async () => {
+    const { FoundryProjectClient } = await import(
+      '../../../src/providers/azure/foundryProjectClient'
+    );
+    vi.spyOn(FoundryProjectClient.prototype, 'getOpenAIClient').mockImplementationOnce(() => {
+      throw new Error('temporary client failure');
+    });
+    const p = provider();
+    expect((await p.callApi('hello')).error).toContain('temporary client failure');
+    expect(await p.callApi('recovered')).toMatchObject(success);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(respond).toHaveBeenCalledOnce();
   });
 });

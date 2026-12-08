@@ -1,4027 +1,1628 @@
-import { readFileSync } from 'fs';
-import fsPromises from 'fs/promises';
-import * as path from 'path';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
+import chokidar from 'chokidar';
 import { Command } from 'commander';
-import { afterEach, beforeEach, describe, expect, it, Mocked, vi } from 'vitest';
-import { disableCache, withCacheEnabled, withCacheNamespace } from '../../src/cache';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import yaml from 'yaml';
+import { enableCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
-import {
-  doEval as commandDoEval,
-  EvalCommandSchema as commandEvalCommandSchema,
-  EvalRunError as commandEvalRunError,
-  showRedteamProviderLabelMissingWarning as commandShowRedteamProviderLabelMissingWarning,
-  evalCommand,
-} from '../../src/commands/eval';
-import { getEnvBool } from '../../src/envars';
-import { evaluate, PromptSuggestionsRejectedError } from '../../src/evaluator';
-import {
-  type InMemoryEvaluation,
-  InMemoryEvaluationStore,
-} from '../../src/evaluator/inMemoryStore';
-import {
-  checkEmailStatusAndMaybeExit,
-  EmailValidationError,
-  getAuthor,
-  promptForEmailUnverified,
-} from '../../src/globalConfig/accounts';
-import { cloudConfig } from '../../src/globalConfig/cloud';
+import { doEval, EvalRunError, evalCommand } from '../../src/commands/eval';
+import { getEnvString } from '../../src/envars';
+import * as evaluator from '../../src/evaluator';
+import * as accounts from '../../src/globalConfig/accounts';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import { generateIdFromPrompt } from '../../src/models/prompt';
-import {
-  doEval,
-  EvalCommandSchema,
-  EvalRunError,
-  showRedteamProviderLabelMissingWarning,
-} from '../../src/node/doEval';
-import {
-  deleteErrorResults,
-  getErrorResultIds,
-  recalculatePromptMetrics,
-} from '../../src/node/retry';
 import { ClaudeCodeSDKProvider } from '../../src/providers/claude-agent-sdk';
-import { loadApiProvider } from '../../src/providers/index';
-import { createShareableUrl, isSharingEnabled } from '../../src/share';
-import { generatePrompts } from '../../src/suggestions';
-import { generateTable } from '../../src/table';
-import {
-  ConfigPermissionError,
-  checkCloudPermissions,
-  getEvalConfigFromCloud,
-} from '../../src/util/cloud';
-import * as defaultConfigModule from '../../src/util/config/default';
-import { ConfigResolutionError, resolveConfigs } from '../../src/util/config/load';
+import { EchoProvider } from '../../src/providers/echo';
+import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import * as suggestions from '../../src/suggestions';
+import * as cloud from '../../src/util/cloud';
+import * as configLoader from '../../src/util/config/load';
+import { deleteAllEvals } from '../../src/util/database';
 import { createDefaultPromptMetrics } from '../../src/util/eval/promptMetrics';
-import { writeMultipleOutputs } from '../../src/util/index';
-import { checkProviderApiKeys } from '../../src/util/provider';
-import { TokenUsageTracker } from '../../src/util/tokenUsage';
-import { mockProcessEnv } from '../util/utils';
+import * as readline from '../../src/util/readline';
+import { __clearFeatureCache } from '../../src/util/server';
+import { createEvaluateResult, createEvaluateSummaryV2 } from '../factories/eval';
+import { createChatCompletion } from '../factories/literalFixtures';
+import { createMockProvider } from '../factories/provider';
+import { mockHttp } from '../providers/mockHttp';
+import { createMockChatResponse } from '../providers/mockProviderResponses';
+import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
 
-import type EvalResult from '../../src/models/evalResult';
-import type {
-  ApiProvider,
-  EnvOverrides,
-  Prompt,
-  TestSuite,
-  UnifiedConfig,
-} from '../../src/types/index';
+import type { ApiProvider, UnifiedConfig } from '../../src/types/index';
 
-vi.mock('../../src/cache');
-vi.mock('../../src/evaluator');
-vi.mock('../../src/globalConfig/accounts');
-vi.mock('../../src/globalConfig/cloud', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
+vi.mock('../../src/telemetry');
 
-    cloudConfig: {
-      isEnabled: vi.fn().mockReturnValue(false),
-      getApiHost: vi.fn().mockReturnValue('https://api.promptfoo.app'),
-      getSharing: vi.fn().mockReturnValue(undefined),
-    },
-  };
-});
-vi.mock('../../src/migrate');
-vi.mock('../../src/node/retry', () => ({
-  deleteErrorResults: vi.fn(),
-  getErrorResultIds: vi.fn(),
-  recalculatePromptMetrics: vi.fn(),
-}));
-vi.mock('../../src/providers');
-vi.mock('../../src/redteam/shared', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-  };
-});
-vi.mock('../../src/share');
-vi.mock('../../src/table');
-vi.mock('../../src/suggestions');
-vi.mock('../../src/telemetry', () => ({ default: { record: vi.fn() } }));
-vi.mock('../../src/util/cloud', async () => ({
-  ...(await vi.importActual('../../src/util/cloud')),
-  getDefaultTeam: vi.fn().mockResolvedValue({ id: 'test-team-id', name: 'Test Team' }),
-  checkCloudPermissions: vi.fn().mockResolvedValue(undefined),
-  getEvalConfigFromCloud: vi.fn(),
-}));
-vi.mock('fs');
-vi.mock('path', async () => {
-  const actualPath = await vi.importActual('path');
-  return {
-    ...actualPath,
-  };
-});
-const chokidarMocks = vi.hoisted(() => {
-  const handlers = new Map<string, (...args: any[]) => unknown>();
-  const watcher = {
-    on: vi.fn((event: string, handler: (...args: any[]) => unknown) => {
-      handlers.set(event, handler);
-      return watcher;
-    }),
-    close: vi.fn(async () => {}),
-  };
+type Flags = Parameters<typeof doEval>[0] & { resume?: string | boolean };
+type Options = Parameters<typeof doEval>[3];
+const cli = { eventSource: 'cli' } as const;
+const base = { providers: ['echo'], prompts: ['hello'] };
+let directory: string;
 
-  return {
-    handlers,
-    watcher,
-    watch: vi.fn(() => watcher),
-  };
+beforeAll(async () => {
+  await runDbMigrations();
+  // Install process-wide provider shutdown handlers before measuring per-eval signal listeners.
+  await run({ write: false });
 });
 
-vi.mock('chokidar', () => ({
-  default: {
-    watch: chokidarMocks.watch,
-  },
-}));
-vi.mock('../../src/util/config/load', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/util/config/load')>()),
-  resolveConfigs: vi.fn(),
-}));
-vi.mock('../../src/util/index', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/util/index')>()),
-  writeMultipleOutputs: vi.fn(),
-}));
-vi.mock('../../src/util/tokenUsage');
-vi.mock('../../src/util/provider', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/util/provider')>()),
-  checkProviderApiKeys: vi.fn(() => new Map<string, string[]>()),
-}));
-vi.mock('../../src/database/index', async (importOriginal) => {
-  const dbMock = {
-    insert: vi.fn(() => ({
-      values: vi.fn(() => ({
-        onConflictDoNothing: vi.fn(() => ({
-          run: vi.fn(),
-        })),
-        run: vi.fn(),
-      })),
-    })),
-    update: vi.fn(() => ({
-      set: vi.fn(() => ({
-        where: vi.fn(() => ({
-          run: vi.fn(),
-        })),
-      })),
-    })),
-  };
-
-  return {
-    ...(await importOriginal()),
-
-    getDb: vi.fn(() => ({
-      ...dbMock,
-      transaction: vi.fn((fn) => fn(dbMock)),
-    })),
-  };
-});
-
-describe('eval command compatibility exports', () => {
-  it('preserves the established command-module runtime exports', () => {
-    expect(commandDoEval).toBe(doEval);
-    expect(commandEvalCommandSchema).toBe(EvalCommandSchema);
-    expect(commandEvalRunError).toBe(EvalRunError);
-    expect(commandShowRedteamProviderLabelMissingWarning).toBe(
-      showRedteamProviderLabelMissingWarning,
-    );
+beforeEach(() => {
+  directory = createTempDir();
+  const previousExitCode = process.exitCode;
+  process.exitCode = undefined;
+  onTestFinished(() => {
+    process.exitCode = previousExitCode;
+    removeTempDir(directory);
   });
 });
 
-describe('evalCommand', () => {
-  let program: Command;
-  const defaultConfig = {} as UnifiedConfig;
-  const defaultConfigPath = 'config.yaml';
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  enableCache();
+  cliState.resume = false;
+  cliState.retryMode = false;
+  cliState._retryErrorResultIds = undefined;
+  await deleteAllEvals();
+});
 
-  beforeEach(() => {
-    program = new Command();
-    vi.clearAllMocks();
-    cliState.resume = false;
-    cliState.retryMode = false;
-    cliState._retryErrorResultIds = undefined;
-    chokidarMocks.handlers.clear();
-    chokidarMocks.watcher.on
-      .mockReset()
-      .mockImplementation((event: string, handler: (...args: any[]) => unknown) => {
-        chokidarMocks.handlers.set(event, handler);
-        return chokidarMocks.watcher;
-      });
-    chokidarMocks.watch.mockReset().mockReturnValue(chokidarMocks.watcher);
-    vi.mocked(readFileSync).mockReset();
-    vi.mocked(cloudConfig.getSharing).mockReset();
-    vi.mocked(cloudConfig.getSharing).mockReturnValue(undefined);
-    vi.mocked(getEvalConfigFromCloud).mockReset();
-    vi.mocked(generateTable).mockReset();
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: defaultConfig,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
+function file(name: string, content: string | object) {
+  const filename = path.join(directory, name);
+  mkdirSync(path.dirname(filename), { recursive: true });
+  const serialize = name.endsWith('.yaml') ? yaml.stringify : JSON.stringify;
+  writeFileSync(filename, typeof content === 'string' ? content : serialize(content));
+  return filename;
+}
+
+function readJson(filename: string) {
+  return JSON.parse(readFileSync(filename, 'utf8'));
+}
+
+function run(flags: Flags = {}, config: Partial<UnifiedConfig> = {}, options: Options = {}) {
+  return doEval(flags, { ...base, ...config }, undefined, options);
+}
+
+async function parse(...args: string[]) {
+  const program = new Command();
+  evalCommand(program, base, undefined).exitOverride();
+  await program.parseAsync(['eval', '--no-table', ...args], { from: 'user' });
+}
+
+async function runConfig(...args: string[]) {
+  await parse('-c', ...args);
+  const record = await Eval.latest();
+  expect.assert(record, 'No persisted evaluation');
+  return record;
+}
+
+describe('eval command', () => {
+  it('merges repeated CLI tags over command defaults and config tags in the saved record', async () => {
+    const config = file('config.yaml', {
+      ...base,
+      tags: { build: 'local', source: 'local', suite: 'smoke' },
+      commandLineOptions: { tags: { build: 'default', source: 'default' } },
     });
-    vi.mocked(getAuthor).mockReturnValue(null);
-    vi.mocked(promptForEmailUnverified).mockResolvedValue({ emailNeedsValidation: false });
-    vi.mocked(checkEmailStatusAndMaybeExit).mockResolvedValue('ok');
-    vi.mocked(deleteErrorResults).mockResolvedValue(undefined);
-    vi.mocked(getErrorResultIds).mockResolvedValue([]);
-    vi.mocked(recalculatePromptMetrics).mockResolvedValue(undefined);
-  });
-
-  afterEach(() => {
-    cliState.resume = false;
-    cliState.retryMode = false;
-    cliState._retryErrorResultIds = undefined;
-  });
-
-  it('should create eval command with correct options', () => {
-    const cmd = evalCommand(program, defaultConfig, defaultConfigPath);
-    expect(cmd.name()).toBe('eval');
-    expect(cmd.description()).toBe('Evaluate prompts');
-  });
-
-  it('should have help option available', () => {
-    const cmd = evalCommand(program, defaultConfig, defaultConfigPath);
-    // The help option is automatically added by commander
-    const helpText = cmd.helpInformation();
-    expect(helpText).toContain('-h, --help');
-    expect(helpText).toContain('display help for command');
-  });
-
-  it('should mention cloud UUID support in --config option help text', () => {
-    const cmd = evalCommand(program, defaultConfig, defaultConfigPath);
-    const helpText = cmd.helpInformation();
-    expect(helpText).toContain(
-      'Path to configuration file or cloud config UUID. Automatically loads promptfooconfig.yaml',
-    );
-  });
-
-  it('should include --safe-mode option in help text', () => {
-    const cmd = evalCommand(program, defaultConfig, defaultConfigPath);
-    const helpText = cmd.helpInformation();
-    expect(helpText).toContain('--safe-mode');
-    expect(helpText).toContain(
-      'Disable dynamic inline JavaScript execution for transforms and assertions',
-    );
-  });
-
-  it('should apply resolved author when --no-write is used', async () => {
-    const cmdObj = { table: false, write: false };
-    const config = {} as UnifiedConfig;
-    let capturedEvalRecord: Eval | undefined;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
+    const record = await runConfig(
       config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(getAuthor).mockReturnValue('ci-author@example.com');
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => {
-      capturedEvalRecord = evalRecord as Eval;
-      return evalRecord as Eval;
-    });
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(capturedEvalRecord?.author).toBe('ci-author@example.com');
-  });
-
-  it('should finalize streamed JSONL output after a successful CLI evaluation', async () => {
-    const cmdObj = { table: false, write: false, share: false };
-    const config = { outputPath: ['results.jsonl', 'results.json'] } as UnifiedConfig;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [
-          {
-            id: () => 'echo',
-            label: 'selected-target',
-            callApi: vi.fn(),
-          } as ApiProvider,
-        ],
-      },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(writeMultipleOutputs).toHaveBeenCalledWith(
-      ['results.jsonl', 'results.json'],
-      expect.any(Eval),
-      null,
-    );
-  });
-
-  it('should finalize streamed JSONL output through recovery when CLI result persistence fails', async () => {
-    const cmdObj = { table: false, write: false, share: false };
-    const config = { outputPath: ['results.jsonl', 'results.json'] } as UnifiedConfig;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [
-          {
-            id: () => 'echo',
-            label: 'selected-target',
-            callApi: vi.fn(),
-          } as ApiProvider,
-        ],
-      },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => {
-      evalRecord.resultPersistenceFailed = true;
-      return evalRecord as Eval;
-    });
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(writeMultipleOutputs).toHaveBeenCalledWith(
-      ['results.jsonl', 'results.json'],
-      expect.any(Eval),
-      null,
-    );
-  });
-
-  it('keeps concurrent CLI output scoped and the grader declarative', async () => {
-    const previousConfig = cliState.config;
-    const previousBasePath = cliState.basePath;
-    let release!: () => void;
-    const bothEvaluating = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let started = 0;
-    const outputs: Record<string, unknown> = {};
-    vi.mocked(resolveConfigs).mockImplementation(async (_options, config) => {
-      cliState.config = config;
-      cliState.basePath = '/stale';
-      return {
-        config,
-        testSuite: {
-          env: config.env,
-          prompts: [{ raw: 'private prompt', label: 'test' }],
-          providers: [{ id: () => 'echo', callApi: async () => ({ output: 'Hello' }) }],
-        },
-        basePath: path.resolve(config.description!),
-      };
-    });
-    vi.mocked(evaluate).mockImplementation(async (suite, evalRecord) => {
-      expect(cliState.basePath).toBe(path.resolve(evalRecord.config.description!));
-      expect(suite.defaultTest).toMatchObject({ options: { provider: 'file://grader.js' } });
-      evalRecord.prompts.push(...suite.prompts.map((prompt) => ({ ...prompt, provider: 'echo' })));
-      if (++started === 2) {
-        release();
-      }
-      await bothEvaluating;
-      return evalRecord as Eval;
-    });
-    vi.mocked(writeMultipleOutputs).mockImplementation(async (_paths, record) => {
-      const summary = await record.toEvaluateSummary();
-      outputs[record.config.description!] = {
-        prompts: 'prompts' in summary ? summary.prompts.map((prompt) => prompt.raw) : [],
-        stripResponse: getEnvBool('PROMPTFOO_STRIP_RESPONSE_OUTPUT'),
-        stripVars: getEnvBool('PROMPTFOO_STRIP_TEST_VARS'),
-        stripMetadata: getEnvBool('PROMPTFOO_STRIP_METADATA'),
-      };
-    });
-    try {
-      await Promise.all(
-        ['private', 'public'].map((name) =>
-          doEval(
-            { table: false, write: false, share: false, grader: 'file://grader.js' },
-            {
-              description: name,
-              outputPath: `${name}.json`,
-              env: {
-                OPENAI_API_KEY: name,
-                PROMPTFOO_STRIP_PROMPT_TEXT: String(name === 'private'),
-                PROMPTFOO_STRIP_RESPONSE_OUTPUT: String(name === 'private'),
-                PROMPTFOO_STRIP_TEST_VARS: String(name === 'private'),
-                PROMPTFOO_STRIP_METADATA: String(name === 'private'),
-              },
-            },
-            undefined,
-            {},
-          ),
-        ),
-      );
-      expect(outputs).toEqual({
-        private: {
-          prompts: ['[prompt stripped]'],
-          stripResponse: true,
-          stripVars: true,
-          stripMetadata: true,
-        },
-        public: {
-          prompts: ['private prompt'],
-          stripResponse: false,
-          stripVars: false,
-          stripMetadata: false,
-        },
-      });
-    } finally {
-      release();
-      vi.mocked(resolveConfigs).mockReset();
-      vi.mocked(loadApiProvider).mockReset();
-      vi.mocked(evaluate).mockReset();
-      vi.mocked(writeMultipleOutputs).mockReset();
-      cliState.config = previousConfig;
-      cliState.basePath = previousBasePath;
-    }
-  });
-
-  it('should merge runtime tags over config tags', async () => {
-    const cmdObj = {
-      table: false,
-      write: false,
-      tags: {
-        env: 'ci',
-        run: '123',
-      },
-    };
-    const config = {
-      prompts: [],
-      providers: [],
-      tags: {
-        env: 'local',
-        suite: 'smoke',
-      },
-    } as UnifiedConfig;
-    let capturedEvalRecord: Eval | undefined;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-        tags: config.tags,
-      },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => {
-      capturedEvalRecord = evalRecord as Eval;
-      return evalRecord as Eval;
-    });
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(capturedEvalRecord?.config.tags).toEqual({
-      env: 'ci',
-      run: '123',
-      suite: 'smoke',
-    });
-  });
-
-  it('should apply command-line tag defaults before explicit runtime tags', async () => {
-    const config = {
-      prompts: [],
-      providers: [],
-      tags: {
-        env: 'local',
-        suite: 'smoke',
-      },
-      commandLineOptions: {
-        tags: {
-          env: 'default',
-          source: 'config',
-        },
-      },
-    } as UnifiedConfig;
-    let capturedEvalRecord: Eval | undefined;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-        tags: config.tags,
-      },
-      basePath: path.resolve('/'),
-      commandLineOptions: config.commandLineOptions,
-    });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => {
-      capturedEvalRecord = evalRecord as Eval;
-      return evalRecord as Eval;
-    });
-
-    await doEval(
-      {
-        table: false,
-        write: false,
-        tags: {
-          env: 'ci',
-          run: '123',
-        },
-      },
-      config,
-      defaultConfigPath,
-      {},
-    );
-
-    expect(capturedEvalRecord?.config.tags).toEqual({
-      env: 'ci',
-      run: '123',
-      source: 'config',
-      suite: 'smoke',
-    });
-  });
-
-  it('should parse repeated --tag options from Commander', async () => {
-    evalCommand(program, defaultConfig, defaultConfigPath);
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: defaultConfig,
-      testSuite: {
-        prompts: [],
-        providers: [],
-        defaultTest: {},
-      },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
-
-    await program.parseAsync([
-      'node',
-      'test',
-      'eval',
-      '--no-table',
-      '--no-write',
-      '--tag',
-      'skill-version=1.2.3',
-      '--tag',
-      'run-id=abc123',
-    ]);
-
-    expect(vi.mocked(resolveConfigs).mock.calls.at(-1)?.[0]).toEqual(
-      expect.objectContaining({
-        tags: {
-          'run-id': 'abc123',
-          'skill-version': '1.2.3',
-        },
-      }),
-    );
-  });
-
-  it.each([
-    ['evaluateOptions', { evaluateOptions: { cache: false } }],
-    ['commandLineOptions', { commandLineOptions: { cache: false } }],
-  ])('should honor %s.cache from a config passed with -c', async (_source, configCache) => {
-    evalCommand(program, defaultConfig, defaultConfigPath);
-    const config = { ...configCache } as UnifiedConfig;
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: { prompts: [], providers: [] },
-      basePath: path.resolve('/'),
-      commandLineOptions: config.commandLineOptions,
-    });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
-
-    await program.parseAsync([
-      'node',
-      'test',
-      'eval',
-      '-c',
-      'other/promptfooconfig.yaml',
-      '--no-table',
-      '--no-write',
-    ]);
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ cache: false }),
-    );
-  });
-
-  it('should keep the cache enabled when neither the CLI nor the config disables it', async () => {
-    evalCommand(program, defaultConfig, defaultConfigPath);
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
-
-    await program.parseAsync([
-      'node',
-      'test',
-      'eval',
-      '-c',
-      'other/promptfooconfig.yaml',
-      '--no-table',
-      '--no-write',
-    ]);
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ cache: true }),
-    );
-  });
-
-  it('should let --no-cache override a config that enables the cache', async () => {
-    evalCommand(program, defaultConfig, defaultConfigPath);
-    const config = { evaluateOptions: { cache: true } } as UnifiedConfig;
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: { prompts: [], providers: [] },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
-
-    await program.parseAsync([
-      'node',
-      'test',
-      'eval',
-      '-c',
-      'other/promptfooconfig.yaml',
-      '--no-cache',
-      '--no-table',
-      '--no-write',
-    ]);
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ cache: false }),
-    );
-  });
-
-  it('should document the repeatable --tag option in help text', () => {
-    const cmd = evalCommand(program, defaultConfig, defaultConfigPath);
-    const helpText = cmd.helpInformation();
-
-    expect(helpText).toContain('--tag <key=value>');
-    expect(helpText).toContain('Set an eval tag in key=value format.');
-  });
-
-  it('should parse repeated --tag values, preserve embedded equals, and keep empty values', () => {
-    const cmd = evalCommand(program, defaultConfig, defaultConfigPath);
-
-    cmd.parseOptions([
       '--tag',
       'build=first',
-      '--tag',
-      'build=second',
       '--tag',
       'token=a=b',
       '--tag',
       'empty=',
-    ]);
-
-    expect(cmd.opts().tag).toEqual({
-      build: 'second',
+      '--tag',
+      'build=last',
+    );
+    expect(record.config.tags).toEqual({
+      suite: 'smoke',
+      source: 'default',
+      build: 'last',
       token: 'a=b',
       empty: '',
     });
   });
 
-  it.each(['invalid', '=value', ' =value', ' = ', 'key =value', 'key\t=value'])(
-    'should reject malformed --tag value %s',
-    (tagValue) => {
-      const cmd = evalCommand(program, defaultConfig, defaultConfigPath);
-      cmd.exitOverride();
-
-      expect(() => cmd.parseOptions(['--tag', tagValue])).toThrow(
-        '--tag must be specified in key=value format.',
-      );
-    },
-  );
-
-  it('should load cloud eval config when config is a single UUID', async () => {
-    const cloudConfigUuid = '12345678-1234-4234-8234-123456789abc';
-    const cloudConfig = {
-      providers: [],
-      prompts: [],
-      tests: [],
-    } as UnifiedConfig;
-    const cmdObj = { config: [cloudConfigUuid] };
-
-    vi.mocked(getEvalConfigFromCloud).mockResolvedValue(cloudConfig);
-    const mockEvalRecord = new Eval(cloudConfig);
-    vi.mocked(evaluate).mockResolvedValue(mockEvalRecord);
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-
-    expect(getEvalConfigFromCloud).toHaveBeenCalledWith(cloudConfigUuid);
-    expect(resolveConfigs).toHaveBeenCalledWith(
-      expect.objectContaining({ config: undefined }),
-      cloudConfig,
-    );
-  });
-
-  it('should bypass cloud eval config loading for local config paths', async () => {
-    const cmdObj = { config: ['./promptfooconfig.yaml'] };
-    const mockEvalRecord = new Eval(defaultConfig);
-    vi.mocked(evaluate).mockResolvedValue(mockEvalRecord);
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-
-    expect(getEvalConfigFromCloud).not.toHaveBeenCalled();
-  });
-
-  it('should fail when multiple config values include a UUID', async () => {
-    const cloudConfigUuid = '12345678-1234-4234-8234-123456789abc';
-    const cmdObj = { config: [cloudConfigUuid, './promptfooconfig.yaml'] };
-
-    await expect(doEval(cmdObj, defaultConfig, defaultConfigPath, {})).rejects.toThrow(
-      'Cloud config UUID mode supports exactly one -c value. Use: promptfoo eval -c <cloud-config-uuid>',
-    );
-    expect(getEvalConfigFromCloud).not.toHaveBeenCalled();
-  });
-
-  it('should fail when --watch is used with cloud config UUID mode', async () => {
-    const cloudConfigUuid = '12345678-1234-4234-8234-123456789abc';
-    const cmdObj = { config: [cloudConfigUuid], watch: true };
-
-    await expect(doEval(cmdObj, defaultConfig, defaultConfigPath, {})).rejects.toThrow(
-      '--watch is not supported when using a cloud config UUID with -c. Use a local config file path for watch mode.',
-    );
-    expect(getEvalConfigFromCloud).not.toHaveBeenCalled();
-  });
-
-  describe('watch paths for tests', () => {
-    // doEval derives the base path from the config file location
-    // (`path.dirname(configPaths[0])`), not from the resolveConfigs mock.
-    const watchBase = path.dirname(defaultConfigPath);
-
-    // Keep default-config discovery independent of other tests' cached reads.
-    let loadDefaultConfigSpy: ReturnType<typeof vi.spyOn>;
-
-    afterEach(() => {
-      loadDefaultConfigSpy.mockRestore();
-    });
-
-    beforeEach(() => {
-      loadDefaultConfigSpy = vi
-        .spyOn(defaultConfigModule, 'loadDefaultConfig')
-        .mockResolvedValue({ defaultConfig: {}, defaultConfigPath: undefined });
-      // Sibling tests queue `mockReturnValueOnce` values on this shared mock and
-      // restore only its default in `finally`, which leaves the queue intact if the
-      // test bails early. A leftover "missing API keys" value fails the run before it
-      // reaches the watcher, which file order hides and CI's shuffled order does not.
-      vi.mocked(checkProviderApiKeys).mockReset().mockReturnValue(new Map());
-    });
-
-    it('removes deleted environment flags on the next watch run', async () => {
-      const flags: boolean[] = [];
-      const config = {
-        prompts: ['hello'],
-        providers: ['echo'],
-        outputPath: 'results.json',
-      } as UnifiedConfig;
-      vi.mocked(resolveConfigs)
-        .mockReset()
-        .mockResolvedValueOnce({
-          config,
-          basePath: watchBase,
-          testSuite: {
-            prompts: [],
-            providers: [],
-            env: { PROMPTFOO_STRIP_PROMPT_TEXT: 'true' } as EnvOverrides,
-          },
-        })
-        .mockResolvedValueOnce({
-          config,
-          basePath: watchBase,
-          testSuite: { prompts: [], providers: [] },
-        });
-      vi.mocked(evaluate).mockImplementation(async (_suite, record) => record as Eval);
-      vi.mocked(writeMultipleOutputs).mockImplementation(async () => {
-        flags.push(getEnvBool('PROMPTFOO_STRIP_PROMPT_TEXT'));
-      });
-      try {
-        await doEval(
-          { watch: true, write: false, table: false, share: false },
-          config,
-          defaultConfigPath,
-          {},
-        );
-        await chokidarMocks.handlers.get('change')!(defaultConfigPath);
-        expect(flags).toEqual([true, false]);
-        expect(resolveConfigs).toHaveBeenCalledTimes(2);
-      } finally {
-        vi.mocked(resolveConfigs).mockReset();
-        vi.mocked(evaluate).mockReset();
-        vi.mocked(writeMultipleOutputs).mockReset();
-      }
-    });
-
-    async function watchedPathsFor(
-      resolvedTests: UnifiedConfig['tests'],
-      rawConfigTests?: UnifiedConfig['tests'],
-    ) {
-      const config = { prompts: [], providers: [], tests: resolvedTests } as UnifiedConfig;
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] } as TestSuite,
-        basePath: watchBase,
-        testSources:
-          rawConfigTests === undefined ? [] : [{ tests: rawConfigTests, basePath: watchBase }],
-      });
-      vi.mocked(evaluate).mockImplementationOnce(
-        async (_testSuite, evalRecord) => evalRecord as Eval,
-      );
-      await doEval({ watch: true, write: false }, config, defaultConfigPath, {});
-      // The shared chokidar mock is declared as `vi.fn(() => watcher)`, so its
-      // recorded call args type as an empty tuple. Read the first argument through
-      // `unknown` rather than widening the shared mock's signature.
-      const lastCall = chokidarMocks.watch.mock.calls.at(-1) as unknown as [string[]] | undefined;
-      return lastCall?.[0] ?? [];
-    }
-
-    it('recovers a scalar reference that combineConfigs already expanded', async () => {
-      const watched = await watchedPathsFor(
-        [{ vars: { question: 'expanded from cases.yaml' } }] as UnifiedConfig['tests'],
-        'file://cases.yaml' as UnifiedConfig['tests'],
-      );
-      expect(watched).toContain(path.resolve(watchBase, 'cases.yaml'));
-    });
-
-    it('watches array references after config resolution', async () => {
-      const watched = await watchedPathsFor(
-        [{ vars: { source: 'loaded' } }],
-        ['file://cases.yaml', { vars: { data: 'file://vars.csv' } }],
-      );
-      expect(watched).toContain(path.resolve(watchBase, 'cases.yaml'));
-      expect(watched).toContain(path.resolve(watchBase, 'vars.csv'));
-    });
-
-    it('watches retained generator sources', async () => {
-      const watched = await watchedPathsFor(
-        [{ vars: { question: 'generated' } }] as UnifiedConfig['tests'],
-        { path: 'file://gen.py:make_tests' } as unknown as UnifiedConfig['tests'],
-      );
-      expect(watched).toContain(path.resolve(watchBase, 'gen.py'));
-      expect(watched).not.toContain(path.resolve(watchBase, 'gen.py:make_tests'));
-    });
-
-    it('watches vars files from inline tests', async () => {
-      const watched = await watchedPathsFor([
-        { vars: { data: 'file://vars.csv' } },
-      ] as UnifiedConfig['tests']);
-      expect(watched).toContain(path.resolve(watchBase, 'vars.csv'));
-    });
-
-    it('watches sources returned by resolveConfigs for a JS config', async () => {
-      const config = { prompts: [], providers: [], tests: [] } as UnifiedConfig;
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] } as TestSuite,
-        basePath: watchBase,
-        testSources: [{ tests: ['file://cases.yaml'], basePath: watchBase }],
-      });
-      vi.mocked(evaluate).mockImplementationOnce(
-        async (_testSuite, evalRecord) => evalRecord as Eval,
-      );
-
-      await doEval(
-        { watch: true, write: false, config: ['promptfooconfig.js'] },
-        config,
-        defaultConfigPath,
-        {},
-      );
-
-      expect(chokidarMocks.watch).toHaveBeenCalledWith(
-        expect.arrayContaining([path.resolve(watchBase, 'cases.yaml')]),
-        expect.anything(),
-      );
-    });
-
-    it('uses each expanded config’s source directory', async () => {
-      const config = { prompts: [], providers: [], tests: [] } as UnifiedConfig;
-      const sourceDirs = ['first', 'second'].map((name) => path.resolve(watchBase, name));
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] } as TestSuite,
-        basePath: watchBase,
-        testSources: sourceDirs.map((basePath) => ({ tests: ['file://cases.yaml'], basePath })),
-      });
-      vi.mocked(evaluate).mockImplementationOnce(
-        async (_testSuite, evalRecord) => evalRecord as Eval,
-      );
-      await doEval(
-        { watch: true, write: false, config: ['configs/*.yaml'] },
-        config,
-        undefined,
-        {},
-      );
-      expect(chokidarMocks.watch).toHaveBeenCalledWith(
-        expect.arrayContaining(sourceDirs.map((dir) => path.join(dir, 'cases.yaml'))),
-        expect.anything(),
-      );
-    });
-
-    it.each(['tests', 'vars'] as const)(
-      'watches only CLI test sources when --%s overrides the config',
-      async (flag) => {
-        const config = {
-          prompts: [],
-          providers: [],
-          tests: 'file://config-cases.yaml',
-        } as UnifiedConfig;
-        vi.mocked(resolveConfigs).mockResolvedValue({
-          config,
-          testSuite: { prompts: [], providers: [] },
-          basePath: watchBase,
-          testSources: [{ tests: ['file://config-cases.yaml'], basePath: watchBase }],
-        });
-        vi.mocked(evaluate).mockImplementationOnce(async (_suite, record) => record as Eval);
-        await doEval(
-          { watch: true, write: false, [flag]: 'file://cli-cases.csv' },
-          config,
-          defaultConfigPath,
-          {},
-        );
-        const watched = (chokidarMocks.watch.mock.calls.at(-1) as unknown as [string[]])[0];
-        expect(watched).toContain(path.resolve(process.cwd(), 'cli-cases.csv'));
-        expect(watched).not.toContain(path.resolve(watchBase, 'config-cases.yaml'));
-      },
-    );
-
-    it('tolerates tests being absent', async () => {
-      const watched = await watchedPathsFor(undefined);
-      expect(watched).toContain(defaultConfigPath);
-    });
-  });
-
-  describe('watch mode process lifecycle', () => {
-    // main() resolves as soon as the eval action handler returns, and its `finally`
-    // then runs shutdownGracefully(), which closes the database and HTTP dispatcher
-    // and calls process.exit() 100ms later. If doEval returns while the watcher is
-    // still running, that tears down everything a re-run needs and kills the process
-    // before chokidar can report a single change -- which is what made `--watch` a
-    // no-op in the shipped CLI.
-
-    /** Resolves when doEval reaches chokidar.watch(). */
-    const watcherCreated = () =>
-      new Promise<void>((resolve) => {
-        chokidarMocks.watch.mockImplementation(() => {
-          resolve();
-          return chokidarMocks.watcher;
-        });
-      });
-
-    /** Every doEval this block starts, so afterEach can guarantee none outlives its test. */
-    let started: Promise<unknown>[] = [];
-
-    const startWatch = (evaluateOptions: Record<string, unknown>) => {
-      const config = { prompts: [], providers: [], tests: [] } as UnifiedConfig;
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] } as TestSuite,
-        basePath: path.dirname(defaultConfigPath),
-      });
-      // Own every mock this path reads. Sibling tests queue one-shot values on these
-      // shared mocks and restore only the default, so a leftover can fail the run
-      // before it reaches the watcher. mockReset() drains the queue; clearAllMocks()
-      // in the outer beforeEach does not. Queue one-shot values here in turn, so this
-      // block leaks nothing forward either.
-      vi.mocked(checkProviderApiKeys).mockReset().mockReturnValue(new Map());
-      vi.mocked(evaluate)
-        .mockReset()
-        .mockImplementationOnce(async (_testSuite, evalRecord) => evalRecord as Eval);
-      const run = doEval(
-        { watch: true, write: false },
-        config,
-        defaultConfigPath,
-        evaluateOptions as never,
-      );
-      started.push(run);
-      return run;
-    };
-
-    /**
-     * Wait for the watcher, failing loudly if doEval settles first: a run that bails
-     * early never installs the handler, and racing here reports that instead of
-     * hanging until the suite timeout.
-     */
-    const startWatching = async (evaluateOptions: Record<string, unknown>) => {
-      const created = watcherCreated();
-      const pending = startWatch(evaluateOptions);
-      const bailedEarly = pending.then(() => {
-        throw new Error('doEval returned before it created a watcher');
-      });
-      // When the watcher wins the race nothing awaits this branch, so keep its
-      // eventual rejection from surfacing as an unhandled rejection.
-      bailedEarly.catch(() => {});
-      await Promise.race([created, bailedEarly]);
-      // Wrapped so callers await the race, not the long-lived doEval promise.
-      return { pending };
-    };
-
-    const hasSettled = async (promise: Promise<unknown>) => {
-      let done = false;
-      void promise.then(() => {
-        done = true;
-      });
-      // Drain what is already queued; the watcher is up by the time this is called.
-      await new Promise((resolve) => setImmediate(resolve));
-      return done;
-    };
-
-    /** The listeners watch mode installed, without disturbing anyone else's. */
-    const installedSince = (before: Array<(signal: 'SIGINT') => void>) =>
-      process.listeners('SIGINT').filter((listener) => !before.includes(listener));
-
-    let before: Array<(signal: 'SIGINT') => void>;
-
-    beforeEach(() => {
-      before = process.listeners('SIGINT');
-      started = [];
-    });
-
-    afterEach(async () => {
-      // Signal rather than just unregister. Watch mode only returns on a signal, so
-      // removing the listener would strand doEval forever -- and a stranded run keeps
-      // executing, landing its mock calls inside whichever test comes next. A failing
-      // test never reaches its own signal, so this has to happen here.
-      for (const listener of installedSince(before)) {
-        listener('SIGINT');
-      }
-      await Promise.allSettled(started);
-      // Anything still registered after that is not going to settle; drop it so it
-      // cannot fire during another test. vitest installs its own handler, so only
-      // remove what this block added.
-      for (const listener of installedSince(before)) {
-        process.removeListener('SIGINT', listener);
-      }
-    });
-
-    it('does not resolve while the CLI is watching, and resolves on SIGINT', async () => {
-      const { pending } = await startWatching({ eventSource: 'cli' });
-
-      expect(await hasSettled(pending)).toBe(false);
-      expect(chokidarMocks.watcher.close).not.toHaveBeenCalled();
-
-      // Call watch mode's own handler rather than process.emit('SIGINT'), which
-      // would also run vitest's.
-      const [onSignal] = installedSince(before);
-      expect(onSignal).toBeDefined();
-      onSignal('SIGINT');
-      await pending;
-
-      expect(chokidarMocks.watcher.close).toHaveBeenCalledTimes(1);
-    });
-
-    it('removes its signal handlers so a second Ctrl-C terminates', async () => {
-      const { pending } = await startWatching({ eventSource: 'cli' });
-      expect(installedSince(before)).toHaveLength(1);
-
-      const [onSignal] = installedSince(before);
-      onSignal('SIGINT');
-      await pending;
-
-      expect(installedSince(before)).toHaveLength(0);
-    });
-
-    it('still resolves immediately for library callers, which own their own lifetime', async () => {
-      // isCliEventSource() gates process-lifecycle behavior; a library embedder
-      // decides when to stop watching, so doEval must not block on a signal.
-      await expect(startWatch({})).resolves.toBeDefined();
-      expect(chokidarMocks.watch).toHaveBeenCalled();
-      expect(chokidarMocks.watcher.close).not.toHaveBeenCalled();
-      expect(installedSince(before)).toHaveLength(0);
-    });
-  });
-
-  it('should keep watching after config resolution fails on a file change', async () => {
-    const config = {
-      prompts: [],
-      providers: [],
-    } as UnifiedConfig;
-    const testSuite = {
-      prompts: [],
-      providers: [],
-    } as TestSuite;
-
-    vi.mocked(resolveConfigs)
-      .mockResolvedValueOnce({
-        config,
-        testSuite,
-        basePath: path.resolve('/'),
-      })
-      .mockRejectedValueOnce(new ConfigResolutionError('You must provide at least 1 prompt'));
-    vi.mocked(evaluate).mockImplementationOnce(
-      async (_testSuite, evalRecord) => evalRecord as Eval,
-    );
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-
-    try {
-      await doEval({ watch: true, write: false }, config, defaultConfigPath, {});
-
-      const onChange = chokidarMocks.handlers.get('change');
-      expect(onChange).toBeDefined();
-
-      await expect(onChange?.(defaultConfigPath)).resolves.toBeUndefined();
-
-      expect(loggerErrorSpy).toHaveBeenCalledWith('You must provide at least 1 prompt');
-      expect(resolveConfigs).toHaveBeenCalledTimes(2);
-    } finally {
-      loggerErrorSpy.mockRestore();
-    }
-  });
-
-  it('should keep watching after email validation fails on a file change', async () => {
-    const config = {
-      prompts: [],
-      providers: [],
-      redteam: { plugins: ['harmful'] as any },
-    } as UnifiedConfig;
-    const testSuite = {
-      prompts: [],
-      providers: [],
-      tests: [{ vars: { prompt: 'test' } }],
-    } as TestSuite;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite,
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementationOnce(
-      async (_testSuite, evalRecord) => evalRecord as Eval,
-    );
-    await doEval({ watch: true, write: false }, config, defaultConfigPath, {});
-
-    const onChange = chokidarMocks.handlers.get('change');
-    expect(onChange).toBeDefined();
-
-    vi.mocked(checkEmailStatusAndMaybeExit).mockRejectedValueOnce(
-      new EmailValidationError('email_verification_required', 'Please verify your email'),
-    );
-
-    await expect(onChange?.(defaultConfigPath)).resolves.toBeUndefined();
-    expect(resolveConfigs).toHaveBeenCalledTimes(2);
-  });
-
-  it('should keep watching after reusable eval failures on a file change', async () => {
-    const config = {
-      prompts: [],
-      providers: [],
-    } as UnifiedConfig;
-    const testSuite = {
-      prompts: [],
-      providers: [],
-    } as TestSuite;
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite,
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementationOnce(
-      async (_testSuite, evalRecord) => evalRecord as Eval,
-    );
-    vi.mocked(checkProviderApiKeys)
-      .mockReturnValueOnce(new Map())
-      .mockReturnValueOnce(new Map([['OPENAI_API_KEY', ['openai:gpt-4']]]));
-
-    try {
-      await doEval({ watch: true, write: false }, config, defaultConfigPath, {});
-
-      const onChange = chokidarMocks.handlers.get('change');
-      expect(onChange).toBeDefined();
-
-      await expect(onChange?.(defaultConfigPath)).resolves.toBeUndefined();
-      expect(loggerErrorSpy).toHaveBeenCalledWith(
-        'Missing required API keys: OPENAI_API_KEY (openai:gpt-4)',
-      );
-      expect(process.exitCode).toBeUndefined();
-    } finally {
-      vi.mocked(checkProviderApiKeys).mockReturnValue(new Map());
-      loggerErrorSpy.mockRestore();
-      process.exitCode = previousExitCode;
-    }
-  });
-
-  it('should keep watching after suggested prompts are rejected on a file change', async () => {
-    const config = {
-      prompts: [],
-      providers: [],
-    } as UnifiedConfig;
-    const testSuite = {
-      prompts: [],
-      providers: [],
-    } as TestSuite;
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite,
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate)
-      .mockImplementationOnce(async (_testSuite, evalRecord) => evalRecord as Eval)
-      .mockRejectedValueOnce(new PromptSuggestionsRejectedError());
-
-    try {
-      await doEval({ watch: true, write: false }, config, defaultConfigPath, {
-        eventSource: 'library',
-      });
-
-      const onChange = chokidarMocks.handlers.get('change');
-      expect(onChange).toBeDefined();
-
-      await expect(onChange?.(defaultConfigPath)).resolves.toBeUndefined();
-      expect(loggerErrorSpy).toHaveBeenCalledTimes(1);
-      expect(process.exitCode).toBeUndefined();
-    } finally {
-      loggerErrorSpy.mockRestore();
-      process.exitCode = previousExitCode;
-    }
-  });
-
-  it('should fail with explicit cloud UUID error when cloud fetch fails', async () => {
-    const cloudConfigUuid = '12345678-1234-4234-8234-123456789abc';
-    const cmdObj = { config: [cloudConfigUuid] };
-
-    vi.mocked(getEvalConfigFromCloud).mockRejectedValueOnce(
-      new Error('Cloud config is not enabled'),
-    );
-
-    await expect(doEval(cmdObj, defaultConfig, defaultConfigPath, {})).rejects.toThrow(
-      `Failed to load cloud eval config "${cloudConfigUuid}". Cloud config is not enabled. Cloud UUID inputs do not fall back to local file paths. Check authentication and that the UUID exists.`,
-    );
-  });
-
-  it('should handle --no-cache option', async () => {
-    const cmdObj = { cache: false };
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-    expect(disableCache).toHaveBeenCalledTimes(1);
-  });
-
-  it('should handle --write option', async () => {
-    const cmdObj = { write: true };
-    const mockEvalRecord = new Eval(defaultConfig);
-    vi.mocked(evaluate).mockResolvedValue(mockEvalRecord);
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-    expect(runDbMigrations).toHaveBeenCalledTimes(1);
-  });
-
-  it('should expand directory config arguments before resolving config', async () => {
-    const cmdObj = { config: ['/suite'], write: false };
-    const statSpy = vi.spyOn(fsPromises, 'stat').mockResolvedValue({
-      isDirectory: () => true,
-    } as any);
-    const loadDefaultConfigSpy = vi
-      .spyOn(defaultConfigModule, 'loadDefaultConfig')
-      .mockResolvedValueOnce({
-        defaultConfig: { prompts: ['from-dir'] },
-        defaultConfigPath: '/suite/promptfooconfig.yaml',
-      } as any);
-
-    await doEval(cmdObj, defaultConfig, undefined, {});
-
-    expect(cmdObj.config).toEqual(['/suite/promptfooconfig.yaml']);
-    expect(resolveConfigs).toHaveBeenCalledWith(
-      expect.objectContaining({ config: ['/suite/promptfooconfig.yaml'] }),
-      expect.objectContaining({ prompts: ['from-dir'] }),
-    );
-
-    statSpy.mockRestore();
-    loadDefaultConfigSpy.mockRestore();
-  });
-
-  it('should preserve --config ordering when expanding a directory entry', async () => {
-    // combineConfigs applies configs in array order (later entries override earlier
-    // ones), so a directory must be resolved in place rather than moved to the end.
-    const cmdObj = { config: ['/base.yaml', '/suite', '/override.yaml'], write: false };
-    const statSpy = vi.spyOn(fsPromises, 'stat').mockImplementation(
-      async (target) =>
-        ({
-          isDirectory: () => target === '/suite',
-        }) as any,
-    );
-    const loadDefaultConfigSpy = vi
-      .spyOn(defaultConfigModule, 'loadDefaultConfig')
-      .mockResolvedValueOnce({
-        defaultConfig: { prompts: ['from-dir'] },
-        defaultConfigPath: '/suite/promptfooconfig.yaml',
-      } as any);
-
-    await doEval(cmdObj, defaultConfig, undefined, {});
-
-    // The resolved directory config stays in its original position, so /override.yaml
-    // still wins over it (regression: it used to be appended after /override.yaml).
-    expect(cmdObj.config).toEqual(['/base.yaml', '/suite/promptfooconfig.yaml', '/override.yaml']);
-    expect(resolveConfigs).toHaveBeenCalledWith(
-      expect.objectContaining({
-        config: ['/base.yaml', '/suite/promptfooconfig.yaml', '/override.yaml'],
-      }),
-      expect.objectContaining({ prompts: ['from-dir'] }),
-    );
-
-    statSpy.mockRestore();
-    loadDefaultConfigSpy.mockRestore();
-  });
-
-  it('should normalize a non-array config to an array before resolving a directory entry', async () => {
-    // Defensive: a non-Commander caller could pass config as a bare string. The directory
-    // resolution mutates the array in place, so a string must be normalized first (otherwise
-    // the in-place assignment throws in strict mode / corrupts the value).
-    const cmdObj = { config: '/suite' as unknown as string[], write: false };
-    const statSpy = vi.spyOn(fsPromises, 'stat').mockResolvedValue({
-      isDirectory: () => true,
-    } as any);
-    const loadDefaultConfigSpy = vi
-      .spyOn(defaultConfigModule, 'loadDefaultConfig')
-      .mockResolvedValueOnce({
-        defaultConfig: { prompts: ['from-dir'] },
-        defaultConfigPath: '/suite/promptfooconfig.yaml',
-      } as any);
-
-    await doEval(cmdObj, defaultConfig, undefined, {});
-
-    expect(cmdObj.config).toEqual(['/suite/promptfooconfig.yaml']);
-
-    statSpy.mockRestore();
-    loadDefaultConfigSpy.mockRestore();
-  });
-
-  it('should drop a config-less directory and continue with the remaining config files', async () => {
-    const cmdObj = { config: ['/empty-suite', '/base.yaml'], write: false };
-    const loggerWarnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const statSpy = vi.spyOn(fsPromises, 'stat').mockImplementation(
-      async (target) =>
-        ({
-          isDirectory: () => target === '/empty-suite',
-        }) as any,
-    );
-    const loadDefaultConfigSpy = vi
-      .spyOn(defaultConfigModule, 'loadDefaultConfig')
-      .mockResolvedValueOnce({
-        defaultConfig: {},
-        defaultConfigPath: undefined,
-      } as any);
-
-    await doEval(cmdObj, defaultConfig, undefined, {});
-
-    expect(loggerWarnSpy).toHaveBeenCalledWith(
-      expect.stringContaining('No configuration file found in directory: /empty-suite.'),
-    );
-    // The config-less directory is dropped: leaving it in the list would surface
-    // later as a confusing "Unsupported configuration file format" readConfig error.
-    expect(cmdObj.config).toEqual(['/base.yaml']);
-    expect(resolveConfigs).toHaveBeenCalledWith(
-      expect.objectContaining({ config: ['/base.yaml'] }),
-      expect.anything(),
-    );
-
-    loggerWarnSpy.mockClear();
-    statSpy.mockRestore();
-    loadDefaultConfigSpy.mockRestore();
-  });
-
-  it('should merge only the resolving directory config when another directory is config-less', async () => {
-    const cmdObj = { config: ['/resolves', '/empty-suite', '/base.yaml'], write: false };
-    const statSpy = vi.spyOn(fsPromises, 'stat').mockImplementation(
-      async (target) =>
-        ({
-          isDirectory: () => target === '/resolves' || target === '/empty-suite',
-        }) as any,
-    );
-    const loadDefaultConfigSpy = vi
-      .spyOn(defaultConfigModule, 'loadDefaultConfig')
-      .mockImplementation(async (dir?: string) =>
-        dir === '/resolves'
-          ? ({
-              defaultConfig: { prompts: ['from-resolving-dir'] },
-              defaultConfigPath: '/resolves/promptfooconfig.yaml',
-            } as any)
-          : ({
-              defaultConfig: { prompts: ['should-not-merge'] },
-              defaultConfigPath: undefined,
-            } as any),
-      );
-
-    await doEval(cmdObj, defaultConfig, undefined, {});
-
-    expect(cmdObj.config).toEqual(['/resolves/promptfooconfig.yaml', '/base.yaml']);
-    // Only the resolving directory's config is merged; the config-less directory
-    // contributes nothing even though loadDefaultConfig returned a payload for it.
-    const mergedDefaults = vi.mocked(resolveConfigs).mock.calls[0][1] as { prompts?: string[] };
-    expect(mergedDefaults.prompts).toEqual(['from-resolving-dir']);
-
-    statSpy.mockRestore();
-    loadDefaultConfigSpy.mockRestore();
-  });
-
-  it('should fail early when no config files remain after dropping config-less directories', async () => {
-    const cmdObj = { config: ['/empty-suite'], write: false };
-    const loggerWarnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const statSpy = vi.spyOn(fsPromises, 'stat').mockResolvedValue({
-      isDirectory: () => true,
-    } as any);
-    const loadDefaultConfigSpy = vi
-      .spyOn(defaultConfigModule, 'loadDefaultConfig')
-      .mockResolvedValueOnce({
-        defaultConfig: {},
-        defaultConfigPath: undefined,
-      } as any);
-
-    await expect(doEval(cmdObj, defaultConfig, undefined, {})).rejects.toEqual(
-      expect.objectContaining({
-        name: 'EvalRunError',
-        exitCode: 1,
-        message: expect.stringContaining('No configuration file found in /empty-suite.'),
-      }),
-    );
-
-    expect(loggerWarnSpy).toHaveBeenCalledWith(
-      expect.stringContaining('No configuration file found in directory: /empty-suite.'),
-    );
-    expect(resolveConfigs).not.toHaveBeenCalled();
-    expect(evaluate).not.toHaveBeenCalled();
-
-    loggerWarnSpy.mockClear();
-    statSpy.mockRestore();
-    loadDefaultConfigSpy.mockRestore();
-  });
-
-  it('should list every config-less directory when all of them are dropped', async () => {
-    const cmdObj = { config: ['/empty-a', '/empty-b'], write: false };
-    const loggerWarnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const statSpy = vi.spyOn(fsPromises, 'stat').mockResolvedValue({
-      isDirectory: () => true,
-    } as any);
-    const loadDefaultConfigSpy = vi
-      .spyOn(defaultConfigModule, 'loadDefaultConfig')
-      .mockResolvedValue({
-        defaultConfig: {},
-        defaultConfigPath: undefined,
-      } as any);
-
-    await expect(doEval(cmdObj, defaultConfig, undefined, {})).rejects.toEqual(
-      expect.objectContaining({
-        name: 'EvalRunError',
-        message: expect.stringContaining('No configuration file found in /empty-a, /empty-b.'),
-      }),
-    );
-
-    expect(resolveConfigs).not.toHaveBeenCalled();
-    expect(evaluate).not.toHaveBeenCalled();
-
-    loggerWarnSpy.mockClear();
-    statSpy.mockRestore();
-    loadDefaultConfigSpy.mockRestore();
-  });
-
-  it('should throw without mutating process.exitCode for reusable callers', async () => {
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-
-    try {
-      await expect(
-        doEval(
-          { resume: true, retryErrors: true } as Parameters<typeof doEval>[0],
-          defaultConfig,
-          defaultConfigPath,
-          {},
-        ),
-      ).rejects.toEqual(
-        expect.objectContaining<EvalRunError>({
-          name: 'EvalRunError',
-          exitCode: 1,
-          message: 'Cannot use --resume and --retry-errors together. Please use one or the other.',
-        }),
-      );
-      expect(process.exitCode).toBeUndefined();
-    } finally {
-      process.exitCode = previousExitCode;
-    }
-  });
-
-  it('should preserve CLI exit-code behavior for recoverable eval failures', async () => {
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-
-    try {
-      const result = await doEval(
-        { resume: true, retryErrors: true } as Parameters<typeof doEval>[0],
-        defaultConfig,
-        defaultConfigPath,
-        { eventSource: 'cli' },
-      );
-
-      expect(result.persisted).toBe(false);
-      expect(process.exitCode).toBe(1);
-      // The user-facing message must still reach the CLI; verifying it here so a
-      // future refactor of `failEvalRun` can't silently drop the chalk-red log.
-      expect(loggerErrorSpy).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'Cannot use --resume and --retry-errors together. Please use one or the other.',
-        ),
-      );
-    } finally {
-      loggerErrorSpy.mockRestore();
-      process.exitCode = previousExitCode;
-    }
-  });
-
-  const resumeRetryValidationCases: Array<{
-    name: string;
-    cmdObj: Parameters<typeof doEval>[0];
-    message: string;
-    messageFragment: string;
-  }> = [
-    {
-      name: 'resume + --no-write',
-      cmdObj: { resume: 'latest', write: false } as Parameters<typeof doEval>[0],
-      message:
-        'Cannot use --resume with --no-write. Resume functionality requires database persistence.',
-      messageFragment: 'Cannot use --resume with --no-write',
-    },
-    {
-      name: 'retry-errors + --no-write',
-      cmdObj: { retryErrors: true, write: false },
-      message:
-        'Cannot use --retry-errors with --no-write. Retry functionality requires database persistence.',
-      messageFragment: 'Cannot use --retry-errors with --no-write',
-    },
-    {
-      name: 'resume + --tag',
-      cmdObj: { resume: 'latest', tags: { env: 'ci' } } as Parameters<typeof doEval>[0],
-      message: 'Cannot use --tag with --resume. Resumed evaluations keep their original tags.',
-      messageFragment: 'Cannot use --tag with --resume',
-    },
-    {
-      name: 'retry-errors + --tag',
-      cmdObj: { retryErrors: true, tags: { env: 'ci' } },
-      message:
-        'Cannot use --tag with --retry-errors. Retried evaluations keep their original tags.',
-      messageFragment: 'Cannot use --tag with --retry-errors',
-    },
-  ];
-
-  it.each(resumeRetryValidationCases)(
-    'throws EvalRunError for library callers: $name',
-    async ({ cmdObj, message }) => {
-      const previousExitCode = process.exitCode;
-      process.exitCode = undefined;
-
-      try {
-        await expect(doEval(cmdObj, defaultConfig, defaultConfigPath, {})).rejects.toEqual(
-          expect.objectContaining<EvalRunError>({ name: 'EvalRunError', exitCode: 1, message }),
-        );
-        expect(process.exitCode).toBeUndefined();
-      } finally {
-        process.exitCode = previousExitCode;
-      }
-    },
-  );
-
-  it.each(resumeRetryValidationCases)(
-    'logs to CLI and sets exitCode for: $name',
-    async ({ cmdObj, messageFragment }) => {
-      const previousExitCode = process.exitCode;
-      process.exitCode = undefined;
-      const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-
-      try {
-        const result = await doEval(cmdObj, defaultConfig, defaultConfigPath, {
-          eventSource: 'cli',
-        });
-
-        expect(result.persisted).toBe(false);
-        expect(process.exitCode).toBe(1);
-        expect(loggerErrorSpy).toHaveBeenCalledWith(expect.stringContaining(messageFragment));
-      } finally {
-        loggerErrorSpy.mockRestore();
-        process.exitCode = previousExitCode;
-      }
-    },
-  );
-
-  it('throws EvalRunError with all missing keys joined for library callers', async () => {
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-    vi.mocked(checkProviderApiKeys).mockReturnValueOnce(
-      new Map([
-        ['OPENAI_API_KEY', ['openai:gpt-4']],
-        ['ANTHROPIC_API_KEY', ['anthropic:claude']],
-      ]),
-    );
-
-    try {
-      await expect(doEval({}, defaultConfig, defaultConfigPath, {})).rejects.toEqual(
-        expect.objectContaining<EvalRunError>({
-          name: 'EvalRunError',
-          exitCode: 1,
-          message: expect.stringContaining(
-            'Missing required API keys: OPENAI_API_KEY (openai:gpt-4); ANTHROPIC_API_KEY (anthropic:claude)',
-          ),
-        }),
-      );
-      expect(process.exitCode).toBeUndefined();
-    } finally {
-      vi.mocked(checkProviderApiKeys).mockReturnValue(new Map());
-      process.exitCode = previousExitCode;
-    }
-  });
-
-  it('allows prompt-only Claude SDK credentials through CLI preflight', async () => {
-    const restoreEnv = mockProcessEnv({
-      ANTHROPIC_API_KEY: undefined,
-      CLAUDE_CODE_USE_VERTEX: undefined,
-      CLAUDE_CODE_USE_BEDROCK: undefined,
-    });
-    const actual =
-      await vi.importActual<typeof import('../../src/util/provider')>('../../src/util/provider');
-    vi.mocked(checkProviderApiKeys).mockReset().mockImplementation(actual.checkProviderApiKeys);
-    const provider = new ClaudeCodeSDKProvider();
-    const prompts = [{ raw: 'Hello', label: 'test', config: { apiKey: 'prompt-only-key' } }];
-    vi.mocked(resolveConfigs).mockResolvedValueOnce({
-      config: defaultConfig,
-      testSuite: { providers: [provider], prompts },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementationOnce(async (_suite, record) => record as Eval);
-    try {
-      await doEval({ write: false }, defaultConfig, defaultConfigPath, {});
-      expect(evaluate).toHaveBeenCalledWith(
-        expect.objectContaining({ providers: [provider], prompts }),
-        expect.anything(),
-        expect.anything(),
-      );
-    } finally {
-      restoreEnv();
-      vi.mocked(checkProviderApiKeys).mockReset().mockReturnValue(new Map());
-    }
-  });
-
-  it('logs per-key error lines for CLI callers when API keys are missing', async () => {
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-    vi.mocked(checkProviderApiKeys).mockReturnValueOnce(
-      new Map([['OPENAI_API_KEY', ['openai:gpt-4']]]),
-    );
-
-    try {
-      const result = await doEval({}, defaultConfig, defaultConfigPath, { eventSource: 'cli' });
-
-      expect(result.persisted).toBe(false);
-      expect(process.exitCode).toBe(1);
-      expect(checkProviderApiKeys).toHaveBeenCalledWith(expect.any(Array), {
-        useDescriptions: true,
-      });
-      // Ensures the per-key list, the empty-line spacers, and the --env-file
-      // hint all reach the user. A regression that strips any of these would
-      // have been silent before this test.
-      expect(loggerErrorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Missing OPENAI_API_KEY (openai:gpt-4)'),
-      );
-      expect(loggerErrorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('To fix, set the environment variable'),
-      );
-      expect(loggerErrorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('export OPENAI_API_KEY=your-api-key-here'),
-      );
-    } finally {
-      vi.mocked(checkProviderApiKeys).mockReturnValue(new Map());
-      loggerErrorSpy.mockRestore();
-      process.exitCode = previousExitCode;
-    }
-  });
-
-  it('should register SIGINT for CLI invocations writing to the database', async () => {
-    const processOnSpy = vi.spyOn(process, 'on');
-    const mockEvalRecord = new Eval(defaultConfig);
-    vi.mocked(evaluate).mockResolvedValueOnce(mockEvalRecord);
-
-    try {
-      await doEval({ write: true }, defaultConfig, defaultConfigPath, { eventSource: 'cli' });
-
-      const sigintCalls = processOnSpy.mock.calls.filter(([event]) => event === 'SIGINT');
-      expect(sigintCalls.length).toBeGreaterThan(0);
-    } finally {
-      processOnSpy.mockRestore();
-    }
-  });
-
-  it('should leave SIGINT ownership with reusable callers', async () => {
-    const processOnSpy = vi.spyOn(process, 'on');
-    const mockEvalRecord = new Eval(defaultConfig);
-    vi.mocked(evaluate).mockResolvedValueOnce(mockEvalRecord);
-
-    try {
-      await doEval({ write: true }, defaultConfig, defaultConfigPath, {});
-      const sigintCalls = processOnSpy.mock.calls.filter(([event]) => event === 'SIGINT');
-      expect(sigintCalls).toHaveLength(0);
-    } finally {
-      processOnSpy.mockRestore();
-    }
-  });
-
-  it('should pause CLI database evaluations on SIGINT and return the partial eval', async () => {
-    let sigintHandler: NodeJS.SignalsListener | undefined;
-    const processOnSpy = vi.spyOn(process, 'on').mockImplementation((event, listener) => {
-      if (event === 'SIGINT') {
-        sigintHandler = listener as NodeJS.SignalsListener;
-      }
-      return process;
-    });
-    const removeListenerSpy = vi.spyOn(process, 'removeListener').mockReturnValue(process);
-    vi.mocked(evaluate).mockImplementationOnce(async (_testSuite, evalRecord) => {
-      sigintHandler?.('SIGINT');
-      return evalRecord as Eval;
-    });
-
-    try {
-      const result = await doEval({ write: true }, defaultConfig, defaultConfigPath, {
-        eventSource: 'cli',
-      });
-
-      expect(result).toBeInstanceOf(Eval);
-      expect(result.persisted).toBe(true);
-      expect(removeListenerSpy).toHaveBeenCalledWith('SIGINT', expect.any(Function));
-    } finally {
-      processOnSpy.mockRestore();
-      removeListenerSpy.mockRestore();
-    }
-  });
-
-  it('should force exit if SIGINT pause shutdown times out', async () => {
-    vi.useFakeTimers();
-    let sigintHandler: NodeJS.SignalsListener | undefined;
-    const processOnSpy = vi.spyOn(process, 'on').mockImplementation((event, listener) => {
-      if (event === 'SIGINT') {
-        sigintHandler = listener as NodeJS.SignalsListener;
-      }
-      return process;
-    });
-    const removeListenerSpy = vi.spyOn(process, 'removeListener').mockReturnValue(process);
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    vi.mocked(evaluate).mockImplementationOnce(async (_testSuite, evalRecord) => {
-      sigintHandler?.('SIGINT');
-      await vi.advanceTimersByTimeAsync(10000);
-      return evalRecord as Eval;
-    });
-
-    try {
-      await doEval({ write: true }, defaultConfig, defaultConfigPath, { eventSource: 'cli' });
-
-      expect(exitSpy).toHaveBeenCalledWith(130);
-    } finally {
-      vi.useRealTimers();
-      processOnSpy.mockRestore();
-      removeListenerSpy.mockRestore();
-      exitSpy.mockRestore();
-    }
-  });
-
-  it('should force exit immediately on a second SIGINT', async () => {
-    let sigintHandler: NodeJS.SignalsListener | undefined;
-    const processOnSpy = vi.spyOn(process, 'on').mockImplementation((event, listener) => {
-      if (event === 'SIGINT') {
-        sigintHandler = listener as NodeJS.SignalsListener;
-      }
-      return process;
-    });
-    const removeListenerSpy = vi.spyOn(process, 'removeListener').mockReturnValue(process);
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    vi.mocked(evaluate).mockImplementationOnce(async (_testSuite, evalRecord) => {
-      sigintHandler?.('SIGINT');
-      sigintHandler?.('SIGINT');
-      return evalRecord as Eval;
-    });
-
-    try {
-      await doEval({ write: true }, defaultConfig, defaultConfigPath, { eventSource: 'cli' });
-
-      expect(exitSpy).toHaveBeenCalledWith(130);
-    } finally {
-      processOnSpy.mockRestore();
-      removeListenerSpy.mockRestore();
-      exitSpy.mockRestore();
-    }
-  });
-
-  it('preserves the just-completed Eval as cliFallback when watch mode cannot find configs', async () => {
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-    const mockEvalRecord = new Eval(defaultConfig);
-    vi.mocked(evaluate).mockResolvedValueOnce(mockEvalRecord);
-
-    try {
-      const result = await doEval(
-        { watch: true, config: undefined } as Parameters<typeof doEval>[0],
-        defaultConfig,
-        undefined,
-        { eventSource: 'cli' },
-      );
-
-      // CLI summary code reads the returned Eval — must be the real run result,
-      // not a freshly-constructed empty Eval. A regression that drops cliFallback
-      // would silently mis-report 0 tests / 0 successes for watch failures.
-      expect(result).toBe(mockEvalRecord);
-      expect(process.exitCode).toBe(1);
-    } finally {
-      process.exitCode = previousExitCode;
-    }
-  });
-
-  it('throws EvalRunError for library callers when watch mode cannot find configs', async () => {
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-    const mockEvalRecord = new Eval(defaultConfig);
-    vi.mocked(evaluate).mockResolvedValueOnce(mockEvalRecord);
-
-    try {
-      await expect(
-        doEval(
-          { watch: true, config: undefined } as Parameters<typeof doEval>[0],
-          defaultConfig,
-          undefined,
-          {},
-        ),
-      ).rejects.toEqual(
-        expect.objectContaining<EvalRunError>({
-          name: 'EvalRunError',
-          exitCode: 1,
-          message: expect.stringContaining('Could not locate config file(s) to watch'),
-        }),
-      );
-      expect(process.exitCode).toBeUndefined();
-    } finally {
-      process.exitCode = previousExitCode;
-    }
-  });
-
-  it('should watch config-adjacent prompt, provider, and var files in watch mode', async () => {
-    const config = {
-      prompts: ['file://prompts/main.txt', { id: 'file://prompts/object.txt' }],
-      providers: ['file://providers/provider.yaml'],
-      tests: ['file://vars/scenario.yaml', { vars: { body: 'file://vars/body.txt', inline: 'x' } }],
-    } as UnifiedConfig;
-    vi.mocked(resolveConfigs).mockResolvedValueOnce({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/suite'),
-    });
-    vi.mocked(evaluate).mockImplementationOnce(
-      async (_testSuite, evalRecord) => evalRecord as Eval,
-    );
-
-    await doEval(
-      { watch: true, config: ['/suite/promptfooconfig.yaml'], write: false },
-      config,
-      undefined,
-      {},
-    );
-
-    expect(chokidarMocks.watch).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        '/suite/promptfooconfig.yaml',
-        path.resolve('/suite', 'prompts/main.txt'),
-        path.resolve('/suite', 'prompts/object.txt'),
-        path.resolve('/suite', 'providers/provider.yaml'),
-        path.resolve('/suite', 'vars/scenario.yaml'),
-        path.resolve('/suite', 'vars/body.txt'),
-      ]),
-      { atomic: true, ignored: /^\./, persistent: true },
-    );
-
-    const loggerInfoSpy = vi.spyOn(logger, 'info').mockImplementation(() => logger);
-    chokidarMocks.handlers.get('ready')?.();
-    expect(loggerInfoSpy).toHaveBeenCalledWith(
-      'Watching for file changes on /suite/promptfooconfig.yaml ...',
-    );
-
-    const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-    chokidarMocks.handlers.get('error')?.(new Error('watch failed'));
-    expect(loggerErrorSpy).toHaveBeenCalledWith('Watcher error: Error: watch failed');
-
-    loggerInfoSpy.mockRestore();
-    loggerErrorSpy.mockRestore();
+  it('collects __proto__ as a literal tag name', () => {
+    const command = evalCommand(new Command(), base, undefined);
+    command.parseOptions(['--tag', 'suite=smoke', '--tag', '__proto__=literal']);
+    const { tag } = command.opts();
+    expect(Object.getOwnPropertyDescriptor(tag, '__proto__')?.value).toBe('literal');
+    expect(Object.getPrototypeOf(tag)).toBe(Object.prototype);
   });
 
   it.each([
-    { flags: { vars: 'cases.csv' }, basePath: undefined, expected: '/suite/cases.csv' },
-    { flags: { vars: 'cases.csv' }, basePath: '/assets', expected: '/assets/cases.csv' },
-    { flags: { tests: 'cases.csv' }, basePath: undefined, expected: '/working/cases.csv' },
-    {
-      flags: { tests: 'cases.csv', vars: 'ignored.csv' },
-      basePath: undefined,
-      expected: '/working/cases.csv',
-    },
+    ['--var', 'invalid'],
+    ['--tag', 'invalid'],
+    ['--tag', ' = '],
+    ['--tag', '=value'],
+    ['--tag', ' =value'],
+    ['--tag', ' key=value'],
+    ['--tag', 'key =value'],
+    ['--tag', 'key\t=value'],
+  ])('rejects %s with malformed key %j before running', async (flag, value) => {
+    await expect(parse(flag, value)).rejects.toMatchObject({
+      code: 'commander.invalidArgument',
+      message: expect.stringContaining(flag + ' must be specified in key=value format'),
+    });
+  });
+
+  it('passes whitespace, newlines and extra separators from --var to the prompt', async () => {
+    const config = file('vars.yaml', { ...base, prompts: ['[{{a}}][{{b}}][{{c}}]'] });
+    const record = await runConfig(config, '--var', 'a=', '--var', 'b= ', '--var', 'c=a=b=c\nend ');
+    expect(await record.getResults()).toMatchObject([
+      { response: { output: '[][ ][a=b=c\nend ]' } },
+    ]);
+  });
+
+  it('loads and runs only the providers whose ID or label matches the filter', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ answer: 'remote' }),
+    );
+    const providers: UnifiedConfig['providers'] = [
+      async () => ({ output: 'function' }),
+      Object.assign(async () => ({ output: 'named' }), { label: 'Local' }),
+      { echo: { label: 'model:2' } },
+      { id: 'echo', label: 'Model:3' },
+      {
+        id: 'https',
+        label: 'direct-haiku-4.5',
+        config: {
+          url: 'https://example.invalid',
+          body: { q: '{{prompt}}' },
+          transformResponse: 'json.answer',
+        },
+      },
+      { id: 'invalid:do-not-load' },
+    ];
+    const filterProviders = '^(custom-function-0|Local|model:[23]|direct-haiku-4[.]5)$';
+    const result = await run({ filterProviders }, { providers });
+    expect(
+      Object.fromEntries(
+        result.results.map(({ provider, response }) => [
+          provider.label || provider.id,
+          response?.output,
+        ]),
+      ),
+    ).toEqual({
+      'custom-function-0': 'function',
+      Local: 'named',
+      'model:2': 'hello',
+      'direct-haiku-4.5': 'remote',
+    });
+  });
+
+  it.each([
+    { config: {}, args: [], enabled: true },
+    { config: { evaluateOptions: { cache: false } }, args: [], enabled: false },
+    { config: { commandLineOptions: { cache: false } }, args: [], enabled: false },
+    { config: { evaluateOptions: { cache: true } }, args: ['--no-cache'], enabled: false },
   ])(
-    'watches the released CLI test-file base: $flags, $basePath',
-    async ({ flags, basePath, expected }) => {
-      const config = { prompts: [], providers: [], tests: [], basePath } as UnifiedConfig;
-      vi.mocked(resolveConfigs).mockResolvedValueOnce({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve(basePath ?? '/suite'),
-      });
-      vi.mocked(evaluate).mockImplementationOnce(
-        async (_testSuite, evalRecord) => evalRecord as Eval,
-      );
-      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(path.resolve('/working'));
-      try {
-        await doEval(
-          { watch: true, config: ['/suite/promptfooconfig.yaml'], write: false, ...flags },
-          config,
-          undefined,
-          {},
-        );
-        expect(chokidarMocks.watch).toHaveBeenCalledWith(
-          expect.arrayContaining([path.resolve(expected)]),
-          { atomic: true, ignored: /^\./, persistent: true },
-        );
-      } finally {
-        cwd.mockRestore();
-      }
+    'applies the cache setting from -c $config and explicit flags $args',
+    async ({ config, args, enabled }) => {
+      vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => ({
+        output: String(isCacheEnabled()),
+      }));
+      const record = await runConfig(file('config.yaml', { ...base, ...config }), ...args);
+      expect(record.runtimeOptions?.cache).toBe(enabled);
+      expect(await record.getResults()).toMatchObject([{ response: { output: String(enabled) } }]);
+      expect(isCacheEnabled()).toBe(enabled);
     },
   );
 
-  it('should resume an existing eval with persisted prompts', async () => {
-    const authored = { id: 'authored-prompt', raw: 'current prompt', label: 'Saved' };
-    const resumeEval = new Eval({ prompts: [authored] } as UnifiedConfig);
-    resumeEval.prompts = [
-      { raw: 'saved prompt', label: 'Saved', config: { temperature: 0 } },
-    ] as any;
-    resumeEval.runtimeOptions = {
-      repeat: 2,
-      cache: false,
+  it.each([
+    [undefined, 4],
+    [3, 3],
+  ] as const)('defaults concurrency for caller option %s', async (maxConcurrency, expected) => {
+    const result = await run({}, {}, { maxConcurrency });
+    expect(result.runtimeOptions?.maxConcurrency).toBe(expected);
+  });
+
+  it('enforces --safe-mode for inline JavaScript assertions', async () => {
+    const config = file('config.yaml', {
+      ...base,
+      tests: [{ assert: [{ type: 'javascript', value: 'true' }] }],
+    });
+    const record = await runConfig(config, '--safe-mode');
+    expect(await record.getResults()).toMatchObject([
+      { success: false, error: expect.stringContaining('safe mode') },
+    ]);
+  });
+
+  it('keeps the resolved author and runtime tags on no-write evaluations', async () => {
+    vi.stubEnv('CI', 'true');
+    vi.stubEnv('PROMPTFOO_AUTHOR', 'ci-placeholder@promptfoo.dev');
+    const result = await run({ write: false, tags: { source: 'ci' } });
+    expect(result.author).toBe('ci-placeholder@promptfoo.dev');
+    expect(result.config.tags).toEqual({ source: 'ci' });
+  });
+
+  it('merges CLI vars and overrides the grader without dropping external defaults', async () => {
+    file('defaults.yaml', {
+      vars: { first: 'kept', last: 'old' },
+      options: {
+        provider: 'old-grader',
+        rubricPrompt: '{"pass":false,"score":0.42,"reason":"graded {{output}}"}',
+      },
+      assert: [{ type: 'llm-rubric', value: 'Review the answer' }],
+    });
+    const config = file('config.yaml', {
+      ...base,
+      prompts: ['{{first}} {{last}}'],
+      defaultTest: 'file://defaults.yaml',
+    });
+    const record = await runConfig(config, '--grader', 'echo', '--var', 'last=new');
+    expect(record.config.defaultTest).toMatchObject({ options: { provider: 'echo' } });
+    expect(await record.getResults()).toMatchObject([
+      {
+        response: { output: 'kept new' },
+        success: false,
+        score: 0.42,
+        gradingResult: { reason: 'graded kept new' },
+        testCase: {
+          options: { provider: { id: 'echo' } },
+          assert: [{ type: 'llm-rubric', value: 'Review the answer' }],
+        },
+      },
+    ]);
+  });
+
+  it.each([
+    { configured: undefined, flag: undefined, rendered: 'abcdefghij' },
+    { configured: 7, flag: undefined, rendered: 'abcd...' },
+    { configured: 7, flag: 5, rendered: 'ab...' },
+  ])(
+    'truncates table cells with config $configured and CLI override $flag',
+    async ({ configured, flag, rendered }) => {
+      const info = vi.spyOn(logger, 'info');
+      await run(
+        { table: true, tableCellMaxLength: flag },
+        {
+          prompts: ['abcdefghij'],
+          commandLineOptions: { tableCellMaxLength: configured },
+        },
+      );
+      expect(info).toHaveBeenCalledWith(expect.stringContaining(rendered));
+    },
+  );
+
+  it.each([false, true])(
+    'finalizes max-score rows in JSONL with persistence failure=%s',
+    async (fails) => {
+      if (fails) {
+        vi.spyOn(Eval.prototype, 'addResult').mockRejectedValue(new Error('disk full'));
+      }
+      const jsonl = path.join(directory, 'output.jsonl');
+      const json = path.join(directory, 'output.json');
+      const result = await run(
+        { write: true, output: [jsonl, json] },
+        {
+          prompts: ['hello A', 'hello B'],
+          tests: [{ assert: [{ type: 'contains', value: 'hello' }, { type: 'max-score' }] }],
+        },
+      );
+      expect(result.resultPersistenceFailed).toBe(fails);
+      const rows = readFileSync(jsonl, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      const expected = [
+        { promptIdx: 0, success: true },
+        { promptIdx: 1, success: false },
+      ];
+      expect(rows.sort((a, b) => a.promptIdx - b.promptIdx)).toMatchObject(expected);
+      expect(readJson(json).evalId).toBe(result.id);
+    },
+  );
+});
+
+describe('cloud config sources', () => {
+  const uuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const http = mockHttp('PROMPTFOO_API_KEY');
+  const host = 'https://reports.example/prefix';
+  const target = '12345678-1234-4234-8234-123456789abc';
+  const grader = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const api = host + '/api/v1/';
+  const permissions = api + 'permissions/check';
+  const targetUrl = 'https://target.example/chat/completions';
+  const provider = (apiBaseUrl: string) => ({
+    id: 'openai:gpt-4.1-mini',
+    config: { apiBaseUrl, apiKey: 'fixture' },
+  });
+  const targetProvider = provider('https://target.example');
+  const dispatch = () => http.mock.calls.find(([req]) => req.url === targetUrl)?.[0];
+  beforeEach(() => {
+    vi.stubEnv('PROMPTFOO_API_KEY', 'cloud-token');
+    vi.stubEnv('PROMPTFOO_CLOUD_API_URL', host);
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    __clearFeatureCache();
+  });
+  afterEach(__clearFeatureCache);
+
+  it('uses the legacy UUID config and saved grader instead of the local default', async () => {
+    const grade = { pass: true, score: 0.625, reason: 'saved grader' };
+    const saved = {
+      providerIds: [target],
+      prompts: [{ id: 'prompt-1', content: 'Hello {{name}}' }],
+      testCases: [{ vars: { name: 'World' } }],
+      delay: 250,
       maxConcurrency: 2,
-      delay: 0,
-      providerFilter: 'selected-target',
+      verbose: true,
+      defaultTest: {
+        options: { provider: 'promptfoo://provider/' + grader },
+        assert: [{ type: 'llm-rubric', value: 'Greets the user' }],
+      },
     };
-    const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValueOnce(resumeEval);
-    vi.mocked(resolveConfigs).mockResolvedValueOnce({
-      config: {} as UnifiedConfig,
-      testSuite: {
-        prompts: [authored],
-        providers: [
-          {
-            id: () => 'echo',
-            label: 'selected-target',
-            callApi: vi.fn(),
-          } as ApiProvider,
-        ],
+    const routes: Record<string, unknown> = {
+      [api + 'eval/configs/' + uuid]: {
+        config: { id: 'config-id', name: 'My Cloud Eval Config', config: saved },
       },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementationOnce(async (testSuite, evalRecord, options) => {
-      expect(testSuite.prompts).toEqual([authored]);
-      expect(options).toEqual(
-        expect.objectContaining({ repeat: 2, cache: false, restorePromptColumns: true }),
-      );
-      return evalRecord as Eval;
-    });
-
-    try {
-      const result = await doEval(
-        { resume: 'eval-123' } as Parameters<typeof doEval>[0],
-        defaultConfig,
-        defaultConfigPath,
-        {},
-      );
-
-      expect(result).toBe(resumeEval);
-      expect(findByIdSpy).toHaveBeenCalledWith('eval-123');
-      expect(resolveConfigs).toHaveBeenCalledWith(
-        { filterProviders: 'selected-target' },
-        resumeEval.config,
-      );
-    } finally {
-      findByIdSpy.mockRestore();
-    }
-  });
-
-  describe('resumed cache-hit accounting', () => {
-    let record: Eval;
-
-    beforeEach(() => {
-      record = new Eval(defaultConfig);
-      vi.spyOn(Eval, 'findById').mockResolvedValue(record);
-      // Summary reconstruction also reads result batches; isolate the pre-resume scan.
-      vi.spyOn(record, 'getRepeatStability').mockResolvedValue(undefined);
-      vi.mocked(evaluate).mockReset();
-      vi.mocked(evaluate).mockImplementation(async (_suite, evalRecord) => evalRecord as Eval);
-    });
-
-    afterEach(() => {
-      vi.mocked(Eval.findById).mockRestore();
-      vi.mocked(evaluate).mockReset();
-    });
-
-    it('recovers only missing target cache counts across batches before resuming', async () => {
-      record.prompts = [undefined, undefined, 0, 5, undefined].map((count, index) => ({
-        raw: `prompt ${index}`,
-        label: `prompt ${index}`,
-        provider: 'echo',
-        metrics: {
-          ...createDefaultPromptMetrics(),
-          testCacheHitCount: count,
-          score: 7,
-          totalLatencyMs: 123,
-          cost: 0.5,
-          namedScores: { quality: 0.75 },
-        },
-      }));
-      record.prompts.push({ raw: 'empty prompt', label: 'Empty', provider: 'echo' });
-      const expected = structuredClone(record.prompts);
-      for (const [index, count] of [2, 1, 0, 5, 0].entries()) {
-        expected[index].metrics!.testCacheHitCount = count;
-      }
-      const fetch = vi.spyOn(record, 'fetchResultsBatched').mockImplementation(async function* () {
-        yield [
-          { promptIdx: 0, response: { cached: true } },
-          { promptIdx: 1, response: { cached: false, tokenUsage: { cached: 99 } } },
-          { promptIdx: 2, response: { cached: true } },
-          { promptIdx: 3, response: { cached: true } },
-          {
-            promptIdx: 4,
-            response: { cached: false },
-            gradingResult: { tokensUsed: { cached: 22 } },
-          },
-        ] as EvalResult[];
-        yield [
-          { promptIdx: 0, response: { cached: true } },
-          { promptIdx: 1, response: { cached: true }, success: false, failureReason: 2 },
-          { promptIdx: 4 },
-          { promptIdx: 5, response: { cached: true } },
-        ] as EvalResult[];
-      });
-      vi.mocked(evaluate).mockImplementationOnce(async (_suite, evalRecord) => {
-        expect(record.prompts).toEqual(expected);
-        expect(fetch).toHaveBeenCalledTimes(1);
-        return evalRecord as Eval;
-      });
-
-      await doEval(
-        { resume: 'eval-123' } as Parameters<typeof doEval>[0],
-        defaultConfig,
-        defaultConfigPath,
-        {},
-      );
-
-      expect(evaluate).toHaveBeenCalledTimes(1);
-      expect(recalculatePromptMetrics).not.toHaveBeenCalled();
-      expect(record.prompts).toEqual(expected);
-    });
-
-    it.each([
-      { format: 'modern counters', oldResults: false, counts: [0, 3] },
-      { format: 'legacy results format', oldResults: true, counts: [undefined] },
-    ])('does not scan completed rows with $format', async ({ oldResults, counts }) => {
-      record.prompts = counts.map((count) => ({
-        raw: 'saved prompt',
-        label: 'Saved',
-        provider: 'echo',
-        metrics: { ...createDefaultPromptMetrics(), testCacheHitCount: count },
-      }));
-      vi.spyOn(record, 'useOldResults').mockReturnValue(oldResults);
-      const fetch = vi.spyOn(record, 'fetchResultsBatched');
-
-      await doEval(
-        { resume: 'eval-123' } as Parameters<typeof doEval>[0],
-        defaultConfig,
-        defaultConfigPath,
-        {},
-      );
-
-      expect(evaluate).toHaveBeenCalledTimes(1);
-      expect(fetch).not.toHaveBeenCalled();
-      expect(record.prompts.map((prompt) => prompt.metrics?.testCacheHitCount)).toEqual(counts);
-    });
-
-    it('leaves every saved metric unchanged if reading a later batch fails', async () => {
-      record.prompts = [undefined, undefined, 3].map((count) => ({
-        raw: 'saved prompt',
-        label: 'Saved',
-        provider: 'echo',
-        metrics: { ...createDefaultPromptMetrics(), testCacheHitCount: count, score: 7 },
-      }));
-      const before = structuredClone(record.prompts);
-      vi.spyOn(record, 'fetchResultsBatched').mockImplementation(async function* () {
-        yield [{ promptIdx: 0, response: { cached: true } }] as EvalResult[];
-        throw new Error('Saved results unavailable');
-      });
-
-      await expect(
-        doEval(
-          { resume: 'eval-123' } as Parameters<typeof doEval>[0],
-          defaultConfig,
-          defaultConfigPath,
-          {},
-        ),
-      ).rejects.toThrow('Saved results unavailable');
-
-      expect(evaluate).not.toHaveBeenCalled();
-      expect(record.prompts).toEqual(before);
-    });
-  });
-
-  it('should retry error results from the latest eval and clean up after success', async () => {
-    const authored = { raw: 'retry prompt', label: 'Retry', config: { temperature: 1 } };
-    const latestEval = new Eval({ prompts: [authored] } as UnifiedConfig);
-    latestEval.prompts = [{ raw: 'retry prompt', label: 'Retry', config: {} }] as any;
-    latestEval.runtimeOptions = { providerFilter: 'selected-target' };
-    const latestSpy = vi.spyOn(Eval, 'latest').mockResolvedValueOnce(latestEval);
-    vi.mocked(getErrorResultIds).mockResolvedValueOnce(['result-1', 'result-2']);
-    vi.mocked(resolveConfigs).mockResolvedValueOnce({
-      config: {} as UnifiedConfig,
-      testSuite: {
-        prompts: [authored],
-        providers: [
-          {
-            id: () => 'echo',
-            label: 'selected-target',
-            callApi: vi.fn(),
-          } as ApiProvider,
-        ],
-      },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementationOnce(async (testSuite, evalRecord, options) => {
-      expect(testSuite.prompts).toEqual([authored]);
-      expect(options.restorePromptColumns).toBe(true);
-      return evalRecord as Eval;
-    });
-
-    try {
-      const result = await doEval({ retryErrors: true }, defaultConfig, defaultConfigPath, {});
-
-      expect(result).toBe(latestEval);
-      expect(latestSpy).toHaveBeenCalledTimes(1);
-      expect(resolveConfigs).toHaveBeenCalledWith(
-        { filterProviders: 'selected-target' },
-        latestEval.config,
-      );
-      expect(deleteErrorResults).toHaveBeenCalledWith(['result-1', 'result-2']);
-      expect(recalculatePromptMetrics).toHaveBeenCalledWith(latestEval);
-    } finally {
-      latestSpy.mockRestore();
-    }
-  });
-
-  it.each(
-    (
-      [
-        {
-          name: 'an unchanged prompt',
-          authored: [{ id: 'authored', raw: 'hello', label: 'shared' }],
-        },
-        {
-          name: 'repeated same-label slots with distinct settings',
-          authored: [
-            { raw: 'same', label: 'shared', config: { public: { setting: 1 } } },
-            { raw: 'same', label: 'shared', config: { public: { setting: 2 } } },
-          ],
-        },
-        {
-          name: 'accepted generated suggestions without regenerating them',
-          authored: [{ raw: 'authored', label: 'authored' }],
-          saved: [
-            { raw: 'authored', label: 'authored' },
-            { raw: 'accepted variation', label: 'accepted variation' },
-          ],
-          generateSuggestions: true,
-        },
-        {
-          name: 'edited text-file contents and content-derived labels',
-          authored: [{ raw: 'edited', label: 'prompts.txt: edited', config: { prefix: 'new' } }],
-          saved: [{ raw: 'saved', label: 'prompts.txt: saved', config: { prefix: 'old' } }],
-        },
-        {
-          name: 'file labels relative to a different working directory',
-          authored: [{ raw: 'same text', label: '../suite/prompts.txt: same text' }],
-          saved: [{ raw: 'same text', label: 'prompts.txt: same text' }],
-        },
-        {
-          name: 'one ID-filtered occurrence among otherwise identical prompts',
-          authored: [
-            { id: 'included', raw: 'same', label: 'shared' },
-            { id: 'excluded', raw: 'same', label: 'shared' },
-          ],
-          saved: [{ id: 'included', raw: 'same', label: 'shared' }],
-        },
-        {
-          name: 'only the saved text when a configured callable was excluded',
-          authored: [
-            { id: 'included', raw: 'hello', label: 'text', config: { public: true } },
-            { raw: 'live source', label: 'live', function: async () => 'unused output' },
-          ],
-          saved: [{ raw: 'hello', label: 'text', config: { public: true } }],
-        },
-        {
-          name: 'saved text settings when a configured callable was excluded',
-          authored: [
-            { raw: 'hello', label: 'text', config: { prefix: 'new' } },
-            { raw: 'live source', label: 'live', function: async () => 'unused output' },
-          ],
-          saved: [{ raw: 'hello', label: 'text', config: { prefix: 'saved' } }],
-        },
-        {
-          name: 'text with a cwd-dependent label when a configured callable was excluded',
-          authored: [
-            { raw: 'hello', label: '../suite/prompt.txt: hello' },
-            { raw: 'live source', label: '../suite/prompt.js', function: async () => 'unused' },
-          ],
-          saved: [{ raw: 'hello', label: 'prompt.txt: hello' }],
-        },
-        {
-          name: 'unchanged live prompt functions through the exact-layout fallback',
-          authored: [{ raw: 'live source', label: 'live', function: async () => 'live output' }],
-          expectedOutputs: ['live output'],
-        },
-        {
-          name: 'unchanged duplicate provider identities through the exact-layout fallback',
-          authored: [{ raw: 'hello', label: 'shared' }],
-          duplicateProviders: true,
-        },
-      ] as Array<{
-        name: string;
-        authored: Prompt[];
-        saved?: Prompt[];
-        generateSuggestions?: boolean;
-        expectedOutputs?: string[];
-        duplicateProviders?: boolean;
-      }>
-    ).flatMap((scenario) =>
-      (['resume', 'retry-errors'] as const).map((mode) => ({ ...scenario, mode })),
-    ),
-  )('replays saved columns through the real evaluator: $mode, $name', async (scenario) => {
-    const { authored, mode } = scenario;
-    const saved = (scenario.saved ?? authored).map(({ function: _function, ...prompt }) => prompt);
-    const labels = scenario.duplicateProviders ? ['same', 'same'] : ['first', 'second'];
-    const providers = labels.map((label) => ({
-      id: () => 'echo',
-      label,
-      callApi: vi.fn(async (prompt: string) => ({ output: prompt })),
-    }));
-    const tests = [{}];
-    const record = new Eval({
-      prompts: authored,
-      providers: providers.map((provider) => ({ id: 'echo', label: provider.label })),
-      tests,
-      evaluateOptions: { generateSuggestions: scenario.generateSuggestions },
-    });
-    record.prompts = providers.flatMap((provider) =>
-      saved.map((prompt) => ({
-        ...prompt,
-        id: generateIdFromPrompt(prompt),
-        provider: provider.label,
-      })),
+      [api + 'providers/' + target]: { config: targetProvider },
+      [api + 'providers/' + grader]: { config: provider('https://grader.example') },
+      [permissions]: { errors: [] },
+      [targetUrl]: createChatCompletion('Reply'),
+      'https://grader.example/chat/completions': createChatCompletion(JSON.stringify(grade)),
+    };
+    http.mockImplementation(async ({ url }) =>
+      url in routes ? Response.json(routes[url]) : new Response(null, { status: 404 }),
     );
-    const savedColumns = structuredClone(record.prompts);
-    record.runtimeOptions = { cache: false };
-    const findById = vi.spyOn(Eval, 'findById').mockResolvedValueOnce(record);
-    const latest = vi.spyOn(Eval, 'latest').mockResolvedValueOnce(record);
-    vi.mocked(withCacheEnabled).mockImplementation((_enabled, callback) => callback());
-    vi.mocked(withCacheNamespace).mockImplementation((_namespace, callback) => callback());
-    if (mode === 'retry-errors') {
-      vi.mocked(getErrorResultIds).mockResolvedValueOnce(['mocked-retry-row']);
-    }
-    vi.mocked(resolveConfigs).mockResolvedValueOnce({
-      config: record.config as UnifiedConfig,
-      testSuite: { providers, prompts: authored, tests },
-      basePath: path.resolve('/'),
+    const local = file('promptfooconfig.yaml', base);
+    const record = await doEval({ config: [uuid], share: false, cache: false }, base, local, {});
+    expect(record.runtimeOptions).toMatchObject({ delay: 250, maxConcurrency: 1 });
+    expect(record.config).toMatchObject({
+      description: 'My Cloud Eval Config',
+      providers: ['promptfoo://provider/' + target],
+      prompts: [{ id: 'prompt-1', label: 'Hello {{name}}', raw: 'Hello {{name}}' }],
+      tests: saved.testCases,
+      metadata: { configId: 'config-id' },
     });
-    const actual =
-      await vi.importActual<typeof import('../../src/evaluator')>('../../src/evaluator');
-    const { TokenUsageTracker: ActualTracker } = await vi.importActual<
-      typeof import('../../src/util/tokenUsage')
-    >('../../src/util/tokenUsage');
-    const tracker = vi
-      .spyOn(TokenUsageTracker, 'getInstance')
-      .mockReturnValue(ActualTracker.getInstance());
-    vi.mocked(evaluate).mockImplementationOnce(async (suite, evalRecord, options) => {
-      // Run the actual command-prepared suite through the evaluator with an in-memory
-      // store. The outer command retains its existing mocked persistence/cleanup.
-      const memory: InMemoryEvaluation = {
-        id: record.id,
-        config: record.config,
-        persisted: true,
-        prompts: structuredClone(record.prompts),
-        results: [],
-        vars: [],
-        resultPersistenceFailed: false,
-        finalResults: [],
-        failedResults: [],
-      };
-      await actual.evaluate(suite, memory, options, {
-        createEvaluationStore: () => new InMemoryEvaluationStore(memory),
-        createResultWriters: () => [],
-      });
-      expect(options.restorePromptColumns).toBe(true);
-      expect(memory.prompts).toMatchObject(savedColumns);
-      expect(memory.results.map((result) => result.promptIdx).sort()).toEqual(
-        Array.from({ length: savedColumns.length }, (_, index) => index),
-      );
-      expect(memory.results.every((result) => result.success)).toBe(true);
-      expect(generatePrompts).not.toHaveBeenCalled();
-      record.prompts = memory.prompts;
-      return evalRecord as Eval;
-    });
-    try {
-      await expect(
-        doEval(
-          {
-            ...(mode === 'resume' ? { resume: record.id } : { retryErrors: true }),
-            share: false,
-            table: false,
-            progressBar: false,
-          },
-          {},
-          undefined,
-          { cache: false, eventSource: 'mcp' },
-        ),
-      ).resolves.toBe(record);
-      expect(evaluate).toHaveBeenCalledOnce();
-      for (const provider of providers) {
-        expect(provider.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(
-          scenario.expectedOutputs ?? saved.map((prompt) => prompt.raw),
-        );
-      }
-    } finally {
-      findById.mockRestore();
-      latest.mockRestore();
-      tracker.mockRestore();
-      vi.mocked(withCacheEnabled).mockReset();
-      vi.mocked(withCacheNamespace).mockReset();
-      vi.mocked(evaluate).mockReset();
-    }
+    expect(await dispatch()?.json()).toMatchObject({ messages: [{ content: 'Hello World' }] });
+    expect(record.results).toMatchObject([
+      { response: { output: 'Reply' }, gradingResult: { componentResults: [grade] } },
+    ]);
   });
 
-  it('should return the latest eval when retry-errors finds no error results', async () => {
-    const latestEval = new Eval({ prompts: [] } as UnifiedConfig);
-    const latestSpy = vi.spyOn(Eval, 'latest').mockResolvedValueOnce(latestEval);
-    vi.mocked(getErrorResultIds).mockResolvedValueOnce([]);
-
-    try {
-      const result = await doEval({ retryErrors: true }, defaultConfig, defaultConfigPath, {});
-
-      expect(result).toBe(latestEval);
-      expect(evaluate).not.toHaveBeenCalled();
-    } finally {
-      latestSpy.mockRestore();
-    }
-  });
-
-  it('should preserve error results when the stored provider filter matches no providers', async () => {
-    const latestEval = new Eval({ prompts: [] } as UnifiedConfig);
-    latestEval.runtimeOptions = { providerFilter: 'selected-target' };
-    const latestSpy = vi.spyOn(Eval, 'latest').mockResolvedValueOnce(latestEval);
-    vi.mocked(getErrorResultIds).mockResolvedValueOnce(['result-1']);
-    vi.mocked(resolveConfigs).mockResolvedValueOnce({
-      config: {} as UnifiedConfig,
-      testSuite: { prompts: [], providers: [] },
-      basePath: path.resolve('/'),
-    });
-
-    try {
-      await expect(
-        doEval({ retryErrors: true }, defaultConfig, defaultConfigPath, {}),
-      ).rejects.toThrow(
-        `Stored provider filter "selected-target" matched no providers while retrying errors for evaluation ${latestEval.id}`,
-      );
-
-      expect(evaluate).not.toHaveBeenCalled();
-      expect(deleteErrorResults).not.toHaveBeenCalled();
-      expect(recalculatePromptMetrics).not.toHaveBeenCalled();
-      expect(cliState.resume).toBe(false);
-      expect(cliState.retryMode).toBe(false);
-      expect(cliState._retryErrorResultIds).toBeUndefined();
-    } finally {
-      latestSpy.mockRestore();
-    }
-  });
-
-  it('should clear retry state when a stored provider filter cannot be resolved', async () => {
-    const latestEval = new Eval({ prompts: [] } as UnifiedConfig);
-    latestEval.runtimeOptions = { providerFilter: '[' };
-    const latestSpy = vi.spyOn(Eval, 'latest').mockResolvedValueOnce(latestEval);
-    vi.mocked(getErrorResultIds).mockResolvedValueOnce(['result-1']);
-
-    try {
-      await expect(
-        doEval({ retryErrors: true }, defaultConfig, defaultConfigPath, {}),
-      ).rejects.toThrow(
-        `Could not apply stored provider filter "[" while retrying errors for evaluation ${latestEval.id}: Invalid regular expression`,
-      );
-
-      // The pattern is validated before any config resolution happens.
-      expect(resolveConfigs).not.toHaveBeenCalled();
-      expect(evaluate).not.toHaveBeenCalled();
-      expect(deleteErrorResults).not.toHaveBeenCalled();
-      expect(cliState.resume).toBe(false);
-      expect(cliState.retryMode).toBe(false);
-      expect(cliState._retryErrorResultIds).toBeUndefined();
-    } finally {
-      latestSpy.mockRestore();
-    }
-  });
-
-  it('should fail closed when resuming and the stored provider filter matches no providers', async () => {
-    const resumeEval = new Eval({ prompts: [] } as UnifiedConfig);
-    resumeEval.runtimeOptions = { providerFilter: 'selected-target' };
-    const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValueOnce(resumeEval);
-    vi.mocked(resolveConfigs).mockResolvedValueOnce({
-      config: {} as UnifiedConfig,
-      testSuite: { prompts: [], providers: [] },
-      basePath: path.resolve('/'),
-    });
-
-    try {
-      await expect(
-        doEval(
-          { resume: 'eval-123' } as Parameters<typeof doEval>[0],
-          defaultConfig,
-          defaultConfigPath,
-          {},
-        ),
-      ).rejects.toThrow(
-        `Stored provider filter "selected-target" matched no providers while resuming evaluation ${resumeEval.id}`,
-      );
-
-      expect(evaluate).not.toHaveBeenCalled();
-      expect(cliState.resume).toBe(false);
-      expect(cliState.retryMode).toBe(false);
-    } finally {
-      findByIdSpy.mockRestore();
-    }
-  });
-
-  it('should fail closed when resuming and the stored provider filter is an invalid regex', async () => {
-    const resumeEval = new Eval({ prompts: [] } as UnifiedConfig);
-    resumeEval.runtimeOptions = { providerFilter: '[' };
-    const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValueOnce(resumeEval);
-
-    try {
-      await expect(
-        doEval(
-          { resume: 'eval-123' } as Parameters<typeof doEval>[0],
-          defaultConfig,
-          defaultConfigPath,
-          {},
-        ),
-      ).rejects.toThrow(
-        `Could not apply stored provider filter "[" while resuming evaluation ${resumeEval.id}: Invalid regular expression`,
-      );
-
-      expect(resolveConfigs).not.toHaveBeenCalled();
-      expect(evaluate).not.toHaveBeenCalled();
-      expect(cliState.resume).toBe(false);
-    } finally {
-      findByIdSpy.mockRestore();
-    }
-  });
-
-  it('should fail closed when a persisted provider filter is not a string', async () => {
-    const resumeEval = new Eval({ prompts: [] } as UnifiedConfig);
-    resumeEval.runtimeOptions = { providerFilter: ['selected-target'] as unknown as string };
-    const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValueOnce(resumeEval);
-
-    try {
-      await expect(
-        doEval(
-          { resume: 'eval-123' } as Parameters<typeof doEval>[0],
-          defaultConfig,
-          defaultConfigPath,
-          {},
-        ),
-      ).rejects.toThrow('Stored provider filter is invalid');
-
-      expect(resolveConfigs).not.toHaveBeenCalled();
-      expect(evaluate).not.toHaveBeenCalled();
-      expect(cliState.resume).toBe(false);
-    } finally {
-      findByIdSpy.mockRestore();
-    }
-  });
-
-  it('should warn when CLI provider filters are passed alongside --resume', async () => {
-    const resumeEval = new Eval({ prompts: [] } as UnifiedConfig);
-    resumeEval.runtimeOptions = { providerFilter: 'selected-target' };
-    const findByIdSpy = vi.spyOn(Eval, 'findById').mockResolvedValueOnce(resumeEval);
-    // Spy without replacing the implementation or restoring: another describe block in
-    // this file holds a module-level spy on logger.warn, and mockRestore() here would
-    // tear that spy down under random test ordering.
-    const warnSpy = vi.spyOn(logger, 'warn');
-    vi.mocked(resolveConfigs).mockResolvedValueOnce({
-      config: {} as UnifiedConfig,
-      testSuite: {
-        prompts: [],
-        providers: [
-          {
-            id: () => 'echo',
-            label: 'selected-target',
-            callApi: vi.fn(),
-          } as ApiProvider,
-        ],
-      },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(evaluate).mockImplementationOnce(async (_testSuite, evalRecord) => {
-      return evalRecord as Eval;
-    });
-
-    try {
-      await doEval(
-        { resume: 'eval-123', filterProviders: 'other-target' } as Parameters<typeof doEval>[0],
-        defaultConfig,
-        defaultConfigPath,
-        {},
-      );
-
-      expect(warnSpy).toHaveBeenCalledWith(
-        `Ignoring --filter-providers/--filter-targets "other-target": resuming evaluation ${resumeEval.id} with stored provider filter "selected-target" to preserve test indices.`,
-      );
-      // The stored filter, not the CLI value, drives config resolution.
-      expect(resolveConfigs).toHaveBeenCalledWith(
-        { filterProviders: 'selected-target' },
-        resumeEval.config,
-      );
-    } finally {
-      warnSpy.mockClear();
-      findByIdSpy.mockRestore();
-    }
-  });
-
-  it('should preserve reusable caller event sources when invoking the evaluator', async () => {
-    const mockEvalRecord = new Eval(defaultConfig);
-    vi.mocked(evaluate).mockResolvedValueOnce(mockEvalRecord);
-
-    await doEval({}, defaultConfig, defaultConfigPath, { eventSource: 'mcp' });
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.any(Eval),
-      expect.objectContaining({ eventSource: 'mcp' }),
+  it('blocks target dispatch when the project is denied', async () => {
+    const metadata = { project: 'restricted' };
+    const local = file('config.yaml', { ...base, providers: [targetProvider], metadata });
+    http.mockImplementation(async () =>
+      Response.json({ error: 'Missing license' }, { status: 403 }),
     );
-  });
-
-  it('should keep CLI event sources for CLI invocations', async () => {
-    const mockEvalRecord = new Eval(defaultConfig);
-    vi.mocked(evaluate).mockResolvedValue(mockEvalRecord);
-
-    await doEval({}, defaultConfig, defaultConfigPath, { eventSource: 'cli' });
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.any(Eval),
-      expect.objectContaining({ eventSource: 'cli' }),
-    );
-  });
-
-  it('should set the configured failed-test exit code when CLI pass rate is too low', async () => {
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-    vi.stubEnv('PROMPTFOO_PASS_RATE_THRESHOLD', '75');
-    vi.stubEnv('PROMPTFOO_FAILED_TEST_EXIT_CODE', '42');
-    const loggerInfoSpy = vi.spyOn(logger, 'info').mockImplementation(() => logger);
-    vi.mocked(evaluate).mockImplementationOnce(async (_testSuite, evalRecord) => {
-      (evalRecord as Eval).prompts = [
-        {
-          metrics: {
-            testPassCount: 1,
-            testFailCount: 1,
-            testErrorCount: 0,
-          },
-        },
-      ] as any;
-      return evalRecord as Eval;
+    const denied = run({ config: [local] });
+    await expect(denied).rejects.toBeInstanceOf(cloud.ConfigPermissionError);
+    await expect(denied).rejects.toThrow('Missing license');
+    const request = http.mock.calls.find(([req]) => req.url === permissions)?.[0];
+    expect(await request?.json()).toMatchObject({
+      config: { metadata, providers: [{ id: targetProvider.id }] },
     });
-
-    try {
-      const result = await doEval({ write: false }, defaultConfig, defaultConfigPath, {
-        eventSource: 'cli',
-      });
-
-      expect(result).toBeInstanceOf(Eval);
-      expect(process.exitCode).toBe(42);
-      expect(loggerInfoSpy).toHaveBeenCalledWith(expect.stringContaining('Pass rate'));
-    } finally {
-      vi.unstubAllEnvs();
-      loggerInfoSpy.mockRestore();
-      process.exitCode = previousExitCode;
-    }
-  });
-
-  it('should set the failed-test exit code when the eval was stopped by an unavailable target', async () => {
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-    const loggerInfoSpy = vi.spyOn(logger, 'info').mockImplementation(() => logger);
-    vi.mocked(evaluate).mockImplementationOnce(async (_testSuite, evalRecord) => {
-      // Every row that ran before the stop passed.
-      (evalRecord as Eval).prompts = [
-        { metrics: { testPassCount: 1, testFailCount: 0, testErrorCount: 0 } },
-      ] as any;
-      vi.spyOn(evalRecord as Eval, 'findTargetErrorStatus').mockResolvedValue(404);
-      return evalRecord as Eval;
-    });
-
-    try {
-      await doEval({ write: false }, defaultConfig, defaultConfigPath, { eventSource: 'cli' });
-
-      expect(process.exitCode).toBe(100);
-      expect(loggerInfoSpy).not.toHaveBeenCalledWith(expect.stringContaining('Pass rate'));
-    } finally {
-      loggerInfoSpy.mockRestore();
-      process.exitCode = previousExitCode;
-    }
+    expect(dispatch()).toBeUndefined();
   });
 
   it.each([
-    ['every earlier row passed', { testPassCount: 1, testFailCount: 0, testErrorCount: 0 }],
-    ['the stopping row is an error', { testPassCount: 1, testFailCount: 0, testErrorCount: 1 }],
-  ])(
-    'should clean up providers after an eval that an unavailable target stopped, when %s',
-    async (_name, metrics) => {
-      const previousExitCode = process.exitCode;
-      process.exitCode = undefined;
-      const cleanup = vi.fn().mockResolvedValue(undefined);
-      const provider = {
-        id: () => 'cleanup-provider',
-        callApi: async () => ({ output: 'ok' }),
-        cleanup,
-      } as ApiProvider;
-      vi.mocked(resolveConfigs).mockResolvedValueOnce({
-        config: {} as UnifiedConfig,
-        testSuite: { prompts: [], providers: [provider] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockImplementationOnce(async (_testSuite, evalRecord) => {
-        (evalRecord as Eval).prompts = [{ metrics }] as any;
-        vi.spyOn(evalRecord as Eval, 'findTargetErrorStatus').mockResolvedValue(403);
-        return evalRecord as Eval;
-      });
+    [{ config: ['local.yaml', uuid] }, 'exactly one -c'],
+    [{ config: [uuid], watch: true }, '--watch is not supported'],
+  ] as const)('rejects ambiguous cloud options %j before fetching', async (flags, message) => {
+    await expect(run({ ...flags, config: [...flags.config] })).rejects.toThrow(message);
+    expect(http).not.toHaveBeenCalled();
+  });
+});
 
-      try {
-        await doEval({ write: false }, defaultConfig, defaultConfigPath, { eventSource: 'cli' });
+describe('config sources', () => {
+  const uuid = '12345678-1234-4234-8234-123456789abc';
+  const probeKey = 'PROMPTFOO_REVIEW_ENV_PROBE';
+  const template = '{{env.PROMPTFOO_REVIEW_ENV_PROBE}}';
+  function envFile(value: string) {
+    return { envPath: [file(value + '.env', probeKey + '=' + value)] };
+  }
+  function expectHost() {
+    expect(getEnvString(probeKey)).toBe('host');
+    expect(process.env[probeKey]).toBe('host');
+  }
 
-        // Providers can hold child processes and sockets, which a failing exit code must not
-        // leave behind.
-        expect(process.exitCode).toBe(100);
-        expect(cleanup).toHaveBeenCalledTimes(1);
-      } finally {
-        process.exitCode = previousExitCode;
+  it('reports the UUID and scoped cloud error and restores the host environment', async () => {
+    vi.stubEnv(probeKey, 'host');
+    vi.spyOn(cloud, 'getEvalConfigFromCloud').mockImplementation(async () => {
+      throw new Error('unavailable for ' + getEnvString(probeKey));
+    });
+    await expect(
+      run({ config: [uuid], ...envFile('failed') }, {}, { eventSource: 'mcp' }),
+    ).rejects.toThrow(`Failed to load cloud eval config "${uuid}". unavailable for failed`);
+    expectHost();
+  });
+
+  it.each(['command', 'saved config'])(
+    'isolates two overlapping %s environment files',
+    async (source) => {
+      vi.stubEnv(probeKey, 'host');
+      vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS', 'false');
+      const both = createDeferred<void>();
+      let calls = 0;
+      async function scoped() {
+        if (++calls === 2) {
+          both.resolve();
+        }
+        await both.promise;
+        expect(process.env[probeKey]).toBe('host');
+        return getEnvString(probeKey);
+      }
+      vi.spyOn(cloud, 'getEvalConfigFromCloud').mockImplementation(async () => ({
+        ...base,
+        tests: [{ vars: {} }],
+        prompts: [(await scoped()) + ' ' + template],
+      }));
+      const options = { eventSource: 'mcp', cache: false } as const;
+      const host = { write: false, share: false };
+      function evaluate(value: string) {
+        const env = envFile(value);
+        if (source === 'command') {
+          return run({ ...host, config: [uuid], ...env }, {}, options);
+        }
+        return run(
+          host,
+          {
+            prompts: [template],
+            providers: [async (prompt: string) => ({ output: prompt + ' ' + (await scoped()) })],
+            tests: [{ vars: {} }],
+            commandLineOptions: env,
+          },
+          options,
+        );
+      }
+      const results = await Promise.all(['first', 'second'].map(evaluate));
+      expect(results.map((record) => record.results)).toMatchObject([
+        [{ success: true, response: { output: 'first first' } }],
+        [{ success: true, response: { output: 'second second' } }],
+      ]);
+      expectHost();
+    },
+  );
+
+  it('expands a directory in its original position and skips a config-less directory', async () => {
+    const start = file('start.yaml', { ...base, metadata: { first: 1, middle: 1 } });
+    const middle = path.dirname(
+      file('middle/promptfooconfig.yaml', { ...base, metadata: { middle: 2, last: 2 } }),
+    );
+    const end = file('end.yaml', { ...base, metadata: { last: 3 } });
+    const empty = path.join(directory, 'empty');
+    mkdirSync(empty);
+    const warn = vi.spyOn(logger, 'warn');
+    const fetch = vi.spyOn(cloud, 'getEvalConfigFromCloud');
+    const record = await runConfig(start, middle, empty, end);
+    expect(record.config.metadata).toEqual({ first: 1, middle: 2, last: 3 });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(`No configuration file found in directory: ${empty}`),
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('runs inline, file and glob scenarios across bracketed config and asset directories', async () => {
+    const paths = ['first', 'second'].map((name) => {
+      const root = name + '[ab]';
+      const scenario = (kind: string) => ({
+        config: [{ vars: { group: name + '-' + kind } }],
+        tests: ['cases.yaml'],
+      });
+      file(root + '/cases.yaml', [{ vars: { row: name } }]);
+      file(root + '/default.yaml', { vars: { prefix: name, group: 'top' } });
+      file(root + '/exact.yaml', scenario('file'));
+      file(root + '/other-1.yaml', scenario('other'));
+      file(root + '/part-1.yaml', scenario('one'));
+      file(root + '/part-2.yaml', scenario('two'));
+      file(name + 'a/part-1.yaml', scenario('wrong'));
+      file(name + 'a/other-1.yaml', scenario('wrong'));
+      const config = {
+        providers: ['echo'],
+        prompts: ['{{prefix}} {{group}} {{row}}'],
+        tests: ['cases.yaml'],
+        defaultTest: 'file://default.yaml',
+        scenarios: [
+          scenario('inline'),
+          'file://exact.yaml',
+          'file://other-*.yaml',
+          'file://part-*.yaml',
+        ],
+      };
+      if (name === 'first') {
+        return file('first.yaml', { ...config, basePath: path.join(directory, root) });
+      }
+      file(root + '/config.yaml', config);
+      return path.join(directory, 'second*/config.yaml');
+    });
+    file('scalar/nested.yaml', [{ vars: { row: 'scalar' } }]);
+    file('scalar/exact.yaml', { description: 'final', config: [{}], tests: 'file://nested.yaml' });
+    const scalar = file('scalar/config.yaml', { prompts: [], scenarios: 'file://exact.yaml' });
+
+    const record = await runConfig(...paths, scalar);
+    const outputs = (await record.getResults()).map((r) => r.response?.output);
+    expect(outputs.splice(0, 2)).toEqual(['second top first', 'second top second']);
+    for (const name of ['first', 'second']) {
+      expect(outputs.splice(0, 3)).toEqual([
+        `second ${name}-inline ${name}`,
+        `second ${name}-file ${name}`,
+        `second ${name}-other ${name}`,
+      ]);
+      // The two matches within the final glob have no defined order.
+      expect(outputs.splice(0, 2).sort()).toEqual([
+        `second ${name}-one ${name}`,
+        `second ${name}-two ${name}`,
+      ]);
+    }
+    expect(outputs).toEqual(['second top scalar']);
+    expect(record.config.scenarios?.at(-1)).toMatchObject({ description: 'final' });
+  });
+
+  it('accepts a directory string from programmatic callers', async () => {
+    file('promptfooconfig.yaml', { ...base, prompts: ['from directory'] });
+    const result = await run({ config: directory as unknown as string[] });
+    expect(result.results).toMatchObject([{ response: { output: 'from directory' } }]);
+  });
+
+  it('reports every empty directory without falling back to the working config', async () => {
+    const empty = path.join(directory, 'second');
+    mkdirSync(empty);
+    await expect(run({ config: [directory, empty] })).rejects.toMatchObject({
+      exitCode: 1,
+      message: expect.stringContaining(`No configuration file found in ${directory}, ${empty}`),
+    });
+  });
+});
+
+// Await the callback registered by doEval so a change finishes before assertions run.
+function observeWatch() {
+  const watcher = Object.assign(new EventEmitter(), { close: vi.fn(async () => {}) });
+  const ready = createDeferred<void>();
+  const watch = vi.spyOn(chokidar, 'watch').mockImplementation(() => {
+    ready.resolve();
+    return watcher as unknown as ReturnType<typeof chokidar.watch>;
+  });
+  return {
+    watcher,
+    ready: ready.promise,
+    paths: () => watch.mock.lastCall![0],
+    change: async (filename: string) => {
+      for (const listener of watcher.listeners('change')) {
+        await listener(filename);
+      }
+    },
+  };
+}
+
+function reached(barrier: Promise<void>, task: Promise<unknown>) {
+  return Promise.race([
+    barrier,
+    task.then(() => {
+      throw new Error('Evaluation finished before reaching the pending operation');
+    }),
+  ]);
+}
+
+function newListeners(signal: 'SIGINT' | 'SIGTERM') {
+  const before = process.listeners(signal);
+  return () => process.listeners(signal).filter((listener) => !before.includes(listener));
+}
+
+describe('watch mode', () => {
+  it('evaluates and watches row files under every globbed and explicit config', async () => {
+    const { paths } = observeWatch();
+    const names = ['group-a', 'group-b', 'literal'];
+    const cases = names.map((name) => {
+      file(name + '/prompt.txt', name);
+      file(name + '/optional/other.txt', 'skip');
+      file(name + '/config.yaml', {
+        providers: ['echo'],
+        prompts: [
+          name === 'literal' ? { id: 'file://prompt.txt', label: name } : 'file://prompt.txt',
+        ],
+        tests: ['good/*.yaml', 'optional/*.yaml'],
+      });
+      return file(name + '/good/one.yaml', [{ vars: { source: name } }]);
+    });
+    const scalar = file('group-a/rows.yaml', [{ vars: { source: 'scalar' } }]);
+    file('group-a/config-scalar.yaml', { prompts: [], tests: 'file://rows.yaml' });
+    const generator = file(
+      'group-b/cases.mjs',
+      'export const makeTests = () => [{ vars: { source: "generated" } }]',
+    );
+    file('group-b/config-generator.yaml', {
+      prompts: [],
+      tests: { path: 'file://cases.mjs:makeTests' },
+    });
+    const result = await run({
+      watch: true,
+      config: [
+        path.join(directory, 'group-*/config*.yaml'),
+        path.join(directory, 'literal/config.yaml'),
+      ],
+    });
+    const exported = file('exported.yaml', (await result.toResultsFile()).config);
+    const replay = await run({ config: [exported] });
+    for (const evaluation of [result, replay]) {
+      const outputs = evaluation.results
+        .filter((r) => r.testIdx === 0)
+        .map((r) => r.response?.output);
+      expect(outputs.sort()).toEqual(names);
+    }
+    const rows = result.results
+      .filter((r) => r.promptIdx === 0)
+      .map((r) => r.testCase.vars?.source);
+    expect(rows.pop()).toBe('literal');
+    expect(rows.sort()).toEqual(['generated', 'group-a', 'group-b', 'scalar']);
+    expect(paths()).toEqual(expect.arrayContaining([...cases, scalar, generator]));
+    expect(paths()).not.toContain(generator + ':makeTests');
+  });
+
+  it.each(['yaml', 'json', 'jsonl'])(
+    'watches each dependency at its loader base inside %s rows',
+    async (ext) => {
+      const { paths } = observeWatch();
+      const cases = 'rows/cases.' + ext;
+      const rows = [
+        { vars: ['values.yaml', 'override.yaml'], provider: 'file://provider.yaml' },
+        { vars: { doc: 'file://model.py:call_api' }, provider: 'file://model.py:call_api' },
+        { provider: { id: 'file://other.py:call_api' } },
+      ];
+      const source = file(
+        cases,
+        ext === 'jsonl' ? rows.map((row) => JSON.stringify(row)).join('\n') : rows,
+      );
+      const provider = file('provider.yaml', { id: 'echo', label: 'selected' });
+      file('rows/provider.yaml', { id: 'echo', label: 'shadow' });
+      function dependencies(prefix: string) {
+        return [
+          file(prefix + 'model.py', ''),
+          file(prefix + 'other.py', ''),
+          file(prefix + 'values.yaml', { topic: prefix + 'values', version: 'old' }),
+          file(prefix + 'override.yaml', { version: prefix + 'override' }),
+        ];
+      }
+      const root = dependencies('');
+      const nested = dependencies('rows/');
+      for (const tests of [[cases], 'rows/cases*.' + ext, 'file://' + cases]) {
+        const atRoot = tests === 'file://' + cases && ext !== 'yaml';
+        const config = file('suite.json', { ...base, prompts: ['{{topic}} {{version}}'], tests });
+        // All rows contribute watch paths, even when only the first one runs.
+        const result = await run({ watch: true, filterRange: '0:1', config: [config] });
+        expect(result.results).toMatchObject([
+          {
+            testCase: { provider: { label: 'selected' } },
+            response: { output: atRoot ? 'values override' : 'rows/values rows/override' },
+          },
+        ]);
+        const scriptsAndVars = atRoot ? root : nested;
+        expect(new Set(paths())).toEqual(
+          new Set([config, source, provider, path.join(directory, 'model.py'), ...scriptsAndVars]),
+        );
       }
     },
   );
 
-  it("should leave the exit code alone when a reusable caller's eval was stopped by an unavailable target", async () => {
-    const previousExitCode = process.exitCode;
-    process.exitCode = undefined;
-    vi.mocked(evaluate).mockImplementationOnce(async (_testSuite, evalRecord) => {
-      (evalRecord as Eval).prompts = [
-        { metrics: { testPassCount: 1, testFailCount: 0, testErrorCount: 0 } },
-      ] as any;
-      vi.spyOn(evalRecord as Eval, 'findTargetErrorStatus').mockResolvedValue(404);
-      return evalRecord as Eval;
+  it('watches templated YAML and generator inputs from the merged env and retries their rows after deletion', async () => {
+    const { paths } = observeWatch();
+    vi.stubEnv('DIR', undefined);
+    const yaml = 'file://{{env.DIR}}/cases.yaml';
+    const script = 'file://{{env.DIR}}/rows.cjs';
+    const targets: string[] = [];
+    const expected: string[] = [];
+    const sources = { yaml, list: [yaml], script, scripts: [script], descriptor: { path: script } };
+    const config = Object.entries(sources).map(([dir, tests]) => {
+      const labels = [dir + '-alpha', dir + '-beta'];
+      expected.push(...labels);
+      const rows = labels.map((label) => ({ vars: { label } }));
+      if (dir === 'yaml' || dir === 'list') {
+        targets.push(file(dir + '/data/cases.yaml', rows));
+      } else {
+        targets.push(
+          file(dir + '/data/rows.cjs', 'module.exports = () => ' + JSON.stringify(rows)),
+        );
+      }
+      return file(dir + '/config.yaml', { providers: ['echo'], prompts: ['{{label}}'], tests });
     });
-
-    try {
-      await doEval({ write: false }, defaultConfig, defaultConfigPath, { eventSource: 'library' });
-
-      expect(process.exitCode).toBeUndefined();
-    } finally {
-      process.exitCode = previousExitCode;
+    config.push(file('env.yaml', { prompts: [], env: { DIR: 'data' } }));
+    const offline = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockImplementation(async (prompt) => ({ error: prompt }));
+    const original = await run({ config, watch: true, write: true, cache: false });
+    expect((await original.getResults()).map((row) => row.error)).toEqual(expected);
+    expect(paths()).toEqual(expect.arrayContaining(targets));
+    for (const target of targets) {
+      unlinkSync(target);
     }
+    offline.mockRestore();
+    const retry = await run({ retryErrors: true });
+    expect(retry.id).toBe(original.id);
+    expect((await retry.getResults()).map((row) => row.response?.output)).toEqual(expected);
   });
 
-  it('should await async provider cleanup after evaluation', async () => {
-    const cleanup = vi.fn().mockResolvedValue(undefined);
-    const provider = {
-      id: () => 'cleanup-provider',
-      callApi: async () => ({ output: 'ok' }),
-      cleanup,
-    } as ApiProvider;
-    vi.mocked(resolveConfigs).mockResolvedValueOnce({
-      config: {} as UnifiedConfig,
-      testSuite: {
-        prompts: [],
-        providers: [provider],
-      },
-      basePath: path.resolve('/'),
+  it.each(['relative', 'absolute'])(
+    'watches discovered and explicit sources with %s basePath',
+    async (mode) => {
+      const { paths } = observeWatch();
+      const cases = file('suite/assets[ab]/cases.yaml', [{ vars: { source: 'assets' } }]);
+      file('suite/assets[ab]/default.yaml', { vars: { prefix: 'default' } });
+      const shadow = file('suite/cases.yaml', [{ vars: { source: 'suite' } }]);
+      const basePath = path.dirname(cases);
+      const config = file('suite/config.yaml', {
+        providers: ['echo'],
+        prompts: ['{{prefix}} {{source}}'],
+        basePath: mode === 'relative' ? 'assets[ab]' : basePath,
+        tests: 'cases.yaml',
+        defaultTest: 'file://default.yaml',
+      });
+      for (const flags of [{ watch: true }, { watch: true, config: [config] }]) {
+        const result = await doEval(flags, {}, flags.config ? undefined : config, {});
+        expect(paths()).toContain(cases);
+        expect(paths()).not.toContain(shadow);
+        expect(result.config).toMatchObject({ basePath, tests: [{ vars: { source: 'assets' } }] });
+        expect(result.results).toMatchObject([{ response: { output: 'default assets' } }]);
+        const replay = await run({}, JSON.parse(JSON.stringify(result.config)));
+        expect(replay.config.basePath).toBe(basePath);
+        expect(replay.results).toMatchObject([{ response: { output: 'default assets' } }]);
+      }
+    },
+  );
+
+  it('grades supplied outputs without loading or watching test sources replaced by --assertions', async () => {
+    const { paths } = observeWatch();
+    const ignored = file('ignored.cjs', "throw new Error('Ignored source was executed');");
+    const config = file('config.yaml', { ...base, tests: ['file://ignored.cjs'] });
+    const assertions = file('assertions.yaml', '- type: contains\n  value: selected');
+    file('outputs.json', ['selected output', 'different']);
+    const previousCwd = process.cwd();
+    process.chdir(directory);
+    onTestFinished(() => process.chdir(previousCwd));
+    const result = await run({
+      config: [config],
+      watch: true,
+      assertions,
+      modelOutputs: 'outputs.json',
     });
-    vi.mocked(evaluate).mockImplementationOnce(
-      async (_testSuite, evalRecord) => evalRecord as Eval,
+    expect(result.results).toMatchObject([
+      { response: { output: 'selected output' }, success: true },
+      { response: { output: 'different' }, success: false },
+    ]);
+    expect(paths()).toContain(config);
+    expect(paths()).not.toContain(ignored);
+  });
+
+  it('watches dependencies from a JS config and announces readiness and errors', async () => {
+    const { watcher, paths } = observeWatch();
+    const prompt = file('prompt.txt', 'hello');
+    const second = file('second.txt', 'world');
+    const provider = file('provider.yaml', { id: 'echo' });
+    const cases = file('cases.yaml', [{ vars: { name: 'test' } }]);
+    const body = file('body.txt', 'body');
+    const config = file(
+      'config.cjs',
+      `module.exports = {
+      prompts: ['file://prompt.txt', { id: 'file://second.txt', label: 'second' }],
+      providers: ['file://provider.yaml'],
+      tests: ['file://cases.yaml', { vars: { body: 'file://body.txt' } }]
+    }`,
     );
-
-    await doEval({}, defaultConfig, defaultConfigPath, {});
-
-    expect(cleanup).toHaveBeenCalledTimes(1);
+    await run({ watch: true, config: [config] });
+    expect(paths()).toEqual(
+      expect.arrayContaining([config, prompt, second, provider, cases, body]),
+    );
+    expect(chokidar.watch).toHaveBeenCalledWith(paths(), expect.objectContaining({ atomic: true }));
+    const info = vi.spyOn(logger, 'info');
+    watcher.emit('ready');
+    expect(info).toHaveBeenCalledWith(expect.stringContaining(config));
+    const error = vi.spyOn(logger, 'error');
+    watcher.emit('error', new Error('watch failed'));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('watch failed'));
   });
 
   it.each([
-    ['success', 'throws synchronously'],
-    ['error', 'rejects'],
+    { vars: true, expected: 'suite/vars.csv' },
+    { vars: true, override: true, expected: 'assets/vars.csv' },
+    { tests: true, expected: 'tests.csv' },
+    { vars: true, tests: true, expected: 'tests.csv' },
+  ])('watches only the selected CLI file for %j', async ({ vars, tests, override, expected }) => {
+    const { paths } = observeWatch();
+    const local = file('suite/vars.csv', 'name\nsuite/vars.csv');
+    const asset = file('assets/vars.csv', 'name\nassets/vars.csv');
+    const target = file('tests.csv', 'name\ntests.csv');
+    const ignored = file('suite/ignored.yaml', [{ vars: { name: 'ignored' } }]);
+    const config = file('suite/config.yaml', {
+      ...base,
+      prompts: ['{{name}}'],
+      tests: 'file://ignored.yaml',
+      ...(override && { basePath: path.dirname(asset) }),
+    });
+    const result = await run({
+      config: [config],
+      watch: true,
+      ...(vars && { vars: 'vars.csv' }),
+      ...(tests && { tests: path.relative(process.cwd(), target) }),
+    });
+    expect(result.results).toMatchObject([{ response: { output: expected } }]);
+    for (const filename of [ignored, local, asset, target]) {
+      expect(paths().includes(filename)).toBe(filename === path.join(directory, expected));
+    }
+  });
+
+  it('keeps the CLI running until Ctrl-C and releases its signal handlers', async () => {
+    const { ready, watcher } = observeWatch();
+    const interrupt = newListeners('SIGINT');
+    const terminate = newListeners('SIGTERM');
+    const config = file('config.yaml', base);
+    const settled = vi.fn();
+    const pending = run({ watch: true, write: false, config: [config] }, {}, cli).then(settled);
+    await reached(ready, pending);
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(settled).not.toHaveBeenCalled();
+      expect(watcher.close).not.toHaveBeenCalled();
+    } finally {
+      interrupt()[0]?.('SIGINT');
+      await pending;
+    }
+    expect(watcher.close).toHaveBeenCalledOnce();
+    expect(interrupt()).toEqual([]);
+    expect(terminate()).toEqual([]);
+  });
+
+  it('returns control and leaves the watcher open for an embedding caller', async () => {
+    const { watcher, paths } = observeWatch();
+    const interrupt = newListeners('SIGINT');
+    const config = file('config.yaml', base);
+    await doEval({ watch: true }, base, config, {});
+    expect(paths()).toContain(config);
+    expect(interrupt()).toEqual([]);
+    expect(watcher.close).not.toHaveBeenCalled();
+  });
+
+  it('returns the completed CLI evaluation with an error status when there is no file to watch', async () => {
+    const completed = await run({ watch: true }, {}, cli);
+    expect(completed.getStats().successes).toBe(1);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('rejects a fileless watch for library callers', async () => {
+    await expect(run({ watch: true })).rejects.toMatchObject({
+      name: 'EvalRunError',
+      exitCode: 1,
+      message: expect.stringContaining('Could not locate config file'),
+    });
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it.each([
+    new configLoader.ConfigResolutionError('Add a prompt'),
+    new EvalRunError('Missing required API keys'),
+    new evaluator.PromptSuggestionsRejectedError(),
+  ])('recovers from $name on a later edit', async (failure) => {
+    const { change } = observeWatch();
+    const config = file('config.yaml', base);
+    const output = path.join(directory, 'results.json');
+    await run({ watch: true, config: [config], output: [output] });
+    const error = vi.spyOn(logger, 'error');
+    if (failure instanceof evaluator.PromptSuggestionsRejectedError) {
+      vi.spyOn(evaluator, 'evaluate').mockRejectedValueOnce(failure);
+    } else {
+      vi.spyOn(configLoader, 'resolveConfigs').mockRejectedValueOnce(failure);
+    }
+    await change(config);
+    expect(error).toHaveBeenCalledWith(failure.message);
+    expect(process.exitCode).toBeUndefined();
+    file('config.yaml', { ...base, prompts: ['after edit'] });
+    await change(config);
+    expect(readJson(output).results.results).toMatchObject([
+      { response: { output: 'after edit' } },
+    ]);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('blocks a watch edit on email validation and evaluates the next valid edit', async () => {
+    const { change } = observeWatch();
+    const config = file('config.yaml', base);
+    await run({ watch: true, config: [config] });
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    vi.spyOn(accounts, 'promptForEmailUnverified').mockResolvedValue({
+      emailNeedsValidation: true,
+    });
+    const email = vi
+      .spyOn(accounts, 'checkEmailStatusAndMaybeExit')
+      .mockRejectedValueOnce(
+        new accounts.EmailValidationError('email_verification_required', 'Verify your email'),
+      );
+    file('config.yaml', {
+      ...base,
+      tests: [{ vars: { name: 'test' } }],
+      redteam: { plugins: [{ id: 'harmful' }] },
+    });
+    await change(config);
+    expect(email).toHaveBeenCalledOnce();
+    expect(target).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
+    file('config.yaml', { ...base, prompts: ['after edit'] });
+    await change(config);
+    expect(target.mock.calls.map(([prompt]) => prompt)).toEqual(['after edit']);
+  });
+
+  it('keeps overlapping watch runs tied to their own config, options and outputs', async () => {
+    const { change } = observeWatch();
+    const output = (name: string) => path.join(directory, name + '.json');
+    function edit(name: string, timeoutMs?: number) {
+      const privateRun = name === 'watch-a';
+      const envPath = file(
+        name + '/config.env',
+        privateRun ? 'PROMPTFOO_STRIP_TEST_VARS=true' : '',
+      );
+      file(
+        name + '/grader.js',
+        `module.exports = class {
+        id() {return 'judge'}
+        async callApi() {return {output: JSON.stringify({pass:true,score:0.5,reason:'graded by ${name}'})}}
+      }`,
+      );
+      return file('config.yaml', {
+        ...base,
+        prompts: ['hello', 'pending'],
+        basePath: path.dirname(envPath),
+        tests: [
+          {
+            vars: { name },
+            metadata: { name },
+            options: { runSerially: true },
+            assert: [{ type: 'llm-rubric', value: 'Check output' }],
+          },
+        ],
+        description: name,
+        metadata: { run: name },
+        commandLineOptions: { tags: { source: name }, envPath },
+        evaluateOptions: { timeoutMs },
+        outputPath: output(name),
+        env: privateRun
+          ? {
+              PROMPTFOO_STRIP_PROMPT_TEXT: 'true',
+              PROMPTFOO_STRIP_METADATA: 'true',
+              PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true',
+            }
+          : {},
+      });
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async (prompt) => {
+      if (prompt === 'pending') {
+        vi.advanceTimersByTime(1000);
+      }
+      return { output: prompt };
+    });
+    const config = edit('initial');
+    await run(
+      { watch: true, config: [config], grader: 'file://grader.js' },
+      {},
+      { timeoutMs: 999 },
+    );
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    const basePaths = new Map();
+    vi.spyOn(cloud, 'checkCloudPermissions').mockImplementation(async (config) => {
+      if (config.description === 'watch-a') {
+        started.resolve();
+        await release.promise;
+      }
+      basePaths.set(config.description, cliState.basePath);
+    });
+    const pending = change(edit('watch-a', 111));
+    try {
+      await reached(started.promise, pending);
+      await change(edit('watch-b', 222));
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    await change(edit('watch-c'));
+    for (const [name, timeoutMs] of [
+      ['watch-a', 111],
+      ['watch-b', 222],
+      ['watch-c', 999],
+    ] as const) {
+      expect(basePaths.get(name)).toBe(path.join(directory, name));
+      const saved = readJson(output(name));
+      const stripped = name === 'watch-a';
+      expect(saved.config).toMatchObject({
+        defaultTest: { options: { provider: 'file://grader.js' } },
+        description: name,
+        tags: { source: name },
+        metadata: { run: name },
+      });
+      expect(saved.results.prompts[0].raw).toBe(stripped ? '[prompt stripped]' : 'hello');
+      const [row, timeout] = saved.results.results;
+      expect(row.gradingResult.componentResults).toMatchObject([
+        { pass: true, score: 0.5, reason: 'graded by ' + name },
+      ]);
+      expect(timeout.error).toContain(`timed out after ${timeoutMs}ms`);
+      expect(row.response.output).toBe(stripped ? '[output stripped]' : 'hello');
+      expect(row.vars).toEqual(stripped ? {} : { name });
+      expect(row.metadata).toEqual(stripped ? {} : expect.objectContaining({ name }));
+    }
+  });
+});
+
+describe('resume and retry', () => {
+  it.each([
+    [{ resume: true, retryErrors: true }, '--resume and --retry-errors'],
+    [{ resume: true, write: false }, '--resume with --no-write'],
+    [{ retryErrors: true, write: false }, '--retry-errors with --no-write'],
+    [{ resume: 'latest', tags: { build: 'new' } }, '--tag with --resume'],
+    [{ retryErrors: true, tags: { build: 'new' } }, '--tag with --retry-errors'],
+  ] as const)('rejects conflicting options %j for reusable callers', async (flags, conflict) => {
+    await expect(run(flags)).rejects.toMatchObject({
+      name: 'EvalRunError',
+      exitCode: 1,
+      message: expect.stringContaining(conflict),
+    });
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('reports a conflicting option to CLI callers', async () => {
+    const error = vi.spyOn(logger, 'error');
+    await parse('--resume', '--retry-errors');
+    expect(process.exitCode).toBe(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('--resume and --retry-errors'));
+  });
+
+  async function pendingCopy(original: Eval, prompts = original.config.prompts) {
+    const record = await Eval.create({ ...original.config, prompts }, [], {
+      completedPrompts: original.prompts.map(({ metrics, ...prompt }) => prompt),
+      runtimeOptions: original.runtimeOptions,
+    });
+    return record;
+  }
+
+  it.each(['resume', 'retry'])(
+    'finalizes the saved stream and explicit outputs on %s without replacing the original JSON',
+    async (action) => {
+      const shared = path.join(directory, 'shared.jsonl');
+      const outputPath = [
+        path.join(directory, 'original.json'),
+        path.join(directory, 'original.jsonl'),
+        shared,
+      ];
+      const output = [path.join(directory, 'replay.json'), path.join(directory, 'replay.jsonl')];
+      vi.spyOn(EchoProvider.prototype, 'callApi')
+        .mockResolvedValueOnce({ error: 'initial failure' })
+        .mockResolvedValue({ output: 'replayed response' });
+      const original = await run({ write: true, cache: false }, { outputPath });
+      const saved = readFileSync(outputPath[0], 'utf8');
+      const record = action === 'resume' ? await pendingCopy(original) : original;
+      const flags = action === 'resume' ? { resume: record.id } : { retryErrors: true };
+      const info = vi.spyOn(logger, 'info').mockImplementation(() => logger);
+      const requested = [output[0], shared, output[1]];
+      const result = await run({ ...flags, write: true, output: requested, cache: false });
+      expect(info).toHaveBeenCalledWith(
+        expect.stringContaining([outputPath[1], shared, ...output].join(', ')),
+      );
+      expect(result.config.outputPath).toEqual(outputPath);
+      expect(readFileSync(outputPath[0], 'utf8')).toBe(saved);
+      expect(readJson(output[0]).results.results).toMatchObject([
+        { response: { output: 'replayed response' } },
+      ]);
+      for (const stream of [outputPath[1], shared, output[1]]) {
+        const rows = readFileSync(stream, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line));
+        expect(rows).toMatchObject([{ response: { output: 'replayed response' } }]);
+      }
+    },
+  );
+
+  it.each(['resume', 'retry'])(
+    'replays the original prompt text, target and repeat count on %s after a file edit',
+    async (action) => {
+      const prompt = file('prompt.txt', 'original');
+      const config = file('config.yaml', {
+        providers: [
+          { id: 'echo', label: 'other' },
+          { id: 'echo', label: 'selected' },
+        ],
+        prompts: ['file://prompt.txt'],
+      });
+      vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ error: 'offline' });
+      const original = await run({
+        config: [config],
+        write: true,
+        repeat: 2,
+        cache: false,
+        filterProviders: 'selected',
+      });
+      expect(await original.getResults()).toMatchObject([{ success: false }, { success: false }]);
+      vi.mocked(EchoProvider.prototype.callApi).mockRestore();
+      writeFileSync(prompt, 'edited');
+      const record = action === 'resume' ? await pendingCopy(original) : original;
+      const warn = vi.spyOn(logger, 'warn');
+      const flags = action === 'resume' ? { resume: record.id } : { retryErrors: true };
+      const result = await run({ ...flags, filterProviders: 'other', repeat: 1, cache: true });
+      expect(result.id).toBe(record.id);
+      const saved = (await Eval.findById(record.id))!;
+      const expected = {
+        provider: { label: 'selected' },
+        success: true,
+        response: { output: 'original' },
+      };
+      expect(await saved.getResults()).toMatchObject([expected, expected]);
+      expect(saved.getStats()).toMatchObject({ successes: 2, errors: 0 });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('Ignoring --filter-providers/--filter-targets "other"'),
+      );
+    },
+  );
+
+  describe('saved columns', () => {
+    const send = mockHttp('OPENAI_');
+    const model = { id: 'openai:chat:gpt-4o-mini', config: { temperature: 0.5 } };
+    const text = { id: 'Text {{name}}', label: 'original', config: { temperature: 0 } };
+
+    async function resumeColumns(
+      config: Partial<UnifiedConfig>,
+      changedPrompts?: UnifiedConfig['prompts'],
+    ) {
+      vi.stubEnv('OPENAI_API_KEY', 'test-key');
+      const original = await run(
+        { write: true, cache: false },
+        {
+          providers: [model],
+          tests: [{ vars: { name: 'Ada' } }],
+          ...config,
+        },
+      );
+      const pending = await pendingCopy(original, changedPrompts);
+      send.mockImplementation(async (request) => {
+        if (!request.url.endsWith('/chat/completions')) {
+          return Response.json({});
+        }
+        const { messages, temperature } = await request.json();
+        return Response.json(createMockChatResponse(temperature + ': ' + messages[0].content).data);
+      });
+      const result = await run({ resume: pending.id });
+      expect(result.id).toBe(pending.id);
+      const rows = (await result.getResults()).sort((a, b) => a.promptIdx - b.promptIdx);
+      expect(result.prompts.map((p) => p.id)).toEqual(original.prompts.map((p) => p.id));
+      return rows.map(({ prompt, response }) => [prompt.label, response?.output]);
+    }
+
+    it('replays two equally labeled prompts with their own sampling settings', async () => {
+      expect(
+        await resumeColumns({ prompts: [text, { ...text, config: { temperature: 1 } }] }),
+      ).toEqual([
+        ['original', '0: Text Ada'],
+        ['original', '1: Text Ada'],
+      ]);
+    });
+
+    it('replays an accepted suggestion without asking for another', async () => {
+      const generate = vi
+        .spyOn(suggestions, 'generatePrompts')
+        .mockResolvedValue({ prompts: ['Ask {{name}}'], tokensUsed: { total: 7 } });
+      vi.spyOn(readline, 'promptYesNo').mockResolvedValue(true);
+      expect(
+        await resumeColumns({ prompts: [text], evaluateOptions: { generateSuggestions: true } }),
+      ).toEqual([
+        ['original', '0: Text Ada'],
+        ['Ask {{name}}', '0.5: Ask Ada'],
+      ]);
+      expect(generate).toHaveBeenCalledOnce();
+    });
+
+    function callable() {
+      const source = file('prompt.cjs', "module.exports = ({vars}) => 'Live ' + vars.name;");
+      return { id: 'file://' + source, label: 'callable' };
+    }
+
+    it('replays saved settings and labels when the target excluded the callable', async () => {
+      const script = callable();
+      expect(
+        await resumeColumns(
+          {
+            providers: [{ ...model, prompts: ['original'] }],
+            prompts: [text, script],
+          },
+          [{ ...text, label: '../suite/text', config: { temperature: 1 } }, script],
+        ),
+      ).toEqual([['original', '0: Text Ada']]);
+    });
+
+    it('replays a live callable for two providers with the same ID', async () => {
+      expect(
+        await resumeColumns({
+          prompts: [callable()],
+          providers: [model, { ...model, config: { temperature: 1 } }],
+        }),
+      ).toEqual([
+        ['callable', '0.5: Live Ada'],
+        ['callable', '1: Live Ada'],
+      ]);
+    });
+  });
+
+  it('returns a completed evaluation without invoking the target when there are no errors', async () => {
+    const completed = await run({ write: true });
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    const retry = await run({ retryErrors: true });
+    expect(retry.id).toBe(completed.id);
+    expect(retry.getStats().successes).toBe(1);
+    expect(target).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { filter: 'missing', message: 'matched no providers', retry: true },
+    { filter: '[', message: 'Invalid regular expression', retry: true },
+    { filter: 'missing', message: 'matched no providers', retry: false },
+    { filter: '[', message: 'Invalid regular expression', retry: false },
+    { filter: ['selected'], message: 'Stored provider filter is invalid', retry: false },
   ])(
-    'awaits owned-provider cleanup after evaluation %s when another cleanup %s',
-    async (outcome, cleanupMode) => {
-      const cleanupError = new Error('MCP initialization failed');
-      const evaluationError = new Error('primary evaluation failed');
-      let startCleanup!: () => void;
-      let finishCleanup!: () => void;
-      const cleanupStarted = new Promise<void>((resolve) => {
-        startCleanup = resolve;
+    'preserves error rows for unusable stored filter $filter on retry=$retry',
+    async ({ filter, message, retry }) => {
+      const target = vi
+        .spyOn(EchoProvider.prototype, 'callApi')
+        .mockResolvedValue({ error: 'offline' });
+      const record = await run({ write: true });
+      const [row] = await record.getResults();
+      expect(row.success).toBe(false);
+      target.mockClear();
+      record.runtimeOptions = { providerFilter: filter as string };
+      if (filter !== 'missing') {
+        record.config.providers = ['file://' + path.join(directory, 'unavailable.cjs')];
+      }
+      await record.save();
+      await expect(run(retry ? { retryErrors: true } : { resume: record.id })).rejects.toThrow(
+        message,
+      );
+      expect(target).not.toHaveBeenCalled();
+      expect(await record.getResults()).toMatchObject([{ id: row.id, success: false }]);
+      expect(cliState.resume).toBeFalsy();
+      expect(cliState.retryMode).toBeFalsy();
+      expect(cliState._retryErrorResultIds).toBeUndefined();
+    },
+  );
+});
+
+describe('resumed cache-hit accounting', () => {
+  async function saved(counts: (number | undefined)[]) {
+    const columns = counts.map((testCacheHitCount, index) => ({
+      raw: 'prompt ' + index,
+      label: 'prompt ' + index,
+      provider: 'echo',
+      metrics: {
+        ...createDefaultPromptMetrics(),
+        testCacheHitCount,
+        score: 7,
+        cost: 0.5,
+        totalLatencyMs: 123,
+        namedScores: { quality: 0.75 },
+      },
+    }));
+    const record = await Eval.create({ ...base, prompts: columns.map((p) => p.raw) }, [], {
+      completedPrompts: columns,
+    });
+    return (await Eval.findById(record.id))!;
+  }
+
+  it('recovers missing target cache hits from SQLite after an interrupted scan', async () => {
+    const record = await saved([undefined, undefined, 0, 5, undefined]);
+    for (const [testIdx, flags] of [
+      [true, false, true, true, undefined],
+      [true, true],
+    ].entries()) {
+      for (const [promptIdx, cached] of flags.entries()) {
+        const success = testIdx !== 1 || promptIdx !== 1;
+        await record.addResult(
+          createEvaluateResult({
+            provider: { id: 'echo' },
+            prompt: record.prompts[promptIdx],
+            promptIdx,
+            testIdx,
+            success,
+            response:
+              cached === undefined
+                ? undefined
+                : { output: 'answer', cached, tokenUsage: { cached: cached ? 0 : 99 } },
+            gradingResult: {
+              pass: success,
+              score: 0,
+              reason: 'graded',
+              tokensUsed: { cached: 22 },
+            },
+          }),
+        );
+      }
+    }
+    const read = Eval.prototype.fetchResultsBatched;
+    vi.spyOn(Eval.prototype, 'fetchResultsBatched')
+      .mockImplementationOnce(async function* (this: Eval) {
+        for await (const batch of read.call(this, 1)) {
+          yield batch;
+          throw new Error('Saved results unavailable');
+        }
+      })
+      .mockImplementationOnce(function (this: Eval) {
+        return read.call(this, 1);
       });
-      const cleanupFinished = new Promise<void>((resolve) => {
-        finishCleanup = resolve;
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    const persisted = async () => (await Eval.findById(record.id))!.prompts.map((p) => p.metrics);
+    const before = await persisted();
+    await expect(run({ resume: record.id })).rejects.toThrow('Saved results unavailable');
+    expect(await persisted()).toEqual(before);
+    await run({ resume: record.id });
+    expect(target).not.toHaveBeenCalled();
+    expect(await persisted()).toEqual(
+      [2, 1, 0, 5, 0].map((testCacheHitCount, i) => ({ ...before[i], testCacheHitCount })),
+    );
+  });
+
+  it.each(['modern counters', 'legacy results format'])(
+    'skips a backfill before dispatch with %s',
+    async (format) => {
+      const record = await saved(format === 'modern counters' ? [0, 3] : [undefined]);
+      if (format === 'legacy results format') {
+        record.oldResults = createEvaluateSummaryV2();
+        await record.save();
+      }
+      const read = vi.spyOn(Eval.prototype, 'fetchResultsBatched');
+      const reads: number[] = [];
+      vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => {
+        reads.push(read.mock.calls.length);
+        return { output: 'done' };
       });
-      const failingProvider = {
-        id: () => 'failing-cleanup-provider',
-        callApi: async () => ({ output: 'ok' }),
-        cleanup: vi.fn(() => {
-          if (cleanupMode === 'throws synchronously') {
+      await run({ resume: record.id });
+      expect(reads).toEqual(format === 'modern counters' ? [0, 0] : [0]);
+    },
+  );
+});
+
+describe('preflight', () => {
+  const config = {
+    providers: ['A', 'B'].map((label) => ({
+      id: 'openai:chat:gpt-4o-mini',
+      label,
+      config: { apiKeyEnvar: 'KEY_' + label },
+    })),
+  };
+
+  it('reports labeled missing keys to the library and CLI with actionable remedies', async () => {
+    for (const name of ['OPENAI_API_KEY', 'KEY_A', 'KEY_B']) {
+      vi.stubEnv(name, undefined);
+    }
+    await expect(run({}, config)).rejects.toMatchObject({
+      name: 'EvalRunError',
+      exitCode: 1,
+      message:
+        'Missing required API keys: KEY_A (A (openai:chat:gpt-4o-mini)); KEY_B (B (openai:chat:gpt-4o-mini))',
+    });
+    expect(process.exitCode).toBeUndefined();
+    const error = vi.spyOn(logger, 'error');
+    const result = await run({}, config, cli);
+    expect(result.persisted).toBe(false);
+    expect(process.exitCode).toBe(1);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('Missing KEY_B (B (openai:chat:gpt-4o-mini))'),
+    );
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('--env-file'));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('export KEY_B='));
+  });
+
+  it('allows Claude SDK credentials from prompt settings through preflight', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+    const call = vi
+      .spyOn(ClaudeCodeSDKProvider.prototype, 'callApi')
+      .mockResolvedValue({ output: 'ok' });
+    await run(
+      {},
+      {
+        prompts: [{ id: 'hello', label: 'test', config: { apiKey: 'prompt-only' } }],
+        providers: ['anthropic:claude-agent-sdk'],
+      },
+    );
+    expect(call.mock.calls[0][1]?.prompt.config).toMatchObject({ apiKey: 'prompt-only' });
+  });
+
+  it.each(['', 'named'])('warns about a missing redteam target label %j', async (label) => {
+    vi.stubEnv('CI', 'true');
+    const warn = vi.spyOn(logger, 'warn');
+    const result = await run(
+      {},
+      {
+        providers: [
+          { id: 'echo', label: 'first' },
+          { id: 'echo', label },
+        ],
+        tests: [{ vars: { name: 'test' } }],
+        redteam: { plugins: [{ id: 'harmful' }] },
+      },
+    );
+    expect(result.getStats().successes).toBe(2);
+    const warnings = warn.mock.calls.filter(([text]) =>
+      String(text).includes('does not have a label'),
+    );
+    expect(warnings).toHaveLength(label ? 0 : 1);
+  });
+});
+
+describe('exit status and provider cleanup', () => {
+  // loadApiProviders also accepts instances supplied programmatically.
+  function providerConfig(...providers: ApiProvider[]) {
+    return { providers: providers as unknown as UnifiedConfig['providers'] };
+  }
+
+  it.each([
+    ['75', 42],
+    ['50', undefined],
+  ] as const)(
+    'uses configured failure status below a %s percent threshold',
+    async (threshold, expected) => {
+      vi.stubEnv('PROMPTFOO_PASS_RATE_THRESHOLD', threshold);
+      vi.stubEnv('PROMPTFOO_FAILED_TEST_EXIT_CODE', '42');
+      const info = vi.spyOn(logger, 'info');
+      await run(
+        {},
+        { tests: [{ vars: {} }, { assert: [{ type: 'equals', value: 'wrong' }] }] },
+        cli,
+      );
+      expect(process.exitCode).toBe(expected);
+      if (expected !== undefined) {
+        expect(info).toHaveBeenCalledWith(expect.stringContaining('Pass rate'));
+      }
+    },
+  );
+
+  it.each([
+    ['cli', 100],
+    ['library', undefined],
+  ] as const)(
+    'cleans up after a passing response stops a %s evaluation',
+    async (source, expected) => {
+      const provider = createMockProvider({
+        cleanup: true,
+        response: { output: 'ok', metadata: { http: { status: 403, statusText: 'Forbidden' } } },
+      });
+      const info = vi.spyOn(logger, 'info');
+      const result = await run({ write: false }, providerConfig(provider), { eventSource: source });
+      expect(result.getStats().successes).toBe(1);
+      expect(process.exitCode).toBe(expected);
+      expect(provider.cleanup).toHaveBeenCalledOnce();
+      expect(info).not.toHaveBeenCalledWith(expect.stringContaining('Pass rate'));
+    },
+  );
+
+  it('counts the stopping model error in its own column alongside earlier passes', async () => {
+    const provider = new OpenAiChatCompletionProvider('custom-model', {
+      config: { apiKey: 'test-key', apiBaseUrl: 'https://compatible.example/v1' },
+    });
+    const cleanup = vi.spyOn(provider, 'cleanup');
+    const questions: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url !== 'https://compatible.example/v1/chat/completions') {
+        throw new Error(request.url);
+      }
+      const { messages } = await request.json();
+      const question = messages[0].content;
+      questions.push(question);
+      if (question === 'second') {
+        return Response.json(
+          { error: { message: 'Model not found', code: 'model_not_found' } },
+          { status: 404 },
+        );
+      }
+      return Response.json(createChatCompletion('ok'));
+    });
+    vi.stubEnv('PROMPTFOO_FAILED_TEST_EXIT_CODE', '41');
+    const info = vi.spyOn(logger, 'info');
+    const record = await run(
+      { write: true, cache: false, maxConcurrency: 1 },
+      {
+        ...providerConfig(new EchoProvider(), provider),
+        prompts: ['{{question}}'],
+        tests: ['first', 'second', 'third'].map((question) => ({ vars: { question } })),
+      },
+      cli,
+    );
+    expect(questions).toEqual(['first', 'second']);
+    expect(record.prompts.map(({ metrics }) => metrics)).toMatchObject([
+      { testPassCount: 2, testErrorCount: 0 },
+      { testPassCount: 1, testErrorCount: 1 },
+    ]);
+    expect(await record.findTargetErrorStatus()).toBe(404);
+    expect(process.exitCode).toBe(41);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(info).not.toHaveBeenCalledWith(expect.stringContaining('Pass rate'));
+  });
+
+  it.each([true, false])(
+    'waits for every owned provider after evaluation success=%s even if another cleanup fails',
+    async (success) => {
+      const cleanupError = new Error('cleanup failed');
+      const failure = new Error('evaluation failed');
+      const started = createDeferred<void>();
+      const finish = createDeferred<void>();
+      const failing = createMockProvider({
+        id: 'failing',
+        cleanup: () => {
+          if (success) {
             throw cleanupError;
           }
           return Promise.reject(cleanupError);
-        }),
-      } satisfies ApiProvider;
-      const slowProvider = {
-        id: () => 'slow-cleanup-provider',
-        callApi: async () => ({ output: 'ok' }),
-        cleanup: vi.fn(async () => {
-          startCleanup();
-          await cleanupFinished;
-        }),
-      } satisfies ApiProvider;
-      const config = { prompts: [], outputPath: ['cleanup-results.json'] } as UnifiedConfig;
-      vi.mocked(resolveConfigs)
-        .mockReset()
-        .mockResolvedValue({
-          config,
-          // A repeated reference is still one provider, cleaned up once.
-          testSuite: { prompts: [], providers: [failingProvider, slowProvider, slowProvider] },
-          basePath: path.resolve('/'),
-        });
-      vi.mocked(checkProviderApiKeys).mockReset().mockReturnValue(new Map());
-      vi.mocked(writeMultipleOutputs).mockReset().mockResolvedValue(undefined);
-      vi.mocked(evaluate)
-        .mockReset()
-        .mockImplementation(async (_suite, evalRecord) => {
-          if (outcome === 'error') {
-            throw evaluationError;
-          }
-          return evalRecord as Eval;
-        });
-      let settled = false;
-      const evaluation = doEval(
-        { write: false, table: false, share: false },
-        config,
-        undefined,
-        {},
-      );
-      void evaluation.then(
-        () => {
-          settled = true;
         },
-        () => {
-          settled = true;
+      });
+      const slow = createMockProvider({
+        id: 'slow',
+        cleanup: () => {
+          started.resolve();
+          return finish.promise;
         },
-      );
-
-      try {
-        await cleanupStarted;
-        expect(settled).toBe(false);
-        finishCleanup();
-        if (outcome === 'error') {
-          await expect(evaluation).rejects.toBe(evaluationError);
-          expect(writeMultipleOutputs).not.toHaveBeenCalled();
-        } else {
-          const result = await evaluation;
-          expect(writeMultipleOutputs).toHaveBeenCalledWith(['cleanup-results.json'], result, null);
-        }
-        expect(failingProvider.cleanup).toHaveBeenCalledExactlyOnceWith();
-        expect(slowProvider.cleanup).toHaveBeenCalledOnce();
-        expect(logger.warn).toHaveBeenCalledWith('Provider cleanup failed after evaluation.', {
-          error: cleanupError,
-        });
-      } finally {
-        finishCleanup();
-        await Promise.allSettled([evaluation]);
-        vi.mocked(evaluate).mockReset();
-        vi.mocked(resolveConfigs).mockReset();
-        vi.mocked(writeMultipleOutputs).mockReset();
+      });
+      if (!success) {
+        vi.spyOn(evaluator, 'evaluate').mockRejectedValue(failure);
       }
+      const output = path.join(directory, 'results.json');
+      const warn = vi.spyOn(logger, 'warn');
+      const settled = vi.fn();
+      const task = run({ output: [output] }, providerConfig(failing, slow, slow)).finally(settled);
+      try {
+        await reached(started.promise, task);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(settled).not.toHaveBeenCalled();
+      } finally {
+        finish.resolve();
+        await Promise.allSettled([task]);
+      }
+      if (success) {
+        const result = await task;
+        expect(readJson(output).evalId).toBe(result.id);
+      } else {
+        await expect(task).rejects.toBe(failure);
+        expect(existsSync(output)).toBe(false);
+      }
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('cleanup failed'), {
+        error: cleanupError,
+      });
+      expect(failing.cleanup).toHaveBeenCalledOnce();
+      expect(slow.cleanup).toHaveBeenCalledOnce();
     },
   );
+});
 
-  it('keeps overlapping watch runs tied to their own config, options and outputs', async () => {
-    const base = { prompts: [], providers: [], tests: [] } as UnifiedConfig;
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_STRIP_TEST_VARS: undefined });
-    const environments = new Map<string, Record<string, string | undefined>>();
-    const setup = vi
-      .spyOn(await import('../../src/util/index'), 'setupEnv')
-      .mockImplementation((envPath, options) => {
-        if (typeof envPath !== 'string') {
-          return;
-        }
-        const environment = options?.processEnv;
-        if (!environment) {
-          throw new Error('Expected a programmatic environment-file scope');
-        }
-        environments.set(envPath, environment);
-        if (envPath === 'watch-a.env') {
-          environment.PROMPTFOO_STRIP_TEST_VARS = 'true';
-        }
-      });
-    const defaults = vi.spyOn(defaultConfigModule, 'loadDefaultConfig').mockResolvedValue({
-      defaultConfig: base,
-      defaultConfigPath: undefined,
-    });
-    const runs = [
-      { name: 'initial' },
-      { name: 'watch-a', timeoutMs: 111 },
-      { name: 'watch-b', timeoutMs: 222 },
-      { name: 'watch-c' },
-    ];
-    vi.mocked(resolveConfigs).mockReset();
-    for (const { name, timeoutMs } of runs) {
-      vi.mocked(resolveConfigs).mockResolvedValueOnce({
-        config: {
-          ...base,
-          description: name,
-          metadata: { run: name },
-          ...(name !== 'initial' && { outputPath: [`${name}.json`] }),
-          ...(timeoutMs && { evaluateOptions: { timeoutMs } }),
-        },
-        testSuite: { prompts: [{ raw: name, label: name }], providers: [] },
-        commandLineOptions: {
-          tags: { source: name },
-          ...(name !== 'initial' && { envPath: `${name}.env` }),
-        },
-        basePath: path.dirname(defaultConfigPath),
-      });
+it('saves CLI variable overrides and preserves other default values for replay', async () => {
+  const config = file('config.yaml', {
+    ...base,
+    prompts: ['{{word}}'],
+    defaultTest: { vars: { word: 'amber', style: 'plain' }, options: { prefix: 'Card ' } },
+  });
+  const saved = await runConfig(config, '--var', 'word=blue');
+  expect(saved.config.defaultTest).toMatchObject({
+    vars: { word: 'blue', style: 'plain' },
+    options: { prefix: 'Card ' },
+  });
+  expect(await saved.getResults()).toMatchObject([{ response: { output: 'Card blue' } }]);
+});
+
+it.each([false, true])(
+  'prints the signed-out summary after repeated outcomes with write=%s',
+  async (write) => {
+    const description = 'View results: repeated case';
+    vi.spyOn(EchoProvider.prototype, 'callApi')
+      .mockResolvedValueOnce({ output: 'yes' })
+      .mockResolvedValue({ output: 'no' });
+    const share = await import('../../src/share');
+    vi.spyOn(share, 'isSharingEnabled').mockReturnValue(false);
+    const upload = vi.spyOn(share, 'createShareableUrl').mockResolvedValue(null);
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => logger);
+    await run(
+      { share: true, table: false, write, repeat: 2, cache: false },
+      { tests: [{ description, assert: [{ type: 'equals', value: 'yes' }] }] },
+    );
+    const lines = info.mock.calls.map(([message]) => String(message));
+    const completion = lines.findIndex((line) => line.includes('Eval complete'));
+    expect(completion).toBeGreaterThanOrEqual(0);
+    expect(lines[completion + 1].includes('You need to have a cloud account')).toBe(write);
+    expect(upload).not.toHaveBeenCalled();
+    for (const text of [description, 'Results:', 'Duration:']) {
+      expect(info).toHaveBeenCalledWith(expect.stringContaining(text));
     }
-    vi.mocked(checkProviderApiKeys).mockReset().mockReturnValue(new Map());
-    vi.mocked(writeMultipleOutputs).mockReset().mockResolvedValue(undefined);
-    let startA!: () => void;
-    let releaseA!: () => void;
-    const startedA = new Promise<void>((resolve) => {
-      startA = resolve;
-    });
-    const heldA = new Promise<void>((resolve) => {
-      releaseA = resolve;
-    });
-    vi.mocked(checkCloudPermissions).mockImplementation(async (config) => {
-      if (config.description === 'watch-a') {
-        startA();
-        await heldA;
-      }
-    });
-    const completed = new Map<string, { record: Eval; timeoutMs?: number; stripVars: boolean }>();
-    vi.mocked(evaluate)
-      .mockReset()
-      .mockImplementation(async (suite, record, options) => {
-        completed.set(suite.prompts[0].label, {
-          record: record as Eval,
-          timeoutMs: options?.timeoutMs,
-          stripVars: getEnvBool('PROMPTFOO_STRIP_TEST_VARS'),
-        });
-        return record as Eval;
-      });
-    let pendingA: Promise<unknown> | undefined;
-
-    try {
-      await doEval(
-        { watch: true, write: false, table: false, share: false },
-        base,
-        defaultConfigPath,
-        { timeoutMs: 999 },
-      );
-      const onChange = chokidarMocks.handlers.get('change')!;
-      pendingA = Promise.resolve(onChange(defaultConfigPath));
-      await startedA;
-      await onChange('second.yaml');
-      releaseA();
-      await pendingA;
-      await onChange('third.yaml');
-
-      for (const { name, timeoutMs } of runs.slice(1)) {
-        const result = completed.get(name)!;
-        expect(result.timeoutMs).toBe(timeoutMs ?? 999);
-        expect(result.stripVars).toBe(name === 'watch-a');
-        expect(result.record.config).toMatchObject({
-          description: name,
-          metadata: { run: name },
-          tags: { source: name },
-        });
-        expect(writeMultipleOutputs).toHaveBeenCalledWith([`${name}.json`], result.record, null);
-      }
-      expect(environments.get('watch-a.env')).not.toBe(environments.get('watch-b.env'));
-    } finally {
-      releaseA();
-      await pendingA;
-      defaults.mockRestore();
-      setup.mockRestore();
-      restoreEnv();
-      vi.mocked(evaluate).mockReset();
-      vi.mocked(resolveConfigs).mockReset();
-      vi.mocked(checkCloudPermissions).mockReset().mockResolvedValue(undefined);
-      vi.mocked(writeMultipleOutputs).mockReset();
-    }
-  });
-
-  it('should handle redteam config', async () => {
-    const cmdObj = {};
-    const config = {
-      redteam: { plugins: ['test-plugin'] as any },
-      prompts: [],
-    } as UnifiedConfig;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-        tests: [{ vars: { test: 'value' } }],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    const mockEvalRecord = new Eval(config);
-    vi.mocked(evaluate).mockResolvedValue(mockEvalRecord);
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(promptForEmailUnverified).toHaveBeenCalledTimes(1);
-    expect(checkEmailStatusAndMaybeExit).toHaveBeenCalledTimes(1);
-  });
-
-  it('should handle share option when enabled', async () => {
-    const cmdObj = { share: true };
-    const config = { sharing: true } as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('http://share.url');
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-  });
-
-  it('should not share when share is explicitly set to false even if config has sharing enabled', async () => {
-    const cmdObj = { share: false };
-    const config = { sharing: true } as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).not.toHaveBeenCalled();
-  });
-
-  it('should share when share is true even if config has no sharing enabled', async () => {
-    const cmdObj = { share: true };
-    const config = {} as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('http://share.url');
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-  });
-
-  it('should share when share is undefined and config has sharing enabled', async () => {
-    const cmdObj = {};
-    const config = { sharing: true } as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('http://share.url');
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-  });
-
-  it('should auto-share when connected to cloud even if sharing is not explicitly enabled', async () => {
-    const cmdObj = {};
-    const config = {} as UnifiedConfig; // No sharing config
-    const evalRecord = new Eval(config);
-
-    // Mock cloud config as enabled
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('http://share.url');
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-  });
-
-  it('should not auto-share when connected to cloud if share is explicitly set to false', async () => {
-    const cmdObj = { share: false };
-    const config = {} as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    // Mock cloud config as enabled
-    vi.mocked(cloudConfig.isEnabled).mockReturnValueOnce(true);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValueOnce(true);
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).not.toHaveBeenCalled();
-  });
-
-  it('should handle grader option', async () => {
-    const cmdObj = { grader: 'test-grader' };
-    const mockProvider = {
-      id: () => 'test-grader',
-      callApi: async () => ({ output: 'test' }),
-    } as ApiProvider;
-
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        defaultTest: expect.objectContaining({
-          options: expect.objectContaining({ provider: 'test-grader' }),
-        }),
-      }),
-      expect.anything(),
-      expect.anything(),
-    );
-    expect(loadApiProvider).not.toHaveBeenCalled();
-  });
-
-  it('should handle repeat option', async () => {
-    const cmdObj = { repeat: 3 };
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ repeat: 3 }),
-    );
-  });
-
-  it('should handle delay option', async () => {
-    const cmdObj = { delay: 1000 };
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ delay: 1000 }),
-    );
-  });
-
-  it('should handle maxConcurrency option', async () => {
-    const cmdObj = { maxConcurrency: 5 };
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ maxConcurrency: 5 }),
-    );
-  });
-
-  it('should pass tableCellMaxLength to the table renderer', async () => {
-    const config = {
-      commandLineOptions: {
-        tableCellMaxLength: 37,
-      },
-    } as UnifiedConfig;
-
-    vi.spyOn(Eval.prototype, 'getTable').mockResolvedValue({
-      head: { prompts: [], vars: [] },
-      body: [],
-    } as any);
-    vi.mocked(generateTable).mockReturnValue({ toString: () => 'rendered table' } as any);
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-      commandLineOptions: config.commandLineOptions,
-    });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
-
-    await doEval({ table: true, write: false }, config, undefined, {});
-
-    expect(generateTable).toHaveBeenCalledWith(expect.anything(), 37);
-
-    vi.mocked(generateTable).mockClear();
-    await doEval({ table: true, tableCellMaxLength: 42, write: false }, config, undefined, {});
-
-    expect(generateTable).toHaveBeenCalledWith(expect.anything(), 42);
-  });
-
-  it('should use default tableCellMaxLength behavior when not provided in config or CLI', async () => {
-    const config = {
-      commandLineOptions: {},
-    } as UnifiedConfig;
-
-    vi.spyOn(Eval.prototype, 'getTable').mockResolvedValue({
-      head: { prompts: [], vars: [] },
-      body: [],
-    } as any);
-    vi.mocked(generateTable).mockReturnValue({ toString: () => 'rendered table' } as any);
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-      commandLineOptions: config.commandLineOptions,
-    });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
-
-    await doEval({ table: true, write: false }, config, undefined, {});
-
-    expect(generateTable).toHaveBeenCalledWith(expect.anything(), undefined);
-  });
-
-  it('should fallback to evaluateOptions.maxConcurrency when cmdObj.maxConcurrency is undefined', async () => {
-    const cmdObj = {};
-    const evaluateOptions = { maxConcurrency: 3 };
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, evaluateOptions);
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ maxConcurrency: 3 }),
-    );
-  });
-
-  it('should fallback to DEFAULT_MAX_CONCURRENCY when both cmdObj and evaluateOptions maxConcurrency are undefined', async () => {
-    const cmdObj = {};
-    const evaluateOptions = {};
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, evaluateOptions);
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ maxConcurrency: 4 }),
-    );
-  });
-});
-
-describe('checkCloudPermissions', () => {
-  const defaultConfigPath = 'config.yaml';
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(promptForEmailUnverified).mockResolvedValue({ emailNeedsValidation: false });
-    vi.mocked(checkEmailStatusAndMaybeExit).mockResolvedValue('ok');
-  });
-
-  it('should fail when checkCloudPermissions throws an error', async () => {
-    // Mock cloudConfig to be enabled
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-
-    // Mock checkCloudPermissions to throw an error
-    const permissionError = new ConfigPermissionError('Permission denied: insufficient access');
-    vi.mocked(checkCloudPermissions).mockRejectedValueOnce(permissionError);
-
-    // Setup the test configuration
-    const config = {
-      providers: ['openai:gpt-4'],
-    } as UnifiedConfig;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [{ id: () => 'openai:gpt-4', callApi: async () => ({}) }] as ApiProvider[],
-        tests: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    const cmdObj = {};
-
-    await expect(doEval(cmdObj, config, defaultConfigPath, {})).rejects.toThrow(
-      'Permission denied: insufficient access',
-    );
-
-    // Verify checkCloudPermissions was called with the correct arguments
-    expect(checkCloudPermissions).toHaveBeenCalledWith(config);
-
-    // Verify that evaluate was not called
-    expect(evaluate).not.toHaveBeenCalled();
-  });
-
-  it('should call checkCloudPermissions and proceed when it succeeds', async () => {
-    // Mock cloudConfig to be enabled
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-
-    // Mock checkCloudPermissions to succeed (resolve without throwing)
-    vi.mocked(checkCloudPermissions).mockResolvedValueOnce(undefined);
-
-    // Setup the test configuration
-    const config = {
-      providers: ['openai:gpt-4'],
-    } as UnifiedConfig;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [{ id: () => 'openai:gpt-4', callApi: async () => ({}) }],
-        tests: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    const mockEvalRecord = new Eval(config);
-    vi.mocked(evaluate).mockResolvedValue(mockEvalRecord);
-
-    const cmdObj = {};
-
-    const result = await doEval(cmdObj, config, defaultConfigPath, {});
-
-    // Verify checkCloudPermissions was called
-    expect(checkCloudPermissions).toHaveBeenCalledWith(config);
-
-    // Verify that the function proceeded normally
-    expect(result).not.toBeNull();
-
-    // Verify that evaluate was called
-    expect(evaluate).toHaveBeenCalled();
-  });
-
-  it('should call checkCloudPermissions but skip permission check when cloudConfig is disabled', async () => {
-    // Mock cloudConfig to be disabled
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-
-    // Mock checkCloudPermissions to succeed (it should return early due to disabled cloud)
-    vi.mocked(checkCloudPermissions).mockResolvedValueOnce(undefined);
-
-    // Setup the test configuration
-    const config = {
-      providers: ['openai:gpt-4'],
-    } as UnifiedConfig;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [{ id: () => 'openai:gpt-4', callApi: async () => ({}) }],
-        tests: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    const mockEvalRecord = new Eval(config);
-    vi.mocked(evaluate).mockResolvedValue(mockEvalRecord);
-
-    const cmdObj = {};
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    // Verify checkCloudPermissions was called (but returns early due to disabled cloud)
-    expect(checkCloudPermissions).toHaveBeenCalledWith(config);
-
-    // Verify that evaluate was called
-    expect(evaluate).toHaveBeenCalled();
-  });
-});
-
-describe('showRedteamProviderLabelMissingWarning', () => {
-  const mockWarn = vi.spyOn(logger, 'warn');
-
-  beforeEach(() => {
-    mockWarn.mockClear();
-  });
-
-  it('should show warning when provider has no label', () => {
-    const testSuite = {
-      prompts: [],
-      providers: [
-        {
-          label: '',
-          id: () => 'test-id',
-          callApi: async () => ({ output: 'test' }),
-        },
-      ],
-    } as unknown as TestSuite;
-
-    showRedteamProviderLabelMissingWarning(testSuite);
-    expect(mockWarn).toHaveBeenCalledTimes(1);
-  });
-
-  it('should not show warning when all providers have labels', () => {
-    const testSuite = {
-      prompts: [],
-      providers: [
-        {
-          label: 'test-label',
-          id: () => 'test-id',
-          callApi: async () => ({ output: 'test' }),
-        },
-      ],
-    } as unknown as TestSuite;
-
-    showRedteamProviderLabelMissingWarning(testSuite);
-    expect(mockWarn).not.toHaveBeenCalled();
-  });
-
-  it('should handle empty providers array', () => {
-    const testSuite = {
-      prompts: [],
-      providers: [],
-    } as unknown as TestSuite;
-
-    showRedteamProviderLabelMissingWarning(testSuite);
-    expect(mockWarn).not.toHaveBeenCalled();
-  });
-});
-
-describe('doEval with external defaultTest', () => {
-  const defaultConfig = {} as UnifiedConfig;
-  const defaultConfigPath = 'config.yaml';
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: defaultConfig,
-      testSuite: {
-        prompts: [],
-        providers: [],
-        defaultTest: undefined,
-      },
-      basePath: path.resolve('/'),
-    });
-    vi.mocked(promptForEmailUnverified).mockResolvedValue({ emailNeedsValidation: false });
-    vi.mocked(checkEmailStatusAndMaybeExit).mockResolvedValue('ok');
-  });
-
-  it('should handle grader option with string defaultTest', async () => {
-    const cmdObj = { grader: 'test-grader' };
-    const mockProvider = {
-      id: () => 'test-grader',
-      callApi: async () => ({ output: 'test' }),
-    } as ApiProvider;
-
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-
-    const testSuite = {
-      prompts: [],
-      providers: [],
-      defaultTest: 'file://defaultTest.yaml',
-    } as TestSuite;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: defaultConfig,
-      testSuite,
-      basePath: path.resolve('/'),
-    });
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        defaultTest: expect.objectContaining({
-          options: expect.objectContaining({
-            provider: 'test-grader',
-          }),
-        }),
-      }),
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-
-  it('should handle var option with string defaultTest', async () => {
-    const cmdObj = { var: { key: 'value' } };
-
-    const testSuite = {
-      prompts: [],
-      providers: [],
-      defaultTest: 'file://defaultTest.yaml',
-    } as TestSuite;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: defaultConfig,
-      testSuite,
-      basePath: path.resolve('/'),
-    });
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        defaultTest: expect.objectContaining({
-          vars: expect.objectContaining({
-            key: 'value',
-          }),
-        }),
-      }),
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-
-  it('should handle both grader and var options with object defaultTest', async () => {
-    const cmdObj = {
-      grader: 'test-grader',
-      var: { key: 'value' },
-    };
-
-    const mockProvider = {
-      id: () => 'test-grader',
-      callApi: async () => ({ output: 'test' }),
-    } as ApiProvider;
-
-    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
-
-    const testSuite = {
-      prompts: [],
-      providers: [],
-      defaultTest: {
-        options: {},
-        assert: [{ type: 'equals' as const, value: 'test' }],
-        vars: { existing: 'var' },
-      },
-    } as TestSuite;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: defaultConfig,
-      testSuite,
-      basePath: path.resolve('/'),
-    });
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        defaultTest: expect.objectContaining({
-          assert: [{ type: 'equals', value: 'test' }],
-          vars: { existing: 'var', key: 'value' },
-          options: expect.objectContaining({
-            provider: 'test-grader',
-          }),
-        }),
-      }),
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-
-  it('should not modify defaultTest when no grader or var options', async () => {
-    const cmdObj = {};
-
-    const originalDefaultTest = {
-      options: {},
-      assert: [{ type: 'equals' as const, value: 'test' }],
-      vars: { foo: 'bar' },
-    };
-
-    const testSuite = {
-      prompts: [],
-      providers: [],
-      defaultTest: originalDefaultTest,
-    } as TestSuite;
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: defaultConfig,
-      testSuite,
-      basePath: path.resolve('/'),
-    });
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        defaultTest: originalDefaultTest,
-      }),
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-});
-
-describe('Sharing Precedence - Comprehensive Test Coverage', () => {
-  const createExplicitSharingCheck = () => async () => {
-    const cmdObj = { table: false, write: false };
-    const config = { sharing: false } as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: { prompts: [], providers: [] },
-      basePath: path.resolve('/'),
-      commandLineOptions: { share: true },
-    });
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-  };
-
-  const defaultConfigPath = '/path/to/config.yaml';
-  const defaultConfig = {
-    prompts: [],
-    providers: [],
-  } as UnifiedConfig;
-
-  let mockTokenUsageTracker: Mocked<TokenUsageTracker>;
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-
-    // Set up TokenUsageTracker mock - required by generateEvalSummary
-    mockTokenUsageTracker = {
-      getProviderIds: vi.fn().mockReturnValue([]),
-      getProviderUsage: vi.fn(),
-      trackUsage: vi.fn(),
-      resetAllUsage: vi.fn(),
-      resetProviderUsage: vi.fn(),
-      getTotalUsage: vi.fn(),
-      cleanup: vi.fn(),
-    } as any;
-    vi.mocked(TokenUsageTracker.getInstance).mockReturnValue(mockTokenUsageTracker);
-
-    // Set up required account mocks
-    vi.mocked(promptForEmailUnverified).mockResolvedValue({ emailNeedsValidation: false });
-    vi.mocked(checkEmailStatusAndMaybeExit).mockResolvedValue('ok');
-
-    // Set up cloud and sharing mocks
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('https://example.com/share/123');
-
-    // Set up config resolution
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config: defaultConfig,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    // Set up cloud permissions check
-    vi.mocked(checkCloudPermissions).mockResolvedValue(undefined);
-
-    // resetAllMocks above wipes the module-level default; restore the empty-Map
-    // implementation so unrelated tests don't blow up reading `.size`.
-    vi.mocked(checkProviderApiKeys).mockReturnValue(new Map());
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  describe('Priority 1: Explicit disable (CLI --share=false, --no-share, or env var)', () => {
-    it('should not share when cmdObj.share = false, regardless of other settings', async () => {
-      const cmdObj = { share: false, table: false, write: false };
-      const config = { sharing: true } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-        commandLineOptions: { share: true },
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-
-    it('should not share when cmdObj.noShare = true, regardless of other settings', async () => {
-      const cmdObj = { noShare: true, table: false, write: false };
-      const config = { sharing: true } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-        commandLineOptions: { share: true },
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('Priority 2: Explicit enable via CLI --share=true', () => {
-    it('should share when cmdObj.share = true, overriding config.sharing = false', async () => {
-      const cmdObj = { share: true, table: false, write: false };
-      const config = { sharing: false } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-
-    it('should share when cmdObj.share = true, overriding commandLineOptions.share = false', async () => {
-      const cmdObj = { share: true, table: false, write: false };
-      const config = {} as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-        commandLineOptions: { share: false },
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-  });
-
-  describe('Priority 3: commandLineOptions.share from config file', () => {
-    it(
-      'should share when commandLineOptions.share = true, overriding config.sharing = false',
-      createExplicitSharingCheck(),
-    );
-
-    it('should not share when commandLineOptions.share = false, overriding cloud enabled', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = {} as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-        commandLineOptions: { share: false },
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('Priority 4: config.sharing from config file', () => {
-    it('should share when config.sharing = true', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = { sharing: true } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-
-    it('should not share when config.sharing = false, overriding cloud enabled', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = { sharing: false } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-
-    it('should share when config.sharing is an object (custom API URL)', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = { sharing: { apiBaseUrl: 'https://custom.api.url' } } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-  });
-
-  describe('Priority 5: Default to cloud auto-share when nothing explicitly set', () => {
-    it('should share when cloud is enabled and no other settings are specified', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = {} as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-
-    it('should not share when cloud is disabled and no other settings are specified', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = {} as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('Edge cases and complex scenarios', () => {
-    it('should handle config.sharing = undefined explicitly (not just missing)', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = { sharing: undefined } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-
-    it(
-      'should respect commandLineOptions.share = true even when config.sharing = false and cloud disabled',
-      createExplicitSharingCheck(),
-    );
-
-    it('should not call createShareableUrl when isSharingEnabled returns false', async () => {
-      const cmdObj = { share: true, table: false, write: false };
-      const config = {} as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(isSharingEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('Full precedence verification matrix', () => {
-    const testMatrix = [
-      {
-        cmdShare: false,
-        cmdNoShare: undefined,
-        cloShare: undefined,
-        cfgShare: undefined,
-        cloudEnabled: false,
-        expectedToShare: false,
-        description: 'CLI --share=false blocks everything',
-      },
-      {
-        cmdShare: false,
-        cmdNoShare: undefined,
-        cloShare: true,
-        cfgShare: true,
-        cloudEnabled: true,
-        expectedToShare: false,
-        description: 'CLI --share=false overrides all other enables',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: true,
-        cloShare: true,
-        cfgShare: true,
-        cloudEnabled: true,
-        expectedToShare: false,
-        description: 'CLI --no-share overrides all other enables',
-      },
-      {
-        cmdShare: true,
-        cmdNoShare: undefined,
-        cloShare: false,
-        cfgShare: false,
-        cloudEnabled: false,
-        expectedToShare: true,
-        description: 'CLI --share=true overrides all disables',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: true,
-        cfgShare: false,
-        cloudEnabled: false,
-        expectedToShare: true,
-        description: 'commandLineOptions.share=true overrides config.sharing=false',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: false,
-        cfgShare: true,
-        cloudEnabled: true,
-        expectedToShare: false,
-        description: 'commandLineOptions.share=false overrides config and cloud',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: undefined,
-        cfgShare: true,
-        cloudEnabled: false,
-        expectedToShare: true,
-        description: 'config.sharing=true enables sharing',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: undefined,
-        cfgShare: false,
-        cloudEnabled: true,
-        expectedToShare: false,
-        description: 'config.sharing=false blocks cloud auto-share',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: undefined,
-        cfgShare: undefined,
-        cloudEnabled: true,
-        expectedToShare: true,
-        description: 'cloud enabled auto-shares when nothing set',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: undefined,
-        cfgShare: undefined,
-        cloudEnabled: false,
-        expectedToShare: false,
-        description: 'no sharing when nothing enables it',
-      },
-    ] as const;
-
-    testMatrix.forEach(
-      ({
-        cmdShare,
-        cmdNoShare,
-        cloShare,
-        cfgShare,
-        cloudEnabled,
-        expectedToShare,
-        description,
-      }) => {
-        it(description, async () => {
-          const cmdObj: any = { table: false, write: false };
-          if (cmdShare !== undefined) {
-            cmdObj.share = cmdShare;
-          }
-          if (cmdNoShare !== undefined) {
-            cmdObj.noShare = cmdNoShare;
-          }
-
-          const config = (cfgShare === undefined ? {} : { sharing: cfgShare }) as UnifiedConfig;
-          const evalRecord = new Eval(config);
-
-          // Use mockReturnValue for synchronous returns, mockResolvedValue for async
-          vi.mocked(cloudConfig.isEnabled).mockReturnValue(cloudEnabled);
-          vi.mocked(resolveConfigs).mockResolvedValue({
-            config,
-            testSuite: { prompts: [], providers: [] },
-            basePath: path.resolve('/'),
-            commandLineOptions: cloShare === undefined ? undefined : { share: cloShare },
-          });
-          vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-          await doEval(cmdObj, config, defaultConfigPath, {});
-
-          if (expectedToShare) {
-            expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-          } else {
-            expect(createShareableUrl).not.toHaveBeenCalled();
-          }
-        });
-      },
-    );
-  });
-});
+  },
+);

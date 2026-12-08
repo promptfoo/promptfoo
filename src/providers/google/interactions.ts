@@ -4,13 +4,13 @@ import logger from '../../logger';
 import { fetchWithTimeout } from '../../util/fetch/index';
 import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
-import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { getRequestTimeoutMs } from '../shared';
 import { GoogleAuthManager } from './auth';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import {
   calculateGoogleCost,
+  getNativeGeminiApiKey,
   mergeGoogleCompletionOptions,
   parseConfigResponseSchema,
   parseConfigSystemInstruction,
@@ -1072,13 +1072,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
     } else {
-      const rawApiKey = resolveProviderApiKey({ apiKey: config.apiKey }, this.env, [
-        'GOOGLE_API_KEY',
-        'GEMINI_API_KEY',
-        'PALM_API_KEY',
-        'GOOGLE_GENERATIVE_AI_API_KEY',
-      ]);
-      apiKey = rawApiKey ? getNunjucksEngine().renderString(rawApiKey, {}) : undefined;
+      apiKey = getNativeGeminiApiKey({ apiKey: config.apiKey }, this.env);
       if (!apiKey) {
         return {
           error:
@@ -1436,8 +1430,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const latestManagedToolStep = steps
       .map((step) => step.type)
       .reduce(
-        (latest, type, index) =>
-          type === 'tool_call' || type === 'tool_result' ? index : latest,
+        (latest, type, index) => (type === 'tool_call' || type === 'tool_result' ? index : latest),
         -1,
       );
     const latestRelevantStep = Math.max(latestUserInput, latestManagedToolStep);

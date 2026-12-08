@@ -29,6 +29,7 @@ import {
   isGpt6Model,
   resolveGpt6ChatOutputCap,
 } from '../openai/gpt6';
+import { getOpenAICompletionTokenDetails } from '../openai/util';
 import { getRequestTimeoutMs, parseChatPrompt, transformTools } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
@@ -323,6 +324,11 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           }
         : {}),
       ...(config.function_call ? { function_call: config.function_call } : {}),
+      ...(gpt6Variant && config.verbosity ? { verbosity: config.verbosity } : {}),
+      ...(config.prompt_cache_key === undefined
+        ? {}
+        : { prompt_cache_key: config.prompt_cache_key }),
+      ...(config.prompt_cache_options ? { prompt_cache_options: config.prompt_cache_options } : {}),
       ...(allTools.length > 0 ? { tools: allTools } : {}),
       ...(config.tool_choice ? { tool_choice: config.tool_choice } : {}),
       ...(config.deployment_id ? { deployment_id: config.deployment_id } : {}),
@@ -368,7 +374,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         body.max_completion_tokens = outputCap;
       }
     }
-    applyGpt6RequestRules(body, capabilityModelName, 'chat');
+    applyGpt6RequestRules(body, capabilityModelName, 'chat', { isAzure: true });
 
     return {
       body,
@@ -454,20 +460,21 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const { body, config } = await this.getOpenAiBody(prompt, context, callApiOptions);
+    const hasDataSources = Boolean(config.dataSources || config.data_sources);
 
     let data;
     let cached = false;
     let latencyMs: number | undefined;
 
     try {
-      const hasDataSources = Boolean(config.dataSources || config.data_sources);
-      const url = hasDataSources
-        ? `${this.getApiBaseUrl()}/openai/deployments/${
-            this.deploymentName
-          }/extensions/chat/completions?api-version=${config.apiVersion || DEFAULT_AZURE_API_VERSION}`
-        : `${this.getApiBaseUrl()}/openai/deployments/${
-            this.deploymentName
-          }/chat/completions?api-version=${config.apiVersion || DEFAULT_AZURE_API_VERSION}`;
+      const variant = getGpt6Variant(config.modelName ?? this.deploymentName);
+      const useV1 =
+        config.apiVersion === 'v1' || (!config.apiVersion && variant?.startsWith('6.2-'));
+      const chatPath = hasDataSources ? 'extensions/chat/completions' : 'chat/completions';
+      const url =
+        useV1 && !config.dataSources
+          ? `${this.getApiBaseUrl()}/openai/v1/chat/completions`
+          : `${this.getApiBaseUrl()}/openai/deployments/${this.deploymentName}/${chatPath}?api-version=${config.apiVersion || DEFAULT_AZURE_API_VERSION}`;
 
       const {
         data: responseData,
@@ -548,7 +555,6 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           };
         }
       } else {
-        const hasDataSources = !!config.dataSources || !!config.data_sources;
         // Optional-chain `data.choices` too: a degenerate 200 response with no
         // `choices` field must take the same graceful no-output path as an
         // empty array instead of throwing on `.find`/`[0]`.
@@ -628,6 +634,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         );
       }
 
+      const completionDetails = data.usage && getOpenAICompletionTokenDetails(data.usage);
       return {
         output,
         tokenUsage: cached
@@ -639,17 +646,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
               ...(data.usage?.prompt_tokens_details?.cached_tokens !== undefined && {
                 cached: data.usage.prompt_tokens_details.cached_tokens,
               }),
-              ...(data.usage?.completion_tokens_details
-                ? {
-                    completionDetails: {
-                      reasoning: data.usage.completion_tokens_details.reasoning_tokens,
-                      acceptedPrediction:
-                        data.usage.completion_tokens_details.accepted_prediction_tokens,
-                      rejectedPrediction:
-                        data.usage.completion_tokens_details.rejected_prediction_tokens,
-                    },
-                  }
-                : {}),
+              ...(completionDetails ? { completionDetails } : {}),
             },
         cached,
         latencyMs,
