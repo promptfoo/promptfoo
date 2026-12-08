@@ -338,21 +338,50 @@ export class SimulatedUser implements ApiProvider {
     }
     let response: ProviderResponse;
     let completedTargetResponses: typeof targetResponses = [];
-    let representedErrorResponses: typeof targetResponses | undefined;
+    let completedErrorResponses: typeof targetResponses | undefined;
     const captureCompletedResponses = (response: ProviderResponse) => {
       if (published !== 0) {
         return;
       }
       if (!response.error && response.cost === undefined) {
         completedTargetResponses = targetResponses.slice();
-      } else if (
-        response.error &&
-        targetResponses.some(
-          (completed) => completed.response === response && completed.metadata?.aggregateOnly,
-        )
-      ) {
-        representedErrorResponses = targetResponses.slice();
+      } else if (response.error && targetResponses.length > 0) {
+        completedErrorResponses = targetResponses.slice();
       }
+    };
+    const publishErrorResponses = (
+      errorResponse: ProviderResponse,
+      completedResponses: typeof targetResponses,
+    ) => {
+      const represented = completedResponses.some(
+        (completed) => completed.response === errorResponse && completed.metadata?.aggregateOnly,
+      );
+      const terminalIndex = completedResponses
+        .map((completed) => completed.response)
+        .lastIndexOf(errorResponse);
+      const prefixScope = {};
+      for (const [index, completed] of completedResponses.entries()) {
+        const metadata =
+          represented || index === terminalIndex
+            ? completed.metadata
+            : {
+                ...completed.metadata,
+                scopes: [prefixScope, ...(completed.metadata?.scopes ?? [])],
+              };
+        onTargetResponse?.(completed.prompt, completed.response, metadata);
+      }
+      if (represented) {
+        return;
+      }
+      if (terminalIndex < 0) {
+        onTargetResponse?.(targetPrompt, errorResponse);
+      }
+      // The terminal error keeps its own replacement semantics. Only afterwards
+      // mark it represented, preserving earlier work for enclosing composites.
+      onTargetResponse?.(targetPrompt, errorResponse, {
+        aggregateOnly: true,
+        retains: [prefixScope, ...(completedResponses[terminalIndex]?.metadata?.retains ?? [])],
+      });
     };
     try {
       response = onTargetResponse
@@ -402,12 +431,8 @@ export class SimulatedUser implements ApiProvider {
       ({ response: child, metadata }) =>
         !metadata?.aggregateOnly && (child.cost !== undefined || child.incurredCost !== undefined),
     );
-    if (representedErrorResponses) {
-      // A child may already represent its error with detailed paid snapshots.
-      // Forward their scopes and terminal marker instead of dropping its prefix.
-      for (const completed of representedErrorResponses) {
-        onTargetResponse?.(completed.prompt, completed.response, completed.metadata);
-      }
+    if (completedErrorResponses) {
+      publishErrorResponses(response, completedErrorResponses);
     } else if (hasKnownChildCosts) {
       // Reconcile through the existing recorder so nested replacements and
       // cached costs are respected without changing the public return value.

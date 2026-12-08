@@ -104,7 +104,7 @@ export class FireworksProvider extends OpenAiChatCompletionProvider {
     return resolveFireworksApiUrl(this.config);
   }
 
-  protected override calculateResponseCost(
+  protected override calculateResponseCostWithHeaders(
     data: OpenAiChatCompletionCostData,
     config: OpenAiBillingConfig & { cacheReadInputCost?: number },
     cached: boolean,
@@ -123,7 +123,7 @@ export class FireworksProvider extends OpenAiChatCompletionProvider {
     );
     // Price the model before success, tool errors, or cancellation can publish it.
     // Preserve the superclass estimate when the Fireworks rate is unknown.
-    return cost ?? super.calculateResponseCost(data, config, cached, responseHeaders);
+    return cost ?? super.calculateResponseCostWithHeaders(data, config, cached, responseHeaders);
   }
 }
 

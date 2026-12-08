@@ -1576,6 +1576,27 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
 
                 await this.waitForTurnCompletion(connection, state, resolvedConfig, callOptions);
                 return this.buildProviderResponse(state, threadHandle, resolvedConfig);
+              } catch (error) {
+                const executionContext = getProviderCallExecutionContext();
+                const signal = callOptions?.abortSignal;
+                if (
+                  executionContext?.targetProvider === this &&
+                  executionContext.onTargetResponse &&
+                  signal &&
+                  isCallerAbortError(error, signal) &&
+                  state.turnId &&
+                  state.turn?.id === state.turnId &&
+                  state.turn?.status === 'completed' &&
+                  !state.error
+                ) {
+                  // The abort arm can win after this turn's terminal result was
+                  // delivered. Preserve it before unregistering the active turn.
+                  executionContext.onTargetResponse(
+                    prompt,
+                    this.buildProviderResponse(state, threadHandle, resolvedConfig),
+                  );
+                }
+                throw error;
               } finally {
                 this.unregisterTurnState(state);
                 await this.cleanupThreadAfterTurn(connection, threadHandle, resolvedConfig);
