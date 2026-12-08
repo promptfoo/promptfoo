@@ -25,6 +25,12 @@ export const McpServerFieldsSchema = z.looseObject({
     .record(z.string(), z.string())
     .optional()
     .describe('Environment variables for a stdio server process'),
+  alwaysLoad: z
+    .boolean()
+    .optional()
+    .describe(
+      "Claude Agent SDK adapter: true puts this server's tools in the first-turn prompt instead of deferring them behind tool search; with SDK versions that support it, false always defers them; ignored by the shared client",
+    ),
 });
 
 export const McpServerInputSchema = z

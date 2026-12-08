@@ -177,6 +177,8 @@ async function transformMCPServerConfigToClaudeCode(
   config: MCPServerConfig,
 ): Promise<ClaudeCodeMcpServerConfig> {
   let out: ClaudeCodeMcpServerConfig;
+  // false differs from unset (newer SDKs defer every tool), so forward any value that is set.
+  const alwaysLoad = config.alwaysLoad === undefined ? {} : { alwaysLoad: config.alwaysLoad };
 
   if (config.url) {
     // Render environment variables in auth config
@@ -201,6 +203,7 @@ async function transformMCPServerConfigToClaudeCode(
       type: 'http',
       url: serverUrl,
       headers: { ...(config.headers ?? {}), ...getAuthHeaders(renderedConfig, oauthToken) },
+      ...alwaysLoad,
     };
   } else if (config.command) {
     out = {
@@ -208,6 +211,7 @@ async function transformMCPServerConfigToClaudeCode(
       command: config.command,
       args: config.args ?? [],
       ...(config.env && { env: config.env }),
+      ...alwaysLoad,
     };
   } else if (config.path) {
     const isPy = config.path.endsWith('.py');
@@ -217,6 +221,7 @@ async function transformMCPServerConfigToClaudeCode(
       command,
       args: [config.path],
       ...(config.env && { env: config.env }),
+      ...alwaysLoad,
     };
   } else {
     throw new Error('MCP configuration cannot be converted to Claude Agent SDK MCP server config');
