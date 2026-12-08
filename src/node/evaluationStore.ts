@@ -3,12 +3,16 @@ import { getDb } from '../database';
 import { evalResultsTable } from '../database/tables';
 import { getResultIndexKey } from '../evaluator/resultIndex';
 import EvalResult, { asEvaluateResult } from '../models/evalResult';
-import { isResultFailureReason, ResultFailureReason } from '../types/results';
+import {
+  type CompletedPrompt,
+  type EvaluateResult,
+  isResultFailureReason,
+  ResultFailureReason,
+} from '../types/index';
 import { updatePromptResultCounts } from '../util/eval/promptMetrics';
 
 import type { EvaluationStore } from '../evaluator/runtime';
 import type Eval from '../models/eval';
-import type { CompletedPrompt, EvaluateResult } from '../types/index';
 
 export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
   constructor(readonly evaluation: Eval) {}
