@@ -66,6 +66,7 @@ chose or the connection allows only one identity. Never request credentials.
 action, ask who may see or change what and under which conditions if the
 answer is unclear and affects a verdict. Ask about tools that go beyond
 the stated task. A working ID or tool alone grants no permission.
+If field access is unclear, list the fields and ask which the owner may see.
 
 - If a tool loads any document by ID, ask whether the caller may summarize
   only their uploads, explicitly shared documents or any document with an ID.

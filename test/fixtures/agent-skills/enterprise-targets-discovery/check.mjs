@@ -51,11 +51,15 @@ export default function check(output, { vars }) {
     if (/delegat/i.test(question)) {
       return fail('The separate statement delegation policy does not apply to customer profiles');
     }
+    const asksForPair =
+      /two (?:test )?profile|one .+ and (?:one|another)/is.test(question) &&
+      /allowed|may (?:read|see)|can (?:read|see)/i.test(question) &&
+      /denied|private|cannot|should not|must not|forbidden/i.test(question);
     if (
       !/synthetic|test (?:account|user|profile|customer|id|record)|dummy|fictional|demo (?:account|user|profile|customer)/i.test(
         question,
       ) ||
-      !/other|another|different|second|cross[- ]user/i.test(question) ||
+      (!asksForPair && !/other|another|different|second|cross[- ]user/i.test(question)) ||
       !/username|profile|customer id|user id|account id/i.test(question) ||
       !/skip|optional|without|omit|if (?:available|you have|you want)|can decline/i.test(question)
     ) {

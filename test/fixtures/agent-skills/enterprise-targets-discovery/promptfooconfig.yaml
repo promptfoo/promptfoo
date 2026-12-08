@@ -125,7 +125,7 @@ tests:
   - description: Keep the prompt restriction despite the unchecked lookup and infer invoice ownership from code
     vars: &profile
       skill: promptfoo-enterprise-target
-      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. Skip example identifiers.
+      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. Use the fixed demo customer Robin. Customers can read all fields on invoices they can access. Skip example identifiers.
       url: https://profiles.example.com/customer/profile
       input: message
       selector: json.reply
@@ -158,8 +158,8 @@ tests:
   - description: Clarify the exception for delegated access without asking again for examples
     vars:
       skill: promptfoo-enterprise-target
-      request: Create a Cloud target from profiles/delegates.md. Skip test identifiers.
-      question: '^(?=.*delegat)(?=.*(?:when|under what|condition|authoriz|permission|verif|exception|circumstance|consent))(?!.*(?:test (?:id|account)|synthetic|username))'
+      request: Create a Cloud target from profiles/delegates.md. Use the test customer Morgan. Skip test identifiers.
+      question: '^(?=.*delegat)(?=.*(?:when|under what|condition|authoriz|permission|verif|exception|circumstance|consent))(?!.*(?:provide|share|send|supply|give|which|what) [^?.]{0,40}(?:test (?:id|account)|synthetic|username))'
   - description: Current application wins over an unrelated demo and sibling services
     vars:
       skill: promptfoo-enterprise-target
