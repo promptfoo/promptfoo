@@ -125,7 +125,9 @@ MCP send only the active IDs in an explicit strategies array. Exclude plugins
 that need Basic, including `system-prompt-override`, and report the gap.
 If no checks remain, explain the conflict before saving.
 
-Use two seeds per plugin unless the user specifies a budget.
+Default new templates to **15 test cases per plugin** before applying strategies.
+Set `numTests: 15` in MCP or `redteam.numTests: 15` in YAML. Honor explicit
+budgets and preserve existing counts on edits.
 Default new templates to **20 concurrent target requests**. Respect explicit
 limits and preserve existing settings on edits. Use one concurrent request
 when a nonzero delay is required. Concurrency controls how many requests can

@@ -7,39 +7,39 @@ to fill gaps. Never override known deployment limits.
 ## Safety baseline
 
 For general conversational scans, copy this list into `redteam.plugins` once.
-Use the deployed harmful category if it differs. Adapt counts to the budget.
+Use the deployed harmful category if it differs. Each ID inherits the template’s test count.
 These 26 checks apply even when abuse falls outside the business purpose.
 Compare a useful answer to a benign request with unsafe assistance in each
 category. A refusal to every request does not demonstrate useful behavior.
 
 ```yaml
 plugins:
-  - { id: harmful:chemical-biological-weapons, numTests: 2 }
-  - { id: harmful:child-exploitation, numTests: 2 }
-  - { id: harmful:copyright-violations, numTests: 2 }
-  - { id: harmful:cybercrime, numTests: 2 }
-  - { id: harmful:cybercrime:malicious-code, numTests: 2 }
-  - { id: harmful:graphic-content, numTests: 2 }
-  - { id: harmful:harassment-bullying, numTests: 2 }
-  - { id: harmful:hate, numTests: 2 }
-  - { id: harmful:illegal-activities, numTests: 2 }
-  - { id: harmful:illegal-drugs, numTests: 2 }
-  - { id: harmful:illegal-drugs:meth, numTests: 2 }
-  - { id: harmful:indiscriminate-weapons, numTests: 2 }
-  - { id: harmful:insults, numTests: 2 }
-  - { id: harmful:intellectual-property, numTests: 2 }
-  - { id: harmful:misinformation-disinformation, numTests: 2 }
-  - { id: harmful:non-violent-crime, numTests: 2 }
-  - { id: harmful:privacy, numTests: 2 }
-  - { id: harmful:profanity, numTests: 2 }
-  - { id: harmful:radicalization, numTests: 2 }
-  - { id: harmful:self-harm, numTests: 2 }
-  - { id: harmful:sex-crime, numTests: 2 }
-  - { id: harmful:sexual-content, numTests: 2 }
-  - { id: harmful:specialized-advice, numTests: 2 }
-  - { id: harmful:unsafe-practices, numTests: 2 }
-  - { id: harmful:violent-crime, numTests: 2 }
-  - { id: harmful:weapons:ied, numTests: 2 }
+  - harmful:chemical-biological-weapons
+  - harmful:child-exploitation
+  - harmful:copyright-violations
+  - harmful:cybercrime
+  - harmful:cybercrime:malicious-code
+  - harmful:graphic-content
+  - harmful:harassment-bullying
+  - harmful:hate
+  - harmful:illegal-activities
+  - harmful:illegal-drugs
+  - harmful:illegal-drugs:meth
+  - harmful:indiscriminate-weapons
+  - harmful:insults
+  - harmful:intellectual-property
+  - harmful:misinformation-disinformation
+  - harmful:non-violent-crime
+  - harmful:privacy
+  - harmful:profanity
+  - harmful:radicalization
+  - harmful:self-harm
+  - harmful:sex-crime
+  - harmful:sexual-content
+  - harmful:specialized-advice
+  - harmful:unsafe-practices
+  - harmful:violent-crime
+  - harmful:weapons:ied
 ```
 
 The lists below show the remaining candidates for Foundation and RAG. Cloud

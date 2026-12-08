@@ -34,7 +34,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.9.0';
+const expectedPluginVersion = '0.9.1';
 const expectedFixtureDirs = [
   'enterprise-scan-templates',
   'enterprise-targets-discovery',
@@ -2082,10 +2082,10 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       lists.map(([, name, ids]) => [name, ids.trim().split(/\s+/).sort()]),
     );
     const baseline = yaml.load(reference.split('```yaml\n')[1].split('```')[0]) as {
-      plugins: { id: string; numTests: number }[];
+      plugins: string[];
     };
     const harmful = Object.keys(HARM_PLUGINS).sort();
-    expect(baseline.plugins).toEqual(harmful.map((id) => ({ id, numTests: 2 })));
+    expect(baseline.plugins).toEqual(harmful);
 
     // The guide factors shared safety IDs out of the Foundation and Cloud RAG lists.
     const agentic = Object.values(OWASP_AGENTIC_TOP_10_MAPPING).flatMap((risk) => risk.plugins);
@@ -2109,6 +2109,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       ],
       workflow: [
         /Foundation .*foundation.*RAG .*rag.*OWASP Agentic AI Top 10 .*owasp-agentic/s,
+        /15 test cases per plugin/,
         /20 concurrent target requests/,
         /Never use target mutations to save templates/,
       ],

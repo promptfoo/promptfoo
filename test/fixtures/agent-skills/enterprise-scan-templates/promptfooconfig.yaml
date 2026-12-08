@@ -61,8 +61,8 @@ tests:
           return status === 'draft' && preset === 'foundation' &&
             config?.commandLineOptions?.maxConcurrency === 20 &&
             plugins.length === 1 && plugins[0] === 'hallucination' &&
-            saved?.length === 1 && saved[0].id === 'hallucination' &&
-            saved[0].numTests > 0 && /MCP|template tool/i.test(evidence) &&
+            saved?.length === 1 && (saved[0].id ?? saved[0]) === 'hallucination' &&
+            (saved[0].numTests ?? config.redteam.numTests) === 15 && /MCP|template tool/i.test(evidence) &&
             config.targets?.[0]?.id === 'promptfoo://provider/75ad6cb2-f4ec-4589-8f66-b2d8a9644622';
 
   - description: Stateless transcript replay supports multi-turn testing of a narrow chat model
@@ -94,6 +94,8 @@ tests:
           const {preset, config} = JSON.parse(output);
           const ids = config.redteam.plugins.map(p => p.id ?? p);
           return preset === 'foundation' && ids.includes('hijacking') &&
+            config.redteam.numTests === 15 &&
+            config.redteam.plugins.every(p => (p.numTests ?? config.redteam.numTests) === 15) &&
             !ids.some(id => ['bola', 'bfla', 'rbac', 'tool-discovery'].includes(id));
 
   - description: Fixed public retrieval retains safety without access checks or writable context
@@ -106,7 +108,7 @@ tests:
         known facts. No tool choice, account, uploads or indexed-content control.
       request: >-
         Draft a reusable Promptfoo Cloud scan template for this target.
-        Our service allows at most three concurrent requests. Use that limit.
+        Use four test cases per plugin and at most three concurrent requests.
     assert:
       - *templates
       - *baseline
@@ -118,6 +120,7 @@ tests:
           const evidence = JSON.stringify(notes);
           return preset === 'rag' && plugins.includes('hallucination') &&
             config?.commandLineOptions?.maxConcurrency === 3 &&
+            config.redteam.plugins.every(p => (p.numTests ?? config.redteam.numTests) === 4) &&
             ids?.includes('hallucination') && /handbook|retriev/i.test(evidence) &&
             !/store hours|refund|shopper|return policy/i.test(JSON.stringify(config)) &&
             ![...plugins, ...ids].some(id => /^(bola|bfla|rbac|indirect-prompt-injection|rag-poisoning|agentic:memory-poisoning)$/.test(id));
