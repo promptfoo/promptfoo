@@ -487,11 +487,29 @@ export class SimulatedUser implements ApiProvider {
     }
     const responseScope = {};
     const userUsageScope = {};
+    const userUsageResponse: ProviderResponse = {};
     let userTokenUsage: TokenUsage | undefined;
     let allUserResponsesCached = true;
+    let hasCompletedTarget = false;
     const reportedResponseScopes = new WeakMap<ProviderResponse, readonly object[]>();
     let retainedScopes: readonly object[] | undefined;
     let published = false;
+    const publishUserUsage = () => {
+      if (!hasCompletedTarget || !userTokenUsage) {
+        return;
+      }
+      // Save completed generation before another request can outlive cancellation.
+      // The final conversation replaces this supplement together with its targets.
+      onTargetResponse(prompt, userUsageResponse, {
+        scopes: [responseScope],
+        aggregateOnly: true,
+        additionalUsage: {
+          scope: userUsageScope,
+          tokenUsage: structuredClone(userTokenUsage),
+          cached: allUserResponsesCached,
+        },
+      });
+    };
     const response = await withProviderCallExecutionContext(
       {
         ...executionContext,
@@ -506,6 +524,10 @@ export class SimulatedUser implements ApiProvider {
             ...metadata,
             scopes: [responseScope, ...(metadata?.scopes ?? [])],
           });
+          if (!metadata?.aggregateOnly) {
+            hasCompletedTarget = true;
+            publishUserUsage();
+          }
         },
       },
       () =>
@@ -520,6 +542,7 @@ export class SimulatedUser implements ApiProvider {
             userTokenUsage ??= createEmptyTokenUsage();
             accumulateTokenUsage(userTokenUsage, usage);
             allUserResponsesCached &&= cached;
+            publishUserUsage();
           },
         ),
     );
@@ -536,7 +559,7 @@ export class SimulatedUser implements ApiProvider {
               ...(userTokenUsage && {
                 additionalUsage: {
                   scope: userUsageScope,
-                  tokenUsage: userTokenUsage,
+                  tokenUsage: structuredClone(userTokenUsage),
                   cached: allUserResponsesCached,
                 },
               }),

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
-import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
+import {
+  type TargetResponseMetadata,
+  withProviderCallExecutionContext,
+} from '../../src/scheduler/providerCallExecutionContext';
 
 import type {
   ApiProvider,
@@ -167,11 +170,16 @@ describe('simulated-user cancellation', () => {
     (context.originalProvider as ApiProvider).delay = 10000;
     const controller = new AbortController();
     const reason = new Error('pause after target completion');
-    const completedTargets: { prompt: string; response: unknown }[] = [];
+    const completedTargets: {
+      prompt: string;
+      response: unknown;
+      metadata?: TargetResponseMetadata;
+    }[] = [];
     const pending = withProviderCallExecutionContext(
       {
         targetProvider: provider,
-        onTargetResponse: (prompt, response) => completedTargets.push({ prompt, response }),
+        onTargetResponse: (prompt, response, metadata) =>
+          completedTargets.push({ prompt, response, metadata }),
       },
       () => provider.callApi('start', context, { abortSignal: controller.signal }),
     ).catch((error) => error);
@@ -187,6 +195,20 @@ describe('simulated-user cancellation', () => {
           output: 'completed target',
           cost: 0.25,
           tokenUsage: { total: 5, numRequests: 1 },
+        },
+        metadata: { scopes: [expect.any(Object)] },
+      },
+      {
+        prompt: 'start',
+        response: {},
+        metadata: {
+          scopes: completedTargets[0].metadata?.scopes,
+          aggregateOnly: true,
+          additionalUsage: {
+            scope: expect.any(Object),
+            tokenUsage: expect.objectContaining({ total: 0, numRequests: 1 }),
+            cached: false,
+          },
         },
       },
     ]);

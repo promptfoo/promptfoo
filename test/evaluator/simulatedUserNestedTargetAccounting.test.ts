@@ -27,6 +27,7 @@ type TargetSnapshot = {
   prompt: string;
   response: ProviderResponse;
   metadata?: TargetResponseMetadata;
+  accountingOnly?: true;
 };
 
 function createSimulation(maxTurns = 0) {
@@ -334,7 +335,7 @@ describeCancellationEvaluator('simulated-user composite target accounting', () =
     }
   });
 
-  it('keeps auxiliary user generation out of the interrupted target snapshots', async () => {
+  it('keeps completed user usage separate from the paid target snapshots', async () => {
     const controller = new AbortController();
     const reason = new Error('pause after generating the next user turn');
     const leaf = createLeaf();
@@ -366,13 +367,36 @@ describeCancellationEvaluator('simulated-user composite target accounting', () =
           output: 'fragment 1 / fragment 2',
           cost: 0.5,
           incurredCost: 0.5,
-          tokenUsage: { prompt: 4, completion: 6, total: 10, numRequests: 2 },
+          tokenUsage: { prompt: 44, completion: 66, total: 110, numRequests: 3 },
         },
       });
-      expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(1);
+      const snapshots = rows[0].response?.metadata?.completedTargetResponses as TargetSnapshot[];
+      expect(snapshots.filter((snapshot) => !snapshot.accountingOnly)).toEqual([
+        expect.objectContaining({
+          response: expect.objectContaining({
+            output: 'fragment 1 / fragment 2',
+            cost: 0.5,
+            incurredCost: 0.5,
+            tokenUsage: expect.objectContaining({ total: 10, numRequests: 2 }),
+          }),
+        }),
+      ]);
+      expect(
+        snapshots.filter((snapshot) => snapshot.accountingOnly).map(({ response }) => response),
+      ).toEqual([
+        {
+          tokenUsage: expect.objectContaining({
+            prompt: 40,
+            completion: 60,
+            total: 100,
+            numRequests: 1,
+          }),
+          cached: false,
+        },
+      ]);
       cliState.resume = true;
       await evaluate(suite, record, { maxConcurrency: 1 });
-      expect(await record.getResults()).toHaveLength(1);
+      expect(await record.getResults()).toEqual(rows);
       expect(generate).toHaveBeenCalledOnce();
       expect(composite.callApi).toHaveBeenCalledOnce();
       expect(leaf.callApi).toHaveBeenCalledTimes(2);
