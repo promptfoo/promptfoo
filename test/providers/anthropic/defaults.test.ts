@@ -31,6 +31,16 @@ function reply(response: WireMessage) {
 }
 const request = () => send.mock.lastCall![0];
 
+function expectGradingTool(body: { tool_choice: unknown; tools: unknown }) {
+  expect(body.tool_choice).toEqual({ type: 'tool', name: 'grade_output' });
+  expect(body.tools).toMatchObject([
+    {
+      name: 'grade_output',
+      input_schema: { required: expect.arrayContaining(['pass', 'score', 'reason']) },
+    },
+  ]);
+}
+
 it.each([
   ['unscoped', undefined, undefined],
   ['overlapping', undefined, undefined],
@@ -82,15 +92,7 @@ it.each([
         const body = await request().json();
         expect(body.model).toBe(model);
         if (rubric) {
-          expect(body).toMatchObject({
-            tool_choice: { type: 'tool', name: 'grade_output' },
-            tools: [
-              {
-                name: 'grade_output',
-                input_schema: { required: expect.arrayContaining(['pass', 'score', 'reason']) },
-              },
-            ],
-          });
+          expectGradingTool(body);
         }
         if (role === 'webSearchProvider') {
           expect(body.tools).toContainEqual(expect.objectContaining({ name: 'web_search' }));
@@ -118,7 +120,7 @@ it.each([
     metadata: { model: served.model },
   });
   expect(send).toHaveBeenCalledOnce();
-  expect((await request().json()).tool_choice).toEqual({ type: 'tool', name: 'grade_output' });
+  expectGradingTool(await request().json());
 });
 
 it.each([
