@@ -3034,6 +3034,20 @@ describe('evaluator', () => {
       expect(sqlText).toContain('AND');
     });
 
+    // SQL evaluates AND before OR, so the flat text this function used to emit
+    // (`a AND b OR c`) did not mean the fold it performs: with the counter
+    // example below the flat text also matches a row where the trailing AND
+    // condition is false. The emitted text must carry the grouping.
+    it('groups the accumulated conditions so SQL evaluates them in fold order', () => {
+      const result = combineFilterConditions([
+        { condition: sql`a = ${1}`, logicOperator: 'and' },
+        { condition: sql`b = ${2}`, logicOperator: 'or' },
+        { condition: sql`c = ${3}`, logicOperator: 'and' },
+      ]);
+
+      expect(toSqlText(result).replace(/\s+/g, ' ').trim()).toBe('( ( a = ) OR ( b = ) ) AND ( c = )');
+    });
+
     // The UI's ResultsFilter type is 'and' | 'or', so the server always receives
     // lowercase operators; an exact-match against 'OR' silently combined with AND.
     it.each(['or', 'Or', 'OR'])(
