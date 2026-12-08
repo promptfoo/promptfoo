@@ -194,6 +194,7 @@ it('reopens and runs a renamed provider file with its file prefix', async () => 
 it.each([
   ['Together AI', 'togetherai:tenant/private-model:revision'],
   ['Groq', 'groq:tenant-private-model'],
+  ['Cerebras', 'cerebras:tenant-private-model'],
 ])('preserves the saved deployment on reselecting %s', async (card, id) => {
   const provider = {
     id,
@@ -207,6 +208,10 @@ it.each([
     },
   };
   const { click, select, run } = await creator(provider);
+  if (card === 'Cerebras') {
+    await click(/Advanced Configuration/);
+    expect(screen.getByText(/CEREBRAS_API_KEY/)).toBeVisible();
+  }
   await click('Back');
   await select(card);
   await click('Save Changes');
