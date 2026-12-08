@@ -5,7 +5,8 @@ import os from 'os';
 import path from 'path';
 import { setImmediate } from 'timers/promises';
 
-import { Codex } from '@openai/codex-sdk';
+import { Codex, Thread } from '@openai/codex-sdk';
+import { SpanStatusCode } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import * as esm from '../../src/esm';
@@ -18,14 +19,18 @@ import {
 } from '../../src/providers/openai/codexDefaults';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import * as genaiTracer from '../../src/tracing/genaiTracer';
+import { checkProviderApiKeys } from '../../src/util/provider';
 import { createDeferred, mockProcessEnv } from '../util/utils';
 import {
   answer,
+  type CliEvent,
   createCodexCli,
   effectiveConfig,
   flags,
   holdCodexDestruction,
 } from './openai/codexFixture';
+import { installTracerSpy } from './openai/tracing';
+import type { CommandExecutionItem, Usage } from '@openai/codex-sdk';
 
 import type { OpenAICodexSDKConfig } from '../../src/providers/openai/codex-sdk';
 import type { CallApiContextParams } from '../../src/types/index';
@@ -53,33 +58,31 @@ async function invoke(provider: OpenAICodexSDKProvider, context?: CallApiContext
   return requests[index];
 }
 
-const createMockResponse = (
-  finalResponse: string,
-  usage?: {
-    input_tokens?: number;
-    cached_input_tokens?: number;
-    cache_write_input_tokens?: number;
-    output_tokens?: number;
-    reasoning_output_tokens?: number;
-  },
-  items: any[] = [],
-) => ({
-  finalResponse,
-  usage: usage
-    ? {
-        input_tokens: usage.input_tokens ?? 0,
-        cached_input_tokens: usage.cached_input_tokens ?? 0,
-        ...(usage.cache_write_input_tokens === undefined
-          ? {}
-          : { cache_write_input_tokens: usage.cache_write_input_tokens }),
-        output_tokens: usage.output_tokens ?? 0,
-        ...(usage.reasoning_output_tokens === undefined
-          ? {}
-          : { reasoning_output_tokens: usage.reasoning_output_tokens }),
-      }
-    : undefined,
-  items,
-});
+function command(
+  id: string,
+  command: string,
+  aggregated_output = '',
+  exit_code = 0,
+): CommandExecutionItem {
+  return {
+    id,
+    type: 'command_execution',
+    command,
+    status: exit_code === 0 ? 'completed' : 'failed',
+    exit_code,
+    aggregated_output,
+  };
+}
+
+function runStream(events: CliEvent[], config: OpenAICodexSDKConfig = {}) {
+  reply.mockReturnValueOnce(events);
+  return createProvider({ ...config, enable_streaming: true }).callApi('Test prompt');
+}
+
+const turnCompleted = {
+  type: 'turn.completed',
+  usage: { input_tokens: 100, output_tokens: 40, cached_input_tokens: 0 },
+} as const;
 
 describe('bundled Codex model metadata', () => {
   it('includes the supported Codex reasoning modes offline', () => {
@@ -304,2072 +307,189 @@ describe('OpenAICodexSDKProvider', () => {
     });
   });
 
-  describe('callApi', () => {
-    const mockRun = vi.fn();
-    const mockRunStreamed = vi.fn();
-    const mockStartThread = vi.fn();
-
-    beforeEach(() => {
-      const thread = { id: 'test-thread-123', run: mockRun, runStreamed: mockRunStreamed };
-      mockStartThread.mockReturnValue(thread);
-      class Codex {
-        startThread = mockStartThread;
-        resumeThread() {
-          return thread;
-        }
-      }
-      vi.spyOn(esm, 'importModule').mockResolvedValue({ Codex });
+  describe('requests and responses', () => {
+    it('decodes a structured text and local image prompt', async () => {
+      const input = [
+        { type: 'text', text: 'Describe this screenshot' },
+        { type: 'local_image', path: '/tmp/screenshot.png' },
+      ];
+      await createProvider().callApi(JSON.stringify(input));
+      expect(requests[0].input).toBe('Describe this screenshot');
+      expect(flags(requests[0].args, '--image')).toEqual(['/tmp/screenshot.png']);
     });
 
-    describe('basic functionality', () => {
-      it('should successfully call API with simple prompt', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Test response', {
-            input_tokens: 10,
-            cached_input_tokens: 5,
-            output_tokens: 20,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result).toEqual({
-          output: 'Test response',
-          tokenUsage: {
-            prompt: 10, // cached_input_tokens is already included in input_tokens
-            completion: 20,
-            total: 30, // 10 + 20
-            cached: 5,
-          },
-          cost: undefined,
-          raw: expect.any(String),
-          sessionId: 'test-thread-123',
-        });
-
-        expect(mockStartThread).toHaveBeenCalledWith({
-          workingDirectory: process.cwd(),
-          skipGitRepoCheck: false,
-        });
-
-        expect(mockRun).toHaveBeenCalledWith('Test prompt', {});
-      });
-
-      it('should preserve Codex reasoning token usage details', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Reasoning response', {
-            input_tokens: 10,
-            cached_input_tokens: 2,
-            output_tokens: 20,
-            reasoning_output_tokens: 7,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.tokenUsage).toEqual({
-          prompt: 10,
-          completion: 20,
-          total: 30,
-          cached: 2,
-          completionDetails: {
-            reasoning: 7,
-          },
-        });
-      });
-
-      it('should pass structured text and local image prompt inputs to the SDK', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Image-aware response'));
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const prompt = JSON.stringify([
-          { type: 'text', text: 'Describe this screenshot' },
-          { type: 'local_image', path: '/tmp/screenshot.png' },
-        ]);
-
-        const result = await provider.callApi(prompt);
-
-        expect(result.output).toBe('Image-aware response');
-        expect(mockRun).toHaveBeenCalledWith(
-          [
-            { type: 'text', text: 'Describe this screenshot' },
-            { type: 'local_image', path: '/tmp/screenshot.png' },
-          ],
-          {},
-        );
-      });
-
-      it('should preserve ordinary JSON prompts that do not match the Codex input schema', async () => {
-        mockRun.mockResolvedValue(createMockResponse('JSON response'));
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const prompt = JSON.stringify([{ role: 'user', content: 'Keep this as text JSON' }]);
-
-        const result = await provider.callApi(prompt);
-
-        expect(result.output).toBe('JSON response');
-        expect(mockRun).toHaveBeenCalledWith(prompt, {});
-      });
-
-      it('should preserve JSON text arrays with extra object fields as plain text prompts', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Text JSON response'));
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const prompt = JSON.stringify([{ type: 'text', text: 'hello', id: 123 }]);
-
-        const result = await provider.callApi(prompt);
-
-        expect(result.output).toBe('Text JSON response');
-        expect(mockRun).toHaveBeenCalledWith(prompt, {});
-      });
-
-      it('should preserve JSON local_image arrays with extra object fields as plain text prompts', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Image JSON response'));
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const prompt = JSON.stringify([
-          { type: 'local_image', path: '/tmp/screenshot.png', mimeType: 'image/png' },
-        ]);
-
-        const result = await provider.callApi(prompt);
-
-        expect(result.output).toBe('Image JSON response');
-        expect(mockRun).toHaveBeenCalledWith(prompt, {});
-      });
-
-      it('should handle SDK exceptions', async () => {
-        const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
-        mockRun.mockRejectedValue(new Error('Network error'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBe('Error calling OpenAI Codex SDK: Network error');
-        expect(errorSpy).toHaveBeenCalled();
-
-        errorSpy.mockRestore();
-      });
-
-      it('should not classify unrelated errors containing a tpm path as throttling', async () => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        mockRun.mockRejectedValue(new Error('Unable to read /tmp/tpm/output.json'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBe(
-          'Error calling OpenAI Codex SDK: Unable to read /tmp/tpm/output.json',
-        );
-        expect(result.metadata).toBeUndefined();
-      });
-
-      it('should expose transient TPM throttles with scheduler retry timing', async () => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        mockRun.mockRejectedValue(
-          new Error(
-            'Rate limit reached for gpt-5.5 on tokens per min (TPM). Please try again in 1.25s.',
-          ),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('Rate limit exceeded: HTTP 429 Too Many Requests');
-        expect(result.error).toContain('Please try again in 1.25s.');
-        expect(result.metadata).toEqual({
-          rateLimitKind: 'rate_limit',
-          http: {
-            status: 429,
-            statusText: 'Too Many Requests',
-            headers: { 'retry-after-ms': '1250' },
-          },
-        });
-      });
-
-      it('should use a one-minute retry delay for TPM throttles without an SDK reset hint', async () => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        mockRun.mockRejectedValue(
-          new Error(
-            'Rate limit reached for gpt-5.5 on tokens per min (TPM): Limit 36000000, Used 36000000.',
-          ),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.metadata).toEqual({
-          rateLimitKind: 'rate_limit',
-          http: {
-            status: 429,
-            statusText: 'Too Many Requests',
-            headers: { 'retry-after-ms': '60000' },
-          },
-        });
-      });
-
-      it('should classify hard quota exhaustion as non-retryable', async () => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        mockRun.mockRejectedValue(
-          new Error(
-            'insufficient_quota: You exceeded your current quota. Please check your plan and billing details.',
-          ),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('Quota exceeded: HTTP 429 Too Many Requests');
-        expect(result.error).toContain('Retries will not help');
-        expect(result.metadata).toEqual({
-          rateLimitKind: 'quota',
-          http: {
-            status: 429,
-            statusText: 'Too Many Requests',
-            headers: {},
-          },
-        });
-      });
-
-      it('should classify a hard-quota SDK error type next to an unknown code as non-retryable', async () => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        mockRun.mockRejectedValue(
-          Object.assign(new Error('Request was refused by the billing service.'), {
-            status: 429,
-            code: 'new_billing_code',
-            type: 'insufficient_quota',
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('Quota exceeded: HTTP 429 Too Many Requests');
-        expect(result.error).toContain('new_billing_code');
-        expect(result.metadata?.rateLimitKind).toBe('quota');
-        expect(result.metadata?.http?.headers).toEqual({});
-      });
-
-      it('should classify credit_balance_exhausted from the SDK error code as non-retryable', async () => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        mockRun.mockRejectedValue(
-          Object.assign(
-            new Error('You have no credits remaining. Please add credits to your account.'),
-            {
-              status: 429,
-              code: 'credit_balance_exhausted',
-            },
-          ),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('Quota exceeded: HTTP 429 Too Many Requests');
-        expect(result.error).toContain('credit_balance_exhausted');
-        expect(result.metadata?.rateLimitKind).toBe('quota');
-        expect(result.metadata?.http?.headers).toEqual({});
-      });
-
-      it('should classify a "no credits remaining" message without a code as non-retryable', async () => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        mockRun.mockRejectedValue(new Error('You have no credits remaining ...'));
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.metadata?.rateLimitKind).toBe('quota');
-        expect(result.error).toContain('Retries will not help');
-      });
-
-      it('should infer skillCalls from Codex command traces', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('CERULEAN-FALCON-SKILL', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command: `/bin/zsh -lc "sed -n '1,200p' .agents/skills/token-skill/SKILL.md"`,
-              aggregated_output: '',
-              exit_code: 0,
-              status: 'completed',
-            },
-            {
-              id: 'item-2',
-              type: 'command_execution',
-              command: "/bin/zsh -lc 'find .agents -maxdepth 5 -type f -print'",
-              aggregated_output:
-                '.agents/skills/token-skill/SKILL.md\n.agents/skills/token-skill/agents/openai.yaml\n',
-              exit_code: 0,
-              status: 'completed',
-            },
-            {
-              id: 'item-3',
-              type: 'agent_message',
-              text: 'CERULEAN-FALCON-SKILL',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Use the token-skill skill');
-
-        expect(result.metadata).toEqual({
-          skillCalls: [
-            {
-              name: 'token-skill',
-              path: '.agents/skills/token-skill/SKILL.md',
-              source: 'heuristic',
-            },
-          ],
-        });
-      });
-
-      it('should infer skillCalls from quoted skill paths', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('CERULEAN-FALCON-SKILL', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command: `/bin/zsh -lc "cat '.agents/skills/token-skill/SKILL.md'"`,
-              aggregated_output: '',
-              exit_code: 0,
-              status: 'completed',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Use the token-skill skill');
-
-        expect(result.metadata).toEqual({
-          skillCalls: [
-            {
-              name: 'token-skill',
-              path: '.agents/skills/token-skill/SKILL.md',
-              source: 'heuristic',
-            },
-          ],
-        });
-      });
-
-      it('should infer skillCalls from absolute .agents paths under working_dir', async () => {
-        const workingDir = process.cwd();
-        const skillPath = path.join(workingDir, '.agents', 'skills', 'token-skill', 'SKILL.md');
-
-        mockRun.mockResolvedValue(
-          createMockResponse('CERULEAN-FALCON-SKILL', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command: `/bin/zsh -lc "sed -n '1,200p' ${skillPath}"`,
-              aggregated_output: '',
-              exit_code: 0,
-              status: 'completed',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            working_dir: workingDir,
-            skip_git_repo_check: true,
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Use the token-skill skill');
-
-        expect(result.metadata).toEqual({
-          skillCalls: [
-            {
-              name: 'token-skill',
-              path: skillPath.replace(/\\/g, '/'),
-              source: 'heuristic',
-            },
-          ],
-        });
-      });
-
-      it('should ignore wildcard skill paths with shell metacharacters', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('WILDCARD', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command: "/bin/zsh -lc 'cat .agents/skills/*/SKILL.md'",
-              aggregated_output: '',
-              exit_code: 0,
-              status: 'completed',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Read all skills');
-
-        expect(result.metadata).toBeUndefined();
-      });
-
-      it('should ignore absolute .agents skill paths outside the current repo root', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('OTHER-REPO', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command: 'cat /tmp/other/.agents/skills/token-skill/SKILL.md',
-              aggregated_output: 'CERULEAN-FALCON-SKILL',
-              exit_code: 0,
-              status: 'completed',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Read another repo skill');
-
-        expect(result.metadata).toBeUndefined();
-      });
-
-      it('should not infer skillCalls from directory listings without a direct SKILL.md command read', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('LISTED-FILES', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command: "/bin/zsh -lc 'find .agents -maxdepth 5 -type f -print'",
-              aggregated_output:
-                '.agents/skills/token-skill/SKILL.md\n.agents/skills/token-skill/agents/openai.yaml\n',
-              exit_code: 0,
-              status: 'completed',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('List the available files');
-
-        expect(result.metadata).toBeUndefined();
-      });
-
-      it('should omit skillCalls when no skill files are read', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('4', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command: '/bin/zsh -lc ls',
-              aggregated_output: '',
-              exit_code: 0,
-              status: 'completed',
-            },
-            {
-              id: 'item-2',
-              type: 'agent_message',
-              text: '4',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('What is 2 + 2?');
-
-        expect(result.metadata).toBeUndefined();
-      });
-
-      it('should infer skillCalls from custom CODEX_HOME skill directories', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('HOME-SKILL', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command: "/bin/zsh -lc 'cat /tmp/promptfoo-codex-home/skills/home-skill/SKILL.md'",
-              aggregated_output: '',
-              exit_code: 0,
-              status: 'completed',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            cli_env: {
-              CODEX_HOME: '/tmp/promptfoo-codex-home',
-            },
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Use the home skill');
-
-        expect(result.metadata).toEqual({
-          skillCalls: [
-            {
-              name: 'home-skill',
-              path: '/tmp/promptfoo-codex-home/skills/home-skill/SKILL.md',
-              source: 'heuristic',
-            },
-          ],
-        });
-      });
-
-      it('should infer skillCalls from USERPROFILE .codex skill directories on Windows', async () => {
-        const originalHome = process.env.HOME;
-        const originalUserProfile = process.env.USERPROFILE;
-        mockProcessEnv({ HOME: undefined });
-        mockProcessEnv({ USERPROFILE: 'C:\\Users\\promptfoo' });
-
-        mockRun.mockResolvedValue(
-          createMockResponse('USERPROFILE-SKILL', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command: "/bin/zsh -lc 'cat C:/Users/promptfoo/.codex/skills/profile-skill/SKILL.md'",
-              aggregated_output: '',
-              exit_code: 0,
-              status: 'completed',
-            },
-          ]),
-        );
-
-        try {
-          const provider = new OpenAICodexSDKProvider({
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-          const result = await provider.callApi('Use the profile skill');
-
-          expect(result.metadata).toEqual({
-            skillCalls: [
-              {
-                name: 'profile-skill',
-                path: 'C:/Users/promptfoo/.codex/skills/profile-skill/SKILL.md',
-                source: 'heuristic',
-              },
-            ],
-          });
-        } finally {
-          if (originalHome === undefined) {
-            mockProcessEnv({ HOME: undefined });
-          } else {
-            mockProcessEnv({ HOME: originalHome });
-          }
-
-          if (originalUserProfile === undefined) {
-            mockProcessEnv({ USERPROFILE: undefined });
-          } else {
-            mockProcessEnv({ USERPROFILE: originalUserProfile });
-          }
-        }
-      });
-
-      it('should report attempted skill reads separately from confirmed skillCalls', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('FALLBACK', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command: `/bin/zsh -lc "cat .agents/skills/token-skill/SKILL.md"`,
-              aggregated_output: 'cat: command not found',
-              exit_code: 127,
-              status: 'failed',
-            },
-            {
-              id: 'item-2',
-              type: 'agent_message',
-              text: 'FALLBACK',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Use the token-skill skill');
-
-        expect(result.metadata).toEqual({
-          attemptedSkillCalls: [
-            {
-              name: 'token-skill',
-              path: '.agents/skills/token-skill/SKILL.md',
-              source: 'heuristic',
-            },
-          ],
-        });
-      });
-
-      it('should ignore unrelated SKILL.md paths outside known Codex skill roots', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('UNRELATED', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command:
-                "/bin/zsh -lc 'cat /tmp/unrelated-project/skills/not-a-codex-skill/SKILL.md'",
-              aggregated_output: '',
-              exit_code: 0,
-              status: 'completed',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Read the unrelated SKILL file');
-
-        expect(result.metadata).toBeUndefined();
-      });
-
-      it('should ignore arbitrary hidden .codex skill paths outside the configured home root', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('UNRELATED', undefined, [
-            {
-              id: 'item-1',
-              type: 'command_execution',
-              command:
-                "/bin/zsh -lc 'cat /tmp/unrelated-home/.codex/skills/not-a-codex-skill/SKILL.md'",
-              aggregated_output: '',
-              exit_code: 0,
-              status: 'completed',
-            },
-          ]),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Read the unrelated hidden Codex skill file');
-
-        expect(result.metadata).toBeUndefined();
+    it.each([
+      { role: 'user', content: 'Keep this as JSON' },
+      { type: 'text', text: 'hello', id: 123 },
+      { type: 'local_image', path: '/tmp/screenshot.png', mimeType: 'image/png' },
+    ])('keeps non-Codex JSON as plain text for %j', async (item) => {
+      const prompt = JSON.stringify([item]);
+      await createProvider().callApi(prompt);
+      expect(requests[0].input).toBe(prompt);
+    });
+
+    it('does not classify unrelated errors containing a tpm path as throttling', async () => {
+      const message = 'Unable to read /tmp/tpm/output.json';
+      reply.mockReturnValue([{ type: 'turn.failed', error: { message } }]);
+      const result = await createProvider().callApi('test');
+      expect(result.error).toBe('Error calling OpenAI Codex SDK: ' + message);
+      expect(result.metadata).toBeUndefined();
+    });
+
+    it.each([
+      [
+        'Rate limit reached for gpt-5.5 on tokens per min (TPM). Please try again in 1.25s.',
+        '1250',
+        ' [retry after 1s]',
+        '',
+      ],
+      [
+        'exceeded retry limit, last status: 429 Too Many Requests, request id: req_test',
+        '60000',
+        '',
+        '',
+      ],
+      [
+        'rate_limit_exceeded: Reached 1000 TPM. Retry after 12s',
+        '12000',
+        ' [retry after 12s]',
+        ' (code: rate_limit_exceeded)',
+      ],
+    ])('sets the scheduler retry delay for %s', async (message, delay, timing, code) => {
+      reply.mockReturnValue([{ type: 'turn.failed', error: { message } }]);
+      const result = await createProvider().callApi('test');
+      expect(result.error).toBe(
+        'Rate limit exceeded: HTTP 429 Too Many Requests' + code + ' ' + message + timing,
+      );
+      expect(result.metadata).toEqual({
+        rateLimitKind: 'rate_limit',
+        http: {
+          status: 429,
+          statusText: 'Too Many Requests',
+          headers: { 'retry-after-ms': delay },
+        },
       });
     });
 
-    describe('cost calculation', () => {
-      it('should calculate cost for gpt-5.1-codex model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 1000,
-            cached_input_tokens: 0,
-            output_tokens: 500,
-          }),
-        );
+    it('omits an overflowed duration from the retry advice', async () => {
+      const message = '429 Too Many Requests. Retry after ' + '9'.repeat(305) + ' minutes';
+      reply.mockReturnValue([{ type: 'turn.failed', error: { message } }]);
+      const result = await createProvider().callApi('test');
+      expect(result.error).toBe('Rate limit exceeded: HTTP 429 Too Many Requests ' + message);
+    });
 
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.1-codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.1-codex: $1.25/1M input, $10/1M output
-        // Cost = (1000 * 1.25/1000000) + (500 * 10/1000000) = 0.00125 + 0.005 = 0.00625
-        expect(result.cost).toBeCloseTo(0.00625, 6);
-      });
-
-      it('should calculate cost for gpt-5.1-codex-mini model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.1-codex-mini' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.1-codex-mini: $0.25/1M input, $0.025/1M cache_read, $2/1M output
-        // uncached input = 2000 - 500 = 1500, cached = 500
-        // Cost = (1500 * 0.25/1000000) + (500 * 0.025/1000000) + (1000 * 2/1000000)
-        //      = 0.000375 + 0.0000125 + 0.002 = 0.0023875
-        expect(result.cost).toBeCloseTo(0.0023875, 6);
-      });
-
-      it('should calculate cost for gpt-5-codex-mini model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5-codex-mini' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // Preserve the previously supported Codex SDK rate card for this legacy model.
-        expect(result.cost).toBeCloseTo(0.002775, 6);
-      });
-
-      it('should return undefined cost when model pricing not found', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 100,
-            output_tokens: 50,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'unknown-model' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.cost).toBeUndefined();
-      });
-
-      it('should return undefined cost when no model specified', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 100,
-            output_tokens: 50,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.cost).toBeUndefined();
-      });
-
-      it('should return undefined cost when no usage data', async () => {
-        mockRun.mockResolvedValue(createMockResponse('Response'));
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.1-codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.cost).toBeUndefined();
+    it.each([
+      ['Quota exceeded. Check your plan and billing details.', 'insufficient_quota'],
+      ['You have no credits remaining ...', 'credit_balance_exhausted'],
+      ['insufficient_quota: request refused', 'insufficient_quota'],
+    ])('reports hard quota exhaustion for %s', async (message, code) => {
+      reply.mockReturnValue([{ type: 'turn.failed', error: { message } }]);
+      const result = await createProvider().callApi('test');
+      expect(result.error).toBe(
+        `Quota exceeded: HTTP 429 Too Many Requests (code: ${code}) ${message}. Retries will not help — check your billing or daily quota.`,
+      );
+      expect(result.metadata).toEqual({
+        rateLimitKind: 'quota',
+        http: { status: 429, statusText: 'Too Many Requests', headers: {} },
       });
     });
 
-    describe('streaming', () => {
-      it('should handle streaming events', async () => {
-        const mockEvents = async function* () {
-          yield {
-            type: 'item.completed',
-            item: { id: 'item-1', type: 'agent_message', text: 'Part 1' },
-          };
-          yield {
-            type: 'item.completed',
-            item: { id: 'item-2', type: 'agent_message', text: 'Part 2' },
-          };
-          yield {
-            type: 'turn.completed',
-            usage: {
-              input_tokens: 10,
-              cached_input_tokens: 5,
-              output_tokens: 20,
-              reasoning_output_tokens: 3,
-            },
-          };
-        };
+    it.each([
+      ['new_billing_code', 'insufficient_quota'],
+      ['credit_balance_exhausted', undefined],
+    ])('retains the SDK error code %s when reporting a hard quota', async (code, type) => {
+      vi.spyOn(Thread.prototype, 'run').mockRejectedValue(
+        Object.assign(new Error('Request refused'), { status: 429, code, type }),
+      );
+      const result = await createProvider().callApi('test');
+      expect(result.error).toBe(
+        `Quota exceeded: HTTP 429 Too Many Requests (code: ${code}) Request refused. Retries will not help — check your billing or daily quota.`,
+      );
+      expect(result.metadata?.rateLimitKind).toBe('quota');
+      expect(result.metadata?.http?.headers).toEqual({});
+    });
 
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
+    it('permits CLI-managed auth and uses the bundled binary by default', async () => {
+      const provider = createProvider();
+      expect(checkProviderApiKeys([provider]).size).toBe(0);
+      const { env, args, executable } = await invoke(provider);
+      expect(env.OPENAI_API_KEY).toBeUndefined();
+      expect(env.CODEX_API_KEY).toBeUndefined();
+      expect(flags(args, '--cd')).toEqual([process.cwd()]);
+      expect(args).not.toContain('--skip-git-repo-check');
+      expect(args).not.toContain('--model');
+      expect(args).not.toContain('--sandbox');
+      expect(args).not.toContain('--add-dir');
+      expect(args).not.toContain('--output-schema');
+      expect(effectiveConfig(args)).toEqual([]);
+      expect(path.basename(executable)).toMatch(/^codex(\.exe)?$/);
+      expect(mockCompatibilityPreflight).not.toHaveBeenCalled();
+    });
 
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('Part 2');
-        expect(result.tokenUsage).toEqual({
-          prompt: 10, // cached_input_tokens is already included in input_tokens
-          completion: 20,
-          total: 30, // 10 + 20
-          cached: 5,
-          completionDetails: {
-            reasoning: 3,
-          },
-        });
+    it('reports distinct skill paths from the workspace, repository, system and user roots', async () => {
+      mockProcessEnv({ HOME: undefined, USERPROFILE: 'C:\\Users\\promptfoo' });
+      const workingDir = path.resolve('test');
+      const local = path.join(workingDir, '.agents', 'skills', 'local', 'SKILL.md');
+      const repo = path.resolve('.agents', 'skills', 'repo', 'SKILL.md');
+      const home = 'C:\\custom\\\\root\\skills\\deploy\\SKILL.md';
+      const system = '/etc/codex/skills/deploy/SKILL.md';
+      const profile = 'C:/Users/promptfoo/.codex/skills/profile/SKILL.md';
+      const relative = '.agents/skills/relative/SKILL.md';
+      reply.mockReturnValue(
+        answer('ok', undefined, [
+          command('workspace', 'cat "' + local + '" "' + repo + '"'),
+          command('configured', 'cat "' + home + '" ' + system),
+          command('profile', 'cat ' + profile),
+          command('quoted', "/bin/bash -lc 'cat .agents/skills/quoted/SKILL.md'"),
+          command('repeated', 'echo "`cat ' + relative + '`" "$(cat ' + relative + ')"'),
+        ]),
+      );
+      const provider = createProvider({
+        working_dir: workingDir,
+        cli_env: { CODEX_HOME: 'C:\\custom\\\\root\\\\' },
       });
-
-      it('should abort streaming on signal', async () => {
-        const mockEvents = async function* () {
-          yield {
-            type: 'item.completed',
-            item: { id: 'item-1', type: 'agent_message', text: 'Part 1' },
-          };
-          // Abort will happen here
-        };
-
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const abortController = new AbortController();
-        abortController.abort();
-
-        const result = await provider.callApi('Test prompt', undefined, {
-          abortSignal: abortController.signal,
-        });
-
-        expect(result.error).toBe('OpenAI Codex SDK call aborted before it started');
-      });
-
-      it('should expose streamed TPM failures with scheduler retry timing', async () => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        const mockEvents = async function* () {
-          yield {
-            type: 'turn.failed',
-            error: {
-              message:
-                'Rate limit reached for gpt-5.5 on tokens per min (TPM). Please try again in 250ms.',
-            },
-          };
-        };
-
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.metadata).toEqual({
-          rateLimitKind: 'rate_limit',
-          http: {
-            status: 429,
-            statusText: 'Too Many Requests',
-            headers: { 'retry-after-ms': '250' },
-          },
-        });
-      });
-
-      it('should let Codex recover after an intermediate stream error event', async () => {
-        vi.spyOn(logger, 'debug').mockImplementation(() => {});
-        const mockEvents = async function* () {
-          yield {
-            type: 'error',
-            message:
-              'Reconnecting... 2/5 (Rate limit reached for gpt-5.5 on tokens per min (TPM): Limit 36000000, Used 36000000)',
-          };
-          yield {
-            type: 'item.completed',
-            item: { id: 'item-1', type: 'agent_message', text: 'Recovered response' },
-          };
-          yield {
-            type: 'turn.completed',
-            usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 },
-          };
-        };
-
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Recovered response');
-      });
-
-      it.each([
-        ['insufficient_quota: credit_balance_exhausted', 'credit_balance_exhausted'],
-        ['rate_limit_exceeded: billing_not_active', 'billing_not_active'],
-        ['insufficient_quota: no credits remaining', 'credit_balance_exhausted'],
-        [
-          'stream disconnected before completion: api_key_spend_limit_exceeded',
-          'billing_hard_limit_reached',
+      const result = await provider.callApi('Read skills');
+      expect(result.metadata).toEqual({
+        skillCalls: [
+          { name: 'local', path: local.replace(/\\/g, '/'), source: 'heuristic' },
+          { name: 'repo', path: repo.replace(/\\/g, '/'), source: 'heuristic' },
+          { name: 'deploy', path: 'C:/custom//root/skills/deploy/SKILL.md', source: 'heuristic' },
+          { name: 'deploy', path: system, source: 'heuristic' },
+          { name: 'profile', path: profile, source: 'heuristic' },
+          { name: 'quoted', path: '.agents/skills/quoted/SKILL.md', source: 'heuristic' },
+          { name: 'relative', path: relative, source: 'heuristic' },
         ],
-        ['project_spend_limit_exceeded', 'billing_hard_limit_reached'],
-        ['organization_spend_limit_exceeded', 'billing_hard_limit_reached'],
-        ['Your API key has reached its spend limit.', 'billing_hard_limit_reached'],
-        ['Your API project has reached its spend limit.', 'billing_hard_limit_reached'],
-        ['Your API organization has reached its spend limit.', 'billing_hard_limit_reached'],
-      ])('keeps mixed billing messages non-retryable: %s', async (message, code) => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        const mockEvents = async function* () {
-          yield { type: 'error', message: 'rate_limit_exceeded: Please try again in 250ms.' };
-          yield { type: 'turn.failed', error: { message } };
-        };
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.metadata?.rateLimitKind).toBe('quota');
-        expect(result.metadata?.http?.headers).toEqual({});
-        expect(result.error).toContain(message);
-        expect(result.error).toContain(`(code: ${code})`);
-        expect(result.error).toContain('Retries will not help');
-      });
-
-      it('should retry if a stream ends after a TPM error event', async () => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        const mockEvents = async function* () {
-          yield {
-            type: 'error',
-            message:
-              'Reconnecting... 5/5 (Rate limit reached for gpt-5.5 on tokens per min (TPM): Limit 36000000, Used 36000000)',
-          };
-        };
-
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('Rate limit exceeded: HTTP 429 Too Many Requests');
-        expect(result.metadata?.http?.headers).toEqual({ 'retry-after-ms': '60000' });
-      });
-
-      it('should preserve TPM context when a stream later fails generically', async () => {
-        vi.spyOn(logger, 'error').mockImplementation(() => {});
-        const mockEvents = async function* () {
-          yield {
-            type: 'error',
-            message:
-              'Rate limit reached for gpt-5.5 on tokens per min (TPM): Limit 36000000, Used 36000000',
-          };
-          yield {
-            type: 'turn.failed',
-            error: { message: 'Turn terminated after reconnect attempts' },
-          };
-        };
-
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('Rate limit exceeded: HTTP 429 Too Many Requests');
-        expect(result.error).toContain('Turn terminated after reconnect attempts');
-        expect(result.metadata?.http?.headers).toEqual({ 'retry-after-ms': '60000' });
       });
     });
 
-    describe('GPT-5.2 through GPT-6 Astra models', () => {
-      it('includes SDK cache-write tokens in Astra usage and cost', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            cache_write_input_tokens: 250,
-            output_tokens: 1000,
-            reasoning_output_tokens: 200,
-          }),
-        );
-        const provider = new OpenAICodexSDKProvider({ config: { model: 'gpt-6-astra' } });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.tokenUsage?.completionDetails).toEqual({
-          reasoning: 200,
-          cacheCreationInputTokens: 250,
-        });
-        expect(result.cost).toBeCloseTo(0.066125, 10);
-      });
-
-      it.each(['gpt-5.6', 'gpt-5.4-mini', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'])(
-        'should recognize %s as a known model',
-        (model) => {
-          const provider = new OpenAICodexSDKProvider({
-            config: { model },
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-          expect(provider.config.model).toBe(model);
-        },
+    it('ignores listings, globs and skills outside configured roots', async () => {
+      reply.mockReturnValue(
+        answer('ok', undefined, [
+          command('listing', 'find .agents -type f', '.agents/skills/listed/SKILL.md'),
+          command('glob', 'cat .agents/skills/*/SKILL.md'),
+          command('repo', 'cat /tmp/other/.agents/skills/foreign/SKILL.md'),
+          command('home', 'cat /tmp/other/.codex/skills/foreign/SKILL.md'),
+          command('outside', 'cat /tmp/other/skills/foreign/SKILL.md'),
+          command('lookalike', 'cat /etc/codex-extra/skills/outside/SKILL.md'),
+          command('empty', 'cat /skills/empty/SKILL.md'),
+        ]),
       );
+      const provider = createProvider({ cli_env: { CODEX_HOME: '////' } });
+      const result = await provider.callApi('List skills');
+      expect(result.output).toBe('ok');
+      expect(result.metadata).toBeUndefined();
+    });
 
-      it.each([
-        ['gpt-6-astra', 10, 1, 50],
-        ['gpt-6-sol', 2, 0.2, 10],
-        ['gpt-6-luna', 0.1, 0.01, 0.5],
-        ['gpt-5.6-sol', 4, 0.4, 20],
-        ['gpt-5.6-terra', 2, 0.2, 12],
-        ['gpt-5.6-luna', 0.2, 0.02, 1.2],
-        ['openai.gpt-5.6-sol', 4.4, 0.44, 22],
-        ['openai.gpt-5.6-terra', 2.2, 0.22, 13.2],
-        ['openai.gpt-5.6-luna', 0.22, 0.022, 1.32],
-      ])('leaves %s cost unknown without cache-write tokens', async (model) => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            model,
-            ...(model.startsWith('openai.') ? { model_provider: 'amazon-bedrock' } : {}),
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.cost).toBeUndefined();
-      });
-
-      it('should calculate gpt-5.6 cost when Codex reports cache-write tokens', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            cache_write_input_tokens: 250,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.6-sol' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.cost).toBeCloseTo(0.02645, 6);
-        expect(result.tokenUsage?.completionDetails?.cacheCreationInputTokens).toBe(250);
-      });
-
-      it.each([
-        ['openai.gpt-5.4', 0.0207625],
-        ['openai.gpt-5.5', 0.041525],
-      ] as const)('preserves existing Bedrock Codex billing for %s', async (model, cost) => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            output_tokens: 1000,
-          }),
-        );
-
-        for (const providerConfig of [
-          { model_provider: 'amazon-bedrock' },
-          { cli_config: { model_provider: 'amazon-bedrock' } },
-        ]) {
-          const provider = new OpenAICodexSDKProvider({
-            config: { model, ...providerConfig },
-          });
-          const result = await provider.callApi('Test prompt');
-          expect(result.error).toBeUndefined();
-          expect(result.cost).toBeCloseTo(cost, 10);
-          expect(provider.config.model).toBe(model);
-        }
-      });
-
-      it('should calculate Bedrock cost for an amazon-bedrock model id', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            cache_write_input_tokens: 250,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            model: 'openai.gpt-5.6-sol',
-            model_provider: 'amazon-bedrock',
-          },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.cost).toBeCloseTo(0.029095, 8);
-        expect(result.tokenUsage?.completionDetails?.cacheCreationInputTokens).toBe(250);
-      });
-
-      it('should calculate gpt-5.6 cost when a custom Codex binary reports positive cache-write tokens', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            cache_write_input_tokens: 250,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: {
-            model: 'gpt-5.6-sol',
-            codex_path_override: '/custom/path/to/codex',
-          },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.cost).toBeCloseTo(0.02645, 6);
-        expect(result.tokenUsage?.completionDetails?.cacheCreationInputTokens).toBe(250);
-      });
-
-      it.each([
-        ['omits cache-write usage', undefined],
-        ['reports zero cache-write usage', 0],
-      ])(
-        'should not estimate gpt-5.6 cost when a custom Codex binary %s',
-        async (_description, cacheWriteInputTokens) => {
-          mockRun.mockResolvedValue(
-            createMockResponse('Response', {
-              input_tokens: 2000,
-              cached_input_tokens: 500,
-              cache_write_input_tokens: cacheWriteInputTokens,
-              output_tokens: 1000,
-            }),
-          );
-
-          const provider = new OpenAICodexSDKProvider({
-            config: {
-              model: 'gpt-5.6-sol',
-              codex_path_override: '/custom/path/to/codex',
-            },
-            env: { OPENAI_API_KEY: 'test-api-key' },
-          });
-
-          const result = await provider.callApi('Test prompt');
-
-          expect(result.cost).toBeUndefined();
-        },
+    it('reports a failed skill read only as an attempt', async () => {
+      const skillPath = '.agents/skills/token-skill/SKILL.md';
+      reply.mockReturnValue(
+        answer('ok', undefined, [
+          command('read', 'cat ' + skillPath, 'cat: command not found', 127),
+        ]),
       );
-
-      it('should recognize gpt-5.5 as a known model', () => {
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.5' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        expect(provider.config.model).toBe('gpt-5.5');
-      });
-
-      it('should recognize gpt-5.5-pro as a known model', () => {
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.5-pro' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        expect(provider.config.model).toBe('gpt-5.5-pro');
-      });
-
-      it('should calculate cost for gpt-5.5 model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 1000,
-            cached_input_tokens: 0,
-            output_tokens: 500,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.5' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.5: $5/1M input, $30/1M output
-        // Cost = (1000 * 5/1000000) + (500 * 30/1000000) = 0.005 + 0.015 = 0.02
-        expect(result.cost).toBeCloseTo(0.02, 6);
-      });
-
-      it('should calculate cost for gpt-5.5 model with cached input tokens', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.5' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.5: $5/1M input, $0.50/1M cache_read, $30/1M output
-        // uncached input = 2000 - 500 = 1500, cached = 500
-        // Cost = (1500 * 5/1000000) + (500 * 0.5/1000000) + (1000 * 30/1000000)
-        //      = 0.0075 + 0.00025 + 0.03 = 0.03775
-        expect(result.cost).toBeCloseTo(0.03775, 6);
-      });
-
-      it('should calculate cost for gpt-5.5-pro model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 1000,
-            cached_input_tokens: 0,
-            output_tokens: 500,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.5-pro' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.5-pro: $30/1M input, $180/1M output
-        // Cost = (1000 * 30/1000000) + (500 * 180/1000000) = 0.03 + 0.09 = 0.12
-        expect(result.cost).toBeCloseTo(0.12, 6);
-      });
-
-      it('should calculate cost for gpt-5.5-pro model without cache discount', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.5-pro' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.5-pro has no discounted cached-input pricing.
-        // uncached input = 2000 - 500 = 1500, cached = 500, both billed at $30/1M.
-        // Cost = (1500 * 30/1000000) + (500 * 30/1000000) + (1000 * 180/1000000)
-        //      = 0.045 + 0.015 + 0.18 = 0.24
-        expect(result.cost).toBeCloseTo(0.24, 6);
-      });
-
-      it('should recognize gpt-5.4 as a known model', () => {
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.4' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        expect(provider.config.model).toBe('gpt-5.4');
-      });
-
-      it('should recognize gpt-5.4-pro as a known model', () => {
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.4-pro' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        expect(provider.config.model).toBe('gpt-5.4-pro');
-      });
-
-      it('should calculate cost for gpt-5.4 model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 1000,
-            cached_input_tokens: 0,
-            output_tokens: 500,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.4' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.4: $2.5/1M input, $15/1M output
-        // Cost = (1000 * 2.5/1000000) + (500 * 15/1000000) = 0.0025 + 0.0075 = 0.01
-        expect(result.cost).toBeCloseTo(0.01, 6);
-      });
-
-      it('should calculate cost for gpt-5.4 model with cached input tokens', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.4' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.4: $2.5/1M input, $0.25/1M cache_read, $15/1M output
-        // uncached input = 2000 - 500 = 1500, cached = 500
-        // Cost = (1500 * 2.5/1000000) + (500 * 0.25/1000000) + (1000 * 15/1000000)
-        //      = 0.00375 + 0.000125 + 0.015 = 0.018875
-        expect(result.cost).toBeCloseTo(0.018875, 6);
-      });
-
-      it('should calculate cost for gpt-5.4-pro model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 1000,
-            cached_input_tokens: 0,
-            output_tokens: 500,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.4-pro' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.4-pro: $30/1M input, $180/1M output
-        // Cost = (1000 * 30/1000000) + (500 * 180/1000000) = 0.03 + 0.09 = 0.12
-        expect(result.cost).toBeCloseTo(0.12, 6);
-      });
-
-      it('should calculate cost for gpt-5.4-pro model without cache discount', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.4-pro' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.4-pro has no discounted cached-input pricing.
-        // uncached input = 2000 - 500 = 1500, cached = 500, both billed at $30/1M.
-        // Cost = (1500 * 30/1000000) + (500 * 30/1000000) + (1000 * 180/1000000)
-        //      = 0.045 + 0.015 + 0.18 = 0.24
-        expect(result.cost).toBeCloseTo(0.24, 6);
-      });
-
-      it('should allow an explicitly configured model outside the advertised catalog', () => {
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.2-codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        expect(provider.config.model).toBe('gpt-5.2-codex');
-      });
-
-      it('should recognize gpt-5.3-codex as a known model', () => {
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.3-codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        expect(provider.config.model).toBe('gpt-5.3-codex');
-      });
-
-      it('should calculate cost for gpt-5.2-codex model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 1000,
-            cached_input_tokens: 0,
-            output_tokens: 500,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.2-codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.2-codex: $1.75/1M input, $14/1M output
-        // Cost = (1000 * 1.75/1000000) + (500 * 14/1000000) = 0.00175 + 0.007 = 0.00875
-        expect(result.cost).toBeCloseTo(0.00875, 6);
-      });
-
-      it('should calculate cost for gpt-5.2 model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 1000,
-            cached_input_tokens: 0,
-            output_tokens: 500,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.2' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.2: $1.75/1M input, $14/1M output
-        // Cost = (1000 * 1.75/1000000) + (500 * 14/1000000) = 0.00175 + 0.007 = 0.00875
-        expect(result.cost).toBeCloseTo(0.00875, 6);
-      });
-
-      it('should recognize gpt-5.3-codex-spark as a known model', () => {
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.3-codex-spark' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        expect(provider.config.model).toBe('gpt-5.3-codex-spark');
-      });
-
-      it('should calculate cost for gpt-5.3-codex model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 1000,
-            cached_input_tokens: 0,
-            output_tokens: 500,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.3-codex' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.3-codex: $1.75/1M input, $14/1M output
-        // Cost = (1000 * 1.75/1000000) + (500 * 14/1000000) = 0.00175 + 0.007 = 0.00875
-        expect(result.cost).toBeCloseTo(0.00875, 6);
-      });
-
-      it('should leave cost unset for the Codex-only gpt-5.3-codex-spark model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 2000,
-            cached_input_tokens: 500,
-            output_tokens: 1000,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.3-codex-spark' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.cost).toBeUndefined();
-      });
-    });
-
-    describe('GPT-5.4 models', () => {
-      it('should recognize gpt-5.4 as a known model', () => {
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.4' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        expect(provider.config.model).toBe('gpt-5.4');
-      });
-
-      it('should calculate cost for gpt-5.4 model', async () => {
-        mockRun.mockResolvedValue(
-          createMockResponse('Response', {
-            input_tokens: 1000,
-            cached_input_tokens: 0,
-            output_tokens: 500,
-          }),
-        );
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { model: 'gpt-5.4' },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        // gpt-5.4: $2.5/1M input, $15/1M output
-        // Cost = (1000 * 2.5/1000000) + (500 * 15/1000000) = 0.0025 + 0.0075 = 0.01
-        expect(result.cost).toBeCloseTo(0.01, 6);
-      });
-    });
-
-    describe('streaming events', () => {
-      it('should handle item.updated events', async () => {
-        const mockEvents = async function* () {
-          yield {
-            type: 'item.started',
-            item: { id: 'item-1', type: 'command_execution', command: 'ls' },
-          };
-          yield {
-            type: 'item.updated',
-            item: { id: 'item-1', type: 'command_execution', command: 'ls', status: 'in_progress' },
-          };
-          yield {
-            type: 'item.completed',
-            item: {
-              id: 'item-1',
-              type: 'agent_message',
-              text: 'Done',
-            },
-          };
-          yield {
-            type: 'turn.completed',
-            usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 20 },
-          };
-        };
-
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('Done');
-        expect(result.error).toBeUndefined();
-      });
-
-      it('should handle turn.failed events', async () => {
-        const mockEvents = async function* () {
-          yield {
-            type: 'turn.failed',
-            error: { message: 'Model overloaded' },
-          };
-        };
-
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('Codex turn failed: Model overloaded');
-      });
-
-      it('should return stream error events that reach end-of-stream without completion', async () => {
-        const mockEvents = async function* () {
-          yield {
-            type: 'error',
-            message: 'Stream transport failed',
-          };
-        };
-
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('Codex stream ended after error: Stream transport failed');
-      });
-
-      it('emits a gen_ai.turn span even when the stream omits turn.started', async () => {
-        // Mirrors `should handle item.updated events` shape — the SDK can send
-        // `item.*` events followed directly by `turn.completed`. The lazy-open
-        // logic should still produce one `gen_ai.turn` span and tag the item
-        // span with `gen_ai.turn.index`.
-        const opentelemetry = await import('@opentelemetry/api');
-        const emitted: Array<{ name: string; attrs: Record<string, any> }> = [];
-        const tracerSpy = vi.spyOn(opentelemetry.trace, 'getTracer').mockReturnValue({
-          startSpan: (name: string, options: any) => {
-            const attrs: Record<string, any> = { ...(options?.attributes ?? {}) };
-            const entry = { name, attrs };
-            emitted.push(entry);
-            return {
-              setAttribute: (k: string, v: unknown) => {
-                attrs[k] = v;
-              },
-              setAttributes: (a: Record<string, unknown>) => {
-                Object.assign(attrs, a);
-              },
-              setStatus: () => undefined,
-              end: () => undefined,
-              addEvent: () => undefined,
-              recordException: () => undefined,
-              spanContext: () => ({ traceId: 'x', spanId: 'y' }),
-              isRecording: () => true,
-              updateName: () => undefined,
-              setAttributeIfMissing: () => undefined,
-            } as unknown as ReturnType<
-              ReturnType<typeof opentelemetry.trace.getTracer>['startSpan']
-            >;
-          },
-          startActiveSpan: (...args: any[]) => {
-            const fn = args[args.length - 1];
-            return fn({
-              end: () => undefined,
-              setAttribute: () => undefined,
-              setAttributes: () => undefined,
-              setStatus: () => undefined,
-              addEvent: () => undefined,
-              recordException: () => undefined,
-              spanContext: () => ({ traceId: 'x', spanId: 'y' }),
-              isRecording: () => true,
-              updateName: () => undefined,
-            });
-          },
-        } as unknown as ReturnType<typeof opentelemetry.trace.getTracer>);
-
-        const mockEvents = async function* () {
-          yield {
-            type: 'item.started',
-            item: { id: 'item-1', type: 'command_execution', command: 'ls' },
-          };
-          yield {
-            type: 'item.completed',
-            item: { id: 'item-1', type: 'agent_message', text: 'Hi' },
-          };
-          yield {
-            type: 'turn.completed',
-            usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 20 },
-          };
-        };
-
-        mockRunStreamed.mockResolvedValue({ events: mockEvents() });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.error).toBeUndefined();
-
-        const turnSpans = emitted.filter((s) => s.name.startsWith('gen_ai.turn '));
-        expect(turnSpans.length).toBe(1);
-        expect(turnSpans[0].attrs['gen_ai.turn.index']).toBe(1);
-        // Turn span end-time hook records usage from `turn.completed`.
-        expect(turnSpans[0].attrs['gen_ai.usage.input_tokens']).toBe(10);
-        expect(turnSpans[0].attrs['gen_ai.usage.output_tokens']).toBe(20);
-
-        // Item spans inherit the turn index.
-        const itemSpans = emitted.filter((s) => s.attrs['codex.item.type']);
-        expect(itemSpans.length).toBeGreaterThan(0);
-        for (const s of itemSpans) {
-          expect(s.attrs['gen_ai.turn.index']).toBe(1);
-        }
-
-        tracerSpy.mockRestore();
-      });
-
-      // Records span name, attributes, and status so error/cleanup paths can be
-      // asserted (the SpanStatusCode.ERROR enum value is 2).
-      const installTurnSpanTracerSpy = async () => {
-        const opentelemetry = await import('@opentelemetry/api');
-        const emitted: Array<{ name: string; attrs: Record<string, any>; status?: any }> = [];
-        const spy = vi.spyOn(opentelemetry.trace, 'getTracer').mockReturnValue({
-          startSpan: (name: string, options: any) => {
-            const attrs: Record<string, any> = { ...(options?.attributes ?? {}) };
-            const entry: { name: string; attrs: Record<string, any>; status?: any } = {
-              name,
-              attrs,
-            };
-            emitted.push(entry);
-            return {
-              setAttribute: (k: string, v: unknown) => {
-                attrs[k] = v;
-              },
-              setAttributes: (a: Record<string, unknown>) => {
-                Object.assign(attrs, a);
-              },
-              setStatus: (s: unknown) => {
-                entry.status = s;
-              },
-              end: () => undefined,
-              addEvent: () => undefined,
-              recordException: () => undefined,
-              spanContext: () => ({ traceId: 'x', spanId: 'y' }),
-              isRecording: () => true,
-              updateName: () => undefined,
-            } as unknown as ReturnType<
-              ReturnType<typeof opentelemetry.trace.getTracer>['startSpan']
-            >;
-          },
-          startActiveSpan: (...args: any[]) => {
-            const fn = args[args.length - 1];
-            return fn({
-              end: () => undefined,
-              setAttribute: () => undefined,
-              setAttributes: () => undefined,
-              setStatus: () => undefined,
-              addEvent: () => undefined,
-              recordException: () => undefined,
-              spanContext: () => ({ traceId: 'x', spanId: 'y' }),
-              isRecording: () => true,
-              updateName: () => undefined,
-            });
-          },
-        } as unknown as ReturnType<typeof opentelemetry.trace.getTracer>);
-        return { emitted, spy };
-      };
-
-      it('marks the turn span ERROR on turn.failed (lazy-open)', async () => {
-        const { emitted, spy } = await installTurnSpanTracerSpy();
-        mockRunStreamed.mockResolvedValue({
-          events: (async function* () {
-            yield { type: 'turn.failed', error: { message: 'Model overloaded' } };
-          })(),
-        });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-        expect(result.error).toContain('Codex turn failed: Model overloaded');
-
-        const turnSpan = emitted.find((s) => s.name === 'gen_ai.turn 1');
-        expect(turnSpan).toBeDefined();
-        expect(turnSpan?.status?.code).toBe(2);
-        expect(turnSpan?.status?.message).toContain('Model overloaded');
-        spy.mockRestore();
-      });
-
-      it('marks the turn span ERROR on a fatal stream error (lazy-open)', async () => {
-        const { emitted, spy } = await installTurnSpanTracerSpy();
-        mockRunStreamed.mockResolvedValue({
-          events: (async function* () {
-            yield { type: 'error', message: 'Stream transport failed' };
-          })(),
-        });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        const result = await provider.callApi('Test prompt');
-        expect(result.error).toContain('Codex stream ended after error: Stream transport failed');
-
-        const turnSpan = emitted.find((s) => s.name === 'gen_ai.turn 1');
-        expect(turnSpan).toBeDefined();
-        expect(turnSpan?.status?.code).toBe(2);
-        spy.mockRestore();
-      });
-
-      it('marks a dangling turn span ERROR when the stream ends mid-turn', async () => {
-        const { emitted, spy } = await installTurnSpanTracerSpy();
-        // turn.started + an unclosed item, then the stream ends with no
-        // turn.completed — the finally cleanup must close both with ERROR.
-        mockRunStreamed.mockResolvedValue({
-          events: (async function* () {
-            yield { type: 'turn.started' };
-            yield {
-              type: 'item.started',
-              item: { id: 'item-1', type: 'command_execution', command: 'ls' },
-            };
-          })(),
-        });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        const turnSpan = emitted.find((s) => s.name === 'gen_ai.turn 1');
-        expect(turnSpan).toBeDefined();
-        expect(turnSpan?.status?.code).toBe(2);
-        expect(turnSpan?.status?.message).toContain('not properly closed');
-        spy.mockRestore();
-      });
-
-      it('carries cache reads, cache writes, and reasoning usage onto the turn span', async () => {
-        const { emitted, spy } = await installTurnSpanTracerSpy();
-        mockRunStreamed.mockResolvedValue({
-          events: (async function* () {
-            yield { type: 'turn.started' };
-            yield {
-              type: 'turn.completed',
-              usage: {
-                input_tokens: 100,
-                output_tokens: 40,
-                cached_input_tokens: 25,
-                cache_write_input_tokens: 10,
-                reasoning_output_tokens: 12,
-              },
-            };
-          })(),
-        });
-
-        const provider = new OpenAICodexSDKProvider({
-          config: { enable_streaming: true },
-          env: { OPENAI_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        const turnSpan = emitted.find((s) => s.name === 'gen_ai.turn 1');
-        expect(turnSpan?.attrs['gen_ai.usage.input_tokens']).toBe(100);
-        expect(turnSpan?.attrs['gen_ai.usage.output_tokens']).toBe(40);
-        expect(turnSpan?.attrs['gen_ai.usage.cache_read.input_tokens']).toBe(25);
-        expect(turnSpan?.attrs['gen_ai.usage.cache_creation.input_tokens']).toBe(10);
-        expect(turnSpan?.attrs['gen_ai.usage.reasoning.output_tokens']).toBe(12);
-        spy.mockRestore();
-      });
-    });
-  });
-
-  describe('trace attribute helpers', () => {
-    it('should serialize MCP tool input for tracing', () => {
-      const provider = new OpenAICodexSDKProvider({
-        env: { OPENAI_API_KEY: 'test-api-key' },
-      });
-
-      expect(
-        (provider as any).getAttributesForItem({
-          type: 'mcp_tool_call',
-          server: 'inventory',
-          tool: 'search_inventory',
-          input: {
-            query: 'quantum computing',
-            limit: 3,
-          },
-        }),
-      ).toEqual({
-        'codex.mcp.server': 'inventory',
-        'codex.mcp.tool': 'search_inventory',
-        'codex.mcp.input': '{"query":"quantum computing","limit":3}',
-        'gen_ai.operation.name': 'execute_tool',
-        'gen_ai.tool.name': 'search_inventory',
-      });
-
-      expect(
-        (provider as any).getCompletionAttributesForItem({
-          type: 'mcp_tool_call',
-          status: 'completed',
-          input: {
-            query: 'quantum computing',
-            limit: 3,
-          },
-        }),
-      ).toEqual({
-        'codex.status': 'completed',
-        'codex.mcp.input': '{"query":"quantum computing","limit":3}',
-      });
-    });
-
-    it('should redact sensitive MCP tool input before tracing', () => {
-      const provider = new OpenAICodexSDKProvider({
-        env: { OPENAI_API_KEY: 'test-api-key' },
-      });
-      const fakeEmail = ['user', 'example.com'].join('@');
-      const fakeApiKey = ['sk', 'secret-value'].join('-');
-      const fakeAuthHeader = ['Bearer', 'secret-token'].join(' ');
-
-      expect(
-        (provider as any).getAttributesForItem({
-          type: 'mcp_tool_call',
-          tool: 'search_inventory',
-          input: {
-            query: 'quantum computing',
-            email: fakeEmail,
-            apiKey: fakeApiKey,
-            headers: {
-              Authorization: fakeAuthHeader,
-            },
-          },
-        }),
-      ).toEqual({
-        'codex.mcp.tool': 'search_inventory',
-        'codex.mcp.input':
-          '{"query":"quantum computing","email":"[REDACTED]","apiKey":"[REDACTED]","headers":{"Authorization":"[REDACTED]"}}',
-        'gen_ai.operation.name': 'execute_tool',
-        'gen_ai.tool.name': 'search_inventory',
-      });
-
-      expect(
-        (provider as any).getCompletionAttributesForItem({
-          type: 'mcp_tool_call',
-          status: 'completed',
-          input: '{"password":"secret","query":"quantum computing"}',
-        }),
-      ).toEqual({
-        'codex.status': 'completed',
-        'codex.mcp.input': '{"password":"[REDACTED]","query":"quantum computing"}',
-      });
-
-      expect(
-        (provider as any).getCompletionAttributesForItem({
-          type: 'mcp_tool_call',
-          status: 'completed',
-          input: fakeEmail,
-        }),
-      ).toEqual({
-        'codex.status': 'completed',
-        'codex.mcp.input': '[REDACTED]',
-      });
-    });
-
-    it('should redact sensitive command, output, message, and reasoning text before tracing', () => {
-      const provider = new OpenAICodexSDKProvider({
-        env: { OPENAI_API_KEY: 'test-api-key' },
-      });
-      const fakeEmail = ['user', 'example.com'].join('@');
-      const fakeApiKey = ['sk', 'x'.repeat(32)].join('-');
-      const fakeBearerToken = ['Bearer', 'token'.repeat(12)].join(' ');
-
-      expect(
-        (provider as any).getAttributesForItem({
-          type: 'command_execution',
-          command: `curl -H "Authorization: ${fakeBearerToken}" https://example.test?api_key=${fakeApiKey} ${fakeEmail}`,
-        }),
-      ).toEqual({
-        'codex.command':
-          'curl -H "Authorization: [REDACTED]" https://example.test?api_key=[REDACTED] [REDACTED]',
-      });
-
-      expect(
-        (provider as any).getCompletionAttributesForItem({
-          type: 'command_execution',
-          status: 'completed',
-          exit_code: 0,
-          aggregated_output: `token=${fakeApiKey}\nowner=${fakeEmail}\n`,
-        }),
-      ).toEqual({
-        'codex.status': 'completed',
-        'codex.exit_code': 0,
-        'codex.output': 'token=[REDACTED]\nowner=[REDACTED]\n',
-      });
-
-      expect(
-        (provider as any).getCompletionAttributesForItem({
-          type: 'agent_message',
-          text: `Send results to ${fakeEmail} with api_key=${fakeApiKey}`,
-        }),
-      ).toEqual({
-        'codex.message': 'Send results to [REDACTED] with api_key=[REDACTED]',
-      });
-
-      expect(
-        (provider as any).getCompletionAttributesForItem({
-          type: 'reasoning',
-          text: `I should not expose ${fakeEmail} or token=${fakeApiKey}`,
-        }),
-      ).toEqual({
-        'codex.reasoning': 'I should not expose [REDACTED] or token=[REDACTED]',
-      });
-    });
-
-    it('should attach inferred skill attributes to Codex command spans', () => {
-      const provider = new OpenAICodexSDKProvider({
-        env: { OPENAI_API_KEY: 'test-api-key' },
-      });
-
-      expect(
-        (provider as any).getAttributesForItem(
-          {
-            type: 'command_execution',
-            command:
-              "/bin/zsh -lc 'cat /tmp/promptfoo-codex-home/skills/token-skill/SKILL.md && cat .agents/skills/repo-skill/SKILL.md'",
-          },
-          ['/tmp/promptfoo-codex-home'],
-        ),
-      ).toEqual({
-        'codex.command':
-          "/bin/zsh -lc 'cat /tmp/promptfoo-codex-home/skills/token-skill/SKILL.md && cat .agents/skills/repo-skill/SKILL.md'",
-      });
-
-      expect(
-        (provider as any).getCompletionAttributesForItem(
-          {
-            type: 'command_execution',
-            command:
-              "/bin/zsh -lc 'cat /tmp/promptfoo-codex-home/skills/token-skill/SKILL.md && cat .agents/skills/repo-skill/SKILL.md'",
-            status: 'completed',
-            exit_code: 0,
-            aggregated_output:
-              '/tmp/promptfoo-codex-home/skills/token-skill/SKILL.md\n.agents/skills/repo-skill/SKILL.md\n',
-          },
-          ['/tmp/promptfoo-codex-home'],
-        ),
-      ).toEqual({
-        'codex.exit_code': 0,
-        'codex.status': 'completed',
-        'codex.output':
-          '/tmp/promptfoo-codex-home/skills/token-skill/SKILL.md\n.agents/skills/repo-skill/SKILL.md\n',
-        'promptfoo.skill.count': 2,
-        'promptfoo.skill.names': 'token-skill,repo-skill',
-        'promptfoo.skill.paths':
-          '/tmp/promptfoo-codex-home/skills/token-skill/SKILL.md,.agents/skills/repo-skill/SKILL.md',
-      });
-
-      expect(
-        (provider as any).getCompletionAttributesForItem(
-          {
-            type: 'command_execution',
-            status: 'failed',
-            exit_code: 127,
-            aggregated_output: 'cat: command not found',
-            command: "/bin/zsh -lc 'cat .agents/skills/token-skill/SKILL.md'",
-          },
-          ['/tmp/promptfoo-codex-home'],
-        ),
-      ).toEqual({
-        'codex.exit_code': 127,
-        'codex.status': 'failed',
-        'codex.output': 'cat: command not found',
-      });
-
-      expect(
-        (provider as any).getAttributesForItem({
-          type: 'command_execution',
-          command: "/bin/zsh -lc 'cat /tmp/unrelated-project/skills/not-a-codex-skill/SKILL.md'",
-        }),
-      ).toEqual({
-        'codex.command':
-          "/bin/zsh -lc 'cat /tmp/unrelated-project/skills/not-a-codex-skill/SKILL.md'",
+      const result = await createProvider().callApi('Read skill');
+      expect(result.metadata).toEqual({
+        attemptedSkillCalls: [{ name: 'token-skill', path: skillPath, source: 'heuristic' }],
       });
     });
   });
@@ -3015,6 +1135,450 @@ describe('OpenAICodexSDKProvider', () => {
       expect(result.metadata?.rateLimitKind).toBeUndefined();
       expect(result.metadata?.http).toBeUndefined();
       expect(requests).toHaveLength(0);
+    });
+  });
+
+  describe('billing', () => {
+    const usage = { input_tokens: 2000, cached_input_tokens: 500, output_tokens: 1000 };
+    const custom = { codex_path_override: '/custom/codex' };
+    const bedrock = { model_provider: 'amazon-bedrock' };
+    const bedrockViaCli = { cli_config: bedrock };
+
+    // The installed SDK fills missing cache-write counts with zero in its JSONL reader.
+    it.each([
+      [undefined, undefined],
+      [200, { reasoning: 200 }],
+    ] as const)(
+      'handles an SDK reporting %s reasoning tokens and no cache-write count',
+      async (reasoning_output_tokens, details) => {
+        async function* events() {
+          yield {
+            type: 'turn.completed' as const,
+            usage: { ...usage, reasoning_output_tokens } as Usage,
+          };
+        }
+        vi.spyOn(Thread.prototype, 'runStreamed').mockResolvedValue({ events: events() });
+        const result = await createProvider({
+          model: 'gpt-6-astra',
+          enable_streaming: true,
+        }).callApi('test');
+        expect(result.tokenUsage?.total).toBe(3000);
+        expect(result.tokenUsage?.completionDetails).toEqual(details);
+        expect(result.cost).toBeUndefined();
+      },
+    );
+
+    it('reports cache writes and reasoning tokens separately and prices Astra usage', async () => {
+      reply.mockReturnValue(
+        answer('ok', {
+          ...usage,
+          cache_write_input_tokens: 250,
+          reasoning_output_tokens: 200,
+        }),
+      );
+      const result = await createProvider({ model: 'gpt-6-astra' }).callApi('test');
+      expect(result.tokenUsage).toEqual({
+        prompt: 2000,
+        cached: 500,
+        completion: 1000,
+        total: 3000,
+        completionDetails: { cacheCreationInputTokens: 250, reasoning: 200 },
+      });
+      expect(result.cost).toBeCloseTo(0.066125, 10);
+      expect(JSON.parse(result.raw as string)).toMatchObject({
+        usage: { cache_write_input_tokens: 250 },
+      });
+    });
+
+    it.each([
+      ['gpt-5.1-codex-mini', {}, undefined, 0.0023875],
+      ['gpt-5-codex-mini', {}, undefined, 0.002775],
+      ['gpt-5.1-codex', {}, undefined, 0.0119375],
+      ['gpt-5.2-codex', {}, undefined, 0.0167125],
+      ['openai.gpt-5.4', bedrock, undefined, 0.0207625],
+      ['openai.gpt-5.5', bedrockViaCli, undefined, 0.041525],
+      ['openai.gpt-5.6-sol', bedrock, 250, 0.029095],
+      ['gpt-5.6-sol', custom, 250, 0.02645],
+      ['gpt-5.6-sol', {}, undefined, 0.0262],
+    ] as const)(
+      'prices %s with %j and %s reported cache writes',
+      async (model, config, cache_write_input_tokens, cost) => {
+        reply.mockReturnValue(answer('ok', { ...usage, cache_write_input_tokens }));
+        const result = await createProvider({ model, ...config }).callApi('test');
+        expect(result.cost).toBeCloseTo(cost, 10);
+        expect(flags(requests[0].args, '--model')).toEqual([model]);
+      },
+    );
+
+    it.each([
+      ['unknown-model', {}, usage],
+      ['gpt-5.3-codex-spark', {}, usage],
+      ['gpt-5.1-codex', {}, undefined],
+      ['openai.gpt-5.6-sol', { ...bedrock, ...custom }, usage],
+      ['openai.gpt-5.6-sol', { ...bedrockViaCli, ...custom }, usage],
+      ['gpt-5.6-sol', custom, usage],
+    ] as const)(
+      'leaves cost unset without reliable pricing or usage for %s %j %j',
+      async (model, config, tokens) => {
+        reply.mockReturnValue(answer('ok', tokens));
+        const result = await createProvider({ model, ...config }).callApi('test');
+        expect(result.output).toBe('ok');
+        expect(result.cost).toBeUndefined();
+      },
+    );
+  });
+
+  describe('streaming', () => {
+    const throttle =
+      'Rate limit reached for gpt-5.5 on tokens per min (TPM): Limit 36000000, Used 36000000';
+
+    it('reports the last assistant message and usage after a recoverable error', async () => {
+      const result = await runStream([
+        { type: 'error', message: 'Reconnecting... 2/5 (' + throttle + ')' },
+        { type: 'item.completed', item: { type: 'agent_message', id: '1', text: 'Progress' } },
+        { type: 'item.completed', item: { type: 'agent_message', id: '2', text: 'Recovered' } },
+        {
+          type: 'turn.completed',
+          usage: {
+            input_tokens: 100,
+            output_tokens: 40,
+            cached_input_tokens: 25,
+            reasoning_output_tokens: 12,
+          },
+        },
+      ]);
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe('Recovered');
+      expect(result.tokenUsage).toEqual({
+        prompt: 100,
+        completion: 40,
+        total: 140,
+        cached: 25,
+        completionDetails: { cacheCreationInputTokens: 0, reasoning: 12 },
+      });
+    });
+
+    it('stops consuming a stream when the caller aborts after partial output', async () => {
+      const controller = new AbortController();
+      async function* events(): AsyncGenerator<CliEvent> {
+        yield { type: 'item.completed', item: { type: 'agent_message', id: '1', text: 'Partial' } };
+        await setImmediate();
+        controller.abort();
+        yield turnCompleted;
+      }
+      reply.mockReturnValue(events());
+      const result = await createProvider({ enable_streaming: true }).callApi('test', undefined, {
+        abortSignal: controller.signal,
+      });
+      expect(requests[0].signal).toBe(controller.signal);
+      expect(result).toEqual({ error: 'OpenAI Codex SDK call aborted' });
+    });
+
+    it('forwards the reset hint from a failed streamed turn', async () => {
+      const result = await runStream([
+        { type: 'turn.failed', error: { message: throttle + '. Please try again in 250ms.' } },
+      ]);
+      expect(result.metadata).toEqual({
+        rateLimitKind: 'rate_limit',
+        http: {
+          status: 429,
+          statusText: 'Too Many Requests',
+          headers: { 'retry-after-ms': '250' },
+        },
+      });
+    });
+
+    it.each([
+      ['insufficient_quota: credit_balance_exhausted', 'credit_balance_exhausted'],
+      ['rate_limit_exceeded: billing_not_active', 'billing_not_active'],
+      ['insufficient_quota: no credits remaining', 'credit_balance_exhausted'],
+      [
+        'stream disconnected before completion: api_key_spend_limit_exceeded',
+        'billing_hard_limit_reached',
+      ],
+      ['project_spend_limit_exceeded', 'billing_hard_limit_reached'],
+      ['organization_spend_limit_exceeded', 'billing_hard_limit_reached'],
+      ['Your API key has reached its spend limit.', 'billing_hard_limit_reached'],
+      ['Your API project has reached its spend limit.', 'billing_hard_limit_reached'],
+      ['Your API organization has reached its spend limit.', 'billing_hard_limit_reached'],
+    ])('keeps mixed billing messages non-retryable: %s', async (message, code) => {
+      const result = await runStream([
+        { type: 'error', message: 'rate_limit_exceeded: Please try again in 250ms.' },
+        { type: 'turn.failed', error: { message } },
+      ]);
+      expect(result.metadata?.rateLimitKind).toBe('quota');
+      expect(result.metadata?.http?.headers).toEqual({});
+      expect(result.error).toContain(message);
+      expect(result.error).toContain('(code: ' + code + ')');
+      expect(result.error).toContain('Retries will not help');
+    });
+
+    it('retains a transient error when the stream ends during reconnect', async () => {
+      const result = await runStream([
+        { type: 'error', message: 'Reconnecting... 5/5 (' + throttle + ')' },
+      ]);
+      expect(result.error).toContain('Rate limit exceeded: HTTP 429 Too Many Requests');
+      expect(result.metadata?.http?.headers).toEqual({ 'retry-after-ms': '60000' });
+    });
+
+    it('preserves the earlier throttle and the terminal error when reconnect fails', async () => {
+      const message = 'Turn terminated after reconnect attempts';
+      const result = await runStream([
+        { type: 'error', message: throttle },
+        { type: 'turn.failed', error: { message } },
+      ]);
+      expect(result.error).toContain('Rate limit exceeded: HTTP 429 Too Many Requests');
+      expect(result.error).toContain(message);
+      expect(result.metadata?.http?.headers).toEqual({ 'retry-after-ms': '60000' });
+    });
+  });
+
+  describe('streamed spans', () => {
+    it('attributes items and usage to one turn when the stream omits turn.started', async () => {
+      const spans = installTracerSpy();
+      const item = command('ls', 'ls');
+      const result = await runStream([
+        { type: 'item.started', item },
+        { type: 'item.completed', item },
+        {
+          type: 'turn.completed',
+          usage: {
+            input_tokens: 100,
+            output_tokens: 40,
+            cached_input_tokens: 25,
+            cache_write_input_tokens: 10,
+            reasoning_output_tokens: 12,
+          },
+        },
+      ]);
+      expect(result.error).toBeUndefined();
+      expect(spans.filter((s) => s.name.startsWith('gen_ai.turn '))).toMatchObject([
+        {
+          ended: true,
+          attributes: {
+            'gen_ai.turn.index': 1,
+            'gen_ai.usage.input_tokens': 100,
+            'gen_ai.usage.output_tokens': 40,
+            'gen_ai.usage.cache_read.input_tokens': 25,
+            'gen_ai.usage.cache_creation.input_tokens': 10,
+            'gen_ai.usage.reasoning.output_tokens': 12,
+          },
+        },
+      ]);
+      expect(spans.filter((s) => s.attributes['codex.item.id'] === 'ls')).toMatchObject([
+        {
+          ended: true,
+          attributes: { 'gen_ai.turn.index': 1 },
+        },
+      ]);
+    });
+
+    it.each([
+      [
+        { type: 'turn.failed', error: { message: 'Model overloaded' } },
+        'Codex turn failed: Model overloaded',
+        'Model overloaded',
+      ],
+      [
+        { type: 'error', message: 'Stream transport failed' },
+        'Codex stream ended after error: Stream transport failed',
+        'Stream transport failed',
+      ],
+    ] as const)('reports %j and closes its turn span with ERROR', async (event, error, message) => {
+      const spans = installTracerSpy();
+      const result = await runStream([event]);
+      expect(result.error).toContain(error);
+      expect(spans.find((s) => s.name === 'gen_ai.turn 1')).toMatchObject({
+        ended: true,
+        status: { code: SpanStatusCode.ERROR, message: expect.stringContaining(message) },
+      });
+    });
+
+    it('closes dangling item and turn spans with ERROR and preserves the last update', async () => {
+      const spans = installTracerSpy();
+      const item = {
+        id: 'ls',
+        type: 'command_execution',
+        status: 'in_progress',
+        command: 'ls',
+        aggregated_output: '',
+      } as const;
+      const result = await runStream([
+        { type: 'turn.started' },
+        { type: 'item.started', item },
+        { type: 'item.updated', item: { ...item, aggregated_output: 'partial listing' } },
+      ]);
+      expect(result.error).toContain('Codex stream ended before turn completion');
+      const closed = {
+        ended: true,
+        status: {
+          code: SpanStatusCode.ERROR,
+          message: expect.stringContaining('not properly closed'),
+        },
+      };
+      expect(spans.find((s) => s.name === 'gen_ai.turn 1')).toMatchObject(closed);
+      expect(spans.find((s) => s.attributes['codex.item.id'] === 'ls')).toMatchObject({
+        ...closed,
+        attributes: { 'codex.output': 'partial listing' },
+      });
+    });
+
+    it('redacts MCP arguments and errors, including updated inputs at completion', async () => {
+      const spans = installTracerSpy();
+      const email = ['user', 'example.com'].join('@');
+      const args = {
+        query: 'quantum computing',
+        limit: 3,
+        email,
+        apiKey: 'test-secret',
+        headers: { Authorization: 'test-secret' },
+      };
+      const start = {
+        id: 'search',
+        type: 'mcp_tool_call',
+        status: 'in_progress',
+        server: 'inventory',
+        tool: 'search_inventory',
+        arguments: args,
+      } as const;
+      const legacy = { ...start, arguments: undefined, input: args };
+      const completed = {
+        ...legacy,
+        status: 'completed',
+        input: '{"password":"secret","query":"quantum computing"}',
+      } as const;
+      const plain = { ...completed, id: 'plain', input: email };
+      const fallback = { ...legacy, id: 'fallback', input: email };
+      const result = await runStream([
+        { type: 'item.started', item: start },
+        { type: 'item.completed', item: { ...start, arguments: undefined, status: 'completed' } },
+        { type: 'item.started', item: { ...legacy, id: 'legacy' } },
+        { type: 'item.completed', item: { ...completed, id: 'legacy' } },
+        { type: 'item.started', item: { ...start, id: 'plain' } },
+        { type: 'item.completed', item: plain },
+        { type: 'item.started', item: fallback },
+        {
+          type: 'item.completed',
+          item: {
+            ...start,
+            id: 'fallback',
+            status: 'failed',
+            arguments: undefined,
+            error: { message: 'Mcp error: -32603: Cannot search ' + email },
+          },
+        },
+        turnCompleted,
+      ]);
+      expect(result.error).toBeUndefined();
+      const tools = spans.filter((s) => s.attributes['codex.item.type'] === 'mcp_tool_call');
+      expect(tools.map((s) => s.attributes)).toMatchObject([
+        {
+          'codex.status': 'completed',
+          'codex.mcp.server': 'inventory',
+          'codex.mcp.tool': 'search_inventory',
+          'gen_ai.operation.name': 'execute_tool',
+          'gen_ai.tool.name': 'search_inventory',
+          'codex.mcp.input':
+            '{"query":"quantum computing","limit":3,"email":"[REDACTED]","apiKey":"[REDACTED]","headers":{"Authorization":"[REDACTED]"}}',
+        },
+        { 'codex.mcp.input': '{"password":"[REDACTED]","query":"quantum computing"}' },
+        { 'codex.mcp.input': '[REDACTED]' },
+        {
+          'codex.mcp.input': '[REDACTED]',
+          'codex.error': 'Mcp error: -32603: Cannot search [REDACTED]',
+        },
+      ]);
+    });
+
+    it('redacts sensitive command, output, message and reasoning text from item spans', async () => {
+      const spans = installTracerSpy();
+      const email = ['user', 'example.com'].join('@');
+      const key = ['sk', 'x'.repeat(32)].join('-');
+      const bearer = ['Bearer', 'token'.repeat(12)].join(' ');
+      const cmd =
+        'curl -H "Authorization: ' + bearer + '" https://example.test?api_key=' + key + ' ' + email;
+      const result = await runStream([
+        {
+          type: 'item.completed',
+          item: command('cmd', cmd, 'token=' + key + '\nowner=' + email + '\n'),
+        },
+        {
+          type: 'item.completed',
+          item: {
+            type: 'agent_message',
+            id: 'message',
+            text: 'Send results to ' + email + ' with api_key=' + key,
+          },
+        },
+        {
+          type: 'item.completed',
+          item: {
+            type: 'reasoning',
+            id: 'reason',
+            text: 'I should not expose ' + email + ' or token=' + key,
+          },
+        },
+        turnCompleted,
+      ]);
+      expect(result.error).toBeUndefined();
+      const attrs = spans.filter((s) => s.attributes['codex.item.id']).map((s) => s.attributes);
+      expect(attrs).toMatchObject([
+        {
+          'codex.command':
+            'curl -H "Authorization: [REDACTED]" https://example.test?api_key=[REDACTED] [REDACTED]',
+          'codex.status': 'completed',
+          'codex.exit_code': 0,
+          'codex.output': 'token=[REDACTED]\nowner=[REDACTED]\n',
+        },
+        { 'codex.message': 'Send results to [REDACTED] with api_key=[REDACTED]' },
+        { 'codex.reasoning': 'I should not expose [REDACTED] or token=[REDACTED]' },
+      ]);
+      for (const value of [email, key, bearer]) {
+        expect(JSON.stringify(attrs)).not.toContain(value);
+      }
+    });
+
+    it('tags only successful skill reads in the configured home and repo', async () => {
+      const spans = installTracerSpy();
+      const home = '/tmp/promptfoo-codex-home/skills/token-skill/SKILL.md';
+      const repo = '.agents/skills/repo-skill/SKILL.md';
+      const failed = command('failed', 'cat ' + repo, 'cat: command not found', 127);
+      const result = await runStream(
+        [
+          { type: 'item.completed', item: command('success', 'cat ' + home + ' && cat ' + repo) },
+          {
+            type: 'item.started',
+            item: { ...failed, status: 'in_progress', exit_code: undefined, aggregated_output: '' },
+          },
+          { type: 'item.completed', item: failed },
+          {
+            type: 'item.completed',
+            item: command('unrelated', 'cat /tmp/unrelated/skills/foreign/SKILL.md'),
+          },
+          turnCompleted,
+        ],
+        { cli_env: { CODEX_HOME: '/tmp/promptfoo-codex-home' } },
+      );
+      expect(result.error).toBeUndefined();
+      const attrs = spans.filter((s) => s.attributes['codex.item.id']).map((s) => s.attributes);
+      expect(attrs).toMatchObject([
+        {
+          'codex.item.id': 'success',
+          'promptfoo.skill.count': 2,
+          'promptfoo.skill.names': 'token-skill,repo-skill',
+          'promptfoo.skill.paths': home + ',' + repo,
+        },
+        {
+          'codex.item.id': 'failed',
+          'codex.status': 'failed',
+          'codex.exit_code': 127,
+          'codex.output': 'cat: command not found',
+        },
+        { 'codex.item.id': 'unrelated' },
+      ]);
+      for (const item of attrs.slice(1)) {
+        expect(Object.keys(item).some((key) => key.startsWith('promptfoo.skill.'))).toBe(false);
+      }
     });
   });
 
