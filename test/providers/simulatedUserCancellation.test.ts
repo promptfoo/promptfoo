@@ -169,7 +169,10 @@ describe('simulated-user cancellation', () => {
     const reason = new Error('pause after target completion');
     const completedTargets: { prompt: string; response: unknown }[] = [];
     const pending = withProviderCallExecutionContext(
-      { onTargetResponse: (prompt, response) => completedTargets.push({ prompt, response }) },
+      {
+        targetProvider: provider,
+        onTargetResponse: (prompt, response) => completedTargets.push({ prompt, response }),
+      },
       () => provider.callApi('start', context, { abortSignal: controller.signal }),
     ).catch((error) => error);
     await vi.advanceTimersByTimeAsync(0);

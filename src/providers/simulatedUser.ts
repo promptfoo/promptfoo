@@ -285,7 +285,9 @@ export class SimulatedUser implements ApiProvider {
     logger.debug(`[SimulatedUser] Sending message to target provider: ${targetPrompt}`);
 
     const executionContext = getProviderCallExecutionContext();
-    const onTargetResponse = executionContext?.onTargetResponse;
+    // A simulation driver may own the target scope; auxiliary calls deliberately clear it.
+    const isTargetCall = Boolean(executionContext?.targetProvider);
+    const onTargetResponse = isTargetCall ? executionContext?.onTargetResponse : undefined;
     const targetResponses: {
       prompt: string;
       response: ProviderResponse;
@@ -322,11 +324,11 @@ export class SimulatedUser implements ApiProvider {
       );
     };
     const call = () =>
-      withTargetProviderCall(targetProvider, () =>
-        abortSignal
-          ? targetProvider.callApi(targetPrompt, context, { abortSignal })
-          : targetProvider.callApi(targetPrompt, context),
-      );
+      abortSignal
+        ? targetProvider.callApi(targetPrompt, context, { abortSignal })
+        : targetProvider.callApi(targetPrompt, context);
+    const invokeTarget = () =>
+      isTargetCall ? withTargetProviderCall(targetProvider, call) : call();
     if (onTargetResponse) {
       abortSignal?.addEventListener('abort', scheduleAbortFlush, { once: true });
     }
@@ -355,9 +357,9 @@ export class SimulatedUser implements ApiProvider {
                 }
               },
             },
-            call,
+            invokeTarget,
           )
-        : await call();
+        : await invokeTarget();
     } catch (error) {
       // Some targets create a fresh abort error. Keep the caller's reason linked
       // so a CLI pause can retain responses from earlier completed turns.

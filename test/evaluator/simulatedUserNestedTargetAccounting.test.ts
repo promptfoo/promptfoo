@@ -11,6 +11,7 @@ import { SimulatedUser } from '../../src/providers/simulatedUser';
 import { callTargetProvider } from '../../src/redteam/providers/shared';
 import {
   getProviderCallExecutionContext,
+  type TargetResponseMetadata,
   withProviderCallExecutionContext,
 } from '../../src/scheduler/providerCallExecutionContext';
 import {
@@ -23,7 +24,11 @@ import { describeEvaluator } from './lifecycle';
 
 import type { ApiProvider, ProviderResponse, TestSuite } from '../../src/types/index';
 
-type TargetSnapshot = { prompt: string; response: ProviderResponse };
+type TargetSnapshot = {
+  prompt: string;
+  response: ProviderResponse;
+  metadata?: TargetResponseMetadata;
+};
 
 function createSimulation(maxTurns = 0) {
   return new SimulatedUser({
@@ -219,7 +224,9 @@ describeEvaluator('simulated-user composite target accounting', () => {
     const response = await withProviderCallExecutionContext(
       {
         abortSignal: controller.signal,
-        onTargetResponse: (prompt, completed) => snapshots.push({ prompt, response: completed }),
+        targetProvider: simulation,
+        onTargetResponse: (prompt, completed, metadata) =>
+          snapshots.push({ prompt, response: completed, metadata }),
       },
       () =>
         simulation.callApi(
@@ -237,12 +244,16 @@ describeEvaluator('simulated-user composite target accounting', () => {
     expect(response.output).toContain('Assistant: fragment 1 / fragment 2');
     expect(response.tokenUsage).toMatchObject({ total: 10, numRequests: 2 });
     expect(response.cost).toBeUndefined();
-    expect(snapshots).toHaveLength(1);
+    expect(snapshots).toHaveLength(2);
     expect(snapshots[0].response).toMatchObject({
       output: 'fragment 1 / fragment 2',
       cost: 0.5,
       tokenUsage: { total: 10 },
     });
+    expect(snapshots[0].metadata?.scopes).toHaveLength(1);
+    expect(snapshots[1].response).toBe(response);
+    expect(snapshots[1].metadata?.replaces).toBe(snapshots[0].metadata?.scopes?.[0]);
+    expect(snapshots[1].metadata?.scopes).toEqual(snapshots[0].metadata?.scopes);
     expect(composite.callApi).toHaveBeenCalledOnce();
     expect(leaf.callApi).toHaveBeenCalledTimes(2);
   });
