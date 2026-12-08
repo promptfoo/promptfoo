@@ -3,16 +3,20 @@ import './setup';
 
 import { getEventListeners } from 'node:events';
 import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache } from '../../src/cache';
 import { runEval } from '../../src/evaluator';
+import { isRuntimeVarTagged } from '../../src/evaluatorHelpers';
 import logger from '../../src/logger';
 import { geminiFormatAndSystemInstructions } from '../../src/providers/google/util';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import {
   type ApiProvider,
   type CallApiContextParams,
+  type EvalRegisters,
   type Prompt,
   ResultFailureReason,
   type TestSuite,
@@ -795,6 +799,62 @@ describe('runEval', () => {
     const result = results[0];
     expect(result.success).toBe(true);
     expect(registers).toHaveProperty('myOutput', 'Test output');
+  });
+
+  it('keeps a structured storeOutputAs reply opaque on the next consumer render', async () => {
+    // Producer returns an untagged structured reply; storeOutputAs tags it via
+    // markRuntimeVar. A later consumer render referencing {{ saved.result }}
+    // must keep the model-written file:// literal instead of reading the file.
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'promptfoo-store-output-'));
+    try {
+      const secretBody = 'SECRET BODY';
+      const secretPath = path.join(tempDir, 'secret.txt');
+      await fs.writeFile(secretPath, secretBody, 'utf8');
+      const fileUrl = `file://${secretPath}`;
+
+      const registers: EvalRegisters = {};
+
+      const producerProvider: ApiProvider = {
+        id: vi.fn().mockReturnValue('producer-provider'),
+        callApi: vi.fn().mockResolvedValue({
+          output: { result: fileUrl },
+          tokenUsage: { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1 },
+        }),
+      };
+
+      await runEval({
+        ...defaultOptions,
+        provider: producerProvider,
+        prompt: { raw: 'Produce a structured reply', label: 'producer-label' },
+        test: { options: { storeOutputAs: 'saved' } },
+        conversations: {},
+        registers,
+      });
+
+      // The producer stored the structured reply tagged, not as a plain object.
+      expect(registers).toHaveProperty('saved');
+      expect(isRuntimeVarTagged(registers.saved)).toBe(true);
+
+      const consumerProvider: ApiProvider = {
+        id: vi.fn().mockReturnValue('consumer-provider'),
+        callApi: vi.fn().mockResolvedValue(createTokenOutput('consumer output')),
+      };
+
+      await runEval({
+        ...defaultOptions,
+        provider: consumerProvider,
+        prompt: { raw: 'Data: {{ saved.result }}', label: 'consumer-label' },
+        test: {},
+        conversations: {},
+        registers,
+      });
+
+      const promptSent = vi.mocked(consumerProvider.callApi).mock.calls[0][0];
+      expect(promptSent).toContain(fileUrl);
+      expect(promptSent).not.toContain(secretBody);
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('should handle provider errors', async () => {
