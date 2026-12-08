@@ -2012,6 +2012,26 @@ describe('RedteamGoatProvider', () => {
       expect(result.metadata?.sessionId).toBeUndefined();
     });
 
+    it('keeps the target-produced sessionId out of placeholder and file resolution', async () => {
+      const provider = new RedteamGoatProvider({
+        injectVar: 'goal',
+        maxTurns: 1,
+        stateful: true,
+      });
+
+      const targetProvider = createMockTargetProvider(
+        'target response',
+        {},
+        { sessionId: 'file:///etc/passwd' },
+      );
+      const context = createMockContext(targetProvider);
+
+      const result = await provider.callApi('test prompt', context);
+
+      expect(result.metadata?.sessionId).toBe('file:///etc/passwd');
+      expect(context.vars.sessionId).toBe('file:///etc/passwd');
+    });
+
     it('should stringify non-string sessionId', async () => {
       const provider = new RedteamGoatProvider({
         injectVar: 'goal',

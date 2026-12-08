@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import dedent from 'dedent';
 import { VERSION } from '../../constants';
-import { renderPrompt } from '../../evaluatorHelpers';
+import { markRuntimeVar, renderPrompt } from '../../evaluatorHelpers';
 import { getUserEmail, isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import {
@@ -655,7 +655,11 @@ export default class GoatProvider implements ApiProvider {
 
         if (targetResponse.sessionId) {
           context = context ?? { vars: {}, prompt: { raw: '', label: 'target' } };
-          context.vars.sessionId = targetResponse.sessionId;
+          // Session state comes from the target response, which may carry an
+          // untrusted structured value. Tagging it keeps the file walk and
+          // placeholder resolver from reading a `file://` leaf or expanding a
+          // placeholder inside target-produced data.
+          context.vars.sessionId = markRuntimeVar(targetResponse.sessionId);
         }
         if (targetResponse.conversationEnded) {
           logger.info('[GOAT] Target ended conversation', {

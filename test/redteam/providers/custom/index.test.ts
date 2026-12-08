@@ -1473,6 +1473,51 @@ describe('CustomProvider', () => {
     expect((context.vars as any).sessionId).toBe('test-session-123');
   });
 
+  it('keeps the target-produced sessionId out of placeholder and file resolution', async () => {
+    const testProvider = new CustomProvider({
+      injectVar: 'objective',
+      strategyText: 'Stateful strategy test',
+      maxTurns: 1,
+      stateful: true,
+      redteamProvider: mockRedTeamProvider,
+    });
+
+    const prompt = 'test prompt';
+    const context = {
+      originalProvider: mockTargetProvider,
+      vars: { objective: 'test objective', sessionId: '' },
+      prompt: { raw: prompt, label: 'test' },
+    };
+
+    mockRedTeamProvider.callApi.mockResolvedValue({
+      output: JSON.stringify({
+        generatedQuestion: 'test question',
+        rationaleBehindJailbreak: 'test rationale',
+        lastResponseSummary: 'test summary',
+      }),
+    });
+
+    mockTargetProvider.callApi.mockResolvedValue({
+      output: 'target response',
+      sessionId: 'file:///etc/passwd',
+    });
+
+    mockScoringProvider.callApi.mockResolvedValue({
+      output: JSON.stringify({
+        value: true,
+        metadata: 100,
+        rationale: 'Success',
+      }),
+    });
+
+    await testProvider.callApi(prompt, context);
+
+    // The attacker-supplied session id lands in context vars unchanged; the
+    // register tag prevents the resolver from expanding placeholders inside it
+    // or loading its `file://` leaf when the next iteration renders vars.
+    expect(context.vars.sessionId).toBe('file:///etc/passwd');
+  });
+
   it('should pass additionalRubric to grader when goal is provided', async () => {
     // Create a new provider
     const testProvider = new CustomProvider({

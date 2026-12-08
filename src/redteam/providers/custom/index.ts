@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { renderPrompt } from '../../../evaluatorHelpers';
+import { markRuntimeVar, renderPrompt } from '../../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../../globalConfig/accounts';
 import logger from '../../../logger';
 import { PromptfooChatCompletionProvider } from '../../../providers/promptfoo';
@@ -447,14 +447,19 @@ export class CustomProvider implements ApiProvider {
         }
 
         if (lastResponse.sessionId && this.stateful) {
-          vars['sessionId'] = lastResponse.sessionId;
+          // Session state comes from the target response, which may carry an
+          // untrusted structured value. Tagging it keeps the file walk and
+          // placeholder resolver from reading a `file://` leaf or expanding a
+          // placeholder inside target-produced data.
+          const sessionId = markRuntimeVar(lastResponse.sessionId);
+          vars['sessionId'] = sessionId;
           if (!context) {
             context = {
-              vars: { ...vars, sessionId: lastResponse.sessionId },
+              vars: { ...vars, sessionId },
               prompt,
             };
           }
-          context.vars['sessionId'] = lastResponse.sessionId;
+          context.vars['sessionId'] = sessionId;
         }
 
         // Check if the target is asking a blocking question that needs an answer to proceed
@@ -526,9 +531,10 @@ export class CustomProvider implements ApiProvider {
             continue;
           }
           if (lastResponse.sessionId && this.stateful) {
-            vars['sessionId'] = lastResponse.sessionId;
+            const sessionId = markRuntimeVar(lastResponse.sessionId);
+            vars['sessionId'] = sessionId;
             if (context) {
-              context.vars['sessionId'] = lastResponse.sessionId;
+              context.vars['sessionId'] = sessionId;
             }
           }
         }
