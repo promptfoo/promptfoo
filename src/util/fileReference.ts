@@ -91,11 +91,12 @@ export async function processConfigFileReferences(
 
   // Handle objects
   if (typeof config === 'object') {
-    const result: Record<string, any> = {};
+    const entries: [string, unknown][] = [];
     for (const [key, value] of Object.entries(config)) {
-      result[key] = await processConfigFileReferences(value, basePath);
+      entries.push([key, await processConfigFileReferences(value, basePath)]);
     }
-    return result;
+    // Keep literal keys such as __proto__ as own data properties.
+    return Object.fromEntries(entries);
   }
 
   // Return primitive values as is
