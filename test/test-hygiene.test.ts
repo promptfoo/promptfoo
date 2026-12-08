@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { type CallExpression, type Expression, type Node, visitorKeys } from 'oxc-parser';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import {
   compareDiagnostics,
   createDiagnostic,
@@ -15,6 +15,7 @@ import {
   scanHygieneFiles,
   sortDiagnostics,
 } from './hygiene/engine';
+import { createTempDir, removeTempDir } from './util/utils';
 
 type TestControlKind = 'only' | 'skip' | 'skipIf';
 
@@ -765,10 +766,10 @@ function sortPolicyResults(results: FilePolicyResults): FilePolicyResults {
   };
 }
 
-function scanRootTestPolicies(): RootPolicyResults {
+function scanRootTestPolicies(rootDir = testDir): RootPolicyResults {
   const results = createEmptyPolicyResults();
   const scanSummary = scanHygieneFiles({
-    rootDir: testDir,
+    rootDir,
     excludeFiles: [thisFile],
     scanFile(file) {
       appendPolicyResults(results, scanFilePolicies(file));
@@ -785,30 +786,6 @@ function scanFixturePolicies(source: string, file = 'fixture.test.ts'): FilePoli
   return scanFilePolicies(createHygieneFile({ file, source }));
 }
 
-function findTestControlUsages(file: string, source: string): TestControlUsage[] {
-  return scanFixturePolicies(source, file).testControlUsages;
-}
-
-function hasHoistedPersistentMockWithoutReset(source: string): boolean {
-  return scanFixturePolicies(source).hoistedPersistentMock.length > 0;
-}
-
-function hasDirectProcessEnvMutation(source: string): boolean {
-  return scanFixturePolicies(source).directProcessEnvMutation.length > 0;
-}
-
-function hasProcessEnvReferenceSnapshot(source: string): boolean {
-  return scanFixturePolicies(source).processEnvReferenceSnapshot.length > 0;
-}
-
-function hasSleepPromise(source: string): boolean {
-  return scanFixturePolicies(source).sleepPromise.length > 0;
-}
-
-function hasModuleScopePersistentMockWithoutReset(source: string): boolean {
-  return scanFixturePolicies(source).moduleScopePersistentMock.length > 0;
-}
-
 const rootPolicyResults = scanRootTestPolicies();
 
 describe('root test hygiene', () => {
@@ -823,43 +800,74 @@ describe('root test hygiene', () => {
     ).toBe(rootPolicyResults.scanSummary.discoveredFiles);
   });
 
-  it.each([
-    ['describe.only("suite", () => {})', 'only', 'describe.only'],
-    ['test.concurrent.only("case", () => {})', 'only', 'test.concurrent.only'],
-    ['test.each([1]).only("case", () => {})', 'only', 'test.each([1]).only'],
-    ['it.skip("case", () => {})', 'skip', 'it.skip'],
-    ['const maybeIt = condition ? it : it.skip;', 'skip', 'it.skip'],
-    ['it.skipIf(process.platform === "win32")("case", () => {})', 'skipIf', 'it.skipIf'],
-  ])('detects committed test control source in %s', (source, kind, expression) => {
-    expect(findTestControlUsages('fixture.test.ts', source)).toMatchObject([
-      {
-        expression,
-        kind,
-      },
-    ]);
+  it('reports the source of every policy violation across the discovered test files', () => {
+    const root = createTempDir();
+    onTestFinished(() => removeTempDir(root));
+    mkdirSync(path.join(root, 'nested'));
+    const file = 'nested/fixture.test.ts';
+    writeFileSync(path.join(root, 'fixture.test.ts'), 'test.only("first", () => {});');
+    const source = [
+      '// 😀 café',
+      '  it.skip("case", () => {});',
+      'const safe = vi.hoisted(() => vi.fn());',
+      'const unsafe = vi.hoisted(() =>',
+      '  vi.fn().mockResolvedValue({ ok: true }),',
+      ');',
+      '  process.env.API_KEY = "test";',
+      'const originalEnv = process.env;',
+      'await new Promise(r => setTimeout(r, 10));',
+      'const loaded = vi.fn().mockReturnValue(7);',
+    ].join('\r\n');
+    writeFileSync(path.join(root, file), source);
+    const at = (ruleId: string, line: number, column: number, snippet: string) => ({
+      file,
+      ruleId,
+      line,
+      column,
+      snippet,
+    });
+    expect(scanRootTestPolicies(root)).toMatchObject({
+      testControlUsages: [
+        { file: 'fixture.test.ts', kind: 'only', expression: 'test.only' },
+        { ...at('test-control', 2, 3, 'it.skip'), fullLineText: '  it.skip("case", () => {});' },
+      ],
+      hoistedPersistentMock: [
+        {
+          ...at('hoisted-persistent-mock-reset', 5, 3, 'vi.fn().mockResolvedValue({ ok: true })'),
+          message: expect.stringContaining('mockReset() or vi.resetAllMocks()'),
+        },
+      ],
+      directProcessEnvMutation: [
+        at('direct-process-env-mutation', 7, 3, 'process.env.API_KEY = "test"'),
+      ],
+      processEnvReferenceSnapshot: [
+        at('process-env-reference-snapshot', 8, 7, 'originalEnv = process.env'),
+      ],
+      sleepPromise: [at('set-timeout-sleep-wait', 9, 7, 'new Promise(r => setTimeout(r, 10))')],
+      moduleScopePersistentMock: [
+        at('module-scope-persistent-mock-reset', 10, 16, 'vi.fn().mockReturnValue(7)'),
+      ],
+    });
   });
 
-  it('preserves test-control source locations after Unicode text', () => {
-    const source = '// 😀 café\n  it.skip("case", () => {});';
-
-    expect(findTestControlUsages('fixture.test.ts', source)).toMatchObject([
-      {
-        column: 3,
-        expression: 'it.skip',
-        fullLineText: '  it.skip("case", () => {});',
-        line: 2,
-      },
-    ]);
-  });
-
-  it('ignores test control text inside verifier fixtures and comments', () => {
+  it('finds nested and conditional test controls amid quoted fixtures and comments', () => {
     const source = [
       '// describe.only("not executable", () => {})',
       'const patch = `test.skip("auth validation", () => {})`;',
-      'fs.writeFileSync(path, "it.skip(\\\"case\\\", () => {})");',
+      'fs.writeFileSync(path, "it.skip(\\"case\\", () => {})");',
+      'describe.only("suite", () => {});',
+      'test.concurrent.only("case", () => {});',
+      'test.each([1]).only("case", () => {});',
+      'const maybeIt = condition ? it : it.skip;',
+      'it.skipIf(process.platform === "win32")("case", () => {});',
     ].join('\n');
-
-    expect(findTestControlUsages('fixture.test.ts', source)).toEqual([]);
+    expect(scanFixturePolicies(source).testControlUsages).toMatchObject([
+      { kind: 'only', expression: 'describe.only' },
+      { kind: 'only', expression: 'test.concurrent.only' },
+      { kind: 'only', expression: 'test.each([1]).only' },
+      { kind: 'skip', expression: 'it.skip', line: 7 },
+      { kind: 'skipIf', expression: 'it.skipIf' },
+    ]);
   });
 
   it('does not commit focused root tests', () => {
@@ -894,143 +902,57 @@ describe('root test hygiene', () => {
     expect(staleAllowlistEntries).toEqual([]);
   });
 
-  it.each([
-    [
-      [
-        'const mockRequest = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));',
-        'beforeEach(() => {',
-        '  vi.clearAllMocks();',
-        '});',
-      ].join('\n'),
-    ],
-    [
-      [
-        'const mockClient = vi.hoisted(() => ({',
-        '  connect: vi.fn().mockImplementation(() => undefined),',
-        '}));',
-      ].join('\n'),
-    ],
-  ])('detects hoisted persistent mock implementations without reset', (source) => {
-    expect(hasHoistedPersistentMockWithoutReset(source)).toBe(true);
-  });
-
-  it.each([
-    [
-      [
-        'const mockRequest = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));',
-        'beforeEach(() => {',
-        '  mockRequest.mockReset().mockResolvedValue({ ok: true });',
-        '});',
-      ].join('\n'),
-    ],
-    [
-      [
-        'const mockRequest = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));',
-        'beforeEach(() => {',
-        '  vi.resetAllMocks();',
-        '});',
-      ].join('\n'),
-    ],
-  ])('allows hoisted persistent mock implementations with reset', (source) => {
-    expect(hasHoistedPersistentMockWithoutReset(source)).toBe(false);
-  });
-
-  it('detects collection-time defaults installed on hoisted mocks', () => {
-    const source = [
-      'const mock = vi.hoisted(() => vi.fn());',
-      'describe("suite", () => {',
-      '  mock.mockReturnValue("default");',
-      '  it("case", () => {});',
-      '});',
-    ].join('\n');
-
-    expect(scanFixturePolicies(source).hoistedPersistentMock).toMatchObject([
-      { line: 3, column: 3, snippet: 'mock.mockReturnValue("default")' },
-    ]);
-  });
-
-  it.each([
-    {
-      source: [
-        'it("safe", () => vi.fn().mockReturnValue("safe"));',
-        'beforeEach(() => vi.fn().mockReturnValue("safe"));',
-        'const mock = vi.hoisted(() => vi.fn().mockReturnValue("unsafe"));',
-      ].join('\n'),
-      line: 3,
-      snippet: 'vi.fn().mockReturnValue("unsafe")',
-    },
-    {
-      source: [
-        'it("safe", () => vi.fn().mockReturnValue("safe"));',
-        'const mock = vi.hoisted(() => vi.fn());',
-        'describe.each([1])("suite", () => {',
-        '  mock.mockReturnValue("unsafe");',
-        '});',
-      ].join('\n'),
-      line: 4,
-      snippet: 'mock.mockReturnValue("unsafe")',
-    },
-    {
-      source: [
-        'it("safe", () => vi.fn().mockReturnValue("safe"));',
-        'const factory = () => vi.fn().mockReturnValue("unsafe");',
-        'const mock = vi.hoisted(factory);',
-      ].join('\n'),
-      line: 2,
-      snippet: 'vi.fn().mockReturnValue("unsafe")',
-    },
-  ])(
-    'does not anchor hoisted diagnostics to a per-test setter in $source',
-    ({ source, line, snippet }) => {
-      expect(scanFixturePolicies(source).hoistedPersistentMock).toMatchObject([{ line, snippet }]);
+  it.each(['mock.mockReset()', 'vi.resetAllMocks()'])(
+    'allows a hoisted default with %s',
+    (reset) => {
+      const source =
+        'const mock = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));\n' +
+        'beforeEach(() => ' +
+        reset +
+        ');';
+      expect(scanFixturePolicies(source).hoistedPersistentMock).toEqual([]);
     },
   );
 
-  it('anchors multi-hoist diagnostics to the persistent setter in the violating callback', () => {
-    const source = [
-      'const safe = vi.hoisted(() => vi.fn());',
-      'const unsafe = vi.hoisted(() =>',
-      '  vi.fn().mockResolvedValue({ ok: true }),',
-      ');',
-    ].join('\n');
-
-    expect(scanFixturePolicies(source, 'nested/fixture.test.ts').hoistedPersistentMock).toEqual([
-      {
-        ruleId: 'hoisted-persistent-mock-reset',
-        file: 'nested/fixture.test.ts',
-        line: 3,
-        column: 3,
-        message:
-          'hoisted mocks with persistent implementations must reset implementations with mockReset() or vi.resetAllMocks()',
-        snippet: 'vi.fn().mockResolvedValue({ ok: true })',
-      },
-    ]);
-  });
-
-  it('routes fixture predicates through the production per-file policy scanner', () => {
-    const source = [
-      'describe.only("focused", () => {});',
-      'const hoisted = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));',
-      'process.env.API_KEY = "test";',
-      'const originalEnv = process.env;',
-      'await new Promise((resolve) => setTimeout(resolve, 10));',
-      'const persistent = vi.fn().mockReturnValue("default");',
-    ].join('\n');
-    const policies = scanFixturePolicies(source);
-
-    expect(findTestControlUsages('fixture.test.ts', source)).toEqual(policies.testControlUsages);
-    expect(hasHoistedPersistentMockWithoutReset(source)).toBe(
-      policies.hoistedPersistentMock.length > 0,
-    );
-    expect(hasDirectProcessEnvMutation(source)).toBe(policies.directProcessEnvMutation.length > 0);
-    expect(hasProcessEnvReferenceSnapshot(source)).toBe(
-      policies.processEnvReferenceSnapshot.length > 0,
-    );
-    expect(hasSleepPromise(source)).toBe(policies.sleepPromise.length > 0);
-    expect(hasModuleScopePersistentMockWithoutReset(source)).toBe(
-      policies.moduleScopePersistentMock.length > 0,
-    );
-  });
+  it.each([
+    [
+      'an object method',
+      'const mock = vi.hoisted(() => ({ connect: vi.fn().mockImplementation(() => undefined) }));',
+      3,
+      43,
+      'vi.fn().mockImplementation(() => undefined)',
+    ],
+    [
+      'a suite callback',
+      'const mock = vi.hoisted(() => vi.fn());\ndescribe("suite", () => {\n  mock.mockReturnValue("default");\n});',
+      5,
+      3,
+      'mock.mockReturnValue("default")',
+    ],
+    [
+      'a parameterized suite',
+      'const mock = vi.hoisted(() => vi.fn());\ndescribe.each([1])("suite", () => {\n  mock.mockReturnValue("unsafe");\n});',
+      5,
+      3,
+      'mock.mockReturnValue("unsafe")',
+    ],
+    [
+      'a named factory',
+      'const factory = () => vi.fn().mockReturnValue("unsafe");\nconst mock = vi.hoisted(factory);',
+      3,
+      23,
+      'vi.fn().mockReturnValue("unsafe")',
+    ],
+  ] as const)(
+    'locates the persistent hoisted setter at collection in %s',
+    (_case, source, line, column, snippet) => {
+      const decoys =
+        'it("safe", () => vi.fn().mockReturnValue("safe"));\nbeforeEach(() => vi.clearAllMocks());\n';
+      expect(scanFixturePolicies(decoys + source).hoistedPersistentMock).toMatchObject([
+        { line, column, snippet },
+      ]);
+    },
+  );
 
   it.each([
     'process.env.OPENAI_API_KEY = "test-key";',
@@ -1062,21 +984,28 @@ describe('root test hygiene', () => {
     'process.\\u0065nv.OPENAI_API_KEY = "test-key";',
     'process["\\x65nv"].OPENAI_API_KEY = "test-key";',
   ])('detects direct process.env mutation in %s', (source) => {
-    expect(hasDirectProcessEnvMutation(source)).toBe(true);
+    expect(scanFixturePolicies(source).directProcessEnvMutation).toHaveLength(1);
   });
 
-  it.each([
-    'const restoreEnv = mockProcessEnv({ OPENAI_API_KEY: "test-key" });',
-    'vi.stubEnv("OPENAI_API_KEY", "test-key");',
-    'const env = { ...process.env, NO_COLOR: "1" };',
-    'const current = process.env[key];',
-    'const current = process["env"][key];',
-    'if (process.env.OPENAI_API_KEY === "test-key") {}',
-    'Object.assign(env, { OPENAI_API_KEY: "test-key" });',
-    'Reflect.set(env, "OPENAI_API_KEY", "test-key");',
-    '// process.env.OPENAI_API_KEY = "test-key";',
-  ])('allows scoped or read-only environment handling in %s', (source) => {
-    expect(hasDirectProcessEnvMutation(source)).toBe(false);
+  it('allows scoped environment changes, copies and read-only references', () => {
+    const result = scanFixturePolicies(
+      [
+        'const restoreEnv = mockProcessEnv({ OPENAI_API_KEY: "test-key" });',
+        'vi.stubEnv("OPENAI_API_KEY", "test-key");',
+        'const env = { ...process.env, NO_COLOR: "1" };',
+        'const current = process.env[key] ?? process["env"][key];',
+        'if (process.env.OPENAI_API_KEY === "test-key") {}',
+        'Object.assign(env, { OPENAI_API_KEY: "test-key" });',
+        'Reflect.set(env, "OPENAI_API_KEY", "test-key");',
+        '// process.env.OPENAI_API_KEY = "test-key";',
+        'const originalEnv = { ...process.env };',
+        'const originalApiKey = process.env.OPENAI_API_KEY;',
+        'const envReference = process.env;',
+        '// const originalEnv = process.env;',
+      ].join('\n'),
+    );
+    expect(result.directProcessEnvMutation).toEqual([]);
+    expect(result.processEnvReferenceSnapshot).toEqual([]);
   });
 
   it.each([
@@ -1089,33 +1018,25 @@ describe('root test hygiene', () => {
     'const originalEnv = pr\\u006fcess.env;',
     'const originalEnv = process["\\x65nv"];',
   ])('detects process.env reference snapshots in %s', (source) => {
-    expect(hasProcessEnvReferenceSnapshot(source)).toBe(true);
+    expect(scanFixturePolicies(source).processEnvReferenceSnapshot).toHaveLength(1);
   });
 
-  it.each([
-    'const originalEnv = { ...process.env };',
-    'const originalApiKey = process.env.OPENAI_API_KEY;',
-    'const envReference = process.env;',
-    '// const originalEnv = process.env;',
-  ])('allows copied snapshots or read-only env access in %s', (source) => {
-    expect(hasProcessEnvReferenceSnapshot(source)).toBe(false);
-  });
+  describe.each([
+    ['hoistedPersistentMock', legacyHoistedPersistentMockFiles],
+    ['moduleScopePersistentMock', legacyModuleScopePersistentMockFiles],
+    ['directProcessEnvMutation', legacyDirectProcessEnvMutationFiles],
+    ['sleepPromise', legacySleepPromiseFiles],
+  ] as const)('%s allowlist', (policy, allowedFiles) => {
+    const diagnostics = rootPolicyResults[policy];
 
-  it('keeps new root tests from adding hoisted persistent mocks without reset', () => {
-    const unapprovedFiles = rootPolicyResults.hoistedPersistentMock
-      .filter((diagnostic) => !legacyHoistedPersistentMockFiles.has(diagnostic.file))
-      .map(formatDiagnostic);
+    it('reports violations outside the allowlist', () => {
+      const unexpected = diagnostics.filter(({ file }) => !allowedFiles.has(file));
+      expect(unexpected.map(formatDiagnostic)).toEqual([]);
+    });
 
-    expect(unapprovedFiles).toEqual([]);
-  });
-
-  it('keeps the legacy hoisted mock allowlist scoped to active violations', () => {
-    const staleFiles = findStalePolicyAllowlistFiles(
-      legacyHoistedPersistentMockFiles,
-      rootPolicyResults.hoistedPersistentMock,
-    );
-
-    expect(staleFiles).toEqual([]);
+    it('keeps only files with an active violation', () => {
+      expect(findStalePolicyAllowlistFiles(allowedFiles, diagnostics)).toEqual([]);
+    });
   });
 
   it('keeps only scanned violations active in policy allowlists', () => {
@@ -1152,27 +1073,10 @@ describe('root test hygiene', () => {
     );
   });
 
-  it('keeps new root tests from adding direct process.env mutations', () => {
-    const unapprovedFiles = rootPolicyResults.directProcessEnvMutation
-      .filter((diagnostic) => !legacyDirectProcessEnvMutationFiles.has(diagnostic.file))
-      .map(formatDiagnostic);
-
-    expect(unapprovedFiles).toEqual([]);
-  });
-
   it('keeps new root tests from snapshotting process.env by reference', () => {
     const unapprovedFiles = rootPolicyResults.processEnvReferenceSnapshot.map(formatDiagnostic);
 
     expect(unapprovedFiles).toEqual([]);
-  });
-
-  it('keeps the legacy process.env mutation allowlist scoped to active violations', () => {
-    const staleFiles = findStalePolicyAllowlistFiles(
-      legacyDirectProcessEnvMutationFiles,
-      rootPolicyResults.directProcessEnvMutation,
-    );
-
-    expect(staleFiles).toEqual([]);
   });
 
   it('applies the Biome process.env mutation rule to repo TypeScript and JavaScript files', () => {
@@ -1183,217 +1087,66 @@ describe('root test hygiene', () => {
 
   it.each([
     'await new Promise((resolve) => setTimeout(resolve, 100));',
-    'await new Promise((r) => setTimeout(r, 250));',
+    'const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));',
     'await new Promise(function (resolve) { setTimeout(resolve, 1000); });',
     'await new Promise((resolve) => { setTimeout(resolve, 50); });',
     'await new Promise((resolve = fallback) => setTimeout(resolve, 100));',
     'await new Pro\\u006dise((resolve) => setTi\\u006deout(resolve, 100));',
   ])('detects setTimeout-based sleep waits in %s', (source) => {
-    expect(hasSleepPromise(source)).toBe(true);
+    expect(scanFixturePolicies(source).sleepPromise).toHaveLength(1);
   });
 
-  it.each([
-    'await vi.runAllTimersAsync();',
-    'vi.advanceTimersByTime(1000);',
-    'await waitFor(() => expect(mock).toHaveBeenCalled());',
-    'setTimeout(() => callback(), 100);',
-    'await new Promise((resolve) => fetcher.on("done", resolve));',
-    'const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));',
-  ])('allows non-sleep timer usage in %s', (source) => {
-    // The last sample defines a helper but does not call it; we still flag
-    // helper definitions because the helper itself is a sleep wait. Exclude it
-    // from the false-positive set by checking the precondition independently.
-    if (source.includes('const sleep = (ms')) {
-      expect(hasSleepPromise(source)).toBe(true);
-      return;
-    }
-    expect(hasSleepPromise(source)).toBe(false);
-  });
-
-  it('keeps new root tests from adding setTimeout-based sleep waits', () => {
-    const unapprovedFiles = rootPolicyResults.sleepPromise
-      .filter((diagnostic) => !legacySleepPromiseFiles.has(diagnostic.file))
-      .map(formatDiagnostic);
-
-    expect(unapprovedFiles).toEqual([]);
-  });
-
-  it('keeps the legacy sleep-wait allowlist scoped to active violations', () => {
-    const staleFiles = findStalePolicyAllowlistFiles(
-      legacySleepPromiseFiles,
-      rootPolicyResults.sleepPromise,
-    );
-
-    expect(staleFiles).toEqual([]);
-  });
-
-  it.each([
-    [
-      [
-        "vi.mock('proxy-agent', () => ({",
-        '  ProxyAgent: vi.fn().mockImplementation(function () {}),',
-        '}));',
-      ].join('\n'),
-    ],
-    [
-      [
-        "vi.mock('node-fetch', () => ({",
-        '  default: vi.fn().mockResolvedValue({ json: () => ({ ok: true }) }),',
-        '}));',
-      ].join('\n'),
-    ],
-    ['const baseClient = vi.fn().mockReturnValue({ id: "default" });'],
-    ['export const baseClient = vi.fn().mockReturnValue({ id: "default" });'],
-    ['vi.mocked(client).mockResolvedValue({ ok: true });'],
-    ["vi?.mock('foo', () => ({ fn: vi.fn().mockReturnValue('default') }));"],
-    ["vi.mock?.('foo', () => ({ fn: vi.fn().mockReturnValue('default') }));"],
-    // Static blocks execute when the class declaration is evaluated (module
-    // load), so persistent setters inside them DO leak across tests.
-    [
-      [
-        'class Helper {',
-        '  static fn: ReturnType<typeof vi.fn>;',
-        '  static {',
-        '    Helper.fn = vi.fn().mockReturnValue("x");',
-        '  }',
-        '}',
-      ].join('\n'),
-    ],
-    // vi.mock(path, factory) where the factory is passed by identifier — the
-    // factory body still runs at module load and must be scanned.
-    [
-      [
-        "const factory = () => ({ fn: vi.fn().mockReturnValue('default') });",
-        "vi.mock('foo', factory);",
-      ].join('\n'),
-    ],
-    [
-      [
-        "export const factory = () => ({ fn: vi.fn().mockReturnValue('default') });",
-        "vi.mock('foo', factory);",
-      ].join('\n'),
-    ],
-    [
-      [
-        'function makeMockModule() {',
-        "  return { fn: vi.fn().mockReturnValue('default') };",
-        '}',
-        "vi.mock('foo', makeMockModule);",
-      ].join('\n'),
-    ],
-    [
-      [
-        'export function makeMockModule() {',
-        "  return { fn: vi.fn().mockReturnValue('default') };",
-        '}',
-        "vi.mock('foo', makeMockModule);",
-      ].join('\n'),
-    ],
-  ])('detects module-scope persistent mock implementations without reset in %#', (source) => {
-    expect(hasModuleScopePersistentMockWithoutReset(source)).toBe(true);
-  });
-
-  it.each([
-    [
-      [
-        "vi.mock('proxy-agent', () => ({",
-        '  ProxyAgent: vi.fn().mockImplementation(function () {}),',
-        '}));',
-        '',
-        'beforeEach(() => {',
-        '  vi.resetAllMocks();',
-        '});',
-      ].join('\n'),
-    ],
-    [
-      [
-        "vi.mock('proxy-agent', () => ({",
-        '  ProxyAgent: vi.fn(),',
-        '}));',
-        '',
-        'it("uses the proxy", () => {',
-        '  vi.mocked(ProxyAgent).mockReturnValue({});',
-        '});',
-      ].join('\n'),
-    ],
-    [['beforeEach(() => {', '  const mock = vi.fn().mockReturnValue("ok");', '});'].join('\n')],
-    // Module-scope helpers that aren't called at module load are deferred —
-    // their persistent setters do not actually run until the helper is invoked.
-    [
-      [
-        'const buildMock = () => vi.fn().mockReturnValue("default");',
-        'beforeEach(() => {',
-        '  const local = buildMock();',
-        '});',
-      ].join('\n'),
-    ],
-    [
-      ['function setupMock() {', '  return vi.fn().mockResolvedValue({ ok: true });', '}'].join(
-        '\n',
-      ),
-    ],
-    // Setters inside a class constructor do not run at module load — they
-    // only fire when the class is instantiated.
-    [
-      [
-        'class Helper {',
-        '  fn: ReturnType<typeof vi.fn>;',
-        '  constructor() {',
-        '    this.fn = vi.fn().mockReturnValue("x");',
-        '  }',
-        '}',
-      ].join('\n'),
-    ],
-  ])(
-    'allows module-scope persistent mocks when paired with reset or scoped per-test in %#',
-    (source) => {
-      expect(hasModuleScopePersistentMockWithoutReset(source)).toBe(false);
-    },
-  );
-
-  it('treats vi.restoreAllMocks() as insufficient for module-scope vi.fn() defaults', () => {
-    // vi.restoreAllMocks() is documented as targeting vi.spyOn mocks; relying
-    // on it to reset persistent vi.fn().mockReturnValue(...) defaults is
-    // fragile, so the file should still be flagged.
+  it('allows fake timers, polling, callbacks and event-based promise resolution', () => {
     const source = [
-      "vi.mock('foo', () => ({ bar: vi.fn().mockReturnValue('default') }));",
-      'afterEach(() => {',
-      '  vi.restoreAllMocks();',
-      '});',
+      'await vi.runAllTimersAsync();',
+      'vi.advanceTimersByTime(1000);',
+      'await waitFor(() => expect(mock).toHaveBeenCalled());',
+      'setTimeout(() => callback(), 100);',
+      'await new Promise((resolve) => fetcher.on("done", resolve));',
     ].join('\n');
-    expect(hasModuleScopePersistentMockWithoutReset(source)).toBe(true);
+    expect(scanFixturePolicies(source).sleepPromise).toEqual([]);
   });
 
-  it('treats per-mock .mockReset() as insufficient at file level', () => {
-    // A single .mockReset() on one mock does not protect other module-scope
-    // persistent setters from leaking — the file should still be flagged.
+  it.each([
+    "vi.mock('proxy-agent', () => ({ ProxyAgent: vi.fn().mockImplementation(function () {}) }));",
+    "vi.mock('node-fetch', () => ({ default: vi.fn().mockResolvedValue({ json: () => ({ ok: true }) }) }));",
+    'export const baseClient = vi.fn().mockReturnValue({ id: "default" });',
+    'vi.mocked(client).mockResolvedValue({ ok: true });',
+    "vi?.mock('foo', () => ({ fn: vi.fn().mockReturnValue('default') }));",
+    "vi.mock?.('foo', () => ({ fn: vi.fn().mockReturnValue('default') }));",
+    'class Helper { static { Helper.fn = vi.fn().mockReturnValue("x"); } }',
+    "const factory = () => ({ fn: vi.fn().mockReturnValue('default') }); vi.mock('foo', factory);",
+    "export const factory = () => ({ fn: vi.fn().mockReturnValue('default') }); vi.mock('foo', factory);",
+    "function factory() { return { fn: vi.fn().mockReturnValue('default') }; } vi.mock('foo', factory);",
+    "export function factory() { return { fn: vi.fn().mockReturnValue('default') }; } vi.mock('foo', factory);",
+  ])('detects a persistent setter executed at module load in %s', (source) => {
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(1);
+  });
+
+  it('allows setters deferred to tests, helpers and constructors', () => {
+    const source = [
+      "vi.mock('proxy-agent', () => ({ ProxyAgent: vi.fn() }));",
+      'it("uses proxy", () => vi.mocked(ProxyAgent).mockReturnValue({}));',
+      'const buildMock = () => vi.fn().mockReturnValue("default");',
+      'beforeEach(() => { buildMock(); vi.fn().mockReturnValue("ok"); });',
+      'function setupMock() { return vi.fn().mockResolvedValue({ ok: true }); }',
+      'class Helper { constructor() { this.fn = vi.fn().mockReturnValue("x"); } }',
+    ].join('\n');
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toEqual([]);
+  });
+
+  it.each([
+    ['vi.restoreAllMocks()', 1],
+    ['vi.mocked(bar).mockReset()', 1],
+    ['vi.resetAllMocks()', 0],
+  ] as const)('checks whether %s clears both module defaults', (reset, count) => {
     const source = [
       "vi.mock('foo', () => ({",
       "  bar: vi.fn().mockReturnValue('bar-default'),",
       "  baz: vi.fn().mockReturnValue('baz-default'),",
       '}));',
-      '',
-      'beforeEach(() => {',
-      '  vi.mocked(bar).mockReset();',
-      '});',
+      'beforeEach(() => ' + reset + ');',
     ].join('\n');
-    expect(hasModuleScopePersistentMockWithoutReset(source)).toBe(true);
-  });
-
-  it('keeps new root tests from adding unreset module-scope persistent mocks', () => {
-    const unapprovedFiles = rootPolicyResults.moduleScopePersistentMock
-      .filter((diagnostic) => !legacyModuleScopePersistentMockFiles.has(diagnostic.file))
-      .map(formatDiagnostic);
-
-    expect(unapprovedFiles).toEqual([]);
-  });
-
-  it('keeps the legacy module-scope persistent mock allowlist scoped to active violations', () => {
-    const staleFiles = findStalePolicyAllowlistFiles(
-      legacyModuleScopePersistentMockFiles,
-      rootPolicyResults.moduleScopePersistentMock,
-    );
-
-    expect(staleFiles).toEqual([]);
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(count);
   });
 });
