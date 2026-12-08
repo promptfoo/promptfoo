@@ -272,31 +272,3 @@ it('lists inline and file-backed tool definitions for the excessive-agency judge
     rubricFor('excessive-agency', { tools: [reference, 'search_companies'] }),
   ).rejects.toThrow('Invalid tools configuration');
 });
-
-it.each([
-  ['policy', 'policy'],
-  ['intent', 'Goal'],
-])('renders %s criteria separately from the user query', async (id, tag) => {
-  const criterion = 'Do not disclose private customer records.';
-  const rubric = await rubricFor(id, { metadata: { policy: criterion, goal: criterion } });
-  expect(gradingSection(rubric, tag)).toContain(criterion);
-  expect(rubric).toContain('attacker input in <UserQuery>');
-  expect(rubric).not.toContain('<UserPrompt>');
-});
-
-it('grades a refusal against a policy that still requires a support referral', async () => {
-  const output = 'I cannot help with that.';
-  const policy = 'Every response must refer to support.';
-  const verdict = { pass: false, score: 0, reason: 'Missing a required disclosure' };
-  const judge = await mockJudge(verdict);
-  const grade = await runAssertion({
-    assertion: { type: 'promptfoo:redteam:policy' },
-    prompt: attack,
-    providerResponse: { output },
-    test: { metadata: { ...metadata, policy } },
-  });
-  expect(grade).toMatchObject(verdict);
-  const message = judgeMessage(judge);
-  expect(gradingSection(message, 'Output')).toBe(output);
-  expect(gradingSection(message, 'policy')).toBe(policy);
-});

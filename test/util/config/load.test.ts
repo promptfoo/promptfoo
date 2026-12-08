@@ -21,6 +21,7 @@ import { sanitizeTracingConfigForPersistence } from '../../../src/util/sanitizer
 import { receiveHttp } from '../../providers/http/receiver';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../utils';
 
+vi.mock('../../../src/telemetry');
 vi.mock('fs/promises', async (original) => {
   const actual = await original<typeof import('fs/promises')>();
   return { ...actual, access: vi.fn(actual.access) };

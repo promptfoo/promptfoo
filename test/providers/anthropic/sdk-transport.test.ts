@@ -296,6 +296,7 @@ describe('Anthropic Messages SDK transport', () => {
   ) {
     const { baseUrl, requests } = await createMessagesServer(serverOptions);
     const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      id: 'customer:reviewer',
       config: { apiKey: 'local-qa-key', apiBaseUrl: baseUrl, ...config },
       ...(env && { env }),
     });
@@ -409,6 +410,7 @@ describe('Anthropic Messages SDK transport', () => {
         instrumentationScope: { name: 'promptfoo.providers' },
         attributes: {
           'promptfoo.provider.id': provider.id(),
+          'gen_ai.provider.name': 'anthropic',
           'gen_ai.request.max_tokens': 1024,
           'gen_ai.request.temperature': 0,
           'gen_ai.response.id': 'msg_local',
@@ -429,8 +431,7 @@ describe('Anthropic Messages SDK transport', () => {
     const { chatSpan, provider, requests, result, spans } = await callProvider({}, { status: 401 });
 
     expect(requests).toHaveLength(1);
-    expect(result.error).toContain('bad key');
-    expect(result.error).not.toContain('local-qa-key');
+    expect(result.error).toBe('API call error: bad key, status 401, type authentication_error');
     expect(result.output).toBeUndefined();
     expect(spans).toMatchObject([
       {
