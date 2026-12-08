@@ -152,6 +152,14 @@ it('returns no external context if its evaluation trace is missing from the stor
   expect(await persisted()).toEqual([]);
 });
 
+it('withholds the local trace when the external spans could not be stored', async () => {
+  await store.addSpans(traceId, [{ spanId: 'local', name: 'request', startTime: 100 }]);
+  vi.spyOn(store, 'addSpans').mockResolvedValueOnce({ stored: false });
+  network(turn);
+  expect(await query()).toBeNull();
+  expect(await persisted()).toMatchObject([{ spanId: 'local' }]);
+});
+
 it('waits the configured initial delay and retries a missing trace after the retry delay', async () => {
   vi.useFakeTimers();
   const http = network(turn).mockResolvedValueOnce(Response.json({ data: [] }));
