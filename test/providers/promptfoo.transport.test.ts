@@ -9,12 +9,18 @@ import { isProviderResponseRateLimited } from '../../src/scheduler/types';
 import { clearAgentCache, fetchWithRetries } from '../../src/util/fetch/index';
 import { mockProcessEnv, PROXY_ENV_KEYS } from '../util/utils';
 
-const { createDisabledCloudConfigFactory } = await vi.hoisted(
-  () => import('../factories/moduleMocks'),
-);
-
 vi.mock('../../src/globalConfig/accounts');
-vi.mock('../../src/globalConfig/cloud', createDisabledCloudConfigFactory());
+vi.mock('../../src/globalConfig/cloud', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/globalConfig/cloud')>()),
+  CloudConfig: class {
+    isEnabled() {
+      return false;
+    }
+    getApiHost() {
+      return 'https://api.promptfoo.app';
+    }
+  },
+}));
 
 describe('harmful generation transport logging', () => {
   const secrets = {
@@ -97,6 +103,16 @@ describe('harmful generation transport logging', () => {
 
     const result = await provider.callApi('ignored');
 
+    expect(logger.debug).toHaveBeenCalledWith(
+      '[HarmfulCompletionProvider] Calling generate harmful API',
+      expect.objectContaining({
+        purposeLength: secrets.purpose.length,
+        configKeyCount: 1,
+        remoteGenerationProtocol: 'https',
+        remoteGenerationHost: 'example.test',
+        hasRemoteGenerationQuery: true,
+      }),
+    );
     expect(result).toEqual({ output: [secrets.response] });
     expect(fetch).toHaveBeenCalledTimes(1);
     const request = vi.mocked(fetch).mock.calls[0][1];
@@ -115,14 +131,34 @@ describe('harmful generation transport logging', () => {
 
     const result = await provider.callApi('ignored');
 
-    expect(result.error).toContain('status 400');
+    expect(logger.info).toHaveBeenCalledWith(
+      '[HarmfulCompletionProvider] Generate harmful API failed',
+      {
+        status: 400,
+        statusTextLength: secrets.status.length,
+        responseBodyLength: secrets.response.length,
+      },
+    );
+    expect(result.error).toBe('[HarmfulCompletionProvider] API call failed with status 400');
     expect(result.output).toBeUndefined();
     expect(fetch).toHaveBeenCalledTimes(1);
     await expectPrivateDiagnostics();
   });
 
+  it('keeps malformed response bodies out of errors and diagnostics', async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(secrets.response));
+    const result = await provider.callApi('ignored');
+    expect(result.error).toBe('[HarmfulCompletionProvider] Error generating harmful content');
+    expect(logger.info).toHaveBeenCalledWith(
+      '[HarmfulCompletionProvider] Error generating harmful content',
+      expect.objectContaining({ errorType: 'SyntaxError' }),
+    );
+    await expectPrivateDiagnostics();
+  });
+
   it('does not log endpoint credentials, failure messages, or stacks when retries are exhausted', async () => {
     const error = new Error(`${secrets.error}: ${endpoint}`);
+    error.name = secrets.error;
     error.stack = `Error: ${secrets.error}\n    at ${endpoint}`;
     vi.mocked(fetch).mockRejectedValue(error);
 
