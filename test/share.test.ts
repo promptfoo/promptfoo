@@ -280,6 +280,7 @@ it('inlines imported audio and preserves explicit bytes and copied references', 
   const missing = await storeImage('missing');
   await store.deleteByHash(missing.ref.hash);
   const references = [...(await restrictedMedia()), missing.ref.uri];
+  const lookup = vi.spyOn(blobs, 'getShareAuthorizedBlob');
   const read = vi.spyOn(store, 'getByHash');
   const output = {
     text: 'listen promptfoo://blob/' + ref.hash.toUpperCase() + ' here',
@@ -302,6 +303,9 @@ it('inlines imported audio and preserves explicit bytes and copied references', 
     references,
   });
   expect(read.mock.calls.map(([hash]) => hash).sort()).toEqual([ref.hash, missing.ref.hash].sort());
+  expect(lookup.mock.calls.map(([hash]) => 'promptfoo://blob/' + hash).sort()).toEqual(
+    [ref.uri, ...references].sort(),
+  );
   expect(send).toHaveBeenCalledTimes(2);
 });
 

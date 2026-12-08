@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderEnvOverridesSchema } from '../src/contracts/env';
+import * as providerFetch from '../src/providers/fetch';
 import { loadApiProvider } from '../src/providers/index';
 import { SlackProvider } from '../src/providers/slack';
 import { mockHttp } from './providers/mockHttp';
@@ -96,6 +97,7 @@ describe('Slack authentication and routing', () => {
   });
 
   it('uses an explicit token before scoped and process tokens', async () => {
+    using proxy = vi.spyOn(providerFetch, 'fetchWithProviderProxy');
     const provider = new SlackProvider({
       id: 'my-slack',
       config: { channel: target, token: 'explicit' },
@@ -103,6 +105,9 @@ describe('Slack authentication and routing', () => {
     });
     reply(posted, { messages: [first] });
     await provider.callApi('prompt');
+    expect(proxy.mock.calls.map(([url]) => url)).toEqual(
+      transport.mock.calls.map(([req]) => req.url),
+    );
     expect((await request(0)).token).toBe('Bearer explicit');
     expect(provider.id()).toBe('my-slack');
     expect(new SlackProvider({ config: { channel: target } }).id()).toBe('slack');
