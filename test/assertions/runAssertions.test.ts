@@ -574,6 +574,128 @@ describe('runAssertions', () => {
       });
       expect(result.score).toBe(0.9);
     });
+
+    it('applies weight 0 so failing assert-set records score without failing test', async () => {
+      const output = 'hello';
+      const test: AtomicTestCase = {
+        assert: [
+          {
+            type: 'contains',
+            value: 'hello',
+          },
+          {
+            type: 'assert-set',
+            weight: 0,
+            metric: 'advisory_checks',
+            assert: [
+              {
+                type: 'contains',
+                value: 'missing',
+              },
+            ],
+          },
+        ],
+      };
+
+      const result: GradingResult = await runAssertions({
+        prompt,
+        provider,
+        test,
+        providerResponse: { output },
+      });
+
+      expect(result).toMatchObject({
+        pass: true,
+        score: 1,
+        reason: 'All assertions passed',
+        namedScores: { advisory_checks: 0 },
+      });
+      expect(result.componentResults?.[1]).toMatchObject({
+        pass: true,
+        score: 0,
+      });
+      expect(result.componentResults?.[1]?.componentResults?.[0]).toMatchObject({
+        pass: false,
+        score: 0,
+      });
+    });
+
+    it('applies weight 0 when assert-set fails its threshold', async () => {
+      const output = 'Expected output';
+      const test: AtomicTestCase = {
+        assert: [
+          {
+            type: 'contains',
+            value: 'Expected',
+          },
+          {
+            type: 'assert-set',
+            weight: 0,
+            threshold: 0.9,
+            metric: 'advisory_checks',
+            assert: [
+              {
+                type: 'equals',
+                value: 'Nope',
+              },
+              {
+                type: 'contains',
+                value: 'Expected',
+              },
+            ],
+          },
+        ],
+      };
+
+      const result: GradingResult = await runAssertions({
+        prompt,
+        provider,
+        test,
+        providerResponse: { output },
+      });
+
+      expect(result).toMatchObject({
+        pass: true,
+        score: 1,
+        reason: 'All assertions passed',
+        namedScores: { advisory_checks: 0.5 },
+      });
+      expect(result.componentResults?.[1]).toMatchObject({
+        pass: true,
+        score: 0.5,
+      });
+    });
+
+    it('passes standalone failing assert-set with weight 0', async () => {
+      const output = 'hello';
+      const test: AtomicTestCase = {
+        assert: [
+          {
+            type: 'assert-set',
+            weight: 0,
+            assert: [
+              {
+                type: 'contains',
+                value: 'missing',
+              },
+            ],
+          },
+        ],
+      };
+
+      const result: GradingResult = await runAssertions({
+        prompt,
+        provider,
+        test,
+        providerResponse: { output },
+      });
+
+      expect(result).toMatchObject({
+        pass: true,
+        score: 0,
+        reason: 'All assertions passed',
+      });
+    });
   });
 
   it('preserves default provider', async () => {
