@@ -476,6 +476,7 @@ describe('extension hooks', () => {
         named('afterEach'),
         named('finalize'),
         '({ result: { namedScores: { turns: 4 } } })',
+        '({ result: { metadata: { tool_calls: 5 } } })',
         'void 0',
       ],
       'afterEach',
@@ -485,7 +486,13 @@ describe('extension hooks', () => {
     expect(final).toMatchObject({
       success: true,
       score: 0.8,
-      metadata: { source: 'evaluator', trace: 'first final', owner: 'alice', verdict: true },
+      metadata: {
+        source: 'evaluator',
+        trace: 'first final',
+        owner: 'alice',
+        verdict: true,
+        tool_calls: 5,
+      },
       response: {
         output: 'original',
         metadata: { source: 'provider', tool: 'search', summary: 'search done' },
