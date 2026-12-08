@@ -20,10 +20,6 @@ export const createAccuracyFilter = () => ({
   value: 'accuracy',
 });
 
-export const createApiKeyOptions = (apiKey = 'test-key') => ({
-  config: { apiKey },
-});
-
 export const createMcpServerOptions = (command = 'npm', args = 'start') => ({
   enabled: true,
   server: createMcpServerConfig(command, args),
@@ -43,47 +39,14 @@ export const createChatCompletion = (
   },
 });
 
-export const createHttpResponse = (data = 'response', status = 200, statusText = 'OK') => ({
-  data,
-  status,
-  statusText,
-  cached: false,
-});
-
 export const createOtlpOptions = () => ({
   host: '127.0.0.1',
   port: 4318,
   acceptFormats: ['json' as const],
 });
 
-export const createChatUsage = (prompt_tokens = 10, completion_tokens = 20, total_tokens = 30) => ({
-  prompt_tokens,
-  completion_tokens,
-  total_tokens,
-});
-
-export const createGetOptions = () => ({
-  config: {
-    method: 'GET',
-  },
-});
-
-export const createPassingGrade = (score = 0.8, reason = 'test reason') => ({
-  pass: true,
-  score,
-  reason,
-});
-
 export const createAnthropicEnvOptions = () => ({
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-export const createLocationProperties = () => ({
-  location: { type: 'string' },
-});
-
-export const createTestOutput = (output = 'Test output') => ({
-  output,
 });
 
 export const createResponseMessage = (text: string) => ({
@@ -97,10 +60,6 @@ export const createResponseMessage = (text: string) => ({
   ],
 });
 
-export const createTypeConfig = <TType extends string>(type: TType) => ({
-  type,
-});
-
 export const createDebugContextFixture = (raw: string, label: string) => ({
   debug: true,
   prompt: { raw, label },
@@ -112,21 +71,7 @@ export const createOAuthToken = (access_token: string) => ({
   expires_in: 3600,
 });
 
-export const createTextParts = (text: string, role: string) => ({
-  parts: [{ text }],
-  role,
-});
-
-export const createChatMessage = (role: string, content: string) => ({
-  role,
-  content,
-});
-
 export const createMcpServerConfig = (command = 'npm', arg = 'start') => ({
   command,
   args: [arg],
-});
-
-export const createEnabledSetting = () => ({
-  enabled: true,
 });

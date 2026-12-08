@@ -50,10 +50,9 @@ async function scan(statuses: number[]) {
 
 async function readBack(record: Eval) {
   const saved = (await Eval.findById(record.id))!;
-  const rows = (await saved.getResults()).sort((left, right) => left.testIdx - right.testIdx);
   const stopped = await saved.findTargetErrorStatus();
-  const summary = await saved.toEvaluateSummary();
-  expect(findTargetErrorStatus(summary.results)).toBe(stopped);
+  const rows = (await saved.toEvaluateSummary()).results.sort((a, b) => a.testIdx - b.testIdx);
+  expect(findTargetErrorStatus(rows)).toBe(stopped);
   return {
     statuses: rows.map((row) => row.response?.metadata?.http?.status),
     stopped,

@@ -13,6 +13,9 @@ function legacy(hookName, context) {
 }
 module.exports = legacy;
 module.exports.custom = legacy;
+module.exports.readProvider = (_hookName, { test }) => ({
+  test: { ...test, vars: { id: test.provider.id() } },
+});
 module.exports.beforeEach = ({ test }, { hookName }) => ({
   test: { vars: { value: test.vars.value + ' ' + hookName } },
 });

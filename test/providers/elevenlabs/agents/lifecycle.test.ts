@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ElevenLabsAgentsProvider } from '../../../../src/providers/elevenlabs/agents';
 import { ProviderRegistry } from '../../../../src/providers/providerRegistry';
-import { createDeferred } from '../../../util/utils';
 import { mockHttp } from '../../mockHttp';
+import { blockNext } from '../fixtures';
 
 // Process shutdown is terminal. Each test needs its own registry.
 let registry: ProviderRegistry;
@@ -22,13 +22,6 @@ function createProvider(agentId?: string) {
 const root = '/v1/convai/agents/';
 function path(request: Request) {
   return new URL(request.url).pathname.replace(root, '');
-}
-
-function untilAbort(request: Request) {
-  return new Promise<Response>((_, reject) => {
-    request.signal.throwIfAborted();
-    request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
-  });
 }
 
 describe('ephemeral ElevenLabs agents', () => {
@@ -74,14 +67,6 @@ describe('ephemeral ElevenLabs agents', () => {
     return registry.withEvaluation(() =>
       registry.withProvider(provider, () => provider.callApi('hello')),
     );
-  }
-  function blockNext(target: typeof create) {
-    const started = createDeferred<Request>();
-    target.mockImplementationOnce((request) => {
-      started.resolve(request);
-      return untilAbort(request);
-    });
-    return started.promise;
   }
 
   it('creates one agent per instance in an evaluation and releases it before reuse', async () => {
