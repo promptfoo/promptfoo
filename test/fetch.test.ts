@@ -1137,18 +1137,21 @@ describe('silent fetch diagnostics', () => {
     },
   );
 
-  it('reports a non-silent connection failure without disclosing the proxy or target', async () => {
-    vi.stubEnv('HTTPS_PROXY', 'http://user:' + credential + '@proxy.invalid');
-    const failure = new TypeError('fetch failed', {
-      cause: { stack: 'at internalConnectMultiple' },
-    });
-    transport.mockRejectedValue(failure);
-    await expect(monkeyPatchFetch(url)).rejects.toBe(failure);
-    expect(logger.debug).toHaveBeenCalledWith(
-      'Connection error, please check your network connectivity to the target host or configured proxy',
-    );
-    expect(JSON.stringify(vi.mocked(logger.debug).mock.calls)).not.toContain(credential);
-  });
+  it.each(['proxy.invalid:8080', '%'])(
+    'reports only parseable hosts on a non-silent connection failure with proxy %s',
+    async (host) => {
+      vi.stubEnv('HTTP_PROXY', `http://user:${credential}@${host}/${credential}`);
+      const failure = new TypeError('fetch failed', {
+        cause: { stack: 'at internalConnectMultiple' },
+      });
+      transport.mockRejectedValue(failure);
+      await expect(monkeyPatchFetch(url)).rejects.toBe(failure);
+      expect(logger.debug).toHaveBeenCalledWith(
+        `Connection error, please check your network connectivity to the host example.com or proxy ${host === '%' ? '[invalid URL]' : host}`,
+      );
+      expect(JSON.stringify(vi.mocked(logger.debug).mock.calls)).not.toContain(credential);
+    },
+  );
 
   it.each(['direct', 'cause'])('keeps only an allowlisted %s transport code', async (source) => {
     vi.stubEnv('HTTPS_PROXY', 'http://user:' + credential + '@proxy.invalid');

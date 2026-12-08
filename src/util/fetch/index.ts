@@ -740,8 +740,7 @@ async function handleRateLimitedResponse(
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
-  // Only a 429 warrants a body peek. A header-only throttle on a successful
-  // response also needs a structured error on exhaustion, without buffering its body.
+  // Only a 429 warrants a body peek, even when headers signal exhaustion.
   const isHardRateLimit = response.status === 429;
   const safeUrl = urlForLog(url);
 
@@ -767,6 +766,13 @@ async function handleRateLimitedResponse(
   }
 
   if (attempt >= maxRetries) {
+    if (!isHardRateLimit && logEnabled) {
+      // Preserve the ordinary header-only diagnostic. Silent callers need a
+      // structured error below so no provider status text escapes.
+      throw new Error(
+        `Rate limited: ${response.status} ${response.statusText} after ${maxRetries + 1} attempts`,
+      );
+    }
     if (logEnabled) {
       logger.debug(
         `Rate limited on URL ${safeUrl}: HTTP ${response.status} ${response.statusText}, attempt ${attempt + 1}/${maxRetries + 1}, no retries remain.`,

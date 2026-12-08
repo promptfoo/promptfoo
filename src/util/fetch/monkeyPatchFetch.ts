@@ -23,11 +23,23 @@ function isConnectionError(error: Error) {
   );
 }
 
+// Keep connection diagnostics useful without credentials, paths, or query strings.
+// Never fall back to the raw URL when the proxy or target cannot be parsed.
+function connectionHost(value: string): string {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.host : '[invalid URL]';
+  } catch {
+    return '[invalid URL]';
+  }
+}
+
 function logFetchError(e: unknown, urlString: string): void {
   if (isConnectionError(e as Error)) {
     const proxyUrl = process.env.HTTP_PROXY || process.env.HTTPS_PROXY;
+    const proxy = proxyUrl ? ` or proxy ${connectionHost(proxyUrl)}` : '';
     logger.debug(
-      `Connection error, please check your network connectivity to the target host${proxyUrl ? ' or configured proxy' : ''}`,
+      `Connection error, please check your network connectivity to the host ${connectionHost(urlString)}${proxy}`,
     );
     return;
   }
