@@ -398,6 +398,28 @@ function getMistralEmbeddingResponseMetadata(data: any) {
   };
 }
 
+function formatMistralErrorDetail(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') {
+    return typeof data === 'string' && data.length > 0 ? data : undefined;
+  }
+  const record = data as Record<string, unknown>;
+  const err = record.error;
+  if (typeof err === 'string' && err.length > 0) {
+    return err;
+  }
+  if (err && typeof err === 'object') {
+    const errMessage = (err as Record<string, unknown>).message;
+    if (typeof errMessage === 'string' && errMessage.length > 0) {
+      return errMessage;
+    }
+    return JSON.stringify(err);
+  }
+  if (typeof record.message === 'string' && record.message.length > 0) {
+    return record.message;
+  }
+  return undefined;
+}
+
 function getMistralErrorMetadata(error: any) {
   return {
     code:
@@ -645,10 +667,12 @@ export class MistralChatCompletionProvider implements ApiProvider {
     });
 
     let data,
-      cached = false;
+      cached = false,
+      status: number | undefined,
+      statusText: string | undefined;
 
     try {
-      ({ data, cached } = await fetchMistralWithDedupe(cacheKey, async () => {
+      ({ data, cached, status, statusText } = await fetchMistralWithDedupe(cacheKey, async () => {
         return (await fetchWithCache(
           url,
           {
@@ -673,12 +697,23 @@ export class MistralChatCompletionProvider implements ApiProvider {
 
     logger.debug('Mistral API response', getMistralResponseMetadata(data));
 
-    if (data.error) {
+    if (status !== undefined && (status < 200 || status >= 300)) {
+      const statusLabel = statusText ? `${status} ${statusText}` : String(status);
+      const detail = formatMistralErrorDetail(data);
       return {
-        error: `API call error: ${data.error}`,
+        error: detail
+          ? `Mistral API error: ${statusLabel}: ${detail}`
+          : `Mistral API error: ${statusLabel}`,
       };
     }
-    if (!data.choices || !data.choices[0] || !data.choices[0].message) {
+
+    if (data?.error) {
+      const detail = formatMistralErrorDetail(data);
+      return {
+        error: `API call error: ${detail ?? String(data.error)}`,
+      };
+    }
+    if (!data?.choices?.[0]?.message) {
       return {
         error: `Malformed response data: ${JSON.stringify(data)}`,
       };

@@ -330,6 +330,35 @@ describe('Mistral chat', () => {
     expect((await provider.callApi(secret)).output).toBe('Recovered');
   });
 
+  it('surfaces HTTP status and structured error details on rejected chat completions', async () => {
+    const provider = await loadApiProvider(chatRoute);
+    http.mockResolvedValueOnce(
+      Response.json(
+        { message: 'Unauthorized', request_id: 'req-1' },
+        { status: 401, statusText: 'Unauthorized' },
+      ),
+    );
+    const unauthorized = await provider.callApi(secret);
+    expect(unauthorized.error).toContain('Mistral API error: 401 Unauthorized');
+    expect(unauthorized.error).toContain('Unauthorized');
+    expect(unauthorized.error).not.toContain('Malformed response data');
+
+    reply({
+      error: {
+        message: 'Invalid model',
+        type: 'invalid_request_error',
+        code: 'model_not_found',
+      },
+    });
+    const structured = await provider.callApi(secret);
+    expect(structured.error).toContain('Invalid model');
+    expect(structured.error).not.toContain('[object Object]');
+
+    http.mockResolvedValueOnce(Response.json(null, { status: 502, statusText: 'Bad Gateway' }));
+    const nullBody = await provider.callApi(secret);
+    expect(nullBody.error).toBe('Mistral API error: 502 Bad Gateway');
+  });
+
   it('loads the unqualified chat selector and replays usage for plain text', async () => {
     const provider = await loadApiProvider(chatRoute);
     expect(provider.id()).toBe(chatRoute);
