@@ -3045,7 +3045,9 @@ describe('evaluator', () => {
         { condition: sql`c = ${3}`, logicOperator: 'and' },
       ]);
 
-      expect(toSqlText(result).replace(/\s+/g, ' ').trim()).toBe('( ( a = ) OR ( b = ) ) AND ( c = )');
+      expect(toSqlText(result).replace(/\s+/g, ' ').trim()).toBe(
+        '( ( a = ) OR ( b = ) ) AND ( c = )',
+      );
     });
 
     // The UI's ResultsFilter type is 'and' | 'or', so the server always receives
