@@ -17,6 +17,10 @@ interface CreateEvalOptions {
 }
 
 export default class EvalFactory {
+  static async createEmpty() {
+    return this.create({ numResults: 0 });
+  }
+
   static async create(options?: CreateEvalOptions) {
     const eval_ = await Eval.create(
       {

@@ -81,26 +81,6 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Real-SDK spawn contract needs the optional OpenCode SDK and a POSIX stub CLI on PATH',
   },
   {
-    file: 'commands/mcp/lib/security.test.ts',
-    kind: 'skipIf',
-    linePattern:
-      /^it\.skipIf\(process\.platform === 'win32'\)\('should reject paths to system directories'/,
-    reason: 'Unix system-directory assertions are platform-specific',
-  },
-  {
-    file: 'commands/mcp/lib/security.test.ts',
-    kind: 'skipIf',
-    linePattern:
-      /^it\.skipIf\(process\.platform !== 'win32'\)\('should reject Windows system directories'/,
-    reason: 'Windows system-directory assertions are platform-specific',
-  },
-  {
-    file: 'commands/mcp/lib/security.test.ts',
-    kind: 'skipIf',
-    linePattern: /^it\.skipIf\(process\.platform === 'win32'\)\($/,
-    reason: 'Unix absolute-path assertions are platform-specific',
-  },
-  {
     file: 'smoke/regression-0120.test.ts',
     kind: 'skipIf',
     linePattern: /^it\.skipIf\(!isGoAvailable\(\)\)\('loads and executes Go provider'/,
@@ -143,76 +123,16 @@ const legacyHoistedPersistentMockFiles = new Set<string>();
 const legacyDirectProcessEnvMutationFiles = new Set<string>();
 
 const legacySleepPromiseFiles = new Set<string>([
-  // Real wall-clock waits are intentional here:
-  //  - database.test.ts: gives the OS time to release Windows file locks
-  //    between cleanup attempts.
-  //  - smoke/resume.test.ts: paces SIGINTs to a spawned CLI subprocess.
-  'database.test.ts',
+  // Pace SIGINTs to a spawned CLI subprocess.
   'smoke/resume.test.ts',
 ]);
 
 const legacyModuleScopePersistentMockFiles = new Set<string>([
-  'assertions/runAssertion.test.ts',
-  'assertions/runAssertions.test.ts',
-  'assertions/similar.test.ts',
-  'commands/eval/evaluateOptions.test.ts',
-  'commands/export.test.ts',
-  'commands/mcp/server.test.ts',
-  'commands/mcp/tools/runEvaluation.test.ts',
-  'commands/view.test.ts',
-  'evaluator.integration.realTransforms.test.ts',
-  'external/assertions.test.ts',
-  'external/conversationRelevancy.test.ts',
-  'index.test.ts',
-  'integration/envPath.test.ts',
-  'migrate.test.ts',
-  'providers/anthropic/completion.test.ts',
-  'providers/anthropic/defaults.test.ts',
-  'providers/bedrock/agents.test.ts',
-  'providers/bedrock/converse.test.ts',
-  'providers/bedrock/knowledgeBase.test.ts',
-  'providers/bedrock/luma-ray.test.ts',
-  'providers/bedrock/nova-reel.test.ts',
-  'providers/bedrock/nova-sonic.test.ts',
-  'providers/cloudflare-ai.test.ts',
-  'providers/cloudflare-gateway.test.ts',
-  'providers/google/ai.studio.test.ts',
-  'providers/google/auth.test.ts',
-  'providers/google/base.test.ts',
-  'providers/google/gemini-image.test.ts',
   'providers/google/gemini-mcp-integration.test.ts',
-  'providers/google/image.test.ts',
   'providers/google/live.test.ts',
-  'providers/google/util.test.ts',
-  'providers/google/vertex.test.ts',
-  'providers/google/video.test.ts',
   'providers/http-tls.test.ts',
-  'providers/huggingface.test.ts',
   'providers/index.test.ts',
-  'providers/openai-codex-sdk.test.ts',
   'providers/registry.test.ts',
-  'providers/sagemaker.test.ts',
-  'providers/simulatedUser.test.ts',
-  'providers/watsonx.test.ts',
-  'redteam/plugins/codingAgent.test.ts',
-  'redteam/plugins/intent.test.ts',
-  'redteam/providers/authoritativeMarkupInjection.test.ts',
-  'redteam/providers/bestOfN.test.ts',
-  'redteam/providers/crescendo/index.test.ts',
-  'redteam/providers/goat.test.ts',
-  'redteam/providers/hydra/index.test.ts',
-  'redteam/providers/indirectWebPwn.test.ts',
-  'redteam/providers/iterative.test.ts',
-  'redteam/providers/iterativeImage.test.ts',
-  'redteam/providers/multi-turn-empty-response.test.ts',
-  'redteam/strategies/citation.test.ts',
-  'redteam/strategies/gcg.test.ts',
-  'redteam/strategies/simpleAudio.test.ts',
-  'redteam/strategies/simpleVideo.test.ts',
-  'sagemaker.test.ts',
-  'server/server.test.ts',
-  'telemetry.test.ts',
-  'util/jsonExport.test.ts',
   'node/testProvider.test.ts',
 ]);
 
