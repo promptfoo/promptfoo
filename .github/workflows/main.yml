@@ -130,7 +130,11 @@ jobs:
 
       - &use-npm-11
         name: Use npm 11
-        run: npm install -g npm@11.11.0 --registry=https://registry.npmjs.org/
+        # Node 22.22.2's bundled npm still loads its own files during an upgrade (npm/cli#9152).
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          printf '%s\n' "$RUNNER_TEMP/npm-cli/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Install Dependencies${{ matrix.node == '26.x' && ' (Node 26)' || '' }}
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
