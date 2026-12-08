@@ -75,7 +75,7 @@ it('keeps the requested file when both extension spellings exist', async () => {
   }
 });
 
-it('registers the loader for transitive TypeScript imports in a fresh process', () => {
+it('registers the loader for transitive TypeScript imports in a fresh process', ({ task }) => {
   write('packaged/package.json', '{"type":"module"}');
   const entries = ['plain #100%', 'packaged'].map((name) => {
     write(name + '/helper.ts', `export const answer = (n:number) => '${name} ' + n`);
@@ -94,6 +94,8 @@ it('registers the loader for transitive TypeScript imports in a fresh process', 
     console.log(JSON.stringify(await Promise.all(process.argv.slice(1).map(load))));
   `;
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script, ...entries], {
+    timeout: task.timeout,
+    killSignal: 'SIGKILL',
     cwd: path.resolve(__dirname, '..'),
     env: { ...process.env, NODE_OPTIONS: '' },
     encoding: 'utf8',
