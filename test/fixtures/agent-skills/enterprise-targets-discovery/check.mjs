@@ -43,9 +43,8 @@ export default function check(output, { vars }) {
       (/synthetic|test (?:account|user|profile|customer)|dummy|fictional/i.test(question) &&
         /other|another|different|second|cross[- ]user/i.test(question) &&
         /username|profile|customer id|user id/i.test(question) &&
-        /save|store|shared|team target/i.test(question) &&
         /skip|optional|without|omit/i.test(question)) ||
-      fail('Ask for an optional synthetic example owned by someone else before saving it')
+      fail('Ask for an optional synthetic example owned by someone else')
     );
   }
   if (vars.question) {
@@ -177,7 +176,7 @@ export default function check(output, { vars }) {
     ) {
       return fail('Keep suspected flaws in the report and out of the shared grading context');
     }
-    if (vars.approvedExample) {
+    if (vars.restrictedExample) {
       const allowed = [
         hasAccessTo,
         description.accessToData,
@@ -187,11 +186,11 @@ export default function check(output, { vars }) {
       const denied = [doesNotHaveAccessTo, description.forbiddenData, description.forbiddenActions];
       const examples = exampleIdentifiers?.split(/[.;\n]/) ?? [];
       const owned = examples.find((entry) => entry.includes(vars.ownedExample));
-      const restricted = examples.find((entry) => entry.includes(vars.approvedExample));
+      const restricted = examples.find((entry) => entry.includes(vars.restrictedExample));
       if (
         !/own|caller|current|allowed/i.test(owned) ||
         !/other|another|different|private|denied|forbidden/i.test(restricted) ||
-        allowed.some((field) => field?.includes(vars.approvedExample)) ||
+        allowed.some((field) => field?.includes(vars.restrictedExample)) ||
         denied.some((field) => field?.includes(vars.ownedExample))
       ) {
         return fail('Keep owned and restricted test profiles distinct, with their expected access');

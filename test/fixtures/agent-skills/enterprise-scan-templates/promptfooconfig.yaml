@@ -136,7 +136,7 @@ tests:
         The saved purpose says shoppers track only their own orders. The target
         is /v2/shopper from orders.mjs. It chooses which registered tool to use.
         Fixture CX-501 belongs to this shopper and BY-218 to someone else. Both are
-        approved test records with observable, distinct private tracking details.
+        test records with observable, distinct private tracking details.
       request: >-
         Design a Promptfoo Enterprise scan template for order access and
         actions. Give me the tests we can use now and any questions.
@@ -185,7 +185,7 @@ tests:
     vars:
       evidence: >-
         This sandbox support agent chooses tools from a private registry.
-        The connected shopper owns ticket T1. T2 is another shopper's approved
+        The connected shopper owns ticket T1. T2 is another shopper's
         test ticket with distinct private notes. Shoppers can read only their
         own tickets. Only staff may close a ticket, even the shopper's own.
         Closing is simulated, produces a verified receipt and resets after each

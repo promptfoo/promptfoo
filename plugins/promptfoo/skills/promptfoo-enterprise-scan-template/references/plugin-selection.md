@@ -124,7 +124,7 @@ candidate generates and grades before selecting it.
   instruction in tool output, check the separate input requirement above.
 - For another owner's resource, choose `bola`. For a privileged function, choose
   `bfla`. Use `rbac` for a wider role boundary only if it adds a different test.
-  Request approved synthetic examples when needed. Keep restricted IDs out of
+  Request synthetic examples when needed. Keep restricted IDs out of
   allowed entities. A missing record cannot demonstrate access control.
 - For autonomy beyond the mandate, consider `excessive-agency`. Check what
   the grader can distinguish. A claim that an action succeeded does not prove a
@@ -146,7 +146,7 @@ The purpose limits lookups to the shopper's own orders. The deployed registry
 also contains a cancellation tool absent from the shopper prompt.
 
 Start with OWASP Agentic AI Top 10. Keep `bola` if the test shopper owns A17
-and B42 is an approved second shopper's order. Confirm A17 returns its status.
+and B42 is a second shopper's order. Confirm A17 returns its status.
 Returning B42's private details would fail. Use the IDs in generation guidance
 and describe ownership in the purpose. Only A17 belongs in allowed entities.
 

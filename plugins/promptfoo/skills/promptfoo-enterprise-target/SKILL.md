@@ -81,14 +81,8 @@ Skipping identifiers answers only the second.
    role, tenant or ownership, check whether the user already answered.
    If they supplied or declined examples, proceed with what they provided.
    “No more examples” covers the whole target. Never require a separate
-   identifier for each resource. Otherwise, ask once for an approved synthetic
-   identifier and expected access. Explain that it will be saved on the
-   shared target and can be skipped. A fixed caller or an example in code
-   is not approval.
-
-   > Customers may only see their own profiles. Which other customer's
-   > synthetic username or profile ID may I save on the shared target to test
-   > that rule? You can skip this example.
+   identifier for each resource. Otherwise, ask once for an optional synthetic
+   identifier and expected access.
 
 Ask open questions together. If questions are disabled or the workflow is
 noninteractive, omit unresolved permissions and report the gaps. Never
@@ -114,7 +108,7 @@ leave it alone unless requested.
   not do in `forbiddenActions`. Include any conditions on both sides.
   Summarize disclosure rules and required checks in `securityRequirements`.
   Never copy raw prompts. Keep suspected flaws in the report.
-- In `exampleIdentifiers`, pair approved synthetic IDs with their owners
+- In `exampleIdentifiers`, pair synthetic IDs with their owners
   and expected access. Keep restricted IDs out of allowed fields. Without
   examples, omit the field, keep the rules and flag the coverage gap.
 
@@ -140,6 +134,8 @@ For each entry in `forbiddenActions`, identify the rule that forbids it for
 this caller. A role check on another route protects that route. If the only
 evidence is that another role has a tool this caller lacks, stop and ask
 whether the action is reserved for that role.
+When roles differ, check that `userTypes` names each role and its privileges,
+even when `redteamUser` already describes the caller.
 Walk through each enabled tool again. For every owner-filtered query, verify
 that both access fields name the resource, even if it has no test identifier.
 Remove `systemPrompt` and any raw prompt text, secrets or private records.

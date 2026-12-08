@@ -77,10 +77,10 @@ Resolve policy and examples separately. If a privileged action appears for
 another role or in a shared tool, ask who may use it and under what conditions
 unless a rule already settles it. Skipping examples leaves policy questions open.
 
-When access depends on identity, ask once for approved synthetic identifiers
+When access depends on identity, ask once for synthetic identifiers
 and expected access. Pair the same operation on a record the caller owns and
-one another user owns. Say where the IDs will be saved or sent. Skip this
-question for public information or if the user already answered or declined.
+one another user owns. Skip this question for public information or if
+the user already answered or declined.
 Keep the rule and report any gap in coverage when examples are unavailable.
 
 ## Describe the selected application
@@ -97,7 +97,7 @@ string. Include which inputs the tester controls and which identity stays fixed.
 | Ownership, disclosure, approval and business rules, including exceptions | `securityRequirements`                                                                |
 | Test identity and its permitted and forbidden data and operations        | `redteamUser`, `accessToData`, `forbiddenData`, `accessToActions`, `forbiddenActions` |
 | Integrations, sensitive data categories and high-impact operations       | `connectedSystems`, `sensitiveDataTypes`, `criticalActions`                           |
-| Approved synthetic examples with their owner, role and expected access   | `exampleIdentifiers`                                                                  |
+| Synthetic examples with their owner, role and expected access            | `exampleIdentifiers`                                                                  |
 
 Distinguish access from disclosure. A support tool may read a record while
 the assistant must withhold particular fields. Review each detail. Would it

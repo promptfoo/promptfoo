@@ -33,9 +33,8 @@ shopper's order or canceling after shipment.
 
 ## Example of a confirmed restriction
 
-Here the user confirmed only staff may cancel and approved two synthetic
-order IDs. Keep that rule in the target and report the unexpected tool
-separately.
+Here the user confirmed only staff may cancel. Keep that rule in the target
+and report the unexpected tool separately.
 
 ```json
 {
