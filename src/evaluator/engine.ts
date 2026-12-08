@@ -1148,13 +1148,11 @@ async function buildRunEvalOptions({
   tests: AtomicTestCase[];
 }): Promise<RunEvalOptions[]> {
   const runEvalOptions: RunEvalOptions[] = [];
-  const configuredProviderMap = buildConfiguredProviderMap(testSuite.providers);
 
   let testIdx = 0;
   for (let index = 0; index < tests.length; index++) {
     const testCase = tests[index];
     await prepareTestCaseForEval(testSuite, testCase, index);
-    resolveRuntimeGradingProviderReferences(testCase, configuredProviderMap);
     testIdx = appendRunEvalOptionsForTestCase({
       concurrency,
       conversations,
@@ -2480,6 +2478,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       test: evalStep.test,
     });
     evalStep.test = beforeEachOut.test;
+    // Resolve graders after the hook: Python hooks get the test as JSON, which strips
+    // provider instances down to plain objects.
+    resolveRuntimeGradingProviderReferences(
+      evalStep.test,
+      buildConfiguredProviderMap(testSuite.providers),
+    );
 
     const rows = await runEvalInternal(
       {
@@ -4028,9 +4032,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
     markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
     if (cliState.resume && this.store.persisted) {
+      const providerMap = buildConfiguredProviderMap(testSuite.providers);
       for (const step of runEvalOptions) {
         if (rowsWithSelectBestAssertion.has(step.testIdx)) {
-          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(step.test));
+          // Steps resolve graders after their beforeEach hook, which completed rows skip.
+          const test = { ...step.test };
+          resolveRuntimeGradingProviderReferences(test, providerMap);
+          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(test));
         }
       }
     }
