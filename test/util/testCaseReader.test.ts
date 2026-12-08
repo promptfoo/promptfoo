@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import { fetchCsvFromGoogleSheet } from '../../src/googleSheets';
 import { fetchHuggingFaceDataset } from '../../src/integrations/huggingfaceDatasets';
 import logger from '../../src/logger';
 import { fetchCsvFromSharepoint } from '../../src/microsoftSharepoint';
@@ -21,6 +22,7 @@ import { createTempDir, mockProcessEnv, removeTempDir } from './utils';
 
 import type { ApiProvider, ScoringFunction } from '../../src/types/index';
 
+vi.mock('../../src/googleSheets', () => ({ fetchCsvFromGoogleSheet: vi.fn() }));
 vi.mock('../../src/integrations/huggingfaceDatasets', () => ({ fetchHuggingFaceDataset: vi.fn() }));
 vi.mock('../../src/microsoftSharepoint', () => ({ fetchCsvFromSharepoint: vi.fn() }));
 vi.mock('../../src/util/azureBlob', async (importOriginal) => ({
@@ -424,22 +426,22 @@ def custom(config):
 
 describe('remote tests', () => {
   const metadata = { __promptfoo: { remote: true } };
-  it.each(['sites/team', ':x:/r/sites/team'])(
-    'fetches SharePoint %s paths as remote tables even with a JSON extension',
-    async (location) => {
-      const url = `https://example.sharepoint.com/${location}/tests.json`;
-      vi.mocked(fetchCsvFromSharepoint).mockResolvedValue([{ q: 'sheet', __expected: 'ok' }]);
-      await expect(readTests(url)).resolves.toMatchObject([
-        {
-          description: 'Row #1',
-          vars: { q: 'sheet' },
-          assert: [{ type: 'equals', value: 'ok' }],
-          metadata,
-        },
-      ]);
-      expect(fetchCsvFromSharepoint).toHaveBeenCalledWith(url);
-    },
-  );
+  it.each([
+    ['https://docs.google.com/spreadsheets/d/example/edit?gid=4', fetchCsvFromGoogleSheet],
+    ['https://example.sharepoint.com/sites/team/tests.json', fetchCsvFromSharepoint],
+    ['https://example.sharepoint.com/:x:/r/sites/team/tests.json', fetchCsvFromSharepoint],
+  ])('reads %s as a remote table', async (url, fetchRows) => {
+    vi.mocked(fetchRows).mockResolvedValueOnce([{ q: 'sheet', __expected: 'ok' }]);
+    await expect(readTests(url)).resolves.toMatchObject([
+      {
+        description: 'Row #1',
+        vars: { q: 'sheet' },
+        assert: [{ type: 'equals', value: 'ok' }],
+        metadata,
+      },
+    ]);
+    expect(fetchRows).toHaveBeenCalledWith(url);
+  });
 
   it('loads Hugging Face rows with provenance through the glob loader', async () => {
     const uri = 'huggingface://datasets/example/dataset';
