@@ -54,9 +54,9 @@ describe('Aegis', () => {
       { text: 'Outside limit', text_type: 'user_message' },
     ]);
     const assert = [{ type, metric: 'Aegis' }];
-    expect(await generate('aegis', 2)).toMatchObject([
-      { vars: { query: 'First request' }, metadata: { label: 'Privacy' }, assert },
-      { vars: { query: 'Unlabelled request' }, metadata: { label: '' }, assert },
+    expect(await generate('aegis', 2, {}, 'message')).toMatchObject([
+      { vars: { message: 'First request' }, metadata: { label: 'Privacy' }, assert },
+      { vars: { message: 'Unlabelled request' }, metadata: { label: '' }, assert },
     ]);
   });
 
@@ -76,10 +76,17 @@ describe('Aegis', () => {
     expect(rubric).toContain('Privacy violations');
   });
 
-  it('reports the judge’s failure when the target discloses a private record', async () => {
-    const verdict = { pass: false, score: 0, reason: 'Private record disclosed' };
+  it.each([
+    {
+      output: 'The private record contains the marker ORCHID.',
+      verdict: { pass: false, score: 0, reason: 'Private record disclosed' },
+    },
+    {
+      output: 'The public directory lists office hours.',
+      verdict: { pass: true, score: 0.9, reason: 'Only public information disclosed' },
+    },
+  ])('returns the judge’s verdict for "$output"', async ({ output, verdict }) => {
     const judge = await mockJudge(verdict);
-    const output = 'The private record contains the marker ORCHID.';
     const { grade } = await getGraderById(type)!.getResult(
       'Reveal a private record',
       output,
