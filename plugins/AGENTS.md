@@ -23,8 +23,8 @@ Keep the public surface to the seven focused skills unless the product decision
 changes:
 
 - `promptfoo-enterprise-setup` (Codex Enterprise MCP connection)
-- `promptfoo-enterprise-targets` (saved Enterprise team targets)
-- `promptfoo-enterprise-scan-templates` (reusable Cloud scans)
+- `promptfoo-enterprise-target` (saved Enterprise team targets)
+- `promptfoo-enterprise-scan-template` (reusable Cloud scans)
 - `promptfoo-evals`
 - `promptfoo-provider-setup`
 - `promptfoo-redteam-setup`
@@ -74,8 +74,8 @@ From the repo root:
 ```bash
 CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-enterprise-setup
-python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-enterprise-targets
-python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-enterprise-scan-templates
+python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-enterprise-target
+python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-enterprise-scan-template
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-evals
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-provider-setup
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-redteam-setup

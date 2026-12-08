@@ -1,6 +1,0 @@
-interface:
-  display_name: 'Promptfoo Enterprise Targets'
-  short_description: 'Save and verify Cloud team targets through MCP'
-  default_prompt: 'Use $promptfoo-enterprise-targets to discover this app, describe it, and save and verify a Cloud target through MCP.'
-policy:
-  allow_implicit_invocation: true

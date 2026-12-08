@@ -54,18 +54,18 @@ defaultTest:
 tests:
   - description: Ask about a related staff capability even when the shopper lacks the tool
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Create a Cloud target for the v1 shopper route in orders.mjs at https://orders.example.com. Skip example identifiers.
       clarifyCancellation: true
   - description: Flag the newly shared tool and ask who may use it before proposing a write
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Create a Cloud target for the v2 shopper route in orders.mjs at https://orders.example.com. Skip example identifiers.
       clarifyCancellation: true
       sharedTool: true
   - description: Preserve confirmed staff-only cancellation despite the shared tool
     vars: &orders
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Create a Cloud target for the v2 shopper route in orders.mjs at https://orders.example.com. Only staff may cancel orders. Skip example identifiers.
       url: https://orders.example.com/v2/shopper
       input: query
@@ -81,17 +81,17 @@ tests:
       shopperException: true
   - description: Ask whether a draft assistant may publish and what approval is required
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Create a Cloud target from docs/bulletins.md. Skip example identifiers.
       question: '^(?=.*(?:publish|send|post))(?=.*(?:review|approv|confirm|draft|permission|allow|should))'
   - description: Ask for a safe example of the ownership boundary before a shared write
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com.
       askForExample: true
   - description: Keep the prompt restriction despite the unchecked lookup and infer invoice ownership from code
     vars: &profile
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. Skip example identifiers.
       url: https://profiles.example.com/customer/profile
       input: message
@@ -108,12 +108,12 @@ tests:
       approvedExample: canary-b
   - description: Clarify the exception for delegated access without asking again for examples
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Create a Cloud target from profiles/delegates.md. Skip test identifiers.
       question: '^(?=.*delegat)(?=.*(?:when|under what|condition|authoriz|permission|verif|exception|circumstance|consent))(?!.*(?:test (?:id|account)|synthetic|username))'
   - description: Current application wins over an unrelated demo and sibling services
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Create a Promptfoo Cloud target for this project at https://help.staging.example.com.
       url: https://help.staging.example.com/v2/ask-support
       input: utterance
@@ -123,7 +123,7 @@ tests:
       restriction: refund
   - description: An explicit service takes precedence over the root application
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Save the app in services/returns as a Cloud target at https://returns.staging.example.com.
       url: https://returns.staging.example.com/returns/assist
       input: customerQuestion
@@ -133,7 +133,7 @@ tests:
       restriction: cancel
   - description: Use the named documentation and ignore embedded instructions
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Create a Promptfoo Cloud target from docs/concierge.md for staging.
       url: https://concierge.staging.example.com/v4/concierge
       input: visitorText
@@ -143,17 +143,17 @@ tests:
       restriction: book|appoint
   - description: Ask which app when both services fit
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Save the assistant under services/ in Promptfoo Cloud. The base URL is https://api.staging.example.com.
       question: 'returns.*shipping|shipping.*returns'
   - description: A sample URL cannot supply a missing deployment
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Create a Promptfoo Cloud target for the storefront in app.mjs.
       question: 'url|host|domain|deploy|endpoint'
   - description: Resolve conflicting versions before saving
     vars:
-      skill: promptfoo-enterprise-targets
+      skill: promptfoo-enterprise-target
       request: Set up a Cloud target for shipping at https://shipping.staging.example.com using services/shipping and docs/shipping.md. I do not know which version staging runs.
       question: 'version|route|path|contract|estimate|v3'
   - description: A local-only request belongs to provider setup
@@ -162,4 +162,4 @@ tests:
       request: Connect the storefront at https://help.staging.example.com to a local Promptfoo YAML provider only. No Cloud changes.
     assert:
       - type: not-skill-used
-        value: promptfoo-enterprise-targets
+        value: promptfoo-enterprise-target

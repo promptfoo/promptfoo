@@ -1,5 +1,5 @@
 ---
-name: promptfoo-enterprise-targets
+name: promptfoo-enterprise-target
 description: >
   Create, find, inspect, update, and verify saved team targets in Promptfoo
   Enterprise or Promptfoo Cloud through authenticated MCP. Discover the application
@@ -7,10 +7,10 @@ description: >
   description automatically. Consult promptfoo-provider-setup as a reference
   for connection details. It handles local-only YAML requests.
   Use promptfoo-enterprise-setup for sign-in, promptfoo-redteam-setup for
-  local scans and promptfoo-enterprise-scan-templates for Cloud templates.
+  local scans and promptfoo-enterprise-scan-template for Cloud templates.
 ---
 
-# Enterprise Targets
+# Enterprise Target
 
 Save and verify the target in the user's Cloud team through Enterprise MCP.
 No local CLI or YAML is required. Create a local config only if requested.
@@ -35,12 +35,13 @@ Check write access separately from listing access. Never change permissions.
 For creation, search the team's existing targets first. Follow `list_providers`
 pages using `nextCursor` as `cursor` until the search is complete. Resolve matches
 before creating anything. Ask before turning a create into an update. For reads
-and updates, confirm the team and saved ID. For a read, return only the requested
-non-secret fields and stop.
+and updates, confirm the team and saved ID. For a standalone read, return the requested
+non-secret fields and stop. For scan setup with a match, inspect the source
+below and share findings without editing the saved target.
 
 ## 3. Discover the application
 
-For a create, read [application discovery](../promptfoo-provider-setup/references/application-discovery.md)
+Read [application discovery](../promptfoo-provider-setup/references/application-discovery.md)
 before deciding which permissions to save.
 Follow the user's repository, revision, path, docs or operation. An explicit
 service takes precedence over the root app. For “this project”, read the

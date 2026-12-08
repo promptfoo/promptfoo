@@ -26,15 +26,15 @@ const redteamSetupSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-redteam
 const redteamRunSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-redteam-run');
 const fixtureRoot = path.join(repoRoot, 'test', 'fixtures', 'agent-skills');
 const expectedSkillDirs = [
-  'promptfoo-enterprise-scan-templates',
+  'promptfoo-enterprise-scan-template',
   'promptfoo-enterprise-setup',
-  'promptfoo-enterprise-targets',
+  'promptfoo-enterprise-target',
   'promptfoo-evals',
   'promptfoo-provider-setup',
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.9.2';
+const expectedPluginVersion = '0.10.0';
 const expectedFixtureDirs = [
   'enterprise-scan-templates',
   'enterprise-targets-discovery',
@@ -1864,16 +1864,16 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       '.claude-plugin/plugin.json',
       '.codex-plugin/plugin.json',
       'assets/promptfoo-panda.svg',
-      'skills/promptfoo-enterprise-scan-templates/SKILL.md',
-      'skills/promptfoo-enterprise-scan-templates/agents/openai.yaml',
-      'skills/promptfoo-enterprise-scan-templates/references/cloud-template.md',
-      'skills/promptfoo-enterprise-scan-templates/references/plugin-selection.md',
+      'skills/promptfoo-enterprise-scan-template/SKILL.md',
+      'skills/promptfoo-enterprise-scan-template/agents/openai.yaml',
+      'skills/promptfoo-enterprise-scan-template/references/cloud-template.md',
+      'skills/promptfoo-enterprise-scan-template/references/plugin-selection.md',
       'skills/promptfoo-enterprise-setup/SKILL.md',
       'skills/promptfoo-enterprise-setup/agents/openai.yaml',
       'skills/promptfoo-enterprise-setup/references/codex-connection.md',
-      'skills/promptfoo-enterprise-targets/SKILL.md',
-      'skills/promptfoo-enterprise-targets/agents/openai.yaml',
-      'skills/promptfoo-enterprise-targets/references/saved-targets.md',
+      'skills/promptfoo-enterprise-target/SKILL.md',
+      'skills/promptfoo-enterprise-target/agents/openai.yaml',
+      'skills/promptfoo-enterprise-target/references/saved-targets.md',
       'skills/promptfoo-evals/SKILL.md',
       'skills/promptfoo-evals/agents/openai.yaml',
       'skills/promptfoo-evals/references/eval-patterns.md',
@@ -1919,8 +1919,8 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         expect(fs.statSync(resolvedReference).isFile(), skill).toBe(true);
         if (
           [
-            'promptfoo-enterprise-scan-templates',
-            'promptfoo-enterprise-targets',
+            'promptfoo-enterprise-scan-template',
+            'promptfoo-enterprise-target',
             'promptfoo-provider-setup',
             'promptfoo-redteam-setup',
           ].includes(skill)
@@ -1930,21 +1930,18 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
             path.join(path.dirname(sharedReference), 'application-discovery.md'),
           );
         }
-        if (
-          skill === 'promptfoo-redteam-setup' ||
-          skill === 'promptfoo-enterprise-scan-templates'
-        ) {
+        if (skill === 'promptfoo-redteam-setup' || skill === 'promptfoo-enterprise-scan-template') {
           const linkedFiles = [...body.matchAll(/\]\((\.\.\/[^)#]+\.md)(?:#[^)]+)?\)/g)].map(
             ([, file]) => path.resolve(skillRoot, file),
           );
-          const enterpriseRoot = path.join(copiedSkills, 'promptfoo-enterprise-targets');
+          const enterpriseRoot = path.join(copiedSkills, 'promptfoo-enterprise-target');
           expect(linkedFiles).toContain(path.join(enterpriseRoot, 'SKILL.md'));
           if (skill === 'promptfoo-redteam-setup') {
             expect(linkedFiles).toContain(
               path.join(enterpriseRoot, 'references', 'saved-targets.md'),
             );
             expect(linkedFiles).toContain(
-              path.join(copiedSkills, 'promptfoo-enterprise-scan-templates', 'SKILL.md'),
+              path.join(copiedSkills, 'promptfoo-enterprise-scan-template', 'SKILL.md'),
             );
           }
           for (const file of linkedFiles) {
@@ -2074,7 +2071,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const reference = readText(
       path.join(
         pluginRoot,
-        'skills/promptfoo-enterprise-scan-templates/references/plugin-selection.md',
+        'skills/promptfoo-enterprise-scan-template/references/plugin-selection.md',
       ),
     );
     const lists = [...reference.matchAll(/^## `([\w-]+)`\s+```text\n([^`]+)```/gm)];
@@ -2100,13 +2097,9 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
 
   it.each([
     {
-      skill: 'promptfoo-enterprise-scan-templates',
+      skill: 'promptfoo-enterprise-scan-template',
       scope: /reusable Promptfoo Enterprise or Cloud scan templates/,
-      handoffs: [
-        'promptfoo-enterprise-targets',
-        'promptfoo-redteam-setup',
-        'promptfoo-redteam-run',
-      ],
+      handoffs: ['promptfoo-enterprise-target', 'promptfoo-redteam-setup', 'promptfoo-redteam-run'],
       workflow: [
         /Foundation .*foundation.*RAG .*rag.*OWASP Agentic AI Top 10 .*owasp-agentic/s,
         /15 test cases per plugin/,
@@ -2126,7 +2119,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       ],
     },
     {
-      skill: 'promptfoo-enterprise-targets',
+      skill: 'promptfoo-enterprise-target',
       scope: /saved team targets.*Enterprise.*MCP/s,
       handoffs: [
         'promptfoo-enterprise-setup',
@@ -2154,8 +2147,8 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       skill: 'promptfoo-redteam-setup',
       scope: /purpose, trust boundaries/,
       handoffs: [
-        'promptfoo-enterprise-scan-templates',
-        'promptfoo-enterprise-targets',
+        'promptfoo-enterprise-scan-template',
+        'promptfoo-enterprise-target',
         'promptfoo-provider-setup',
         'promptfoo-redteam-run',
       ],
@@ -2188,7 +2181,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
 
   it('shows a scoped MCP create with application context alongside HTTP options', () => {
     const reference = readText(
-      path.join(pluginRoot, 'skills/promptfoo-enterprise-targets/references/saved-targets.md'),
+      path.join(pluginRoot, 'skills/promptfoo-enterprise-target/references/saved-targets.md'),
     );
     const example = reference.match(/```json\n([\s\S]*?)\n```/)?.[1];
     expect(example).toBeDefined();

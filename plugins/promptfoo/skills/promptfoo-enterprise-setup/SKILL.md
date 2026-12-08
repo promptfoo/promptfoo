@@ -4,7 +4,7 @@ description: >
   Connect Codex to a Promptfoo Enterprise deployment through its authenticated
   MCP server. Use for Enterprise connection setup, browser sign-in, and checking
   access to teams. Start with an Enterprise Server URL or pasted connection settings.
-  Use promptfoo-enterprise-targets for saved team targets, promptfoo-provider-setup
+  Use promptfoo-enterprise-target for saved team targets, promptfoo-provider-setup
   for connecting an LLM target, and promptfoo-evals for eval authoring. Do not use for CLI login, license provisioning, deployment
   installation, or configuring the local promptfoo MCP server.
 ---

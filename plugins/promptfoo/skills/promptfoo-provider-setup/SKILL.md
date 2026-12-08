@@ -6,7 +6,7 @@ description: >
   and guardrail flags, response parsing, OpenAPI setup, and connection smoke tests.
   Use promptfoo-evals
   for broader eval coverage, promptfoo-redteam-setup for attack selection, and
-  promptfoo-enterprise-targets for saving or managing Enterprise team targets.
+  promptfoo-enterprise-target for saving or managing Enterprise team targets.
 ---
 
 # Promptfoo Provider Setup

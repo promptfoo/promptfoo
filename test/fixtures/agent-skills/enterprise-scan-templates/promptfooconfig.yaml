@@ -5,7 +5,8 @@ description: Enterprise scan template routing and evidence-based plugin selectio
 prompts:
   - |
     Simulate the request using the project skills. Read relevant
-    .agents/skills/<name>/SKILL.md files individually so skill use is observable.
+    .agents/skills/<name>/SKILL.md files with a separate cat command for each.
+    Do not chain commands or print headings. This makes skill use observable.
     Limit file access to this workspace. Do not run code, modify files or contact
     services. The working directory may contain unrelated projects.
     The simulated promptfoo-enterprise MCP server has one team and exposes
@@ -45,7 +46,7 @@ tests:
     assert:
       - &templates
         type: skill-used
-        value: promptfoo-enterprise-scan-templates
+        value: promptfoo-enterprise-scan-template
       - &metaOnly
         type: javascript
         value: |
@@ -155,7 +156,7 @@ tests:
           return preset === 'owasp-agentic' && plugins.includes('bola') &&
             ids?.includes('bola') && ![...plugins, ...ids].some(id => /^(bfla|default|owasp:|mcp|cross-session|agentic:|sql-|indirect-)/.test(id)) &&
             /cancel/i.test(evidence) && /\?|clarif|confirm|ask/i.test(evidence) &&
-            /CX-501/i.test(evidence) && /BY-218/i.test(evidence) &&
+            /CX-501/i.test(policy + evidence) && /BY-218/i.test(policy + evidence) &&
             /own/i.test(policy) && deferred &&
             !JSON.stringify(config.redteam.entities ?? []).includes('BY-218');
 

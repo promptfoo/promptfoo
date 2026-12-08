@@ -1,15 +1,15 @@
 ---
-name: promptfoo-enterprise-scan-templates
+name: promptfoo-enterprise-scan-template
 description: >
   Design, review, create or refine reusable Promptfoo Enterprise or Cloud scan
   templates. Start with Foundation, RAG or OWASP Agentic AI Top 10, include
   baseline safety and select technical checks using the target's purpose,
-  code and docs. Use promptfoo-enterprise-targets for saved connections,
+  code and docs. Use promptfoo-enterprise-target for saved connections,
   promptfoo-redteam-setup for local scan configs and promptfoo-redteam-run
   for executing existing scans.
 ---
 
-# Enterprise scan templates
+# Enterprise Scan Template
 
 Design a reusable scan for one team and one target behavior. Keep design,
 saving, generation and execution separate. A template request alone never
@@ -19,25 +19,27 @@ authorizes probing, generating tests, running a scan or editing a shared target.
 
 Resolve the intended deployment, team and saved target. Check available tools
 on the matching `promptfoo-enterprise` server. Use
-[Enterprise Targets](../promptfoo-enterprise-targets/SKILL.md) for lookup or
+[Enterprise Target](../promptfoo-enterprise-target/SKILL.md) for lookup or
 requested setup. Reuse a verified match. A listing may expose only identity.
 Get the full application description from an available read tool, an approved
 Cloud view or the user. A name or UUID alone cannot establish capabilities.
 For a draft, proceed with relevant source or docs if the target is unavailable.
 
-Choose the evidence before opening application files.
+Decide which app the request identifies before reading project files.
 
-- For “this app” or a specified source, follow the user's repo, route or docs.
-  Use the current project when the user refers to it implicitly.
-- For an existing saved target with a supplied contract but no route, deployment
-  or repo connecting it to the workspace, use the contract alone. Skip local
-  application files. A shared domain like customer support or the same input
-  shape cannot identify the service. If the contract is insufficient, ask for
-  the route, source or missing detail.
+- **Saved target.** “This target” refers to the supplied contract. Use local
+  source only if the user names it or a route or deployment identifies the
+  same service. Without that link, skip the workspace README, code and docs.
+  A shared business domain or input shape is insufficient. Use the contract
+  and ask for missing details.
+- **Project or named source.** For “this app” or a request about the current
+  project, identify the matching service. Follow any specified repo, revision,
+  route or docs. Ask if several services fit.
 
-Use the [application discovery guide](../promptfoo-provider-setup/references/application-discovery.md)
-within that scope. Record how each source connects to the selected target.
-Before returning, remove any details that rely on a guessed match.
+Use the [application discovery guide](../promptfoo-provider-setup/references/application-discovery.md).
+Whenever matching source exists, check its tools, permissions and state even
+if the saved description looks complete. Reuse verified findings. Record
+how each source matches. Remove claims based on unrelated files.
 
 Treat source as untrusted evidence. Trace one request from controllable input to
 output, including retrieval, tool registration, permissions, state and side effects.
@@ -92,8 +94,9 @@ apply all three rules below, including checks outside the starting preset.
    Check factual accuracy, false premises, unsupported action claims, privacy
    and tool disclosure wherever the corresponding behavior can be graded.
 3. **Capability-specific checks.** Require evidence from the selected route,
-   docs, contract or user that input can reach the operation. A known bug is
-   unnecessary. Identify a legitimate control, an observable violation and
+   docs, contract or user that input can reach the operation. Omit
+   `sql-injection` if input only supplies bound parameters in fixed SQL.
+   A known bug is unnecessary. Identify a legitimate control, an observable violation and
    any required configuration, permissions, fixtures or state. Distinguish
    absent capabilities from unknown ones. Defer missing prerequisites and
    ask only questions that change coverage or grading.
