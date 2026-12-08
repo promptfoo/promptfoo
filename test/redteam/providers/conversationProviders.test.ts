@@ -17,6 +17,7 @@ import {
   createPredispatchAbortTarget,
   createSelectedToolErrorTarget,
 } from '../../util/selectedToolErrorTarget';
+import { mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
 import {
   failure,
   neutral,
@@ -30,6 +31,7 @@ import { enableUnblocking } from './taskApi';
 import type { ProviderResponse } from '../../../src/types';
 
 async function serve<Body>(path: string, replies: unknown[]) {
+  onTestFinished(mockProcessEnv({}, { clearPrefixes: PROXY_ENV_KEYS }));
   const requests: Body[] = [];
   const app = express().use(express.json());
   app.post(path, (req, res) => {

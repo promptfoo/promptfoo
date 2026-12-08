@@ -255,7 +255,8 @@ it('offers storage setup after clearing filters from an empty disabled library',
   await act(async () => images.resolve(disabled()));
   expect(screen.getByText('No media found')).toBeInTheDocument();
   await user.click(button('Clear Filters'));
-  await screen.findByText('Blob storage is not enabled');
+  await screen.findByRole('heading', { name: 'Media unavailable' });
+  expect(screen.getByText('PROMPTFOO_ENABLE_BLOB_STORAGE')).toBeVisible();
   expect(params()).toEqual({});
   const link = screen.getByRole('link', { name: /Learn more about blob storage/ });
   expect(link).toHaveAttribute('target', '_blank');
@@ -370,8 +371,11 @@ it('downloads a file from its bookmark or card and an image from its own downloa
   const pdf = { pathname: '/preview/api/blobs/report', download: 'report.pdf' };
   await user.keyboard('{Control>}d{/Control}');
   expect(download).not.toHaveBeenCalled();
-  await user.keyboard('D');
-  expect(download.mock.contexts).toMatchObject([pdf]);
+  for (const key of ['d', 'D']) {
+    await user.keyboard(key);
+    expect(download.mock.contexts).toMatchObject([pdf]);
+    download.mockClear();
+  }
   await user.keyboard('{Escape}');
   expect(within(screen.getAllByRole('listitem')[0]).getByText('2 KB')).toBeVisible();
   await user.click(button('File: report'));
@@ -379,7 +383,6 @@ it('downloads a file from its bookmark or card and an image from its own downloa
   await user.click(image.getByRole('button', { name: 'Download' }));
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(download.mock.contexts).toMatchObject([
-    pdf,
     pdf,
     { pathname: '/preview/api/blobs/0123456789abcdef', download: '0123456789ab.png' },
   ]);

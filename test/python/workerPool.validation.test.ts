@@ -62,20 +62,16 @@ class Child extends EventEmitter {
         this.shutdown();
         return;
       }
-      if (!command.startsWith('CALL|')) {
+      if (!command.startsWith('CALL_FILE|')) {
         throw new Error('Unexpected child command');
       }
-      const [, method, request, response] = command.split('|');
-      const [value] = JSON.parse(fs.readFileSync(request, 'utf8'));
+      const id = command.slice('CALL_FILE|'.length);
+      const request = Buffer.from(id, 'base64').toString('utf8');
+      const { functionName, args } = JSON.parse(fs.readFileSync(request, 'utf8'));
+      const result = functionName === 'generate' ? { output: args[0] } : args[0];
       const reply = (ending = os.EOL) => {
-        fs.writeFileSync(
-          response,
-          JSON.stringify({
-            type: 'result',
-            data: method === 'generate' ? { output: value } : value,
-          }),
-        );
-        this.stdout.write(`DONE|${response}${ending}`);
+        fs.writeFileSync(request, JSON.stringify({ type: 'result', data: result }));
+        this.stdout.write(`DONE|${id}${ending}`);
       };
       this.received.resolve({ request, reply });
       if (this.autoReply) {
@@ -496,16 +492,11 @@ function pausePreparation(stage: 'directory' | 'response file') {
       return dir;
     });
   } else {
-    const write = vi
-      .spyOn(files, 'writeSecureTempFile')
-      .mockImplementation(async (dir, name, contents) => {
-        const file = await writeSecureTempFile(dir, name, contents);
-        if (contents === '') {
-          write.mockRestore();
-          await pause.hold(dir);
-        }
-        return file;
-      });
+    vi.spyOn(files, 'writeSecureTempFile').mockImplementationOnce(async (dir, name, contents) => {
+      const file = await writeSecureTempFile(dir, name, contents);
+      await pause.hold(dir);
+      return file;
+    });
   }
   return pause;
 }
