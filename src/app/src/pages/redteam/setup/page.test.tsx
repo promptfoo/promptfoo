@@ -1,4 +1,6 @@
 import { useRedteamJobStore } from '@app/stores/redteamJobStore';
+import { deferred } from '@app/tests/apiMocks';
+import { formatDataGridDate } from '@app/utils/date';
 import { act, screen, waitFor } from '@testing-library/react';
 import * as yaml from 'js-yaml';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -37,7 +39,7 @@ const posts = (path: string) =>
     .mocked(fetch)
     .mock.calls.filter(([url, options]) => String(url).endsWith(path) && options?.method === 'POST')
     .map(([, options]) => JSON.parse(String(options?.body)));
-let save: () => Response;
+let save: () => Response | Promise<Response>;
 
 beforeEach(() => {
   resetWizard();
@@ -64,17 +66,18 @@ beforeEach(() => {
   });
 });
 
-async function upload(target: unknown, redteam: Record<string, unknown> = {}, text?: string) {
-  const { user } = wizard();
+function upload(target: unknown, redteam: Record<string, unknown> = {}, user = wizard().user) {
+  const content = yaml.dump({
+    description: 'Uploaded config',
+    targets: [target],
+    prompts: ['{{prompt}}'],
+    redteam: { plugins: ['shell-injection'], strategies: ['basic'], ...redteam },
+  });
+  return uploadYaml(content, user);
+}
+
+async function uploadYaml(content: string, user = wizard().user) {
   await user.click(button(/Load Config/i));
-  const content =
-    text ??
-    yaml.dump({
-      description: 'Uploaded config',
-      targets: [target],
-      prompts: ['{{prompt}}'],
-      redteam: { plugins: ['shell-injection'], strategies: ['basic'], ...redteam },
-    });
   const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
   await user.upload(input, new File([content], 'config.yaml', { type: 'text/yaml' }));
   await screen.findByText('Configuration loaded successfully');
@@ -99,7 +102,7 @@ it.each(['network', 'server', 'success'])(
     await user.click(button('Config'));
     await user.click(screen.getByRole('menuitem', { name: 'Save Config' }));
     await replace(screen.getByLabelText('Configuration Name'), 'Private');
-    expect(screen.getAllByText(/Unsaved changes/).length).toBeGreaterThan(0);
+    expect(unsaved()).toBe(true);
     if (outcome === 'network') {
       save = () => {
         throw new Error('Save failed');
@@ -120,7 +123,131 @@ it.each(['network', 'server', 'success'])(
       }),
     ]);
     expect(config().target).toEqual(target);
-    expect(screen.queryAllByText(/Unsaved changes/).length > 0).toBe(outcome !== 'success');
+    expect(unsaved()).toBe(outcome !== 'success');
+  },
+);
+
+async function namedWizard() {
+  const { user, replace } = wizard('config');
+  act(() => settings().updateConfig('target', explicit(true, false)));
+  await user.click(button('Save Config'));
+  const rename = (name: string) => replace(screen.getByLabelText('Configuration Name'), name);
+  await rename('Private');
+  return { user, rename };
+}
+
+const unsaved = () => screen.queryAllByText(/Unsaved changes/).length > 0;
+
+function holdResponse() {
+  const { promise: response, resolve: finish } = deferred<Response>();
+  return { response, finish: (body: object) => act(async () => finish(Response.json(body))) };
+}
+
+function holdSave() {
+  const pending = holdResponse();
+  save = () => pending.response;
+  return (createdAt: string) => pending.finish({ createdAt });
+}
+
+it('tracks edits against the submitted draft while browsing configs and waiting for a save', async () => {
+  const { user } = await namedWizard();
+  const original = structuredClone(config());
+  await user.click(button('Save'));
+  expect(posts('/configs')).toEqual([{ type: 'redteam', name: 'Private', config: original }]);
+
+  const edit = (prompts: string[]) => act(() => settings().updateConfig('prompts', prompts));
+  edit(['First edit']);
+  await user.click(button('Load Config'));
+  await user.click(button('Cancel'));
+  expect(unsaved()).toBe(true);
+  edit(original.prompts);
+  expect(unsaved()).toBe(false);
+
+  edit(['First edit']);
+  const finish = holdSave();
+  const saveNow = () => user.click(screen.getAllByRole('button', { name: 'Save now' })[0]);
+  await saveNow();
+  edit(['Second edit']);
+  await finish('2026-09-12');
+  expect(unsaved()).toBe(true);
+
+  save = () => Response.json({ createdAt: '2026-09-13' });
+  await saveNow();
+  expect(
+    posts('/configs')
+      .slice(1)
+      .map((post) => post.config.prompts),
+  ).toEqual([['First edit'], ['Second edit']]);
+  expect(unsaved()).toBe(false);
+});
+
+async function wizardInModelMode() {
+  const { user } = wizard();
+  await user.click(screen.getByRole('tab', { name: 'Application Details' }));
+  await user.click(button(/testing a model/));
+  return user;
+}
+
+it('discards a cancelled selection and opens the next as a clean, named draft on the active step', async () => {
+  const user = await wizardInModelMode();
+  const row = { id: 'archive', name: 'Archived', updatedAt: '2026-09-13' };
+  const stored = {
+    ...config(),
+    target: { id: 'http', label: 'Legacy service' },
+    applicationDefinition: { purpose: 'Handle returns' },
+  };
+  const pending = holdResponse();
+  let response = pending.response;
+  const fetchApi = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith('/configs?type=redteam')) {
+      return Response.json({ configs: [row] });
+    }
+    if (String(url).endsWith('/configs/redteam/archive')) {
+      return response;
+    }
+    return fetchApi(url, options);
+  });
+  await user.click(button('Load Config'));
+  await user.click(button(/Archived/));
+  await user.click(button('Cancel'));
+  act(() => settings().updateConfig('description', 'Edited after cancel'));
+  await pending.finish({ ...row, config: stored });
+  expect(config().description).toBe('Edited after cancel');
+
+  response = Promise.resolve(Response.json({ ...row, config: stored }));
+  await user.click(button('Load Config'));
+  await user.click(button(/Archived/));
+  const purpose = screen.getByDisplayValue('Handle returns');
+  expect(screen.getAllByText('Config: Archived').length).toBeGreaterThan(0);
+  expect(screen.getAllByText(formatDataGridDate(row.updatedAt)).length).toBeGreaterThan(0);
+  expect(unsaved()).toBe(false);
+  await user.type(purpose, ' in Oslo');
+  expect(unsaved()).toBe(true);
+});
+
+it.each(['success', 'failure'])(
+  'keeps the latest successful name and date when the second save finishes first with %s',
+  async (outcome) => {
+    const { user, rename } = await namedWizard();
+    const finish = holdSave();
+    await user.click(button('Save'));
+    await rename('Renamed');
+    save = () =>
+      outcome === 'success'
+        ? Response.json({ createdAt: '2026-09-13' })
+        : Response.json({}, { status: 500 });
+    await user.click(button('Save'));
+    await finish('2026-09-11');
+    expect(posts('/configs').map((post) => post.name)).toEqual(['Private', 'Renamed']);
+    expect(screen.getAllByText('Config: Renamed').length).toBeGreaterThan(0);
+    if (outcome === 'failure') {
+      expect(unsaved()).toBe(true);
+      await rename('Private');
+    }
+    expect(unsaved()).toBe(false);
+    const date = outcome === 'success' ? '2026-09-13' : '2026-09-11';
+    expect(screen.getAllByText(formatDataGridDate(date)).length).toBeGreaterThan(0);
   },
 );
 
@@ -165,9 +292,7 @@ it.each([
 ] as const)(
   'blocks config %s (stateful %s) from saving and running',
   async (raw, stateful, draft) => {
-    const user = await upload(
-      null,
-      {},
+    const user = await uploadYaml(
       `targets:\n  - id: openinterpreter\n    label: Agent\n    config: ${raw}\nredteam:\n  plugins: [default]\n  strategies:\n    - id: jailbreak\n      config: {stateful: ${stateful}}`,
     );
     expect(validation().targetConfigError).toBe('Configuration must be a JSON object');
@@ -298,13 +423,13 @@ const exportedPurpose = [
   'Connected Systems the LLM Agent Has Access To:\n```\nEHR system\n```',
 ].join('\n\n');
 
-it('hydrates legacy application fields from YAML and sends the edited purpose when running', async () => {
+it('shows the imported application details on the active step and runs with the edited purpose', async () => {
   const user = await upload(
     { id: 'openai:gpt-5', label: 'Service', config: {} },
     { purpose: exportedPurpose },
+    await wizardInModelMode(),
   );
   expect(config().applicationDefinition).toEqual(definition);
-  await user.click(screen.getByRole('tab', { name: 'Application Details' }));
   const field = screen.getByPlaceholderText(/Assist healthcare/);
   expect(field).toHaveValue(definition.purpose);
   await user.clear(field);
