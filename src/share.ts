@@ -17,6 +17,7 @@ import {
   sanitizeResultForJsonlArtifact,
 } from './models/evalResult';
 import {
+  ConfigPermissionError,
   checkCloudPermissions,
   getOrgContext,
   makeRequest as makeCloudRequest,
@@ -52,6 +53,13 @@ export class ShareUploadError extends Error {
     super(message);
     this.name = 'ShareUploadError';
   }
+}
+
+export function getShareErrorStatus(error: unknown): number | undefined {
+  if (error instanceof ShareUploadError) {
+    return error.status;
+  }
+  return error instanceof ConfigPermissionError ? 403 : undefined;
 }
 
 /** Error types that indicate chunk size issues */

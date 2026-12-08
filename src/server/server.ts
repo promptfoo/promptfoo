@@ -25,14 +25,13 @@ import { getRemoteHealthUrl } from '../redteam/remoteGeneration';
 import {
   createShareableUrl,
   determineShareDomain,
-  ShareUploadError,
+  getShareErrorStatus,
   stripAuthFromUrl,
 } from '../share';
 import telemetry from '../telemetry';
 import { synthesizeFromTestSuite } from '../testCase/synthesis';
 import { ServerSchemas } from '../types/api/server';
 import { checkRemoteHealth } from '../util/apiHealth';
-import { ConfigPermissionError } from '../util/cloud';
 import {
   getPromptsForTestCasesHash,
   getStandaloneEvals,
@@ -315,12 +314,12 @@ export function createApp() {
       logger.debug('Generated share URL for eval', { id, url: stripAuthFromUrl(url) });
       res.json(ServerSchemas.Share.Response.parse({ url }));
     } catch (error) {
-      const uploadStatus = error instanceof ShareUploadError ? error.status : undefined;
+      const uploadStatus = getShareErrorStatus(error);
       if (uploadStatus === 401) {
         // `promptfoo auth login` only fixes Cloud credentials, not a self-hosted share server's.
         const hint = cloudConfig.isEnabled() ? ' Run `promptfoo auth login` and retry.' : '';
         sendError(res, 401, `The share server rejected your credentials.${hint}`, error);
-      } else if (uploadStatus === 403 || error instanceof ConfigPermissionError) {
+      } else if (uploadStatus === 403) {
         sendError(res, 403, 'You do not have permission to share this eval', error);
       } else {
         sendError(res, 500, 'Failed to generate share URL', error);
