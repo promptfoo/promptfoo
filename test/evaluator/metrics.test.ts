@@ -8,7 +8,7 @@ import { evaluate } from '../../src/evaluator';
 import * as evaluatorHelpers from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import EvalResult from '../../src/models/evalResult';
+import { EvalEvaluationStore } from '../../src/node/evaluationStore';
 import { ResultFailureReason, type TestSuite } from '../../src/types/index';
 import { createMockProvider } from '../factories/provider';
 import { createDeferred } from '../util/utils';
@@ -301,9 +301,8 @@ describe('evaluator metrics and scoring', () => {
   it.each(['select-best', 'max-score'] as const)(
     'keeps %s candidates in column order after an interrupted comparison',
     async (type) => {
-      const providers = ['A', 'B', 'C'].map((id) =>
-        createMockProvider({ id, response: { output: id } }),
-      );
+      const ids = ['A', 'B', 'C'];
+      const providers = ids.map((id) => createMockProvider({ id, response: { output: id } }));
       const judge = createMockProvider({ response: { output: '0' } });
       const compare =
         type === 'select-best' ? { type, provider: judge, value: 'Pick the first tie' } : { type };
@@ -315,21 +314,15 @@ describe('evaluator metrics and scoring', () => {
       const record = await Eval.create({}, suite.prompts);
       const run = () => evaluate(suite, record, { maxConcurrency: 1 });
 
-      // A has won and B has lost when the save of C's comparison fails.
-      const save = EvalResult.prototype.save;
-      const writes = vi.spyOn(EvalResult.prototype, 'save').mockImplementation(function (
-        this: EvalResult,
-      ) {
-        if (
-          this.promptIdx === 2 &&
-          this.gradingResult?.componentResults?.some((c) => c.assertion?.type === type)
-        ) {
-          throw new Error('write interrupted');
-        }
-        return save.call(this);
-      });
+      // Persist A's win and B's loss, then interrupt C's verdict.
+      const { saveResult } = EvalEvaluationStore.prototype;
+      const writes = vi
+        .spyOn(EvalEvaluationStore.prototype, 'saveResult')
+        .mockImplementationOnce(saveResult)
+        .mockImplementationOnce(saveResult)
+        .mockRejectedValueOnce(new Error('write interrupted'));
       await expect(run()).rejects.toThrow('write interrupted');
-      writes.mockRestore();
+      expect(writes.mock.calls.map(([row]) => row.provider.id)).toEqual(ids);
 
       cliState.resume = true;
       await run();
@@ -340,7 +333,7 @@ describe('evaluator metrics and scoring', () => {
       if (type === 'select-best') {
         expect(judge.callApi).toHaveBeenCalledTimes(2);
         for (const [, context] of judge.callApi.mock.calls) {
-          expect(context?.vars.outputs).toEqual(['A', 'B', 'C']);
+          expect(context?.vars.outputs).toEqual(ids);
           expect(context?.originalProvider).toBe(providers[0]);
         }
       }

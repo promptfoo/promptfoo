@@ -3470,16 +3470,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       );
     }
     // Include unsaved rows so they can still win and receive final grades.
-    let failed = this.store.resultPersistenceFailed
-      ? await this.store.readFailedResultsByTestIdx(testIdx)
-      : [];
-    if (failed.length > 0) {
+    let unsaved: TResult[] = [];
+    if (this.store.resultPersistenceFailed) {
+      const failed = await this.store.readFailedResultsByTestIdx(testIdx);
       const seen = new Set(base.map(getResultIndexKey));
-      failed = failed.filter((r) => !seen.has(getResultIndexKey(r)));
+      unsaved = failed.filter((r) => !seen.has(getResultIndexKey(r)));
     }
-    // Partially saved verdicts can change database row order on resume.
-    // Keep the grader's target, candidate indices and tie breaks in column order.
-    return [...base, ...failed].sort((a, b) => a.promptIdx - b.promptIdx);
+    // Partial saves can reorder rows. Use column order for grader inputs and tie breaks.
+    return base.concat(unsaved).sort((a, b) => a.promptIdx - b.promptIdx);
   }
 
   private getComparisonCallApiContext(
