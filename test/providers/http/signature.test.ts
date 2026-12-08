@@ -94,7 +94,10 @@ it('retries after replacing an unusable signing key in the provider base directo
     signatureDataTemplate: 'custom\\n{{signatureTimestamp}}',
   });
   await cliState.withBasePath(dir, async () => {
-    await expect(call(client, 'first')).rejects.toThrow('Failed to generate signature');
+    await expect(call(client, 'first')).rejects.toMatchObject({
+      message: expect.stringContaining('Failed to generate signature'),
+      cause: { code: expect.stringMatching(/^ERR_OSSL_/) },
+    });
     expect(fetch).not.toHaveBeenCalled();
     writeFileSync(keyPath, identity.key);
     await call(client, 'retry');
