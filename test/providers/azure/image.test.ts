@@ -1,5 +1,6 @@
-import { aroundEach, describe, expect, it } from 'vitest';
+import { aroundEach, describe, expect, it, onTestFinished } from 'vitest';
 import { AzureImageProvider } from '../../../src/providers/azure/image';
+import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache } from '../openai/shared';
 
@@ -125,12 +126,14 @@ describe('Azure MAI images', () => {
     expect((await provider().callApi('cube')).error).toContain('bad_size invalid width');
   });
 
-  it('retains status and response details on an unstructured HTTP error', async () => {
-    http.mockResolvedValueOnce(
-      Response.json('upstream refused', { status: 400, statusText: 'Bad Request' }),
-    );
+  it.each([
+    [400, 'Bad Request'],
+    [502, 'Bad Gateway'],
+  ] as const)('retains status and response details on HTTP %i', async (status, statusText) => {
+    onTestFinished(mockProcessEnv({ PROMPTFOO_RETRY_5XX: 'false' }));
+    http.mockResolvedValueOnce(Response.json('upstream refused', { status, statusText }));
     const { error } = await provider().callApi('cube');
-    expect(error).toContain('400 Bad Request');
+    expect(error).toContain(`${status} ${statusText}`);
     expect(error).toContain('upstream refused');
   });
 });
