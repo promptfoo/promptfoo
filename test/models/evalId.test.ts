@@ -110,11 +110,13 @@ it('links a copy to the original prompt, dataset and tag after a generated ID co
   vi.useFakeTimers({ toFake: ['Date'], now: first });
   const prompt = createCompletedPrompt();
   const config = { ...originalConfig, tags: { suite: 'sample' } };
-  const original = await Eval.create(config, [prompt]);
+  const durations = { durationMs: 30, generationDurationMs: 10, evaluationDurationMs: 20 };
+  const original = await Eval.create(config, [prompt], durations);
   await original.addPrompts([prompt]);
   const copy = await original.copy('copied');
   expect(copy.id).not.toBe(original.id);
   expect(copy.config.description).toBe('copied');
+  expect((await copy.toEvaluateSummary()).stats).toMatchObject(durations);
   const tagged = await getStandaloneEvals({ tag: { key: 'suite', value: 'sample' } });
   expect(tagged).toHaveLength(2);
   for (const evalId of [original.id, copy.id]) {
@@ -123,6 +125,20 @@ it('links a copy to the original prompt, dataset and tag after a generated ID co
       datasetId: ids.sha256(JSON.stringify(config.tests)),
     });
   }
+});
+
+it('keeps an exported legacy summary intact after copying and deleting its source', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: first });
+  const sourceId = await writeResultsToDatabase(createEvaluateSummaryV2(), originalConfig, first);
+  const source = (await Eval.findById(sourceId))!;
+  const original = await source.toResultsFile();
+  const copy = await source.copy(originalConfig.description);
+  expect(copy.id).not.toBe(sourceId);
+  await source.delete();
+  expect(await Eval.findById(sourceId)).toBeUndefined();
+  const saved = (await Eval.findById(copy.id))!;
+  expect(await saved.toResultsFile()).toEqual(original);
+  expect(await saved.getResultsCount()).toBe(1);
 });
 
 it('rejects a duplicate caller-supplied ID without renaming either record', async () => {
