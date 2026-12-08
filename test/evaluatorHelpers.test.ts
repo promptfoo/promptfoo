@@ -114,16 +114,20 @@ describe('rendering', () => {
     },
   );
 
-  it('passes resolved file variables and the provider to bare string and array prompt functions', async () => {
+  it('resolves file variables for prompt functions while keeping skipped references literal', async () => {
     await writeFile(path.join(dir, 'name.txt'), 'reader');
+    const ref = 'file://name.txt';
     const invoke = (fn: Prompt['function']) =>
       renderPrompt(
         { ...toPrompt('source'), function: fn },
-        { name: 'file://name.txt' },
+        { name: ref, input: ref },
         undefined,
         provider,
+        ['input'],
       );
-    expect(await invoke(async (ctx) => ctx.provider?.id() + ' {{name}}')).toBe('local reader');
+    expect(await invoke(async (ctx) => ctx.provider?.id() + ' {{name}} {{input}}')).toBe(
+      'local reader file://name.txt',
+    );
     const messages = await invoke(async (ctx) => [{ role: 'user', content: ctx.vars.name }]);
     expect(JSON.parse(messages)).toEqual([{ role: 'user', content: 'reader' }]);
   });
@@ -444,6 +448,14 @@ describe('extension hooks', () => {
     expect(test.vars?.value).toBe('start legacy legacy legacy beforeEach legacy');
   });
 
+  it('lets a JavaScript hook call the live test provider', async () => {
+    const { test } = await runExtensionHook([named('readProvider')], 'beforeEach', {
+      test: { provider },
+    });
+    expect(test.vars?.id).toBe('local');
+    expect(test.provider).toBe(provider);
+  });
+
   it('updates supported beforeAll fields and retains the original providers', async () => {
     const result = await runExtensionHook(
       ['({suite:{providers:[],ignored:42,tests:[{description:"added"}]}})'],
@@ -464,15 +476,27 @@ describe('extension hooks', () => {
       metadata: { source: 'evaluator' },
     });
     const { result: final } = await runExtensionHook(
-      [named('afterEach'), named('finalize'), 'void 0'],
+      [
+        named('afterEach'),
+        named('finalize'),
+        '({ result: { namedScores: { turns: 4 } } })',
+        '({ result: { metadata: { tool_calls: 5 } } })',
+        'void 0',
+      ],
       'afterEach',
       { test: {}, result },
     );
-    expect(final.namedScores).toEqual({ existing: 0.5, cost: 3, added: 0 });
+    expect(final.namedScores).toEqual({ existing: 0.5, cost: 3, added: 0, turns: 4 });
     expect(final).toMatchObject({
       success: true,
       score: 0.8,
-      metadata: { source: 'evaluator', trace: 'first final', owner: 'alice', verdict: true },
+      metadata: {
+        source: 'evaluator',
+        trace: 'first final',
+        owner: 'alice',
+        verdict: true,
+        tool_calls: 5,
+      },
       response: {
         output: 'original',
         metadata: { source: 'provider', tool: 'search', summary: 'search done' },

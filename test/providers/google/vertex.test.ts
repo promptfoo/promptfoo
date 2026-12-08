@@ -773,27 +773,29 @@ describe('Vertex Gemini', () => {
     ]);
   });
 
+  const replayedTotal = { total: 12, cached: 12 };
+  const vendorRead = { completionDetails: { cacheReadInputTokens: 4 } };
+  const explicitRead = { ...replayedTotal, ...vendorRead };
   it.each([
-    { stored: { total: 12, cached: 0 }, vendor: 0, replayed: false },
-    { stored: { prompt: 5, cached: 4 }, vendor: 4, replayed: false },
-    { stored: { total: 12, cached: 12 }, vendor: undefined, replayed: true },
+    { stored: undefined, expected: undefined },
+    { stored: { prompt: 5 }, expected: { prompt: 5 } },
+    { stored: { total: 0 }, expected: { total: 0, cached: 0 } },
+    { stored: { cached: 4 }, expected: vendorRead },
+    { stored: { prompt: 5, cached: 4 }, expected: { prompt: 5, ...vendorRead } },
     {
-      stored: { total: 12, cached: 12, completionDetails: { cacheReadInputTokens: 4 } },
-      vendor: 4,
-      replayed: false,
+      stored: { total: 12, cached: 0 },
+      expected: { ...replayedTotal, completionDetails: { cacheReadInputTokens: 0 } },
     },
+    { stored: replayedTotal, expected: replayedTotal, cached: true },
+    { stored: explicitRead, expected: explicitRead },
   ])(
-    'distinguishes vendor usage in stored responses ($stored, replayed=$replayed)',
-    async ({ stored, vendor, replayed }) => {
-      serveCached({ output: 'older answer', cached: replayed, tokenUsage: stored });
-      const response = await provider.callApi('question');
-      const counts = 'total' in stored ? { total: 12, cached: 12 } : { prompt: 5 };
-      expect(response).toMatchObject({ cached: true, output: 'older answer' });
-      expect(response.tokenUsage).toEqual({
-        ...counts,
-        ...(vendor !== undefined && { completionDetails: { cacheReadInputTokens: vendor } }),
-        numRequests: 0,
-        incurredTokenUsage: {},
+    'replays stored usage $stored without inventing counts or cost',
+    async ({ stored, expected, cached = false }) => {
+      serveCached({ output: 'older answer', cached, tokenUsage: stored });
+      expect(await provider.callApi('question')).toStrictEqual({
+        output: 'older answer',
+        cached: true,
+        ...(expected && { tokenUsage: { ...expected, numRequests: 0, incurredTokenUsage: {} } }),
       });
       expect(send).not.toHaveBeenCalled();
     },

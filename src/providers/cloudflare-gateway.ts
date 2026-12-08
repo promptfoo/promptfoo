@@ -284,11 +284,6 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
     return this.underlyingProvider;
   }
 
-  // OpenAI-Organization is OpenAI-specific; keep OPENAI_ORGANIZATION off other vendors' routes.
-  override getOrganization(config?: OpenAiCompletionOptions): string | undefined {
-    return this.underlyingProvider === 'openai' ? super.getOrganization(config) : undefined;
-  }
-
   constructor(
     underlyingProvider: string,
     modelName: string,

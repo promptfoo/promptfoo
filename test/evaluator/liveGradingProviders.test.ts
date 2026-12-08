@@ -10,8 +10,7 @@ import * as python from '../../src/python/pythonUtils';
 import type { ApiProvider, Assertion, AssertionSet } from '../../src/types';
 
 const id = 'fixture-judge';
-const grade = { pass: true, score: 1, reason: 'Graded by the target' };
-const rubric = { type: 'llm-rubric', value: 'Is an answer' } as const;
+const rubric = { type: 'llm-rubric', value: id } as const;
 
 beforeAll(async () => {
   await runDbMigrations();
@@ -21,13 +20,19 @@ class Target implements ApiProvider {
   // Like an SDK client, the live target has a cycle and a method on its prototype.
   client = { owner: this };
 
+  constructor(private readonly name = id) {}
+
   id() {
-    return id;
+    return this.name;
   }
 
-  callApi = vi.fn<ApiProvider['callApi']>(async (_prompt, context) => ({
-    output: context?.prompt?.label === 'llm-rubric' ? JSON.stringify(grade) : 'An answer',
-  }));
+  callApi = vi.fn<ApiProvider['callApi']>(async (prompt, context) => {
+    if (context?.prompt?.label !== 'llm-rubric') {
+      return { output: 'An answer' };
+    }
+    const pass = prompt.includes(this.name);
+    return { output: JSON.stringify({ pass, score: Number(pass), reason: this.name }) };
+  });
 }
 
 it('isolates direct and nested grading definitions while reusing live providers', () => {
@@ -55,14 +60,17 @@ it('isolates direct and nested grading definitions while reusing live providers'
 });
 
 it.each([false, true])(
-  'resolves option, direct, typed and nested grading IDs to the circular target (JSON hook: %s)',
+  'resolves option, direct, typed and nested grading IDs to their circular providers (JSON hook: %s)',
   async (withHook) => {
     const target = new Target();
+    const fallback = new Target('default-judge');
+    const defaultRubric = { ...rubric, value: fallback.id() };
     const direct = { ...rubric, provider: id };
     const test = {
-      options: { provider: id },
+      providers: [id],
+      options: { provider: fallback.id() },
       assert: [
-        rubric,
+        defaultRubric,
         direct,
         { ...rubric, provider: { text: id } },
         { type: 'assert-set' as const, assert: [direct] },
@@ -79,7 +87,7 @@ it.each([false, true])(
         return copy;
       });
     const suite = {
-      providers: [target],
+      providers: [target, fallback],
       prompts: [{ raw: 'Question', label: 'Question' }],
       tests: [structuredClone(test)],
       extensions: withHook ? ['file://hook.py:beforeEach'] : [],
@@ -89,14 +97,16 @@ it.each([false, true])(
     const { results, stats } = await record.toEvaluateSummary();
     expect(hookInputs).toMatchObject(withHook ? [test] : []);
     expect(results[0].gradingResult?.componentResults?.[0]?.assertion).toMatchObject(
-      withHook ? added : rubric,
+      withHook ? added : defaultRubric,
     );
     expect(stats.successes).toBe(1);
     expect(results).toMatchObject([{ success: true, score: 1, response: { output: 'An answer' } }]);
     expect(results[0].error).toBeUndefined();
     expect(target.callApi.mock.calls.map(([, context]) => context?.prompt?.label)).toEqual([
       'Question',
-      ...Array(4).fill('llm-rubric'),
+      ...Array(3).fill('llm-rubric'),
     ]);
+    expect(fallback.callApi).toHaveBeenCalledOnce();
+    expect(fallback.callApi.mock.calls[0][0]).toContain(defaultRubric.value);
   },
 );

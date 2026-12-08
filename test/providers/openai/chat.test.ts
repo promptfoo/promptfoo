@@ -1281,12 +1281,17 @@ describe('Chat function callbacks', () => {
     };
     const relative = '..foo/callbacks.js';
     const linked = 'linked/' + relative;
-    for (const escape of [
-      '../scope2/' + relative,
-      'subdir/../../scope2/' + relative,
-      file,
-      linked,
-    ]) {
+    const escapes = ['../scope2/' + relative, 'subdir/../../scope2/' + relative, file, linked];
+    try {
+      symlinkSync(file, path.join(scope, 'leaf.js'), 'file');
+      escapes.push('leaf.js');
+    } catch (error) {
+      // Windows may allow directory junctions without granting file symlink privileges.
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') {
+        throw error;
+      }
+    }
+    for (const escape of escapes) {
       expect(await run(scope, escape)).toEqual(calls);
       expect(existsSync(file + '.loaded')).toBe(false);
     }

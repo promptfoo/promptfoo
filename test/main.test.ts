@@ -31,6 +31,7 @@ describe('CLI startup', () => {
   const oldArgv = process.argv;
   const oldLevel = logs.getLogLevel();
   beforeEach(() => {
+    vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     dir = createTempDir();
     vi.stubEnv('PF_ENV_SEQUENCE', undefined);
     vi.stubEnv('PF_ENV_LAYER', undefined);
@@ -102,7 +103,6 @@ describe('CLI startup', () => {
         action(model, logs.getLogLevel(), process.env.PF_ENV_LAYER, process.env.PF_ENV_SEQUENCE);
       });
     addCommonOptionsRecursively(program);
-    const event = vi.spyOn(telemetry, 'record');
     const a = env('a', 'PF_ENV_LAYER=base\nPF_ENV_SEQUENCE=initial');
     const b = env('b', 'PF_ENV_SEQUENCE=last');
     await program.parseAsync(
@@ -110,7 +110,9 @@ describe('CLI startup', () => {
       { from: 'user' },
     );
     expect(action).toHaveBeenCalledExactlyOnceWith('llama-3', 'debug', 'base', 'last');
-    expect(event).toHaveBeenCalledExactlyOnceWith('command_used', { name: 'models scan-model' });
+    expect(telemetry.record).toHaveBeenCalledExactlyOnceWith('command_used', {
+      name: 'models scan-model',
+    });
   });
 
   it('respects command-specific env options and keeps structured scans muted under verbose', async () => {
