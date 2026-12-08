@@ -4,7 +4,10 @@ import path from 'path';
 
 import { z } from 'zod';
 import cliState from '../cliState';
-import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
+import {
+  getProviderCallExecutionContext,
+  withTargetProviderCall,
+} from '../scheduler/providerCallExecutionContext';
 import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { renderVarsInObject } from '../util/render';
 import {
@@ -624,7 +627,13 @@ export class OpenInterpreterProvider implements ApiProvider {
           config: mappedConfig,
         },
       };
-      const response = await this.delegate.callApi(normalized.prompt, mappedContext, callOptions);
+      const invokeDelegate = () =>
+        this.delegate.callApi(normalized.prompt, mappedContext, callOptions);
+      // Forward target accounting only when this adapter owns the target invocation.
+      const response =
+        getProviderCallExecutionContext()?.targetProvider === this
+          ? await withTargetProviderCall(this.delegate, invokeDelegate)
+          : await invokeDelegate();
       if (response.error) {
         const interpreterPath = mappedConfig.codex_path_override ?? '';
         if (

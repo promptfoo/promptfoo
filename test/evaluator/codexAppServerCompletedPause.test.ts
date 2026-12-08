@@ -6,6 +6,7 @@ import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
 import { OpenAICodexAppServerProvider } from '../../src/providers/openai/codex-app-server';
+import { OpenInterpreterProvider } from '../../src/providers/openinterpreter';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import telemetry from '../../src/telemetry';
@@ -26,6 +27,8 @@ vi.mock('child_process', async (importOriginal) => ({
 
 const threadId = 'thread_completed_pause';
 const turnId = 'turn_completed_pause';
+const targetKinds = ['app-server', 'openinterpreter'] as const;
+type TargetKind = (typeof targetKinds)[number];
 
 function deliverAnswer(server: MockAppServer) {
   server.send({
@@ -101,18 +104,22 @@ describeCancellationEvaluator('Codex app-server terminal delivery during pause',
     enableCache();
   });
 
-  function target() {
+  function target(kind: TargetKind) {
+    const options = { config: { model: 'gpt-4.1', skip_git_repo_check: true } };
     return Object.assign(
-      new OpenAICodexAppServerProvider({
-        config: { model: 'gpt-4.1', skip_git_repo_check: true },
-      }),
+      kind === 'openinterpreter'
+        ? new OpenInterpreterProvider(options)
+        : new OpenAICodexAppServerProvider(options),
       { delay: 0 },
     );
   }
 
-  async function start(provider: OpenAICodexAppServerProvider, suite = suiteFor(provider)) {
+  async function start(provider: ApiProvider, suite = suiteFor(provider)) {
     // Observe the real waiter after its abort listener has been installed.
-    const waiting = vi.spyOn(provider as any, 'waitForTurnCompletion');
+    const waiting = vi.spyOn(
+      OpenAICodexAppServerProvider.prototype as any,
+      'waitForTurnCompletion',
+    );
     const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
     const controller = new AbortController();
     const pending = evaluate(suite, record, {
@@ -133,13 +140,15 @@ describeCancellationEvaluator('Codex app-server terminal delivery during pause',
   }
 
   it.each(
-    [false, true].flatMap((simulated) =>
-      ['abort-first', 'completion-first'].map((order) => ({ simulated, order })),
+    targetKinds.flatMap((kind) =>
+      [false, true].flatMap((simulated) =>
+        ['abort-first', 'completion-first'].map((order) => ({ kind, simulated, order })),
+      ),
     ),
   )(
-    'retains same-turn completion ($order, simulated=$simulated) without replay',
-    async ({ simulated, order }) => {
-      const provider = target();
+    'retains $kind same-turn completion ($order, simulated=$simulated) without replay',
+    async ({ kind, simulated, order }) => {
+      const provider = target(kind);
       const { record, controller, pending, server, suite } = await start(
         provider,
         suiteFor(provider, simulated),
@@ -190,6 +199,10 @@ describeCancellationEvaluator('Codex app-server terminal delivery during pause',
         expect(rows[0].response?.metadata?.interruptedStrategy).toBeUndefined();
         if (!simulated) {
           expect(rows[0].cost).toBeGreaterThan(0);
+          if (kind === 'openinterpreter') {
+            expect(rows[0].response?.metadata?.openInterpreter).toMatchObject({ threadId, turnId });
+            expect(rows[0].response?.metadata?.codexAppServer).toBeUndefined();
+          }
         }
       }
       expect(turnStarts()).toBe(1);
@@ -201,10 +214,17 @@ describeCancellationEvaluator('Codex app-server terminal delivery during pause',
     },
   );
 
-  it.each(['unfinished', 'interrupted', 'foreign-turn', 'late-completion'] as const)(
-    'resumes %s work without inventing a completed target',
-    async (kind) => {
-      const { record, controller, pending, server, suite } = await start(target());
+  it.each(
+    targetKinds.flatMap((targetKind) =>
+      ['unfinished', 'interrupted', 'foreign-turn', 'late-completion'].map((kind) => ({
+        targetKind,
+        kind,
+      })),
+    ),
+  )(
+    'resumes $targetKind $kind work without inventing a completed target',
+    async ({ targetKind, kind }) => {
+      const { record, controller, pending, server, suite } = await start(target(targetKind));
       deliverAnswer(server);
       controller.abort(new Error('Pause before this turn completes'));
       if (kind === 'interrupted') {
@@ -231,24 +251,30 @@ describeCancellationEvaluator('Codex app-server terminal delivery during pause',
     },
   );
 
-  it('does not publish an auxiliary app-server completion as the active target', async () => {
-    const auxiliary = target();
-    const outer: ApiProvider = {
-      id: () => 'outer-target',
-      delay: 0,
-      callApi: (prompt, context, options) => auxiliary.callApi(prompt, context, options),
-    };
-    const { record, controller, pending, server, suite } = await start(auxiliary, suiteFor(outer));
-    deliverAnswer(server);
-    controller.abort(new Error('Pause while auxiliary turn completes'));
-    finishTurn(server);
-    await pending;
-    expect(await record.getResults()).toHaveLength(0);
-    expect(turnStarts()).toBe(1);
+  it.each(targetKinds)(
+    'does not publish an auxiliary %s completion as the active target',
+    async (kind) => {
+      const auxiliary = target(kind);
+      const outer: ApiProvider = {
+        id: () => 'outer-target',
+        delay: 0,
+        callApi: (prompt, context, options) => auxiliary.callApi(prompt, context, options),
+      };
+      const { record, controller, pending, server, suite } = await start(
+        auxiliary,
+        suiteFor(outer),
+      );
+      deliverAnswer(server);
+      controller.abort(new Error('Pause while auxiliary turn completes'));
+      finishTurn(server);
+      await pending;
+      expect(await record.getResults()).toHaveLength(0);
+      expect(turnStarts()).toBe(1);
 
-    cliState.resume = true;
-    await evaluate(suite, record, { maxConcurrency: 1 });
-    expect(await record.getResults()).toHaveLength(1);
-    expect(turnStarts()).toBe(2);
-  });
+      cliState.resume = true;
+      await evaluate(suite, record, { maxConcurrency: 1 });
+      expect(await record.getResults()).toHaveLength(1);
+      expect(turnStarts()).toBe(2);
+    },
+  );
 });

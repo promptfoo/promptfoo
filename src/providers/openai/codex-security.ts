@@ -364,8 +364,9 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
     const responseScope = {};
     let observing = true;
-    let published = false;
+    let hasPublishedWork = false;
     let completedResponse: ProviderResponse | undefined;
+    let independentFailure: { error: unknown } | undefined;
     const publishObservedWork = (error: unknown) => {
       if (!observing || !onTargetResponse) {
         return;
@@ -385,7 +386,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
           return;
         }
         response = {
-          error: `Codex Security operation failed: ${safeSdkDiagnostic(error)}`,
+          error: `Codex Security operation failed: ${safeSdkDiagnostic(independentFailure ? independentFailure.error : error)}`,
           cost: observedCost.estimatedUsd,
           tokenUsage: getTokenUsage(undefined, observedCost),
         };
@@ -393,9 +394,9 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       if (response) {
         onTargetResponse(prompt, response, {
           scopes: [responseScope],
-          ...(published ? { replaces: responseScope } : {}),
+          replaces: responseScope,
         });
-        published = true;
+        hasPublishedWork = true;
       }
     };
     const onAbort = () => publishObservedWork(signal?.reason);
@@ -488,6 +489,11 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
           // later caller pause and change an independent failure's meaning.
           throw getCallerAbortError(signal);
         }
+        // An independent SDK failure remains authoritative while cleanup waits.
+        independentFailure = { error };
+        if (signal?.aborted) {
+          publishObservedWork(error);
+        }
         throw error;
       } finally {
         if (this.activeClients.delete(client)) {
@@ -511,11 +517,17 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       const observedCost = observers.cost;
       const tokenUsage = observedCost ? getTokenUsage(undefined, observedCost) : undefined;
 
-      return {
+      const response = {
         error: `Codex Security operation failed: ${safeSdkDiagnostic(error)}`,
         ...(observedCost ? { cost: observedCost.estimatedUsd } : {}),
         ...(tokenUsage ? { tokenUsage } : {}),
       };
+      if (hasPublishedWork) {
+        // Replace cleanup-time evidence with this exact returned error object.
+        completedResponse = response;
+        publishObservedWork(error);
+      }
+      return response;
     } finally {
       observing = false;
       signal?.removeEventListener('abort', onAbort);
