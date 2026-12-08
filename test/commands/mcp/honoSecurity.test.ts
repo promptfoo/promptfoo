@@ -39,7 +39,7 @@ describe('MCP Hono dependency security', () => {
     const app = new Hono();
     app.use(
       '/api/*',
-      except('/api/:name{login|health}', (context) => context.text('Unauthorized', 401)),
+      except('/api/:name{login|health}', async (context) => context.text('Unauthorized', 401)),
     );
     app.get('/api/:name', (context) => context.text('Public endpoint'));
 
