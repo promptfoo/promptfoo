@@ -46,6 +46,25 @@ function hasKnownTargetCosts(response: ProviderResponse, metadata?: TargetRespon
   );
 }
 
+function getRetainedChildScopes(
+  response: ProviderResponse,
+  reportedResponse: { scope: object; metadata?: TargetResponseMetadata } | undefined,
+  reportedScopes: readonly object[],
+) {
+  const retains = [...(reportedResponse?.metadata?.retains ?? [])];
+  if (
+    response.error &&
+    !reportedResponse?.metadata?.replaces &&
+    !reportedResponse?.metadata?.aggregateOnly
+  ) {
+    // An ordinary terminal error does not cover this invocation's paid prefix.
+    // Only its last identical notification is the same return; earlier calls
+    // may legitimately reuse that response object.
+    retains.push(...reportedScopes.filter((scope) => scope !== reportedResponse?.scope));
+  }
+  return retains;
+}
+
 export class SequenceProvider implements ApiProvider {
   private readonly sequenceInputs: string[];
   private readonly separator: string;
@@ -138,7 +157,11 @@ export class SequenceProvider implements ApiProvider {
         const start = targetResponses.length;
         const childScope = {};
         const childExecutionContext = getProviderCallExecutionContext();
-        const returnedResponseScopes = new WeakMap<ProviderResponse, readonly object[]>();
+        const reportedScopes: object[] = [];
+        const returnedResponses = new WeakMap<
+          ProviderResponse,
+          { scope: object; metadata?: TargetResponseMetadata }
+        >();
         const call = () => targetProvider.callApi(renderedInput, context, options);
         const callChild = () => withTargetProviderCall(targetProvider, call);
         const invokeChild = isTargetCall ? callChild : call;
@@ -147,14 +170,12 @@ export class SequenceProvider implements ApiProvider {
               {
                 ...childExecutionContext,
                 onTargetResponse: (prompt, response, metadata) => {
-                  if (metadata?.retains) {
-                    returnedResponseScopes.set(response, metadata.retains);
-                  } else {
-                    returnedResponseScopes.delete(response);
-                  }
+                  const scope = {};
+                  reportedScopes.push(scope);
+                  returnedResponses.set(response, { scope, metadata });
                   childExecutionContext?.onTargetResponse?.(prompt, response, {
                     ...metadata,
-                    scopes: [childScope, ...(metadata?.scopes ?? [])],
+                    scopes: [childScope, scope, ...(metadata?.scopes ?? [])],
                   });
                 },
               },
@@ -163,7 +184,11 @@ export class SequenceProvider implements ApiProvider {
           : await invokeChild();
         if (onTargetResponse) {
           const replacingPublishedChild = start < published;
-          const nestedRetainedScopes = returnedResponseScopes.get(response);
+          const nestedRetainedScopes = getRetainedChildScopes(
+            response,
+            returnedResponses.get(response),
+            reportedScopes,
+          );
           const preserveChildCosts =
             !response.error &&
             response.cost === undefined &&

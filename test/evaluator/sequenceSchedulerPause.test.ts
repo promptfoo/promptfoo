@@ -359,6 +359,7 @@ describeCancellationEvaluator('sequence snapshots before scheduler cancellation'
           .mockResolvedValueOnce(response)
           .mockImplementationOnce(async (prompt, _context, options) => {
             const execution = getProviderCallExecutionContext();
+            const responseScope = partial && childError ? {} : undefined;
             const signal = options?.abortSignal;
             if (!signal) {
               throw new Error('Expected the real evaluator request signal');
@@ -367,14 +368,30 @@ describeCancellationEvaluator('sequence snapshots before scheduler cancellation'
               'abort',
               () => {
                 if (partial) {
-                  execution?.onTargetResponse?.(prompt, {
-                    output: 'partial second step',
-                    cost: 0.1,
-                    tokenUsage: { prompt: 2, total: 2, numRequests: 1 },
-                  });
+                  execution?.onTargetResponse?.(
+                    prompt,
+                    {
+                      output: 'partial second step',
+                      cost: 0.1,
+                      tokenUsage: { prompt: 2, total: 2, numRequests: 1 },
+                    },
+                    responseScope ? { scopes: [responseScope] } : undefined,
+                  );
                 }
                 // Sequence's deferred abort flush gets its own nextTick first.
-                queueMicrotask(() => process.nextTick(() => release.resolve(finalResponse)));
+                queueMicrotask(() =>
+                  process.nextTick(() => {
+                    if (responseScope) {
+                      // This fixture's error includes the partial work from this
+                      // invocation; it is not an independently billed terminal.
+                      execution?.onTargetResponse?.(prompt, finalResponse, {
+                        scopes: [responseScope],
+                        replaces: responseScope,
+                      });
+                    }
+                    release.resolve(finalResponse);
+                  }),
+                );
               },
               { once: true },
             );
