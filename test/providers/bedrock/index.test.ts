@@ -424,6 +424,7 @@ describe('Bedrock InvokeModel', () => {
 
     const jamba = 'ai21.jamba-1-5-mini-v1:0';
     const nova = 'amazon.nova-pro-v1:0';
+    const nova2 = 'us.amazon.nova-2-lite-v1:0';
     const mistral = 'mistral.mistral-large-2402-v1:0';
     const mistralChat = 'mistral.mistral-large-2407-v1:0';
     const r1 = 'us.deepseek.r1-v1:0';
@@ -497,6 +498,39 @@ describe('Bedrock InvokeModel', () => {
       expect((await provider({}, qwen).callApi('Hi')).error).toContain('Qwen API error');
     });
 
+    it.each([
+      ['canonical fields', { topP: 0.9, topK: 50 }, { topP: 0.9, topK: 50 }],
+      ['legacy fields', { top_p: 0.9, top_k: 50 }, { topP: 0.9, topK: 50 }],
+      ['conflicts', { topP: 0.8, top_p: 0.2, topK: 32, top_k: 5 }, { topP: 0.8, topK: 32 }],
+      ['canonical zeros', { topP: 0, top_p: 0.9, topK: 0, top_k: 50 }, { topP: 0, topK: 0 }],
+      ['legacy zeros', { top_p: 0, top_k: 0 }, { topP: 0, topK: 0 }],
+      ['no options', {}, {}],
+    ] as const)('normalizes Nova v1 sampling with %s', async (_, sampling, expected) => {
+      const config = { region: 'us-east-1', interfaceConfig: { maxTokens: 256, ...sampling } };
+      const payload = { output: { message: { content: [{ text: 'ok' }] } } };
+      send.mockResolvedValueOnce(reply(payload));
+      const result = await provider(config, 'amazon.nova-lite-v1:0').callApi('Hi');
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe('ok');
+      expect(send).toHaveBeenCalledOnce();
+      expect(body().inferenceConfig).toEqual({ maxTokens: 256, temperature: 0, ...expected });
+      expect(config.interfaceConfig).toEqual({ maxTokens: 256, ...sampling });
+    });
+
+    describe.each([nova, nova2])('%s system prompts', (model) => {
+      const system = [{ text: 'Be brief' }, { text: 'Use French' }];
+      const messages = [{ role: 'user', content: [{ text: 'Hello' }] }];
+      it.each([
+        ['system: Be brief\nuser: Hello', [{ text: 'Be brief' }]],
+        [JSON.stringify([{ role: 'system', content: system }, ...messages]), system],
+      ] as const)('sends flat blocks for %s', async (prompt, expected) => {
+        const payload = { output: { message: { content: [{ text: 'Bonjour' }] } } };
+        expect((await invoke(model, payload, {}, prompt)).output).toBe('Bonjour');
+        expect(send).toHaveBeenCalledOnce();
+        expect(body()).toMatchObject({ system: expected, messages });
+      });
+    });
+
     it('separates Nova system text from image blocks and subsequent turns', async () => {
       const image = { image: { format: 'jpeg', source: { bytes: 'YQ==' } } };
       const user = { role: 'user', content: [{ text: 'Describe' }, image] };
@@ -516,29 +550,41 @@ describe('Bedrock InvokeModel', () => {
       expect(result).toMatchObject({ output: 'Yes\n\nA cat.', tokenUsage: reported });
     });
 
-    it('preserves a multiline Nova conversation and returns both tool calls in order', async () => {
-      const first = { name: 'add', toolUseId: '123', input: { a: 1 } };
-      const second = { name: 'find', toolUseId: '456', input: { q: 'cat' } };
-      const content = [
-        { text: 'Before' },
-        { toolUse: first },
-        { text: 'Between' },
-        { toolUse: second },
-      ];
-      const prompt = '  user: First\n  assistant: OK\n  More?\n\n  user: Last';
-      const result = await invoke(nova, { output: { message: { content } } }, {}, prompt);
-      expect(body()).toMatchObject({
-        messages: [
-          { role: 'user', content: [{ text: 'First' }] },
-          { role: 'assistant', content: [{ text: 'OK\nMore?' }] },
-          { role: 'user', content: [{ text: 'Last' }] },
-        ],
-      });
-      expect(result.output.split('\n\n').map((call: string) => JSON.parse(call))).toEqual([
-        first,
-        second,
-      ]);
-    });
+    it.each([
+      [nova, { text: 'Before' }],
+      [nova2, { reasoningContent: { reasoningText: { text: 'Plan' } } }],
+    ] as const)(
+      '%s preserves a multiline conversation and returns only the ordered tool calls',
+      async (model, intro) => {
+        const first = { name: 'add', toolUseId: '123', input: { a: 1 } };
+        const second = { name: 'find', toolUseId: '456', input: { q: 'cat' } };
+        const content = [intro, { toolUse: first }, { text: 'Between' }, { toolUse: second }];
+        const prompt = '  user: First\n  assistant: OK\n  More?\n\n  user: Last';
+        const toolConfig = {
+          tools: ['add', 'find'].map((name) => ({
+            toolSpec: { name, inputSchema: { json: { type: 'object' } } },
+          })),
+        };
+        const result = await invoke(
+          model,
+          { output: { message: { content } } },
+          { toolConfig },
+          prompt,
+        );
+        expect(body()).toMatchObject({
+          toolConfig,
+          messages: [
+            { role: 'user', content: [{ text: 'First' }] },
+            { role: 'assistant', content: [{ text: 'OK\nMore?' }] },
+            { role: 'user', content: [{ text: 'Last' }] },
+          ],
+        });
+        expect(result.output.split('\n\n').map((call: string) => JSON.parse(call))).toEqual([
+          first,
+          second,
+        ]);
+      },
+    );
 
     it.each([
       ['Hi', {}],
