@@ -93,6 +93,11 @@ export async function executeScanRequest(
 ): Promise<ScanResponse> {
   const { spinner, abortController } = options;
 
+  // Cancellation can happen during preparation or between retry attempts.
+  if (abortController.signal.aborted) {
+    throw new Error('cancelled by user');
+  }
+
   // Update spinner
   if (spinner) {
     spinner.text = 'Scanning...';

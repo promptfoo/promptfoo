@@ -49,16 +49,6 @@ export const createMcpServerOptions = (command = 'npm', args = 'start') => ({
   server: createMcpServerConfig(command, args),
 });
 
-export const createTokenOutput = (
-  output = 'Test output',
-  total = 10,
-  prompt = 5,
-  completion = 5,
-) => ({
-  output,
-  tokenUsage: { total, prompt, completion, cached: 0, numRequests: 1 },
-});
-
 export const createChatCompletion = (
   content = 'Test output',
   total_tokens = 10,
@@ -187,11 +177,6 @@ export const createToolCall = (
 
 export const createTypeConfig = <TType extends string>(type: TType) => ({
   type,
-});
-
-export const createEmbeddingResult = (embedding: number, embedding2: number) => ({
-  embedding: [embedding, embedding2, 0],
-  tokenUsage: { total: 5, prompt: 2, completion: 3 },
 });
 
 export const createStatusResponse = (status = 500, statusText = 'Internal Server Error') => ({

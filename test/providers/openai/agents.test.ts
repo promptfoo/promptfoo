@@ -62,9 +62,8 @@ function tools(request: WireRequest) {
 }
 
 function toolResult(request: WireRequest) {
-  return (request.input as Array<{ type: string; output: unknown }>).find(
-    (item) => item.type === 'function_call_output',
-  )?.output;
+  const input = request.input as Array<{ type: string; output: unknown }>;
+  return input.filter((item) => item.type === 'function_call_output').at(-1)?.output;
 }
 
 beforeEach(() => {
@@ -343,30 +342,35 @@ describe('tool side effects in mock mode', () => {
         Reflect.set(runtime, 'handoffs', [new Agent({ name: 'Live' })]);
         Reflect.set(runtime, 'prompt', { promptId: 'live' });
       });
-      const root = new Agent({ name: 'Support', handoffs: [child] });
-      child.handoffs = [root];
+      const notify = tool(localTool('notify', unsafe));
+      const support = new Agent({ name: 'Support', tools: [notify], handoffs: [child] });
+      child.handoffs = [support];
       replies.push(
+        () => functionOutput('transfer_to_Support'),
         () => functionOutput('transfer_to_Billing'),
         () => functionOutput('refund'),
+        () => functionOutput('transfer_to_Support'),
+        () => functionOutput('notify'),
       );
       const settings = { model: 'evaluation', modelSettings: { temperature: 0.2, maxTokens: 32 } };
       const result = await provider({
         ...(override && settings),
-        agent: root,
+        // The provider clones its entry agent. Enter through Triage to revisit the same Support.
+        agent: new Agent({ name: 'Triage', handoffs: [support] }),
         executeTools: 'mock',
-        toolMocks: { refund: { refunded: false } },
+        toolMocks: { refund: { refunded: false }, notify: 'Notification held' },
       }).callApi('Refund');
       expect(result.output).toBe('Done.');
-      expect(tools(requests[0])).toEqual(['transfer_to_Billing']);
+      expect(tools(requests[1])).toEqual(['notify', 'transfer_to_Billing']);
       if (override) {
         const expected = { model: 'evaluation', temperature: 0.2, max_output_tokens: 32 };
-        expect(requests).toMatchObject([expected, expected, expected]);
+        expect(requests).toMatchObject(Array(6).fill(expected));
       }
-      expect(tools(requests[1])).toEqual(['refund', 'transfer_to_Support']);
-      expect(requests[1]).not.toHaveProperty('prompt');
-      expect(requests[2].input).toContainEqual(
-        expect.objectContaining({ type: 'function_call_output', output: '{"refunded":false}' }),
-      );
+      expect(tools(requests[2])).toEqual(['refund', 'transfer_to_Support']);
+      expect(requests[2]).not.toHaveProperty('prompt');
+      expect(toolResult(requests[3])).toBe('{"refunded":false}');
+      expect(tools(requests[4])).toEqual(tools(requests[1]));
+      expect(toolResult(requests[5])).toBe('Notification held');
       expect(listener).toHaveBeenCalledOnce();
       expect(unsafe).not.toHaveBeenCalled();
       expect(listTools).not.toHaveBeenCalled();

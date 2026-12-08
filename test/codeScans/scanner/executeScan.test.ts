@@ -12,6 +12,7 @@ import { codeScansCommand } from '../../../src/codeScan';
 import * as gitDiff from '../../../src/codeScan/git/diff';
 import * as diffs from '../../../src/codeScan/git/diffProcessor';
 import * as filesystem from '../../../src/codeScan/mcp/filesystem';
+import { SocketIoMcpBridge } from '../../../src/codeScan/mcp/transport';
 import { executeScan, type ScanOptions } from '../../../src/codeScan/scanner';
 import logger, { getLogLevel, setLogLevel } from '../../../src/logger';
 import * as time from '../../../src/util/time';
@@ -351,6 +352,8 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
     onTestFinished,
   }) => {
     mockProcessEnv({ GITHUB_OIDC_TOKEN: 'fresh' });
+    const disconnectBridge = vi.spyOn(SocketIoMcpBridge.prototype, 'disconnect');
+    const stopServer = vi.spyOn(filesystem, 'stopFilesystemMcpServer');
     const privateDir = path.join(root, 'repo-private');
     const link = path.join(repo, 'linked');
     await mkdir(privateDir, { recursive: true });
@@ -434,8 +437,88 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
       expect.objectContaining({ auth: { agent: 'code-scan', oidcToken: 'fresh' } }),
     );
     expect(result()).toEqual(clear);
+    expect(disconnectBridge).toHaveBeenCalledOnce();
+    expect(disconnectBridge).toHaveBeenCalledBefore(stopServer);
     expect(disconnect).toHaveReturnedWith(expect.objectContaining({ code: 'ESRCH' }));
   });
+
+  it('refuses queued requests during shutdown even if the runner announcement fails', async () => {
+    hello.mockImplementationOnce(() => {
+      throw new Error('announcement failed');
+    });
+    const stop = filesystem.stopFilesystemMcpServer;
+    let writesDuringShutdown: number | undefined;
+    vi.spyOn(filesystem, 'stopFilesystemMcpServer').mockImplementation((server) => {
+      const write = vi.spyOn(server.stdin!, 'write');
+      socket.emit('mcp:request', { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      writesDuringShutdown = write.mock.calls.length;
+      return stop(server);
+    });
+    await scan({ diffsOnly: false });
+    expect(console.error).toHaveBeenCalledWith('Scan failed: announcement failed');
+    expect(submit).not.toHaveBeenCalled();
+    expect(writesDuringShutdown).toBe(0);
+    await expect(realpath(hello.mock.calls[0][0].repo_root)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await exit(1);
+  });
+
+  async function expectLostRepository() {
+    await scan({ diffsOnly: false });
+    expect(console.error).toHaveBeenCalledWith(
+      'Scan failed: Filesystem MCP server disconnected during scan',
+    );
+    expect(console.log).not.toHaveBeenCalled();
+    await exit(1);
+  }
+
+  it.each([
+    ['before', 'error before ready: write EPIPE'],
+    ['after', 'disconnected during scan'],
+  ])('skips the announcement if the input fails just %s readiness', async (when, message) => {
+    const wait = filesystem.waitForFilesystemMcpServerReady;
+    vi.spyOn(filesystem, 'waitForFilesystemMcpServerReady').mockImplementationOnce(
+      async (server) => {
+        const ready = wait(server);
+        if (when === 'after') {
+          await ready;
+        }
+        server.stdin!.emit('error', new Error('write EPIPE'));
+        return ready;
+      },
+    );
+    await scan({ diffsOnly: false });
+    expect(hello).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(`Scan failed: Filesystem MCP server ${message}`);
+    await exit(1);
+  });
+
+  it('skips submission if the server input fails during preparation', async () => {
+    hello.mockImplementationOnce(() => child!.stdin!.destroy(new Error('write EPIPE')));
+    await expectLostRepository();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each(['exits', 'loses its input pipe'])(
+    'cancels the hosted scan if the repository server %s',
+    async (failure) => {
+      submit.mockImplementationOnce(() => {
+        // A late successful agent result must not hide the loss of repository access.
+        if (failure === 'exits') {
+          child!.once('close', () => socket.emit('agent:complete', clear));
+          child!.kill();
+        } else {
+          const pipe = child!.stdin!;
+          pipe.once('close', () => socket.emit('agent:complete', clear));
+          pipe.destroy(new Error('write EPIPE'));
+        }
+      });
+      await expectLostRepository();
+      expect(cancel).toHaveBeenCalledOnce();
+    },
+  );
 
   it('stops a failed bridge setup without announcing access or submitting work', async () => {
     socket.connected = false;

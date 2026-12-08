@@ -7,6 +7,28 @@ def beforeAll(context, metadata):
     return {"suite": suite}
 
 
+def beforeEach(context, metadata):
+    test = context["test"]
+    test["vars"] = {"target": test["provider"], "scorer": test["assertScoringFunction"]}
+    test["assert"].insert(0, {"type": "contains", "value": "x"})
+    return context
+
+
+def edit_test(hook_name, context):
+    test = context["test"]
+    test["provider"]["id"] = "other"
+    test["options"]["provider"] = "replacement"
+    del test["assertScoringFunction"]
+    return context
+
+
+def reorder_tests(hook_name, context):
+    tests = context["suite"]["tests"]
+    tests[1]["provider"]["id"] = tests[0]["provider"]["id"]
+    tests.reverse()
+    return context
+
+
 def get_var(name, prompt, variables):
     if variables.get("describe"):
         encoded = base64.b64encode(prompt.encode()).decode()

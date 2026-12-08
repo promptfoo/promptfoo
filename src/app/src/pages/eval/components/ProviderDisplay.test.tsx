@@ -82,7 +82,8 @@ it('updates the open tooltip for keyed and legacy settings, then closes it for a
   expect(tip).toHaveTextContent('city: Destination');
   expect(tip).not.toHaveTextContent(id);
 
-  view.rerender(display('model', ['decoy', { model: { temperature: 0.7 } }]));
+  const later = { id: 'other', label: 'model', config: { temperature: 0.9 } };
+  view.rerender(display('model', ['decoy', { model: { temperature: 0.7 } }, later]));
   expect(await screen.findByRole('tooltip')).toHaveTextContent(/^config: temperature: 0\.7$/);
 
   view.rerender(display('legacy', ['echo']));
