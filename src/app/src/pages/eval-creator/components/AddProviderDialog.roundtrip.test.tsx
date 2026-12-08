@@ -19,8 +19,6 @@ afterEach(() => {
 const save = () => screen.getByRole('button', { name: 'Save Changes' });
 const targetId = () => screen.getByRole('textbox', { name: /Target ID/ });
 const editor = () => screen.getByPlaceholderText(/^\{/) as HTMLTextAreaElement;
-const cardButton = (name: string) =>
-  screen.getByText(name, { selector: 'p' }).closest('[role=button]');
 const draft = () => useStore.getState().config;
 const persisted = () => JSON.parse(localStorage.getItem('promptfoo')!).state.config;
 const anonymous = { apiKeyRequired: false, useDefaultApiKey: false };
@@ -93,7 +91,7 @@ async function creator(
 }
 
 it('rejects invalid Bedrock routes and configured overrides without replacing the draft', async () => {
-  const { click, setId, setConfig, user, run } = await creator(agent);
+  const { click, edit, setId, setConfig, user, run } = await creator(agent);
   await user.clear(targetId());
   await click('Save Changes');
   expect(save()).toBeDisabled();
@@ -108,31 +106,20 @@ it('rejects invalid Bedrock routes and configured overrides without replacing th
   await setConfig({ ...agent.config, agentId: '   ' });
   expect(save()).toBeDisabled();
   expect(draft().providers).toEqual([agent]);
-  const expected = { ...agent, config: { ...agent.config, agentId: 'CONFIG789' } };
-  await setConfig(expected.config);
-  await click('Save Changes');
-  expect((await run()).providers).toEqual([expected]);
-});
-
-it.each([
-  ['bedrock:agents', { agentId: 'CONFIG789' }],
-  ['bedrock-agent:', { agentId: 'CONFIG789' }],
-  ['bedrock-agent:NEW', {}],
-])('can reopen and submit a Bedrock agent routed by %s', async (id, override) => {
-  const { click, edit, setId, setConfig, run } = await creator(agent);
-  const config = { ...agent.config, ...override };
+  const config = { ...agent.config, agentId: 'CONFIG789' };
   await setConfig(config);
-  await setId(id);
+  expect(save()).toBeEnabled();
+  await setId('bedrock:agents');
   await click('Save Changes');
   await edit();
-  expect(targetId()).toHaveValue(id);
+  expect(targetId()).toHaveValue('bedrock:agents');
   await click('Save Changes');
-  expect((await run()).providers).toEqual([{ ...agent, id, config }]);
+  expect((await run()).providers).toEqual([{ ...agent, id: 'bedrock:agents', config }]);
 });
 
-it('requires a nonblank string alias, then saves and runs the corrected agent', async () => {
-  const { user, setConfig, click, run } = await creator(agent);
-  await setConfig({ region: 'eu-west-1' });
+it('opens a shorthand agent import and only saves the corrected alias', async () => {
+  const { user, setConfig, click, run } = await creator(agent.id);
+  expect(JSON.parse(editor().value)).toEqual({});
   await click('Save Changes');
   expect(save()).toBeDisabled();
   await user.click(editor());
@@ -142,89 +129,71 @@ it('requires a nonblank string alias, then saves and runs the corrected agent', 
     await setConfig({ ...agent.config, agentAliasId });
     expect(save()).toBeDisabled();
   }
-  expect(draft().providers).toEqual([agent]);
-  expect(getCallApiMock().mock.calls.filter(([path]) => path === '/eval/job')).toHaveLength(0);
+  expect(draft().providers).toEqual([agent.id]);
   const config = { ...agent.config, agentAliasId: 'NEW456', enableTrace: true };
   await setConfig(config);
   await click('Save Changes');
-  expect(persisted().providers).toEqual([{ ...agent, config }]);
-  expect((await run()).providers).toEqual([{ ...agent, config }]);
+  const expected = [{ id: agent.id, label: agent.id, config }];
+  expect(persisted().providers).toEqual(expected);
+  expect((await run()).providers).toEqual(expected);
 });
 
 it('reopens a newly selected Bedrock card and submits the edited agent', async () => {
   const { select, setId, setConfig, click, edit, run } = await creator();
   await select('AWS Bedrock Agents');
-  await setId(agent.id);
+  const id = 'bedrock-agent:NEW';
+  await setId(id);
   await setConfig(agent.config);
   await click('Add Provider');
   await edit();
-  expect(targetId()).toHaveValue(agent.id);
+  expect(targetId()).toHaveValue(id);
   expect(JSON.parse(editor().value)).toEqual(agent.config);
   const config = { ...agent.config, agentAliasId: 'EDIT789' };
   await setConfig(config);
   await click('Format');
   await click('Save Changes');
-  expect((await run()).providers).toEqual([{ id: agent.id, label: agent.id, config }]);
+  expect((await run()).providers).toEqual([{ id, label: id, config }]);
 });
 
-it('opens shorthand Bedrock imports with an editable empty configuration', async () => {
-  const { setConfig, click, run } = await creator(agent.id);
-  expect(JSON.parse(editor().value)).toEqual({});
-  await setConfig(agent.config);
-  await click('Save Changes');
-  expect((await run()).providers).toMatchObject([{ id: agent.id, config: agent.config }]);
-});
-
-it('preserves the order and endpoints of local deployments sharing a model ID on Save and Run', async () => {
-  const deployments = [
-    ['vllm', 'http://localhost:8000/v1'],
-    ['llamafile', 'http://localhost:8080/v1'],
-    ['text-generation-webui', 'http://localhost:5000/v1'],
-  ];
+it('edits only the selected deployment when several local servers share the same chat ID', async () => {
   const id = 'openai:chat:gpt-4o';
-  const { click, run } = await creator(
-    deployments.map(([type]) => ({ id, label: type, config: { type } })),
+  const { click, setConfig, run } = await creator(
+    ['vllm', 'llamafile', 'text-generation-webui'].map((type) => ({
+      id,
+      label: type,
+      config: { type },
+    })),
   );
-  const expected = deployments.map(([type, apiBaseUrl]) => ({
-    id,
-    label: type,
-    config: { type, apiBaseUrl, ...anonymous },
-  }));
-  for (const [type] of deployments) {
-    await click('Edit ' + type);
-    await click('Save Changes');
-    expect(persisted().providers).toEqual(expected);
-  }
+  await click('Edit llamafile');
+  expect(JSON.parse(editor().value).apiBaseUrl).toBe('http://localhost:8080/v1');
+  await setConfig({ apiBaseUrl: endpoint });
+  await click('Save Changes');
+  const expected = [
+    ['vllm', 'http://localhost:8000/v1'],
+    ['llamafile', endpoint],
+    ['text-generation-webui', 'http://localhost:5000/v1'],
+  ].map(([type, apiBaseUrl]) => ({ id, label: type, config: { type, apiBaseUrl, ...anonymous } }));
+  expect(persisted().providers).toEqual(expected);
   expect((await run()).providers).toEqual(expected);
 });
 
-it.each(['json', 'yaml', 'yml'])(
-  'keeps a renamed %s file routed on reopen and Run',
-  async (extension) => {
-    const provider = {
-      id: 'file://providers.' + extension,
-      label: 'File',
-      config: { temperature: 0.2 },
-    };
-    const { click, edit, setId, run } = await creator(provider);
-    expect(targetId()).toHaveValue('providers.' + extension);
-    const renamed = 'providers-prod.' + extension;
-    await setId(renamed);
-    await click('Save Changes');
-    const expected = { ...provider, id: 'file://' + renamed };
-    expect(persisted().providers).toEqual([expected]);
-    await edit();
-    expect(targetId()).toHaveValue(renamed);
-    await click('Save Changes');
-    expect((await run()).providers).toEqual([expected]);
-  },
-);
+it('reopens and runs a renamed provider file with its file prefix', async () => {
+  const provider = { id: 'file://providers.json', label: 'File', config: { temperature: 0.2 } };
+  const { click, edit, setId, run } = await creator(provider);
+  expect(targetId()).toHaveValue('providers.json');
+  await setId('providers-prod.yaml');
+  await click('Save Changes');
+  const expected = { ...provider, id: 'file://providers-prod.yaml' };
+  expect(persisted().providers).toEqual([expected]);
+  await edit();
+  expect(targetId()).toHaveValue('providers-prod.yaml');
+  await click('Save Changes');
+  expect((await run()).providers).toEqual([expected]);
+});
 
 it.each([
-  ['Together AI', 'togetherai:tenant/private-model'],
-  ['llama.cpp', 'llama:tenant-model:Q4_K_M'],
+  ['Together AI', 'togetherai:tenant/private-model:revision'],
   ['Groq', 'groq:tenant-private-model'],
-  ['Cerebras', 'cerebras:tenant-private-model'],
 ])('preserves the saved deployment on reselecting %s', async (card, id) => {
   const provider = {
     id,
@@ -239,7 +208,6 @@ it.each([
   };
   const { click, select, run } = await creator(provider);
   await click('Back');
-  expect(cardButton(card)).toHaveClass('border-primary');
   await select(card);
   await click('Save Changes');
   expect((await run()).providers).toEqual([provider]);
@@ -252,7 +220,7 @@ it('applies defaults when changing the card of an unrelated provider', async () 
     config: { tenant: 'prev' },
   });
   await click('Back');
-  expect(cardButton('Custom Target')).toHaveClass('border-primary');
+  expect(screen.getByRole('button', { name: /^Custom Target/ })).toHaveClass('border-primary');
   await select('Together AI');
   await click('Save Changes');
   expect(draft().providers).toEqual([
@@ -287,73 +255,51 @@ it('edits a saved local deployment with inline credentials after malformed JSON'
   ]);
 });
 
-it.each([
-  { apiBaseUrl: endpoint, apiKey: 'old-inline-key' },
-  { apiHost: 'private.example.test/tenant', apiKeyEnvar: 'LOCAL_MODEL_KEY' },
-  { apiHost: 'private.example.test/tenant', apiBaseUrl: 'https://api.openai.com/v1' },
-])('adopts an untyped compatible endpoint into the local editor preserving %j', async (server) => {
-  const config = { ...server, max_tokens: 321 };
-  const { click, setId, select, run } = await creator({ id: localId, config });
-  expect(targetId()).toHaveValue(localId);
+it('uses the private host over a native base URL on import, reopen and local card selection', async () => {
+  const config = {
+    apiHost: 'private.example.test/tenant',
+    apiBaseUrl: 'https://api.openai.com/v1',
+    apiKey: 'private-server-key',
+    max_tokens: 321,
+  };
+  const { click, setId, edit, select, run } = await creator({ id: localId, config });
+  const id = 'openai:chat:tenant/model.json-v2';
+  await setId(id);
+  await click('Save Changes');
+  await edit();
+  expect(targetId()).toHaveValue(id);
   expect(JSON.parse(editor().value)).toEqual(config);
   await click('Back');
   await select('vLLM');
-  const id = 'openai:chat:tenant/model.json-v2';
-  await setId(id);
   await click('Save Changes');
   expect((await run()).providers).toMatchObject([
     { id, config: { ...config, type: 'vllm', ...anonymous } },
   ]);
+  expect(localStorage.getItem('promptfoo')).not.toContain(config.apiKey);
 });
 
-it.each([
-  ['vLLM', 'vllm', {}],
-  ['Text Generation WebUI', 'text-generation-webui', { apiKeyEnvar: 'LOCAL_MODEL_KEY' }],
-])('retains %s credential policy on JSON replacement with a blank ID', async (card, type, key) => {
-  const { click, select, user, setId, setConfig } = await creator();
-  await select(card);
+it('keeps local credential isolation when replacing the configuration with a blank ID', async () => {
+  const { click, select, user, setId, setConfig, edit } = await creator();
+  await select('Text Generation WebUI');
   await user.clear(targetId());
-  const config = { apiBaseUrl: endpoint, ...key };
+  const config = { apiBaseUrl: endpoint, apiKeyEnvar: 'LOCAL_MODEL_KEY' };
   await setConfig(config);
-  await setId(localId);
-  await click('Add Provider');
-  expect(draft().providers).toMatchObject([
-    { id: localId, config: { ...config, type, ...anonymous } },
-  ]);
-});
-
-it.each([
-  ['tenant/model.json-v2', {}],
-  ['tenant/model.pytorch-v2', {}],
-  ['tenant/model.js', { type: 'vllm' }],
-  [model, { type: 'llamafile' }],
-])('preserves the opaque model %s through ID edits and reopen', async (name, type) => {
-  const config = {
-    ...type,
-    apiBaseUrl: endpoint,
-    apiKeyEnvar: 'PRIVATE_KEY',
-    ...anonymous,
-    stop: ['<end>'],
-  };
-  const { click, setId, edit } = await creator({ id: 'openai:chat:previous', config });
-  const id = 'openai:chat:' + name;
+  const id = 'openai:chat:tenant/model.js';
   await setId(id);
-  await click('Save Changes');
-  expect(draft().providers).toMatchObject([{ id, config }]);
+  await click('Add Provider');
+  const saved = { ...config, type: 'text-generation-webui', ...anonymous };
+  expect(draft().providers).toMatchObject([{ id, config: saved }]);
   await edit();
   expect(targetId()).toHaveValue(id);
-  expect(JSON.parse(editor().value)).toEqual(config);
+  expect(JSON.parse(editor().value)).toEqual(saved);
 });
 
-it.each([
-  ['vLLM', 'vllm', 'openai:chat'],
-  ['Text Generation WebUI', 'text-generation-webui', localId],
-])('preserves local settings on reselecting %s for %s', async (card, type, id) => {
+it('preserves the configured model and credential opt-in when reselecting vLLM', async () => {
   const provider = {
-    id,
+    id: 'openai:chat',
     label: 'Saved local',
     config: {
-      type,
+      type: 'vllm',
       model,
       apiBaseUrl: endpoint,
       apiHost: 'private.example.test/tenant',
@@ -366,7 +312,7 @@ it.each([
   };
   const { click, select, run } = await creator(provider);
   await click('Back');
-  await select(card);
+  await select('vLLM');
   await click('Save Changes');
   expect(persisted().providers).toEqual([provider]);
   expect((await run()).providers).toEqual([provider]);

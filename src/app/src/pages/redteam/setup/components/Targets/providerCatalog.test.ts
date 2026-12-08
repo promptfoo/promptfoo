@@ -41,6 +41,8 @@ describe('provider catalog', () => {
     ['openai:codex-security', 'codex-security'],
     ['openai:codex-security:gpt-6-sol', 'codex-security'],
     ['bedrock:responses:model', 'bedrock'],
+    ['bedrock-agent:', 'bedrock-agent'],
+    ['cerebras:tenant-private-model', 'cerebras'],
     ['anthropic:claude-agent-sdk', 'claude-agent-sdk'],
     ['anthropic:claude-code:model', 'claude-agent-sdk'],
     ['anthropic:messages:my-model', 'anthropic', { type: 'llamafile' }],
