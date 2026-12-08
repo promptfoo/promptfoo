@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 
@@ -13,8 +11,8 @@ import { SimulatedUser } from '../../src/providers/simulatedUser';
 import telemetry from '../../src/telemetry';
 import { type ApiProvider, ResultFailureReason, type TestSuite } from '../../src/types/index';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 const sdk = vi.hoisted(() => ({
   connect: vi.fn().mockResolvedValue(undefined),
@@ -60,7 +58,7 @@ function completedOutput(value: string) {
   return `MCP Tool Result (write_record): ${JSON.stringify(toolResult(value).content)}`;
 }
 
-describeEvaluator('OpenAI MCP pause accounting', () => {
+describeCancellationEvaluator('OpenAI MCP pause accounting', () => {
   let server: Server;
   let url: string;
   let requests: number;

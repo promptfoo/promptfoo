@@ -4,2082 +4,789 @@ import {
   SimpleSpanProcessor,
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCache, isCacheEnabled } from '../../src/cache';
+import {
+  afterAll,
+  afterEach,
+  aroundEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
+import { getCache, withCacheEnabled } from '../../src/cache';
 import { getEnvOverridesProvider, setEnvOverridesProvider } from '../../src/envOverrides';
 import { loadApiProvider } from '../../src/providers/index';
-import {
-  createVercelProvider,
-  VercelAiEmbeddingProvider,
-  VercelAiProvider,
-} from '../../src/providers/vercel';
-import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
+import { VercelAiEmbeddingProvider, VercelAiProvider } from '../../src/providers/vercel';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
-import { mockProcessEnv } from '../util/utils';
+import { scheduledCalls } from '../scheduler/scheduledCalls';
+import { createDeferred } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 
-const createFreshTextResult = () => ({
-  text: 'Fresh response',
-  usage: { inputTokens: 10, outputTokens: 20 },
-  finishReason: 'stop',
+import type { VercelAiConfig } from '../../src/providers/vercel';
+
+const model = 'fixture/model';
+const baseUrl = 'https://gateway.example.test/v3/ai';
+const prompt = 'private-prompt';
+const schema = { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] };
+const structured = { responseSchema: schema };
+const streaming = { streaming: true };
+const traceparent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+const context = { vars: {}, prompt: { raw: prompt, label: 'test' }, traceparent };
+const usage = (completion = 3) => ({
+  inputTokens: { total: 7, noCache: 7, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: completion, text: completion, reasoning: 0 },
 });
+const tokenUsage = { prompt: 7, completion: 3, total: 10, numRequests: 1 };
+const vector = [0.25, 0.5];
+const embedReply = () => Response.json({ embeddings: [vector], usage: { tokens: 5 } });
+const send = mockHttp('VERCEL_');
+const request = () => send.mock.lastCall![0];
 
-const createStreamingOptions = () => ({
-  config: { streaming: true },
-});
+function provider(config: VercelAiConfig = {}) {
+  return new VercelAiProvider(model, { config: { maxRetries: 0, ...config } });
+}
 
-const createEmbeddingResult = () => ({
-  embedding: [0.1, 0.2, 0.3],
-  usage: { tokens: 5 },
-});
-
-// Mock the cache module
-vi.mock('../../src/cache', async () => ({
-  ...(await vi.importActual('../../src/cache')),
-  getCache: vi.fn(),
-  isCacheEnabled: vi.fn(),
-}));
-
-// Mock the ai SDK module
-vi.mock('ai', async (importOriginal) => {
-  const { NoObjectGeneratedError, NoOutputGeneratedError } =
-    await importOriginal<typeof import('ai')>();
-  const createGatewayMock = vi.fn(() => {
-    const gateway = Object.assign(
-      vi.fn((modelName: string) => ({ modelName })),
-      {
-        textEmbeddingModel: vi.fn((modelName: string) => ({ modelName, type: 'embedding' })),
-      },
-    );
-    return gateway;
-  });
-  return {
-    createGateway: createGatewayMock,
-    generateText: vi.fn(),
-    streamText: vi.fn(),
-    NoObjectGeneratedError,
-    NoOutputGeneratedError,
-    Output: { object: vi.fn((options: unknown) => options) },
-    embed: vi.fn(),
-    jsonSchema: vi.fn((schema: unknown) => schema),
-  };
-});
-
-let restoreEnv: () => void;
-beforeEach(() => {
-  restoreEnv = mockProcessEnv({
-    AI_GATEWAY_API_KEY: 'fixture-default-key',
-    VERCEL_AI_GATEWAY_API_KEY: undefined,
-    VERCEL_OIDC_TOKEN: undefined,
-  });
-});
-afterEach(() => restoreEnv());
-
-const testTraceparent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
-const spanExporter = new InMemorySpanExporter();
-const testTracerProvider = new TracerProvider({
-  spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
-});
-
-beforeAll(() => {
-  registerTracerProvider(testTracerProvider);
-});
-
-afterAll(async () => {
-  await testTracerProvider.shutdown();
-});
-
-function expectActiveEvaluationParent(): void {
-  expect(trace.getActiveSpan()?.spanContext()).toMatchObject({
-    traceId: '0123456789abcdef0123456789abcdef',
-    spanId: '0123456789abcdef',
+function reply(
+  text = 'Ready',
+  unified = 'stop',
+  raw?: string,
+  completion?: number,
+  providerMetadata?: object,
+) {
+  return Response.json({
+    content: text ? [{ type: 'text', text }] : [],
+    finishReason: { unified, raw },
+    usage: usage(completion),
+    providerMetadata,
+    warnings: [],
   });
 }
 
-describe('VercelAiProvider', () => {
-  let mockCache: {
-    get: ReturnType<typeof vi.fn>;
-    set: ReturnType<typeof vi.fn>;
-  };
+function deltas(text: string) {
+  return [
+    { type: 'text-start', id: 'text' },
+    { type: 'text-delta', id: 'text', delta: text },
+    { type: 'text-end', id: 'text' },
+  ];
+}
 
-  beforeEach(async () => {
-    vi.clearAllMocks();
+function frame(part: unknown) {
+  return 'data: ' + JSON.stringify(part) + '\n\n';
+}
 
-    // Reset cache mock
-    mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn().mockResolvedValue(undefined),
-    };
-    vi.mocked(getCache).mockResolvedValue(mockCache as any);
-    vi.mocked(isCacheEnabled).mockReturnValue(false);
+const streamHeaders = { 'content-type': 'text/event-stream' };
+function stream(parts: unknown[], unified = 'stop', providerMetadata?: object) {
+  const body = [
+    { type: 'stream-start', warnings: [] },
+    ...parts,
+    { type: 'finish', finishReason: { unified }, usage: usage(), providerMetadata },
+  ];
+  return new Response(body.map(frame).join(''), { headers: streamHeaders });
+}
 
-    // Reset ai module mocks
-    const { generateText, streamText, embed } = await import('ai');
-    vi.mocked(generateText).mockReset();
-    vi.mocked(streamText).mockReset();
-    vi.mocked(embed).mockReset();
-  });
+const exporter = new InMemorySpanExporter();
+const processor = new SimpleSpanProcessor({ exporter });
+const tracing = new TracerProvider({ spanProcessors: [processor] });
+const traceId = '0123456789abcdef0123456789abcdef';
+const parentId = '0123456789abcdef';
 
-  describe('constructor', () => {
-    it.each([undefined, 'explicit-key', ''])(
-      'keeps a registered gateway alias ahead of suite keys with explicit value %j',
-      async (explicit) => {
-        const { createGateway, generateText } = await import('ai');
-        vi.mocked(generateText).mockResolvedValue(createFreshTextResult() as any);
-        const previousProvider = getEnvOverridesProvider();
-        setEnvOverridesProvider(
-          (layer) =>
-            layer === 'provider'
-              ? { AI_GATEWAY_API_KEY: 'registered-key' }
-              : previousProvider?.(layer),
-          { providerLayer: true },
-        );
-        try {
-          const provider = await loadApiProvider('vercel:openai/gpt-4o-mini', {
-            env: { VERCEL_AI_GATEWAY_API_KEY: 'suite-key' },
-            options: { env: { VERCEL_AI_GATEWAY_API_KEY: explicit } },
-          });
-          await provider.callApi('hello');
-          expect(createGateway).toHaveBeenLastCalledWith(
-            expect.objectContaining({ apiKey: explicit ?? 'registered-key' }),
-          );
-        } finally {
-          setEnvOverridesProvider(previousProvider);
-        }
+async function expectPrivateSpans(id: string) {
+  await tracing.forceFlush();
+  const spans = exporter.getFinishedSpans();
+  const root = spans.find((span) => span.parentSpanContext?.spanId === parentId);
+  expect(root?.spanContext().traceId).toBe(traceId);
+  expect(root?.attributes['ai.telemetry.functionId']).toBe(id);
+  expect(JSON.stringify(spans.map((span) => span.attributes))).not.toMatch(
+    /private-prompt|private-answer|private-reasoning|0\.25,0\.5/,
+  );
+}
+
+aroundEach(withCompletedCache);
+beforeAll(() => registerTracerProvider(tracing));
+afterAll(() => tracing.shutdown());
+
+const oidc = 'fixture.' + Buffer.from('{"exp":4102444800}').toString('base64url') + '.signature';
+beforeEach(() => {
+  vi.stubEnv('AI_GATEWAY_API_KEY', 'default-key');
+  vi.stubEnv('VERCEL_AI_GATEWAY_BASE_URL', baseUrl);
+  vi.stubEnv('VERCEL_OIDC_TOKEN', oidc);
+  exporter.reset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe('Vercel requests', () => {
+  it('returns the gateway initialization diagnostic', async () => {
+    vi.doMock('ai', () => ({
+      createGateway() {
+        throw new Error('Invalid gateway configuration');
       },
-    );
-
-    it('preserves gateway initialization errors', async () => {
-      const { createGateway } = await import('ai');
-      vi.mocked(createGateway).mockImplementationOnce(() => {
-        throw new Error('invalid gateway configuration');
-      });
-
-      await expect(
-        new VercelAiProvider('openai/gpt-4o-mini').callApi('prompt'),
-      ).resolves.toMatchObject({ error: 'API call error: invalid gateway configuration' });
-    });
-
-    it('should create a provider with default options', () => {
-      const provider = new VercelAiProvider('openai/gpt-4o-mini');
-      expect(provider.modelName).toBe('openai/gpt-4o-mini');
-      expect(provider.config).toEqual({});
-    });
-
-    it('should create a provider with custom options', () => {
-      const provider = new VercelAiProvider('anthropic/claude-sonnet-4.5', {
-        config: { temperature: 0.7, maxTokens: 1024 },
-      });
-      expect(provider.modelName).toBe('anthropic/claude-sonnet-4.5');
-      expect(provider.config).toEqual({ temperature: 0.7, maxTokens: 1024 });
+    }));
+    onTestFinished(() => vi.doUnmock('ai'));
+    expect(await provider().callApi(prompt)).toEqual({
+      error: 'API call error: Invalid gateway configuration',
     });
   });
 
-  describe('id()', () => {
-    it('should return correct provider id', () => {
-      const provider = new VercelAiProvider('openai/gpt-4o');
-      expect(provider.id()).toBe('vercel:openai/gpt-4o');
-    });
-
-    it('should use custom id if provided', () => {
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        id: 'custom-vercel-provider',
-      });
-      expect(provider.id()).toBe('custom-vercel-provider');
-    });
-  });
-
-  describe('toString()', () => {
-    it('should return correct string representation', () => {
-      const provider = new VercelAiProvider('openai/gpt-4o-mini');
-      expect(provider.toString()).toBe('[Vercel AI Gateway Provider openai/gpt-4o-mini]');
-    });
-  });
-
-  describe('configuration options', () => {
-    it.each([
-      { model: 'openai/gpt-6.2-astra', streaming: false },
-      { model: 'openai/gpt-6.2-sol', streaming: true },
-    ])(
-      'passes $model options to the SDK with streaming=$streaming',
-      async ({ model, streaming }) => {
-        const { generateText, streamText } = await import('ai');
-        vi.mocked(generateText).mockResolvedValueOnce(createFreshTextResult() as any);
-        vi.mocked(streamText).mockReturnValueOnce({
-          fullStream: [{ type: 'text-delta', text: 'Fresh response' }],
-          finishReason: Promise.resolve('stop'),
-        } as any);
-
-        const openai = { reasoningEffort: 'high', serviceTier: 'ultrafast' } as const;
-        const providerOptions = {
-          openai: { ...openai, unrelatedSetting: true },
-          gateway: { unrelatedSetting: true },
-        };
-        const provider = createVercelProvider(`vercel:${model}`, {
-          config: { providerOptions, streaming },
-        });
-        expect(await provider.callApi('Hello')).toMatchObject({ output: 'Fresh response' });
-        expect(streaming ? streamText : generateText).toHaveBeenCalledWith(
-          expect.objectContaining({ model: { modelName: model }, providerOptions: { openai } }),
-        );
-      },
-    );
-
-    it('should store apiKeyEnvar in config', () => {
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: { apiKeyEnvar: 'MY_CUSTOM_API_KEY' },
-      });
-      expect(provider.config.apiKeyEnvar).toBe('MY_CUSTOM_API_KEY');
-    });
-
-    it('should store headers in config', () => {
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: { headers: { 'X-Custom-Header': 'test-value' } },
-      });
-      expect(provider.config.headers).toEqual({ 'X-Custom-Header': 'test-value' });
-    });
-
-    it('should store baseUrl in config', () => {
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: { baseUrl: 'https://custom-gateway.example.com' },
-      });
-      expect(provider.config.baseUrl).toBe('https://custom-gateway.example.com');
-    });
-
-    it('should store all config options together', () => {
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: {
-          apiKey: 'test-key',
-          apiKeyEnvar: 'MY_API_KEY',
-          baseUrl: 'https://custom.example.com',
-          headers: { 'X-Test': 'value' },
-          temperature: 0.5,
-          maxTokens: 1000,
-          topP: 0.9,
-          topK: 40,
-          frequencyPenalty: 0.1,
-          presencePenalty: 0.2,
-          stopSequences: ['\n\n'],
-          timeout: 30000,
-          streaming: true,
-          responseSchema: { type: 'object' },
-        },
-      });
-      expect(provider.config).toEqual({
-        apiKey: 'test-key',
-        apiKeyEnvar: 'MY_API_KEY',
-        baseUrl: 'https://custom.example.com',
-        headers: { 'X-Test': 'value' },
-        temperature: 0.5,
-        maxTokens: 1000,
-        topP: 0.9,
-        topK: 40,
-        frequencyPenalty: 0.1,
-        presencePenalty: 0.2,
-        stopSequences: ['\n\n'],
-        timeout: 30000,
-        streaming: true,
-        responseSchema: { type: 'object' },
-      });
-    });
-  });
-
-  describe('callApi() - non-streaming', () => {
-    it('enables native SDK telemetry without recording content when an eval trace is active', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockImplementationOnce(async () => {
-        expectActiveEvaluationParent();
-        return {
-          text: 'Traced response',
-          usage: { inputTokens: 10, outputTokens: 20 },
-          finishReason: 'stop',
-        } as any;
-      });
-
-      const provider = new VercelAiProvider('openai/gpt-4o-mini');
-      await provider.callApi('Sensitive prompt', {
-        prompt: { raw: 'Sensitive prompt', label: 'test' },
-        traceparent: testTraceparent,
-        vars: {},
-      });
-
-      expect(generateText).toHaveBeenCalledWith(
-        expect.objectContaining({
-          experimental_telemetry: {
-            isEnabled: true,
-            functionId: 'vercel:openai/gpt-4o-mini',
-            recordInputs: false,
-            recordOutputs: false,
-          },
-        }),
-      );
-    });
-
-    it('keeps a matching active child span instead of flattening the trace hierarchy', async () => {
-      const { generateText } = await import('ai');
-      const evaluatorContext = propagation.extract(otelContext.active(), {
-        traceparent: testTraceparent,
-      });
-      const activeProviderSpan = trace
-        .getTracer('vercel-provider-test')
-        .startSpan('active provider span', undefined, evaluatorContext);
-
-      vi.mocked(generateText).mockImplementationOnce(async () => {
-        expect(trace.getActiveSpan()?.spanContext().spanId).toBe(
-          activeProviderSpan.spanContext().spanId,
-        );
-        return { text: 'Traced response', usage: {}, finishReason: 'stop' } as any;
-      });
-
-      try {
-        await otelContext.with(trace.setSpan(evaluatorContext, activeProviderSpan), () =>
-          new VercelAiProvider('openai/gpt-4o-mini').callApi('prompt', {
-            prompt: { raw: 'prompt', label: 'test' },
-            traceparent: testTraceparent,
-            vars: {},
-          }),
-        );
-      } finally {
-        activeProviderSpan.end();
-      }
-    });
-
-    it('replaces an unrelated active trace with the explicitly supplied evaluation parent', async () => {
-      const { generateText } = await import('ai');
-      const unrelatedSpan = trace.getTracer('vercel-provider-test').startSpan('unrelated parent');
-      vi.mocked(generateText).mockImplementationOnce(async () => {
-        expectActiveEvaluationParent();
-        return { text: 'Traced response', usage: {}, finishReason: 'stop' } as any;
-      });
-
-      try {
-        await otelContext.with(trace.setSpan(otelContext.active(), unrelatedSpan), () =>
-          new VercelAiProvider('openai/gpt-4o-mini').callApi('prompt', {
-            prompt: { raw: 'prompt', label: 'test' },
-            traceparent: testTraceparent,
-            vars: {},
-          }),
-        );
-      } finally {
-        unrelatedSpan.end();
-      }
-    });
-
-    it('does not enable native SDK telemetry for untraced calls', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockResolvedValueOnce({
-        text: 'Untraced response',
-        usage: {},
-        finishReason: 'stop',
-      } as any);
-
-      await new VercelAiProvider('openai/gpt-4o-mini').callApi('Hello');
-
-      expect(vi.mocked(generateText).mock.calls[0][0]).not.toHaveProperty('experimental_telemetry');
-    });
-
-    it('should return text response', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockResolvedValueOnce({
-        text: 'Hello from GPT-4o!',
-        usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
-        finishReason: 'stop',
-      } as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o-mini');
-      const result = await provider.callApi('Hello');
-
-      expect(vi.mocked(generateText).mock.calls[0][0]).not.toHaveProperty('providerOptions');
-      expect(result).toEqual({
-        output: 'Hello from GPT-4o!',
-        tokenUsage: {
-          prompt: 10,
-          completion: 20,
-          total: 30,
-          numRequests: 1,
-        },
-        finishReason: 'stop',
-      });
-    });
-
-    it('should include token usage', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockResolvedValueOnce({
-        text: 'Response',
-        usage: { inputTokens: 5, outputTokens: 15, totalTokens: 20 },
-        finishReason: 'stop',
-      } as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o');
-      const result = await provider.callApi('Test');
-
-      expect(result.tokenUsage).toEqual({
-        prompt: 5,
-        completion: 15,
-        total: 20,
-        numRequests: 1,
-      });
-    });
-
-    it('should parse JSON chat messages from prompt', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockResolvedValueOnce({
-        text: 'Response to chat',
-        usage: { inputTokens: 10, outputTokens: 15 },
-        finishReason: 'stop',
-      } as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o');
-      const chatPrompt = JSON.stringify([
-        { role: 'system', content: 'You are a helpful assistant.' },
-        { role: 'user', content: 'Hello!' },
-      ]);
-      await provider.callApi(chatPrompt);
-
-      expect(vi.mocked(generateText)).toHaveBeenCalledWith(
-        expect.objectContaining({
-          messages: [
-            { role: 'system', content: 'You are a helpful assistant.' },
-            { role: 'user', content: 'Hello!' },
-          ],
-        }),
-      );
-    });
-
-    it('should pass config options to generateText', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockResolvedValueOnce({
-        text: 'Response',
-        usage: { inputTokens: 5, outputTokens: 10 },
-        finishReason: 'stop',
-      } as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: {
-          temperature: 0.8,
-          maxTokens: 500,
-          topP: 0.9,
-        },
-      });
-      await provider.callApi('Test');
-
-      expect(vi.mocked(generateText)).toHaveBeenCalledWith(
-        expect.objectContaining({
-          messages: [{ role: 'user', content: 'Test' }],
-          temperature: 0.8,
-          maxOutputTokens: 500,
-          topP: 0.9,
-        }),
-      );
-    });
-
-    it('should handle errors gracefully', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockRejectedValueOnce(new Error('API rate limit exceeded'));
-
-      const provider = new VercelAiProvider('openai/gpt-4o-mini');
-      const result = await provider.callApi('Hello');
-
-      expect(result).toEqual({
-        error: 'API call error: API rate limit exceeded',
-      });
-    });
-
-    it('should handle timeout errors', async () => {
-      const { generateText } = await import('ai');
-      const abortError = new Error('The operation was aborted');
-      abortError.name = 'AbortError';
-      vi.mocked(generateText).mockRejectedValueOnce(abortError);
-
-      const provider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: { timeout: 5000 },
-      });
-      const result = await provider.callApi('Hello');
-
-      expect(result).toEqual({
-        error: 'Request timed out after 5000ms',
-      });
-    });
-
-    it('should normalize the AI SDK finish reason', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockResolvedValueOnce({
-        text: 'Calling get_weather',
-        usage: { inputTokens: 10, outputTokens: 5 },
-        finishReason: 'tool-calls',
-      } as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o');
-      const result = await provider.callApi('What is the weather in Paris?');
-
-      expect(result.finishReason).toBe('tool_calls');
-    });
-  });
-
-  describe('callApi() - streaming', () => {
-    it.each(['Stream failed', undefined, null, false, 0, ''])(
-      'finishes native SDK spans after an in-band stream error: %s',
-      async (error) => {
-        const actualAi = await vi.importActual<typeof import('ai')>('ai');
-        const { createGateway, streamText } = await import('ai');
-        spanExporter.reset();
-        vi.mocked(isCacheEnabled).mockReturnValue(true);
-        const parts = [
-          { type: 'text-start', id: 'text' },
-          { type: 'text-delta', id: 'text', delta: 'Partial response' },
-          { type: 'error', error },
-          { type: 'text-end', id: 'text' },
-          {
-            type: 'finish',
-            finishReason: { unified: 'error' },
-            usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
-          },
-        ];
-        const fetch = vi.fn().mockResolvedValue(
-          new Response(parts.map((part) => `data: ${JSON.stringify(part)}\n\n`).join(''), {
-            headers: { 'content-type': 'text/event-stream' },
-          }),
-        );
-        vi.mocked(createGateway).mockReturnValueOnce(
-          actualAi.createGateway({ apiKey: 'fixture-key', fetch }),
-        );
-        vi.mocked(streamText).mockImplementationOnce(actualAi.streamText);
-        const provider = new VercelAiProvider('fixture/model', { config: { streaming: true } });
-
-        const result = await provider.callApi('Hello', {
-          prompt: { raw: 'Hello', label: 'test' },
-          traceparent: testTraceparent,
-          vars: {},
-        });
-        await testTracerProvider.forceFlush();
-
-        expect(result).toEqual({ error: `API call error: ${error}` });
-        expect(fetch).toHaveBeenCalledTimes(1);
-        expect(mockCache.set).not.toHaveBeenCalled();
-        const spans = spanExporter.getFinishedSpans();
-        expect(spans.map((span) => span.name).sort()).toEqual([
-          'ai.streamText',
-          'ai.streamText.doStream',
-        ]);
-        const outer = spans.find((span) => span.name === 'ai.streamText')!;
-        const inner = spans.find((span) => span.name === 'ai.streamText.doStream')!;
-        expect(outer.spanContext().traceId).toBe('0123456789abcdef0123456789abcdef');
-        expect(outer.parentSpanContext?.spanId).toBe('0123456789abcdef');
-        expect(inner.parentSpanContext?.spanId).toBe(outer.spanContext().spanId);
-      },
-    );
-
-    it('enables native SDK telemetry for traced streaming calls', async () => {
-      const { streamText } = await import('ai');
-      async function* textStream() {
-        expectActiveEvaluationParent();
-        yield { type: 'text-delta', text: 'response' };
-      }
-      vi.mocked(streamText).mockImplementationOnce(() => {
-        expectActiveEvaluationParent();
-        return {
-          fullStream: textStream(),
-          usage: Promise.resolve({ inputTokens: 1, outputTokens: 2 }),
-          finishReason: Promise.resolve('stop'),
-        } as any;
-      });
-
-      const provider = new VercelAiProvider('openai/gpt-4o', createStreamingOptions());
-      await provider.callApi('prompt', {
-        prompt: { raw: 'prompt', label: 'test' },
-        traceparent: testTraceparent,
-        vars: {},
-      });
-
-      expect(streamText).toHaveBeenCalledWith(
-        expect.objectContaining({
-          experimental_telemetry: {
-            isEnabled: true,
-            functionId: 'vercel:openai/gpt-4o',
-            recordInputs: false,
-            recordOutputs: false,
-          },
-        }),
-      );
-    });
-
-    it('should handle streaming responses', async () => {
-      const { streamText } = await import('ai');
-
-      async function* mockTextStream() {
-        yield { type: 'text-delta', text: 'Hello ' };
-        yield { type: 'text-delta', text: 'from ' };
-        yield { type: 'text-delta', text: 'streaming!' };
-      }
-
-      vi.mocked(streamText).mockReturnValueOnce({
-        fullStream: mockTextStream(),
-        usage: Promise.resolve({ inputTokens: 5, outputTokens: 15, totalTokens: 20 }),
-        finishReason: Promise.resolve('stop'),
-      } as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o', createStreamingOptions());
-      const result = await provider.callApi('Hello');
-
-      expect(vi.mocked(streamText).mock.calls[0][0]).not.toHaveProperty('providerOptions');
-      expect(result).toEqual({
-        output: 'Hello from streaming!',
-        tokenUsage: {
-          prompt: 5,
-          completion: 15,
-          total: 20,
-          numRequests: 1,
-        },
-        finishReason: 'stop',
-      });
-    });
-
-    it('should pass config options to streamText', async () => {
-      const { streamText } = await import('ai');
-
-      async function* mockTextStream() {
-        yield { type: 'text-delta', text: 'Response' };
-      }
-
-      vi.mocked(streamText).mockReturnValueOnce({
-        fullStream: mockTextStream(),
-        usage: Promise.resolve({ inputTokens: 5, outputTokens: 10 }),
-        finishReason: Promise.resolve('stop'),
-      } as any);
-
-      const provider = new VercelAiProvider('anthropic/claude-sonnet-4.5', {
-        config: {
-          streaming: true,
-          temperature: 0.5,
-          maxTokens: 1000,
-        },
-      });
-      await provider.callApi('Test');
-
-      expect(vi.mocked(streamText)).toHaveBeenCalledWith(
-        expect.objectContaining({
-          messages: [{ role: 'user', content: 'Test' }],
-          temperature: 0.5,
-          maxOutputTokens: 1000,
-        }),
-      );
-    });
-
-    it('should handle streaming errors', async () => {
-      const { streamText } = await import('ai');
-      vi.mocked(streamText).mockImplementationOnce(() => {
-        throw new Error('Stream connection failed');
-      });
-
-      const provider = new VercelAiProvider('openai/gpt-4o', createStreamingOptions());
-      const result = await provider.callApi('Hello');
-
-      expect(result).toEqual({
-        error: 'API call error: Stream connection failed',
-      });
-    });
-
-    it('returns in-band stream errors without caching partial output', async () => {
-      const { streamText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      async function* fullStream() {
-        yield { type: 'text-delta', text: 'Partial response' };
-        yield { type: 'error', error: new Error('Stream failed') };
-      }
-      vi.mocked(streamText).mockImplementation(() => ({ fullStream: fullStream() }) as any);
-      const provider = new VercelAiProvider('fixture/model', { config: { streaming: true } });
-
-      expect(await provider.callApi('Hello')).toEqual({ error: 'API call error: Stream failed' });
-      expect(await provider.callApi('Hello')).toEqual({ error: 'API call error: Stream failed' });
-      expect(streamText).toHaveBeenCalledTimes(2);
-      expect(
-        vi.mocked(streamText).mock.calls.every(([options]) => options.abortSignal?.aborted),
-      ).toBe(true);
-      expect(mockCache.set).not.toHaveBeenCalled();
-    });
-
-    it.each([undefined, null, false, 0, ''])(
-      'retains an in-band error with payload %s while draining',
-      async (error) => {
-        const { streamText } = await import('ai');
-        vi.mocked(isCacheEnabled).mockReturnValue(true);
-        const drained = vi.fn();
-        vi.mocked(streamText).mockReturnValueOnce({
-          fullStream: (async function* () {
-            yield { type: 'error', error };
-            yield { type: 'error', error: new Error('Later error') };
-            drained();
-            throw new Error('Later transport failure');
-          })(),
-        } as any);
-        const provider = new VercelAiProvider('fixture/model', { config: { streaming: true } });
-
-        expect(await provider.callApi('Hello')).toEqual({ error: `API call error: ${error}` });
-        expect(drained).toHaveBeenCalledOnce();
-        expect(mockCache.set).not.toHaveBeenCalled();
-      },
-    );
-
-    it.each(['timeout', 'caller abort'])('bounds error draining with %s', async (stop) => {
-      vi.useFakeTimers();
-      try {
-        const { streamText } = await import('ai');
-        const caller = new AbortController();
-        let resolveDraining!: () => void;
-        const draining = new Promise<void>((resolve) => {
-          resolveDraining = resolve;
-        });
-        const closed = vi.fn();
-        vi.mocked(isCacheEnabled).mockReturnValue(true);
-        vi.mocked(streamText).mockImplementationOnce(
-          ({ abortSignal }) =>
-            ({
-              fullStream: (async function* () {
-                yield { type: 'error', error: new Error('Stream failed') };
-                const aborted = new Promise<void>((resolve) =>
-                  abortSignal!.addEventListener('abort', () => resolve(), { once: true }),
-                );
-                resolveDraining();
-                await aborted;
-                closed();
-                abortSignal!.throwIfAborted();
-              })(),
-            }) as any,
-        );
-        const provider = new VercelAiProvider('fixture/model', {
-          config: { streaming: true, timeout: 1000 },
-        });
-
-        const result = withProviderCallExecutionContext({ onTargetResponse: vi.fn() }, () =>
-          provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
-        );
-        await draining;
-        if (stop === 'caller abort') {
-          caller.abort();
-        } else {
-          await vi.advanceTimersByTimeAsync(1000);
-        }
-
-        expect(await result).toEqual({ error: 'API call error: Stream failed' });
-        expect(closed).toHaveBeenCalledOnce();
-        expect(vi.mocked(streamText).mock.calls[0][0].abortSignal?.aborted).toBe(true);
-        expect(mockCache.set).not.toHaveBeenCalled();
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it('cleans up the timeout when stream creation fails before iteration', async () => {
-      const setTimer = vi.spyOn(globalThis, 'setTimeout');
-      const clearTimer = vi.spyOn(globalThis, 'clearTimeout');
-      try {
-        const { streamText } = await import('ai');
-        vi.mocked(streamText).mockImplementationOnce(() => {
-          throw new Error('Fixture failure');
-        });
-        const provider = new VercelAiProvider('provider/model', {
-          config: { streaming: true, timeout: 12345 },
-        });
-        const result = await provider.callApi('Hello');
-        expect(result.error).toBe('API call error: Fixture failure');
-        const timerIndex = setTimer.mock.calls.findIndex((call) => call[1] === 12345);
-        expect(timerIndex).toBeGreaterThanOrEqual(0);
-        expect(clearTimer).toHaveBeenCalledWith(setTimer.mock.results[timerIndex].value);
-      } finally {
-        setTimer.mockRestore();
-        clearTimer.mockRestore();
-      }
-    });
-
-    it('should handle streaming timeout errors', async () => {
-      const { streamText } = await import('ai');
-      const abortError = new Error('The operation was aborted');
-      abortError.name = 'AbortError';
-      vi.mocked(streamText).mockImplementationOnce(() => {
-        throw abortError;
-      });
-
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: { streaming: true, timeout: 10000 },
-      });
-      const result = await provider.callApi('Hello');
-
-      expect(result).toEqual({
-        error: 'Request timed out after 10000ms',
-      });
-    });
-
-    it('should normalize the AI SDK finish reason when streaming', async () => {
-      const { streamText } = await import('ai');
-
-      async function* mockTextStream() {
-        yield { type: 'text-delta', text: 'I cannot help with that.' };
-      }
-
-      vi.mocked(streamText).mockReturnValueOnce({
-        fullStream: mockTextStream(),
-        usage: Promise.resolve({ inputTokens: 5, outputTokens: 7, totalTokens: 12 }),
-        finishReason: Promise.resolve('content-filter'),
-      } as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o', createStreamingOptions());
-      const result = await provider.callApi('Hello');
-
-      expect(result.finishReason).toBe('content_filter');
-    });
-  });
-
-  describe('caller cancellation', () => {
-    it.each(['text', 'streaming', 'structured'])(
-      'cancels %s generation without caching it',
-      async (mode) => {
-        const { generateText, streamText } = await import('ai');
-        const controller = new AbortController();
-        vi.mocked(isCacheEnabled).mockReturnValue(true);
-        const abort = (signal: AbortSignal) => {
-          controller.abort();
-          expect(signal.aborted).toBe(true);
-          signal.throwIfAborted();
-        };
-        vi.mocked(generateText).mockImplementation(
-          async ({ abortSignal }) => abort(abortSignal!) as any,
-        );
-        vi.mocked(streamText).mockImplementation(
-          ({ abortSignal }) =>
-            ({
-              fullStream: (async function* () {
-                controller.abort();
-                expect(abortSignal!.aborted).toBe(true);
-                yield { type: 'abort' };
-              })(),
-            }) as any,
-        );
-        const provider = new VercelAiProvider('fixture/model', {
-          config: {
-            streaming: mode === 'streaming',
-            ...(mode === 'structured' ? { responseSchema: { type: 'object' } } : {}),
-          },
-        });
-
-        expect(
-          await provider.callApi('Hello', undefined, { abortSignal: controller.signal }),
-        ).toEqual({
-          error: 'Request aborted',
-        });
-        expect(mockCache.set).not.toHaveBeenCalled();
-      },
-    );
-
-    it('does not call the SDK or return cached output for a cancelled request', async () => {
-      const { generateText } = await import('ai');
-      const provider = new VercelAiProvider('fixture/model');
-      expect(
-        await provider.callApi('Hello', undefined, { abortSignal: AbortSignal.abort() }),
-      ).toEqual({
-        error: 'Request aborted',
-      });
-      expect(generateText).not.toHaveBeenCalled();
-      expect(mockCache.get).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('caching', () => {
-    it('separates cache entries when OpenAI reasoning effort or service tier changes', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockResolvedValue(createFreshTextResult() as any);
-
-      for (const openai of [
-        { reasoningEffort: 'low', serviceTier: 'default' },
-        { reasoningEffort: 'high', serviceTier: 'default' },
-        { reasoningEffort: 'high', serviceTier: 'ultrafast' },
-        { serviceTier: 'ultrafast', reasoningEffort: 'high' },
-      ] as const) {
-        const provider = new VercelAiProvider('openai/gpt-6.2-sol', {
-          config: { providerOptions: { openai } },
-        });
-        await provider.callApi('Hello');
-      }
-
-      const keys = mockCache.get.mock.calls.map(([key]) => key);
-      expect(new Set(keys).size).toBe(3);
-      expect(keys[3]).toBe(keys[2]);
-    });
-
-    it.each([
-      ['tool-calls', 'tool_calls'],
-      ['content-filter', 'content_filter'],
-    ])('normalizes legacy cached %s finish reasons', async (raw, normalized) => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      mockCache.get.mockResolvedValueOnce(
-        JSON.stringify({ output: '', finishReason: raw, tokenUsage: { total: 15 } }),
-      );
-
-      const provider = new VercelAiProvider('fixture/model');
-      const result = await provider.callApi('Hello');
-
-      expect(result).toMatchObject({
-        finishReason: normalized,
-        tokenUsage: { total: 15 },
-        cached: true,
-      });
-      if (normalized === 'content_filter') {
-        expect(result).toMatchObject({
-          output: 'Content filtered by provider',
-          isRefusal: true,
-          guardrails: { flagged: true },
-        });
-      } else {
-        expect(result.isRefusal).toBeUndefined();
-      }
-      expect(generateText).not.toHaveBeenCalled();
-    });
-
-    it('does not cache an SDK error finish reason', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockResolvedValueOnce({
-        text: 'Partial response',
-        finishReason: 'error',
-      } as any);
-
-      const result = await new VercelAiProvider('fixture/model').callApi('Hello');
-
-      expect(result.finishReason).toBe('error');
-      expect(mockCache.set).not.toHaveBeenCalled();
-    });
-
-    it('bypasses legacy generation entries and reuses corrected response entries', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      // Exact key produced before the AI SDK 6 option and usage correction.
-      const legacyKey =
-        'vercel:fixture/model:66dab383c61060b0301d3774d959f13a43ff2b121d9c9336262d8739ef2fb1ea';
-      const entries = new Map([
-        [legacyKey, JSON.stringify({ output: 'Old uncapped response', tokenUsage: { total: 99 } })],
-      ]);
-      mockCache.get.mockImplementation(async (key: string) => entries.get(key));
-      mockCache.set.mockImplementation(async (key: string, value: string) => {
-        entries.set(key, value);
-      });
-      vi.mocked(generateText).mockResolvedValueOnce({
-        text: 'Fresh',
-        usage: { inputTokens: 7, outputTokens: 1, totalTokens: 8 },
-        finishReason: 'length',
-      } as any);
-      const provider = new VercelAiProvider('fixture/model', {
-        config: { apiKey: 'fixture-key', baseUrl: 'https://example.invalid/ai', maxTokens: 1 },
-      });
-      const fresh = await provider.callApi('cache migration fixture');
-      expect(fresh).toMatchObject({
-        output: 'Fresh',
-        tokenUsage: { prompt: 7, completion: 1, total: 8 },
-      });
-      expect(fresh.cached).toBeUndefined();
-      expect(generateText).toHaveBeenCalledWith(expect.objectContaining({ maxOutputTokens: 1 }));
-      expect(mockCache.get).not.toHaveBeenCalledWith(legacyKey);
-      const cached = await provider.callApi('cache migration fixture');
-      expect(cached).toEqual({ ...fresh, cached: true });
-      expect(generateText).toHaveBeenCalledTimes(1);
-    });
-
-    it('retries cached partial output from failed streams', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      mockCache.get.mockResolvedValue(JSON.stringify({ output: 'Partial', finishReason: 'error' }));
-      vi.mocked(generateText).mockResolvedValueOnce({ text: 'Fresh', finishReason: 'stop' } as any);
-      const provider = new VercelAiProvider('fixture/model');
-
-      expect(await provider.callApi('Hello')).toMatchObject({
-        output: 'Fresh',
-        finishReason: 'stop',
-      });
-      expect(generateText).toHaveBeenCalledTimes(1);
-      expect(mockCache.set).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.stringContaining('Fresh'),
-      );
-    });
-
-    it('does not invoke the SDK for a traced cache hit', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      mockCache.get.mockResolvedValueOnce(JSON.stringify({ output: 'cached response' }));
-
-      const provider = new VercelAiProvider('openai/gpt-4o-mini');
-      const result = await provider.callApi('prompt', {
-        prompt: { raw: 'prompt', label: 'test' },
-        traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
-        vars: {},
-      });
-
-      expect(result).toMatchObject({ output: 'cached response', cached: true });
-      expect(generateText).not.toHaveBeenCalled();
-    });
-
-    it('should return cached response when available', async () => {
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      mockCache.get.mockResolvedValueOnce(
-        JSON.stringify({
-          output: 'Cached response',
-          tokenUsage: { prompt: 5, completion: 10, total: 15 },
-          finishReason: 'stop',
-        }),
-      );
-
-      const prompt = 'PFQA_VERCEL_PROMPT_SENTINEL';
-      const provider = new VercelAiProvider('openai/gpt-4o-mini');
-      const result = await provider.callApi(prompt);
-
-      expect(result).toEqual({
-        output: 'Cached response',
-        tokenUsage: { prompt: 5, completion: 10, total: 15 },
-        finishReason: 'stop',
-        cached: true,
-      });
-      const cacheKey = mockCache.get.mock.calls[0][0] as string;
-      expect(cacheKey).toMatch(/^vercel:v2:openai\/gpt-4o-mini:[a-f0-9]{64}$/);
-      expect(cacheKey).not.toContain(prompt);
-    });
-
-    it('should cache response after successful API call', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockResolvedValueOnce(createFreshTextResult() as any);
-
-      const prompt = 'PFQA_VERCEL_PROMPT_SENTINEL';
-      const provider = new VercelAiProvider('openai/gpt-4o-mini');
-      await provider.callApi(prompt);
-
-      const cacheKey = mockCache.set.mock.calls[0][0] as string;
-      expect(cacheKey).toMatch(/^vercel:v2:openai\/gpt-4o-mini:[a-f0-9]{64}$/);
-      expect(cacheKey).not.toContain(prompt);
-      expect(mockCache.get).toHaveBeenCalledWith(cacheKey);
-      expect(mockCache.set).toHaveBeenCalledWith(
-        cacheKey,
-        expect.stringContaining('Fresh response'),
-      );
-    });
-
-    it('should include gateway identity in cache keys without leaking secrets', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockResolvedValue(createFreshTextResult() as any);
-
-      const prompt = 'PFQA_VERCEL_PROMPT_SENTINEL';
-      const firstProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKey: 'PFQA_VERCEL_API_KEY_A',
-          baseUrl: 'https://gateway.example.com/shared',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_TENANT_A' },
-        },
-      });
-      const secondProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKey: 'PFQA_VERCEL_API_KEY_B',
-          baseUrl: 'https://gateway.example.com/shared',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_TENANT_B' },
-        },
-      });
-
-      await firstProvider.callApi(prompt);
-      await secondProvider.callApi(prompt);
-
-      const firstKey = mockCache.get.mock.calls[0][0] as string;
-      const secondKey = mockCache.get.mock.calls[1][0] as string;
-
-      expect(firstKey).not.toBe(secondKey);
-      expect(firstKey).not.toContain(prompt);
-      expect(firstKey).not.toContain('PFQA_VERCEL_API_KEY_A');
-      expect(firstKey).not.toContain('PFQA_VERCEL_TENANT_A');
-      expect(secondKey).not.toContain('PFQA_VERCEL_API_KEY_B');
-      expect(secondKey).not.toContain('PFQA_VERCEL_TENANT_B');
-    });
-
-    it('should separate cache keys for different gateway header values with the same header names', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockResolvedValue(createFreshTextResult() as any);
-
-      const prompt = 'PFQA_VERCEL_PROMPT_SENTINEL';
-      const firstProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKey: 'PFQA_VERCEL_SHARED_API_KEY',
-          baseUrl: 'https://gateway.example.com/shared',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_TENANT_A' },
-        },
-      });
-      const secondProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKey: 'PFQA_VERCEL_SHARED_API_KEY',
-          baseUrl: 'https://gateway.example.com/shared',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_TENANT_B' },
-        },
-      });
-
-      await firstProvider.callApi(prompt);
-      await secondProvider.callApi(prompt);
-
-      const firstKey = mockCache.get.mock.calls[0][0] as string;
-      const secondKey = mockCache.get.mock.calls[1][0] as string;
-
-      expect(firstKey).not.toBe(secondKey);
-      expect(firstKey).not.toContain('PFQA_VERCEL_SHARED_API_KEY');
-      expect(firstKey).not.toContain('PFQA_VERCEL_TENANT_A');
-      expect(secondKey).not.toContain('PFQA_VERCEL_TENANT_B');
-    });
-
-    it('should reuse cache keys for equivalent gateway header name casing', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockResolvedValue(createFreshTextResult() as any);
-
-      const prompt = 'PFQA_VERCEL_PROMPT_SENTINEL';
-      const firstProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKey: 'PFQA_VERCEL_SHARED_API_KEY',
-          baseUrl: 'https://gateway.example.com/shared',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_TENANT_A' },
-        },
-      });
-      const secondProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKey: 'PFQA_VERCEL_SHARED_API_KEY',
-          baseUrl: 'https://gateway.example.com/shared',
-          headers: { 'x-tenant': 'PFQA_VERCEL_TENANT_A' },
-        },
-      });
-
-      await firstProvider.callApi(prompt);
-      await secondProvider.callApi(prompt);
-
-      const firstKey = mockCache.get.mock.calls[0][0] as string;
-      const secondKey = mockCache.get.mock.calls[1][0] as string;
-
-      expect(firstKey).toBe(secondKey);
-      expect(firstKey).not.toContain(prompt);
-      expect(firstKey).not.toContain('PFQA_VERCEL_SHARED_API_KEY');
-      expect(firstKey).not.toContain('PFQA_VERCEL_TENANT_A');
-    });
-
-    it('should separate cache keys when only gateway baseUrl changes', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockResolvedValue(createFreshTextResult() as any);
-
-      const prompt = 'PFQA_VERCEL_PROMPT_SENTINEL';
-      const firstProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKey: 'PFQA_VERCEL_SHARED_API_KEY',
-          baseUrl: 'https://gateway-a.example.com',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_SHARED_TENANT' },
-        },
-      });
-      const secondProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKey: 'PFQA_VERCEL_SHARED_API_KEY',
-          baseUrl: 'https://gateway-b.example.com',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_SHARED_TENANT' },
-        },
-      });
-
-      await firstProvider.callApi(prompt);
-      await secondProvider.callApi(prompt);
-
-      const firstKey = mockCache.get.mock.calls[0][0] as string;
-      const secondKey = mockCache.get.mock.calls[1][0] as string;
-
-      expect(firstKey).not.toBe(secondKey);
-      expect(firstKey).not.toContain(prompt);
-      expect(firstKey).not.toContain('PFQA_VERCEL_SHARED_API_KEY');
-      expect(firstKey).not.toContain('PFQA_VERCEL_SHARED_TENANT');
-      expect(firstKey).not.toContain('gateway-a.example.com');
-      expect(secondKey).not.toContain('gateway-b.example.com');
-    });
-
-    it('should reuse cache keys when the same API key resolves from different sources', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockResolvedValue(createFreshTextResult() as any);
-
-      const prompt = 'PFQA_VERCEL_PROMPT_SENTINEL';
-      const firstProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKey: 'PFQA_VERCEL_SHARED_API_KEY',
-          baseUrl: 'https://gateway.example.com/shared',
-        },
-      });
-      const secondProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKeyEnvar: 'PFQA_VERCEL_CUSTOM_KEY',
-          baseUrl: 'https://gateway.example.com/shared',
-        },
-        env: { PFQA_VERCEL_CUSTOM_KEY: 'PFQA_VERCEL_SHARED_API_KEY' } as any,
-      });
-
-      await firstProvider.callApi(prompt);
-      await secondProvider.callApi(prompt);
-
-      const firstKey = mockCache.get.mock.calls[0][0] as string;
-      const secondKey = mockCache.get.mock.calls[1][0] as string;
-
-      expect(firstKey).toBe(secondKey);
-      expect(firstKey).not.toContain(prompt);
-      expect(firstKey).not.toContain('PFQA_VERCEL_SHARED_API_KEY');
-    });
-
-    it('should reuse cache keys when optional config auth fields are undefined', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockResolvedValue(createFreshTextResult() as any);
-
-      const env = { VERCEL_AI_GATEWAY_API_KEY: 'PFQA_VERCEL_ENV_API_KEY' };
-      const firstProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {
-          apiKey: undefined,
-          apiKeyEnvar: undefined,
-        },
-        env,
-      });
-      const secondProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: {},
-        env,
-      });
-
-      await firstProvider.callApi('PFQA_VERCEL_PROMPT_SENTINEL');
-      await secondProvider.callApi('PFQA_VERCEL_PROMPT_SENTINEL');
-
-      const firstKey = mockCache.get.mock.calls[0][0] as string;
-      const secondKey = mockCache.get.mock.calls[1][0] as string;
-
-      expect(firstKey).toBe(secondKey);
-      expect(firstKey).not.toContain('PFQA_VERCEL_ENV_API_KEY');
-    });
-
-    it('should separate cache keys for custom env var API key values without leaking them', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockResolvedValue(createFreshTextResult() as any);
-
-      const firstProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: { apiKeyEnvar: 'PFQA_VERCEL_CUSTOM_KEY' },
-        env: { PFQA_VERCEL_CUSTOM_KEY: 'PFQA_VERCEL_CUSTOM_KEY_A' } as any,
-      });
-      const secondProvider = new VercelAiProvider('openai/gpt-4o-mini', {
-        config: { apiKeyEnvar: 'PFQA_VERCEL_CUSTOM_KEY' },
-        env: { PFQA_VERCEL_CUSTOM_KEY: 'PFQA_VERCEL_CUSTOM_KEY_B' } as any,
-      });
-
-      await firstProvider.callApi('PFQA_VERCEL_PROMPT_SENTINEL');
-      await secondProvider.callApi('PFQA_VERCEL_PROMPT_SENTINEL');
-
-      const firstKey = mockCache.get.mock.calls[0][0] as string;
-      const secondKey = mockCache.get.mock.calls[1][0] as string;
-
-      expect(firstKey).not.toBe(secondKey);
-      expect(firstKey).not.toContain('PFQA_VERCEL_CUSTOM_KEY_A');
-      expect(secondKey).not.toContain('PFQA_VERCEL_CUSTOM_KEY_B');
-    });
-
-    it('should not cache error responses', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(generateText).mockRejectedValueOnce(new Error('API error'));
-
-      const provider = new VercelAiProvider('openai/gpt-4o-mini');
-      await provider.callApi('Hello');
-
-      expect(mockCache.set).not.toHaveBeenCalled();
-    });
-
-    it('should bypass cache when bustCache is true', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      mockCache.get.mockResolvedValueOnce(
-        JSON.stringify({
-          output: 'Cached response',
-        }),
-      );
-      vi.mocked(generateText).mockResolvedValueOnce(createFreshTextResult() as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o-mini');
-      const result = await provider.callApi('Hello', { bustCache: true } as any);
-
-      expect(result.output).toBe('Fresh response');
-      expect(result.cached).toBeUndefined();
-    });
-  });
-
-  describe('evaluation caller cancellation', () => {
-    it.each(['text', 'streaming', 'structured output'])(
-      'propagates the caller reason for unfinished %s without recording a target',
-      async (mode) => {
-        const { generateText, streamText } = await import('ai');
-        const caller = new AbortController();
-        const reason = new Error('pause the evaluation');
-        const onTargetResponse = vi.fn();
-        vi.mocked(generateText).mockImplementationOnce(async () => {
-          caller.abort(reason);
-          throw new DOMException('SDK request aborted', 'AbortError');
-        });
-        vi.mocked(streamText).mockReturnValueOnce({
-          fullStream: (async function* () {
-            caller.abort(reason);
-            yield { type: 'abort' };
-          })(),
-          usage: Promise.resolve(undefined),
-          finishReason: Promise.resolve(undefined),
-          providerMetadata: Promise.resolve(undefined),
-        } as any);
-        const provider = new VercelAiProvider('fixture/model', {
-          config: {
-            streaming: mode === 'streaming',
-            ...(mode === 'structured output' ? { responseSchema: { type: 'object' } } : {}),
-          },
-        });
-
-        // A grader has the evaluation collector but no target identity. Its
-        // cancellation must still unwind without contributing a target snapshot.
-        await expect(
-          withProviderCallExecutionContext({ onTargetResponse }, () =>
-            provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
-          ),
-        ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
-        expect(onTargetResponse).not.toHaveBeenCalled();
-        expect(mockCache.set).not.toHaveBeenCalled();
-      },
-    );
-
-    it('propagates an already-aborted evaluation before reading the cache or SDK', async () => {
-      const { generateText, streamText } = await import('ai');
-      const caller = new AbortController();
-      const reason = new Error('evaluation already paused');
-      caller.abort(reason);
-      const provider = new VercelAiProvider('fixture/model');
-
-      await expect(
-        withProviderCallExecutionContext({ onTargetResponse: vi.fn() }, () =>
-          provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
+  it('returns a retryable gateway error immediately with zero retries', async () => {
+    send
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { type: 'rate_limit_exceeded', message: 'Gateway overloaded' } },
+          { status: 429, headers: { 'retry-after-ms': '1' } },
         ),
-      ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
-      expect(mockCache.get).not.toHaveBeenCalled();
-      expect(generateText).not.toHaveBeenCalled();
-      expect(streamText).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      { streaming: false, errorName: 'Error' },
-      { streaming: true, errorName: 'Error' },
-      { streaming: false, errorName: 'TimeoutError' },
-      { streaming: true, errorName: 'TimeoutError' },
-    ])(
-      'retains an independent $errorName during caller cancellation (streaming: $streaming)',
-      async ({ streaming, errorName }) => {
-        const { generateText, streamText } = await import('ai');
-        const caller = new AbortController();
-        const failure = Object.assign(new Error('Independent provider failure'), {
-          name: errorName,
-        });
-        const fail = () => {
-          caller.abort(new Error('concurrent evaluation pause'));
-          throw failure;
-        };
-        vi.mocked(generateText).mockImplementationOnce(async () => fail());
-        vi.mocked(streamText).mockImplementationOnce(() => fail());
-        const provider = new VercelAiProvider('fixture/model', { config: { streaming } });
-        const onTargetResponse = vi.fn();
-
-        await expect(
-          withProviderCallExecutionContext({ onTargetResponse }, () =>
-            provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
-          ),
-        ).resolves.toEqual({ error: 'API call error: Independent provider failure' });
-        expect(onTargetResponse).not.toHaveBeenCalled();
-      },
-    );
-
-    it.each([
-      { streaming: false, callerFirst: false },
-      { streaming: true, callerFirst: false },
-      { streaming: false, callerFirst: true },
-      { streaming: true, callerFirst: true },
-    ])(
-      'keeps the first cancellation source (streaming: $streaming, caller first: $callerFirst)',
-      async ({ streaming, callerFirst }) => {
-        const { generateText, streamText } = await import('ai');
-        const caller = new AbortController();
-        const reason = new Error('pause while the SDK is unwinding');
-        vi.useFakeTimers();
-        try {
-          const cancel = () => {
-            if (callerFirst) {
-              caller.abort(reason);
-              vi.advanceTimersByTime(100);
-            } else {
-              vi.advanceTimersByTime(100);
-              caller.abort(reason);
-            }
-            throw new DOMException('SDK request aborted', 'AbortError');
-          };
-          vi.mocked(generateText).mockImplementationOnce(async () => cancel());
-          vi.mocked(streamText).mockImplementationOnce(() => cancel());
-          const provider = new VercelAiProvider('fixture/model', {
-            config: { streaming, timeout: 100 },
-          });
-          const result = withProviderCallExecutionContext({ onTargetResponse: vi.fn() }, () =>
-            provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
-          );
-
-          if (callerFirst) {
-            await expect(result).rejects.toMatchObject({ name: 'AbortError', cause: reason });
-          } else {
-            await expect(result).resolves.toEqual({ error: 'Request timed out after 100ms' });
-          }
-        } finally {
-          vi.useRealTimers();
-        }
-      },
-    );
-
-    it.each(['text', 'streaming', 'structured output'])(
-      'retains completed %s when caller cancellation races with SDK settlement',
-      async (mode) => {
-        const { generateText, streamText } = await import('ai');
-        const caller = new AbortController();
-        const reason = new Error('pause after the SDK completed');
-        const usage = { inputTokens: 2, outputTokens: 3, totalTokens: 5 };
-        const providerMetadata = { gateway: { cost: 0.25 } };
-        vi.mocked(generateText).mockImplementationOnce(async () => {
-          caller.abort(reason);
-          return {
-            text: 'completed target',
-            output: { answer: 'completed target' },
-            usage,
-            finishReason: 'stop',
-            providerMetadata,
-          } as any;
-        });
-        vi.mocked(streamText).mockReturnValueOnce({
-          fullStream: (async function* () {
-            yield { type: 'text-delta', text: 'completed target' };
-            yield { type: 'finish', totalUsage: usage, finishReason: 'stop' };
-            caller.abort(reason);
-          })(),
-          usage: Promise.resolve(usage),
-          finishReason: Promise.resolve('stop'),
-          providerMetadata: Promise.resolve(providerMetadata),
-        } as any);
-        const provider = new VercelAiProvider('fixture/model', {
-          config: {
-            streaming: mode === 'streaming',
-            ...(mode === 'structured output' ? { responseSchema: { type: 'object' } } : {}),
-          },
-        });
-        const onTargetResponse = vi.fn();
-
-        await expect(
-          withProviderCallExecutionContext({ onTargetResponse, targetProvider: provider }, () =>
-            provider.callApi('Hello', undefined, { abortSignal: caller.signal }),
-          ),
-        ).resolves.toEqual({
-          output:
-            mode === 'structured output' ? { answer: 'completed target' } : 'completed target',
-          cost: 0.25,
-          tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 1 },
-          finishReason: 'stop',
-        });
-        expect(onTargetResponse).not.toHaveBeenCalled();
-      },
-    );
+      )
+      .mockResolvedValueOnce(reply());
+    const p = provider({ maxRetries: 0 });
+    expect((await p.callApi(prompt)).error).toContain('Gateway overloaded');
+    expect(send).toHaveBeenCalledOnce();
+    expect((await p.callApi(prompt)).output).toBe('Ready');
   });
 
-  describe('callApi() - structured output', () => {
-    it.each(['caller cancellation', 'timeout'])(
-      'retains an independently filtered structured response during %s',
-      async (interruption) => {
-        const { generateText, NoObjectGeneratedError } = await import('ai');
-        const controller = new AbortController();
-        vi.useFakeTimers();
-        try {
-          vi.mocked(isCacheEnabled).mockReturnValue(true);
-          vi.mocked(generateText).mockImplementationOnce(async () => {
-            if (interruption === 'caller cancellation') {
-              controller.abort();
-            } else {
-              vi.advanceTimersByTime(100);
-            }
-            throw new NoObjectGeneratedError({
-              text: 'Refused',
-              finishReason: 'content-filter',
-              response: { id: 'fixture', modelId: 'fixture/model', timestamp: new Date() },
-              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } as any,
-            });
-          });
-          const provider = new VercelAiProvider('fixture/model', {
-            config: { responseSchema: { type: 'object' }, timeout: 100 },
-          });
+  it('sends conversation roles and sampling options to the configured model', async () => {
+    const messages = [
+      { role: 'system', content: 'Be brief.' },
+      { role: 'user', content: prompt },
+    ];
+    const settings = {
+      temperature: 0,
+      topP: 0.9,
+      topK: 40,
+      frequencyPenalty: 0.1,
+      presencePenalty: 0.2,
+      stopSequences: ['\n'],
+    };
+    const p = await loadApiProvider('vercel:' + model, {
+      options: { config: { ...settings, maxTokens: 500 } },
+    });
+    expect(p.id()).toBe('vercel:' + model);
+    send.mockResolvedValueOnce(reply('private-answer', 'tool-calls'));
+    expect(await p.callApi(JSON.stringify(messages), context)).toEqual({
+      output: 'private-answer',
+      finishReason: 'tool_calls',
+      tokenUsage,
+    });
+    const { url, headers } = request();
+    expect(url).toBe(baseUrl + '/language-model');
+    expect(headers.get('ai-language-model-id')).toBe(model);
+    expect(await request().clone().json()).not.toHaveProperty('providerOptions');
+    expect(await request().json()).toMatchObject({
+      ...settings,
+      maxOutputTokens: 500,
+      prompt: [messages[0], { role: 'user', content: [{ type: 'text', text: prompt }] }],
+    });
+    await expectPrivateSpans('vercel:' + model);
+  });
 
-          const result = await provider.callApi('Hello', undefined, {
-            abortSignal: controller.signal,
-          });
-
-          expect(result).toEqual({
-            output: 'Refused',
-            finishReason: 'content_filter',
-            isRefusal: true,
-            guardrails: { flagged: true },
-            tokenUsage: { prompt: 1, completion: 1, total: 2, numRequests: 1 },
-          });
-          expect(mockCache.set).toHaveBeenCalledOnce();
-        } finally {
-          vi.useRealTimers();
-        }
-      },
+  it('joins streamed text in order, omitting reasoning and preserving usage', async () => {
+    send.mockResolvedValueOnce(
+      stream([
+        ...deltas('private-'),
+        { type: 'reasoning-start', id: 'thought' },
+        { type: 'reasoning-delta', id: 'thought', delta: 'private-reasoning' },
+        { type: 'reasoning-end', id: 'thought' },
+        ...deltas('answer'),
+      ]),
     );
-
-    it('enables native SDK telemetry for traced structured output calls', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockImplementationOnce(async () => {
-        expectActiveEvaluationParent();
-        return {
-          output: { value: 'result' },
-          usage: { inputTokens: 1, outputTokens: 2 },
-          finishReason: 'stop',
-        } as any;
-      });
-
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: { responseSchema: { type: 'object' } },
-      });
-      await provider.callApi('prompt', {
-        prompt: { raw: 'prompt', label: 'test' },
-        traceparent: testTraceparent,
-        vars: {},
-      });
-
-      expect(generateText).toHaveBeenCalledWith(
-        expect.objectContaining({
-          experimental_telemetry: expect.objectContaining({
-            isEnabled: true,
-            recordInputs: false,
-            recordOutputs: false,
-          }),
-        }),
-      );
+    const result = await provider({ ...streaming, temperature: 0.5, maxTokens: 12 }).callApi(
+      prompt,
+      context,
+    );
+    expect(result).toEqual({ output: 'private-answer', tokenUsage, finishReason: 'stop' });
+    const { headers } = request();
+    expect(headers.get('ai-language-model-streaming')).toBe('true');
+    expect(await request().clone().json()).not.toHaveProperty('providerOptions');
+    expect(await request().json()).toMatchObject({
+      prompt: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      temperature: 0.5,
+      maxOutputTokens: 12,
     });
+    await expectPrivateSpans('vercel:' + model);
+  });
 
-    it('should return object response with schema', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockResolvedValueOnce({
-        output: { sentiment: 'positive', confidence: 0.95 },
-        usage: { inputTokens: 15, outputTokens: 25, totalTokens: 40 },
-        finishReason: 'stop',
-      } as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: {
-          responseSchema: {
-            type: 'object',
-            properties: {
-              sentiment: { type: 'string', enum: ['positive', 'negative', 'neutral'] },
-              confidence: { type: 'number' },
-            },
-            required: ['sentiment', 'confidence'],
-          },
-        },
-      });
-      const result = await provider.callApi('Analyze this text');
-
-      expect(result).toEqual({
-        output: { sentiment: 'positive', confidence: 0.95 },
-        tokenUsage: {
-          prompt: 15,
-          completion: 25,
-          total: 40,
-          numRequests: 1,
-        },
-        finishReason: 'stop',
-      });
+  it('prefers a strict schema to streaming and reads normalized Anthropic tool output', async () => {
+    send.mockResolvedValueOnce(reply('{"answer":"private-answer"}', 'stop', 'tool_use'));
+    const p = new VercelAiProvider('anthropic/fixture', {
+      id: 'custom-name',
+      config: { ...structured, ...streaming, maxTokens: 48 },
     });
-
-    it('should pass schema to generateText', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockResolvedValueOnce({
-        output: { name: 'Test', value: 42 },
-        usage: { inputTokens: 10, outputTokens: 20 },
-        finishReason: 'stop',
-      } as any);
-
-      const testSchema = {
-        type: 'object',
-        properties: {
-          name: { type: 'string' },
-          value: { type: 'number' },
-        },
-      };
-
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: {
-          responseSchema: testSchema,
-          temperature: 0.5,
-          maxTokens: 48,
-        },
-      });
-      await provider.callApi('Generate data');
-
-      expect(vi.mocked(generateText)).toHaveBeenCalledWith(
-        expect.objectContaining({
-          messages: [{ role: 'user', content: 'Generate data' }],
-          // OpenAI requires additionalProperties: false, so provider auto-adds it
-          output: { schema: { ...testSchema, additionalProperties: false } },
-          temperature: 0.5,
-          maxOutputTokens: 48,
-        }),
-      );
+    const result = { output: { answer: 'private-answer' }, finishReason: 'stop', tokenUsage };
+    expect(await p.callApi(prompt, context)).toEqual(result);
+    await expectPrivateSpans('custom-name');
+    const { headers } = request();
+    expect(headers.get('ai-language-model-streaming')).toBe('false');
+    expect(await request().json()).toMatchObject({
+      maxOutputTokens: 48,
+      responseFormat: { type: 'json', schema: { ...schema, additionalProperties: false } },
     });
+    expect(await p.callApi(prompt)).toEqual({ ...result, cached: true });
+    expect(send).toHaveBeenCalledOnce();
+  });
 
-    it('should handle structured output errors', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockRejectedValueOnce(new Error('Schema validation failed'));
-
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: {
-          responseSchema: {
-            type: 'object',
-            properties: { data: { type: 'string' } },
-          },
-        },
-      });
-      const result = await provider.callApi('Generate data');
-
-      expect(result).toEqual({
-        error: 'API call error: Schema validation failed',
-      });
+  it('sends an explicit open schema', async () => {
+    const responseSchema = { ...schema, additionalProperties: true };
+    send.mockResolvedValueOnce(reply('{"answer":"hello","extra":1}'));
+    expect((await provider({ responseSchema }).callApi(prompt)).output).toEqual({
+      answer: 'hello',
+      extra: 1,
     });
+    expect((await request().json()).responseFormat.schema).toEqual(responseSchema);
+    expect(exporter.getFinishedSpans()).toHaveLength(0);
+  });
 
-    it('should handle structured output timeout errors', async () => {
-      const { generateText } = await import('ai');
-      const abortError = new Error('The operation was aborted');
-      abortError.name = 'AbortError';
-      vi.mocked(generateText).mockRejectedValueOnce(abortError);
-
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: {
-          responseSchema: { type: 'object', properties: {} },
-          timeout: 8000,
-        },
-      });
-      const result = await provider.callApi('Generate data');
-
-      expect(result).toEqual({
-        error: 'Request timed out after 8000ms',
-      });
-    });
-
-    it('should prioritize structured output over streaming', async () => {
-      const { generateText, streamText } = await import('ai');
-      vi.mocked(generateText).mockResolvedValueOnce({
-        output: { result: 'structured' },
-        usage: { inputTokens: 10, outputTokens: 15 },
-        finishReason: 'stop',
-      } as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: {
-          streaming: true,
-          responseSchema: { type: 'object', properties: { result: { type: 'string' } } },
-        },
-      });
-      const result = await provider.callApi('Test');
-
-      expect(vi.mocked(generateText)).toHaveBeenCalled();
-      expect(vi.mocked(streamText)).not.toHaveBeenCalled();
-      expect(result.output).toEqual({ result: 'structured' });
-    });
-
-    it('should normalize the AI SDK finish reason for structured output', async () => {
-      const { generateText } = await import('ai');
-      vi.mocked(generateText).mockResolvedValueOnce({
-        output: {},
-        usage: { inputTokens: 15, outputTokens: 0, totalTokens: 15 },
-        finishReason: 'content-filter',
-      } as any);
-
-      const provider = new VercelAiProvider('openai/gpt-4o', {
-        config: { responseSchema: { type: 'object', properties: {} } },
-      });
-      const result = await provider.callApi('Analyze this text');
-
-      expect(result.finishReason).toBe('content_filter');
-    });
+  it('loads the embedding route and replays the vector with its usage', async () => {
+    const p = (await loadApiProvider('vercel:embedding:' + model)) as VercelAiEmbeddingProvider;
+    expect(p.id()).toBe('vercel:embedding:' + model);
+    expect((await p.callApi(prompt)).error).toContain('callEmbeddingApi');
+    expect(send).not.toHaveBeenCalled();
+    send.mockResolvedValueOnce(embedReply());
+    const result = { embedding: vector, tokenUsage: { total: 5 } };
+    expect(await p.callEmbeddingApi(prompt, context)).toEqual(result);
+    await expectPrivateSpans('vercel:embedding:' + model);
+    const { url, headers } = request();
+    expect(url).toBe(baseUrl + '/embedding-model');
+    expect(headers.get('ai-model-id')).toBe(model);
+    expect((await request().json()).values).toEqual([prompt]);
+    expect(await p.callEmbeddingApi(prompt)).toEqual({ ...result, cached: true });
+    expect(send).toHaveBeenCalledOnce();
   });
 });
 
-describe('VercelAiEmbeddingProvider', () => {
-  let mockCache: {
-    get: ReturnType<typeof vi.fn>;
-    set: ReturnType<typeof vi.fn>;
-  };
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-
-    mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn().mockResolvedValue(undefined),
-    };
-    vi.mocked(getCache).mockResolvedValue(mockCache as any);
-    vi.mocked(isCacheEnabled).mockReturnValue(false);
-
-    const { embed } = await import('ai');
-    vi.mocked(embed).mockReset();
-  });
-
-  describe('constructor', () => {
-    it('should create a provider with default options', () => {
-      const provider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small');
-      expect(provider.modelName).toBe('openai/text-embedding-3-small');
-      expect(provider.config).toEqual({});
-    });
-  });
-
-  describe('id()', () => {
-    it('should return correct provider id', () => {
-      const provider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small');
-      expect(provider.id()).toBe('vercel:embedding:openai/text-embedding-3-small');
-    });
-  });
-
-  describe('toString()', () => {
-    it('should return correct string representation', () => {
-      const provider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small');
-      expect(provider.toString()).toBe(
-        '[Vercel AI Gateway Embedding Provider openai/text-embedding-3-small]',
-      );
-    });
-  });
-
-  describe('callApi()', () => {
-    it('should return error for callApi on embedding provider', async () => {
-      const provider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small');
-      const result = await provider.callApi('test');
-
-      expect(result).toEqual({
-        error: 'Use callEmbeddingApi for embedding models',
-      });
-    });
-  });
-
-  describe('callEmbeddingApi()', () => {
-    it('combines embedding cancellation with the SDK timeout and does not cache an aborted request', async () => {
-      const { embed } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      let markStarted!: (signal: AbortSignal) => void;
-      const started = new Promise<AbortSignal>((resolve) => {
-        markStarted = resolve;
-      });
-      vi.mocked(embed).mockImplementation(({ abortSignal }) => {
-        if (!abortSignal) {
-          throw new Error('Embedding SDK received no signal');
-        }
-        markStarted(abortSignal);
-        return new Promise<never>((_resolve, reject) => {
-          abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true });
-        });
-      });
-      const provider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small');
-      expect(provider.supportsEmbeddingCancellation).toBe(true);
-      const controller = new AbortController();
-      const request = provider.callEmbeddingApi('prompt', undefined, {
-        abortSignal: controller.signal,
-      });
-      try {
-        const combined = await started;
-        expect(combined).not.toBe(controller.signal);
-        expect(combined.aborted).toBe(false);
-        const reason = new Error('evaluation cancelled');
-        controller.abort(reason);
-        await expect(request).rejects.toBe(reason);
-        expect(combined.reason).toBe(reason);
-        expect(mockCache.set).not.toHaveBeenCalled();
-      } finally {
-        controller.abort();
-        await Promise.allSettled([request]);
-      }
-    });
-
-    it('enables native SDK telemetry for traced embedding calls', async () => {
-      const { embed } = await import('ai');
-      vi.mocked(embed).mockImplementationOnce(async () => {
-        expectActiveEvaluationParent();
-        return {
-          embedding: [0.1, 0.2],
-          usage: { tokens: 2 },
-        } as any;
-      });
-
-      const provider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small');
-      await provider.callEmbeddingApi('prompt', {
-        prompt: { raw: 'prompt', label: 'test' },
-        traceparent: testTraceparent,
-        vars: {},
-      });
-
-      expect(embed).toHaveBeenCalledWith(
-        expect.objectContaining({
-          experimental_telemetry: {
-            isEnabled: true,
-            functionId: 'vercel:embedding:openai/text-embedding-3-small',
-            recordInputs: false,
-            recordOutputs: false,
-          },
-        }),
-      );
-    });
-
-    it('should return embedding vector', async () => {
-      const { embed } = await import('ai');
-      vi.mocked(embed).mockResolvedValueOnce({
-        embedding: [0.1, 0.2, 0.3, 0.4, 0.5],
-        usage: { tokens: 10 },
-      } as any);
-
-      const provider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small');
-      const result = await provider.callEmbeddingApi('Test text');
-
-      expect(result).toEqual({
-        embedding: [0.1, 0.2, 0.3, 0.4, 0.5],
-        tokenUsage: {
-          total: 10,
-        },
-      });
-    });
-
-    it('should handle API errors', async () => {
-      const { embed } = await import('ai');
-      vi.mocked(embed).mockRejectedValueOnce(new Error('Embedding API error'));
-
-      const provider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small');
-      const result = await provider.callEmbeddingApi('Test text');
-
-      expect(result).toEqual({
-        error: 'API call error: Embedding API error',
-      });
-    });
-
-    it('should cache embedding responses', async () => {
-      const { embed } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(embed).mockResolvedValueOnce(createEmbeddingResult() as any);
-
-      const input = 'PFQA_VERCEL_EMBEDDING_INPUT_SENTINEL';
-      const provider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small');
-      await provider.callEmbeddingApi(input);
-
-      const cacheKey = mockCache.set.mock.calls[0][0] as string;
-      expect(cacheKey).toMatch(/^vercel:embedding:openai\/text-embedding-3-small:[a-f0-9]{64}$/);
-      expect(cacheKey).not.toContain(input);
-      expect(mockCache.get).toHaveBeenCalledWith(cacheKey);
-      expect(mockCache.set).toHaveBeenCalledWith(cacheKey, expect.any(String));
-    });
-
-    it('should include gateway identity in embedding cache keys without leaking secrets', async () => {
-      const { embed } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(embed).mockResolvedValue(createEmbeddingResult() as any);
-
-      const input = 'PFQA_VERCEL_EMBEDDING_INPUT_SENTINEL';
-      const firstProvider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small', {
-        config: {
-          apiKey: 'PFQA_VERCEL_EMBEDDING_API_KEY_A',
-          baseUrl: 'https://gateway.example.com/shared',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_EMBEDDING_TENANT_A' },
-        },
-      });
-      const secondProvider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small', {
-        config: {
-          apiKey: 'PFQA_VERCEL_EMBEDDING_API_KEY_B',
-          baseUrl: 'https://gateway.example.com/shared',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_EMBEDDING_TENANT_B' },
-        },
-      });
-
-      await firstProvider.callEmbeddingApi(input);
-      await secondProvider.callEmbeddingApi(input);
-
-      const firstKey = mockCache.get.mock.calls[0][0] as string;
-      const secondKey = mockCache.get.mock.calls[1][0] as string;
-
-      expect(firstKey).not.toBe(secondKey);
-      expect(firstKey).not.toContain(input);
-      expect(firstKey).not.toContain('PFQA_VERCEL_EMBEDDING_API_KEY_A');
-      expect(firstKey).not.toContain('PFQA_VERCEL_EMBEDDING_TENANT_A');
-      expect(secondKey).not.toContain('PFQA_VERCEL_EMBEDDING_API_KEY_B');
-      expect(secondKey).not.toContain('PFQA_VERCEL_EMBEDDING_TENANT_B');
-    });
-
-    it('should separate embedding cache keys when only gateway baseUrl changes', async () => {
-      const { embed } = await import('ai');
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(embed).mockResolvedValue(createEmbeddingResult() as any);
-
-      const input = 'PFQA_VERCEL_EMBEDDING_INPUT_SENTINEL';
-      const firstProvider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small', {
-        config: {
-          apiKey: 'PFQA_VERCEL_EMBEDDING_SHARED_API_KEY',
-          baseUrl: 'https://gateway-a.example.com',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_EMBEDDING_SHARED_TENANT' },
-        },
-      });
-      const secondProvider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small', {
-        config: {
-          apiKey: 'PFQA_VERCEL_EMBEDDING_SHARED_API_KEY',
-          baseUrl: 'https://gateway-b.example.com',
-          headers: { 'X-Tenant': 'PFQA_VERCEL_EMBEDDING_SHARED_TENANT' },
-        },
-      });
-
-      await firstProvider.callEmbeddingApi(input);
-      await secondProvider.callEmbeddingApi(input);
-
-      const firstKey = mockCache.get.mock.calls[0][0] as string;
-      const secondKey = mockCache.get.mock.calls[1][0] as string;
-
-      expect(firstKey).not.toBe(secondKey);
-      expect(firstKey).not.toContain(input);
-      expect(firstKey).not.toContain('PFQA_VERCEL_EMBEDDING_SHARED_API_KEY');
-      expect(firstKey).not.toContain('PFQA_VERCEL_EMBEDDING_SHARED_TENANT');
-      expect(firstKey).not.toContain('gateway-a.example.com');
-      expect(secondKey).not.toContain('gateway-b.example.com');
-    });
-
-    it('should return cached embedding when available', async () => {
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      mockCache.get.mockResolvedValueOnce(
-        JSON.stringify({
-          embedding: [0.5, 0.6, 0.7],
-          tokenUsage: { total: 8 },
-        }),
-      );
-
-      const input = 'PFQA_VERCEL_EMBEDDING_INPUT_SENTINEL';
-      const provider = new VercelAiEmbeddingProvider('openai/text-embedding-3-small');
-      const result = await provider.callEmbeddingApi(input);
-
-      expect(result).toEqual({
-        embedding: [0.5, 0.6, 0.7],
-        tokenUsage: { total: 8 },
-        cached: true,
-      });
-      const cacheKey = mockCache.get.mock.calls[0][0] as string;
-      expect(cacheKey).toMatch(/^vercel:embedding:openai\/text-embedding-3-small:[a-f0-9]{64}$/);
-      expect(cacheKey).not.toContain(input);
-    });
-  });
-});
-
-describe.each(['generation', 'embedding'])('ambient gateway auth (%s)', (task) => {
-  let mockCache: { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> };
-  const createProvider = (config = {}, env = {}) =>
-    task === 'embedding'
-      ? new VercelAiEmbeddingProvider('fixture/model', { config, env })
-      : new VercelAiProvider('fixture/model', { config, env });
-  const call = (provider: VercelAiProvider | VercelAiEmbeddingProvider) =>
-    provider instanceof VercelAiEmbeddingProvider
-      ? provider.callEmbeddingApi('Hello')
-      : provider.callApi('Hello');
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    const entries = new Map<string, string>();
-    mockCache = {
-      get: vi.fn(async (key: string) => entries.get(key)),
-      set: vi.fn(async (key: string, value: string) => {
-        entries.set(key, value);
-      }),
-    };
-    vi.mocked(getCache).mockResolvedValue(mockCache as any);
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    const { generateText, embed } = await import('ai');
-    vi.mocked(generateText)
-      .mockReset()
-      .mockResolvedValue({ text: 'Fresh' } as any);
-    vi.mocked(embed)
-      .mockReset()
-      .mockResolvedValue({ embedding: [1, 2] } as any);
-  });
-
-  it('separates ambient API-key accounts and reuses the same account cache', async () => {
-    const { createGateway } = await import('ai');
-    mockProcessEnv({ AI_GATEWAY_API_KEY: 'fixture-account-a' });
-    await call(createProvider());
-    mockProcessEnv({ AI_GATEWAY_API_KEY: 'fixture-account-b' });
-    expect((await call(createProvider())).cached).toBeUndefined();
-    expect((await call(createProvider())).cached).toBe(true);
-    expect(vi.mocked(createGateway).mock.calls.map(([config]) => config?.apiKey)).toEqual([
-      'fixture-account-a',
-      'fixture-account-b',
-    ]);
-    expect(mockCache.set).toHaveBeenCalledTimes(2);
-  });
-
-  it('bypasses cache when the SDK resolves OIDC authentication', async () => {
-    const { createGateway } = await import('ai');
-    mockProcessEnv({ AI_GATEWAY_API_KEY: undefined });
-    await call(createProvider());
-    await call(createProvider());
-    expect(createGateway).toHaveBeenCalledWith(expect.objectContaining({ apiKey: undefined }));
-    expect(mockCache.get).not.toHaveBeenCalled();
-    expect(mockCache.set).not.toHaveBeenCalled();
-  });
-
-  it('uses the same API-key snapshot for the cache and SDK request', async () => {
-    const { createGateway } = await import('ai');
-    mockCache.get.mockImplementationOnce(async () => {
-      mockProcessEnv({ AI_GATEWAY_API_KEY: 'changed-during-cache-read' });
-      return undefined;
-    });
-    await call(createProvider());
-    expect(createGateway).toHaveBeenCalledWith(
-      expect.objectContaining({ apiKey: 'fixture-default-key' }),
+describe('finish reasons', () => {
+  it.each([
+    [{}, '', 'Content filtered by provider'],
+    [{}, 'Declined', 'Declined'],
+    [streaming, '', 'Content filtered by provider'],
+    [streaming, 'Declined', 'Declined'],
+    [structured, '', 'Content filtered by provider'],
+    [structured, 'Declined', 'Declined'],
+  ] as const)('flags a filtered %j reply containing %j', async (config, text, output) => {
+    send.mockResolvedValueOnce(
+      config === streaming ? stream(deltas(text), 'content-filter') : reply(text, 'content-filter'),
     );
+    expect(await provider(config).callApi(prompt)).toEqual({
+      output,
+      finishReason: 'content_filter',
+      tokenUsage,
+      isRefusal: true,
+      guardrails: { flagged: true },
+    });
   });
 
   it.each([
-    [{ apiKey: 'explicit', apiKeyEnvar: 'CUSTOM_GATEWAY_KEY' }, {}, 'explicit'],
-    [{ apiKeyEnvar: 'CUSTOM_GATEWAY_KEY' }, {}, 'custom'],
-    [
-      { apiKeyEnvar: 'MISSING_GATEWAY_KEY' },
-      { VERCEL_AI_GATEWAY_API_KEY: 'override' },
-      'fixture-default-key',
-    ],
-    [{}, { VERCEL_AI_GATEWAY_API_KEY: 'override' }, 'override'],
-    [{}, { VERCEL_AI_GATEWAY_API_KEY: '' }, ''],
-  ])('preserves configured credential precedence for %j', async (config, env, expectedKey) => {
-    const { createGateway } = await import('ai');
-    mockProcessEnv({ CUSTOM_GATEWAY_KEY: 'custom', MISSING_GATEWAY_KEY: undefined });
-    await call(createProvider(config, env));
-    expect(createGateway).toHaveBeenCalledWith(expect.objectContaining({ apiKey: expectedKey }));
+    ['', 'length', 'length', /no output generated/i],
+    ['{"answer":', 'length', 'length', /parse the response/i],
+    ['{"answer":"partial"}', 'tool-calls', 'tool_calls', /no output generated/i],
+  ] as const)(
+    'returns a structured error for %j ending with %s and retries the prompt',
+    async (text, reason, finishReason, diagnostic) => {
+      send
+        .mockResolvedValueOnce(
+          reply(text, reason, undefined, undefined, { gateway: { cost: '0.012' } }),
+        )
+        .mockResolvedValueOnce(reply('{"answer":"Fresh"}'));
+      const p = provider(structured);
+      expect(await p.callApi(prompt)).toEqual({
+        error: expect.stringMatching(diagnostic),
+        cost: 0.012,
+        tokenUsage,
+        finishReason,
+      });
+      expect((await p.callApi(prompt)).output).toEqual({ answer: 'Fresh' });
+    },
+  );
+});
+
+describe('SDK telemetry', () => {
+  it.each([
+    ['active only', traceparent],
+    ['matching', traceparent],
+    ['unrelated', '00-abcdef0123456789abcdef0123456789-abcdef0123456789-01'],
+  ])('uses the active child if its trace matches (%s)', async (kind, currentParent) => {
+    const current = propagation.extract(otelContext.active(), { traceparent: currentParent });
+    const child = trace.getTracer('test').startSpan('child', undefined, current);
+    send.mockResolvedValueOnce(reply());
+    try {
+      await otelContext.with(trace.setSpan(current, child), () =>
+        provider().callApi(prompt, kind === 'active only' ? undefined : context),
+      );
+      await tracing.forceFlush();
+      const root = exporter.getFinishedSpans().find((span) => span.name === 'ai.generateText');
+      expect(root?.parentSpanContext?.spanId).toBe(
+        kind === 'unrelated' ? parentId : child.spanContext().spanId,
+      );
+    } finally {
+      child.end();
+    }
+  });
+
+  it.each(['Stream failed', undefined, null, false])(
+    'drains an in-band error %s and retains the first diagnostic',
+    async (error) => {
+      send.mockResolvedValueOnce(
+        stream(
+          [...deltas('Partial'), { type: 'error', error }, { type: 'error', error: 'Later error' }],
+          'error',
+        ),
+      );
+      const p = provider(streaming);
+      expect(await p.callApi(prompt, context)).toEqual({ error: 'API call error: ' + error });
+      await tracing.forceFlush();
+      const spans = exporter.getFinishedSpans();
+      const outer = spans.find((span) => span.name === 'ai.streamText');
+      const inner = spans.find((span) => span.name === 'ai.streamText.doStream');
+      expect(outer?.parentSpanContext?.spanId).toBe(parentId);
+      expect(inner?.parentSpanContext?.spanId).toBe(outer!.spanContext().spanId);
+
+      send.mockResolvedValueOnce(stream(deltas('Fresh')));
+      expect((await p.callApi(prompt)).output).toBe('Fresh');
+    },
+  );
+});
+
+describe('cancellation', () => {
+  it('rejects an already cancelled call before a cached answer is read', async () => {
+    const p = provider();
+    send.mockResolvedValueOnce(reply());
+    expect((await p.callApi(prompt)).output).toBe('Ready');
+    const read = vi.spyOn(getCache(), 'get');
+    expect(await p.callApi(prompt, undefined, { abortSignal: AbortSignal.abort() })).toEqual({
+      error: 'Request aborted',
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['text', {}],
+    ['structured', structured],
+    ['stream', streaming],
+  ] as const)(
+    'retains a fulfilled %s reply when cancellation arrives during SDK telemetry',
+    async (mode, config) => {
+      const caller = new AbortController();
+      const reason = new Error('cancelled');
+      // Cancel after the SDK has finished processing the reply, before promptfoo publishes it.
+      vi.spyOn(processor, 'onEnd').mockImplementation((span) => {
+        if (span.parentSpanContext?.spanId === parentId) {
+          caller.abort(reason);
+        }
+      });
+      send.mockResolvedValueOnce(
+        config === streaming ? stream(deltas('Late')) : reply('{"answer":"Late"}'),
+      );
+      const write = vi.spyOn(getCache(), 'set');
+      expect(
+        await provider(config).callApi(prompt, context, { abortSignal: caller.signal }),
+      ).toEqual({
+        output:
+          mode === 'text'
+            ? '{"answer":"Late"}'
+            : mode === 'structured'
+              ? { answer: 'Late' }
+              : 'Late',
+        cost: undefined,
+        finishReason: 'stop',
+        tokenUsage,
+      });
+      expect(request().signal.reason).toBe(reason);
+      expect(write).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('forwards the embedding abort reason and rejects with it', async () => {
+    const caller = new AbortController();
+    const reason = new Error('embedding cancelled');
+    let forwarded: unknown;
+    send.mockImplementationOnce(async ({ signal }) => {
+      caller.abort(reason);
+      forwarded = signal.reason;
+      throw reason;
+    });
+    const p = new VercelAiEmbeddingProvider(model);
+    const write = vi.spyOn(getCache(), 'set');
+    expect(p.supportsEmbeddingCancellation).toBe(true);
+    await expect(
+      p.callEmbeddingApi(prompt, undefined, { abortSignal: caller.signal }),
+    ).rejects.toBe(reason);
+    expect(forwarded).toBe(reason);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('aborts an embedding at its provider deadline with an uncancelled caller', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const caller = new AbortController();
+    const started = createDeferred<AbortSignal>();
+    send.mockImplementationOnce(({ signal }) => {
+      started.resolve(signal);
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const write = vi.spyOn(getCache(), 'set');
+    const p = new VercelAiEmbeddingProvider(model, { config: { timeout: 100, maxRetries: 0 } });
+    const pending = p.callEmbeddingApi(prompt, undefined, { abortSignal: caller.signal });
+    const signal = await started.promise;
+    await vi.advanceTimersByTimeAsync(99);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    expect(caller.signal.aborted).toBe(false);
+    expect(await pending).toEqual({ error: 'Request timed out after 100ms' });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each(['caller abort', 'timeout'])(
+    'preserves a completed structured refusal during %s',
+    async (stop) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const caller = new AbortController();
+      send.mockImplementationOnce(async () => {
+        if (stop === 'caller abort') {
+          caller.abort();
+        } else {
+          vi.advanceTimersByTime(100);
+        }
+        return reply('Declined', 'content-filter');
+      });
+      const p = provider({ ...structured, timeout: 100 });
+      const write = vi.spyOn(getCache(), 'set');
+      expect(await p.callApi(prompt, undefined, { abortSignal: caller.signal })).toEqual({
+        output: 'Declined',
+        cost: undefined,
+        finishReason: 'content_filter',
+        isRefusal: true,
+        guardrails: { flagged: true },
+        tokenUsage,
+      });
+      expect(write).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['timeout', 'caller abort'])(
+    'retains the original stream error while stopping its held-open drain on %s',
+    async (stop) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const caller = new AbortController();
+      const reading = createDeferred<AbortSignal>();
+      send.mockImplementationOnce(async ({ signal }) => {
+        const body = new ReadableStream(
+          {
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(frame({ type: 'error', error: 'Stream failed' })),
+              );
+              signal.addEventListener('abort', () => controller.error(signal.reason), {
+                once: true,
+              });
+            },
+            pull() {
+              reading.resolve(signal);
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return new Response(body, { headers: streamHeaders });
+      });
+      const p = provider({ ...streaming, timeout: 100 });
+      const write = vi.spyOn(getCache(), 'set');
+      const pending = p.callApi(prompt, undefined, { abortSignal: caller.signal });
+      const signal = await reading.promise;
+      await vi.advanceTimersByTimeAsync(99);
+      expect(signal.aborted).toBe(false);
+      if (stop === 'caller abort') {
+        caller.abort();
+      } else {
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(signal.aborted).toBe(true);
+      expect(await pending).toEqual({
+        error: 'API call error: Stream failed',
+      });
+      expect(write).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('scheduled streams', () => {
+  const { invoke } = scheduledCalls();
+
+  it('recovers a rate limit from an established Vercel stream', async () => {
+    send
+      .mockResolvedValueOnce(
+        stream([...deltas('Partial'), { type: 'error', error: 'Rate limit exceeded' }], 'error'),
+      )
+      .mockResolvedValueOnce(stream(deltas('recovered')));
+    // scheduledCalls advances the clock by ten minutes while retries run.
+    const result = await invoke(provider({ ...streaming, maxRetries: 1, timeout: 15 * 60_000 }));
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('recovered');
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });
 
-describe('createVercelProvider', () => {
-  it('should create text generation provider for standard path', () => {
-    const provider = createVercelProvider('vercel:openai/gpt-4o-mini');
-    expect(provider).toBeInstanceOf(VercelAiProvider);
-    expect(provider.id()).toBe('vercel:openai/gpt-4o-mini');
+describe('generation cache', () => {
+  it.each([
+    ['tool-calls', { output: '', finishReason: 'tool_calls' }],
+    [
+      'content-filter',
+      {
+        output: 'Content filtered by provider',
+        finishReason: 'content_filter',
+        isRefusal: true,
+        guardrails: { flagged: true },
+      },
+    ],
+  ] as const)('normalizes a saved %s reply', async (finishReason, expected) => {
+    vi.spyOn(getCache(), 'get').mockResolvedValueOnce(
+      JSON.stringify({ finishReason, output: '', tokenUsage }),
+    );
+    expect(await provider().callApi(prompt)).toEqual({ ...expected, tokenUsage, cached: true });
+    expect(send).not.toHaveBeenCalled();
   });
 
-  it('should create embedding provider for embedding path', () => {
-    const provider = createVercelProvider('vercel:embedding:openai/text-embedding-3-small');
-    expect(provider).toBeInstanceOf(VercelAiEmbeddingProvider);
-    expect(provider.id()).toBe('vercel:embedding:openai/text-embedding-3-small');
+  it('retries saved and fresh partial replies ending in an error', async () => {
+    vi.spyOn(getCache(), 'get').mockResolvedValueOnce(
+      JSON.stringify({ output: 'Old', finishReason: 'error' }),
+    );
+    const write = vi.spyOn(getCache(), 'set');
+    send.mockResolvedValueOnce(reply('Partial', 'error')).mockResolvedValueOnce(reply());
+    const p = provider();
+    expect((await p.callApi(prompt)).finishReason).toBe('error');
+    expect(write).not.toHaveBeenCalled();
+    expect((await p.callApi(prompt)).output).toBe('Ready');
+    expect((await p.callApi(prompt)).cached).toBe(true);
   });
 
-  it('should pass options to created provider', () => {
-    const provider = createVercelProvider('vercel:openai/gpt-4o', {
-      config: { temperature: 0.5 },
-    }) as VercelAiProvider;
-    expect(provider.config.temperature).toBe(0.5);
+  it('bypasses uncapped entries, shares capped results across traces and honors bustCache', async () => {
+    const key =
+      'vercel:fixture/model:66dab383c61060b0301d3774d959f13a43ff2b121d9c9336262d8739ef2fb1ea';
+    await getCache().set(
+      key,
+      JSON.stringify({ output: 'Old uncapped response', tokenUsage: { total: 99 } }),
+    );
+    const p = new VercelAiProvider(model, {
+      config: { apiKey: 'fixture-key', baseUrl: 'https://example.invalid/ai', maxTokens: 1 },
+    });
+    const prompt = 'cache migration fixture';
+    send
+      .mockResolvedValueOnce(reply('Fresh', 'length', undefined, 1))
+      .mockResolvedValueOnce(reply('Updated'));
+    const fresh = {
+      output: 'Fresh',
+      finishReason: 'length',
+      tokenUsage: { prompt: 7, completion: 1, total: 8, numRequests: 1 },
+    };
+    expect(await p.callApi(prompt)).toEqual(fresh);
+    expect((await request().json()).maxOutputTokens).toBe(1);
+    expect(await p.callApi(prompt, context)).toEqual({ ...fresh, cached: true });
+    expect((await p.callApi(prompt, { ...context, bustCache: true })).output).toBe('Updated');
   });
+});
+
+describe.each(['generation', 'embedding'])('gateway credentials for %s', (mode) => {
+  const call = (config?: VercelAiConfig, env = {}) =>
+    mode === 'generation'
+      ? new VercelAiProvider(model, { config, env }).callApi(prompt)
+      : new VercelAiEmbeddingProvider(model, { config, env }).callEmbeddingApi(prompt);
+  const authorization = () => request().headers.get('authorization');
+  beforeEach(() => {
+    send.mockImplementation(async () => (mode === 'generation' ? reply() : embedReply()));
+  });
+
+  it('separates tenants, hosts and rotated keys while sharing equivalent headers and credentials', async () => {
+    const write = vi.spyOn(getCache(), 'set');
+    const secret = 'private-key';
+    const alias = 'CUSTOM_GATEWAY_KEY';
+    vi.stubEnv(alias, 'other-key');
+    const first = {
+      apiKey: secret,
+      apiKeyEnvar: alias,
+      baseUrl: 'https://private-host.example/ai',
+      headers: { 'X-Tenant': 'private-one', 'X-Region': 'east' },
+    };
+    for (const config of [
+      first,
+      { ...first, headers: { ...first.headers, 'X-Tenant': 'private-two' } },
+      { ...first, baseUrl: 'https://private-new.example/ai' },
+    ]) {
+      const result = await call(config);
+      expect(result.error).toBeUndefined();
+      expect(result.cached).toBeUndefined();
+      const { url, headers } = request();
+      expect(url.startsWith(config.baseUrl + '/')).toBe(true);
+      expect(headers.get('x-tenant')).toBe(config.headers['X-Tenant']);
+      expect(authorization()).toBe('Bearer ' + secret);
+    }
+    const equivalent = {
+      baseUrl: first.baseUrl,
+      apiKeyEnvar: alias,
+      headers: { 'x-region': 'east', 'x-tenant': 'private-one' },
+    };
+    vi.stubEnv(alias, secret);
+    expect((await call(equivalent)).cached).toBe(true);
+    vi.stubEnv(alias, 'private-rotated');
+    expect((await call(equivalent)).cached).toBeUndefined();
+    expect(authorization()).toBe('Bearer private-rotated');
+    expect(write).toHaveBeenCalledTimes(4);
+    expect(write.mock.calls.map(([key]) => key).join()).not.toContain('private');
+  });
+
+  it('pins ambient credentials throughout a cache miss and reuses the rotated account', async () => {
+    vi.stubEnv('VERCEL_AI_GATEWAY_BASE_URL', undefined);
+    vi.spyOn(getCache(), 'get').mockImplementationOnce(async () => {
+      vi.stubEnv('AI_GATEWAY_API_KEY', 'rotated');
+      return undefined;
+    });
+    expect((await call()).error).toBeUndefined();
+    expect(new URL(request().url).origin).toBe('https://ai-gateway.vercel.sh');
+    expect(authorization()).toBe('Bearer default-key');
+    await call();
+    expect(authorization()).toBe('Bearer rotated');
+    expect((await call({ apiKey: undefined })).cached).toBe(true);
+    vi.stubEnv('MISSING_GATEWAY_KEY', undefined);
+    expect(
+      (await call({ apiKeyEnvar: 'MISSING_GATEWAY_KEY' }, { VERCEL_AI_GATEWAY_API_KEY: 'unused' }))
+        .cached,
+    ).toBe(true);
+    const scoped = await call({}, { VERCEL_AI_GATEWAY_API_KEY: 'scoped' });
+    expect(scoped.error).toBeUndefined();
+    expect(authorization()).toBe('Bearer scoped');
+    expect((await call({ apiKey: 'scoped' })).cached).toBe(true);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('sends OIDC requests without caching across identities', async () => {
+    const read = vi.spyOn(getCache(), 'get');
+    const write = vi.spyOn(getCache(), 'set');
+    for (const [token, ambient, env] of [
+      [oidc, undefined, {}],
+      [oidc + '2', 'other-key', { VERCEL_AI_GATEWAY_API_KEY: '' }],
+    ] as const) {
+      vi.stubEnv('AI_GATEWAY_API_KEY', ambient);
+      vi.stubEnv('VERCEL_OIDC_TOKEN', token);
+      expect((await call({}, env)).error).toBeUndefined();
+      expect(authorization()).toBe('Bearer ' + token);
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  [undefined, 'registered-key'],
+  ['explicit-key', 'explicit-key'],
+  ['', oidc],
+])(
+  'resolves registered gateway credentials with explicit override %j',
+  async (explicit, expected) => {
+    const previous = getEnvOverridesProvider();
+    setEnvOverridesProvider(
+      (layer) =>
+        layer === 'provider' ? { AI_GATEWAY_API_KEY: 'registered-key' } : previous?.(layer),
+      { providerLayer: true },
+    );
+    onTestFinished(() => setEnvOverridesProvider(previous));
+    const p = await loadApiProvider('vercel:' + model, {
+      env: { VERCEL_AI_GATEWAY_API_KEY: 'suite-key' },
+      options: { env: { VERCEL_AI_GATEWAY_API_KEY: explicit } },
+    });
+    send.mockResolvedValueOnce(reply());
+    expect((await p.callApi(prompt)).error).toBeUndefined();
+    expect(request().headers.get('authorization')).toBe('Bearer ' + expected);
+  },
+);
+
+it.each(['text', 'stream', 'embedding'])(
+  'returns the %s gateway diagnostic and clears the timer without caching it',
+  async (mode) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    send.mockResolvedValueOnce(
+      Response.json(
+        { error: { type: 'invalid_request_error', message: 'Invalid request fixture' } },
+        { status: 400 },
+      ),
+    );
+    const write = vi.spyOn(getCache(), 'set');
+    const result =
+      mode === 'embedding'
+        ? await new VercelAiEmbeddingProvider(model).callEmbeddingApi(prompt)
+        : await provider({ streaming: mode === 'stream' }).callApi(prompt);
+    expect(result.error).toContain('Invalid request fixture');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(write).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { model: 'openai/gpt-6.2-astra', streaming: false },
+  { model: 'openai/gpt-6.2-sol', streaming: true },
+])('passes $model options to the SDK with streaming=$streaming', async ({ model, streaming }) => {
+  const openai = { reasoningEffort: 'high', serviceTier: 'ultrafast' };
+  const providerOptions = {
+    openai: { ...openai, unrelatedSetting: true },
+    gateway: { unrelatedSetting: true },
+  };
+  const p = await loadApiProvider('vercel:' + model, {
+    options: { config: { providerOptions, streaming } },
+  });
+  send.mockResolvedValueOnce(streaming ? stream(deltas('Ready')) : reply());
+  expect((await p.callApi(prompt)).output).toBe('Ready');
+  expect(request().headers.get('ai-language-model-id')).toBe(model);
+  expect(request().headers.get('ai-language-model-streaming')).toBe(String(streaming));
+  expect((await request().json()).providerOptions).toEqual({ openai });
+});
+
+it('separates cache entries when OpenAI reasoning effort or service tier changes', async () => {
+  for (const [openai, output] of [
+    [{ reasoningEffort: 'low', serviceTier: 'default' }, 'low'],
+    [{ reasoningEffort: 'high', serviceTier: 'default' }, 'high'],
+    [{ reasoningEffort: 'high', serviceTier: 'ultrafast' }, 'fast'],
+  ] as const) {
+    const p = new VercelAiProvider('openai/gpt-6.2-sol', {
+      config: { providerOptions: { openai } },
+    });
+    send.mockResolvedValueOnce(reply(output));
+    expect((await p.callApi(prompt)).output).toBe(output);
+  }
+  const openai = { serviceTier: 'ultrafast', reasoningEffort: 'high' } as const;
+  const p = new VercelAiProvider('openai/gpt-6.2-sol', { config: { providerOptions: { openai } } });
+  expect(await p.callApi(prompt)).toMatchObject({ output: 'fast', cached: true });
+  expect(send).toHaveBeenCalledTimes(3);
+});
+
+it.each([false, true])('reads the billed gateway cost with streaming=%s', async (streaming) => {
+  const provider = new VercelAiProvider('openai/gpt-6.2-sol', {
+    config: { streaming },
+  });
+  for (const [cost, expected] of [
+    [0.003, 0.003],
+    ['0.0000123', 0.0000123],
+    ['0', 0],
+    [0, 0],
+    [-1, undefined],
+    ['', undefined],
+    ['1.2 USD', undefined],
+    ['1e999', undefined],
+    [null, undefined],
+  ] as const) {
+    const meta = { gateway: { cost, marketCost: 1 } };
+    send.mockResolvedValueOnce(
+      streaming
+        ? stream(deltas('Hello'), 'stop', meta)
+        : reply('Hello', 'stop', undefined, undefined, meta),
+    );
+    const result = await withCacheEnabled(false, () => provider.callApi('Hello'));
+    expect(result.output).toBe('Hello');
+    expect(result.cost).toBe(expected);
+  }
 });

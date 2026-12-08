@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -14,8 +12,8 @@ import { SimulatedUser } from '../../src/providers/simulatedUser';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import telemetry from '../../src/telemetry';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 import type { ScanOptions, ValidationOptions } from '@openai/codex-security';
 
 import type { TestSuite } from '../../src/types/index';
@@ -53,10 +51,10 @@ function suiteFor(target: OpenAICodexSecurityProvider): TestSuite {
   };
 }
 
-describeEvaluator('Codex Security simulated-user pause propagation', () => {
+describeCancellationEvaluator('Codex Security simulated-user pause propagation', () => {
   beforeEach(() => {
     vi.spyOn(esm, 'resolvePackageEntryPoint').mockReturnValue('/fixture/codex-security/index.js');
-    vi.mocked(esm.importModule).mockReset();
+    vi.spyOn(esm, 'importModule').mockReset();
     vi.mocked(esm.importModule).mockResolvedValue(sdk);
     validate.mockReset();
     validate.mockResolvedValue(completed);

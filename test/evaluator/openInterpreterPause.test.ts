@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import fs from 'fs';
@@ -16,8 +14,8 @@ import { SimulatedUser } from '../../src/providers/simulatedUser';
 import { callGradingProvider, callTargetProvider } from '../../src/redteam/providers/shared';
 import telemetry from '../../src/telemetry';
 import { createDeferred, mockProcessEnv } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type { ApiProvider, TestSuite } from '../../src/types/index';
 
@@ -100,7 +98,7 @@ function createAppServer() {
   };
 }
 
-describeEvaluator('Open Interpreter pause propagation', () => {
+describeCancellationEvaluator('Open Interpreter pause propagation', () => {
   beforeEach(() => {
     mocks.spawn.mockReset();
     mockProcessEnv({ OPENAI_API_KEY: undefined });

@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -11,14 +9,14 @@ import { N8nProvider } from '../../src/providers/n8n';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import telemetry from '../../src/telemetry';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type { TestSuite } from '../../src/types/index';
 
 const fetchMock = vi.fn<typeof fetch>();
 
-describeEvaluator('n8n simulated-user pause propagation', () => {
+describeCancellationEvaluator('n8n simulated-user pause propagation', () => {
   beforeEach(() => {
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);

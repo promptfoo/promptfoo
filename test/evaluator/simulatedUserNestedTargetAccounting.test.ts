@@ -1,8 +1,6 @@
-import './setup';
-
 import { randomUUID } from 'crypto';
 
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
@@ -14,13 +12,14 @@ import {
   type TargetResponseMetadata,
   withProviderCallExecutionContext,
 } from '../../src/scheduler/providerCallExecutionContext';
+import telemetry from '../../src/telemetry';
 import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../src/util/tokenUsageUtils';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type { ApiProvider, ProviderResponse, TestSuite } from '../../src/types/index';
 
@@ -120,7 +119,11 @@ function createSuite(target: ApiProvider, simulation: ApiProvider = createSimula
   };
 }
 
-describeEvaluator('simulated-user composite target accounting', () => {
+describeCancellationEvaluator('simulated-user composite target accounting', () => {
+  beforeEach(() => {
+    vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+  });
+
   it.each(['target delay', 'same-turn completion'] as const)(
     'retains each paid call once when pausing during %s',
     async (pauseAt) => {

@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
@@ -15,8 +13,8 @@ import { withProviderCallExecutionContext } from '../../src/scheduler/providerCa
 import telemetry from '../../src/telemetry';
 import { ResultFailureReason, type TestSuite } from '../../src/types/index';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 type Stage = 'request' | 'body' | 'stream' | 'poll';
 const stages: Stage[] = ['request', 'body', 'stream', 'poll'];
@@ -48,7 +46,7 @@ function sendCompleted(response: ServerResponse, output: string, streaming: bool
   }
 }
 
-describeEvaluator('A2A target pause accounting', () => {
+describeCancellationEvaluator('A2A target pause accounting', () => {
   let server: Server;
   let url: string;
   let handleRequest: (request: IncomingMessage, response: ServerResponse, body: string) => void;

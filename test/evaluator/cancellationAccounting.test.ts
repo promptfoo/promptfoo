@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'crypto';
 
 import { APIUserAbortError } from '@anthropic-ai/sdk';
@@ -16,8 +14,8 @@ import { getProviderCallExecutionContext } from '../../src/scheduler/providerCal
 import telemetry from '../../src/telemetry';
 import { getCallerAbortError } from '../../src/util/fetch/requestSignal';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 import type Anthropic from '@anthropic-ai/sdk';
 
 import type { ApiProvider, ProviderResponse, TestSuite } from '../../src/types/index';
@@ -32,7 +30,7 @@ function createSuite(provider: ApiProvider): TestSuite {
   return { providers: [provider], prompts: [toPrompt('Cancellation accounting')], tests: [{}] };
 }
 
-describeEvaluator('caller cancellation target accounting', () => {
+describeCancellationEvaluator('caller cancellation target accounting', () => {
   beforeEach(() => {
     disableCache();
     vi.spyOn(telemetry, 'record').mockImplementation(() => {});

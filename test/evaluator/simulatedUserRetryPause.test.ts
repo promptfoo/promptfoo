@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -12,8 +10,8 @@ import { SimulatedUser } from '../../src/providers/simulatedUser';
 import telemetry from '../../src/telemetry';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type { ApiProvider, ProviderResponse, TestSuite } from '../../src/types/index';
 
@@ -40,7 +38,7 @@ function createSuite(callApi: ApiProvider['callApi'], maxTurns = 0, maxRetries =
   };
 }
 
-describeEvaluator('simulated-user retry pause accounting', () => {
+describeCancellationEvaluator('simulated-user retry pause accounting', () => {
   beforeEach(() => {
     vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
     vi.spyOn(telemetry, 'record').mockImplementation(() => {});

@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -13,8 +11,8 @@ import { SimulatedUser } from '../../src/providers/simulatedUser';
 import telemetry from '../../src/telemetry';
 import { type ApiProvider, ResultFailureReason, type TestSuite } from '../../src/types/index';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 function completedChat() {
   return {
@@ -44,7 +42,7 @@ class DeliveryPausingChat extends OpenAiChatCompletionProvider {
   }
 }
 
-describeEvaluator('plain OpenAI chat delivery pause', () => {
+describeCancellationEvaluator('plain OpenAI chat delivery pause', () => {
   let requests: number;
 
   beforeEach(() => {

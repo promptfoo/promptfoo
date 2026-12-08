@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -15,8 +13,8 @@ import RedteamMischievousUserProvider from '../../src/redteam/providers/mischiev
 import { callTargetProvider } from '../../src/redteam/providers/shared';
 import telemetry from '../../src/telemetry';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type {
   ApiProvider,
@@ -94,7 +92,7 @@ function createSuite(target: ApiProvider, strategy: ApiProvider): TestSuite {
   };
 }
 
-describeEvaluator('completed simulated-user aggregate accounting', () => {
+describeCancellationEvaluator('completed simulated-user aggregate accounting', () => {
   beforeEach(() => {
     vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     vi.spyOn(PromptfooSimulatedUserProvider.prototype, 'callApi').mockResolvedValue({

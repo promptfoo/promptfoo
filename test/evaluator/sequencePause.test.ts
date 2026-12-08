@@ -1,9 +1,7 @@
-import './setup';
-
 import { randomUUID } from 'crypto';
 
 import { APIUserAbortError } from '@anthropic-ai/sdk';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
@@ -12,6 +10,7 @@ import { SequenceProvider } from '../../src/providers/sequence';
 import { callGradingProvider, callTargetProvider } from '../../src/redteam/providers/shared';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import telemetry from '../../src/telemetry';
 import {
   type ApiProvider,
   type ProviderResponse,
@@ -23,8 +22,8 @@ import {
   createEmptyTokenUsage,
 } from '../../src/util/tokenUsageUtils';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 import type Anthropic from '@anthropic-ai/sdk';
 
 function createTarget() {
@@ -73,7 +72,11 @@ function mockMessagesBeforePause(
   return { create, started };
 }
 
-describeEvaluator('sequence target pause accounting', () => {
+describeCancellationEvaluator('sequence target pause accounting', () => {
+  beforeEach(() => {
+    vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+  });
+
   it.each([false, true])(
     'retains completed and partial defaultTest sequence steps (wrapped target: %s)',
     async (wrapped) => {

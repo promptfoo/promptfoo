@@ -1,12 +1,10 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { disableCache, enableCache } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
-import { type AfterEachExtensionHookContext, runExtensionHook } from '../../src/evaluatorHelpers';
+import * as evaluatorHelpers from '../../src/evaluatorHelpers';
 import Eval from '../../src/models/eval';
 import { MCPProvider } from '../../src/providers/mcp';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
@@ -20,8 +18,10 @@ import {
   type TestSuite,
 } from '../../src/types/index';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
+
+import type { AfterEachExtensionHookContext } from '../../src/evaluatorHelpers';
 
 const sdk = vi.hoisted(() => ({
   connect: vi.fn(),
@@ -54,7 +54,7 @@ function toolResult(value: string) {
   return { content: [{ type: 'text', text: value }], structuredContent: { stored: value } };
 }
 
-describeEvaluator('Direct MCP pause accounting', () => {
+describeCancellationEvaluator('Direct MCP pause accounting', () => {
   let targets: MCPProvider[];
 
   beforeEach(() => {
@@ -484,17 +484,19 @@ describeEvaluator('Direct MCP pause accounting', () => {
     const release = createDeferred<ProviderResponse>();
     let before: string | undefined;
     let after: string | undefined;
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hook, context) => {
-      if (hook === 'afterEach') {
-        const { result } = context as AfterEachExtensionHookContext;
-        const snapshots = result.response?.metadata?.completedTargetResponses;
-        before = JSON.stringify(snapshots);
-        release.resolve({ output: 'late transformed write', cost: 0.25 });
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        after = JSON.stringify(snapshots);
-      }
-      return context;
-    });
+    vi.spyOn(evaluatorHelpers, 'runExtensionHook').mockImplementation(
+      async (_extensions, hook, context) => {
+        if (hook === 'afterEach') {
+          const { result } = context as AfterEachExtensionHookContext;
+          const snapshots = result.response?.metadata?.completedTargetResponses;
+          before = JSON.stringify(snapshots);
+          release.resolve({ output: 'late transformed write', cost: 0.25 });
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          after = JSON.stringify(snapshots);
+        }
+        return context;
+      },
+    );
     const suite = suiteFor(
       targetWithMcp(() => {
         transforming.resolve();

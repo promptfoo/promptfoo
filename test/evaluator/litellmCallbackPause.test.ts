@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
@@ -13,8 +11,8 @@ import { SimulatedUser } from '../../src/providers/simulatedUser';
 import telemetry from '../../src/telemetry';
 import { type ApiProvider, ResultFailureReason, type TestSuite } from '../../src/types/index';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 const nativeFetch = globalThis.fetch;
 
@@ -44,7 +42,7 @@ function completedToolCall(value = 'stored') {
   };
 }
 
-describeEvaluator('LiteLLM callback target ownership', () => {
+describeCancellationEvaluator('LiteLLM callback target ownership', () => {
   let server: Server;
   let url: string;
   let requests: number;

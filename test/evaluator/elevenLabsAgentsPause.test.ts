@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -13,8 +11,8 @@ import { SimulatedUser } from '../../src/providers/simulatedUser';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import telemetry from '../../src/telemetry';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type { TestSuite } from '../../src/types/index';
 
@@ -98,7 +96,7 @@ function pendingTransport(
   });
 }
 
-describeEvaluator('ElevenLabs Agents simulated-user pause propagation', () => {
+describeCancellationEvaluator('ElevenLabs Agents simulated-user pause propagation', () => {
   beforeEach(() => {
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);

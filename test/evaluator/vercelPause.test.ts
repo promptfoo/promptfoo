@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -13,8 +11,8 @@ import { VercelAiProvider } from '../../src/providers/vercel';
 import telemetry from '../../src/telemetry';
 import { ResultFailureReason, type TestSuite } from '../../src/types/index';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -47,7 +45,7 @@ function completedGatewayResponse(text: string, streaming: boolean) {
   });
 }
 
-describeEvaluator('Vercel target pause accounting', () => {
+describeCancellationEvaluator('Vercel target pause accounting', () => {
   beforeEach(() => {
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);

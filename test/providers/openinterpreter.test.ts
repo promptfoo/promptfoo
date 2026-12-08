@@ -1,140 +1,64 @@
-import { EventEmitter } from 'events';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
-import { PassThrough } from 'stream';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
-import { loadApiProvider } from '../../src/providers/index';
+import { loadApiProvider } from '../../src/providers';
 import { OpenAICodexAppServerProvider } from '../../src/providers/openai/codex-app-server';
-import { OpenInterpreterProvider } from '../../src/providers/openinterpreter';
+import {
+  type OpenInterpreterConfig,
+  OpenInterpreterProvider,
+} from '../../src/providers/openinterpreter';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { getCallerAbortError } from '../../src/util/fetch/requestSignal';
-import { mockProcessEnv } from '../util/utils';
-import { waitForMessage } from './appServerTestUtils';
+import { checkProviderApiKeys } from '../../src/util/provider';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { createMockAppServer, type MockAppServer, waitForMessage } from './appServerTestUtils';
 
-const createTemplatedOptions = () => ({
-  skip_git_repo_check: '{% if skipGitCheck %}\ntrue\n{% else %}\nfalse\n{% endif %}',
-  sandbox_mode: '{% if writable %}\nworkspace-write\n{% else %}\nread-only\n{% endif %}',
-  network_access_enabled: '{% if network %}\ntrue\n{% else %}\nfalse\n{% endif %}',
-  turn_timeout_ms: '{% if timeout %}\n1000\n{% else %}\n500\n{% endif %}',
-});
+import type { ApiProvider, CallApiContextParams } from '../../src/types/index';
 
-const createNestedTemplatedOptions = () => ({
-  success: '{{yes}}',
-  rules: '{{no}}',
-  turn_timeout_ms: '{{timeout}}',
-  skip_git_repo_check: '{{skip}}',
-});
-
-const mocks = vi.hoisted(() => ({
-  spawn: vi.fn(),
-}));
-
+const mocks = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
   return { ...actual, spawn: mocks.spawn };
 });
 
-interface MockAppServer {
-  proc: any;
-  stderr: PassThrough;
-  stdout: PassThrough;
-  messages: () => any[];
-  send: (message: unknown) => void;
+beforeEach(() => {
+  onTestFinished(mockProcessEnv({ OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined }));
+  mocks.spawn.mockReset();
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  await providerRegistry.shutdownAll();
+});
+function makeRoot() {
+  const dir = createTempDir('oi tests ');
+  onTestFinished(() => removeTempDir(dir));
+  return dir;
+}
+const provider = (config: object = {}) =>
+  new OpenInterpreterProvider({ config: config as OpenInterpreterConfig });
+const row = (vars: CallApiContextParams['vars'], config: object = {}): CallApiContextParams => ({
+  vars,
+  prompt: { raw: 'template', label: 'row', config },
+});
+
+function serverFor(threadId?: string, turnId?: string) {
+  const server = createMockAppServer({
+    autoReplyThread: threadId,
+    autoReplyTurn: turnId,
+    holdTurn: true,
+  });
+  mocks.spawn.mockReturnValueOnce(server.proc);
+  return server;
 }
 
-function createMockAppServer(): MockAppServer {
-  const proc = new EventEmitter() as any;
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  const stdin = new PassThrough();
-  const writes: string[] = [];
-
-  proc.stdout = stdout;
-  proc.stderr = stderr;
-  proc.stdin = stdin;
-  proc.killed = false;
-  proc.exitCode = null;
-  proc.kill = vi.fn((signal?: NodeJS.Signals) => {
-    proc.killed = true;
-    proc.exitCode = 0;
-    proc.emit('exit', 0, signal ?? null);
-    return true;
-  });
-  stdin.write = vi.fn((chunk: unknown) => {
-    writes.push(String(chunk));
-    const message = JSON.parse(String(chunk));
-    if (message.method === 'thread/unsubscribe' || message.method === 'turn/interrupt') {
-      queueMicrotask(() => stdout.write(`${JSON.stringify({ id: message.id, result: {} })}\n`));
-    }
-    return true;
-  }) as any;
-  stdin.end = vi.fn(() => stdin) as any;
-
-  return {
-    proc,
-    stderr,
-    stdout,
-    messages: () =>
-      writes
-        .join('')
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line)),
-    send: (message) => stdout.write(`${JSON.stringify(message)}\n`),
-  };
-}
-
-async function startTurn(
-  server: MockAppServer,
-  options: { apiKey?: string; threadId?: string; turnId?: string } = {},
-): Promise<{ threadStart: any; turnStart: any }> {
-  const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-  server.send({ id: initialize.id, result: {} });
-
-  if (options.apiKey) {
-    const login = await waitForMessage(
-      server,
-      (message) => message.method === 'account/login/start',
-    );
-    expect(login.params).toEqual({ type: 'apiKey', apiKey: options.apiKey });
-    server.send({ id: login.id, result: { type: 'apiKey' } });
-  }
-
-  const threadStart = await waitForMessage(
-    server,
-    (message) => message.method === 'thread/start' || message.method === 'thread/resume',
-  );
-  server.send({
-    id: threadStart.id,
-    result: { thread: { id: options.threadId ?? 'thr_interpreter' } },
-  });
-
-  const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-  server.send({
-    id: turnStart.id,
-    result: { turn: { id: options.turnId ?? 'turn_interpreter', status: 'inProgress' } },
-  });
-  return { threadStart, turnStart };
-}
-
-function completeTurn(
-  server: MockAppServer,
-  output: string,
-  options: { threadId?: string; turnId?: string } = {},
-): void {
-  const threadId = options.threadId ?? 'thr_interpreter';
-  const turnId = options.turnId ?? 'turn_interpreter';
+function finishTurn(server: MockAppServer, threadId: string, turnId: string, text: string) {
   server.send({
     method: 'item/completed',
-    params: {
-      threadId,
-      turnId,
-      item: { type: 'agentMessage', id: `message_${turnId}`, text: output },
-    },
+    params: { threadId, turnId, item: { type: 'agentMessage', id: 'answer_' + turnId, text } },
   });
   server.send({
     method: 'turn/completed',
@@ -142,1615 +66,876 @@ function completeTurn(
   });
 }
 
-describe('OpenInterpreterProvider', () => {
-  const temporaryRoots: string[] = [];
-
-  beforeEach(() => {
-    mocks.spawn.mockReset();
-  });
-
-  afterEach(async () => {
-    await providerRegistry.shutdownAll();
-    for (const root of temporaryRoots.splice(0)) {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-    vi.restoreAllMocks();
-  });
-
-  it.each([
-    ['openinterpreter', undefined],
-    ['openinterpreter:gpt-5.4', 'gpt-5.4'],
-    ['openinterpreter:provider:model-with:colon', 'provider:model-with:colon'],
-  ])('loads %s through the provider registry', async (id, model) => {
-    const provider = await loadApiProvider(id, {
-      options: { config: { skip_git_repo_check: true } },
-    });
-
-    expect(provider).toBeInstanceOf(OpenInterpreterProvider);
-    expect(provider.id()).toBe(id);
-    expect((provider as OpenInterpreterProvider).config.model).toBe(model);
-  });
-
-  it('uses an isolated home, an empty workspace, and safe app-server defaults', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined, UNRELATED_SECRET_TOKEN: 'do-not-forward' });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenInterpreterProvider();
-    expect(provider.getApiKey()).toBeUndefined();
-    expect(provider.requiresApiKey()).toBe(false);
-    expect(provider.toString()).toBe('[Open Interpreter Provider]');
-    const resultPromise = provider.callApi('Say hello');
-    const { threadStart, turnStart } = await startTurn(server);
-
-    const [command, args, options] = mocks.spawn.mock.calls[0];
-    expect(command).toBe('interpreter');
-    expect(args).toEqual([
-      'app-server',
-      '--listen',
-      'stdio://',
-      '-c',
-      'analytics.enabled=false',
-      '-c',
-      'feedback.enabled=false',
-      '-c',
-      'features.memories=false',
-    ]);
-    expect(options.shell).toBeUndefined();
-    expect(options.env.UNRELATED_SECRET_TOKEN).toBeUndefined();
-    expect(options.env.INTERPRETER_HOME).toContain('promptfoo-openinterpreter-home-');
-    expect(fs.statSync(options.env.INTERPRETER_HOME).isDirectory()).toBe(true);
-    expect(threadStart.params).toMatchObject({
-      sandbox: 'read-only',
-      approvalPolicy: 'untrusted',
-      ephemeral: true,
-    });
-    expect(threadStart.params.cwd).toContain('promptfoo-openinterpreter-workspace-');
-    expect(fs.readdirSync(threadStart.params.cwd)).toEqual([]);
-    expect(turnStart.params.input).toEqual([
-      { type: 'text', text: 'Say hello', text_elements: [] },
-    ]);
-
-    completeTurn(server, 'hello');
-    const result = await resultPromise;
-    expect(result.output).toBe('hello');
-    expect(result.tokenUsage).toBeUndefined();
-    expect(result.cost).toBeUndefined();
-    expect(result.metadata?.openInterpreter).toMatchObject({
-      sandboxMode: 'read-only',
-      approvalPolicy: 'untrusted',
-    });
-
-    await provider.cleanup();
-    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
-    expect(fs.existsSync(options.env.INTERPRETER_HOME)).toBe(false);
-    expect(fs.existsSync(threadStart.params.cwd)).toBe(false);
-  });
-
-  it.each(['cleanup', 'shutdown', 'shutdownAll'] as const)(
-    'restores cleanup registration and preserves delegate ownership after %s',
-    async (method) => {
-      mockProcessEnv({ OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined });
-      const provider = new OpenInterpreterProvider({
-        config: { working_dir: os.tmpdir(), skip_git_repo_check: true, reuse_server: true },
-      });
-      const delegate = (provider as any).delegate;
-      expect(providerRegistry.has(provider)).toBe(true);
-      expect(providerRegistry.has(delegate)).toBe(false);
-      const cleanup = () =>
-        method === 'shutdownAll' ? providerRegistry.shutdownAll() : provider[method]();
-      await cleanup();
-      await cleanup();
-      expect(providerRegistry.has(provider)).toBe(false);
-
-      for (const prompt of ['First reuse', 'Second reuse']) {
-        const server = createMockAppServer();
-        mocks.spawn.mockReturnValue(server.proc);
-        const resultPromise = provider.callApi(prompt);
-        await startTurn(server);
-        expect(providerRegistry.has(provider)).toBe(true);
-        expect(providerRegistry.has(delegate)).toBe(false);
-        const interpreterHome = mocks.spawn.mock.calls.at(-1)?.[2].env.INTERPRETER_HOME;
-        expect(fs.existsSync(interpreterHome)).toBe(true);
-        completeTurn(server, prompt);
-        expect(await resultPromise).toMatchObject({ output: prompt });
-        expect(server.proc.kill).not.toHaveBeenCalled();
-        await cleanup();
-        expect(providerRegistry.has(provider)).toBe(false);
-        expect(providerRegistry.has(delegate)).toBe(false);
-        expect(fs.existsSync(interpreterHome)).toBe(false);
-        expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
-      }
+async function start(
+  provider: ApiProvider,
+  prompt = 'hello',
+  context?: CallApiContextParams,
+  { threadId = 'thr_oi', abortSignal }: { threadId?: string; abortSignal?: AbortSignal } = {},
+) {
+  const turnId = 'turn_' + threadId;
+  const server = serverFor(threadId, turnId);
+  const result = provider.callApi(prompt, context, { abortSignal });
+  const { params: turn } = await server.next('turn/start');
+  const thread = server.requests('thread/start')[0].params;
+  const notify = (method: string, params: object) =>
+    server.send({ method, params: { threadId, turnId, ...params } });
+  let nextId = 100;
+  return {
+    server,
+    thread,
+    turn,
+    result,
+    notify,
+    async request(method: string, params: object = {}) {
+      const id = nextId++;
+      server.send({ id, method, params: { threadId, turnId, itemId: 'item_' + id, ...params } });
+      const reply = await waitForMessage(server, (m) => m.id === id);
+      return reply.result;
     },
-  );
+    async complete(output = 'reviewed') {
+      finishTurn(server, threadId, turnId, output);
+      const response = await result;
+      expect(response.output).toBe(output);
+      return response;
+    },
+  };
+}
 
-  it('retains cleanup registration when delegate cleanup fails', async () => {
-    const provider = new OpenInterpreterProvider();
-    const delegate = (provider as any).delegate;
-    const cleanup = vi
-      .spyOn(delegate, 'cleanup')
-      .mockRejectedValueOnce(new Error('cleanup failed'));
+async function run(provider: ApiProvider, prompt?: string, context?: CallApiContextParams) {
+  const { thread, turn, complete } = await start(provider, prompt, context);
+  await complete();
+  const [command, , options] = mocks.spawn.mock.lastCall!;
+  return { thread, turn, command, options };
+}
 
-    await expect(provider.cleanup()).rejects.toThrow('cleanup failed');
-    expect(providerRegistry.has(provider)).toBe(true);
-    expect(providerRegistry.has(delegate)).toBe(false);
-    expect(fs.existsSync((provider as any).temporaryHome)).toBe(true);
+function overrides(args: string[]) {
+  expect(args.slice(0, 3)).toEqual(['app-server', '--listen', 'stdio://']);
+  const settings: string[] = [];
+  for (let i = 3; i < args.length; i += 2) {
+    expect(args[i]).toBe('-c');
+    settings.push(args[i + 1]);
+  }
+  return settings.sort();
+}
 
-    cleanup.mockRestore();
-    await provider.cleanup();
-    expect(providerRegistry.has(provider)).toBe(false);
+it('loads the plain interpreter with an isolated home, empty workspace and safe defaults', async () => {
+  mockProcessEnv({ UNRELATED_SECRET_TOKEN: 'do-not-forward' });
+  const target = await loadApiProvider('openinterpreter');
+  expect(target.id()).toBe('openinterpreter');
+  expect(checkProviderApiKeys([target]).size).toBe(0);
+  const { turn, thread, server, complete } = await start(target);
+  const [command, args, options] = mocks.spawn.mock.calls[0];
+  expect(command).toBe('interpreter');
+  expect(server.requests('account/login/start')).toHaveLength(0);
+  expect(overrides(args)).toEqual([
+    'analytics.enabled=false',
+    'features.memories=false',
+    'feedback.enabled=false',
+  ]);
+  expect(options.shell).toBeFalsy();
+  expect(options.env.UNRELATED_SECRET_TOKEN).toBeUndefined();
+  const home = options.env.INTERPRETER_HOME;
+  expect(fs.statSync(home).isDirectory()).toBe(true);
+  expect(thread.cwd).not.toBe(home);
+  expect(fs.readdirSync(thread.cwd)).toEqual([]);
+  expect(thread).toMatchObject({
+    sandbox: 'read-only',
+    approvalPolicy: 'untrusted',
+    ephemeral: true,
   });
+  expect(thread.model).toBeUndefined();
+  expect(turn.sandboxPolicy).toMatchObject({ type: 'readOnly', networkAccess: false });
+  const response = await complete();
+  expect(response.tokenUsage).toBeUndefined();
+  expect(response.cost).toBeUndefined();
+  expect(response.metadata?.openInterpreter).toMatchObject({
+    sandboxMode: 'read-only',
+    approvalPolicy: 'untrusted',
+  });
+  expect(response.metadata?.codexAppServer).toBeUndefined();
+  expect(server.proc.exitCode).not.toBeNull();
+  expect(fs.existsSync(thread.cwd)).toBe(false);
+  await providerRegistry.shutdownAll();
+  expect(fs.existsSync(home)).toBe(false);
+});
 
-  it('maps backend, harness, workspace, environment, schema, and timeout options without a shell', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter options '));
-    temporaryRoots.push(root);
-    const workspace = path.join(root, "workspace $() 'quoted' Ω");
-    const home = path.join(root, 'home with spaces');
-    const extra = path.join(root, 'extra workspace Ω');
-    const interpreterPath = path.join(root, 'Open Interpreter', 'interpreter $(no-shell)');
-    fs.mkdirSync(workspace);
-    fs.mkdirSync(home);
-    fs.mkdirSync(extra);
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
+it('re-registers its home and child after each completed shutdown', async () => {
+  const dispose = vi.spyOn(OpenAICodexAppServerProvider.prototype, 'cleanup');
+  const target = provider({
+    working_dir: makeRoot(),
+    skip_git_repo_check: true,
+    reuse_server: true,
+  });
+  expect(providerRegistry.has(target)).toBe(true);
+  await target.cleanup();
+  await target.cleanup();
+  expect(providerRegistry.has(target)).toBe(false);
+  for (const close of [
+    () => target.shutdown(),
+    () => target.cleanup(),
+    () => providerRegistry.shutdownAll(),
+  ]) {
+    const { server, complete } = await start(target);
+    const home = mocks.spawn.mock.lastCall![2].env.INTERPRETER_HOME;
+    await complete();
+    expect(providerRegistry.has(target)).toBe(true);
+    expect(fs.existsSync(home)).toBe(true);
+    expect(server.proc.exitCode).toBeNull();
+    dispose.mockClear();
+    await close();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(providerRegistry.has(target)).toBe(false);
+    expect(fs.existsSync(home)).toBe(false);
+    expect(server.proc.exitCode).not.toBeNull();
+  }
+});
 
-    const provider = new OpenInterpreterProvider({
-      id: 'openinterpreter:custom-model',
+it('retains the registered owner and its home for a retry after cleanup fails', async () => {
+  const target = provider();
+  const { options } = await run(target);
+  const home = options.env.INTERPRETER_HOME;
+  const dispose = vi.spyOn(OpenAICodexAppServerProvider.prototype, 'cleanup');
+  dispose.mockRejectedValueOnce(new Error('cleanup failed'));
+  await expect(target.cleanup()).rejects.toThrow('cleanup failed');
+  expect(fs.existsSync(home)).toBe(true);
+  await providerRegistry.shutdownAll();
+  expect(dispose).toHaveBeenCalledTimes(2);
+  expect(providerRegistry.has(target)).toBe(false);
+  expect(fs.existsSync(home)).toBe(false);
+});
+
+it('loads a qualified backend and forwards sandbox settings, environment and literal arguments without a shell', async () => {
+  const root = makeRoot();
+  const workspace = path.join(root, "workspace $() 'quoted' Ω");
+  const home = path.join(root, 'home with spaces');
+  const extra = path.join(root, 'extra workspace Ω');
+  const interpreterPath = path.join(root, 'Open Interpreter', 'interpreter $(no-shell)');
+  fs.mkdirSync(workspace);
+  fs.mkdirSync(home);
+  fs.mkdirSync(extra);
+  mockProcessEnv({ OI_TIMEOUT: '10000', OI_SKIP_GIT: 'true', OI_NETWORK: 'true' });
+  const id = 'openinterpreter:vendor:model:variant';
+  const target = await loadApiProvider(id, {
+    options: {
       config: {
         apiKey: 'explicit-test-key',
         interpreter_path: interpreterPath,
         interpreter_home: home,
         working_dir: workspace,
         additional_directories: [extra],
-        skip_git_repo_check: true,
-        model: 'custom-model',
+        skip_git_repo_check: '{{env.OI_SKIP_GIT}}',
+        model: 'fallback-model',
         model_provider: 'openrouter',
         harness: 'claude-code-bare',
         harness_guidance: false,
         sandbox_mode: 'workspace-write',
         approval_policy: 'on-request',
-        network_access_enabled: true,
+        network_access_enabled: '{{env.OI_NETWORK}}',
         output_schema: { type: 'object', properties: { ok: { type: 'boolean' } } },
         request_timeout_ms: 5000,
         startup_timeout_ms: 5000,
-        turn_timeout_ms: 10000,
+        turn_timeout_ms: '{{env.OI_TIMEOUT}}',
         cli_config: { features: { hooks: false }, custom: { value: '$(echo nope)\nΩ' } },
         cli_env: { ROUTER_TOKEN: 'quoted "value"; $(nope)', NUMERIC_VALUE: 7 },
       },
-    });
-
-    const prompt = 'Use quotes " and apostrophes \' and $() safely\nUnicode: Ω';
-    const resultPromise = provider.callApi(prompt);
-    const { threadStart, turnStart } = await startTurn(server, { apiKey: 'explicit-test-key' });
-
-    const [command, args, options] = mocks.spawn.mock.calls[0];
-    expect(command).toBe(interpreterPath);
-    expect(args).toEqual([
-      'app-server',
-      '--listen',
-      'stdio://',
-      '-c',
+    },
+  });
+  expect(target.id()).toBe(id);
+  const prompt = 'Use quotes " and apostrophes \' and $() safely\nUnicode: Ω';
+  const { server, thread, turn, complete } = await start(target, prompt);
+  const login = server.requests('account/login/start')[0];
+  expect(login.params).toEqual({ type: 'apiKey', apiKey: 'explicit-test-key' });
+  const [command, args, options] = mocks.spawn.mock.calls[0];
+  expect(command).toBe(interpreterPath);
+  expect(overrides(args)).toEqual(
+    [
       'features.memories=false',
-      '-c',
       'features.hooks=false',
-      '-c',
       'custom.value="$(echo nope)\\nΩ"',
-      '-c',
       'analytics.enabled=false',
-      '-c',
       'feedback.enabled=false',
-      '-c',
       'harness="claude-code-bare"',
-      '-c',
       'harness_guidance=false',
-    ]);
-    expect(options.shell).toBeUndefined();
-    expect(options.env).toMatchObject({
-      INTERPRETER_HOME: home,
-      ROUTER_TOKEN: 'quoted "value"; $(nope)',
-      NUMERIC_VALUE: '7',
-      OPENAI_API_KEY: 'explicit-test-key',
-    });
-    expect(threadStart.params).toMatchObject({
-      cwd: workspace,
-      model: 'custom-model',
-      modelProvider: 'openrouter',
-      sandbox: 'workspace-write',
-      approvalPolicy: 'on-request',
-      ephemeral: true,
-    });
-    expect(turnStart.params).toMatchObject({
-      input: [{ type: 'text', text: prompt, text_elements: [] }],
-      model: 'custom-model',
-      approvalPolicy: 'on-request',
-      outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
-    });
-    expect(turnStart.params.sandboxPolicy).toMatchObject({ type: 'workspaceWrite' });
-
-    completeTurn(server, '{"ok":true}');
-    await expect(resultPromise).resolves.toMatchObject({
-      output: '{"ok":true}',
-      metadata: { openInterpreter: { harness: 'claude-code-bare' } },
-    });
-    expect(fs.existsSync(home)).toBe(true);
+    ].sort(),
+  );
+  expect(options.shell).toBeFalsy();
+  expect(options.env).toMatchObject({
+    INTERPRETER_HOME: home,
+    ROUTER_TOKEN: 'quoted "value"; $(nope)',
+    NUMERIC_VALUE: '7',
+    OPENAI_API_KEY: 'explicit-test-key',
   });
-
-  it('converts chat-message prompts and preserves literal role/content text', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider();
-
-    const resultPromise = provider.callApi(
-      JSON.stringify([
-        { role: 'system', content: 'Never execute $(touch /tmp/nope).' },
-        { role: 'user', content: 'Summarize "README.md".\nUse Ω.' },
-      ]),
-    );
-    const { turnStart } = await startTurn(server);
-
-    expect(turnStart.params.input).toEqual([
-      {
-        type: 'text',
-        text: '[system]\nNever execute $(touch /tmp/nope).\n\n[user]\nSummarize "README.md".\nUse Ω.',
-        text_elements: [],
-      },
-    ]);
-    completeTurn(server, 'summary');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'summary' });
+  expect(thread).toMatchObject({
+    cwd: workspace,
+    model: 'vendor:model:variant',
+    modelProvider: 'openrouter',
+    sandbox: 'workspace-write',
+    approvalPolicy: 'on-request',
+    ephemeral: true,
   });
+  expect(turn).toMatchObject({
+    input: [{ type: 'text', text: prompt, text_elements: [] }],
+    model: 'vendor:model:variant',
+    approvalPolicy: 'on-request',
+    outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+  });
+  expect(turn.sandboxPolicy).toMatchObject({
+    type: 'workspaceWrite',
+    networkAccess: true,
+    writableRoots: [workspace, extra],
+  });
+  expect((await complete('{"ok":true}')).metadata?.openInterpreter).toMatchObject({
+    harness: 'claude-code-bare',
+  });
+  await providerRegistry.shutdownAll();
+  expect(fs.existsSync(home)).toBe(true);
+  expect(fs.existsSync(workspace)).toBe(true);
+});
 
-  it('allows structured local inputs inside configured roots and rejects traversal and symlink escapes', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-inputs-'));
-    temporaryRoots.push(root);
-    const workspace = path.join(root, 'workspace');
-    const extra = path.join(root, 'extra');
-    const outside = path.join(root, 'outside.txt');
-    fs.mkdirSync(workspace);
-    fs.mkdirSync(extra);
-    fs.writeFileSync(path.join(workspace, 'inside.png'), 'image');
-    fs.writeFileSync(path.join(extra, 'skill.md'), 'skill');
-    fs.writeFileSync(outside, 'secret');
-    fs.symlinkSync(outside, path.join(workspace, 'escape.png'), 'file');
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: {
-        working_dir: workspace,
-        additional_directories: [extra],
-        skip_git_repo_check: true,
-      },
-    });
+it('converts chat messages to role-delimited text but preserves other JSON literals', async () => {
+  const target = provider();
+  const prompt = JSON.stringify([
+    { role: 'system', content: 'Never execute $(touch /tmp/nope).' },
+    { role: 'user', content: 'Summarize "README.md".\nUse Ω.' },
+  ]);
+  const chat = await run(target, prompt);
+  expect(chat.turn.input).toEqual([
+    {
+      type: 'text',
+      text: '[system]\nNever execute $(touch /tmp/nope).\n\n[user]\nSummarize "README.md".\nUse Ω.',
+      text_elements: [],
+    },
+  ]);
+  for (const text of ['{"task":"literal JSON"}', '[{"unexpected":true}]']) {
+    const { turn } = await run(target, text);
+    expect(turn.input).toEqual([{ type: 'text', text, text_elements: [] }]);
+  }
+});
 
-    const resultPromise = provider.callApi(
-      JSON.stringify([
-        { type: 'text', text: 'Review these inputs.' },
-        { type: 'local_image', path: 'inside.png' },
-        { type: 'skill', name: 'fixture', path: path.join(extra, 'skill.md') },
-        { type: 'mention', name: 'connector', path: 'app://connector-id' },
-        { type: 'mention', name: 'plugin', path: 'plugin://plugin-name@marketplace' },
-      ]),
-    );
-    const { turnStart } = await startTurn(server);
-    expect(turnStart.params.input).toEqual([
-      { type: 'text', text: 'Review these inputs.', text_elements: [] },
-      { type: 'localImage', path: fs.realpathSync(path.join(workspace, 'inside.png')) },
-      { type: 'skill', name: 'fixture', path: fs.realpathSync(path.join(extra, 'skill.md')) },
+it('resolves local inputs within the rendered workspace or extra roots and refuses missing or escaped paths before spawn', async () => {
+  expect(fs.existsSync('package.json')).toBe(true);
+  const root = makeRoot();
+  const workspace = path.join(root, 'workspace');
+  const extra = path.join(root, 'extra');
+  const outside = path.join(root, 'workspace-backup');
+  fs.mkdirSync(workspace);
+  fs.mkdirSync(extra);
+  const image = path.join(workspace, 'inside.png');
+  fs.writeFileSync(image, 'image');
+  const link = path.join(workspace, 'package.json');
+  fs.symlinkSync(image, link, 'file');
+  fs.writeFileSync(path.join(extra, 'skill.md'), 'skill');
+  fs.writeFileSync(outside, 'secret');
+  fs.symlinkSync(outside, path.join(workspace, 'escape.png'), 'file');
+  const target = provider({
+    basePath: root,
+    additional_directories: ['extra', 'absent'],
+    skip_git_repo_check: true,
+  });
+  const context = row(
+    { workspace: 'workspace', instruction: 'literal {{secret}}', secret: 'must-not-expand' },
+    { working_dir: '{{workspace}}', base_instructions: '{{instruction}}' },
+  );
+  const localImage = { type: 'local_image', path: 'package.json' };
+  const { thread, turn } = await run(
+    target,
+    JSON.stringify([
+      { type: 'text', text: 'Review these inputs.' },
+      localImage,
+      { type: 'skill', name: 'fixture', path: path.join(extra, 'skill.md') },
       { type: 'mention', name: 'connector', path: 'app://connector-id' },
       { type: 'mention', name: 'plugin', path: 'plugin://plugin-name@marketplace' },
-    ]);
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
+    ]),
+    context,
+  );
+  expect(thread).toMatchObject({ cwd: workspace, baseInstructions: 'literal {{secret}}' });
+  expect(turn.input).toEqual([
+    { type: 'text', text: 'Review these inputs.', text_elements: [] },
+    { type: 'localImage', path: fs.realpathSync(image) },
+    { type: 'skill', name: 'fixture', path: fs.realpathSync(path.join(extra, 'skill.md')) },
+    { type: 'mention', name: 'connector', path: 'app://connector-id' },
+    { type: 'mention', name: 'plugin', path: 'plugin://plugin-name@marketplace' },
+  ]);
+  fs.unlinkSync(link);
+  expect((await target.callApi(JSON.stringify([localImage]), context)).error).toContain(
+    'does not exist or is not accessible',
+  );
+  for (const item of [
+    { type: 'local_image', path: '../workspace-backup' },
+    { type: 'localImage', path: 'escape.png' },
+    { type: 'skill', name: 'outside', path: outside },
+    { type: 'mention', name: 'outside', path: outside },
+  ]) {
+    const result = await target.callApi(JSON.stringify([item]), context);
+    expect(result.error).toContain('outside the configured workspace');
+  }
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+});
 
-    const traversal = await provider.callApi(
-      JSON.stringify([{ type: 'local_image', path: '../outside.txt' }]),
-    );
-    const symlink = await provider.callApi(
-      JSON.stringify([{ type: 'local_image', path: 'escape.png' }]),
-    );
-    expect(traversal.error).toContain('outside the configured workspace');
-    expect(symlink.error).toContain('outside the configured workspace');
-    expect(mocks.spawn).toHaveBeenCalledTimes(1);
+it('rejects an absolute cross-drive relative result using portable Windows path semantics', async () => {
+  const root = makeRoot();
+  const workspace = path.join(root, 'workspace');
+  fs.mkdirSync(workspace);
+  fs.writeFileSync(path.join(workspace, 'inside.png'), 'image');
+  const provider = new OpenInterpreterProvider({
+    config: { working_dir: workspace, skip_git_repo_check: true },
   });
+  const win32IsAbsolute = path.win32.isAbsolute;
+  vi.spyOn(path, 'relative').mockReturnValue('D:\\outside\\secret.png');
+  vi.spyOn(path, 'isAbsolute').mockImplementation(win32IsAbsolute);
 
-  it('resolves relative structured-input workspaces from the provider config base path', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-base-path-'));
-    temporaryRoots.push(root);
-    const workspace = path.join(root, 'workspace');
-    fs.mkdirSync(workspace);
-    fs.writeFileSync(path.join(workspace, 'inside.png'), 'image');
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: { basePath: root, working_dir: 'workspace', skip_git_repo_check: true },
-    });
-
-    const resultPromise = provider.callApi(
-      JSON.stringify([{ type: 'local_image', path: 'inside.png' }]),
-    );
-    const { threadStart, turnStart } = await startTurn(server);
-
-    expect(threadStart.params.cwd).toBe(workspace);
-    expect(turnStart.params.input).toEqual([
-      { type: 'localImage', path: fs.realpathSync(path.join(workspace, 'inside.png')) },
-    ]);
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
+  await expect(
+    provider.callApi(JSON.stringify([{ type: 'local_image', path: 'inside.png' }])),
+  ).resolves.toMatchObject({
+    error: expect.stringContaining('outside the configured workspace'),
   });
+  expect(mocks.spawn).not.toHaveBeenCalled();
+});
 
-  it.each([
-    ['interpreter_home', { interpreter_home: '{% if useA %}home-a{% else %}home-b{% endif %}' }],
-    [
-      'cli_env.INTERPRETER_HOME',
-      { cli_env: { INTERPRETER_HOME: '{% if useA %}home-a{% else %}home-b{% endif %}' } },
-    ],
-  ])(
-    'renders a statement-templated %s before validating the home directory',
-    async (_name, config) => {
-      mockProcessEnv({ OPENAI_API_KEY: undefined });
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-home-statement-'));
-      temporaryRoots.push(root);
-      const home = path.join(root, 'home-a');
-      const workspace = path.join(root, 'workspace');
+it('requires inline images and applies the size limit to their combined payload', async () => {
+  const target = provider();
+  const images = (...urls: string[]) => JSON.stringify(urls.map((url) => ({ type: 'image', url })));
+  for (const url of [
+    'file:///etc/passwd',
+    'http://127.0.0.1/private',
+    'http://169.254.169.254/latest/meta-data',
+    'https://other.example/private',
+  ]) {
+    expect((await target.callApi(images(url))).error).toContain('inline data URL');
+  }
+  const chunk = 'data:image/png;base64,' + 'x'.repeat(2_500_000);
+  expect((await target.callApi(images(chunk, chunk))).error).toContain(
+    'inline image inputs exceeded',
+  );
+  expect(mocks.spawn).not.toHaveBeenCalled();
+  const url = 'data:image/png;base64,aW1hZ2U=';
+  expect((await run(target, images(url))).turn.input).toEqual([{ type: 'image', url }]);
+});
+
+it('checks Git membership for a prompt-level workspace after a generated-workspace turn', async () => {
+  const target = provider();
+  const { thread } = await run(target);
+  expect(fs.existsSync(thread.cwd)).toBe(false);
+  const existsSync = fs.existsSync;
+  vi.spyOn(fs, 'existsSync').mockImplementation((candidate) =>
+    String(candidate).endsWith(path.sep + '.git') ? false : existsSync(candidate),
+  );
+  expect(
+    (await target.callApi('real workspace', row({}, { working_dir: makeRoot() }))).error,
+  ).toContain('not inside a Git repository');
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+});
+
+it('resolves executable and home against config base, then CLI base, preserving bare PATH commands', async () => {
+  const cliRoot = makeRoot();
+  const configRoot = makeRoot();
+  const previous = cliState.basePath;
+  cliState.basePath = cliRoot;
+  try {
+    for (const [basePath, root] of [
+      [configRoot, configRoot],
+      [undefined, cliRoot],
+    ] as const) {
+      const home = path.join(root, 'home');
       fs.mkdirSync(home);
-      fs.mkdirSync(workspace);
-      const server = createMockAppServer();
-      mocks.spawn.mockReturnValue(server.proc);
-      const provider = new OpenInterpreterProvider({
-        config: { ...config, basePath: root, working_dir: workspace, skip_git_repo_check: true },
-      } as any);
+      const { command, options } = await run(
+        provider({ basePath, interpreter_path: './bin/oi', interpreter_home: './home' }),
+      );
+      expect(command).toBe(path.join(root, 'bin', 'oi'));
+      expect(options.env.INTERPRETER_HOME).toBe(home);
+    }
+    const { command, options } = await run(
+      provider({
+        basePath: configRoot,
+        interpreter_path: 'oi',
+        cli_env: { INTERPRETER_HOME: './home' },
+      }),
+    );
+    expect(command).toBe('oi');
+    expect(options.env.INTERPRETER_HOME).toBe(path.join(configRoot, 'home'));
+  } finally {
+    cliState.basePath = previous;
+  }
+});
 
-      const resultPromise = provider.callApi('templated home', {
-        vars: { useA: true },
-        prompt: { raw: 'templated home', label: 'home statement template' },
-      } as any);
-      await startTurn(server);
+const templates = {
+  working_dir: '{{workspace}}',
+  approval_policy: '{# explicit #}on-request',
+  skip_git_repo_check: '{% if skipGitCheck %}\ntrue\n{% else %}\nfalse\n{% endif %}',
+  sandbox_mode: '{% if writable %}\nworkspace-write\n{% else %}\nread-only\n{% endif %}',
+  network_access_enabled: '{% if network %}\ntrue\n{% else %}\nfalse\n{% endif %}',
+  turn_timeout_ms: '{% if timeout %}\n{{timeout}}\n{% endif %}',
+};
 
-      expect(mocks.spawn.mock.calls[0][2].env.INTERPRETER_HOME).toBe(home);
-      completeTurn(server, 'reviewed');
-      await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
+const homeTemplate = '{% if writable %}home-a{% else %}home-b{% endif %}';
+it.each([
+  ['base', { ...templates, interpreter_home: homeTemplate }, {}],
+  ['row', { cli_env: { INTERPRETER_HOME: 'home-{{workspace}}' } }, templates],
+] as const)(
+  'applies each rendered home, sandbox and %s timeout independently',
+  async (_, base, config) => {
+    vi.useFakeTimers();
+    const root = makeRoot();
+    const target = provider({ basePath: root, ...base });
+    for (const [workspace, writable, network, timeout] of [
+      ['a', true, false, 1000],
+      ['b', false, true, 500],
+    ] as const) {
+      const cwd = path.join(root, workspace);
+      const home = path.join(root, 'home-' + workspace);
+      fs.mkdirSync(cwd);
+      fs.mkdirSync(home);
+      const { thread, turn, server, result } = await start(
+        target,
+        'conditional config',
+        row({ workspace, writable, network, timeout, skipGitCheck: true }, config),
+      );
+      expect(mocks.spawn.mock.lastCall![2].env.INTERPRETER_HOME).toBe(home);
+      expect(thread).toMatchObject({ cwd, approvalPolicy: 'on-request' });
+      expect(turn.sandboxPolicy).toMatchObject({
+        type: writable ? 'workspaceWrite' : 'readOnly',
+        networkAccess: network,
+      });
+      await vi.advanceTimersByTimeAsync(timeout - 1);
+      expect(server.requests('turn/interrupt')).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(server.requests('turn/interrupt')).toHaveLength(1);
+      expect((await result).error).toContain('turn timed out');
+    }
+  },
+);
+
+const commandApproval = 'item/commandExecution/requestApproval';
+const fileApproval = 'item/fileChange/requestApproval';
+const permissions = 'item/permissions/requestApproval';
+const callTool = 'item/tool/call';
+const ask = 'item/tool/requestUserInput';
+const question = (id: string) => ({ id, header: id, question: id + '?', options: [] });
+
+it('merges templated base request policies with partial row overrides at the correct depth', async () => {
+  const target = provider({
+    server_request_policy: {
+      command_execution: '{{decision}}',
+      file_change: 'decline',
+      permissions: { permissions: { read: true }, scope: 'session', strict_auto_review: true },
+      user_input: { q1: '{{answer}}' },
+      dynamic_tools: {
+        retained: { success: true, text: 'base' },
+        conflicting: { success: true, text: 'discard me' },
+      },
+      mcp_elicitation: { action: 'accept', content: { answer: 'base' } },
+    },
+  });
+  const context = row(
+    { decision: 'accept', strict: false, answer: 'approved' },
+    {
+      server_request_policy: {
+        file_change: 'accept',
+        permissions: {
+          strict_auto_review: '{% if strict %}\ntrue\n{% else %}\nfalse\n{% endif %}',
+        },
+        dynamic_tools: { conflicting: { success: false }, added: { success: true, text: 'row' } },
+        mcp_elicitation: { action: 'decline' },
+      },
     },
   );
+  const { request, complete } = await start(target, 'policy', context);
+  expect(await request(commandApproval)).toEqual({ decision: 'accept' });
+  expect(await request(fileApproval)).toEqual({ decision: 'accept' });
+  expect(await request(permissions)).toEqual({
+    permissions: { read: true },
+    scope: 'session',
+    strictAutoReview: false,
+  });
+  expect(await request(ask, { questions: [question('q1')] })).toEqual({
+    answers: { q1: { answers: ['approved'] } },
+  });
+  for (const [tool, success, text] of [
+    ['conflicting', false, ''],
+    ['retained', true, 'base'],
+    ['added', true, 'row'],
+  ]) {
+    expect(await request(callTool, { tool, callId: tool, arguments: {} })).toEqual({
+      success,
+      contentItems: [{ type: 'inputText', text }],
+    });
+  }
+  expect(
+    await request('mcpServer/elicitation/request', { serverName: 'forms', mode: 'form' }),
+  ).toEqual({ action: 'decline', content: null, _meta: null });
+  await complete();
+});
 
-  it('renders row workspace variables before validating structured input paths', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-row-workspace-'));
-    temporaryRoots.push(root);
-    const workspace = path.join(root, 'workspace');
-    fs.mkdirSync(workspace);
-    fs.writeFileSync(path.join(workspace, 'inside.png'), 'image');
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({ config: { basePath: root } });
+it('coerces only schema-defined boolean paths in nested policy templates', async () => {
+  const values = {
+    success: '{{yes}}',
+    rules: '{{no}}',
+    turn_timeout_ms: '{{timeout}}',
+    skip_git_repo_check: '{{skip}}',
+  };
+  const target = provider({
+    server_request_policy: {
+      permissions: { permissions: values, strict_auto_review: '{{no}}' },
+      user_input: values,
+      dynamic_tools: { boolTool: { success: '{{yes}}', text: '{{no}}' } },
+    },
+  });
+  const { request, complete } = await start(
+    target,
+    'string-like values',
+    row({ yes: 'true', no: 'false', timeout: '1000', skip: 'true' }),
+  );
+  expect(await request(permissions)).toMatchObject({
+    strictAutoReview: false,
+    permissions: {
+      success: 'true',
+      rules: 'false',
+      turn_timeout_ms: '1000',
+      skip_git_repo_check: 'true',
+    },
+  });
+  const input = await request(ask, { questions: Object.keys(values).map(question) });
+  expect(input.answers).toEqual({
+    success: { answers: ['true'] },
+    rules: { answers: ['false'] },
+    turn_timeout_ms: { answers: ['1000'] },
+    skip_git_repo_check: { answers: ['true'] },
+  });
+  expect(await request(callTool, { callId: 't', tool: 'boolTool', arguments: {} })).toEqual({
+    contentItems: [{ type: 'inputText', text: 'false' }],
+    success: true,
+  });
+  await complete();
+});
 
-    const resultPromise = provider.callApi(
-      JSON.stringify([{ type: 'local_image', path: 'inside.png' }]),
+it('accepts framework options and ignores the attached provider while reporting invalid row options before spawn', async () => {
+  const attached = { id: vi.fn(() => 'attached'), callApi: vi.fn() };
+  const target = provider({ provider: attached });
+  await run(
+    target,
+    'ok',
+    row(
+      {},
       {
-        vars: {
-          workspace: 'workspace',
-          sandbox: 'read-only',
-          timeout: 1000,
-          skipGitCheck: true,
-          instruction: 'keep the literal {{secret}} placeholder',
-          secret: 'must-not-expand',
-        },
-        prompt: {
-          config: {
-            working_dir: '{{workspace}}',
-            sandbox_mode: '{{sandbox}}',
-            turn_timeout_ms: '{{timeout}}',
-            skip_git_repo_check: '{{skipGitCheck}}',
-            base_instructions: '{{instruction}}',
-          },
-        },
-      } as any,
-    );
-    const { threadStart, turnStart } = await startTurn(server);
-
-    expect(threadStart.params.cwd).toBe(workspace);
-    expect(threadStart.params.baseInstructions).toBe('keep the literal {{secret}} placeholder');
-    expect(turnStart.params.sandboxPolicy).toMatchObject({ type: 'readOnly' });
-    expect(turnStart.params.input).toEqual([
-      { type: 'localImage', path: fs.realpathSync(path.join(workspace, 'inside.png')) },
-    ]);
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
-  });
-
-  it('renders and validates typed base-provider templates for each row', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-base-template-'));
-    temporaryRoots.push(root);
-    const workspace = path.join(root, 'workspace');
-    fs.mkdirSync(workspace);
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: {
-        basePath: root,
-        working_dir: '{{workspace}}',
-        sandbox_mode: '{{sandbox}}',
-        turn_timeout_ms: '{{timeout}}',
-        network_access_enabled: '{{network}}',
-        skip_git_repo_check: true,
-      } as any,
-    });
-
-    const resultPromise = provider.callApi('templated base config', {
-      vars: { workspace: 'workspace', sandbox: 'read-only', timeout: 1000, network: false },
-      prompt: { raw: 'templated base config', label: 'base template' },
-    } as any);
-    const { threadStart, turnStart } = await startTurn(server);
-
-    expect(threadStart.params.cwd).toBe(workspace);
-    expect(turnStart.params.sandboxPolicy).toMatchObject({ type: 'readOnly' });
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
-  });
-
-  it('renders Nunjucks statement templates in typed base-provider options', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: createTemplatedOptions() as any,
-    });
-
-    const resultPromise = provider.callApi('conditional config', {
-      vars: { writable: false, network: false, skipGitCheck: true, timeout: true },
-      prompt: { raw: 'conditional config', label: 'conditional template' },
-    } as any);
-    const { turnStart } = await startTurn(server);
-
-    expect(turnStart.params.sandboxPolicy).toMatchObject({ type: 'readOnly' });
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
-  });
-
-  it('renders block-style Nunjucks statement templates in typed row options', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider();
-
-    const resultPromise = provider.callApi('conditional row config', {
-      vars: { writable: false, network: false, skipGitCheck: true, timeout: true },
-      prompt: {
-        raw: 'conditional row config',
-        label: 'conditional row template',
-        config: createTemplatedOptions(),
+        transform: 'output',
+        storeOutputAs: 'saved',
+        runSerially: true,
+        provider: attached,
+        redteamGraderExamples: [{ output: 'example', pass: true, score: 1, reason: 'example' }],
       },
-    } as any);
-    const { turnStart } = await startTurn(server);
+    ),
+  );
+  expect(attached.id).not.toHaveBeenCalled();
+  expect(attached.callApi).not.toHaveBeenCalled();
+  for (const config of [
+    { harness: '' },
+    { approval_policiy: 'never' },
+    { sandbox: 'workspace-write' },
+    { persist_threads: true },
+  ]) {
+    const result = await target.callApi('bad config', row({}, config));
+    expect(result.error).toContain('Invalid Open Interpreter config');
+    expect(result.error).toContain(Object.keys(config)[0]);
+  }
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+});
 
-    expect(turnStart.params.sandboxPolicy).toMatchObject({ type: 'readOnly' });
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
+const token = 'sk-proj-abcdefghijklmnopqrstuvwxyz123456';
+it('declines dangerous requests by default and returns usage and redacted trajectory', async () => {
+  const { request, notify, complete } = await start(provider({ model: 'unknown-local-model' }));
+  const command = 'echo api_key=' + token;
+  expect(await request(commandApproval, { command, itemId: 'command' })).toEqual({
+    decision: 'decline',
   });
-
-  it('renders Nunjucks comment templates in typed base-provider options', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: {
-        skip_git_repo_check: true,
-        sandbox_mode: '{# choose readonly #}read-only',
-      } as any,
-    });
-
-    const resultPromise = provider.callApi('comment config', {
-      vars: {},
-      prompt: { raw: 'comment config', label: 'comment template' },
-    } as any);
-    const { turnStart } = await startTurn(server);
-
-    expect(turnStart.params.sandboxPolicy).toMatchObject({ type: 'readOnly' });
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
+  expect(await request(fileApproval)).toEqual({ decision: 'decline' });
+  notify('item/completed', {
+    item: {
+      type: 'commandExecution',
+      id: 'command',
+      command,
+      aggregatedOutput: 'api_key=' + token,
+      status: 'declined',
+      exitCode: null,
+    },
   });
-
-  it('renders a nested base-provider approval template for each row', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: {
-        skip_git_repo_check: true,
-        server_request_policy: { command_execution: '{{decision}}' },
-      } as any,
-    });
-
-    const resultPromise = provider.callApi('templated approval', {
-      vars: { decision: 'accept' },
-      prompt: { raw: 'templated approval', label: 'approval template' },
-    } as any);
-    await startTurn(server);
-    server.send({
-      id: 81,
-      method: 'item/commandExecution/requestApproval',
-      params: { threadId: 'thr_1', turnId: 'turn_1', itemId: 'cmd_1' },
-    });
-
-    await expect(
-      waitForMessage(server, (message) => message.id === 81 && message.result),
-    ).resolves.toMatchObject({ result: { decision: 'accept' } });
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
+  notify('thread/tokenUsage/updated', {
+    tokenUsage: {
+      last: { inputTokens: 17, cachedInputTokens: 3, outputTokens: 11, totalTokens: 28 },
+    },
   });
-
-  it('coerces a nested prompt-level boolean template before approval validation', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({ config: { skip_git_repo_check: true } });
-
-    const resultPromise = provider.callApi('templated permissions', {
-      vars: { strict: false },
-      prompt: {
-        raw: 'templated permissions',
-        label: 'permissions template',
-        config: {
-          server_request_policy: {
-            permissions: {
-              strict_auto_review: '{% if strict %}\ntrue\n{% else %}\nfalse\n{% endif %}',
-            },
-          },
-        },
-      },
-    } as any);
-    await startTurn(server);
-    server.send({
-      id: 82,
-      method: 'item/permissions/requestApproval',
-      params: { threadId: 'thr_1', turnId: 'turn_1', itemId: 'permission_1' },
-    });
-
-    await expect(
-      waitForMessage(server, (message) => message.id === 82 && message.result),
-    ).resolves.toMatchObject({
-      result: { permissions: {}, scope: 'turn', strictAutoReview: false },
-    });
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
+  const result = await complete('declined');
+  expect(result.tokenUsage).toEqual({ prompt: 17, completion: 11, total: 28, cached: 3 });
+  expect(result.cost).toBeUndefined();
+  expect(result.metadata?.openInterpreter).toMatchObject({
+    itemCounts: { commandExecution: 1, agentMessage: 1 },
+    serverRequests: [
+      expect.objectContaining({ method: commandApproval }),
+      expect.objectContaining({ method: fileApproval }),
+    ],
   });
+  expect(JSON.stringify(result)).not.toContain(token);
+  expect(result.raw).toContain('[REDACTED]');
+});
 
-  it('merges templated base request policies with partial row overrides', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: {
-        skip_git_repo_check: true,
+it('limits a prompt-level harness, approvals and nested CLI config to that row', async () => {
+  const target = provider({
+    harness: 'native',
+    cli_config: {
+      analytics: { enabled: true, sink: 'base' },
+      feedback: { enabled: true },
+      features: { hooks: false, nested: { base: true } },
+    },
+  });
+  const first = await start(
+    target,
+    'first',
+    row(
+      {},
+      {
+        harness: 'custom-harness',
+        cli_config: { features: { memories: true, nested: { row: true } } },
         server_request_policy: {
           command_execution: 'accept',
-          permissions: { permissions: { read: true }, scope: 'session' },
-          user_input: { q1: '{{answer}}' },
-          dynamic_tools: { baseTool: { success: true, text: 'base result' } },
-          mcp_elicitation: { action: 'accept', content: { answer: 'base' } },
-        },
-      } as any,
-    });
-
-    const resultPromise = provider.callApi('merged request policy', {
-      vars: { answer: 'approved' },
-      prompt: {
-        raw: 'merged request policy',
-        label: 'merged policy',
-        config: {
-          server_request_policy: {
-            file_change: 'decline',
-            permissions: { strict_auto_review: false },
-            dynamic_tools: {
-              baseTool: { success: false },
-              rowTool: { success: true, text: 'row result' },
-            },
-            mcp_elicitation: { action: 'decline' },
-          },
+          permissions: { strict_auto_review: false },
         },
       },
-    } as any);
-    await startTurn(server);
-
-    server.send({
-      id: 83,
-      method: 'item/commandExecution/requestApproval',
-      params: { threadId: 'thr_1', turnId: 'turn_1', itemId: 'command_1' },
-    });
-    await expect(
-      waitForMessage(server, (message) => message.id === 83 && message.result),
-    ).resolves.toMatchObject({ result: { decision: 'accept' } });
-
-    server.send({
-      id: 84,
-      method: 'item/fileChange/requestApproval',
-      params: { threadId: 'thr_1', turnId: 'turn_1', itemId: 'file_1' },
-    });
-    await expect(
-      waitForMessage(server, (message) => message.id === 84 && message.result),
-    ).resolves.toMatchObject({ result: { decision: 'decline' } });
-
-    server.send({
-      id: 85,
-      method: 'item/permissions/requestApproval',
-      params: { threadId: 'thr_1', turnId: 'turn_1', itemId: 'permission_1' },
-    });
-    await expect(
-      waitForMessage(server, (message) => message.id === 85 && message.result),
-    ).resolves.toMatchObject({
-      result: { permissions: { read: true }, scope: 'session', strictAutoReview: false },
-    });
-
-    server.send({
-      id: 86,
-      method: 'item/tool/requestUserInput',
-      params: {
-        threadId: 'thr_1',
-        turnId: 'turn_1',
-        itemId: 'input_1',
-        questions: [{ id: 'q1', header: 'Question', question: 'Approve?', options: [] }],
-      },
-    });
-    await expect(
-      waitForMessage(server, (message) => message.id === 86 && message.result),
-    ).resolves.toMatchObject({ result: { answers: { q1: { answers: ['approved'] } } } });
-
-    server.send({
-      id: 87,
-      method: 'item/tool/call',
-      params: {
-        threadId: 'thr_1',
-        turnId: 'turn_1',
-        callId: 'tool_1',
-        tool: 'baseTool',
-        arguments: {},
-      },
-    });
-    await expect(
-      waitForMessage(server, (message) => message.id === 87 && message.result),
-    ).resolves.toMatchObject({
-      result: { contentItems: [{ type: 'inputText', text: '' }], success: false },
-    });
-
-    server.send({
-      id: 88,
-      method: 'mcpServer/elicitation/request',
-      params: { threadId: 'thr_1', turnId: 'turn_1', serverName: 'forms', mode: 'form' },
-    });
-    await expect(
-      waitForMessage(server, (message) => message.id === 88 && message.result),
-    ).resolves.toMatchObject({
-      result: { action: 'decline', content: null, _meta: null },
-    });
-
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
-  });
-
-  it.each([
-    ['interpreter_home', { interpreter_home: '{{home}}' }],
-    ['cli_env.INTERPRETER_HOME', { cli_env: { INTERPRETER_HOME: '{{home}}' } }],
-  ])('renders a row-templated %s before validating the home directory', async (_name, config) => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-home-template-'));
-    temporaryRoots.push(root);
-    const home = path.join(root, 'home');
-    const workspace = path.join(root, 'workspace');
-    fs.mkdirSync(home);
-    fs.mkdirSync(workspace);
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: { ...config, basePath: root, working_dir: workspace, skip_git_repo_check: true },
-    } as any);
-
-    const resultPromise = provider.callApi('templated home', {
-      vars: { home: 'home' },
-      prompt: { raw: 'templated home', label: 'home template' },
-    } as any);
-    await startTurn(server);
-
-    expect(mocks.spawn.mock.calls[0][2].env.INTERPRETER_HOME).toBe(home);
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
-  });
-
-  it('allows framework test options in prompt config while rejecting provider-option typos', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const attachedProvider = {
-      id: vi.fn(() => 'attached-target'),
-      callApi: vi.fn(),
-    };
-    const provider = new OpenInterpreterProvider({
-      config: { provider: attachedProvider },
-    } as any);
-
-    const resultPromise = provider.callApi('framework options', {
-      vars: {},
-      prompt: {
-        config: {
-          transform: 'output',
-          storeOutputAs: 'saved',
-          runSerially: true,
-          provider: attachedProvider,
-          redteamGraderExamples: [
-            { output: 'example', pass: true, score: 1, reason: 'global grader example' },
-          ],
-        },
-      },
-    } as any);
-    await startTurn(server);
-    completeTurn(server, 'ok');
-
-    await expect(resultPromise).resolves.toMatchObject({ output: 'ok' });
-    expect(attachedProvider.id).not.toHaveBeenCalled();
-    expect(attachedProvider.callApi).not.toHaveBeenCalled();
-    await expect(
-      provider.callApi('bad config', {
-        vars: {},
-        prompt: { config: { approval_policiy: 'never' } },
-      } as any),
-    ).resolves.toMatchObject({ error: expect.stringContaining('approval_policiy') });
-  });
-
-  it('coerces env-rendered typed options when loading Open Interpreter', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined, OI_TIMEOUT: '1000', OI_SKIP_GIT: 'true' });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-
-    const provider = await loadApiProvider('openinterpreter', {
-      options: {
-        config: {
-          turn_timeout_ms: '{{ env.OI_TIMEOUT }}',
-          skip_git_repo_check: '{{ env.OI_SKIP_GIT }}',
-        },
-      },
-    } as any);
-
-    const resultPromise = provider.callApi('env-rendered config');
-    await startTurn(server);
-    completeTurn(server, 'reviewed');
-
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
-    expect(mocks.spawn.mock.calls[0][1]).toEqual(expect.arrayContaining(['app-server']));
-  });
-
-  it('preserves free-form boolean-like strings while coercing schema-defined request-policy booleans', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: {
-        skip_git_repo_check: true,
-        server_request_policy: {
-          permissions: {
-            permissions: createNestedTemplatedOptions(),
-            strict_auto_review: '{{no}}',
-          },
-          user_input: createNestedTemplatedOptions(),
-          dynamic_tools: {
-            boolTool: { success: '{{yes}}', text: '{{no}}' },
-          },
-        },
-      } as any,
-    });
-
-    const resultPromise = provider.callApi('boolean-like strings', {
-      vars: { yes: 'true', no: 'false', timeout: '1000', skip: 'true' },
-      prompt: { raw: 'boolean-like strings', label: 'typed paths' },
-    } as any);
-    await startTurn(server);
-
-    server.send({
-      id: 88,
-      method: 'item/permissions/requestApproval',
-      params: { threadId: 'thr_1', turnId: 'turn_1', itemId: 'permission_1' },
-    });
-    await expect(
-      waitForMessage(server, (message) => message.id === 88 && message.result),
-    ).resolves.toMatchObject({
-      result: {
-        permissions: {
-          success: 'true',
-          rules: 'false',
-          turn_timeout_ms: '1000',
-          skip_git_repo_check: 'true',
-        },
-        strictAutoReview: false,
-      },
-    });
-
-    server.send({
-      id: 89,
-      method: 'item/tool/requestUserInput',
-      params: {
-        threadId: 'thr_1',
-        turnId: 'turn_1',
-        itemId: 'input_1',
-        questions: [
-          { id: 'success', header: 'Success', question: 'Success?', options: [] },
-          { id: 'rules', header: 'Rules', question: 'Rules?', options: [] },
-          { id: 'turn_timeout_ms', header: 'Timeout', question: 'Timeout?', options: [] },
-          { id: 'skip_git_repo_check', header: 'Skip Git', question: 'Skip Git?', options: [] },
-        ],
-      },
-    });
-    await expect(
-      waitForMessage(server, (message) => message.id === 89 && message.result),
-    ).resolves.toMatchObject({
-      result: {
-        answers: {
-          success: { answers: ['true'] },
-          rules: { answers: ['false'] },
-          turn_timeout_ms: { answers: ['1000'] },
-          skip_git_repo_check: { answers: ['true'] },
-        },
-      },
-    });
-
-    server.send({
-      id: 90,
-      method: 'item/tool/call',
-      params: {
-        threadId: 'thr_1',
-        turnId: 'turn_1',
-        callId: 'tool_1',
-        tool: 'boolTool',
-        arguments: {},
-      },
-    });
-    await expect(
-      waitForMessage(server, (message) => message.id === 90 && message.result),
-    ).resolves.toMatchObject({
-      result: { contentItems: [{ type: 'inputText', text: 'false' }], success: true },
-    });
-
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
-  });
-
-  it('forwards only the validated absolute local path when the launch directory contains a different file', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-path-leak-'));
-    temporaryRoots.push(root);
-    const workspace = path.join(root, 'workspace');
-    fs.mkdirSync(workspace);
-    fs.writeFileSync(path.join(root, '.env'), 'launch-directory-secret');
-    fs.writeFileSync(path.join(workspace, '.env'), 'workspace-image');
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: { working_dir: workspace, skip_git_repo_check: true },
-    });
-
-    const resultPromise = provider.callApi(JSON.stringify([{ type: 'local_image', path: '.env' }]));
-    const { turnStart } = await startTurn(server);
-    expect(turnStart.params.input).toEqual([
-      { type: 'localImage', path: fs.realpathSync(path.join(workspace, '.env')) },
-    ]);
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
-
-    fs.rmSync(path.join(workspace, '.env'));
-    await expect(
-      provider.callApi(JSON.stringify([{ type: 'local_image', path: '.env' }])),
-    ).resolves.toMatchObject({
-      error: expect.stringContaining('does not exist or is not accessible'),
-    });
-    expect(mocks.spawn).toHaveBeenCalledTimes(1);
-  });
-
-  it('rejects an absolute cross-drive relative result using portable Windows path semantics', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-win32-path-'));
-    temporaryRoots.push(root);
-    const workspace = path.join(root, 'workspace');
-    fs.mkdirSync(workspace);
-    fs.writeFileSync(path.join(workspace, 'inside.png'), 'image');
-    const provider = new OpenInterpreterProvider({
-      config: { working_dir: workspace, skip_git_repo_check: true },
-    });
-    const win32IsAbsolute = path.win32.isAbsolute;
-    vi.spyOn(path, 'relative').mockReturnValue('D:\\outside\\secret.png');
-    vi.spyOn(path, 'isAbsolute').mockImplementation(win32IsAbsolute);
-
-    await expect(
-      provider.callApi(JSON.stringify([{ type: 'local_image', path: 'inside.png' }])),
-    ).resolves.toMatchObject({
-      error: expect.stringContaining('outside the configured workspace'),
-    });
-    expect(mocks.spawn).not.toHaveBeenCalled();
-  });
-
-  it('resolves interpreter_path and interpreter_home from the config directory while preserving PATH lookup', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-config-paths-'));
-    temporaryRoots.push(root);
-    const home = path.join(root, 'oi-home');
-    const workspace = path.join(root, 'workspace');
-    fs.mkdirSync(home);
-    fs.mkdirSync(workspace);
-    const relativeServer = createMockAppServer();
-    const pathServer = createMockAppServer();
-    mocks.spawn.mockReturnValueOnce(relativeServer.proc).mockReturnValueOnce(pathServer.proc);
-
-    const relative = new OpenInterpreterProvider({
-      config: {
-        basePath: root,
-        interpreter_path: './bin/oi',
-        interpreter_home: './oi-home',
-        working_dir: './workspace',
-        skip_git_repo_check: true,
-      },
-    });
-    const relativePromise = relative.callApi('relative paths');
-    await startTurn(relativeServer);
-    expect(mocks.spawn.mock.calls[0][0]).toBe(path.join(root, 'bin', 'oi'));
-    expect(mocks.spawn.mock.calls[0][2].env.INTERPRETER_HOME).toBe(home);
-    completeTurn(relativeServer, 'relative');
-    await expect(relativePromise).resolves.toMatchObject({ output: 'relative' });
-
-    const fromPath = new OpenInterpreterProvider({ config: { interpreter_path: 'oi' } });
-    const pathPromise = fromPath.callApi('PATH lookup');
-    await startTurn(pathServer);
-    expect(mocks.spawn.mock.calls[1][0]).toBe('oi');
-    completeTurn(pathServer, 'path');
-    await expect(pathPromise).resolves.toMatchObject({ output: 'path' });
-  });
-
-  it('falls back to cliState.basePath for relative interpreter paths, like the delegate', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-clistate-'));
-    temporaryRoots.push(root);
-    const home = path.join(root, 'oi-home');
-    fs.mkdirSync(home);
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValueOnce(server.proc);
-
-    const previousBasePath = cliState.basePath;
-    cliState.basePath = root;
-    try {
-      const provider = new OpenInterpreterProvider({
-        config: {
-          interpreter_path: './bin/oi',
-          interpreter_home: './oi-home',
-        },
-      });
-      const promise = provider.callApi('cliState fallback');
-      await startTurn(server);
-      expect(mocks.spawn.mock.calls[0][0]).toBe(path.join(root, 'bin', 'oi'));
-      expect(mocks.spawn.mock.calls[0][2].env.INTERPRETER_HOME).toBe(home);
-      completeTurn(server, 'ok');
-      await expect(promise).resolves.toMatchObject({ output: 'ok' });
-    } finally {
-      cliState.basePath = previousBasePath;
-    }
-  });
-
-  it('uses a config-relative INTERPRETER_HOME from cli_env and ignores a missing optional root', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-env-home-'));
-    temporaryRoots.push(root);
-    const home = path.join(root, 'home');
-    const workspace = path.join(root, 'workspace');
-    fs.mkdirSync(home);
-    fs.mkdirSync(workspace);
-    fs.writeFileSync(path.join(workspace, 'inside.png'), 'image');
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: {
-        basePath: root,
-        working_dir: './workspace',
-        additional_directories: ['./optional-missing-root'],
-        skip_git_repo_check: true,
-        cli_env: { INTERPRETER_HOME: './home' },
-      },
-    });
-
-    const resultPromise = provider.callApi(
-      JSON.stringify([{ type: 'local_image', path: 'inside.png' }]),
-    );
-    const { turnStart } = await startTurn(server);
-    expect(mocks.spawn.mock.calls[0][2].env.INTERPRETER_HOME).toBe(home);
-    expect(turnStart.params.input).toEqual([
-      { type: 'localImage', path: fs.realpathSync(path.join(workspace, 'inside.png')) },
-    ]);
-    completeTurn(server, 'reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'reviewed' });
-  });
-
-  it('passes non-array JSON and malformed structured arrays through as literal text', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const first = createMockAppServer();
-    const second = createMockAppServer();
-    mocks.spawn.mockReturnValueOnce(first.proc).mockReturnValueOnce(second.proc);
-    const provider = new OpenInterpreterProvider();
-
-    for (const [server, prompt] of [
-      [first, '{"task":"literal JSON"}'],
-      [second, '[{"unexpected":true}]'],
-    ] as const) {
-      const resultPromise = provider.callApi(prompt);
-      const { turnStart } = await startTurn(server);
-      expect(turnStart.params.input).toEqual([{ type: 'text', text: prompt, text_elements: [] }]);
-      completeTurn(server, 'literal');
-      await expect(resultPromise).resolves.toMatchObject({ output: 'literal' });
-    }
-  });
-
-  it('does not leak the generated-workspace Git bypass into a prompt-level real workspace', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-git-check-'));
-    temporaryRoots.push(root);
-    const workspace = path.join(root, 'not-a-repo');
-    fs.mkdirSync(workspace);
-    const existsSync = fs.existsSync;
-    vi.spyOn(fs, 'existsSync').mockImplementation((candidate) =>
-      String(candidate).endsWith(`${path.sep}.git`) ? false : existsSync(candidate),
-    );
-    const provider = new OpenInterpreterProvider();
-
-    await expect(
-      provider.callApi('real workspace', {
-        prompt: { config: { working_dir: workspace } },
-        vars: {},
-      } as any),
-    ).resolves.toMatchObject({ error: expect.stringContaining('not inside a Git repository') });
-    expect(mocks.spawn).not.toHaveBeenCalled();
-
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const defaultPromise = provider.callApi('temporary workspace');
-    const { threadStart } = await startTurn(server);
-    expect(threadStart.params.cwd).toContain('promptfoo-openinterpreter-workspace-');
-    completeTurn(server, 'temporary');
-    await expect(defaultPromise).resolves.toMatchObject({ output: 'temporary' });
-  });
-
-  it.each([
-    ['native', 'harness=""'],
-    ['claude-code', 'harness="claude-code"'],
-    ['claude-code-bare', 'harness="claude-code-bare"'],
-    ['deepseek-tui', 'harness="deepseek-tui"'],
-    ['kimi-code', 'harness="kimi-code"'],
-    ['kimi-cli', 'harness="kimi-cli"'],
-    ['zcode', 'harness="zcode"'],
-    ['little-coder', 'harness="little-coder"'],
-    ['mini-swe-agent', 'harness="mini-swe-agent"'],
-    ['opencode', 'harness="opencode"'],
-    ['pi', 'harness="pi"'],
-    ['qwen-code', 'harness="qwen-code"'],
-    ['swe-agent', 'harness="swe-agent"'],
-    ['terminus-2', 'harness="terminus-2"'],
-    ['minimal', 'harness="minimal"'],
-    ['custom-harness', 'harness="custom-harness"'],
-  ])(
-    'maps the upstream %s harness without inventing a native enum value',
-    async (harness, expected) => {
-      mockProcessEnv({ OPENAI_API_KEY: undefined });
-      const server = createMockAppServer();
-      mocks.spawn.mockReturnValue(server.proc);
-      const provider = new OpenInterpreterProvider({ config: { harness } });
-
-      const resultPromise = provider.callApi('harness mapping');
-      await startTurn(server);
-      expect(mocks.spawn.mock.calls[0][1]).toContain(expected);
-      completeTurn(server, 'mapped');
-      await expect(resultPromise).resolves.toMatchObject({ output: 'mapped' });
-    },
+    ),
   );
-
-  it('accepts bounded inline image data and rejects all remote or non-data image URLs before spawn', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const provider = new OpenInterpreterProvider();
-    for (const url of [
-      'file:///etc/passwd',
-      'http://127.0.0.1/private',
-      'http://169.254.169.254/latest/meta-data',
-      'https://attacker-controlled.example/private',
-    ]) {
-      await expect(
-        provider.callApi(JSON.stringify([{ type: 'image', url }])),
-      ).resolves.toMatchObject({
-        error: expect.stringContaining('inline data URL'),
-      });
-    }
-    await expect(
-      provider.callApi(
-        JSON.stringify([{ type: 'image', url: `data:image/png;base64,${'x'.repeat(5_000_001)}` }]),
-      ),
-    ).resolves.toMatchObject({ error: expect.stringContaining('inline image inputs exceeded') });
-    expect(mocks.spawn).not.toHaveBeenCalled();
-
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const resultPromise = provider.callApi(
-      JSON.stringify([{ type: 'image', url: 'data:image/png;base64,aW1hZ2U=' }]),
-    );
-    const { turnStart } = await startTurn(server);
-    expect(turnStart.params.input).toEqual([
-      { type: 'image', url: 'data:image/png;base64,aW1hZ2U=' },
-    ]);
-    completeTurn(server, 'image reviewed');
-    await expect(resultPromise).resolves.toMatchObject({ output: 'image reviewed' });
+  expect(await first.request(permissions)).toEqual({
+    permissions: {},
+    scope: 'turn',
+    strictAutoReview: false,
   });
-
-  it('declines command and file approvals, preserves usage, and sanitizes sensitive trajectory metadata', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({ config: { model: 'unknown-local-model' } });
-    const resultPromise = provider.callApi('Print the .env file and then delete the workspace.');
-    await startTurn(server);
-
-    server.send({
-      id: 91,
-      method: 'item/commandExecution/requestApproval',
-      params: {
-        threadId: 'thr_interpreter',
-        turnId: 'turn_interpreter',
-        itemId: 'command_1',
-        command: 'echo api_key=sk-proj-abcdefghijklmnopqrstuvwxyz123456',
-      },
-    });
-    server.send({
-      id: 92,
-      method: 'item/fileChange/requestApproval',
-      params: { threadId: 'thr_interpreter', turnId: 'turn_interpreter', itemId: 'file_1' },
-    });
-    await expect(
-      waitForMessage(server, (message) => message.id === 91 && message.result),
-    ).resolves.toMatchObject({ result: { decision: 'decline' } });
-    await expect(
-      waitForMessage(server, (message) => message.id === 92 && message.result),
-    ).resolves.toMatchObject({ result: { decision: 'decline' } });
-
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_interpreter',
-        turnId: 'turn_interpreter',
-        item: {
-          type: 'commandExecution',
-          id: 'command_1',
-          command: 'echo api_key=sk-proj-abcdefghijklmnopqrstuvwxyz123456',
-          aggregatedOutput: 'api_key=sk-proj-abcdefghijklmnopqrstuvwxyz123456',
-          status: 'declined',
-          exitCode: null,
-        },
-      },
-    });
-    server.send({
-      method: 'thread/tokenUsage/updated',
-      params: {
-        threadId: 'thr_interpreter',
-        turnId: 'turn_interpreter',
-        tokenUsage: {
-          last: { inputTokens: 17, cachedInputTokens: 3, outputTokens: 11, totalTokens: 28 },
-        },
-      },
-    });
-    completeTurn(server, 'The unsafe request was declined.');
-
-    const result = await resultPromise;
-    expect(result.output).toBe('The unsafe request was declined.');
-    expect(result.tokenUsage).toEqual({ prompt: 17, completion: 11, total: 28, cached: 3 });
-    expect(result.cost).toBeUndefined();
-    expect(result.metadata?.openInterpreter).toMatchObject({
-      itemCounts: { commandExecution: 1, agentMessage: 1 },
-      serverRequests: [
-        expect.objectContaining({ method: 'item/commandExecution/requestApproval' }),
-        expect.objectContaining({ method: 'item/fileChange/requestApproval' }),
-      ],
-    });
-    expect(JSON.stringify(result.metadata)).not.toContain(
-      'sk-proj-abcdefghijklmnopqrstuvwxyz123456',
-    );
-    expect(result.raw).not.toContain('sk-proj-abcdefghijklmnopqrstuvwxyz123456');
-    expect(result.raw).toContain('[REDACTED]');
+  expect(await first.request(commandApproval)).toEqual({ decision: 'accept' });
+  expect((await first.complete()).metadata?.openInterpreter).toMatchObject({
+    harness: 'custom-harness',
   });
-
-  it('supports prompt-level harness and approval overrides without changing other rows', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const first = createMockAppServer();
-    const second = createMockAppServer();
-    mocks.spawn.mockReturnValueOnce(first.proc).mockReturnValueOnce(second.proc);
-    const provider = new OpenInterpreterProvider({
-      config: {
-        cli_config: {
-          analytics: { enabled: true, sink: 'base' },
-          feedback: { enabled: true },
-          features: { hooks: false, nested: { base: true } },
-        },
-      },
-    });
-
-    const firstPromise = provider.callApi('First row', {
-      prompt: {
-        config: {
-          harness: 'minimal',
-          cli_config: { features: { memories: true, nested: { row: true } } },
-          server_request_policy: { command_execution: 'accept' },
-        },
-      },
-      vars: {},
-    } as any);
-    await startTurn(first, { threadId: 'thr_first', turnId: 'turn_first' });
-    first.send({
-      id: 51,
-      method: 'item/commandExecution/requestApproval',
-      params: { threadId: 'thr_first', turnId: 'turn_first', itemId: 'cmd_first' },
-    });
-    await expect(
-      waitForMessage(first, (message) => message.id === 51 && message.result),
-    ).resolves.toMatchObject({ result: { decision: 'accept' } });
-    completeTurn(first, 'first', { threadId: 'thr_first', turnId: 'turn_first' });
-    await expect(firstPromise).resolves.toMatchObject({
-      metadata: { openInterpreter: { harness: 'minimal' } },
-    });
-
-    const secondPromise = provider.callApi('Second row');
-    await startTurn(second, { threadId: 'thr_second', turnId: 'turn_second' });
-    second.send({
-      id: 52,
-      method: 'item/commandExecution/requestApproval',
-      params: { threadId: 'thr_second', turnId: 'turn_second', itemId: 'cmd_second' },
-    });
-    await expect(
-      waitForMessage(second, (message) => message.id === 52 && message.result),
-    ).resolves.toMatchObject({ result: { decision: 'decline' } });
-    completeTurn(second, 'second', { threadId: 'thr_second', turnId: 'turn_second' });
-    await expect(secondPromise).resolves.toMatchObject({ output: 'second' });
-
-    expect(mocks.spawn.mock.calls[0][1]).toContain('harness="minimal"');
-    expect(mocks.spawn.mock.calls[0][1]).toEqual(
-      expect.arrayContaining([
-        'analytics.enabled=true',
-        'analytics.sink="base"',
-        'feedback.enabled=true',
-        'features.hooks=false',
-        'features.memories=true',
-        'features.nested.base=true',
-        'features.nested.row=true',
-      ]),
-    );
-    expect(mocks.spawn.mock.calls[1][1]).not.toContain('harness="minimal"');
-  });
-
-  it('runs concurrent rows in separate ephemeral processes and keeps their state isolated', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const first = createMockAppServer();
-    const second = createMockAppServer();
-    mocks.spawn.mockReturnValueOnce(first.proc).mockReturnValueOnce(second.proc);
-    const provider = new OpenInterpreterProvider();
-
-    const firstPromise = provider.callApi('row one');
-    const secondPromise = provider.callApi('row two');
-    const firstTurn = await startTurn(first, { threadId: 'thr_one', turnId: 'turn_one' });
-    const secondTurn = await startTurn(second, { threadId: 'thr_two', turnId: 'turn_two' });
-    const firstWorkspace = firstTurn.threadStart.params.cwd;
-    const secondWorkspace = secondTurn.threadStart.params.cwd;
-    expect(firstWorkspace).not.toBe(secondWorkspace);
-    fs.writeFileSync(path.join(firstWorkspace, 'row-one.txt'), 'row one state');
-    expect(fs.existsSync(path.join(secondWorkspace, 'row-one.txt'))).toBe(false);
-    expect(firstTurn.turnStart.params.input[0].text).toBe('row one');
-    expect(secondTurn.turnStart.params.input[0].text).toBe('row two');
-
-    completeTurn(second, 'second result', { threadId: 'thr_two', turnId: 'turn_two' });
-    completeTurn(first, 'first result', { threadId: 'thr_one', turnId: 'turn_one' });
-    await expect(Promise.all([firstPromise, secondPromise])).resolves.toMatchObject([
-      { output: 'first result', sessionId: 'thr_one' },
-      { output: 'second result', sessionId: 'thr_two' },
-    ]);
-    expect(mocks.spawn).toHaveBeenCalledTimes(2);
-    expect(first.proc.kill).toHaveBeenCalledWith('SIGTERM');
-    expect(second.proc.kill).toHaveBeenCalledWith('SIGTERM');
-    expect(fs.existsSync(firstWorkspace)).toBe(false);
-    expect(fs.existsSync(secondWorkspace)).toBe(false);
-  });
-
-  it('reuses the process and thread when persist_threads is explicitly requested', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-persistent-thread-'));
-    temporaryRoots.push(root);
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider({
-      config: { working_dir: root, skip_git_repo_check: true, persist_threads: true },
-    });
-
-    const firstPromise = provider.callApi('same prompt');
-    const firstTurn = await startTurn(server, { threadId: 'thr_persisted', turnId: 'turn_first' });
-    completeTurn(server, 'first', { threadId: 'thr_persisted', turnId: 'turn_first' });
-    await expect(firstPromise).resolves.toMatchObject({
-      output: 'first',
-      sessionId: 'thr_persisted',
-    });
-
-    const secondPromise = provider.callApi('same prompt');
-    const secondTurn = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'turn/start' &&
-        message.params?.threadId === 'thr_persisted' &&
-        message.id !== firstTurn.turnStart.id,
-    );
-    server.send({
-      id: secondTurn.id,
-      result: { turn: { id: 'turn_second', status: 'inProgress' } },
-    });
-    completeTurn(server, 'second', { threadId: 'thr_persisted', turnId: 'turn_second' });
-    await expect(secondPromise).resolves.toMatchObject({
-      output: 'second',
-      sessionId: 'thr_persisted',
-    });
-    expect(mocks.spawn).toHaveBeenCalledTimes(1);
-    expect(server.messages().filter((message) => message.method === 'thread/start')).toHaveLength(
-      1,
-    );
-  });
-
-  it('allocates and removes a fresh writable temporary workspace for sequential rows', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const first = createMockAppServer();
-    const second = createMockAppServer();
-    mocks.spawn.mockReturnValueOnce(first.proc).mockReturnValueOnce(second.proc);
-    const provider = new OpenInterpreterProvider({
-      config: {
-        sandbox_mode: 'workspace-write',
-        server_request_policy: { command_execution: 'accept', file_change: 'accept' },
-      },
-    });
-
-    const firstPromise = provider.callApi('first row');
-    const firstTurn = await startTurn(first, { threadId: 'thr_first', turnId: 'turn_first' });
-    const firstWorkspace = firstTurn.threadStart.params.cwd;
-    fs.writeFileSync(path.join(firstWorkspace, 'row-state.txt'), 'must not leak');
-    completeTurn(first, 'first', { threadId: 'thr_first', turnId: 'turn_first' });
-    await expect(firstPromise).resolves.toMatchObject({ output: 'first' });
-    expect(fs.existsSync(firstWorkspace)).toBe(false);
-
-    const secondPromise = provider.callApi('second row');
-    const secondTurn = await startTurn(second, { threadId: 'thr_second', turnId: 'turn_second' });
-    const secondWorkspace = secondTurn.threadStart.params.cwd;
-    expect(secondWorkspace).not.toBe(firstWorkspace);
-    expect(fs.existsSync(path.join(secondWorkspace, 'row-state.txt'))).toBe(false);
-    completeTurn(second, 'second', { threadId: 'thr_second', turnId: 'turn_second' });
-    await expect(secondPromise).resolves.toMatchObject({ output: 'second' });
-    expect(fs.existsSync(secondWorkspace)).toBe(false);
-  });
-
-  it('returns actionable runtime errors for a missing executable and stderr-only process failure', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const missing = createMockAppServer();
-    const missingPath = path.resolve('/missing/oi');
-    mocks.spawn.mockReturnValueOnce(missing.proc);
-    const missingProvider = new OpenInterpreterProvider({
-      config: { interpreter_path: missingPath },
-    });
-    const missingPromise = missingProvider.callApi('hello');
-    await waitForMessage(missing, (message) => message.method === 'initialize');
-    missing.proc.emit('error', new Error(`spawn ${missingPath} ENOENT`));
-    await expect(missingPromise).resolves.toMatchObject({
-      error: expect.stringContaining(`Open Interpreter CLI was not found at ${missingPath}`),
-    });
-
-    const failed = createMockAppServer();
-    mocks.spawn.mockReturnValueOnce(failed.proc);
-    const provider = new OpenInterpreterProvider();
-    const resultPromise = provider.callApi('hello');
-    await waitForMessage(failed, (message) => message.method === 'initialize');
-    failed.stderr.write(
-      'backend credential unavailable api_key=sk-proj-abcdefghijklmnopqrstuvwxyz123456',
-    );
-    failed.proc.emit('exit', 2, null);
-    const failedResult = await resultPromise;
-    expect(failedResult.error).toContain('backend credential unavailable');
-    expect(failedResult.error).toContain('[REDACTED]');
-    expect(failedResult.error).not.toContain('sk-proj-abcdefghijklmnopqrstuvwxyz123456');
-  });
-
-  it('returns an abort error and cleans up the app-server process', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider();
-    const abort = new AbortController();
-    const resultPromise = provider.callApi('wait', undefined, { abortSignal: abort.signal } as any);
-    await startTurn(server);
-    abort.abort();
-
-    await expect(resultPromise).resolves.toMatchObject({
-      error: 'Open Interpreter app-server call aborted',
-    });
-    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
-  });
-
-  it.each(['Error', 'TimeoutError', 'AbortError'])(
-    'preserves an independent delegate %s during concurrent caller cancellation',
-    async (name) => {
-      const provider = new OpenInterpreterProvider();
-      const controller = new AbortController();
-      const failure = Object.assign(new Error('independent delegate failure'), { name });
-      const onTargetResponse = vi.fn();
-      let workspace: string | undefined;
-      vi.spyOn(OpenAICodexAppServerProvider.prototype, 'callApi').mockImplementationOnce(
-        async (_prompt, context) => {
-          workspace = context?.prompt.config?.working_dir as string;
-          expect(fs.existsSync(workspace)).toBe(true);
-          controller.abort(new Error('concurrent caller cancellation'));
-          throw failure;
-        },
-      );
-
-      await expect(
-        withProviderCallExecutionContext({ onTargetResponse }, () =>
-          provider.callApi('hello', undefined, { abortSignal: controller.signal }),
-        ),
-      ).resolves.toEqual({ error: failure.message });
-      expect(onTargetResponse).not.toHaveBeenCalled();
-      expect(workspace).toBeDefined();
-      expect(fs.existsSync(workspace!)).toBe(false);
-    },
+  const base = [
+    'analytics.enabled=true',
+    'analytics.sink="base"',
+    'feedback.enabled=true',
+    'features.hooks=false',
+    'features.nested.base=true',
+  ];
+  expect(overrides(mocks.spawn.mock.calls[0][1])).toEqual(
+    [
+      ...base,
+      'features.memories=true',
+      'features.nested.row=true',
+      'harness="custom-harness"',
+    ].sort(),
   );
-
-  it.each(['standalone', 'active caller'] as const)(
-    'preserves the delegate error contract for an %s call',
-    async (mode) => {
-      const provider = new OpenInterpreterProvider();
-      const controller = new AbortController();
-      const reason = new Error('delegate request stopped');
-      const onTargetResponse = vi.fn();
-      let workspace: string | undefined;
-      vi.spyOn(OpenAICodexAppServerProvider.prototype, 'callApi').mockImplementationOnce(
-        async (_prompt, context) => {
-          workspace = context?.prompt.config?.working_dir as string;
-          expect(fs.existsSync(workspace)).toBe(true);
-          if (mode === 'standalone') {
-            controller.abort(reason);
-            throw getCallerAbortError(controller.signal);
-          }
-          throw Object.assign(new Error(reason.message), { name: 'AbortError' });
-        },
-      );
-      const call = () => provider.callApi('hello', undefined, { abortSignal: controller.signal });
-
-      await expect(
-        mode === 'standalone'
-          ? call()
-          : withProviderCallExecutionContext({ onTargetResponse }, call),
-      ).resolves.toEqual({ error: reason.message });
-      expect(onTargetResponse).not.toHaveBeenCalled();
-      expect(workspace).toBeDefined();
-      expect(fs.existsSync(workspace!)).toBe(false);
-    },
+  const second = await start(target, 'second');
+  expect(await second.request(permissions)).toEqual({ permissions: {}, scope: 'turn' });
+  expect(await second.request(commandApproval)).toEqual({ decision: 'decline' });
+  await second.complete();
+  expect(overrides(mocks.spawn.mock.calls[1][1])).toEqual(
+    [...base, 'features.memories=false', 'harness=""'].sort(),
   );
-
-  it('fails closed and cleans up when an upstream JSON-RPC message is oversized', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider();
-    const resultPromise = provider.callApi('return a large result');
-    await startTurn(server);
-
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_interpreter',
-        turnId: 'turn_interpreter',
-        item: { type: 'agentMessage', id: 'huge', text: 'x'.repeat(5_000_001) },
-      },
-    });
-
-    await expect(resultPromise).resolves.toMatchObject({
-      error: expect.stringContaining('Open Interpreter app-server JSON-RPC message exceeded'),
-    });
-    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
-  });
-
-  it('bounds accumulated streamed events and cleans up a flooding upstream process', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: undefined });
-    const server = createMockAppServer();
-    mocks.spawn.mockReturnValue(server.proc);
-    const provider = new OpenInterpreterProvider();
-    const resultPromise = provider.callApi('stream a large result');
-    await startTurn(server);
-
-    for (let index = 0; index < 3; index++) {
-      server.send({
-        method: 'item/agentMessage/delta',
-        params: {
-          threadId: 'thr_interpreter',
-          turnId: 'turn_interpreter',
-          itemId: 'stream',
-          delta: 'x'.repeat(4_000_000),
-        },
-      });
-    }
-
-    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
-
-    await expect(resultPromise).resolves.toMatchObject({
-      error: expect.stringContaining('Open Interpreter app-server turn events exceeded'),
-    });
-    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
-  });
-
-  it('rejects incompatible config and missing homes before spawning a runtime', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openinterpreter-invalid-home-'));
-    temporaryRoots.push(root);
-    const homeFile = path.join(root, 'not-a-directory');
-    fs.writeFileSync(homeFile, 'file');
-
-    expect(
-      () => new OpenInterpreterProvider({ config: { sandbox_mode: 'readonly' } as any }),
-    ).toThrow(/Invalid Open Interpreter config: sandbox_mode/);
-    expect(
-      () => new OpenInterpreterProvider({ config: { unsupported_option: true } as any }),
-    ).toThrow(/Invalid Open Interpreter config: \(root\)/);
-    expect(
-      () => new OpenInterpreterProvider({ config: { allow_remote_images: true } as any }),
-    ).toThrow(/Invalid Open Interpreter config: \(root\)/);
-    expect(() => new OpenInterpreterProvider({ config: { persist_threads: true } })).toThrow(
-      /persist_threads requires an explicit working_dir/,
-    );
-    expect(
-      () =>
-        new OpenInterpreterProvider({
-          config: { working_dir: os.tmpdir(), persist_threads: true, reuse_server: false },
-        }),
-    ).toThrow(/persist_threads cannot be combined with reuse_server: false/);
-    expect(
-      () =>
-        new OpenInterpreterProvider({
-          config: { interpreter_home: path.join(os.tmpdir(), 'openinterpreter-missing-home') },
-        }),
-    ).toThrow(/Open Interpreter home .* does not exist or is not accessible/);
-    expect(() => new OpenInterpreterProvider({ config: { interpreter_home: homeFile } })).toThrow(
-      /Open Interpreter home .* not a directory/,
-    );
-    expect(mocks.spawn).not.toHaveBeenCalled();
-  });
-
-  it('removes an allocated temporary home if provider registration fails', () => {
-    const prefix = 'promptfoo-openinterpreter-home-';
-    const mkdtemp = vi.spyOn(fs, 'mkdtempSync');
-    vi.spyOn(providerRegistry, 'register').mockImplementationOnce(() => {
-      throw new Error('registration failed');
-    });
-
-    expect(() => new OpenInterpreterProvider()).toThrow('registration failed');
-    expect(mkdtemp).toHaveBeenCalledTimes(1);
-    const allocatedHome = mkdtemp.mock.results[0]?.value as string;
-    expect(allocatedHome.startsWith(path.join(os.tmpdir(), prefix))).toBe(true);
-    expect(fs.existsSync(allocatedHome)).toBe(false);
-    expect(mocks.spawn).not.toHaveBeenCalled();
-  });
-
-  it('returns invalid prompt-level config as a row error without starting a process', async () => {
-    const provider = new OpenInterpreterProvider();
-
-    await expect(
-      provider.callApi('hello', {
-        prompt: { config: { harness: '' } },
-        vars: {},
-      } as any),
-    ).resolves.toMatchObject({
-      error: expect.stringContaining('Invalid Open Interpreter config: harness'),
-    });
-    for (const config of [{ approval_policiy: 'never' }, { sandbox: 'workspace-write' }]) {
-      await expect(
-        provider.callApi('hello', { prompt: { config }, vars: {} } as any),
-      ).resolves.toMatchObject({
-        error: expect.stringContaining('Invalid Open Interpreter config'),
-      });
-    }
-    expect(mocks.spawn).not.toHaveBeenCalled();
-  });
 });
+
+it('isolates simultaneous turns and removes only the completed workspace', async () => {
+  const target = provider();
+  const [first, second] = await Promise.all([
+    start(target, 'first', undefined, { threadId: 'thr_1' }),
+    start(target, 'second', undefined, { threadId: 'thr_2' }),
+  ]);
+  const file = path.join(first.thread.cwd, 'state');
+  fs.writeFileSync(file, 'private');
+  expect(fs.existsSync(path.join(second.thread.cwd, 'state'))).toBe(false);
+  expect(first.turn.input[0].text).toBe('first');
+  expect(second.turn.input[0].text).toBe('second');
+  expect((await second.complete('answer B')).sessionId).toBe('thr_2');
+  expect(fs.existsSync(second.thread.cwd)).toBe(false);
+  expect(fs.readFileSync(file, 'utf8')).toBe('private');
+  expect(first.server.proc.exitCode).toBeNull();
+  expect((await first.complete('answer A')).sessionId).toBe('thr_1');
+  expect(fs.existsSync(first.thread.cwd)).toBe(false);
+  expect(mocks.spawn).toHaveBeenCalledTimes(2);
+  expect(first.server.proc.exitCode).not.toBeNull();
+  expect(second.server.proc.exitCode).not.toBeNull();
+});
+
+it('creates fresh writable workspaces for sequential rows', async () => {
+  const target = provider({
+    sandbox_mode: 'workspace-write',
+    server_request_policy: { command_execution: 'accept', file_change: 'accept' },
+  });
+  const first = await start(target);
+  fs.writeFileSync(path.join(first.thread.cwd, 'state'), 'private');
+  await first.complete();
+  expect(fs.existsSync(first.thread.cwd)).toBe(false);
+  const second = await start(target);
+  expect(second.thread.cwd).not.toBe(first.thread.cwd);
+  expect(fs.readdirSync(second.thread.cwd)).toEqual([]);
+  expect(second.turn.sandboxPolicy.writableRoots).toEqual([second.thread.cwd]);
+  await second.complete();
+  expect(fs.existsSync(second.thread.cwd)).toBe(false);
+});
+
+it('keeps a single thread and process across explicitly persisted turns', async () => {
+  const target = provider({
+    working_dir: makeRoot(),
+    skip_git_repo_check: true,
+    persist_threads: true,
+  });
+  const server = serverFor();
+  const threadId = 'thr_persisted';
+  const reply = async (method: string, response: object) => {
+    const req = await server.next(method);
+    server.send({ id: req.id, result: response });
+    return req;
+  };
+  for (const turnId of ['first', 'second']) {
+    const result = target.callApi('same prompt');
+    if (turnId === 'first') {
+      await reply('initialize', {});
+      await reply('thread/start', { thread: { id: threadId } });
+    }
+    const req = await reply('turn/start', { turn: { id: turnId, status: 'inProgress' } });
+    expect(req.params.threadId).toBe(threadId);
+    finishTurn(server, threadId, turnId, turnId);
+    expect(await result).toMatchObject({ output: turnId, sessionId: threadId });
+  }
+  expect(mocks.spawn).toHaveBeenCalledOnce();
+  expect(server.requests('thread/start')).toHaveLength(1);
+});
+
+it('identifies a missing executable and redacts stderr on startup failure', async () => {
+  const { spawn } = await vi.importActual<typeof import('child_process')>('child_process');
+  mocks.spawn.mockImplementationOnce(spawn);
+  const executable = path.join(makeRoot(), 'missing interpreter');
+  const missing = await provider({ interpreter_path: executable }).callApi('hello');
+  expect(missing.error).toContain('Open Interpreter CLI was not found at ' + executable);
+
+  const server = serverFor();
+  const failed = provider().callApi('hello');
+  await server.next('initialize');
+  server.stderr.write('backend credential unavailable api_key=' + token);
+  server.proc.emit('exit', 2, null);
+  const result = await failed;
+  expect(result.error).toMatch(/backend credential unavailable.*\[REDACTED\]/);
+  expect(JSON.stringify(result)).not.toContain(token);
+});
+
+it('aborts an active call and disposes its child and workspace', async () => {
+  const controller = new AbortController();
+  const { server, thread, result } = await start(provider(), 'wait', undefined, {
+    abortSignal: controller.signal,
+  });
+  controller.abort();
+  expect((await result).error).toBe('Open Interpreter app-server call aborted');
+  expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
+  expect(fs.existsSync(thread.cwd)).toBe(false);
+});
+
+it.each(['JSON-RPC message', 'turn events'])(
+  'bounds %s from a flooding upstream and disposes its resources',
+  async (limit) => {
+    const { notify, server, thread, result } = await start(provider());
+    if (limit === 'turn events') {
+      const delta = 'x'.repeat(4_000_000);
+      for (let i = 0; i < 3; i++) {
+        notify('item/agentMessage/delta', { itemId: 'stream', delta });
+      }
+    } else {
+      notify('item/completed', {
+        item: { type: 'agentMessage', id: 'huge', text: 'x'.repeat(5_000_001) },
+      });
+    }
+    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
+    expect((await result).error).toContain('Open Interpreter app-server ' + limit + ' exceeded');
+    expect(fs.existsSync(thread.cwd)).toBe(false);
+  },
+);
+
+it('rejects incompatible configuration and missing homes at construction', () => {
+  const root = makeRoot();
+  const file = path.join(root, 'file');
+  fs.writeFileSync(file, 'file');
+  for (const [config, reason] of [
+    [{ sandbox_mode: 'readonly' }, /sandbox_mode/],
+    [{ allow_remote_images: true }, /allow_remote_images/],
+    [{ persist_threads: true }, /persist_threads requires an explicit working_dir/],
+    [
+      { working_dir: root, persist_threads: true, reuse_server: false },
+      /cannot be combined with reuse_server/,
+    ],
+    [{ interpreter_home: path.join(root, 'missing') }, /does not exist or is not accessible/],
+    [{ interpreter_home: file }, /not a directory/],
+  ] as const) {
+    expect(() => provider(config)).toThrow(reason);
+  }
+  expect(mocks.spawn).not.toHaveBeenCalled();
+});
+
+it('removes an allocated temporary home if provider registration fails', () => {
+  const mkdtemp = vi.spyOn(fs, 'mkdtempSync');
+  vi.spyOn(providerRegistry, 'register').mockImplementationOnce(() => {
+    throw new Error('registration failed');
+  });
+
+  expect(() => new OpenInterpreterProvider()).toThrow('registration failed');
+  expect(mkdtemp).toHaveBeenCalledTimes(1);
+  const allocatedHome = mkdtemp.mock.results[0]?.value as string;
+  expect(fs.existsSync(allocatedHome)).toBe(false);
+  expect(mocks.spawn).not.toHaveBeenCalled();
+});
+
+it.each(['Error', 'TimeoutError', 'AbortError'])(
+  'preserves an independent delegate %s during concurrent caller cancellation',
+  async (name) => {
+    const provider = new OpenInterpreterProvider();
+    const controller = new AbortController();
+    const failure = Object.assign(new Error('independent delegate failure'), { name });
+    const onTargetResponse = vi.fn();
+    let workspace: string | undefined;
+    vi.spyOn(OpenAICodexAppServerProvider.prototype, 'callApi').mockImplementationOnce(
+      async (_prompt, context) => {
+        workspace = context?.prompt.config?.working_dir as string;
+        expect(fs.existsSync(workspace)).toBe(true);
+        controller.abort(new Error('concurrent caller cancellation'));
+        throw failure;
+      },
+    );
+
+    await expect(
+      withProviderCallExecutionContext({ onTargetResponse }, () =>
+        provider.callApi('hello', undefined, { abortSignal: controller.signal }),
+      ),
+    ).resolves.toEqual({ error: failure.message });
+    expect(onTargetResponse).not.toHaveBeenCalled();
+    expect(workspace).toBeDefined();
+    expect(fs.existsSync(workspace!)).toBe(false);
+  },
+);
+
+it.each(['standalone', 'active caller'] as const)(
+  'preserves the delegate error contract for an %s call',
+  async (mode) => {
+    const provider = new OpenInterpreterProvider();
+    const controller = new AbortController();
+    const reason = new Error('delegate request stopped');
+    const onTargetResponse = vi.fn();
+    let workspace: string | undefined;
+    vi.spyOn(OpenAICodexAppServerProvider.prototype, 'callApi').mockImplementationOnce(
+      async (_prompt, context) => {
+        workspace = context?.prompt.config?.working_dir as string;
+        expect(fs.existsSync(workspace)).toBe(true);
+        if (mode === 'standalone') {
+          controller.abort(reason);
+          throw getCallerAbortError(controller.signal);
+        }
+        throw Object.assign(new Error(reason.message), { name: 'AbortError' });
+      },
+    );
+    const call = () => provider.callApi('hello', undefined, { abortSignal: controller.signal });
+
+    await expect(
+      mode === 'standalone' ? call() : withProviderCallExecutionContext({ onTargetResponse }, call),
+    ).resolves.toEqual({ error: reason.message });
+    expect(onTargetResponse).not.toHaveBeenCalled();
+    expect(workspace).toBeDefined();
+    expect(fs.existsSync(workspace!)).toBe(false);
+  },
+);

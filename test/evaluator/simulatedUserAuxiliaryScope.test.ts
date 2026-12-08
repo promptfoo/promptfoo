@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -21,8 +19,8 @@ import {
 import { getProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import telemetry from '../../src/telemetry';
 import { isCallerAbortError } from '../../src/util/fetch/requestSignal';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type {
   ApiProvider,
@@ -121,14 +119,14 @@ async function expectRetainedTarget(record: Eval) {
   return rows;
 }
 
-describeEvaluator('auxiliary simulated-user target isolation', () => {
+describeCancellationEvaluator('auxiliary simulated-user target isolation', () => {
   beforeEach(() => {
     vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     vi.spyOn(PromptfooSimulatedUserProvider.prototype, 'callApi').mockResolvedValue({
       output: 'Generated grading question',
     });
     vi.spyOn(esm, 'resolvePackageEntryPoint').mockReturnValue('/fixture/codex-security/index.js');
-    vi.mocked(esm.importModule).mockReset();
+    vi.spyOn(esm, 'importModule').mockReset();
     vi.mocked(esm.importModule).mockResolvedValue(sdk);
     validate.mockReset();
     close.mockReset();

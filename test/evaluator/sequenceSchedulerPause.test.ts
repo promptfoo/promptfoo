@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -17,8 +15,8 @@ import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import telemetry from '../../src/telemetry';
 import { ResultFailureReason } from '../../src/types/index';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type {
   ApiProvider,
@@ -115,7 +113,7 @@ function createComposite(completion: 'late-abort' | 'same-turn-success', partial
   return { composite, leaf, started, finished, events };
 }
 
-describeEvaluator('sequence snapshots before scheduler cancellation', () => {
+describeCancellationEvaluator('sequence snapshots before scheduler cancellation', () => {
   beforeEach(() => {
     vi.spyOn(telemetry, 'record').mockImplementation(() => {});
   });

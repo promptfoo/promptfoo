@@ -1,5 +1,3 @@
-import './setup';
-
 import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import fs from 'fs';
@@ -25,8 +23,8 @@ import {
 import telemetry from '../../src/telemetry';
 import { getPackageVersion } from '../../src/util/packageVersion';
 import { createDeferred } from '../util/utils';
+import { describeCancellationEvaluator } from './cancellationLifecycle';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type { ApiProvider, ProviderResponse, TestSuite } from '../../src/types/index';
 
@@ -157,7 +155,7 @@ function createAppServer(operation: Operation) {
   return proc;
 }
 
-describeEvaluator('agent SDK caller cancellation', () => {
+describeCancellationEvaluator('agent SDK caller cancellation', () => {
   let workingDir: string;
   const activeProviders: (ApiProvider & { cleanup: () => Promise<void> })[] = [];
 
@@ -169,7 +167,7 @@ describeEvaluator('agent SDK caller cancellation', () => {
       mock.mockReset();
     }
     mocks.compatibility.mockResolvedValue(undefined);
-    vi.mocked(esm.importModule).mockReset();
+    vi.spyOn(esm, 'importModule').mockReset();
     vi.spyOn(esm, 'resolvePackageEntryPoint').mockImplementation((name) => name);
     vi.mocked(getPackageVersion).mockReset();
     vi.mocked(getPackageVersion).mockImplementation((name) =>
