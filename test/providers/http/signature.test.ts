@@ -8,7 +8,7 @@ import logger from '../../../src/logger';
 import { runCommand } from '../../../src/util/runCommand';
 import identity from '../../fixtures/package-artifact/jks-test-identity.json';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
-import { call, provider } from './requestSetup';
+import { call, provider } from './setup';
 
 const { toPem } = vi.hoisted(() => ({ toPem: vi.fn() }));
 vi.mock('../../../src/util/runCommand', () => ({ runCommand: vi.fn() }));
@@ -94,7 +94,10 @@ it('retries after replacing an unusable signing key in the provider base directo
     signatureDataTemplate: 'custom\\n{{signatureTimestamp}}',
   });
   await cliState.withBasePath(dir, async () => {
-    await expect(call(client, 'first')).rejects.toThrow('Failed to generate signature');
+    await expect(call(client, 'first')).rejects.toMatchObject({
+      message: expect.stringContaining('Failed to generate signature'),
+      cause: { code: expect.stringMatching(/^ERR_OSSL_/) },
+    });
     expect(fetch).not.toHaveBeenCalled();
     writeFileSync(keyPath, identity.key);
     await call(client, 'retry');

@@ -6,11 +6,11 @@ import { agent, createProvider, mockFoundry, reply, usage } from './foundry-agen
 
 // gpt-4.1 charges $2 / $0.50 / $8 per million new input / cached input / output tokens.
 const turnCost = 60e-6;
-const tool = (callId = 'call_one') => ({
+const tool = (callId = 'call_one', city = 'Paris') => ({
   type: 'function_call',
   call_id: callId,
   name: 'lookup',
-  arguments: '{"city":"Paris"}',
+  arguments: JSON.stringify({ city }),
 });
 const toolTurn = (fields: Record<string, unknown> = {}) => reply('first', [tool()], fields);
 const answer = (fields: Record<string, unknown> = {}) => reply('last', [text('done')], fields);
@@ -188,9 +188,10 @@ describe('Foundry Responses conversation and accounting', () => {
   );
 
   it('submits id-less parallel calls with their call IDs in a single allowed batch', async () => {
+    callback.mockImplementation((args: string) => JSON.parse(args).city);
     const humidity = vi.fn().mockResolvedValue('dry');
     respondWith(
-      reply('first', [tool('one'), { ...tool('two'), name: 'humidity' }, tool('three')]),
+      reply('first', [tool('one'), { ...tool('two'), name: 'humidity' }, tool('three', 'Oslo')]),
       answer(),
     );
     const result = await provider({
@@ -202,9 +203,9 @@ describe('Foundry Responses conversation and accounting', () => {
     expect(callback).toHaveBeenCalledTimes(2);
     expect(humidity).toHaveBeenCalledOnce();
     expect(respond.mock.calls[1][0].input).toEqual([
-      { type: 'function_call_output', call_id: 'one', output: 'sunny' },
+      { type: 'function_call_output', call_id: 'one', output: 'Paris' },
       { type: 'function_call_output', call_id: 'two', output: 'dry' },
-      { type: 'function_call_output', call_id: 'three', output: 'sunny' },
+      { type: 'function_call_output', call_id: 'three', output: 'Oslo' },
     ]);
   });
 

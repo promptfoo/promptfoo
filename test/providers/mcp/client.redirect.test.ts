@@ -3,11 +3,10 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import cliState from '../../../src/cliState';
 import { MCPClient } from '../../../src/providers/mcp/client';
-import { mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
 import { receiveHttp } from '../http/receiver';
 
 import type { MCPServerConfig } from '../../../src/providers/mcp/types';
@@ -48,8 +47,6 @@ function createClient(server: MCPServerConfig, timeout?: number) {
   clients.push(client);
   return client;
 }
-
-beforeEach(() => mockProcessEnv({ NO_PROXY: '127.0.0.1' }, { clearPrefixes: PROXY_ENV_KEYS }));
 
 afterEach(async () => {
   vi.restoreAllMocks();

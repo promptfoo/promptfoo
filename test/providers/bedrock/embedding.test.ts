@@ -32,7 +32,7 @@ function provider(model: string, config: AwsBedrockEmbeddingProvider['config'] =
 }
 
 function reply(data: unknown) {
-  return vi.spyOn(NodeHttpHandler.prototype, 'handle').mockResolvedValueOnce({
+  return vi.spyOn(NodeHttpHandler.prototype, 'handle').mockResolvedValue({
     response: {
       statusCode: 200,
       headers: { 'content-type': 'application/json' },
@@ -94,6 +94,7 @@ it.each([
   async (model, response, expected, config) => {
     const sent = reply(response);
     expect(await provider(model, config).callEmbeddingApi(text)).toEqual({ embedding: vector });
+    expect(sent).toHaveBeenCalledOnce();
     const [req] = sent.mock.calls[0];
     expect(decodeURIComponent(req.path)).toBe(`/model/${model}/invoke`);
     expect(req.headers).toMatchObject({

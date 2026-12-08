@@ -638,6 +638,11 @@ describe('ClaudeCodeSDKProvider', () => {
     const global = createWorkspace();
     const empty = createWorkspace();
     const fallback = await installSdk('0.3.999', global);
+    const esm = await import('../../src/esm');
+    const resolve = esm.resolvePackageEntryPoint;
+    vi.spyOn(esm, 'resolvePackageEntryPoint').mockImplementation((name, dir) =>
+      name === packageName && dir === empty ? null : resolve(name, dir),
+    );
     vi.mocked(getDirectory).mockReturnValue(path.join(global, 'node_modules/promptfoo/dist/src'));
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(empty);
     cliState.basePath = empty;
