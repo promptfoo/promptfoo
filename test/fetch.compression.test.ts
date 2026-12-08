@@ -11,17 +11,13 @@ import { HttpProvider } from '../src/providers/http';
 import { clearAgentCache, fetchWithProxy } from '../src/util/fetch/index';
 import identity from './fixtures/package-artifact/jks-test-identity.json';
 import { configDirectory, listen } from './providers/http/receiver';
-import { PROXY_ENV_KEYS } from './util/utils';
+import { mockProcessEnv, PROXY_ENV_KEYS } from './util/utils';
 
 const payload = { message: 'compressed response '.repeat(24) };
 const json = Buffer.from(JSON.stringify(payload));
 const gzip = gzipSync(json);
 
-beforeEach(() => {
-  for (const key of PROXY_ENV_KEYS) {
-    vi.stubEnv(key, undefined);
-  }
-});
+beforeEach(() => mockProcessEnv({}, { clearPrefixes: PROXY_ENV_KEYS }));
 
 afterEach(() => {
   vi.restoreAllMocks();

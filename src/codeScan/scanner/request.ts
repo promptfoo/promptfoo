@@ -71,110 +71,72 @@ export function buildScanRequest(
   };
 }
 
-/**
- * Execute scan request via agent client
- *
- * Uses the agent lifecycle protocol:
- * - client.start(request) → emits agent:start
- * - client.onComplete(cb) → listens agent:complete
- * - client.onError(cb) → listens agent:error
- * - client.cancel() → emits agent:cancel
- *
- * @param client - Connected agent client
- * @param request - Scan request to send
- * @param options - Execution options
- * @returns Promise resolving to scan response
- * @throws Error if scan fails, connection lost, or user cancels
- */
+function startHeartbeat(spinner: ReturnType<typeof ora>) {
+  let timer: NodeJS.Timeout;
+  const pulse = () => {
+    spinner.text = 'Still scanning...';
+    timer = setTimeout(() => {
+      if (spinner.isSpinning) {
+        spinner.text = 'Scanning...';
+      }
+      timer = setTimeout(pulse, 8000);
+    }, 4000);
+  };
+  spinner.text = 'Scanning...';
+  timer = setTimeout(pulse, 8000);
+  return () => clearTimeout(timer);
+}
+
+/** Submit one attempt and release its listeners before a retry can start. */
 export async function executeScanRequest(
   client: AgentClient,
   request: ScanRequest,
   options: ScanExecutionOptions,
 ): Promise<ScanResponse> {
   const { spinner, abortController } = options;
-
-  // Cancellation can happen during preparation or between retry attempts.
-  if (abortController.signal.aborted) {
+  const { signal } = abortController;
+  const { socket } = client;
+  if (signal.aborted) {
     throw new Error('cancelled by user');
   }
 
-  // Update spinner
-  if (spinner) {
-    spinner.text = 'Scanning...';
-  }
-
-  // Add heartbeat to show progress during long scans
-  let heartbeatInterval: NodeJS.Timeout | undefined;
-  let firstPulseTimeout: NodeJS.Timeout | undefined;
-  if (spinner) {
-    const pulse = () => {
-      // Show "Still scanning..." for 4 seconds
-      spinner!.text = 'Still scanning...';
-      setTimeout(() => {
-        if (spinner?.isSpinning) {
-          spinner.text = 'Scanning...';
-        }
-      }, 4000);
+  return new Promise<ScanResponse>((resolve, reject) => {
+    const stopHeartbeat = spinner && startHeartbeat(spinner);
+    const cleanup = () => {
+      stopHeartbeat?.();
+      signal.removeEventListener('abort', onAbort);
+      socket.io.off('reconnect_failed', onReconnectFailed);
+      socket.off('agent:complete', onComplete);
+      socket.off('agent:error', onError);
+      socket.off('agent:cancelled', onCancelled);
     };
-
-    // First pulse at 8 seconds
-    firstPulseTimeout = setTimeout(() => {
-      pulse();
-      // Then pulse every 12 seconds (8s "Scanning..." + 4s "Still scanning...")
-      heartbeatInterval = setInterval(pulse, 12000);
-    }, 8000);
-  }
-
-  // Send scan request and wait for response
-  return await new Promise<ScanResponse>((resolve, reject) => {
-    const cleanupTimers = () => {
-      clearTimeout(firstPulseTimeout);
-      clearInterval(heartbeatInterval);
-    };
-
-    // Set up event listeners using agent lifecycle
-    client.onComplete((response: unknown) => {
-      cleanupTimers();
-      abortController.signal.removeEventListener('abort', onAbort);
-      client.socket.io.off('reconnect_failed', onReconnectFailed);
+    const onComplete = (response: unknown) => {
+      cleanup();
       resolve(response as ScanResponse);
-    });
-
-    client.onError((error: { type: string; message: string }) => {
-      cleanupTimers();
-      abortController.signal.removeEventListener('abort', onAbort);
-      client.socket.io.off('reconnect_failed', onReconnectFailed);
-      reject(new Error(error.message || error.type));
-    });
-
-    client.onCancelled(() => {
-      cleanupTimers();
-      abortController.signal.removeEventListener('abort', onAbort);
-      client.socket.io.off('reconnect_failed', onReconnectFailed);
-      reject(new Error('Scan cancelled by server'));
-    });
-
-    const onReconnectFailed = () => {
-      cleanupTimers();
-      abortController.signal.removeEventListener('abort', onAbort);
-      reject(new Error('Lost connection to server during scan'));
     };
-
+    const fail = (error: unknown) => {
+      cleanup();
+      reject(error);
+    };
+    const onError: Parameters<AgentClient['onError']>[0] = ({ message, type }) =>
+      fail(new Error(message || type));
+    const onCancelled = () => fail(new Error('Scan cancelled by server'));
+    const onReconnectFailed = () => fail(new Error('Lost connection to server during scan'));
     const onAbort = () => {
-      // Emit cancellation to server
+      fail(new Error('cancelled by user'));
       client.cancel();
-      cleanupTimers();
-      client.socket.io.off('reconnect_failed', onReconnectFailed);
-      abortController.signal.removeEventListener('abort', onAbort);
-      reject(new Error('cancelled by user'));
     };
 
-    // reconnect_failed is emitted by the Socket.IO Manager, not the Socket instance
-    client.socket.io.once('reconnect_failed', onReconnectFailed);
-    abortController.signal.addEventListener('abort', onAbort);
-
-    // Emit scan request using agent lifecycle
-    client.start(request);
+    try {
+      client.onComplete(onComplete);
+      client.onError(onError);
+      client.onCancelled(onCancelled);
+      socket.io.once('reconnect_failed', onReconnectFailed);
+      signal.addEventListener('abort', onAbort);
+      client.start(request);
+    } catch (error) {
+      fail(error);
+    }
   });
 }
 

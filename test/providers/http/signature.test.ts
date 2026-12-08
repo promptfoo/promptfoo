@@ -8,7 +8,7 @@ import logger from '../../../src/logger';
 import { runCommand } from '../../../src/util/runCommand';
 import identity from '../../fixtures/package-artifact/jks-test-identity.json';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
-import { call, provider } from './requestSetup';
+import { call, provider } from './setup';
 
 const { toPem } = vi.hoisted(() => ({ toPem: vi.fn() }));
 vi.mock('../../../src/util/runCommand', () => ({ runCommand: vi.fn() }));
