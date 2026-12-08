@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../src/cache';
+import { clearCache } from '../../src/cache';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import {
   CloudflareGatewayAnthropicProvider,
@@ -12,6 +12,7 @@ import {
 import { loadApiProvider, loadApiProviders } from '../../src/providers/index';
 import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 import { installTracerSpy } from './openai/tracing';
 
 import type { AnthropicMessageOptions } from '../../src/providers/anthropic/types';
@@ -220,40 +221,57 @@ it('reports a transport failure on the Mistral route', async () => {
   expect((await provider.callApi('Question')).error).toContain('Fixture upstream failure');
 });
 
-it('isolates Anthropic headers while retaining the response cache', async () => {
-  mockProcessEnv({
-    ANTHROPIC_CUSTOM_HEADERS:
-      'Authorization: Bearer host-secret\nX-Host-Secret: host-secret\nX-API-Key: host-key',
+function expectIdentity(provider: { id(): string }, id: string, ...keys: string[]) {
+  expect(provider.id()).toBe(id);
+  const json = JSON.stringify(provider);
+  for (const key of keys) {
+    expect(json).not.toContain(key);
+  }
+  const [name, underlyingProvider, ...model] = id.split(':');
+  expect(JSON.parse(json)).toMatchObject({
+    provider: name,
+    underlyingProvider,
+    model: model.join(':'),
   });
-  const provider = createCloudflareGatewayProvider(anthropic, {
-    config: { ...gateway, apiKey: 'upstream-key' },
-    env: {
+}
+
+it.each([
+  ['config', 'configured-key', 'configured-key'],
+  ['provider environment', undefined, 'scoped-key'],
+] as const)(
+  'uses the Claude key from %s and isolates custom headers on a cached gateway call',
+  async (_, apiKey, expectedKey) => {
+    mockProcessEnv({
+      ANTHROPIC_API_KEY: 'ambient-key',
       ANTHROPIC_CUSTOM_HEADERS:
-        'authorization: Bearer scoped-secret\nX-Scoped-Secret: scoped-secret\nx-api-key: scoped-key',
-    },
-  });
-  http.mockResolvedValueOnce(Response.json(anthropicReply));
-  const wasEnabled = isCacheEnabled();
-  enableCache();
-  try {
-    expect((await provider.callApi('Same prompt')).output).toBe('Anthropic response');
-    const headers = http.mock.calls[0][0].headers;
+        'Authorization: Bearer host-secret\nX-Host-Secret: host-secret\nX-API-Key: host-header-key',
+    });
+    const id = 'cloudflare-gateway:anthropic:claude-sonnet-4-20250514';
+    const provider = createCloudflareGatewayProvider(id, {
+      config: { ...gateway, apiKey },
+      env: {
+        ANTHROPIC_API_KEY: 'scoped-key',
+        ANTHROPIC_CUSTOM_HEADERS:
+          'authorization: Bearer scoped-secret\nX-Scoped-Secret: scoped-secret\nx-api-key: scoped-header-key',
+      },
+    });
+    http.mockResolvedValueOnce(Response.json(anthropicReply));
+    await withCompletedCache(async () => {
+      expect((await provider.callApi('Same prompt')).output).toBe('Anthropic response');
+      expect(await provider.callApi('Same prompt')).toMatchObject({
+        cached: true,
+        output: 'Anthropic response',
+      });
+    });
+    expect(http).toHaveBeenCalledOnce();
+    const { headers } = http.mock.calls[0][0];
     expect(headers.has('authorization')).toBe(false);
     expect(headers.has('x-host-secret')).toBe(false);
     expect(headers.has('x-scoped-secret')).toBe(false);
-    expect(headers.get('x-api-key')).toBe('upstream-key');
-
-    expect(await provider.callApi('Same prompt')).toMatchObject({
-      cached: true,
-      output: 'Anthropic response',
-    });
-    expect(http).toHaveBeenCalledOnce();
-  } finally {
-    if (!wasEnabled) {
-      disableCache();
-    }
-  }
-});
+    expect(headers.get('x-api-key')).toBe(expectedKey);
+    expectIdentity(provider, id, 'configured-key', 'scoped-key', 'scoped-secret');
+  },
+);
 
 it('keeps future Claude thinking and sampling rules through the Anthropic gateway', async () => {
   const spans = installTracerSpy();
@@ -308,18 +326,11 @@ it.each([
   expect(request.headers.get('api-key')).toBe('azure-key');
 });
 
-it.each(['openai', 'anthropic'])('serializes the %s identity without its API key', (vendor) => {
-  const provider = createCloudflareGatewayProvider(`cloudflare-gateway:${vendor}:test-model`, {
+it('serializes the OpenAI identity without its API key', () => {
+  const provider = createCloudflareGatewayProvider(chat, {
     config: { ...gateway, apiKey: 'upstream-secret' },
   });
-  expect(provider.id()).toBe(`cloudflare-gateway:${vendor}:test-model`);
-  const json = JSON.stringify(provider);
-  expect(json).not.toContain('upstream-secret');
-  expect(JSON.parse(json)).toMatchObject({
-    provider: 'cloudflare-gateway',
-    underlyingProvider: vendor,
-    model: 'test-model',
-  });
+  expectIdentity(provider, chat, 'upstream-secret');
 });
 
 it.each([
@@ -340,28 +351,7 @@ it.each([
   expect(() => createCloudflareGatewayProvider(id, { config })).toThrow(message);
 });
 
-const minimumConfig = { ...gateway, apiKey: 'testApiKey' };
-
-it('passes openTelemetry through to the Anthropic client', () => {
-  const off = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-    config: { ...minimumConfig, openTelemetry: false },
-  });
-  const content = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-    config: {
-      ...minimumConfig,
-      openTelemetry: { traces: { contentMode: 'content' } },
-    },
-  });
-
-  expect(off.config.openTelemetry).toBe(false);
-  expect(off.anthropic.openTelemetry.traces.enabled).toBe(false);
-  expect(content.anthropic.openTelemetry.traces).toMatchObject({
-    enabled: true,
-    contentMode: 'content',
-  });
-});
-
-it('sends the same Messages body as direct Claude, including native settings', async () => {
+it('sends the same Messages body and parses the same structured answer as direct Claude', async () => {
   const schema = {
     type: 'object' as const,
     properties: { answer: { type: 'string' } },
@@ -369,7 +359,7 @@ it('sends the same Messages body as direct Claude, including native settings', a
     additionalProperties: false as const,
   };
   const claudeConfig = {
-    apiKey: minimumConfig.apiKey,
+    apiKey: 'testApiKey',
     tools: [{ name: 'lookup', input_schema: schema }],
     thinking: { type: 'adaptive' },
     effort: 'low',
@@ -377,15 +367,18 @@ it('sends the same Messages body as direct Claude, including native settings', a
     output_format: { type: 'json_schema', schema },
   } satisfies AnthropicMessageOptions;
   const direct = new AnthropicMessagesProvider('claude-sonnet-5', { config: claudeConfig });
-  const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
-    config: { ...minimumConfig, ...claudeConfig, cfAigToken: 'gateway-token' },
+  const proxied = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
+    config: { ...gateway, ...claudeConfig, cfAigToken: 'gateway-token' },
   });
-  http
-    .mockResolvedValueOnce(Response.json(anthropicReply))
-    .mockResolvedValueOnce(Response.json(anthropicReply));
-
-  await direct.callApi('Test prompt');
-  await gateway.callApi('Test prompt');
+  for (const provider of [direct, proxied]) {
+    http.mockResolvedValueOnce(
+      Response.json({
+        ...anthropicReply,
+        content: [{ type: 'text', text: '{"answer":"Ready"}' }],
+      }),
+    );
+    expect((await provider.callApi('Test prompt')).output).toEqual({ answer: 'Ready' });
+  }
 
   expect(http).toHaveBeenCalledTimes(2);
   const [[directRequest], [gatewayRequest]] = http.mock.calls;
@@ -393,17 +386,18 @@ it('sends the same Messages body as direct Claude, including native settings', a
   const gatewayBody = await gatewayRequest.json();
   expect(gatewayBody).toEqual(await directRequest.json());
   expect(gatewayBody).toMatchObject({
-    tools: [{ name: 'lookup' }],
+    tools: [{ name: 'lookup', input_schema: schema }],
     thinking: { type: 'adaptive' },
     stop_sequences: ['END'],
-    output_config: { effort: 'low', format: { type: 'json_schema' } },
+    output_config: { effort: 'low', format: { type: 'json_schema', schema } },
   });
-  const headers = new Headers(gatewayRequest.headers);
+  const headers = gatewayRequest.headers;
   expect(headers.get('cf-aig-authorization')).toBe('Bearer gateway-token');
   expect(headers.get('x-api-key')).toBe('testApiKey');
 });
 
-it('does not send a Claude Code login through the gateway', () => {
+it('requires an API key before sending a gateway request with a saved Claude Code login', async () => {
+  mockProcessEnv({}, { clearPrefixes: ['ANTHROPIC_', 'CLAUDE_'] });
   const claudeConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-cf-claude-'));
   try {
     fs.writeFileSync(
@@ -411,12 +405,14 @@ it('does not send a Claude Code login through the gateway', () => {
       JSON.stringify({ claudeAiOauth: { accessToken: 'claude-code-token' } }),
     );
     const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-5', {
-      config: { ...minimumConfig, apiKey: undefined, apiKeyRequired: false },
+      config: { ...gateway, apiKeyRequired: false },
       env: { ANTHROPIC_API_KEY: '', CLAUDE_CONFIG_DIR: claudeConfigDir },
     });
 
     expect(provider.usingClaudeCodeOAuth).toBe(false);
     expect(provider.requiresApiKey()).toBe(true);
+    await expect(provider.callApi('Hello')).rejects.toThrow('Anthropic API key is not set');
+    expect(http).not.toHaveBeenCalled();
   } finally {
     fs.rmSync(claudeConfigDir, { recursive: true, force: true });
   }

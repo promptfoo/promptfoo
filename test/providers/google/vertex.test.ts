@@ -1,12 +1,6 @@
 import * as fs from 'node:fs';
 import path from 'node:path';
 
-import { trace } from '@opentelemetry/api';
-import {
-  InMemorySpanExporter,
-  SimpleSpanProcessor,
-  TracerProvider,
-} from '@opentelemetry/sdk-trace';
 import { JWT } from 'google-auth-library';
 import {
   afterEach,
@@ -25,6 +19,7 @@ import { loadApiProvider } from '../../../src/providers';
 import { getGoogleVertexProviders, VertexChatProvider } from '../../../src/providers/google/vertex';
 import * as genaiTracer from '../../../src/tracing/genaiTracer';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { installTracerSpy } from '../openai/tracing';
 import { mockGoogleMedia, serviceAccount } from './mediaFixtures';
 
 import type { GoogleProviderOptions } from '../../../src/providers/google/base';
@@ -571,10 +566,7 @@ describe('Vertex Gemini', () => {
   });
 
   it('marks cached tokens only on the replayed Vertex response span', async () => {
-    const exporter = new InMemorySpanExporter();
-    const tracer = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
-    onTestFinished(() => tracer.shutdown());
-    vi.spyOn(trace, 'getTracer').mockReturnValue(tracer.getTracer('test'));
+    const spans = installTracerSpy();
 
     reply(
       geminiText('answer', { promptTokenCount: 6, candidatesTokenCount: 4, totalTokenCount: 10 }),
@@ -583,7 +575,7 @@ describe('Vertex Gemini', () => {
     await provider.callApi('question');
     await provider.callApi('question');
 
-    const [first, replay] = exporter.getFinishedSpans();
+    const [first, replay] = spans;
     expect(first.attributes['promptfoo.usage.cached_response_tokens']).toBeUndefined();
     expect(replay.attributes['promptfoo.usage.cached_response_tokens']).toBe(10);
   });
@@ -1343,12 +1335,7 @@ describe('Vertex Llama', () => {
   ] as const)(
     'sends and traces the effective Llama options for nested %s and top-level %s',
     async (nested, top, limit) => {
-      const exporter = new InMemorySpanExporter();
-      const tracer = new TracerProvider({
-        spanProcessors: [new SimpleSpanProcessor({ exporter })],
-      });
-      onTestFinished(() => tracer.shutdown());
-      vi.spyOn(trace, 'getTracer').mockReturnValue(tracer.getTracer('test'));
+      const spans = installTracerSpy();
       const client = new VertexChatProvider(scout, {
         config: {
           region: 'us-east5',
@@ -1365,7 +1352,7 @@ describe('Vertex Llama', () => {
         top_p: 0.9,
         top_k: 40,
       });
-      expect(exporter.getFinishedSpans().at(-1)?.attributes).toMatchObject({
+      expect(spans.at(-1)?.attributes).toMatchObject({
         'gen_ai.request.max_tokens': limit,
         'gen_ai.request.temperature': 0.2,
         'gen_ai.request.top_p': 0.9,
@@ -1536,7 +1523,7 @@ describe('Vertex Claude', () => {
   );
 
   it('returns Claude refusal details on fresh and cached partial answers', async () => {
-    const request = mockVertexRequest({
+    reply({
       content: [{ type: 'text', text: 'Partial response' }],
       stop_reason: 'refusal',
       stop_details: { type: 'refusal', category: 'general_harms', explanation: 'Fixture reason' },
@@ -1547,14 +1534,18 @@ describe('Vertex Claude', () => {
       output: 'Partial response',
       finishReason: 'content_filter',
       isRefusal: true,
-      guardrails: { flagged: true, reason: expect.stringContaining('Fixture reason') },
+      guardrails: {
+        flagged: true,
+        reason:
+          'Content refused by Anthropic safety filters — category: general_harms — explanation: Fixture reason',
+      },
     };
-    await expect(provider.callClaudeApi('Hello')).resolves.toMatchObject(expected);
-    await expect(provider.callClaudeApi('Hello')).resolves.toMatchObject({
+    await expect(provider.callApi('Hello')).resolves.toMatchObject(expected);
+    await expect(provider.callApi('Hello')).resolves.toMatchObject({
       ...expected,
       cached: true,
     });
-    expect(request).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('rejects a Claude response without a content array', async () => {
@@ -1641,210 +1632,132 @@ describe('Vertex Claude', () => {
   });
 
   describe('prompt config and Claude request options', () => {
-    const weatherFunction = {
-      type: 'function' as const,
-      function: {
-        name: 'get_weather',
-        description: 'Get the weather',
-        parameters: { type: 'object', properties: { city: { type: 'string' } } },
-      },
-    };
-    const weatherTool = {
-      name: 'get_weather',
-      description: 'Get the weather',
-      input_schema: { type: 'object', properties: { city: { type: 'string' } } },
-    };
-    const cityFormat = {
-      type: 'json_schema',
-      schema: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+    const format = { type: 'json_schema', schema: { type: 'object', properties: {} } };
+    const parameters = { type: 'object', properties: { city: { type: 'string' } } };
+    const weather = { name: 'get_weather', description: 'Get the weather' };
+    const weatherTool = { ...weather, input_schema: parameters };
+    const forcedTool = {
+      tools: [{ type: 'function', function: { ...weather, parameters } }],
+      tool_choice: 'required',
     };
 
-    function callClaude(
-      model: string,
-      providerConfig: Record<string, unknown>,
-      promptConfig?: Record<string, unknown>,
-      content: unknown[] = [{ type: 'text', text: 'ok' }],
-    ) {
-      const request = mockVertexRequest({
-        content,
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 1000, output_tokens: 100 },
-      });
-      provider = new VertexChatProvider(model, { config: { region: 'global', ...providerConfig } });
-      const response = provider.callApi('test prompt', {
-        prompt: {
-          raw: 'test prompt',
-          label: 'test',
-          ...(promptConfig && { config: promptConfig }),
-        },
-        vars: {},
-      });
-      return { request, response };
+    function vertex(config: Record<string, unknown>, model = 'claude-sonnet-4-6') {
+      const provider = new VertexChatProvider(model, { config: { region: 'global', ...config } });
+      return (options?: Record<string, unknown>) =>
+        provider.callApi('question', {
+          prompt: { raw: 'question', label: 'test', config: options },
+          vars: {},
+        });
     }
 
-    it('lets prompt config override provider limits, sampling, stops, effort, and pricing', async () => {
-      using span = vi.spyOn(genaiTracer, 'withGenAISpan');
-      const { request, response } = callClaude(
-        'claude-sonnet-4-6',
-        {
-          max_tokens: 1111,
-          temperature: 0.1,
-          top_k: 5,
-          stopSequences: ['PROVIDER'],
-          effort: 'low',
-          inputCost: 1,
-          outputCost: 1,
-        },
-        {
-          maxOutputTokens: 2222,
-          temperature: 0.7,
-          top_k: 40,
-          stop_sequences: ['END'],
-          output_config: { effort: 'high' },
-          inputCost: 0.000001,
-          outputCost: 0.000002,
-        },
-      );
+    it('sends and traces the prompt sampling settings over the provider defaults', async () => {
+      const spans = installTracerSpy();
+      const call = vertex({
+        max_tokens: 1111,
+        temperature: 0.1,
+        top_k: 5,
+        stopSequences: ['PROVIDER'],
+      });
 
-      const result = await response;
+      await call({ maxOutputTokens: 2222, temperature: 0.7, top_k: 40, stop_sequences: ['END'] });
 
-      expect(request.mock.calls[0][0].data).toMatchObject({
+      expect(await sentBody()).toMatchObject({
         max_tokens: 2222,
         temperature: 0.7,
         top_k: 40,
         stop_sequences: ['END'],
-        output_config: { effort: 'high' },
       });
-      expect(span.mock.calls[0][0]).toMatchObject({ maxTokens: 2222, temperature: 0.7, topK: 40 });
-      // 1000 * $0.000001 + 100 * $0.000002
-      expect(result.cost).toBeCloseTo(0.0012, 10);
-    });
-
-    it('does not replay a cached cost across prompt pricing overrides', async () => {
-      const cheap = { inputCost: 0.000001, outputCost: 0.000001 };
-      const pricey = { inputCost: 0.000002, outputCost: 0.000002 };
-
-      const first = callClaude('claude-sonnet-4-6', {}, cheap);
-      const firstResult = await first.response;
-      const second = callClaude('claude-sonnet-4-6', {}, pricey);
-      const secondResult = await second.response;
-      expect(second.request).toHaveBeenCalledTimes(2);
-      const replay = callClaude('claude-sonnet-4-6', {}, cheap);
-      const replayResult = await replay.response;
-
-      // 1000 input and 100 output tokens at each rate.
-      expect(firstResult.cost).toBeCloseTo(0.0011, 10);
-      expect(secondResult.cost).toBeCloseTo(0.0022, 10);
-      expect(replay.request).toHaveBeenCalledTimes(2);
-      expect(replayResult).toMatchObject({ cached: true });
-      expect(replayResult.cost).toBeCloseTo(0.0011, 10);
+      expect(spans.at(-1)?.attributes).toMatchObject({
+        'gen_ai.request.max_tokens': 2222,
+        'gen_ai.request.temperature': 0.7,
+        'gen_ai.request.top_k': 40,
+      });
     });
 
     it.each([
-      { name: 'top-level', config: { stopSequences: ['A'] }, expected: ['A'] },
-      { name: 'snake_case', config: { stop_sequences: ['B'] }, expected: ['B'] },
-      {
-        name: 'nested',
-        config: { stopSequences: ['A'], generationConfig: { stopSequences: ['C'] } },
-        expected: ['C'],
-      },
-    ])('forwards $name provider stop sequences', async ({ config, expected }) => {
-      const { request, response } = callClaude('claude-sonnet-4-6', config);
-      await response;
-      expect(request.mock.calls[0][0].data.stop_sequences).toEqual(expected);
+      { stopSequences: ['END'] },
+      { stop_sequences: ['END'] },
+      { stopSequences: ['OTHER'], generationConfig: { stopSequences: ['END'] } },
+    ])('sends provider stop sequences from %j', async (config) => {
+      const body = await claudeRequest('claude-sonnet-4-6', { config });
+      expect(body.stop_sequences).toEqual(['END']);
     });
 
-    it('applies prompt thinking and showThinking settings', async () => {
-      const { request, response } = callClaude(
-        'claude-sonnet-4-5',
-        { max_tokens: 4096, showThinking: true },
-        { thinking: { type: 'enabled', budget_tokens: 1024 }, showThinking: false },
-        [
+    it('merges the provider format and prompt effort across native fields and aliases', async () => {
+      const native = vertex({ effort: 'high', output_config: { effort: 'medium', format } });
+      await native();
+      expect((await sentBody()).output_config).toEqual({ effort: 'medium', format });
+      await native({ effort: 'low' });
+      expect((await sentBody()).output_config).toEqual({ effort: 'low', format });
+
+      const alias = vertex({ effort: 'low', output_format: format });
+      await alias({ output_config: { effort: 'high' } });
+      expect((await sentBody()).output_config).toEqual({ effort: 'high', format });
+    });
+
+    it('uses prompt rates to price fresh and cached completions', async () => {
+      reply(claudeText({ input_tokens: 1000, output_tokens: 100 }));
+      const call = vertex({ inputCost: 1, outputCost: 1 });
+      const rates = { inputCost: 1e-6, outputCost: 2e-6 };
+      expect((await call(rates)).cost).toBeCloseTo(0.0012, 10);
+      expect((await call({ ...rates, inputCost: 2e-6 })).cost).toBeCloseTo(0.0022, 10);
+      expect((await call({ ...rates, outputCost: 1e-6 })).cost).toBeCloseTo(0.0011, 10);
+      const replay = await call(rates);
+      expect(replay.cached).toBe(true);
+      expect(replay.cost).toBeCloseTo(0.0012, 10);
+      expect(send).toHaveBeenCalledTimes(3);
+    });
+
+    it('converts OpenAI provider tools and allows native prompt tools to replace them', async () => {
+      const call = vertex(forcedTool);
+      const replacement = {
+        tools: [{ name: 'lookup', input_schema: { type: 'object' } }],
+        tool_choice: { type: 'tool', name: 'lookup' },
+      };
+      await call();
+      expect(await sentBody()).toMatchObject({
+        tools: [weatherTool],
+        tool_choice: { type: 'any' },
+      });
+      await call(replacement);
+      expect(await sentBody()).toMatchObject(replacement);
+    });
+
+    it('enables hidden thinking per prompt and warns when that precludes forced tool use', async () => {
+      using warn = vi.spyOn(logger, 'warn');
+      const thinking = { type: 'enabled', budget_tokens: 1024 };
+      const response = claudeText();
+      reply({
+        ...response,
+        content: [
           { type: 'thinking', thinking: 'Considering...', signature: 'sig' },
-          { type: 'text', text: 'ok' },
+          ...response.content,
         ],
+      });
+      const call = vertex(
+        { ...forcedTool, max_tokens: 4096, showThinking: true },
+        'claude-sonnet-4-5',
       );
+      const result = await call({ thinking, showThinking: false });
 
-      const result = await response;
-
-      expect(request.mock.calls[0][0].data.thinking).toEqual({
-        type: 'enabled',
-        budget_tokens: 1024,
-      });
-      expect(result.output).toBe('ok');
-    });
-
-    it.each([
-      {
-        name: 'native provider fields and a prompt alias',
-        // Within one scope the native field wins over the alias.
-        providerConfig: { effort: 'high', output_config: { effort: 'medium', format: cityFormat } },
-        promptConfig: { effort: 'low' },
-      },
-      {
-        name: 'a provider alias and native prompt fields',
-        providerConfig: { output_format: cityFormat, effort: 'high' },
-        promptConfig: { output_config: { effort: 'low' } },
-      },
-    ])('forwards output_config from $name', async ({ providerConfig, promptConfig }) => {
-      const { request, response } = callClaude('claude-sonnet-4-6', providerConfig, promptConfig);
-      await response;
-      expect(request.mock.calls[0][0].data.output_config).toEqual({
-        format: cityFormat,
-        effort: 'low',
-      });
-    });
-
-    it.each([
-      {
-        name: 'OpenAI provider tools',
-        providerConfig: { tools: [weatherFunction], tool_choice: 'required' },
-        promptConfig: undefined,
-        expected: { tools: [weatherTool], tool_choice: { type: 'any' } },
-      },
-      {
-        name: 'Claude prompt tools',
-        providerConfig: { tools: [weatherFunction], tool_choice: 'required' },
-        promptConfig: {
-          tools: [{ name: 'lookup', input_schema: { type: 'object' } }],
-          tool_choice: { type: 'tool', name: 'lookup' },
-        },
-        expected: {
-          tools: [{ name: 'lookup', input_schema: { type: 'object' } }],
-          tool_choice: { type: 'tool', name: 'lookup' },
-        },
-      },
-    ])('forwards $name and tool choice', async ({ providerConfig, promptConfig, expected }) => {
-      const { request, response } = callClaude('claude-sonnet-4-6', providerConfig, promptConfig);
-      await response;
-      expect(request.mock.calls[0][0].data).toMatchObject(expected);
-    });
-
-    it.each([
-      {
-        name: 'manual thinking',
-        model: 'claude-sonnet-4-5',
-        config: { max_tokens: 4096, thinking: { type: 'enabled', budget_tokens: 1024 } },
-        warning: 'incompatible with extended thinking',
-      },
-      {
-        name: 'a model that rejects it',
-        model: 'claude-opus-5-5',
-        config: {},
-        warning: 'not supported',
-      },
-    ])('omits a forced tool choice with $name', async ({ model, config, warning }) => {
-      using warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-      const { request, response } = callClaude(model, {
-        ...config,
-        tools: [weatherFunction],
-        tool_choice: 'required',
-      });
-      await response;
-      const body = request.mock.calls[0][0].data;
+      expect(result.output).toBe('Response from Claude');
+      const body = await sentBody();
+      expect(body.thinking).toEqual(thinking);
       expect(body.tools).toEqual([weatherTool]);
       expect(body).not.toHaveProperty('tool_choice');
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining(warning));
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('incompatible with extended thinking'),
+      );
+    });
+
+    it('keeps tool declarations and warns about forced tool use on Opus 5.5', async () => {
+      using warn = vi.spyOn(logger, 'warn');
+      const call = vertex(forcedTool, 'claude-opus-5-5');
+      await call();
+      const body = await sentBody();
+      expect(body.tools).toEqual([weatherTool]);
+      expect(body).not.toHaveProperty('tool_choice');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('not supported'));
     });
   });
 

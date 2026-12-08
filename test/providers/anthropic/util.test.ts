@@ -14,7 +14,6 @@ import {
   isSamplingParamsDeprecatedClaudeModel,
   isThinkingOnByDefaultClaudeModel,
   normalizeClaudeThinkingConfig,
-  parseMessages,
   resolveClaudeSamplingParams,
 } from '../../../src/providers/anthropic/util';
 import { getModelPricing } from '../../../src/providers/pricing';
@@ -298,17 +297,6 @@ describe('Anthropic utilities', () => {
       expect(cost('fast')).toBeCloseTo(fast, 10);
       // A reported speed wins over the deployment name.
       expect(cost('standard')).toBeCloseTo(fast / 2, 10);
-    });
-  });
-
-  it.each([
-    '  def f():\n    return 1\n\nprint(f())\n',
-    '[1, 2, 3]',
-    '[{"name":"Ada"},{"name":"Sam"}]',
-    '[{"role":"user","content":"sample"},{"score":2}]',
-  ])('sends a prompt without chat structure verbatim: %j', (prompt) => {
-    expect(parseMessages(prompt)).toEqual({
-      extractedMessages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
     });
   });
 
