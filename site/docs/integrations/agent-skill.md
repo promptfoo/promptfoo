@@ -76,15 +76,15 @@ Both marketplaces install the same bundle at `plugins/promptfoo`, exposed by
 `.claude-plugin/marketplace.json` for Claude Code and
 `.agents/plugins/marketplace.json` for Codex:
 
-| Skill                                 | Use it for                                                                                      |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `promptfoo-enterprise-setup`          | Connect Codex to an existing Promptfoo Enterprise deployment using OAuth and MCP                |
-| `promptfoo-enterprise-targets`        | Create, find, inspect, and update saved Enterprise team targets through Enterprise MCP          |
-| `promptfoo-enterprise-scan-templates` | Design reusable Cloud scan templates from the target’s purpose, source, and available test data |
-| `promptfoo-evals`                     | Non-redteam eval suites, assertions, test cases, and result inspection                          |
-| `promptfoo-provider-setup`            | HTTP targets plus JavaScript or Python `file://` providers and wrappers                         |
-| `promptfoo-redteam-setup`             | Focused redteam configs from live endpoints, OpenAPI specs, or static code                      |
-| `promptfoo-redteam-run`               | Running generated scans, triaging failures, and filtered reruns                                 |
+| Skill                                | Use it for                                                                                      |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `promptfoo-enterprise-setup`         | Connect Codex to an existing Promptfoo Enterprise deployment using OAuth and MCP                |
+| `promptfoo-enterprise-target`        | Create, find, inspect, and update saved Enterprise team targets through Enterprise MCP          |
+| `promptfoo-enterprise-scan-template` | Design reusable Cloud scan templates from the target’s purpose, source, and available test data |
+| `promptfoo-evals`                    | Non-redteam eval suites, assertions, test cases, and result inspection                          |
+| `promptfoo-provider-setup`           | HTTP targets plus JavaScript or Python `file://` providers and wrappers                         |
+| `promptfoo-redteam-setup`            | Focused redteam configs from live endpoints, OpenAPI specs, or static code                      |
+| `promptfoo-redteam-run`              | Running generated scans, triaging failures, and filtered reruns                                 |
 
 There is intentionally no meta selector skill. The agent routes from each skill's
 description and default prompt.
@@ -99,12 +99,17 @@ To reuse the bundle in another workspace, copy `plugins/promptfoo` together with
 its marketplace entry — `.claude-plugin/marketplace.json` for Claude Code or
 `.agents/plugins/marketplace.json` for Codex.
 
-For red teaming, `promptfoo-provider-setup` connects the system under test,
-`promptfoo-redteam-setup` turns live endpoints, OpenAPI specs, or static code
-into a scan plan, and `promptfoo-redteam-run` executes and triages the
-generated probes.
+For red teaming, `promptfoo-redteam-setup` checks whether the client has a
+`promptfoo-enterprise` MCP server configured. If so, it uses the Enterprise
+target and scan template skills. If the server is missing, it defaults to
+local YAML with `promptfoo-provider-setup`. If sign-in or tools are missing,
+it reports the blocked step. You can explicitly request local YAML, including
+a scan that references a saved Cloud target. Both paths check the matching
+repository or docs, even when a saved target already describes the application.
+Local setup combines the connection, purpose, plugins and strategies in one
+`promptfooconfig.yaml`. Setup does not run the scan.
 
-Ask `promptfoo-enterprise-targets` to create a shared Cloud target from the
+Ask `promptfoo-enterprise-target` to create a shared Cloud target from the
 current project, a specific repository or service, API docs, or an OpenAPI
 operation. It uses the evidence it finds to configure the connection and fill
 in the application description. Supply the deployed base URL if the code only
@@ -115,7 +120,7 @@ The skill compares active prompts with code and documentation to fill in Access 
 For rules like customer account isolation, it may ask for a synthetic username or record ID
 to save on the shared target. You can skip this question and keep the rule without an example.
 
-Ask `promptfoo-enterprise-scan-templates` to draft a reusable Cloud scan for a saved target.
+Ask `promptfoo-enterprise-scan-template` to draft a reusable Cloud scan for a saved target.
 It starts with Foundation, RAG, or OWASP Agentic AI Top 10 and keeps tests that can check
 a specific boundary. If the connected server only exposes target tools, the skill can
 prepare a YAML draft for **New Scan Template → Upload YAML**. Uploading creates the template.
