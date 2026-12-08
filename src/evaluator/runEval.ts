@@ -734,7 +734,13 @@ async function callActiveProvider({
   });
   let completedResponse: ProviderResponse | undefined;
   const completedTargets: { prompt: string; response: ProviderResponse }[] = [];
-  const onTargetResponse = createTargetResponseRecorder(completedTargets);
+  const recordTargetResponse = createTargetResponseRecorder(completedTargets);
+  let collectingTargets = true;
+  const onTargetResponse: typeof recordTargetResponse = (...args) => {
+    if (collectingTargets) {
+      recordTargetResponse(...args);
+    }
+  };
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
     // A previous response belongs only to backoff until the next attempt starts.
     completedResponse = undefined;
@@ -835,6 +841,10 @@ async function callActiveProvider({
     } else {
       throw error;
     }
+  } finally {
+    // A provider may finish draining after its scheduled wait has ended. Its
+    // late notifications must not change snapshots already used for this row.
+    collectingTargets = false;
   }
 
   logger.debug(`Provider response properties: ${Object.keys(response).join(', ')}`);

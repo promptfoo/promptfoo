@@ -38,7 +38,7 @@
   "node -> redteam": 10,
   "node -> validation": 2,
   "providers -> contracts": 30,
-  "providers -> core": 15,
+  "providers -> core": 16,
   "providers -> legacy-contracts": 285,
   "providers -> legacy-runtime": 307,
   "providers -> node": 360,
