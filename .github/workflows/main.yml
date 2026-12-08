@@ -130,7 +130,7 @@ jobs:
 
       - &use-npm-11
         name: Use npm 11
-        run: npm install -g npm@11.11.0 --registry=https://registry.npmjs.org/
+        run: npm install -g npm@11.12.0 --registry=https://registry.npmjs.org/
 
       - name: Install Dependencies${{ matrix.node == '26.x' && ' (Node 26)' || '' }}
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
