@@ -56,7 +56,8 @@ copy credentials or private responses into configs or reports.
   the answer. HTTP accepts every status by default: normally set `validateStatus`
   to accept only 2xx, then reject error envelopes and throw when a required field
   is missing or has the wrong type.
-  For guardrails, also admit documented block statuses and return a non-empty
+  For guardrails, use 2xx policy decisions when available. A 403 can stop
+  the eval even if the transform recognizes a block. Return a non-empty
   `output` plus top-level `guardrails.flagged`; throw on unknown decisions or
   actual failures. See the HTTP error and guardrail patterns in the reference.
   Use `text` for plain-text responses. The OpenAPI helper drafts strict 2xx

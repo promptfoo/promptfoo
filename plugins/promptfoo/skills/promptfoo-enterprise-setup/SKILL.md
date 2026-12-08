@@ -85,7 +85,11 @@ connect to. Require HTTPS except for an explicitly intended local development
 server. Keep credentials out of chat, logs, and committed files; never request
 a password, client secret, authorization code, or access/refresh token.
 
-Before any config edit or login, compare the port inside `callback_url`
+Before any config edit or login, check that the registered callback uses
+`http://127.0.0.1`. Codex listens on IPv4, so a redirect to `[::1]` can fail.
+For an incompatible host, ask for the exact registered IPv4 callback and
+leave the config unchanged. Never substitute a host yourself.
+Compare the port inside `callback_url`
 with the separate `callback_port` setting. Both must be present and equal.
 If either is missing or they differ, leave the config unchanged and ask
 for the registered callback settings. Never infer or repair them.
@@ -97,12 +101,17 @@ the normal user config at `~/.codex/config.toml` unless the environment selects
 a different config location. Read only relevant MCP settings; do not print the
 whole config or credential store.
 
+First compare any existing `mcp_servers.promptfoo-enterprise.url` with the
+supplied MCP URL. If they point to different deployments, leave the config
+unchanged and ask which deployment to keep before editing or signing in.
+A request to connect to a new deployment alone does not authorize replacing
+an existing connection.
+
 Create the config file if absent. Merge the supplied settings into
 `mcp_servers.promptfoo-enterprise` and its `oauth` table; update the existing
 entry rather than adding a duplicate. Preserve unrelated configuration and
-leave any separate `promptfoo` MCP server unchanged. If an existing Enterprise
-entry points to a different deployment, ask which connection to keep before
-replacing it. Report incompatible authentication fields instead of combining
+leave any separate `promptfoo` MCP server unchanged. Report incompatible
+authentication fields instead of combining
 an old bearer token with the new OAuth configuration.
 
 Keep the supplied client ID, callback URL, and callback port exact. Validate

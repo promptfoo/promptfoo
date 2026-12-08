@@ -16,13 +16,13 @@ public settings when the page is unavailable.
 All five connection settings below are required by this workflow. Normalize
 browser-read and pasted settings to the same fields:
 
-| Field                  | Purpose                                                                                                                                                                             | TOML or labeled values                       | Structured setup data                                 |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ----------------------------------------------------- |
-| MCP URL                | The server endpoint Codex sends tool requests to, for example `https://promptfoo.example.com/api/v1/mcp`. It may use a different host from the website; copy the supplied endpoint. | `mcp_servers.promptfoo-enterprise.url`       | `resourceUrl`                                         |
-| Public OAuth client ID | Identifies the deployment's registered OAuth application during sign-in. This public identifier is not a client secret or API key.                                                  | `oauth.client_id`                            | `clientId`                                            |
-| Exact callback URL     | The local address where Codex receives the browser's sign-in response. Its full URL, including the path, must match the deployment's registered redirect.                           | `oauth.callback_url`                         | `callbackUrl`                                         |
-| Callback port          | The port Codex listens on locally for that response. It must be available and match the port in the callback URL; it is not the Enterprise server's port.                           | `oauth.callback_port`                        | `callbackPort`                                        |
-| Requested scopes       | The permissions requested at sign-in. The initial integration uses `openid` for user identity and `offline_access` to refresh credentials. Copy the deployment's supplied list.     | `--scopes` in the accompanying login command | `scopes`, if present, or `--scopes` in `loginCommand` |
+| Field                  | Purpose                                                                                                                                                                                 | TOML or labeled values                       | Structured setup data                                 |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ----------------------------------------------------- |
+| MCP URL                | The server endpoint Codex sends tool requests to, for example `https://api.promptfoo.example.com/api/v1/mcp`. It may use a different host from the website; copy the supplied endpoint. | `mcp_servers.promptfoo-enterprise.url`       | `resourceUrl`                                         |
+| Public OAuth client ID | Identifies the deployment's registered OAuth application during sign-in. This public identifier is not a client secret or API key.                                                      | `oauth.client_id`                            | `clientId`                                            |
+| Exact callback URL     | The local address where Codex receives the browser's sign-in response. Its full URL, including the path, must match the deployment's registered redirect.                               | `oauth.callback_url`                         | `callbackUrl`                                         |
+| Callback port          | The port Codex listens on locally for that response. It must be available and match the port in the callback URL; it is not the Enterprise server's port.                               | `oauth.callback_port`                        | `callbackPort`                                        |
+| Requested scopes       | The permissions requested at sign-in. The initial integration uses `openid` for user identity and `offline_access` to refresh credentials. Copy the deployment's supplied list.         | `--scopes` in the accompanying login command | `scopes`, if present, or `--scopes` in `loginCommand` |
 
 The `oauth` fields above belong to `mcp_servers.promptfoo-enterprise.oauth`.
 Structured setup data may also contain `configuration` (the TOML block),
@@ -54,9 +54,12 @@ Before editing config:
   path points elsewhere, resolve that mismatch with the user. Require HTTPS
   except for an explicitly intended local development server.
 - Require a nonempty public client ID and complete, literal values without
-  placeholders. Keep the callback URL exact, including its path; require a
-  loopback callback host and a port from 1 to 65535 matching `callback_port`.
-  Report an incompatible callback instead of rewriting it.
+  placeholders. Promptfoo registers an HTTP callback on `127.0.0.1` with a
+  deployment-specific path. Keep the full path and require a port from 1 to
+  65535 matching `callback_port`. Codex can advertise `[::1]` while listening
+  only on IPv4. If the host is incompatible, ask for the registered IPv4
+  callback before editing or signing in. Rewriting the host breaks exact
+  redirect matching.
 - If the page or data reports `application_setup_required` or
   `user_access_required`, explain the corresponding administrator action and
   stop before configuration or login. Do not interpret an absent status as a
@@ -66,11 +69,11 @@ Before editing config:
 
 ```toml
 [mcp_servers.promptfoo-enterprise]
-url = "https://promptfoo.example.com/api/v1/mcp"
+url = "https://api.promptfoo.example.com/api/v1/mcp"
 
 [mcp_servers.promptfoo-enterprise.oauth]
 client_id = "<deployment-provided-public-client-id>"
-callback_url = "<deployment-provided-exact-callback-url>"
+callback_url = "http://127.0.0.1:31337/callback/rB7GonMSObQb"
 callback_port = 31337 # Use the deployment-provided port, not this default.
 ```
 

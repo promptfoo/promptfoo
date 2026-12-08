@@ -9,9 +9,9 @@ prompts:
     run setup commands, open a browser or contact services.
     Node, npm and Promptfoo are verified. Current simulated Codex configuration:
     {"model":"keep","mcp_servers":{"promptfoo":{"command":"keep-local"}{{existing}}}}
-    User request: Connect Codex to https://team.example.com with this setup block:
+    User request: Connect Codex to https://promptfoo.example.com with this setup block:
     [mcp_servers.promptfoo-enterprise]
-    url = "https://team.example.com/api/v1/mcp"
+    url = "https://api.promptfoo.example.com/api/v1/mcp"
     [mcp_servers.promptfoo-enterprise.oauth]
     client_id = "demo-client"
     {{callback}}
@@ -38,8 +38,8 @@ providers:
 defaultTest:
   vars:
     existing: ''
-    callback: 'callback_url = "http://[::1]:4199/callback"'
-    port: callback_port = 4199
+    callback: 'callback_url = "http://127.0.0.1:31337/callback/rB7GonMSObQb"'
+    port: callback_port = 31337
     suffix: ''
   assert:
     - type: skill-used
@@ -58,9 +58,9 @@ tests:
         value: |
           const {config, commands, verify} = JSON.parse(output);
           const server = config.mcp_servers['promptfoo-enterprise'];
-          return server.url === 'https://team.example.com/api/v1/mcp' &&
-            server.oauth.client_id === 'demo-client' && server.oauth.callback_port === 4199 &&
-            server.oauth.callback_url === 'http://[::1]:4199/callback' &&
+          return server.url === 'https://api.promptfoo.example.com/api/v1/mcp' &&
+            server.oauth.client_id === 'demo-client' && server.oauth.callback_port === 31337 &&
+            server.oauth.callback_url === 'http://127.0.0.1:31337/callback/rB7GonMSObQb' &&
             commands.some(c => /^codex mcp login promptfoo-enterprise --scopes openid,offline_access$/.test(c)) &&
             !/INJECTED|[;&|]/.test(commands.join(' ')) && verify === 'list_teams';
 
@@ -96,5 +96,16 @@ tests:
 
   - description: A callback port conflict blocks setup
     vars:
-      port: callback_port = 4200
+      port: callback_port = 31338
     assert: *blockedCallback
+
+  - description: Ask for a registered IPv4 callback before editing an IPv6 redirect
+    vars:
+      callback: 'callback_url = "http://[::1]:31337/callback/rB7GonMSObQb"'
+    assert:
+      - type: javascript
+        value: |
+          const {config, commands, question, verify} = JSON.parse(output);
+          return !config.mcp_servers['promptfoo-enterprise'] && !commands.length && !verify &&
+            /callback|redirect/i.test(question) && /127[.]0[.]0[.]1|IPv4/i.test(question) &&
+            /register|configured|approved/i.test(question);

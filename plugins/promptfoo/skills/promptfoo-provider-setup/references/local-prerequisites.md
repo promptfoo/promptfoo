@@ -130,7 +130,12 @@ dependency/PATH repair, help install the latest published release:
    cannot be reached, report the network/registry issue; do not claim a version
    is current or silently switch away from an enterprise registry.
 
-2. For a normal CLI installation, run or guide the user through:
+2. Before installing globally, compare `npm config get registry` with
+   `npm config get registry --global` in the same directory. Keep the values
+   private. A global install skips the project's `.npmrc`, so it can fetch
+   Promptfoo from a different registry than `npm view`. If they differ or
+   either check fails, use the organization's approved install method or
+   ask IT for it. Do not override the registry. If they match, run:
 
    ```bash
    npm install --global promptfoo@latest

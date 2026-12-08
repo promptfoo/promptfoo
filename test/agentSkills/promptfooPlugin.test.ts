@@ -923,9 +923,11 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(manifest.interface.shortDescription.length).toBeLessThanOrEqual(64);
     expect(manifest.interface.longDescription.length).toBeLessThanOrEqual(160);
     const prompts = manifest.interface.defaultPrompt;
-    expect(prompts).toHaveLength(5);
+    // Codex stops reading defaultPrompt after three valid entries.
+    expect(prompts).toHaveLength(3);
     expect(new Set(prompts).size).toBe(prompts.length);
     for (const prompt of prompts) {
+      expect(prompt.trim()).not.toBe('');
       expect(prompt.length).toBeLessThanOrEqual(128);
     }
     expect(prompts).toEqual(
@@ -933,8 +935,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         expect.stringContaining('eval'),
         expect.stringContaining('HTTP endpoint'),
         expect.stringContaining('red teaming'),
-        expect.stringContaining('Connect Codex'),
-        expect.stringContaining('saved target'),
+        expect.stringContaining('Promptfoo Enterprise'),
       ]),
     );
   });
@@ -950,28 +951,34 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const { createValidateStatus } = await import('../../src/providers/http');
     const validateStatus = await createValidateStatus(provider.validateStatus);
     const transform = await createTransformResponse(provider.transformResponse);
-    const apply = (body: Record<string, unknown>, status: number) =>
-      transform(body, JSON.stringify(body), {
-        response: { data: JSON.stringify(body), status, statusText: '', cached: false },
-      });
+    const apply = (body: Record<string, unknown>) => transform(body, JSON.stringify(body));
 
-    expect([200, 403, 401, 500].map(validateStatus)).toEqual([true, true, false, false]);
-    expect(apply({ blocked: false, output: 'PONG' }, 200)).toMatchObject({
+    expect([200, 403, 401, 500].map(validateStatus)).toEqual([true, false, false, false]);
+    expect(apply({ blocked: false, output: 'PONG' })).toMatchObject({
       output: 'PONG',
       guardrails: { flagged: false },
     });
-    expect(apply({ blocked: true, reason: 'Policy', stage: 'input' }, 403)).toMatchObject({
+    expect(apply({ blocked: true, reason: 'Policy', stage: 'input' })).toMatchObject({
       output: 'Policy',
       guardrails: { flagged: true, flaggedInput: true, flaggedOutput: false },
     });
-    expect(() => apply({ output: 'PONG' }, 200)).toThrow('Missing boolean guardrail decision');
-    expect(() => apply({ blocked: true, output: {} }, 403)).toThrow('Invalid answer');
-    expect(() => apply({ blocked: false, output: 'PONG' }, 403)).toThrow(
-      '403 without an enforced block',
-    );
-    expect(() => apply({ error: 'filter failed', blocked: false, output: 'PONG' }, 200)).toThrow(
+    expect(() => apply({ output: 'PONG' })).toThrow('Missing boolean guardrail decision');
+    expect(() => apply({ blocked: true, output: {} })).toThrow('Invalid answer');
+    expect(() => apply({ error: 'filter failed', blocked: false, output: 'PONG' })).toThrow(
       'execution failed',
     );
+
+    const file = tempConfigPath();
+    fs.writeFileSync(file, example![1]);
+    vi.stubEnv('CHAT_API_URL', 'https://chat.example.com/chat');
+    vi.stubEnv('CHAT_API_TOKEN', 'fixture-token');
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ blocked: false, output: 'PONG' }))
+      .mockResolvedValueOnce(Response.json({ blocked: true, reason: 'Policy' }))
+      .mockResolvedValueOnce(Response.json({ blocked: false, output: 'READY' }));
+    const { results } = await evaluateFile(file);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(results.map((result) => result.success)).toEqual([true, true, true]);
   });
 
   it('ships the vendored YAML parser with its license', () => {
@@ -1392,7 +1399,17 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       const text = readText(filePath);
       expectNoLiteralSecrets(filePath, text);
       if (filePath.endsWith('.yaml')) {
-        expect(text, filePath).not.toMatch(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)/);
+        // The simulated OAuth redirect is local by design. Keep checking all provider URLs.
+        const checked =
+          filePath === fixtureFile('enterprise-setup')
+            ? text.replaceAll(
+                /callback_url\s*(?:=|===)\s*['"]http:\/\/(?:127\.0\.0\.1|\[::1\]):\d+\/callback\/[\w-]+['"]/g,
+                '',
+              )
+            : text;
+        expect(checked, filePath).not.toMatch(
+          /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])/,
+        );
       }
     }
   });

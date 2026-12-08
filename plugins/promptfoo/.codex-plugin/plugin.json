@@ -1,6 +1,6 @@
 {
   "name": "promptfoo",
-  "version": "0.10.8",
+  "version": "0.10.9",
   "description": "Agent skills for connecting to Promptfoo Enterprise, configuring targets and scan templates, writing evals, and running red team workflows.",
   "author": {
     "name": "Promptfoo",
@@ -23,11 +23,9 @@
     "privacyPolicyURL": "https://www.promptfoo.dev/privacy/",
     "termsOfServiceURL": "https://www.promptfoo.dev/terms-of-service/",
     "defaultPrompt": [
-      "Write a Promptfoo eval for this behavior.",
-      "Use Promptfoo to connect my HTTP endpoint to an eval.",
+      "Write a Promptfoo eval for my HTTP endpoint.",
       "Set up or run Promptfoo red teaming for this API.",
-      "Connect Codex to my Promptfoo Enterprise deployment.",
-      "Create a saved target in my Promptfoo Enterprise team."
+      "Connect Codex to Promptfoo Enterprise and save this app as a target."
     ],
     "brandColor": "#FE2C06",
     "composerIcon": "./assets/promptfoo-panda.svg",
