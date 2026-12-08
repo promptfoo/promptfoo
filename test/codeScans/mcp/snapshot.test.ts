@@ -1,179 +1,157 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { MAX_BLOB_SIZE_BYTES } from '../../../src/codeScan/constants/filtering';
 import * as gitCommand from '../../../src/codeScan/git/command';
 import { createFilesystemSnapshot } from '../../../src/codeScan/mcp/snapshot';
-import { mockProcessEnv } from '../../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
-describe('hosted filesystem snapshot', () => {
-  let repository: string;
-  let snapshot: Awaited<ReturnType<typeof createFilesystemSnapshot>> | undefined;
+let repository: string;
+let compare: string;
+const source = 'src/some code.ts';
+const privateError = {
+  name: 'FilesystemMcpError',
+  message: 'Unable to prepare a private full-scan snapshot. Use --diffs-only to scan the diff.',
+};
 
-  function git(args: string[], input?: string): string {
-    return execFileSync(
-      'git',
-      [
-        '-c',
-        'user.name=Snapshot test',
-        '-c',
-        'user.email=test@example.com',
-        '-c',
-        'commit.gpgSign=false',
-        ...args,
-      ],
-      { cwd: repository, input, encoding: 'utf8' },
-    ).trim();
+beforeAll(() => {
+  repository = createTempDir();
+  const author = ['-c', 'user.name=Snapshot', '-c', 'user.email=test@example.com'];
+  const git = (...args: string[]) =>
+    execFileSync('git', [...author, '-c', 'commit.gpgSign=false', ...args], {
+      cwd: repository,
+      encoding: 'utf8',
+    }).trim();
+  function write(name: string, contents: string | Buffer) {
+    const file = path.join(repository, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, contents);
   }
 
-  async function write(relativePath: string, contents: string | Buffer) {
-    const file = path.join(repository, relativePath);
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, contents);
+  git('init', '--quiet', '--template=');
+  write(source, 'export const value = 1;');
+  write('src/notes.custom', 'first line\nsecond line\n');
+  write('src/tokenizer.ts', 'export function pick(key: string) { return key || "key-short"; }');
+  write('app/lib/feature.ts', 'API_KEY=process.env.SERVICE_KEY');
+  for (const name of [
+    'dist/generated.js',
+    '.github/dist/generated.js',
+    'config/clientCredentials.json',
+    'config/.env.production',
+    'config/private.pem',
+    'config/secrets.json',
+    'credentials/nested/normal.ts',
+  ]) {
+    write(name, 'ordinary text');
   }
+  // Hide a NUL between the diff classifier's samples.
+  const binary = Buffer.alloc(512, 'a');
+  binary[100] = 0;
+  write('src/opaque.ts', binary);
+  write('src/large.ts', Buffer.alloc(MAX_BLOB_SIZE_BYTES + 1, 'a'));
+  write('src/service-config.json', '{"password":"example-only-test-value"}');
+  write('settings.txt', 'API_KEY=test-value-for-fixture\n');
+  write('src/otherwise-normal.ts', '-----BEGIN PRIVATE KEY-----');
+  write('src/headers.ts', 'Bearer ' + 'x'.repeat(12));
+  write('src/sample.ts', 'sk-' + 'x'.repeat(20));
+  // Reuse a private blob across batches, with public files on both sides.
+  for (let i = 0; i < 16; i++) {
+    write(`src/request-${i}.txt`, 'Basic ' + 'x'.repeat(12));
+  }
+  git('add', '--force', '.');
+  git('commit', '-qm', 'base');
+  const commit = git('rev-parse', 'HEAD');
+  write('shortcut.ts', 'local-only.ts');
+  const link = git('hash-object', '-w', 'shortcut.ts');
+  git('update-index', '--add', '--cacheinfo', `120000,${link},shortcut.ts`);
+  git('update-index', '--add', '--cacheinfo', `160000,${commit},dependency`);
+  git('commit', '-qm', 'special entries');
+  compare = git('rev-parse', 'HEAD');
 
-  beforeEach(async () => {
-    repository = await mkdtemp(path.join(tmpdir(), 'promptfoo-snapshot-test-'));
-    git(['init', '--quiet', '--template=']);
-  });
+  write(source, 'later commit');
+  git('commit', '-qm', 'later revision', '--', source);
+  write(source, 'staged modification');
+  git('add', source);
+  write(source, 'local modification');
+  write('src/untracked.ts', 'local fixture');
+  write('local-only.ts', 'local fixture');
+  write('shortcut.ts', 'readable worktree fixture');
+  write('dependency/nested.ts', 'submodule fixture');
+});
 
-  afterEach(async () => {
-    await snapshot?.dispose();
-    snapshot = undefined;
-    await rm(repository, { recursive: true, force: true });
-  });
+afterEach(() => vi.restoreAllMocks());
+afterAll(() => removeTempDir(repository));
 
-  it('serves eligible Git blobs without exposing private or local files', async () => {
-    await write('src/some code.ts', 'export const value = 1;');
-    // Keep the NUL outside the beginning, middle, and end samples used for diff classification.
-    const binary = Buffer.alloc(512, 'a');
-    binary[100] = 0;
-    await write('src/opaque.ts', binary);
-    await write('src/notes.custom', 'first line\nsecond line\n');
-    await write('src/large.ts', Buffer.alloc(MAX_BLOB_SIZE_BYTES + 1, 'a'));
-    await write('dist/generated.js', 'generated fixture');
-    await write('.github/dist/generated.js', 'generated fixture');
-    await write('config/clientCredentials.json', 'private fixture');
-    await write('config/.env.production', 'fixture only');
-    await write('config/private.pem', 'fixture only');
-    await write('config/secrets.json', '{}');
-    await write(
-      'src/otherwise-normal.ts',
-      '-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----',
-    );
-    git(['add', '--force', '.']);
-    git(['commit', '--quiet', '-m', 'fixture']);
-    const compare = git(['rev-parse', 'HEAD']);
-
-    await write('src/some code.ts', 'later commit');
-    git(['commit', '--quiet', '-am', 'later revision']);
-    await write('src/some code.ts', 'staged modification');
-    git(['add', 'src/some code.ts']);
-    await write('src/some code.ts', 'local modification');
-    await write('src/untracked.ts', 'local fixture');
-
-    snapshot = await createFilesystemSnapshot(repository, compare);
-    expect(await readdir(snapshot.rootDir)).toEqual(['src']);
+it('serves only public regular files from the requested commit, leaving the checkout intact', async () => {
+  const snapshot = await createFilesystemSnapshot(repository, compare);
+  try {
+    expect(snapshot.commit).toBe(compare);
+    expect((await readdir(snapshot.rootDir)).sort()).toEqual(['app', 'src']);
     expect((await readdir(path.join(snapshot.rootDir, 'src'))).sort()).toEqual([
       'notes.custom',
       'some code.ts',
+      'tokenizer.ts',
     ]);
-    expect(await readFile(path.join(snapshot.rootDir, 'src', 'notes.custom'), 'utf8')).toBe(
-      'first line\nsecond line\n',
-    );
-    expect(await readFile(path.join(snapshot.rootDir, 'src', 'some code.ts'), 'utf8')).toBe(
-      'export const value = 1;',
-    );
+    const read = (name: string) => readFile(path.join(snapshot.rootDir, name), 'utf8');
+    expect(await read(source)).toBe('export const value = 1;');
+    expect(await read('src/notes.custom')).toBe('first line\nsecond line\n');
+  } finally {
     await snapshot.dispose();
-    await expect(readdir(snapshot.rootDir)).rejects.toMatchObject({ code: 'ENOENT' });
-    snapshot = undefined;
-    expect(await readFile(path.join(repository, 'src', 'some code.ts'), 'utf8')).toBe(
-      'local modification',
-    );
-  });
+  }
+  await expect(readdir(snapshot.rootDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(path.join(repository, source), 'utf8')).toBe('local modification');
+});
 
-  it('keeps tokenizer source and omits configuration containing literal credentials', async () => {
-    await write('src/tokenizer.ts', 'export function pick(key: string) { return key; }');
-    await write('src/service-config.json', '{"password":"example-only-test-value"}');
-    await write('settings.txt', 'API_KEY=test-value-for-fixture\n');
-    git(['add', '.']);
-    git(['commit', '--quiet', '-m', 'configuration fixture']);
+it('scopes nested snapshots to their subtree while preserving repository-relative paths', async () => {
+  const snapshot = await createFilesystemSnapshot(path.join(repository, 'app'));
+  onTestFinished(snapshot.dispose);
+  expect(await readdir(snapshot.rootDir)).toEqual(['app']);
+  expect(await readFile(path.join(snapshot.rootDir, 'app/lib/feature.ts'), 'utf8')).toBe(
+    'API_KEY=process.env.SERVICE_KEY',
+  );
+});
 
-    snapshot = await createFilesystemSnapshot(repository);
-    expect(await readdir(snapshot.rootDir)).toEqual(['src']);
-    expect(await readdir(path.join(snapshot.rootDir, 'src'))).toEqual(['tokenizer.ts']);
-  });
+it('excludes a nested subtree if its ancestor is private', async () => {
+  const snapshot = await createFilesystemSnapshot(path.join(repository, 'credentials/nested'));
+  onTestFinished(snapshot.dispose);
+  expect(await readdir(snapshot.rootDir)).toEqual([]);
+});
 
-  it('omits Git symlinks and submodules even when their checkout paths contain readable files', async () => {
-    await write('safe.ts', 'ordinary tracked source');
-    git(['add', 'safe.ts']);
-    git(['commit', '--quiet', '-m', 'base fixture']);
-    const commit = git(['rev-parse', 'HEAD']);
-    const link = git(['hash-object', '-w', '--stdin'], 'local-only.ts');
-    git(['update-index', '--add', '--cacheinfo', `120000,${link},shortcut.ts`]);
-    git(['update-index', '--add', '--cacheinfo', `160000,${commit},dependency`]);
-    git(['commit', '--quiet', '-m', 'record special Git entries']);
-    await write('local-only.ts', 'fixture outside the tracked set');
-    await write('shortcut.ts', 'readable worktree fixture');
-    await write('dependency/nested.ts', 'submodule fixture');
+it('refuses temporary storage inside the checkout even for a nested scan', async () => {
+  const temp = path.join(repository, 'scratch');
+  mkdirSync(temp, { recursive: true });
+  onTestFinished(mockProcessEnv({ TMPDIR: temp, TMP: temp, TEMP: temp }));
+  await expect(createFilesystemSnapshot(path.join(repository, 'app'))).rejects.toMatchObject(
+    privateError,
+  );
+  expect(await readdir(temp)).toEqual([]);
+});
 
-    snapshot = await createFilesystemSnapshot(repository);
-    expect(await readdir(snapshot.rootDir)).toEqual(['safe.ts']);
-  });
+it('rejects a missing ref privately before starting other Git processes', async () => {
+  const commands = vi.spyOn(gitCommand, 'runGit');
+  await expect(
+    createFilesystemSnapshot(repository, 'missing-private-branch'),
+  ).rejects.toMatchObject(privateError);
+  expect(commands).toHaveBeenCalledOnce();
+});
 
-  it('restricts a nested scan root to the selected subtree and keeps its relative paths', async () => {
-    await write('outside.ts', 'sibling fixture');
-    await write('app/lib/feature.ts', 'selected fixture');
-    git(['add', '.']);
-    git(['commit', '--quiet', '-m', 'nested fixture']);
-
-    snapshot = await createFilesystemSnapshot(path.join(repository, 'app'));
-    expect(await readdir(snapshot.rootDir)).toEqual(['app']);
-    expect(await readFile(path.join(snapshot.rootDir, 'app', 'lib', 'feature.ts'), 'utf8')).toBe(
-      'selected fixture',
-    );
-  });
-
-  it('applies path exclusions to ancestors of the selected directory', async () => {
-    await write('credentials/nested/normal.ts', 'private fixture');
-    git(['add', 'credentials']);
-    git(['commit', '--quiet', '-m', 'private fixture']);
-
-    snapshot = await createFilesystemSnapshot(path.join(repository, 'credentials', 'nested'));
-    expect(await readdir(snapshot.rootDir)).toEqual([]);
-  });
-
-  it('refuses a temporary directory inside the checkout even for a nested scan', async () => {
-    await write('app/feature.ts', 'committed');
-    git(['add', '.']);
-    git(['commit', '--quiet', '-m', 'fixture']);
-    const privateTemp = path.join(repository, 'scratch');
-    await mkdir(privateTemp);
-    const restore = mockProcessEnv({ TMPDIR: privateTemp, TMP: privateTemp, TEMP: privateTemp });
-    try {
-      await expect(createFilesystemSnapshot(path.join(repository, 'app'))).rejects.toThrow();
-    } finally {
-      restore();
+it.each(['wrong ID', 'short body'])('cleans up after a %s from Git', async (fault) => {
+  const temp = createTempDir();
+  onTestFinished(() => removeTempDir(temp));
+  onTestFinished(mockProcessEnv({ TMPDIR: temp, TMP: temp, TEMP: temp }));
+  const read = gitCommand.readGitBlobBatch;
+  vi.spyOn(gitCommand, 'readGitBlobBatch').mockImplementationOnce(async (...args) => {
+    const batch = await read(...args);
+    if (fault === 'short body') {
+      return batch.subarray(0, -2);
     }
-    expect(await readdir(privateTemp)).toEqual([]);
+    // Change the object ID without changing the length or the Git header syntax.
+    batch.write(batch[0] === '0'.charCodeAt(0) ? '1' : '0');
+    return batch;
   });
-
-  it('rejects a missing ref before starting other Git processes and keeps the error private', async () => {
-    const missingRef = 'missing-private-branch';
-    const commands = vi.spyOn(gitCommand, 'runGit');
-    try {
-      const error = await createFilesystemSnapshot(repository, missingRef).catch(
-        (cause: Error) => cause,
-      );
-      expect(error).toBeInstanceOf(Error);
-      expect(String(error)).not.toContain(repository);
-      expect(String(error)).not.toContain(missingRef);
-      expect(commands).toHaveBeenCalledTimes(1);
-    } finally {
-      commands.mockRestore();
-    }
-  });
+  await expect(createFilesystemSnapshot(repository, compare)).rejects.toMatchObject(privateError);
+  expect(await readdir(temp)).toEqual([]);
 });
