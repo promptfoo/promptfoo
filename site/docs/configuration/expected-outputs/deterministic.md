@@ -252,7 +252,7 @@ The assertion uses multiple indicators to detect HTML:
 - HTML comments (e.g., `<!-- comment -->`)
 - DOCTYPE declarations
 
-This assertion requires at least two HTML indicators to avoid false positives from text like "a < b" or email addresses. A common tag name such as `a` or `p` only counts as a tag when it is followed by whitespace, `/`, `>` or the end of the output, so code like `b<a` or `Map<Input, Output>` is not treated as HTML.
+This assertion requires at least two HTML indicators to avoid false positives from text like "a < b" or email addresses. A common tag name such as `a` or `p` only counts as a tag when it is followed by whitespace, `/`, `>` or the end of the output, so code like `if (b<a) { return c>d; }` or `Map<Input, Output>` is not treated as HTML.
 
 ### Is-Html
 
