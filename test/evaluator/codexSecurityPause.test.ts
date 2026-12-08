@@ -307,6 +307,7 @@ describeEvaluator('Codex Security simulated-user pause propagation', () => {
     'does not promote an auxiliary scan or zero-usage observation to a completed target (auxiliary=%s)',
     async (auxiliary) => {
       const controller = new AbortController();
+      const pauseReason = new Error('Pause scan');
       const target = createTarget('security-scan');
       const onTargetResponse = vi.fn();
       run.mockImplementationOnce(async (_repository: string, options: ScanOptions) => {
@@ -318,7 +319,7 @@ describeEvaluator('Codex Security simulated-user pause propagation', () => {
           cacheWriteInputTokens: 0,
           estimatedUsd: auxiliary ? 0.02 : 0,
         });
-        controller.abort(new Error('Pause scan'));
+        controller.abort(pauseReason);
         throw options.signal!.reason;
       });
       await expect(
@@ -326,7 +327,7 @@ describeEvaluator('Codex Security simulated-user pause propagation', () => {
           { targetProvider: auxiliary ? createTarget() : target, onTargetResponse },
           () => target.callApi('Scan', undefined, { abortSignal: controller.signal }),
         ),
-      ).rejects.toMatchObject({ name: 'AbortError', cause: controller.signal.reason });
+      ).rejects.toMatchObject({ name: 'AbortError', cause: pauseReason });
       expect(onTargetResponse).not.toHaveBeenCalled();
     },
   );
