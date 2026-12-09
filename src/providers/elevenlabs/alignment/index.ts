@@ -5,6 +5,7 @@
  */
 
 import { promises as fs } from 'fs';
+import path from 'path';
 
 import logger from '../../../logger';
 import { getElevenLabsApiKey } from '../auth';
@@ -93,20 +94,11 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
     });
 
     try {
-      // Read audio file
       const audioBuffer = await fs.readFile(audioFile);
-      const filename = audioFile.split('/').pop() || 'audio.mp3';
-
-      logger.debug('[ElevenLabs Alignment] Uploading audio for alignment', {
-        filename,
-        sizeBytes: audioBuffer.length,
-      });
-
-      // Upload and process alignment
       const response = await this.client.upload<AlignmentResponse>(
         '/forced-alignment',
         audioBuffer,
-        filename,
+        path.basename(audioFile) || 'audio.mp3',
         {
           text: transcript,
           include_character_alignments: context?.vars?.includeCharacterAlignments || false,
