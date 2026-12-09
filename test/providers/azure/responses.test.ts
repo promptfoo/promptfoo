@@ -1,1024 +1,429 @@
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { AzureCliCredential } from '@azure/identity';
+import {
+  afterEach,
+  aroundEach,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import { AzureResponsesProvider } from '../../../src/providers/azure/responses';
-import * as azureUtil from '../../../src/providers/azure/util';
-import { maybeLoadResponseFormatFromExternalFile } from '../../../src/util/file';
-import { createInputOutputUsage, createTemperatureOptions } from '../../factories/literalFixtures';
-import { mockProcessEnv } from '../../util/utils';
-import { createMockFetchResponse } from '../mockProviderResponses';
-import type { MockedFunction } from 'vitest';
+import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
+import { createDeferred, createTempDir, removeTempDir } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
+import { withCompletedCache, withoutCache } from '../openai/shared';
 
 import type { AzureChatCompletionProvider } from '../../../src/providers/azure/chat';
 import type { AzureResponsesOptions } from '../../../src/providers/azure/types';
+import type { CallApiContextParams } from '../../../src/types/index';
 
-const createCachedTokenResponse = () => ({
+const http = mockHttp('AZURE_');
+aroundEach(withoutCache);
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+function provider(
+  deployment = 'writer',
+  config: AzureResponsesOptions & { max_output_tokens?: number } = {},
+) {
+  return new AzureResponsesProvider(deployment, {
+    config: { apiHost: 'models.example', apiKey: 'key', ...config },
+  });
+}
+const answer = {
   output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '4' }] }],
   usage: {
-    input_tokens: 2_000,
+    input_tokens: 2000,
     input_tokens_details: { cached_tokens: 500 },
-    output_tokens: 1_000,
+    output_tokens: 1000,
+    total_tokens: 3000,
   },
-});
+};
+function sentBody() {
+  return http.mock.lastCall![0].json();
+}
+async function request(p: AzureResponsesProvider, context?: CallApiContextParams) {
+  http.mockResolvedValueOnce(Response.json(answer));
+  expect((await p.callApi('2+2', context)).output).toBe('4');
+  return sentBody();
+}
 
-const createOmitDefaultsConfig = () => ({
-  config: { omitDefaults: true },
-});
-
-// Mock external dependencies
-vi.mock('../../../src/cache');
-vi.mock('../../../src/util/file');
-
-const mockFetchWithCache = fetchWithCache as MockedFunction<typeof fetchWithCache>;
-const mockMaybeLoadResponseFormatFromExternalFile =
-  maybeLoadResponseFormatFromExternalFile as MockedFunction<
-    typeof maybeLoadResponseFormatFromExternalFile
-  >;
-let authHeadersValue: Record<string, string>;
-const originalOpenAiTemperature = process.env.OPENAI_TEMPERATURE;
-const originalOpenAiMaxTokens = process.env.OPENAI_MAX_TOKENS;
-const originalOpenAiMaxCompletionTokens = process.env.OPENAI_MAX_COMPLETION_TOKENS;
-
-describe('AzureResponsesProvider', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    mockProcessEnv({ OPENAI_TEMPERATURE: undefined });
-    mockProcessEnv({ OPENAI_MAX_TOKENS: undefined });
-    mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: undefined });
-
-    // Mock environment variables
-    mockProcessEnv({ AZURE_API_KEY: 'test-key' });
-    mockProcessEnv({ AZURE_API_HOST: 'test.openai.azure.com' });
-    authHeadersValue = { 'api-key': 'test-key' };
+describe('Azure Responses', () => {
+  it('should type only Azure-supported request service tiers', () => {
+    expectTypeOf<AzureResponsesOptions['service_tier']>().toEqualTypeOf<
+      'auto' | 'default' | 'flex' | 'priority' | null | undefined
+    >();
   });
 
-  afterEach(() => {
-    mockProcessEnv({ AZURE_API_KEY: undefined });
-    mockProcessEnv({ AZURE_API_HOST: undefined });
-    if (originalOpenAiTemperature === undefined) {
-      mockProcessEnv({ OPENAI_TEMPERATURE: undefined });
-    } else {
-      mockProcessEnv({ OPENAI_TEMPERATURE: originalOpenAiTemperature });
-    }
-    if (originalOpenAiMaxTokens === undefined) {
-      mockProcessEnv({ OPENAI_MAX_TOKENS: undefined });
-    } else {
-      mockProcessEnv({ OPENAI_MAX_TOKENS: originalOpenAiMaxTokens });
-    }
-    if (originalOpenAiMaxCompletionTokens === undefined) {
-      mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: undefined });
-    } else {
-      mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: originalOpenAiMaxCompletionTokens });
-    }
-    delete (AzureResponsesProvider.prototype as any).authHeaders;
-  });
-
-  describe('constructor', () => {
-    it('should create an instance with deployment name', () => {
-      const provider = new AzureResponsesProvider('gpt-4.1-test');
-      expect(provider).toBeInstanceOf(AzureResponsesProvider);
-      expect(provider.deploymentName).toBe('gpt-4.1-test');
-    });
-
-    it('should type only Azure-supported request service tiers', () => {
-      expectTypeOf<AzureResponsesOptions['service_tier']>().toEqualTypeOf<
-        'auto' | 'default' | 'flex' | 'priority' | null | undefined
-      >();
-    });
-
-    it('restricts flattened schemas to the Responses constructor', () => {
-      type ChatConfig = NonNullable<
-        NonNullable<ConstructorParameters<typeof AzureChatCompletionProvider>[1]>['config']
-      >;
-      type ResponsesConfig = NonNullable<
-        NonNullable<ConstructorParameters<typeof AzureResponsesProvider>[1]>['config']
-      >;
-      type FlattenedSchemaConfig = {
-        response_format: {
-          type: 'json_schema';
-          name: 'response_schema';
-          schema: {
-            type: 'object';
-            properties: Record<string, unknown>;
-            additionalProperties: false;
-          };
+  it('restricts flattened schemas to the Responses constructor', () => {
+    type ChatConfig = NonNullable<
+      NonNullable<ConstructorParameters<typeof AzureChatCompletionProvider>[1]>['config']
+    >;
+    type ResponsesConfig = NonNullable<
+      NonNullable<ConstructorParameters<typeof AzureResponsesProvider>[1]>['config']
+    >;
+    type FlattenedSchemaConfig = {
+      response_format: {
+        type: 'json_schema';
+        name: 'response_schema';
+        schema: {
+          type: 'object';
+          properties: Record<string, unknown>;
+          additionalProperties: false;
         };
       };
-      type FileConfig = { response_format: 'file://schema.json' };
+    };
+    type FileConfig = { response_format: 'file://schema.json' };
 
-      expectTypeOf<FlattenedSchemaConfig>().toExtend<ResponsesConfig>();
-      expectTypeOf<FlattenedSchemaConfig>().not.toExtend<ChatConfig>();
-      expectTypeOf<FileConfig>().toExtend<ResponsesConfig>();
-      expectTypeOf<FileConfig>().toExtend<ChatConfig>();
+    expectTypeOf<FlattenedSchemaConfig>().toExtend<ResponsesConfig>();
+    expectTypeOf<FlattenedSchemaConfig>().not.toExtend<ChatConfig>();
+    expectTypeOf<FileConfig>().toExtend<ResponsesConfig>();
+    expectTypeOf<FileConfig>().toExtend<ChatConfig>();
+  });
+
+  it('posts to the preview endpoint and returns the partial result on a length limit', async () => {
+    const partial = {
+      ...answer,
+      status: 'incomplete',
+      incomplete_details: { reason: 'max_output_tokens' },
+    };
+    http.mockResolvedValueOnce(Response.json(partial));
+    const result = await provider().callApi('2+2');
+    expect(result.error).toBeUndefined();
+    expect(result).toMatchObject({
+      output: '4',
+      finishReason: 'length',
+      metadata: { responseStatus: 'incomplete', incompleteReason: 'max_output_tokens' },
+      tokenUsage: { prompt: 2000, completion: 1000, total: 3000, numRequests: 1 },
+    });
+    expect(result.raw).toEqual(partial);
+    const [req] = http.mock.calls[0];
+    expect(req.url).toBe('https://models.example/openai/v1/responses?api-version=preview');
+    expect(req.method).toBe('POST');
+    expect(Object.fromEntries(req.headers)).toMatchObject({
+      'content-type': 'application/json',
+      'api-key': 'key',
+    });
+    expect(await sentBody()).toMatchObject({
+      model: 'writer',
+      input: '2+2',
+      text: { format: { type: 'text' } },
+      temperature: 0,
+      max_output_tokens: 1024,
     });
   });
 
-  describe('isReasoningModel', () => {
-    it('should identify o1 models as reasoning models', () => {
-      const provider = new AzureResponsesProvider('o1-preview');
-      expect(provider.isReasoningModel()).toBe(true);
-    });
-
-    it('should identify o3 models as reasoning models', () => {
-      const provider = new AzureResponsesProvider('o3-mini');
-      expect(provider.isReasoningModel()).toBe(true);
-    });
-
-    it('should identify gpt-5 models as reasoning models', () => {
-      const provider = new AzureResponsesProvider('gpt-5');
-      expect(provider.isReasoningModel()).toBe(true);
-    });
-
-    it('should not identify gpt-4.1 as reasoning model', () => {
-      const provider = new AzureResponsesProvider('gpt-4.1');
-      expect(provider.isReasoningModel()).toBe(false);
-    });
-
-    it('should respect isReasoningModel config override for custom deployment names', () => {
-      const provider = new AzureResponsesProvider('my-custom-deployment', {
-        config: { isReasoningModel: true },
-      });
-      expect(provider.isReasoningModel()).toBe(true);
-    });
-
-    it('should respect o1 config override for custom deployment names', () => {
-      const provider = new AzureResponsesProvider('my-custom-deployment', {
-        config: { o1: true },
-      });
-      expect(provider.isReasoningModel()).toBe(true);
-    });
-
-    it('should not identify custom deployment as reasoning model without config override', () => {
-      const provider = new AzureResponsesProvider('my-custom-deployment');
-      expect(provider.isReasoningModel()).toBe(false);
-    });
-  });
-
-  describe('supportsTemperature', () => {
-    it('should support temperature for non-reasoning models', () => {
-      const provider = new AzureResponsesProvider('gpt-4.1');
-      expect(provider.supportsTemperature()).toBe(true);
-    });
-
-    it('should not support temperature for reasoning models', () => {
-      const provider = new AzureResponsesProvider('o1-preview');
-      expect(provider.supportsTemperature()).toBe(false);
-    });
-  });
-
-  describe('getAzureResponsesBody', () => {
-    it('should create correct request body for basic prompt', async () => {
-      const provider = new AzureResponsesProvider('gpt-4.1-test');
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body).toMatchObject({
-        model: 'gpt-4.1-test',
-        input: 'Hello world',
-        text: {
-          format: {
-            type: 'text',
-          },
-        },
-      });
-    });
-
-    it('should handle external response_format file loading (fixed double-loading bug)', async () => {
-      const mockSchema = {
-        type: 'json_schema',
-        json_schema: {
-          name: 'test_schema',
-          schema: { type: 'object', properties: { test: { type: 'string' } } },
-        },
-      };
-
-      mockMaybeLoadResponseFormatFromExternalFile.mockReturnValue(mockSchema);
-
-      const provider = new AzureResponsesProvider('gpt-4.1-test', {
-        config: {
-          response_format: 'file://test-schema.json',
-        },
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(mockMaybeLoadResponseFormatFromExternalFile).toHaveBeenCalledWith(
-        'file://test-schema.json',
-        undefined,
-      );
-      expect(mockMaybeLoadResponseFormatFromExternalFile).toHaveBeenCalledTimes(1); // Should only be called once (fix for double-loading)
-      expect(body.text.format).toMatchObject({
-        type: 'json_schema',
-        name: 'test_schema',
-        schema: mockSchema.json_schema.schema,
-        strict: true,
-      });
-    });
-
-    it('should handle inline response_format', async () => {
-      // For inline schemas, maybeLoadResponseFormatFromExternalFile should return the object unchanged
-      mockMaybeLoadResponseFormatFromExternalFile.mockImplementation(function (input: any) {
-        return input;
-      });
-
-      const provider = new AzureResponsesProvider('gpt-4.1-test', {
-        config: {
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: 'inline_schema',
-              strict: true,
-              schema: {
-                type: 'object',
-                properties: { result: { type: 'string' } },
-                additionalProperties: false,
-              },
-            },
-          },
-        },
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.text.format).toMatchObject({
-        type: 'json_schema',
-        name: 'inline_schema',
-        schema: {
-          type: 'object',
-          properties: { result: { type: 'string' } },
-          additionalProperties: false,
-        },
-        strict: true,
-      });
-    });
-
-    it('should preserve explicit false for json_schema strict mode', async () => {
-      // For inline schemas, maybeLoadResponseFormatFromExternalFile should return the object unchanged
-      mockMaybeLoadResponseFormatFromExternalFile.mockImplementation(function (input: any) {
-        return input;
-      });
-
-      const provider = new AzureResponsesProvider('gpt-4.1-test', {
-        config: {
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: 'loose_schema',
-              strict: false,
-              schema: {
-                type: 'object',
-                properties: { result: { type: 'string' } },
-                additionalProperties: false,
-              },
-            },
-          },
-        },
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.text.format).toMatchObject({
-        type: 'json_schema',
-        name: 'loose_schema',
-        schema: {
-          type: 'object',
-          properties: { result: { type: 'string' } },
-          additionalProperties: false,
-        },
-        strict: false,
-      });
-    });
-
-    it('should not include temperature for reasoning models', async () => {
-      const provider = new AzureResponsesProvider('o1-preview', createTemperatureOptions());
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body).not.toHaveProperty('temperature');
-    });
-
-    it('should include temperature for non-reasoning models', async () => {
-      const provider = new AzureResponsesProvider('gpt-4.1-test', createTemperatureOptions());
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.temperature).toBe(0.7);
-    });
-
-    it.each(['gpt-chat-latest', 'gpt-chat-latest-2026-06-24'])(
-      'uses reasoning request fields for Azure Responses alias %s',
-      async (deploymentName) => {
-        const provider = new AzureResponsesProvider(deploymentName, {
-          config: {
-            max_output_tokens: 2_000,
-            reasoning_effort: 'high',
-            temperature: 0.7,
-          } as any,
-        });
-
-        const body = await provider.getAzureResponsesBody('Hello world');
-
-        expect(body).toHaveProperty('max_output_tokens', 2_000);
-        expect(body).not.toHaveProperty('reasoning.effort');
-        expect(body).not.toHaveProperty('temperature');
-      },
+  it.each([
+    ['o1-preview', {}],
+    ['o3-mini', {}],
+    ['gpt-5', {}],
+    ['writer', { isReasoningModel: true }],
+    ['writer', { o1: true }],
+  ] as const)('uses reasoning options for %s with %j', async (model, config) => {
+    const body = await request(
+      provider(model, { ...config, reasoning_effort: 'high', verbosity: 'low', temperature: 0.7 }),
     );
-
-    it('preserves summaries while omitting fixed effort from prompt passthrough', async () => {
-      const direct = new AzureResponsesProvider('gpt-chat-latest');
-      const directBody = await direct.getAzureResponsesBody('hello');
-      expect(directBody).not.toHaveProperty('reasoning.effort');
-
-      const provider = new AzureResponsesProvider('opaque-deployment', {
-        config: { modelName: 'gpt-4.1' },
-      });
-      const passthrough = { reasoning: { effort: 'high', summary: 'auto' } };
-      const body = await provider.getAzureResponsesBody('hello', {
-        vars: {},
-        prompt: {
-          raw: 'hello',
-          label: 'override',
-          config: { modelName: 'gpt-chat-latest', passthrough },
-        },
-      });
-      expect(body.model).toBe('opaque-deployment');
-      expect(body.reasoning).toEqual({ summary: 'auto' });
-      expect(body).not.toHaveProperty('temperature');
-      expect(passthrough.reasoning).toEqual({ effort: 'high', summary: 'auto' });
+    expect(body).toMatchObject({
+      model,
+      reasoning: { effort: 'high' },
+      text: { verbosity: 'low' },
     });
-
-    it('should correctly send temperature: 0 in the request body', async () => {
-      // Test that temperature: 0 is correctly sent (not filtered out by falsy check)
-      const provider = new AzureResponsesProvider('gpt-4.1-test', {
-        config: { temperature: 0 },
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      // temperature: 0 should be present in the request body
-      expect(body.temperature).toBe(0);
-      expect('temperature' in body).toBe(true);
-    });
-
-    it('should omit default temperature and max_output_tokens when omitDefaults is true', async () => {
-      const provider = new AzureResponsesProvider('gpt-4.1-test', createOmitDefaultsConfig());
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.temperature).toBeUndefined();
-      expect('temperature' in body).toBe(false);
-      expect(body.max_output_tokens).toBeUndefined();
-      expect('max_output_tokens' in body).toBe(false);
-    });
-
-    it('should use env defaults with omitDefaults when OPENAI env vars are set', async () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: '0.5' });
-      mockProcessEnv({ OPENAI_MAX_TOKENS: '2048' });
-
-      const provider = new AzureResponsesProvider('gpt-4.1-test', createOmitDefaultsConfig());
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.temperature).toBe(0.5);
-      expect('temperature' in body).toBe(true);
-      expect(body.max_output_tokens).toBe(2048);
-      expect('max_output_tokens' in body).toBe(true);
-    });
-
-    it('should prefer OPENAI_MAX_COMPLETION_TOKENS over OPENAI_MAX_TOKENS for reasoning models', async () => {
-      mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: '4096' });
-      mockProcessEnv({ OPENAI_MAX_TOKENS: '2048' });
-
-      const provider = new AzureResponsesProvider('o1-preview', createOmitDefaultsConfig());
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.max_output_tokens).toBe(4096);
-      expect('max_output_tokens' in body).toBe(true);
-    });
-
-    it('should fall back to OPENAI_MAX_TOKENS for reasoning models when OPENAI_MAX_COMPLETION_TOKENS is unset', async () => {
-      mockProcessEnv({ OPENAI_MAX_TOKENS: '2048' });
-
-      const provider = new AzureResponsesProvider('o1-preview', createOmitDefaultsConfig());
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.max_output_tokens).toBe(2048);
-      expect('max_output_tokens' in body).toBe(true);
-    });
-
-    it('should use OPENAI_MAX_TOKENS for reasoning models when omitDefaults is false and OPENAI_MAX_COMPLETION_TOKENS is unset', async () => {
-      mockProcessEnv({ OPENAI_MAX_TOKENS: '2048' });
-
-      const provider = new AzureResponsesProvider('o1-preview');
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.max_output_tokens).toBe(2048);
-      expect('max_output_tokens' in body).toBe(true);
-    });
-
-    it('should not apply a hardcoded max_output_tokens default for reasoning models when omitDefaults is false', async () => {
-      const provider = new AzureResponsesProvider('o1-preview');
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.max_output_tokens).toBeUndefined();
-      expect('max_output_tokens' in body).toBe(false);
-    });
-
-    it('should omit default max_output_tokens when omitDefaults is true for reasoning models', async () => {
-      const provider = new AzureResponsesProvider('o1-preview', createOmitDefaultsConfig());
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.max_output_tokens).toBeUndefined();
-      expect('max_output_tokens' in body).toBe(false);
-    });
-
-    it('should correctly send max_output_tokens: 0 in the request body when explicitly set', async () => {
-      // Test that max_output_tokens: 0 is correctly sent (not filtered out by falsy check)
-      // Note: While max_output_tokens: 0 is impractical, it should still be sent if explicitly configured
-      const provider = new AzureResponsesProvider('gpt-4.1-test', {
-        config: { max_output_tokens: 0 } as any,
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      // max_output_tokens: 0 should be present in the request body
-      expect(body.max_output_tokens).toBe(0);
-      expect('max_output_tokens' in body).toBe(true);
-    });
-
-    it('should include verbosity for reasoning models when configured', async () => {
-      const provider = new AzureResponsesProvider('gpt-5', {
-        config: { verbosity: 'high' },
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.text).toMatchObject({
-        format: { type: 'text' },
-        verbosity: 'high',
-      });
-    });
-
-    it('should include verbosity for custom deployment with isReasoningModel override', async () => {
-      const provider = new AzureResponsesProvider('my-custom-deployment', {
-        config: { isReasoningModel: true, verbosity: 'medium' },
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.text).toMatchObject({
-        format: { type: 'text' },
-        verbosity: 'medium',
-      });
-    });
-
-    it('should not include verbosity for non-reasoning models', async () => {
-      const provider = new AzureResponsesProvider('gpt-4.1-test', {
-        config: { verbosity: 'high' },
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.text).toMatchObject({
-        format: { type: 'text' },
-      });
-      expect(body.text.verbosity).toBeUndefined();
-    });
-
-    it('should include top-level service_tier in the request body', async () => {
-      const provider = new AzureResponsesProvider('gpt-5.6-sol', {
-        config: { service_tier: 'priority' },
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.service_tier).toBe('priority');
-    });
-
-    it('should prefer passthrough service_tier over the top-level option', async () => {
-      const provider = new AzureResponsesProvider('gpt-5.6-sol', {
-        config: {
-          service_tier: 'priority',
-          passthrough: { service_tier: 'default' },
-        },
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-
-      expect(body.service_tier).toBe('default');
-    });
-
-    it('should omit a null top-level service_tier while preserving passthrough overrides', async () => {
-      const provider = new AzureResponsesProvider('gpt-5.6-sol', {
-        config: {
-          service_tier: null,
-          passthrough: { service_tier: 'priority' },
-        },
-      });
-      const providerWithoutOverride = new AzureResponsesProvider('gpt-5.6-sol', {
-        config: { service_tier: null },
-      });
-
-      const body = await provider.getAzureResponsesBody('Hello world');
-      const bodyWithoutOverride =
-        await providerWithoutOverride.getAzureResponsesBody('Hello world');
-
-      expect(body.service_tier).toBe('priority');
-      expect(bodyWithoutOverride).not.toHaveProperty('service_tier');
-    });
+    expect(body).not.toHaveProperty('temperature');
+    expect(body).not.toHaveProperty('max_output_tokens');
   });
 
-  describe('callApi', () => {
-    beforeEach(() => {
-      // Mock the generic provider's method for getting auth headers and URL
-      AzureResponsesProvider.prototype.ensureInitialized = vi.fn().mockResolvedValue(void 0);
-      AzureResponsesProvider.prototype.getApiBaseUrl = vi
-        .fn()
-        .mockReturnValue('https://test.openai.azure.com');
-      Object.defineProperty(AzureResponsesProvider.prototype, 'authHeaders', {
-        get: vi.fn(() => authHeadersValue),
-        set: vi.fn((value: Record<string, string>) => {
-          authHeadersValue = value;
-        }),
-        configurable: true,
-      });
-    });
+  it('sends sampling options for a non-reasoning model', async () => {
+    const body = await request(
+      provider('gpt-4.1', { verbosity: 'high', reasoning_effort: 'high', temperature: 0.7 }),
+    );
+    expect(body.temperature).toBe(0.7);
+    expect(body).not.toHaveProperty('text.verbosity');
+    expect(body).not.toHaveProperty('reasoning');
+  });
 
-    it('should preserve partial output and expose its incomplete finish reason', async () => {
-      const mockResponse = {
-        id: 'resp_azure_incomplete',
-        status: 'incomplete',
-        incomplete_details: { reason: 'max_output_tokens' },
+  it('suppresses a requested effort on a fixed-reasoning snapshot', async () => {
+    const body = await request(
+      provider('gpt-chat-latest-2026-06-24', {
+        max_output_tokens: 2000,
+        reasoning_effort: 'high',
+        temperature: 0.7,
+      }),
+    );
+    expect(body.max_output_tokens).toBe(2000);
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).not.toHaveProperty('temperature');
+  });
+
+  it('applies the fixed reasoning alias per prompt while preserving its summary', async () => {
+    const passthrough = { reasoning: { effort: 'high', summary: 'auto' } };
+    const body = await request(provider('writer', { modelName: 'gpt-4.1' }), {
+      vars: {},
+      prompt: { raw: '2+2', label: 'alias', config: { modelName: 'gpt-chat-latest', passthrough } },
+    });
+    expect(body.model).toBe('writer');
+    expect(body.reasoning).toEqual({ summary: 'auto' });
+    expect(body).not.toHaveProperty('temperature');
+    expect(passthrough.reasoning.effort).toBe('high');
+  });
+
+  it('omits built-in defaults, honors environment defaults, and preserves explicit zero values', async () => {
+    const p = provider('writer', { omitDefaults: true });
+    const initial = await request(p);
+    expect(initial).not.toHaveProperty('temperature');
+    expect(initial).not.toHaveProperty('max_output_tokens');
+    vi.stubEnv('OPENAI_TEMPERATURE', '0.5');
+    vi.stubEnv('OPENAI_MAX_TOKENS', '300');
+    expect(await request(p)).toMatchObject({ temperature: 0.5, max_output_tokens: 300 });
+    expect(
+      await request(provider('writer', { temperature: 0, max_output_tokens: 0 })),
+    ).toMatchObject({ temperature: 0, max_output_tokens: 0 });
+  });
+
+  it.each([true, false])(
+    'prefers the reasoning token limit with omitDefaults=%s',
+    async (omitDefaults) => {
+      const p = provider('o3-mini', { omitDefaults });
+      expect(await request(p)).not.toHaveProperty('max_output_tokens');
+      vi.stubEnv('OPENAI_MAX_TOKENS', '300');
+      expect((await request(p)).max_output_tokens).toBe(300);
+      vi.stubEnv('OPENAI_MAX_COMPLETION_TOKENS', '500');
+      expect((await request(p)).max_output_tokens).toBe(500);
+    },
+  );
+
+  const schema = {
+    type: 'object',
+    properties: { result: { type: 'string' } },
+    additionalProperties: false,
+  } as const;
+  const format = { type: 'json_schema', name: 'answer', schema, strict: true } as const;
+  const chatFormat = {
+    type: 'json_schema',
+    json_schema: { name: 'answer', schema, strict: true },
+  } as const;
+  it.each([format, chatFormat])(
+    'sends the inline schema from %j as text.format',
+    async (response_format) => {
+      const body = await request(provider('writer', { response_format }));
+      expect(body.text.format).toEqual(format);
+    },
+  );
+
+  const context = {
+    vars: { key: 'result', name: 'format' },
+    prompt: { raw: '2+2', label: 'schema' },
+  };
+
+  it('loads an external format with a templated nested schema before dispatch', async () => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const schemaPath = `file://${join(dir, '{{ key }}.json')}` as const;
+    const p = provider('writer', { response_format: `file://${join(dir, '{{ name }}.json')}` });
+    writeFileSync(join(dir, 'format.json'), JSON.stringify({ ...format, schema: schemaPath }));
+    await expect(p.callApi('2+2', context)).rejects.toThrow('result.json');
+    expect(http).not.toHaveBeenCalled();
+
+    writeFileSync(join(dir, 'result.json'), JSON.stringify(schema));
+    expect((await request(p, context)).text.format).toEqual(format);
+    const inline = provider('writer', {
+      response_format: {
+        ...chatFormat,
+        json_schema: { ...chatFormat.json_schema, schema: schemaPath },
+      },
+    });
+    expect((await request(inline, context)).text.format).toEqual(format);
+  });
+
+  it('reports missing and malformed prompt-selected files before dispatch and loads the repaired format', async () => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = join(dir, 'format.json');
+    const response_format = `file://${join(dir, '{{ name }}.json')}`;
+    const p = provider('writer', { response_format: { type: 'json_object' } });
+    const prompt = { ...context.prompt, config: { response_format } };
+    const ctx = { ...context, prompt };
+    const message = 'Failed to load response_format file: ' + response_format;
+    await expect(p.callApi('2+2', ctx)).rejects.toThrow(message);
+    writeFileSync(file, '{invalid json');
+    await expect(p.callApi('2+2', ctx)).rejects.toThrow(message);
+    expect(http).not.toHaveBeenCalled();
+
+    writeFileSync(file, JSON.stringify(format));
+    expect((await request(p, ctx)).text.format).toEqual(format);
+  });
+
+  it('requires a host before dispatch', async () => {
+    await expect(provider('writer', { apiHost: undefined }).callApi('2+2')).rejects.toThrow(
+      /configuration missing.*AZURE_API_HOST/,
+    );
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('authenticates with the Microsoft Entra token', async () => {
+    vi.spyOn(AzureCliCredential.prototype, 'getToken').mockResolvedValue({
+      token: 'entra',
+      expiresOnTimestamp: Date.now() + 3600000,
+    });
+    await request(provider('writer', { apiKey: undefined }));
+    expect(http.mock.calls[0][0].headers.get('authorization')).toBe('Bearer entra');
+  });
+
+  it('includes status and service diagnostics for an unsuccessful request', async () => {
+    http.mockResolvedValueOnce(
+      Response.json(
+        { error: { message: 'Invalid key' } },
+        { status: 401, statusText: 'Unauthorized' },
+      ),
+    );
+    const result = await provider().callApi('2+2');
+    expect(result.error).toContain('401 Unauthorized');
+    expect(result.error).toContain('Invalid key');
+  });
+
+  it('allows ten minutes for a deep research response before aborting HTTP', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.stubEnv('REQUEST_TIMEOUT_MS', '100');
+    vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', undefined);
+    const started = createDeferred<AbortSignal>();
+    const response = createDeferred<Response>();
+    http.mockImplementationOnce((req) => {
+      started.resolve(req.signal);
+      return response.promise;
+    });
+    const pending = withFetchRetryContext(0, () => provider('o3-deep-research').callApi('2+2'));
+    try {
+      const signal = await started.promise;
+      await vi.advanceTimersByTimeAsync(599_999);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      expect((await pending).error).toMatch(/timed out/i);
+    } finally {
+      response.resolve(Response.json(answer));
+    }
+  });
+});
+
+describe('Azure Responses billing', () => {
+  aroundEach(withCompletedCache);
+
+  it('separates discounted upstream reads from replayed usage', async () => {
+    http.mockResolvedValueOnce(Response.json(answer));
+    const p = provider('gpt-5.6');
+    const fresh = await p.callApi('2+2');
+    expect(fresh.tokenUsage).toMatchObject({
+      prompt: 2000,
+      completion: 1000,
+      total: 3000,
+      cached: 500,
+    });
+    expect(fresh.cost).toBeCloseTo(0.03775, 12);
+    const replay = await p.callApi('2+2');
+    expect(replay).toMatchObject({
+      output: '4',
+      cached: true,
+      tokenUsage: { total: 3000, cached: 3000 },
+    });
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  // USD for 1,500 regular inputs ($5/M), 500 cached inputs ($0.50/M), and 1,000 outputs ($30/M).
+  it.each([
+    { tier: 'priority', override: undefined, wire: 'priority', served: undefined, usd: 0.0755 },
+    { tier: 'default', override: 'priority', wire: 'priority', served: undefined, usd: 0.0755 },
+    { tier: null, override: undefined, wire: undefined, served: undefined, usd: 0.03775 },
+    { tier: null, override: 'priority', wire: 'priority', served: 'default', usd: 0.03775 },
+    { tier: 'auto', override: undefined, wire: 'auto', served: 'priority', usd: 0.0755 },
+  ] as const)(
+    'prices a $tier request with override $override and served tier $served',
+    async ({ tier, override, wire, served, usd }) => {
+      http.mockResolvedValueOnce(Response.json({ ...answer, service_tier: served }));
+      const passthrough = override
+        ? { model: 'gpt-5.6-sol', service_tier: override }
+        : { model: 'gpt-5.6-sol' };
+      const result = await provider('writer', { service_tier: tier, passthrough }).callApi('2+2');
+      const body = await sentBody();
+      expect(body.service_tier).toBe(wire);
+      expect(body.model).toBe('gpt-5.6-sol');
+      expect(result.cost).toBeCloseTo(usd, 12);
+    },
+  );
+
+  it('sends GPT-6.2 cache settings for an aliased deployment and keeps custom prices off the wire', async () => {
+    const settings = {
+      prompt_cache_key: 'policy',
+      prompt_cache_options: { mode: 'implicit', ttl: '12h' },
+    } as const;
+    http.mockResolvedValueOnce(Response.json(answer));
+    const p = provider('prod', {
+      ...settings,
+      modelName: 'gpt-6.2-sol',
+      inputCost: 2e-6,
+      outputCost: 10e-6,
+    });
+    const result = await p.callApi('Check the policy.');
+    const body = await sentBody();
+    expect(body).toMatchObject({ model: 'prod', ...settings });
+    expect(body).not.toHaveProperty('modelName');
+    expect(body).not.toHaveProperty('inputCost');
+    expect(body).not.toHaveProperty('outputCost');
+    expect(result.cost).toBeCloseTo(0.014, 10);
+  });
+
+  it('omits the estimate when Azure also bills for a hosted tool', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({
+        ...answer,
+        tool_usage: { web_search: { num_requests: 1 } },
+      }),
+    );
+    const result = await provider('gpt-6.2-astra', { cost: 1e-5 }).callApi('Search the web.');
+    expect(result.output).toBe('4');
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('grades only the root final answer of a GPT-6.2 multi-agent response', async () => {
+    const message = (agent_name: string, phase: string, text: string) => ({
+      type: 'message',
+      role: 'assistant',
+      agent: { agent_name },
+      phase,
+      content: [{ type: 'output_text', text }],
+    });
+    http.mockResolvedValueOnce(
+      Response.json({
         output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            status: 'incomplete',
-            content: [{ type: 'output_text', text: 'Partial Azure answer' }],
-          },
+          message('/root', 'commentary', 'Delegating.'),
+          message('/root/worker', 'final_answer', 'Worker.'),
+          message('/root', 'final_answer', 'Complete.'),
         ],
-        usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 },
-      };
-      mockFetchWithCache.mockResolvedValue({
-        data: mockResponse,
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-      const provider = new AzureResponsesProvider('gpt-4.1-test');
+      }),
+    );
+    const options = { multi_agent: { enabled: true } };
+    const p = provider('gpt-6.2-astra', { passthrough: options });
+    expect((await p.callApi('Finish the task.')).output).toBe('Complete.');
+    expect(await sentBody()).toMatchObject(options);
+  });
 
-      const result = await provider.callApi('Hello');
-
-      expect(result.error).toBeUndefined();
-      expect(result.output).toBe('Partial Azure answer');
-      expect(result.raw).toEqual(mockResponse);
-      expect(result.finishReason).toBe('length');
-      expect(result.metadata).toMatchObject({
-        responseStatus: 'incomplete',
-        incompleteReason: 'max_output_tokens',
-      });
-      expect(result.tokenUsage).toEqual({
-        prompt: 10,
-        completion: 20,
-        total: 30,
-        numRequests: 1,
-      });
-    });
-
-    it('should provide clear error for missing API host', async () => {
-      const provider = new AzureResponsesProvider('gpt-4.1-test');
-      vi.spyOn(provider, 'getApiBaseUrl').mockReturnValue('');
-
-      await expect(provider.callApi('test')).rejects.toThrow(
-        /Azure API configuration missing.*AZURE_API_HOST/,
-      );
-    });
-
-    it('should provide clear error for missing authentication', async () => {
-      const provider = new AzureResponsesProvider('gpt-4.1-test');
-      // Finish eager authentication before replacing readiness with a mock.
-      await provider.initialize();
-
-      // Mock initialization to set empty auth headers
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = {}; // Set empty auth headers
-      });
-
-      await expect(provider.callApi('test')).rejects.toThrow(
-        /Azure API authentication failed.*AZURE_API_KEY/,
-      );
-    });
-
-    it('should accept Entra ID authentication with Authorization header', async () => {
-      const mockResponse = {
-        output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            content: [
-              {
-                type: 'output_text',
-                text: 'Hello from Entra ID auth!',
-              },
-            ],
-          },
-        ],
-        usage: createInputOutputUsage(10, 8),
-      };
-
-      mockFetchWithCache.mockResolvedValue(createMockFetchResponse(mockResponse));
-
-      const provider = new AzureResponsesProvider('gpt-4.1-test');
-
-      // Mock ensureInitialized to set authHeaders with Authorization (Entra ID)
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { Authorization: 'Bearer test-entra-token' };
-      });
-
-      const result = await provider.callApi('Hello');
-
-      // Verify the call succeeded (no error about missing authentication)
-      expect(result).toMatchObject({
-        output: 'Hello from Entra ID auth!',
-        cached: false,
-      });
-
-      // Verify the API was called (auth check passed)
-      expect(mockFetchWithCache).toHaveBeenCalled();
-    });
-
-    it('reports non-zero cost from the Responses usage object (regression)', async () => {
-      // Regression for the costCalculator that passed `usage` into calculateAzureCost's ignored
-      // config slot (never forwarding token counts), so every Azure Responses eval reported cost 0.
-      const mockResponse = {
-        output: [
-          { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '4' }] },
-        ],
-        usage: { input_tokens: 1000, output_tokens: 500 },
-      };
-      mockFetchWithCache.mockResolvedValue(createMockFetchResponse(mockResponse));
-
-      const provider = new AzureResponsesProvider('gpt-4.1');
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { 'api-key': 'test-key' };
-      });
-
-      const result = await provider.callApi('What is 2+2?');
-
-      // gpt-4.1 is priced in AZURE_MODELS, and tokens now flow through, so cost must be > 0.
-      expect(result.cost).toBeGreaterThan(0);
-      expect(result.tokenUsage).toMatchObject({ prompt: 1000, completion: 500 });
-    });
-
-    it('applies the cached-input rate from Responses usage details', async () => {
-      mockFetchWithCache.mockResolvedValue(createMockFetchResponse(createCachedTokenResponse()));
-
-      const provider = new AzureResponsesProvider('gpt-5.6');
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { 'api-key': 'test-key' };
-      });
-
-      const result = await provider.callApi('What is 2+2?');
-
-      expect(result.cost).toBeCloseTo((1_500 * 5 + 500 * 0.5 + 1_000 * 30) / 1e6, 12);
-      expect(result.tokenUsage).toMatchObject({ prompt: 2_000, completion: 1_000, cached: 500 });
-    });
-
-    it('preserves full cached usage when the Responses result comes from disk cache', async () => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          output: [
-            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '4' }] },
-          ],
-          usage: {
-            input_tokens: 2_000,
-            input_tokens_details: { cached_tokens: 500 },
-            output_tokens: 1_000,
-            total_tokens: 3_000,
-          },
+  it('prices image tokens separately from text', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({
+        ...answer,
+        usage: {
+          input_tokens: 1000,
+          input_tokens_details: { image_tokens: 400 },
+          output_tokens: 0,
         },
-        cached: true,
-        status: 200,
-        statusText: 'OK',
-      });
-      const provider = new AzureResponsesProvider('gpt-5.6');
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { 'api-key': 'test-key' };
-      });
-
-      const result = await provider.callApi('What is 2+2?');
-
-      expect(result.cached).toBe(true);
-      expect(result.tokenUsage).toMatchObject({ cached: 3_000, total: 3_000 });
-    });
-
-    it('applies priority pricing after Responses flattens passthrough fields', async () => {
-      mockFetchWithCache.mockResolvedValue(createMockFetchResponse(createCachedTokenResponse()));
-      const provider = new AzureResponsesProvider('gpt-5.6-sol', {
-        config: { passthrough: { service_tier: 'priority' } },
-      });
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { 'api-key': 'test-key' };
-      });
-
-      const result = await provider.callApi('What is 2+2?');
-
-      expect(result.cost).toBeCloseTo((2 * (1_500 * 5 + 500 * 0.5 + 1_000 * 30)) / 1e6, 12);
-    });
-
-    it('falls back to the requested top-level service_tier when the response omits it', async () => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          ...createCachedTokenResponse(),
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-      const provider = new AzureResponsesProvider('gpt-5.6-sol', {
-        config: { service_tier: 'priority' },
-      });
-
-      const result = await provider.callApi('What is 2+2?');
-      const requestBody = JSON.parse(
-        mockFetchWithCache.mock.calls[0]![1]!.body as string,
-      ) as Record<string, unknown>;
-
-      expect(requestBody.service_tier).toBe('priority');
-      expect(result.cost).toBeCloseTo((2 * (1_500 * 5 + 500 * 0.5 + 1_000 * 30)) / 1e6, 12);
-    });
-
-    it('prices the passthrough service_tier that overrides the top-level option', async () => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          ...createCachedTokenResponse(),
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-      const provider = new AzureResponsesProvider('gpt-5.6-sol', {
-        config: {
-          service_tier: 'priority',
-          passthrough: { service_tier: 'default' },
-        },
-      });
-
-      const result = await provider.callApi('What is 2+2?');
-      const requestBody = JSON.parse(
-        mockFetchWithCache.mock.calls[0]![1]!.body as string,
-      ) as Record<string, unknown>;
-
-      expect(requestBody.service_tier).toBe('default');
-      expect(result.cost).toBeCloseTo((1_500 * 5 + 500 * 0.5 + 1_000 * 30) / 1e6, 12);
-    });
-
-    it('prices the default tier Azure served instead of requested priority', async () => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          service_tier: 'default',
-          ...createCachedTokenResponse(),
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-      const provider = new AzureResponsesProvider('gpt-5.6-sol', {
-        config: { service_tier: 'priority' },
-      });
-
-      const result = await provider.callApi('What is 2+2?');
-      const requestBody = JSON.parse(
-        mockFetchWithCache.mock.calls[0]![1]!.body as string,
-      ) as Record<string, unknown>;
-
-      expect(requestBody.service_tier).toBe('priority');
-      expect(result.cost).toBeCloseTo((1_500 * 5 + 500 * 0.5 + 1_000 * 30) / 1e6, 12);
-    });
-
-    it('prices the served tier using the passthrough model sent for an aliased deployment', async () => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          service_tier: 'priority',
-          ...createCachedTokenResponse(),
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-      const provider = new AzureResponsesProvider('my-custom-deployment', {
-        config: {
-          service_tier: 'default',
-          passthrough: { model: 'gpt-5.6-sol' },
-        },
-      });
-
-      const result = await provider.callApi('What is 2+2?');
-      const requestBody = JSON.parse(
-        mockFetchWithCache.mock.calls[0]![1]!.body as string,
-      ) as Record<string, unknown>;
-
-      expect(requestBody).toMatchObject({ model: 'gpt-5.6-sol', service_tier: 'default' });
-      expect(result.cost).toBeCloseTo((2 * (1_500 * 5 + 500 * 0.5 + 1_000 * 30)) / 1e6, 12);
-    });
-
-    it('prices the priority tier Azure served instead of requested auto', async () => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          service_tier: 'priority',
-          ...createCachedTokenResponse(),
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-      const provider = new AzureResponsesProvider('gpt-5.6-sol', {
-        config: { service_tier: 'auto' },
-      });
-
-      const result = await provider.callApi('What is 2+2?');
-      const requestBody = JSON.parse(
-        mockFetchWithCache.mock.calls[0]![1]!.body as string,
-      ) as Record<string, unknown>;
-
-      expect(requestBody.service_tier).toBe('auto');
-      expect(result.cost).toBeCloseTo((2 * (1_500 * 5 + 500 * 0.5 + 1_000 * 30)) / 1e6, 12);
-    });
-
-    it('omits a null service_tier from the request and cost config', async () => {
-      const costSpy = vi.spyOn(azureUtil, 'calculateAzureCost');
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          ...createCachedTokenResponse(),
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-      const provider = new AzureResponsesProvider('gpt-5.6-sol', {
-        config: { service_tier: null },
-      });
-
-      await provider.callApi('What is 2+2?');
-      const requestBody = JSON.parse(
-        mockFetchWithCache.mock.calls[0]![1]!.body as string,
-      ) as Record<string, unknown>;
-      const costConfig = costSpy.mock.calls[0]![1];
-      costSpy.mockRestore();
-
-      expect(requestBody).not.toHaveProperty('service_tier');
-      expect(costConfig).not.toHaveProperty('service_tier');
-      expect(costConfig.passthrough).not.toHaveProperty('service_tier');
-    });
-
-    it('prices image-token usage from Azure Responses details', async () => {
-      mockFetchWithCache.mockResolvedValue(
-        createMockFetchResponse({
-          output: [
-            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] },
-          ],
-          usage: {
-            input_tokens: 1_000,
-            input_tokens_details: { image_tokens: 400 },
-            output_tokens: 0,
-          },
-        }),
-      );
-      const provider = new AzureResponsesProvider('gpt-image-1');
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { 'api-key': 'test-key' };
-      });
-
-      const result = await provider.callApi('Describe the image');
-
-      expect(result.cost).toBeCloseTo((600 * 5 + 400 * 10) / 1e6, 12);
-    });
-
-    it('should validate external response_format files', async () => {
-      const provider = new AzureResponsesProvider('gpt-4.1-test', {
-        config: { response_format: 'file://missing.json' },
-      });
-
-      mockMaybeLoadResponseFormatFromExternalFile.mockImplementation(function () {
-        throw new Error('File does not exist');
-      });
-
-      await expect(provider.callApi('test')).rejects.toThrow(
-        /Failed to load response_format file.*missing\.json/,
-      );
-    });
-
-    it('should make successful API call', async () => {
-      const mockResponse = {
-        output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            content: [
-              {
-                type: 'output_text',
-                text: 'Hello! How can I help you?',
-              },
-            ],
-          },
-        ],
-        usage: createInputOutputUsage(10, 8),
-      };
-
-      mockFetchWithCache.mockResolvedValue(createMockFetchResponse(mockResponse));
-
-      const provider = new AzureResponsesProvider('gpt-4.1-test');
-      const result = await provider.callApi('Hello');
-
-      expect(result).toMatchObject({
-        output: 'Hello! How can I help you?',
-        cached: false,
-      });
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        'https://test.openai.azure.com/openai/v1/responses?api-version=preview',
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            'Content-Type': 'application/json',
-            'api-key': 'test-key',
-          }),
-          body: expect.stringContaining('gpt-4.1-test'),
-        }),
-        expect.any(Number),
-        'json',
-        undefined,
-      );
-    });
-
-    it('should handle API errors', async () => {
-      mockFetchWithCache.mockResolvedValue({
-        data: { error: { message: 'Invalid API key' } },
-        cached: false,
-        status: 401,
-        statusText: 'Unauthorized',
-      });
-
-      const provider = new AzureResponsesProvider('gpt-4.1-test');
-      const result = await provider.callApi('Hello');
-
-      expect(result.error).toContain('API error: 401');
-    });
-
-    it('should handle deep research model timeout', async () => {
-      const provider = new AzureResponsesProvider('o3-deep-research-test');
-
-      mockFetchWithCache.mockResolvedValue(
-        createMockFetchResponse({
-          output: [
-            {
-              type: 'message',
-              role: 'assistant',
-              content: [{ type: 'output_text', text: 'Research complete' }],
-            },
-          ],
-        }),
-      );
-
-      await provider.callApi('Research question');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.any(Object),
-        600000, // 10 minutes timeout for deep research
-        'json',
-        undefined,
-      );
-    });
-
-    it('should construct correct Azure URL format', async () => {
-      const provider = new AzureResponsesProvider('gpt-4.1-test');
-
-      mockFetchWithCache.mockResolvedValue(
-        createMockFetchResponse({
-          output: [
-            {
-              type: 'message',
-              role: 'assistant',
-              content: [{ type: 'output_text', text: 'response' }],
-            },
-          ],
-        }),
-      );
-
-      await provider.callApi('Hello');
-
-      // Verify the URL does NOT include deployment name (Azure Responses API pattern)
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        'https://test.openai.azure.com/openai/v1/responses?api-version=preview',
-        expect.any(Object),
-        expect.any(Number),
-        'json',
-        undefined,
-      );
-    });
+      }),
+    );
+    expect((await provider('gpt-image-1').callApi('describe')).cost).toBeCloseTo(0.007, 12);
   });
 });
