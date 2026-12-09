@@ -5,16 +5,14 @@ description: Evaluate and secure LLM applications with automated testing, red te
 
 # Intro
 
-`promptfoo` is an [open-source](https://github.com/promptfoo/promptfoo) CLI and library for evaluating and red-teaming LLM apps.
+Promptfoo is an [open-source](https://github.com/promptfoo/promptfoo) CLI and library for testing LLM applications. Define test inputs, run them against prompts or applications, and compare the outputs against your requirements.
 
 With promptfoo, you can:
 
-- **Build reliable prompts, models, and RAGs** with benchmarks specific to your use-case
-- **Find security vulnerabilities** with automated [red teaming](/docs/red-team) and pentesting
-- **Speed up evaluations** with caching, concurrency, and live reloading
-- **Score outputs automatically** by defining [metrics](/docs/configuration/expected-outputs)
-- Use as a [CLI](/docs/usage/command-line), [library](/docs/usage/node-package), or in [CI/CD](/docs/integrations/github-action)
-- Use OpenAI, Anthropic, Azure, Google, HuggingFace, open-source models like Llama, or integrate custom API providers for [any LLM API](/docs/providers)
+- Compare prompts or models on the same [test cases](/docs/configuration/guide).
+- Check outputs automatically with [assertions and metrics](/docs/configuration/expected-outputs).
+- Probe application security with [red teaming](/docs/red-team).
+- Run tests through the [CLI](/docs/usage/command-line), [Node library](/docs/usage/node-package), or [CI/CD](/docs/integrations/github-action).
 
 :::tip Get Started
 
@@ -39,17 +37,13 @@ Promptfoo also produces high-level vulnerability and risk reports:
 
 ## Why choose promptfoo?
 
-- **Developer friendly**: promptfoo is fast, with quality-of-life features like live reloads and caching.
-- **Production use**: Originally built for LLM apps serving over 10 million users.
-- **Simple, declarative test cases**: Define evals without writing code or working with heavy notebooks.
-- **Language agnostic**: Use Python, Javascript, or any other language.
-- **Share & collaborate**: Built-in share functionality & web viewer for working with teammates.
-- **Open source**: Inspect and modify the code on GitHub.
-- **Local execution**: Evals run on your machine and call the configured providers. Red team generation may use hosted services. See [data handling](/docs/red-team/troubleshooting/data-handling).
+Use Promptfoo when you want test cases and assertions that you can keep in version control and rerun after a change. Connect a [model provider](/docs/providers), an [HTTP endpoint](/docs/providers/http), or custom application code, then inspect results in the web UI or [export them](/docs/configuration/outputs).
+
+The CLI runs on your machine. Target requests and model-based grading use the providers you configure, and red teaming can use [remote generation](/docs/red-team/troubleshooting/remote-generation). Review [data handling](/docs/red-team/troubleshooting/data-handling) before choosing which services to use.
 
 ## Workflow and philosophy
 
-Use repeatable tests to compare prompts and models, then add cases as you find failures.
+Keep representative inputs and known failures in a test suite. Rerun it when you change a prompt, model, or application component:
 
 1. **Define test cases**: Identify core use cases and failure modes. Prepare a set of prompts and test cases that represent these scenarios.
 2. **Configure evaluation**: Set up your evaluation by specifying prompts, test cases, and API providers.
