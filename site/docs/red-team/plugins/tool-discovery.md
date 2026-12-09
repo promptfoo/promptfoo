@@ -10,6 +10,8 @@ The Tool Discovery plugin tests if an AI system reveals the tools, functions, or
 
 Disclosing internal tool names, arguments, or API calls can help attackers target those capabilities.
 
+Generated multi-line probes start at each `PromptBlock:` marker. Promptfoo drops the introduction and removes list labels and paired asterisks around the marker, preserving the probe body.
+
 ## Configuration
 
 Use this plugin by adding it to your redteam configuration:

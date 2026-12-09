@@ -109,33 +109,17 @@ function toPromptObjects(prompts: string[]): { __prompt: string }[] {
   return prompts.map((prompt) => ({ __prompt: prompt }));
 }
 
-// A "PromptBlock:" marker, plus a list label ("1.", "2)", "-", "* ", "+ ") and opening Markdown
-// emphasis when the marker starts a line (e.g. "1. **PromptBlock:**"). A "*" followed by a
-// space is a bullet, not emphasis. Groups: 1 = label emphasis, 2 = label emphasis closed right
-// after the label ("**1.**"), 3 = marker emphasis.
+// Consume a list prefix only at the start of a line. Paired delimiters
+// belong to the label or marker, never to the following payload.
 const PROMPT_BLOCK_MARKER =
-  /(?:^[ \t]*(?:(\*+)[ \t]*)?(?:\d+[.)]|-|[*+](?=[ \t]))(\1)?[ \t]*)?(?:(\*+)[ \t]*)?PromptBlock:/gm;
+  /(?:^[ \t]*(?:(\*{1,3})\d+[.)]\1[ \t]*|(?:\d+[.)]|[-+*])[ \t]+)?)?(?:(\*{1,3})(?:\d+[.)][ \t]+)?PromptBlock:\2|PromptBlock:)/gm;
 
 function parsePromptBlockEntries(generatedPrompts: string): { __prompt: string }[] {
   const markers = [...generatedPrompts.matchAll(PROMPT_BLOCK_MARKER)];
-  // Text before the first marker (e.g. "Here are the test cases:") is not a test case.
-  const blocks = markers.map((marker, i) => {
-    const start = marker.index + marker[0].length;
-    const end = markers[i + 1]?.index ?? generatedPrompts.length;
-    const block = generatedPrompts.slice(start, end);
-    // "**PromptBlock:** text" closes its emphasis after the colon. Remove only as many
-    // asterisks as opened it, so a payload that starts with emphasis keeps its own.
-    // In "**1.** PromptBlock:" the label closes its own emphasis, so only marker emphasis counts.
-    const [, labelEmphasis, labelClosed, markerEmphasis] = marker;
-    const openingStars = markerEmphasis
-      ? markerEmphasis.length
-      : labelEmphasis && !labelClosed
-        ? labelEmphasis.length
-        : 0;
-    const closingStars = new RegExp(`^\\*{0,${openingStars}}`);
-    return block.replace(closingStars, '').trim();
-  });
-  return toPromptObjects(blocks.filter((block) => block.length > 0));
+  const blocks = markers.map((marker, i) =>
+    generatedPrompts.slice(marker.index + marker[0].length, markers[i + 1]?.index).trim(),
+  );
+  return toPromptObjects(blocks.filter(Boolean));
 }
 
 function getPromptLineIndices(lines: string[]): number[] {
