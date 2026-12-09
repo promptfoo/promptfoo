@@ -393,8 +393,17 @@ export async function matchesContextRelevance(
     };
   }
 
-  // Cap at the total so the score never exceeds 1.
-  const numerator = Math.min(relevantSentences.length, totalContextUnits);
+  // Keep every extraction as evidence, but count a uniquely identified source unit only once.
+  // A quote spanning multiple lines can still be valid without fitting inside one unit.
+  const selections = new Set<string>();
+  for (const key of quotedSegments.keys()) {
+    const sentences = splitTextIntoSentences(key);
+    const matches = normalizedUnits.filter((unit) =>
+      sentences.every((sentence) => unit.includes(sentence)),
+    );
+    selections.add(matches.length === 1 ? matches[0] : key);
+  }
+  const numerator = Math.min(selections.size, totalContextUnits);
 
   // RAGAS CONTEXT RELEVANCE FORMULA: relevant units / total context units
   const score = totalContextUnits > 0 ? numerator / totalContextUnits : 0;

@@ -151,6 +151,24 @@ describe('matchesContextRelevance', () => {
     }
   });
 
+  it.each([
+    {
+      source: ['Alpha is first. Beta is second.', 'Gamma is third.'],
+      output: 'Alpha is first.\nBeta is second.',
+    },
+    { source: ['Alpha is first.', 'Gamma is third.'], output: 'Alpha is first.\nAlpha is first' },
+  ])('counts multiple extracts of a unique unit once ($output)', async ({ source, output }) => {
+    expect(await grade(source, output, 0.75)).toMatchObject({
+      pass: false,
+      score: 0.5,
+      metadata: { relevantSentenceCount: 1, extractedSentences: output.split('\n') },
+    });
+  });
+  it('preserves operators when checking membership', async () => {
+    expect((await grade(['a != b', 'c == d'], 'a == b')).metadata?.graderError).toBe(true);
+    expect((await grade(['**', '//'], '**')).score).toBe(0.5);
+  });
+
   it('caps the score when one chunk yields two distinct quotes', async () => {
     expect(await grade(['Fact A. Fact B.'], 'Fact A.\nFact B.')).toMatchObject({
       score: 1,
