@@ -1,5 +1,6 @@
 import logger from '../logger';
 import invariant from '../util/invariant';
+import { isSafeCost } from '../util/numeric';
 import { getNunjucksEngine } from '../util/templates';
 import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../util/tokenUsageUtils';
 
@@ -10,6 +11,14 @@ import type {
   ProviderOptions,
   ProviderResponse,
 } from '../types/index';
+
+function addCost(total: number | undefined, amount: number | undefined): number | undefined {
+  if (total === undefined || !isSafeCost(amount)) {
+    return undefined;
+  }
+  const sum = total + amount;
+  return Number.isFinite(sum) ? sum : undefined;
+}
 
 interface SequenceProviderConfig {
   inputs: string[];
@@ -47,6 +56,9 @@ export class SequenceProvider implements ApiProvider {
     const nunjucks = getNunjucksEngine();
     const responses: string[] = [];
     const accumulatedTokenUsage = createEmptyTokenUsage();
+    let cached = this.sequenceInputs.length > 0;
+    let cost: number | undefined = 0;
+    let incurredCost: number | undefined = 0;
 
     // Send each input to the original provider
     for (const input of this.sequenceInputs) {
@@ -59,18 +71,45 @@ export class SequenceProvider implements ApiProvider {
 
       const response = await context.originalProvider.callApi(renderedInput, context, options);
 
-      if (response.error) {
-        return response;
+      accumulateResponseTokenUsage(accumulatedTokenUsage, response);
+      cached &&= response.cached === true;
+
+      if (response.error && response.metadata?.costIncomplete === true) {
+        const { knownCost } = response.metadata;
+        return {
+          ...response,
+          cached,
+          tokenUsage: accumulatedTokenUsage,
+          cost: undefined,
+          incurredCost: addCost(
+            incurredCost,
+            response.incurredCost ?? (response.cached ? 0 : undefined),
+          ),
+          metadata: {
+            ...response.metadata,
+            knownCost: addCost(cost ?? 0, isSafeCost(knownCost) ? knownCost : 0),
+          },
+        };
       }
 
-      responses.push(response.output);
+      // A failed request without a charge should preserve earlier steps' costs.
+      const stepCost = response.cost ?? (response.error && responses.length > 0 ? 0 : undefined);
+      cost = addCost(cost, stepCost);
+      const responseIncurredCost = response.incurredCost ?? (response.cached ? 0 : stepCost);
+      incurredCost = addCost(incurredCost, responseIncurredCost);
 
-      accumulateResponseTokenUsage(accumulatedTokenUsage, response);
+      if (response.error) {
+        return { ...response, cached, tokenUsage: accumulatedTokenUsage, cost, incurredCost };
+      }
+      responses.push(response.output);
     }
 
     return {
       output: responses.join(this.separator),
+      cached,
       tokenUsage: accumulatedTokenUsage,
+      cost,
+      incurredCost,
     };
   }
 
