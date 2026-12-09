@@ -202,6 +202,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'xportkeyawsaccesskeyid', // x-portkey-aws-access-key-id
   'xportkeyawssecretaccesskey', // x-portkey-aws-secret-access-key
   'xportkeyawssessiontoken', // x-portkey-aws-session-token
+  'cfaigtoken', // Cloudflare AI Gateway cfAigToken config field
   'xsessiondata', // x-session-data
   'csrftoken', // csrf-token
   'sessionid', // session-id
