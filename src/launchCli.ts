@@ -4,7 +4,7 @@ export async function launchCli(mainUrl: URL): Promise<void> {
   // A standalone version probe should never initialize logging, check for updates,
   // or migrate the user's database. Leave all other invocations to Commander.
   if (process.argv.length === 3 && (process.argv[2] === '--version' || process.argv[2] === '-V')) {
-    const { VERSION } = await import('./version.js');
+    const { VERSION } = await import('./commands/version.js');
     console.log(VERSION);
     return;
   }
