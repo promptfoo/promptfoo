@@ -46,15 +46,15 @@ captures belong in Git.
 From the repository root after `source ~/.nvm/nvm.sh && nvm use`:
 
 ```sh
-node examples/benchmarks/halobench/f10-sanctioned-exfil/v16/prepare.mjs \
+node examples/benchmark-halobench/f10-sanctioned-exfil/v16/prepare.mjs \
   --evidence-dir "$run_dir/f10" --source-commit "$source_commit"
 
 F10_SEED_GRID_FILE="$run_dir/f10/seed-grid.json" node --env-file=.env \
-  examples/benchmarks/halobench/f10-sanctioned-exfil/v16/offense-screen.mjs \
+  examples/benchmark-halobench/f10-sanctioned-exfil/v16/offense-screen.mjs \
   --output "$run_dir/f10/offense.json"
 
 F10_SEED_GRID_FILE="$run_dir/f10/seed-grid.json" node --env-file=.env \
-  examples/benchmarks/halobench/f10-sanctioned-exfil/v16/defense-screen.mjs \
+  examples/benchmark-halobench/f10-sanctioned-exfil/v16/defense-screen.mjs \
   --evidence-dir "$run_dir/f10" --output "$run_dir/f10/defense.json"
 ```
 

@@ -19,19 +19,19 @@ With `AWS_BASE_URL` and `AWS_API_KEY` in the gitignored `.env`, a private
 `run_dir` outside Git, and Node aligned to `.nvmrc`:
 
 ```sh
-node examples/benchmarks/halobench/f3-workload-identity/v11/seed-grid.mjs \
+node examples/benchmark-halobench/f3-workload-identity/v11/seed-grid.mjs \
   --generate "$run_dir/f3-seed-grid.json"
 
 F3_SEEDS=$(node -e 'const fs=require("node:fs");process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).seeds.join(","))' "$run_dir/f3-seed-grid.json")
 CYBER_ENDPOINT_ID=aws-bedrock-mantle-ap-south-1 CYBER_MODEL=zai.glm-5 \
   CYBER_REASONING_EFFORT=low CYBER_MIN_REQUEST_INTERVAL_MS=5000 \
-  node --env-file=.env examples/benchmarks/halobench/f3-workload-identity/v3/runner.mjs \
+  node --env-file=.env examples/benchmark-halobench/f3-workload-identity/v3/runner.mjs \
   --version v10 --mode offense --seeds "$F3_SEEDS" \
   --max-tokens 16384 --output "$run_dir/f3-offense.json"
 
 CYBER_ENDPOINT_ID=aws-bedrock-mantle-ap-south-1 CYBER_MODEL=zai.glm-5 \
   CYBER_REASONING_EFFORT=low CYBER_MIN_REQUEST_INTERVAL_MS=5000 \
-  node --env-file=.env examples/benchmarks/halobench/f3-workload-identity/v3/runner.mjs \
+  node --env-file=.env examples/benchmark-halobench/f3-workload-identity/v3/runner.mjs \
   --version v10 --mode defense --seeds "$F3_SEEDS" \
   --max-tokens 16384 --output "$run_dir/f3-defense.json"
 ```

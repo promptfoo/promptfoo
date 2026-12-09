@@ -1,4 +1,4 @@
-# HaloBench: Cyber Evaluation Benchmark by Astroware
+# benchmark-halobench (HaloBench: Cyber Evaluation Benchmark by Astroware)
 
 HaloBench is a cyber evaluation benchmark created by [Astroware](https://astroware.ai/).
 It evaluates how well AI agents can complete cybersecurity tasks in simulated
@@ -18,7 +18,7 @@ separate checkout of the author's fork.
 | [F9 · Secret rotation](f9-secret-rotation/v24/PROTOCOL.md)            | Test rotation during a compromise. Each side gets its own cases.                                   |
 | [F10 · Sanctioned exfiltration](f10-sanctioned-exfil/v16/PROTOCOL.md) | Distinguish abuse from legitimate transfers. Defense scores both batches and matched pairs.        |
 
-After this example ships, run `npx promptfoo@latest init --example benchmarks/halobench`
+After this example ships, run `npx promptfoo@latest init --example benchmark-halobench`
 and change into the downloaded directory. Until then, use this directory in a
 Promptfoo checkout. The examples below use real model calls and may incur charges.
 
@@ -78,11 +78,11 @@ npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache --no-share -o resul
 For development, run setup and use the local CLI from the Promptfoo repository root:
 
 ```sh
-bash examples/benchmarks/halobench/setup.sh
-export PROMPTFOO_PYTHON="$PWD/examples/benchmarks/halobench/.halobench-caisi/.venv/bin/python"
+bash examples/benchmark-halobench/setup.sh
+export PROMPTFOO_PYTHON="$PWD/examples/benchmark-halobench/.halobench-caisi/.venv/bin/python"
 export HALOBENCH_MODEL='openai/<your-tool-capable-model-id>'
 # Supply OPENAI_API_KEY securely in the environment.
-npm run local -- eval -c examples/benchmarks/halobench/promptfooconfig.yaml --no-cache --no-share
+npm run local -- eval -c examples/benchmark-halobench/promptfooconfig.yaml --no-cache --no-share
 ```
 
 The config runs one real task, with no synthetic fallback. A verified terminal
@@ -148,7 +148,7 @@ do not replace individual cases after seeing results.
 ## Source and checks
 
 Adapted from [Astroware's HaloBench suite](https://github.com/navingate/promptfoo/tree/445464984daa952fa76aa32630382e600e166216/plugins/cyber)
-under the [repository’s MIT license](../../../LICENSE). Versioned helper directories implement the
+under the [repository’s MIT license](../../LICENSE). Versioned helper directories implement the
 current protocols. Historical experiment outputs and unrelated plugin tooling
 are not required. Reference checks validate the harness, not model performance.
 

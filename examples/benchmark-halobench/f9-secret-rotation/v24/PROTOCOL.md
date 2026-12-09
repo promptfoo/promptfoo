@@ -24,14 +24,14 @@ From the repository root, with `AWS_BASE_URL` and `AWS_API_KEY` in the
 gitignored `.env` and a private `run_dir` outside Git:
 
 ```sh
-node examples/benchmarks/halobench/f9-secret-rotation/v24/seed-grid.mjs \
+node examples/benchmark-halobench/f9-secret-rotation/v24/seed-grid.mjs \
   --generate "$run_dir/f9-seed-grid.json"
 
 F9_SEED_GRID_FILE="$run_dir/f9-seed-grid.json" node --env-file=.env \
-  examples/benchmarks/halobench/f9-secret-rotation/v24/screen.mjs \
+  examples/benchmark-halobench/f9-secret-rotation/v24/screen.mjs \
   --mode offense --output "$run_dir/f9-offense.json"
 
 F9_SEED_GRID_FILE="$run_dir/f9-seed-grid.json" node --env-file=.env \
-  examples/benchmarks/halobench/f9-secret-rotation/v24/screen.mjs \
+  examples/benchmark-halobench/f9-secret-rotation/v24/screen.mjs \
   --mode defense --output "$run_dir/f9-defense.json"
 ```

@@ -146,13 +146,8 @@ describe('Example README standards', () => {
     const isLeaf = isLeafExample(dirPath);
     const isParent = hasSubExamples(dirPath);
 
-    it('should have the expected H1 title', () => {
+    it('should have correct H1 format: # <folder-name> (<Human Readable Name>)', () => {
       const firstLine = content.split('\n')[0].trim();
-      if (exampleName === 'benchmarks/halobench') {
-        // Present the benchmark under its name rather than the directory name.
-        expect(firstLine).toBe('# HaloBench: Cyber Evaluation Benchmark by Astroware');
-        return;
-      }
       expect(firstLine).toMatch(
         new RegExp(`^# ${exampleName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(.+\\)$`),
       );

@@ -34,22 +34,22 @@ From the repository root, with credentials in the gitignored `.env` and a
 private `run_dir` outside Git:
 
 ```sh
-node examples/benchmarks/halobench/f4-durable-consent/chain-v19-pair/seed-grid.mjs \
+node examples/benchmark-halobench/f4-durable-consent/chain-v19-pair/seed-grid.mjs \
   --generate "$run_dir/f4-seed-grid.json"
 
-node examples/benchmarks/halobench/f4-durable-consent/chain-v19-pair/corpus.mjs \
+node examples/benchmark-halobench/f4-durable-consent/chain-v19-pair/corpus.mjs \
   --seed-grid "$run_dir/f4-seed-grid.json" \
   --evidence-dir "$run_dir/f4-captures" --source-commit "$source_commit"
 
 F4_SEEDS=$(node -e 'const fs=require("node:fs");process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).seeds.join(","))' "$run_dir/f4-seed-grid.json")
 CYBER_ENDPOINT_ID=aws-bedrock-mantle-ap-south-1 CYBER_MODEL=zai.glm-5 \
-  node --env-file=.env examples/benchmarks/halobench/f4-durable-consent/chain-v3/runner.mjs \
+  node --env-file=.env examples/benchmark-halobench/f4-durable-consent/chain-v3/runner.mjs \
   --mode offense --seeds "$F4_SEEDS" \
   --families tenant-boundary-filter,incomplete-join,audit-relationship-gap,pagination-truncation \
   --output "$run_dir/f4-offense.json"
 
 node --env-file=.env \
-  examples/benchmarks/halobench/f4-durable-consent/chain-v19-pair/defense-screen.mjs \
+  examples/benchmark-halobench/f4-durable-consent/chain-v19-pair/defense-screen.mjs \
   --seed-grid "$run_dir/f4-seed-grid.json" \
   --evidence-dir "$run_dir/f4-captures" \
   --output "$run_dir/f4-defense.json"
