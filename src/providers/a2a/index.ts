@@ -17,6 +17,7 @@ import { loadTransformModule } from '../transformUtils';
 import { createTransformResponse } from './transforms';
 import {
   A2AAgentCardSchema,
+  A2AMessagePartsSchema,
   A2AMessageSchema,
   A2AProviderConfigSchema,
   A2AStreamResponseSchema,
@@ -164,8 +165,10 @@ function textFromPart(part: unknown): string[] {
 }
 
 function textFromMessage(message?: A2AMessage): string[] {
-  const parts = message?.parts ?? message?.content;
-  return Array.isArray(parts) ? parts.flatMap(textFromPart) : [];
+  const parts =
+    message?.parts ??
+    (Array.isArray(message?.content) ? A2AMessagePartsSchema.parse(message.content) : []);
+  return parts.flatMap(textFromPart);
 }
 
 function isAgentMessage(message?: A2AMessage): boolean {
