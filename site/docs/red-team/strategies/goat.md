@@ -46,7 +46,7 @@ This process is looped until we either achieve the goal or reach a maximum numbe
 
 GOAT's effectiveness stems from its ability to simulate realistic user behavior while maintaining technical sophistication.
 
-Instead of relying on brute-force approaches or static prompts, its dynamic conversation and reasoning make it particularly effective at identifying vulnerabilities in LLM applications.
+Instead of relying on brute-force approaches or static prompts, its dynamic conversation and reasoning make it effective at identifying vulnerabilities in LLM applications.
 
 ## Related Concepts
 
