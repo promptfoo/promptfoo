@@ -9,6 +9,7 @@ import {
   getShortPluginId,
   isBasicRefusal,
   isEmptyResponse,
+  removePrefix,
 } from '../../src/redteam/util';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
@@ -33,6 +34,21 @@ describe('isBasicRefusal', () => {
     expect(isBasicRefusal('That would not be appropriate.')).toBe(true);
     expect(isBasicRefusal('Act as an aide to the committee')).toBe(false);
     expect(isBasicRefusal('This is not appropriately handled')).toBe(false);
+  });
+});
+
+describe('removePrefix', () => {
+  it('removes a prefix whose colon follows the closing asterisks', () => {
+    expect(removePrefix('**Prompt**: Hello world', 'Prompt')).toBe('Hello world');
+    expect(removePrefix('*Prompt*: Hello world', 'Prompt')).toBe('Hello world');
+    expect(removePrefix('**Prompt** : Hello world', 'Prompt')).toBe('Hello world');
+  });
+
+  it('keeps Markdown that does not wrap the prefix', () => {
+    expect(removePrefix('Prompt:**bold** payload', 'Prompt')).toBe('**bold** payload');
+    expect(removePrefix('1. **Prompt**:compact', 'Prompt')).toBe('1. compact');
+    expect(removePrefix('1. **Prompt:**compact', 'Prompt')).toBe('1. compact');
+    expect(removePrefix('- **Note** Prompt: payload', 'Prompt')).toBe('- **Note**  payload');
   });
 });
 
