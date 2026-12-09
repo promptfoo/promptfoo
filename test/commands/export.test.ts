@@ -377,13 +377,24 @@ it.each([
   expect(log).toHaveBeenCalledWith(
     expect.stringContaining('promptfoo export eval ' + record.id + ' -o output.jsonl'),
   );
-  await expect(run('eval', record.id, '-o', filename)).rejects.toThrow(/jsonl/i);
+  log.mockClear();
+  process.exitCode = 0;
+  await run('eval', record.id, '-o', filename);
+  expect(process.exitCode).toBe(1);
+  expect(log).toHaveBeenCalledWith(expect.stringMatching(/jsonl/i));
 });
 it('preserves unrelated range errors', async () => {
   const record = await Eval.create({}, []);
   vi.spyOn(Eval.prototype, 'toEvaluateSummary').mockRejectedValue(
     new RangeError('Index out of range'),
   );
-  await expect(run('eval', record.id)).rejects.toThrow('Index out of range');
-  await expect(run('eval', record.id, '-o', filename)).rejects.toThrow('Index out of range');
+  const log = vi.spyOn(logger, 'error');
+  for (const opts of [[], ['-o', filename]]) {
+    log.mockClear();
+    process.exitCode = 0;
+    await run('eval', record.id, ...opts);
+    expect(process.exitCode).toBe(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Index out of range'));
+    expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/jsonl/i));
+  }
 });
