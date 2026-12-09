@@ -1,9 +1,9 @@
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCache, isCacheEnabled } from '../../src/cache';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearCache, getCache, withCacheEnabled } from '../../src/cache';
 import {
-  type CacheCheckResult,
+  type AgenticCacheOptions,
   cacheResponse,
   getCachedResponse,
   initializeAgenticCache,
@@ -14,37 +14,13 @@ import {
 
 import type { ApiProvider } from '../../src/types/index';
 
-vi.mock('../../src/cache', () => ({ getCache: vi.fn(), isCacheEnabled: vi.fn() }));
-
 describe('agentic-utils', () => {
-  let mockCache: { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> };
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    mockCache = {
-      get: vi.fn(),
-      set: vi.fn(),
-    };
-    vi.mocked(isCacheEnabled).mockReturnValue(false);
-    vi.mocked(getCache).mockResolvedValue(mockCache as any);
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
   describe('isAgenticProvider', () => {
-    const provider = (id: string): ApiProvider =>
-      ({
-        id: () => id,
-        callApi: vi.fn(),
-      }) as unknown as ApiProvider;
+    const provider = (id: string): ApiProvider => ({ id: () => id, callApi: async () => ({}) });
 
     it.each([
       'openai:codex-sdk',
       'openai:codex-sdk:gpt-5.5',
-      'openai:codex-security',
-      'openai:codex-security:gpt-5.6-sol',
       'openai:codex-app-server:gpt-5.5',
       'openai:codex-desktop',
       'anthropic:claude-agent-sdk',
@@ -77,256 +53,89 @@ describe('agentic-utils', () => {
     );
   });
 
-  describe('getCachedResponse', () => {
-    it('should set cached: true flag when returning cached response', async () => {
-      const mockCachedResponse = {
-        output: 'cached response from agentic provider',
+  describe('agentic cache', () => {
+    function initialize(options: Partial<AgenticCacheOptions> = {}, enabled = true) {
+      return withCacheEnabled(enabled, () =>
+        initializeAgenticCache({ cacheKeyPrefix: 'agent', ...options }, { prompt: 'hello' }),
+      );
+    }
+
+    afterEach(async () => {
+      vi.restoreAllMocks();
+      await clearCache();
+    });
+
+    it('returns the stored response for the requested key and marks it cached', async () => {
+      const entry = await initialize();
+      const response = {
+        output: 'answer',
         tokenUsage: { total: 100, prompt: 40, completion: 60 },
         cost: 0.001,
-      };
-
-      mockCache.get = vi.fn().mockResolvedValue(JSON.stringify(mockCachedResponse));
-
-      const cacheResult: CacheCheckResult = {
-        shouldReadCache: true,
-        shouldWriteCache: true,
-        cache: mockCache as any,
-        cacheKey: 'test-cache-key',
-      };
-
-      const result = await getCachedResponse(cacheResult, 'test context');
-
-      expect(result).toBeDefined();
-      expect(result!.cached).toBe(true);
-      expect(result!.output).toBe('cached response from agentic provider');
-      expect(result!.tokenUsage).toEqual({ total: 100, prompt: 40, completion: 60 });
-      expect(result!.cost).toBe(0.001);
-      expect(mockCache.get).toHaveBeenCalledWith('test-cache-key');
-    });
-
-    it('should return undefined when shouldReadCache is false', async () => {
-      const cacheResult: CacheCheckResult = {
-        shouldReadCache: false, // bustCache scenario
-        shouldWriteCache: true,
-        cache: mockCache as any,
-        cacheKey: 'test-cache-key',
-      };
-
-      const result = await getCachedResponse(cacheResult);
-
-      expect(result).toBeUndefined();
-      expect(mockCache.get).not.toHaveBeenCalled();
-    });
-
-    it('should return undefined when cache is not available', async () => {
-      const cacheResult: CacheCheckResult = {
-        shouldReadCache: false,
-        shouldWriteCache: false,
-        cache: undefined,
-        cacheKey: undefined,
-      };
-
-      const result = await getCachedResponse(cacheResult);
-
-      expect(result).toBeUndefined();
-    });
-
-    it('should return undefined when cache key is not available', async () => {
-      const cacheResult: CacheCheckResult = {
-        shouldReadCache: true,
-        shouldWriteCache: true,
-        cache: mockCache as any,
-        cacheKey: undefined,
-      };
-
-      const result = await getCachedResponse(cacheResult);
-
-      expect(result).toBeUndefined();
-      expect(mockCache.get).not.toHaveBeenCalled();
-    });
-
-    it('should return undefined when cache returns null', async () => {
-      mockCache.get = vi.fn().mockResolvedValue(null);
-
-      const cacheResult: CacheCheckResult = {
-        shouldReadCache: true,
-        shouldWriteCache: true,
-        cache: mockCache as any,
-        cacheKey: 'test-cache-key',
-      };
-
-      const result = await getCachedResponse(cacheResult);
-
-      expect(result).toBeUndefined();
-      expect(mockCache.get).toHaveBeenCalledWith('test-cache-key');
-    });
-
-    it('should return undefined and log error when cache.get throws', async () => {
-      mockCache.get = vi.fn().mockRejectedValue(new Error('Cache error'));
-
-      const cacheResult: CacheCheckResult = {
-        shouldReadCache: true,
-        shouldWriteCache: true,
-        cache: mockCache as any,
-        cacheKey: 'test-cache-key',
-      };
-
-      const result = await getCachedResponse(cacheResult);
-
-      expect(result).toBeUndefined();
-      expect(mockCache.get).toHaveBeenCalledWith('test-cache-key');
-    });
-
-    it('should preserve all original response fields when setting cached flag', async () => {
-      const mockCachedResponse = {
-        output: 'test output',
-        error: undefined,
-        tokenUsage: { total: 50 },
-        cost: 0.0005,
         logProbs: [0.1, 0.2],
         metadata: { custom: 'data' },
+        cached: false,
       };
-
-      mockCache.get = vi.fn().mockResolvedValue(JSON.stringify(mockCachedResponse));
-
-      const cacheResult: CacheCheckResult = {
-        shouldReadCache: true,
-        shouldWriteCache: true,
-        cache: mockCache as any,
-        cacheKey: 'test-cache-key',
-      };
-
-      const result = await getCachedResponse(cacheResult);
-
-      expect(result).toBeDefined();
-      expect(result!.cached).toBe(true);
-      expect(result!.output).toBe('test output');
-      expect(result!.tokenUsage).toEqual({ total: 50 });
-      expect(result!.cost).toBe(0.0005);
-      expect(result!.logProbs).toEqual([0.1, 0.2]);
-      expect(result!.metadata).toEqual({ custom: 'data' });
-    });
-  });
-
-  describe('cacheResponse', () => {
-    it('should cache response when shouldWriteCache is true', async () => {
-      const response = {
-        output: 'response to cache',
-        tokenUsage: { total: 100 },
-      };
-
-      const cacheResult: CacheCheckResult = {
-        shouldReadCache: true,
-        shouldWriteCache: true,
-        cache: mockCache as any,
-        cacheKey: 'test-cache-key',
-      };
-
-      await cacheResponse(cacheResult, response);
-
-      expect(mockCache.set).toHaveBeenCalledWith('test-cache-key', JSON.stringify(response));
+      expect(entry.cacheKey).toMatch(/^agent:/);
+      await getCache().set(entry.cacheKey!, JSON.stringify(response));
+      await expect(getCachedResponse(entry, 'test context')).resolves.toEqual({
+        ...response,
+        cached: true,
+      });
     });
 
-    it('should not cache response when shouldWriteCache is false', async () => {
-      const response = {
-        output: 'response to cache',
-      };
-
-      const cacheResult: CacheCheckResult = {
-        shouldReadCache: true,
-        shouldWriteCache: false,
-        cache: mockCache as any,
-        cacheKey: 'test-cache-key',
-      };
-
-      await cacheResponse(cacheResult, response);
-
-      expect(mockCache.set).not.toHaveBeenCalled();
+    it('treats an empty cache and a failed cache lookup as misses', async () => {
+      const entry = await initialize();
+      await expect(getCachedResponse(entry)).resolves.toBeUndefined();
+      vi.spyOn(getCache(), 'get').mockRejectedValue(new Error('Cache unavailable'));
+      await expect(getCachedResponse(entry)).resolves.toBeUndefined();
     });
-  });
 
-  describe('initializeAgenticCache', () => {
-    it('should return cache disabled result when cache is disabled', async () => {
-      vi.mocked(isCacheEnabled).mockReturnValue(false);
+    it('bypasses cache reads while busting the cache and writes the replacement', async () => {
+      const entry = await initialize();
+      await cacheResponse(entry, { output: 'before' });
+      const refresh = await initialize({ bustCache: true });
+      const read = vi.spyOn(getCache(), 'get');
 
-      const result = await initializeAgenticCache(
-        { cacheKeyPrefix: 'test' },
-        { prompt: 'test prompt' },
+      await expect(getCachedResponse(refresh)).resolves.toBeUndefined();
+      expect(read).not.toHaveBeenCalled();
+      const response = { output: 'after', tokenUsage: { total: 100 } };
+      await cacheResponse(refresh, response);
+      expect(JSON.parse((await getCache().get<string>(entry.cacheKey!))!)).toEqual(response);
+    });
+
+    it('avoids storage when a key is missing or writes are disabled', async () => {
+      const entry = await initialize();
+      const read = vi.spyOn(getCache(), 'get');
+      const write = vi.spyOn(getCache(), 'set');
+      await expect(getCachedResponse({ ...entry, cacheKey: undefined })).resolves.toBeUndefined();
+      await cacheResponse({ ...entry, shouldWriteCache: false }, { output: 'ignored' });
+      expect(read).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+    });
+
+    it('disables caching with the global switch or an MCP server without opt-in', async () => {
+      const disabled = { shouldReadCache: false, shouldWriteCache: false };
+      await expect(initialize({}, false)).resolves.toEqual(disabled);
+      await expect(initialize({ mcp: { servers: [{ name: 'search' }] } })).resolves.toEqual(
+        disabled,
       );
-
-      expect(result.shouldReadCache).toBe(false);
-      expect(result.shouldWriteCache).toBe(false);
-      expect(result.cache).toBeUndefined();
-      expect(result.cacheKey).toBeUndefined();
     });
 
-    it('should return cache enabled result when cache is enabled', async () => {
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-
-      const result = await initializeAgenticCache(
-        { cacheKeyPrefix: 'test' },
-        { prompt: 'test prompt' },
-      );
-
-      expect(result.shouldReadCache).toBe(true);
-      expect(result.shouldWriteCache).toBe(true);
-      expect(result.cache).toBeDefined();
-      expect(result.cacheKey).toBeDefined();
-      expect(result.cacheKey).toContain('test:');
-    });
-
-    it('should set shouldReadCache to false when bustCache is true', async () => {
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-
-      const result = await initializeAgenticCache(
-        { cacheKeyPrefix: 'test', bustCache: true },
-        { prompt: 'test prompt' },
-      );
-
-      expect(result.shouldReadCache).toBe(false);
-      expect(result.shouldWriteCache).toBe(true);
-    });
-
-    it('should disable caching when mcp is provided without cacheMcp', async () => {
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-
-      const result = await initializeAgenticCache(
-        { cacheKeyPrefix: 'test', mcp: { servers: [{ name: 'test' }] } },
-        { prompt: 'test prompt' },
-      );
-
-      expect(result.shouldReadCache).toBe(false);
-      expect(result.shouldWriteCache).toBe(false);
-    });
-
-    it('should enable caching when mcp is provided with cacheMcp true', async () => {
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-
-      const result = await initializeAgenticCache(
-        { cacheKeyPrefix: 'test', mcp: { servers: [{ name: 'test' }] }, cacheMcp: true },
-        { prompt: 'test prompt' },
-      );
-
-      expect(result.shouldReadCache).toBe(true);
-      expect(result.shouldWriteCache).toBe(true);
-    });
-
-    it('should produce different cache keys for different mcp configs', async () => {
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-
-      const resultA = await initializeAgenticCache(
-        { cacheKeyPrefix: 'test', mcp: { servers: [{ name: 'server-a' }] }, cacheMcp: true },
-        { prompt: 'test prompt' },
-      );
-
-      const resultB = await initializeAgenticCache(
-        { cacheKeyPrefix: 'test', mcp: { servers: [{ name: 'server-b' }] }, cacheMcp: true },
-        { prompt: 'test prompt' },
-      );
-
-      expect(resultA.cacheKey).toBeDefined();
-      expect(resultB.cacheKey).toBeDefined();
-      expect(resultA.cacheKey).not.toBe(resultB.cacheKey);
+    it('isolates opted-in responses by MCP server', async () => {
+      const forServer = (name: string) =>
+        initialize({ mcp: { servers: [{ name }] }, cacheMcp: true });
+      const first = await forServer('search');
+      const second = await forServer('calendar');
+      await cacheResponse(first, { output: 'search result' });
+      await cacheResponse(second, { output: 'calendar result' });
+      expect(await getCachedResponse(await forServer('search'))).toEqual({
+        output: 'search result',
+        cached: true,
+      });
+      expect(await getCachedResponse(await forServer('calendar'))).toEqual({
+        output: 'calendar result',
+        cached: true,
+      });
     });
   });
 

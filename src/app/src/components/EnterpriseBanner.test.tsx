@@ -1,100 +1,42 @@
-import { mockCallApiResponse, rejectCallApi, resetCallApiMock } from '@app/tests/apiMocks';
-import { callApi } from '@app/utils/api';
+import { mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
 import { render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import EnterpriseBanner from './EnterpriseBanner';
 
-vi.mock('@app/utils/api');
+vi.mock('@app/utils/api', () => ({ callApi: vi.fn() }));
+const path = '/results/share/check-domain?id=local';
+const banner = /You're using the community edition/i;
 
-describe('EnterpriseBanner', () => {
-  const mockCallApi = vi.mocked(callApi);
+it('shows the enterprise link for a local eval and hides it when switching to cloud', async () => {
+  const api = mockCallApiRoutes([
+    { path, response: { isCloudEnabled: false } },
+    { path: '/results/share/check-domain?id=shared', response: { isCloudEnabled: true } },
+  ]);
+  const { rerender } = render(<EnterpriseBanner evalId="local" />);
+  expect(screen.queryByText(banner)).toBeNull();
+  expect(await screen.findByText(banner)).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Promptfoo Enterprise' })).toHaveAttribute(
+    'href',
+    'https://www.promptfoo.dev/docs/enterprise/',
+  );
+  rerender(<EnterpriseBanner evalId="shared" />);
+  await waitFor(() => expect(screen.queryByText(banner)).toBeNull());
+  expect(api).toHaveBeenCalledTimes(2);
+});
 
-  beforeEach(() => {
-    resetCallApiMock();
-  });
+it('defaults to community without a request if there is no eval ID', () => {
+  const api = resetCallApiMock();
+  render(<EnterpriseBanner />);
+  expect(screen.getByText(banner)).toBeVisible();
+  expect(api).not.toHaveBeenCalled();
+});
 
-  it('should render the community edition banner when evalId is provided and cloud is not enabled', async () => {
-    mockCallApiResponse({ isCloudEnabled: false });
-
-    render(<EnterpriseBanner evalId="test-eval-123" />);
-
-    expect(mockCallApi).toHaveBeenCalledTimes(1);
-    expect(mockCallApi).toHaveBeenCalledWith('/results/share/check-domain?id=test-eval-123');
-
-    const bannerText = await screen.findByText(
-      /You're using the community edition of Promptfoo's red teaming suite/i,
-    );
-    expect(bannerText).toBeInTheDocument();
-
-    const enterpriseLink = screen.getByRole('link', { name: /Promptfoo Enterprise/i });
-    expect(enterpriseLink).toBeInTheDocument();
-    expect(enterpriseLink).toHaveAttribute('href', 'https://www.promptfoo.dev/docs/enterprise/');
-  });
-
-  it('should not render anything when evalId is provided and cloud is enabled', async () => {
-    mockCallApiResponse({ isCloudEnabled: true });
-
-    const { container } = render(<EnterpriseBanner evalId="test-eval-123" />);
-
-    expect(mockCallApi).toHaveBeenCalledTimes(1);
-    expect(mockCallApi).toHaveBeenCalledWith('/results/share/check-domain?id=test-eval-123');
-
-    // Wait for the component to finish updating
-    await waitFor(() => {
-      expect(container.firstChild).toBeNull();
-    });
-  });
-
-  it('should render the community edition banner when no evalId is provided', async () => {
-    mockCallApiResponse({ isCloudEnabled: false });
-
-    render(<EnterpriseBanner />);
-
-    expect(mockCallApi).not.toHaveBeenCalled();
-
-    const bannerText = await screen.findByText(
-      /You're using the community edition of Promptfoo's red teaming suite/i,
-    );
-    expect(bannerText).toBeInTheDocument();
-
-    const enterpriseLink = screen.getByRole('link', { name: /Promptfoo Enterprise/i });
-    expect(enterpriseLink).toBeInTheDocument();
-    expect(enterpriseLink).toHaveAttribute('href', 'https://www.promptfoo.dev/docs/enterprise/');
-  });
-
-  it('should render the community edition banner when the API call returns a non-OK response', async () => {
-    mockCallApiResponse({}, { ok: false });
-
-    render(<EnterpriseBanner evalId="test-eval-123" />);
-
-    expect(mockCallApi).toHaveBeenCalledTimes(1);
-    expect(mockCallApi).toHaveBeenCalledWith('/results/share/check-domain?id=test-eval-123');
-
-    const bannerText = await screen.findByText(
-      /You're using the community edition of Promptfoo's red teaming suite/i,
-    );
-    expect(bannerText).toBeInTheDocument();
-
-    const enterpriseLink = screen.getByRole('link', { name: /Promptfoo Enterprise/i });
-    expect(enterpriseLink).toBeInTheDocument();
-    expect(enterpriseLink).toHaveAttribute('href', 'https://www.promptfoo.dev/docs/enterprise/');
-  });
-
-  it('should render the community edition banner when the API call throws an exception', async () => {
-    rejectCallApi(new Error('Network error'));
-
-    render(<EnterpriseBanner evalId="test-eval-123" />);
-
-    expect(mockCallApi).toHaveBeenCalledTimes(1);
-    expect(mockCallApi).toHaveBeenCalledWith('/results/share/check-domain?id=test-eval-123');
-
-    const bannerText = await screen.findByText(
-      /You're using the community edition of Promptfoo's red teaming suite/i,
-    );
-    expect(bannerText).toBeInTheDocument();
-
-    const enterpriseLink = screen.getByRole('link', { name: /Promptfoo Enterprise/i });
-    expect(enterpriseLink).toBeInTheDocument();
-    expect(enterpriseLink).toHaveAttribute('href', 'https://www.promptfoo.dev/docs/enterprise/');
-  });
+it.each([
+  { failure: 'HTTP error', route: { status: 500, response: { isCloudEnabled: true } } },
+  { failure: 'transport error', route: { rejectWith: new Error('offline') } },
+])('defaults to community after a $failure', async ({ route }) => {
+  const api = mockCallApiRoutes([{ path, ...route }]);
+  render(<EnterpriseBanner evalId="local" />);
+  expect(await screen.findByText(banner)).toBeVisible();
+  expect(api).toHaveBeenCalledExactlyOnceWith(path);
 });
