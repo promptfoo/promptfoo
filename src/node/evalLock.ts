@@ -129,7 +129,6 @@ const DATA_ONLY_ASSERTION_TYPES = new Set([
   'icontains-any',
   'is-html',
   'is-json',
-  'is-refusal',
   'is-sql',
   'is-xml',
   'latency',
@@ -322,13 +321,22 @@ function portableProviderRef(provider: unknown): unknown {
   return { ...portableProvider, config: portableConfig };
 }
 
-function validateAssertionTemplate(value: unknown): void {
+function validateAssertionTemplate(
+  value: unknown,
+  validateReference?: (reference: string) => void,
+): void {
   if (typeof value !== 'string') {
     return;
   }
   // Remaining templates run during grading, after the lock has been verified.
   // Only literal text and lookups on committed test variables are self-contained.
-  const literal = value.replace(/\{\{\s*(?!env\b)[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*\s*\}\}/g, '');
+  const literal = value.replace(
+    /\{\{\s*((?!env\b)[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)\s*\}\}/g,
+    (_match, reference: string) => {
+      validateReference?.(reference);
+      return '';
+    },
+  );
   if (/\{[{%#]/.test(literal)) {
     throw new Error(
       'Evaluation locks only support literal assertion templates and simple test variable references such as {{expected}} or {{data.expected}}',
@@ -336,7 +344,11 @@ function validateAssertionTemplate(value: unknown): void {
   }
 }
 
-function validateDataOnlyAssertions(assertions: unknown, disableTemplating: boolean): void {
+function validateDataOnlyAssertions(
+  assertions: unknown,
+  disableTemplating: boolean,
+  validateReference?: (reference: string) => void,
+): void {
   if (!Array.isArray(assertions)) {
     return;
   }
@@ -352,16 +364,16 @@ function validateDataOnlyAssertions(assertions: unknown, disableTemplating: bool
       continue;
     }
     if (!disableTemplating) {
-      validateAssertionTemplate(assertion.metric);
+      validateAssertionTemplate(assertion.metric, validateReference);
       if (Array.isArray(assertion.value)) {
         assertPlainDataObject(assertion.value);
       }
       for (const value of Array.isArray(assertion.value) ? assertion.value : [assertion.value]) {
-        validateAssertionTemplate(value);
+        validateAssertionTemplate(value, validateReference);
       }
     }
     if (assertion.type === 'assert-set') {
-      validateDataOnlyAssertions(assertion.assert, disableTemplating);
+      validateDataOnlyAssertions(assertion.assert, disableTemplating, validateReference);
       continue;
     }
 
@@ -464,6 +476,100 @@ function validateDataOnlyCriteria(testSuite: EvalBarSource, disableTemplating: b
       const test = asRecord(testValue);
       if (test) {
         validateDataOnlyTest(test, disableTemplating);
+      }
+    }
+  }
+}
+
+function committedVariableValidator(
+  vars: Record<string, unknown>,
+  disableVarExpansion: boolean,
+): (reference: string) => void {
+  const checkedAliases = new Set<string>();
+  const readProperty = (value: unknown, key: string, reference: string): unknown => {
+    if (value !== null && typeof value === 'object') {
+      assertPlainDataObject(value);
+    }
+    const descriptor = value == null ? undefined : Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !('value' in descriptor) || descriptor.value === undefined) {
+      throw new Error(
+        `Evaluation lock template "{{${reference}}}" requires a committed test variable; runtime-only or missing values cannot define locked criteria`,
+      );
+    }
+    return descriptor.value;
+  };
+
+  const validateReference = (reference: string): void => {
+    const [root, ...members] = reference.split('.');
+    const value = readProperty(vars, root, reference);
+    if (Array.isArray(value)) {
+      assertPlainDataObject(value);
+    }
+    // Match the evaluator's expansion: only arrays starting with a string expand.
+    const candidates =
+      !disableVarExpansion && Array.isArray(value) && typeof value[0] === 'string'
+        ? value
+        : [value];
+    const checkAliases = !checkedAliases.has(root);
+    checkedAliases.add(root);
+    for (const candidate of candidates) {
+      // normalizePromptVariables substitutes top-level string aliases before grading.
+      // Check their dependencies too, without rendering templates or executing user code.
+      if (checkAliases && typeof candidate === 'string') {
+        for (const match of candidate.matchAll(/\{\{\s*(\w+)\s*\}\}/g)) {
+          validateReference(match[1]);
+        }
+      }
+      let nested = candidate;
+      for (const member of members) {
+        nested = readProperty(nested, member, reference);
+      }
+    }
+  };
+  return validateReference;
+}
+
+function validateCommittedTemplateVariables(
+  testSuite: EvalBarSource,
+  disableVarExpansion: boolean,
+): void {
+  const defaultTest = asRecord(testSuite.defaultTest);
+  const validateRow = (entries: unknown[]) => {
+    const records = entries.map(asRecord).filter((record) => record !== undefined);
+    let vars: Record<string, unknown> = {};
+    let options: Record<string, unknown> = {};
+    for (const record of records) {
+      const testVars = asRecord(record.vars);
+      if (testVars) {
+        assertPlainDataObject(testVars);
+        vars = { ...vars, ...testVars };
+      }
+      options = { ...options, ...asRecord(record.options) };
+    }
+    const validateReference = committedVariableValidator(
+      vars,
+      disableVarExpansion || Boolean(options.disableVarExpansion),
+    );
+    for (const record of records) {
+      validateDataOnlyAssertions(record.assert, false, validateReference);
+    }
+  };
+
+  // Bind references only after default, scenario, and per-test variables are merged.
+  const tests = Array.isArray(testSuite.tests) ? testSuite.tests : [];
+  for (const test of tests) {
+    validateRow([defaultTest, test]);
+  }
+  if (tests.length === 0 && !testSuite.scenarios) {
+    validateRow([defaultTest]);
+  }
+  for (const scenarioValue of Array.isArray(testSuite.scenarios) ? testSuite.scenarios : []) {
+    const scenario = asRecord(scenarioValue);
+    const configs = Array.isArray(scenario?.config) ? scenario.config : [];
+    const scenarioTests = Array.isArray(scenario?.tests) ? scenario.tests : [{}];
+    for (const config of configs) {
+      for (const test of scenarioTests) {
+        validateRow([defaultTest, config, test]);
       }
     }
   }
@@ -674,6 +780,9 @@ export function createEvalBar(
     );
   }
   validateDataOnlyCriteria(testSuite, execution.disableTemplating ?? false);
+  if (!execution.disableTemplating) {
+    validateCommittedTemplateVariables(testSuite, execution.disableVarExpansion ?? false);
+  }
   validateDerivedMetrics(testSuite.derivedMetrics);
 
   if (

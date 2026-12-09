@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
 import { handleTrajectoryStepCount } from '../../src/assertions/trajectory';
 import {
   canonicalJson,
@@ -205,6 +206,47 @@ describe('evalLock', () => {
       expect(handleTrajectoryStepCount(params).pass).toBe(commandToolNames.length === 0);
       const suite = createSuite();
       suite.tracing = { enabled: true, commandToolNames };
+      suite.tests![0].assert = [assertion];
+      expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('data-only assertion criteria');
+    }
+  });
+
+  it.each(['test', 'defaultTest', 'nested', 'scenarioConfig', 'scenarioTest'] as const)(
+    'rejects refusal criteria in %s until their interpretation is committed',
+    (location) => {
+      for (const type of ['is-refusal', 'not-is-refusal'] as const) {
+        const suite = createSuite();
+        const assert: Assertion[] = [{ type }];
+        if (location === 'defaultTest') {
+          suite.defaultTest = { assert };
+        } else if (location === 'nested') {
+          suite.tests![0].assert = [{ type: 'assert-set', assert }];
+        } else if (location === 'scenarioConfig') {
+          suite.scenarios = [{ config: [{ assert }], tests: [{}] }];
+        } else if (location === 'scenarioTest') {
+          suite.scenarios = [{ config: [{}], tests: [{ assert }] }];
+        } else {
+          suite.tests![0].assert = assert;
+        }
+        expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('data-only assertion criteria');
+      }
+    },
+  );
+
+  it('rejects locking a refusal whose unchanged response can pass after an identity transform', async () => {
+    const assertion: Assertion = { type: 'not-is-refusal' };
+    const providerResponse = { output: 'ordinary text', isRefusal: true };
+    for (const transform of [undefined, 'output']) {
+      const provider = {
+        id: () => 'refusal-target',
+        callApi: async () => providerResponse,
+        transform,
+      };
+      expect(await runAssertion({ assertion, provider, providerResponse, test: {} })).toMatchObject(
+        { pass: transform !== undefined },
+      );
+      const suite = createSuite();
+      suite.providers = [provider];
       suite.tests![0].assert = [assertion];
       expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('data-only assertion criteria');
     }
@@ -424,16 +466,162 @@ describe('evalLock', () => {
   });
 
   it('binds template interpretation mode into the bar hash', () => {
-    const templated = createEvalBar(createSuite('{{expected}}'), {
+    const suite = createSuite('{{expected}}');
+    suite.tests![0].vars = { expected: 'Paris' };
+    const templated = createEvalBar(suite, {
       repeat: 1,
       disableTemplating: false,
     });
-    const literal = createEvalBar(createSuite('{{expected}}'), {
+    const literal = createEvalBar(suite, {
       repeat: 1,
       disableTemplating: true,
     });
 
     expect(hashEvalBar(literal)).not.toBe(hashEvalBar(templated));
+  });
+
+  it.each([
+    { type: 'regex', value: '{{saved}}.*' },
+    { type: 'equals', value: '{{data.expected}}' },
+    { type: 'equals', value: '{{data.constructor}}' },
+    { type: 'equals', value: 'Paris', metric: '{{saved}}' },
+    { type: 'contains-any', value: ['Paris', '{{saved}}'] },
+    { type: 'assert-set', assert: [{ type: 'equals', value: '{{saved}}' }] },
+  ] as Assertion[])('rejects an assertion template without a committed value: %j', (assertion) => {
+    const suite = createSuite();
+    suite.tests![0].vars = { data: {} };
+    suite.tests![0].assert = [assertion];
+    expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('committed test variable');
+    expect(() => createEvalBar(suite, { repeat: 1, disableTemplating: true })).not.toThrow();
+  });
+
+  it.each(['direct', 'alias', 'expanded alias'])(
+    'rejects a runtime-only stored output used as a %s criterion',
+    (mode) => {
+      const suite = createSuite(mode === 'direct' ? '{{saved}}.*' : '{{expected}}.*');
+      suite.tests![0].assert![0].type = 'regex';
+      suite.tests![0].vars =
+        mode === 'direct'
+          ? {}
+          : { expected: mode === 'alias' ? '{{saved}}' : ['static', '{{saved}}'] };
+      suite.tests!.unshift({ options: { storeOutputAs: 'saved' } });
+      expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('committed test variable');
+    },
+  );
+
+  it.each(['defaultTest', 'scenarioConfig', 'scenarioTest'] as const)(
+    'binds %s references against every effective test row',
+    (location) => {
+      const assert: Assertion[] = [{ type: 'equals', value: '{{expected}}' }];
+      const suite = createSuite();
+      suite.tests = [];
+      if (location === 'defaultTest') {
+        suite.defaultTest = { assert };
+        suite.tests = [{ vars: { expected: 'Paris' } }, {}];
+      } else {
+        suite.scenarios = [
+          {
+            config: [{ ...(location === 'scenarioConfig' && { assert }) }],
+            tests: [
+              { vars: { expected: 'Paris' }, ...(location === 'scenarioTest' && { assert }) },
+              { ...(location === 'scenarioTest' && { assert }) },
+            ],
+          },
+        ];
+      }
+      expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('committed test variable');
+      suite.defaultTest = {
+        ...(typeof suite.defaultTest === 'object' ? suite.defaultTest : {}),
+        vars: { expected: 'default' },
+      };
+      expect(() => hashEvalBar(createEvalBar(suite, { repeat: 1 }))).not.toThrow();
+    },
+  );
+
+  it('checks default-only tests and scenarios with implicit test rows', () => {
+    const defaultTest = { assert: [{ type: 'equals', value: '{{expected}}' }] };
+    for (const suite of [{ defaultTest }, { scenarios: [{ config: [defaultTest] }] }]) {
+      expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('committed test variable');
+    }
+  });
+
+  it('accepts inherited values, per-test overrides, and committed aliases', () => {
+    const suite = createSuite('{{expected}}');
+    suite.defaultTest = { vars: { inherited: 'default', expected: '{{inherited}}' } };
+    suite.tests![0].vars = { inherited: 'test' };
+    suite.scenarios = [
+      {
+        config: [{ vars: { inherited: 'scenario' } }],
+        tests: [
+          { vars: { inherited: 'override' }, assert: [{ type: 'equals', value: '{{expected}}' }] },
+        ],
+      },
+    ];
+    expect(() => hashEvalBar(createEvalBar(suite, { repeat: 1 }))).not.toThrow();
+  });
+
+  it('accepts committed nested paths and bounded cyclic aliases', () => {
+    const suite = createSuite('{{data.expected}}');
+    suite.tests![0].vars = { data: { expected: 'Paris' }, a: '{{b}}', b: '{{a}}' };
+    suite.tests![0].assert!.push({ type: 'equals', value: '{{a}}' });
+    expect(() => hashEvalBar(createEvalBar(suite, { repeat: 1 }))).not.toThrow();
+  });
+
+  it.each([null, false, 0, '', { value: 'Paris' }, ['Paris', 'London']])(
+    'accepts a committed variable with value %j',
+    (expected) => {
+      const suite = createSuite('{{expected}}');
+      suite.tests![0].vars = { expected } as never;
+      expect(() => hashEvalBar(createEvalBar(suite, { repeat: 1 }))).not.toThrow();
+    },
+  );
+
+  it.each(['global', 'test', 'scenario'])(
+    'respects %s disableVarExpansion when binding array properties',
+    (mode) => {
+      const suite = createSuite('{{expected.length}}');
+      suite.tests![0].vars = { expected: ['Paris', 123] } as never;
+      expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('committed test variable');
+      if (mode === 'test') {
+        suite.tests![0].options = { disableVarExpansion: true };
+      } else if (mode === 'scenario') {
+        suite.scenarios = [
+          {
+            config: [{ options: { disableVarExpansion: true } }],
+            tests: suite.tests!,
+          },
+        ];
+        suite.tests = [];
+      }
+      expect(() =>
+        hashEvalBar(createEvalBar(suite, { repeat: 1, disableVarExpansion: mode === 'global' })),
+      ).not.toThrow();
+    },
+  );
+
+  it('rejects variable accessors and proxies before looking up template references', () => {
+    let accesses = 0;
+    const accessor = {
+      get expected() {
+        accesses++;
+        return 'Paris';
+      },
+    };
+    const proxy = new Proxy(
+      {},
+      {
+        get() {
+          accesses++;
+          return 'Paris';
+        },
+      },
+    );
+    for (const vars of [accessor, proxy, { data: accessor }, { data: proxy }]) {
+      const suite = createSuite('data' in vars ? '{{data.expected}}' : '{{expected}}');
+      suite.tests![0].vars = vars;
+      expect(() => createEvalBar(suite, { repeat: 1 })).toThrow();
+    }
+    expect(accesses).toBe(0);
   });
 
   it.each([

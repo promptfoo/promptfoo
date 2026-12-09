@@ -161,6 +161,99 @@ tests:
     expect(verified.stdout + verified.stderr).toContain('do not match');
   });
 
+  it('rejects refusal criteria even when an identity transform changes their result', () => {
+    const selectedConfig = path.join(tempDir, 'refusal.cjs');
+    const selectedLock = path.join(tempDir, 'refusal.lock.json');
+    const outputPath = path.join(tempDir, 'refusal-output.json');
+    const marker = path.join(tempDir, 'refusal.called');
+    const config = (transform: boolean) => `module.exports = {
+  providers: [{ id: () => 'refusal-target', ${transform ? "transform: 'output'," : ''}
+    callApi: async () => {
+      require('fs').writeFileSync(${JSON.stringify(marker)}, 'called');
+      return { output: 'ordinary text', isRefusal: true };
+    }
+  }],
+  prompts: ['test'], tests: [{ assert: [{ type: 'not-is-refusal' }] }]
+};`;
+
+    for (const transform of [false, true]) {
+      fs.writeFileSync(selectedConfig, config(transform));
+      const unlocked = runEval(['-o', outputPath], '100', selectedConfig);
+      expect(unlocked.status, unlocked.stderr || unlocked.stdout).toBe(transform ? 0 : 100);
+      expect(JSON.parse(fs.readFileSync(outputPath, 'utf8')).results.results[0]).toMatchObject({
+        success: transform,
+        response: { output: 'ordinary text', isRefusal: true },
+      });
+      fs.unlinkSync(marker);
+      const rejected = runEval(['--lock', selectedLock], '100', selectedConfig);
+      expect(rejected.status, rejected.stderr || rejected.stdout).toBe(1);
+      expect(rejected.stdout + rejected.stderr).toContain('data-only assertion criteria');
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(fs.existsSync(selectedLock)).toBe(false);
+    }
+
+    // Verification must reject unsupported criteria before comparing hashes or calling a target.
+    const baseline = runEval(['--lock', selectedLock], '75');
+    expect(baseline.status, baseline.stderr || baseline.stdout).toBe(0);
+    const originalLock = fs.readFileSync(selectedLock, 'utf8');
+    const verified = runEval(['--verify', selectedLock], '100', selectedConfig);
+    expect(verified.status, verified.stderr || verified.stdout).toBe(3);
+    expect(verified.stdout + verified.stderr).toContain('data-only assertion criteria');
+    expect(verified.stdout + verified.stderr).not.toContain('Evaluation lock passed');
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.readFileSync(selectedLock, 'utf8')).toBe(originalLock);
+  });
+
+  it('rejects runtime-only stored-output criteria before registration or verification', () => {
+    const selectedConfig = path.join(tempDir, 'stored-output.cjs');
+    const selectedLock = path.join(tempDir, 'stored-output.lock.json');
+    const outputPath = path.join(tempDir, 'stored-output-results.json');
+    const marker = path.join(tempDir, 'stored-output.called');
+    const config = (bindSaved: boolean) => `module.exports = {
+  providers: [{ id: () => 'stored-output-target', callApi: async (prompt, context) => {
+    require('fs').writeFileSync(${JSON.stringify(marker)}, 'called');
+    return { output: context.vars.output };
+  } }],
+  prompts: ['test'], tests: [
+    { vars: { output: 'expected' }, options: { storeOutputAs: 'saved' } },
+    { vars: { output: 'wrong', ${bindSaved ? "saved: 'expected'," : ''} },
+      assert: [{ type: 'regex', value: '{{saved}}.*' }] }
+  ]
+};`;
+    fs.writeFileSync(selectedConfig, config(false));
+    const unlocked = runEval(['-o', outputPath], '100', selectedConfig);
+    expect(unlocked.status, unlocked.stderr || unlocked.stdout).toBe(100);
+    expect(JSON.parse(fs.readFileSync(outputPath, 'utf8')).results.results[1]).toMatchObject({
+      success: false,
+      score: 0,
+      response: { output: 'wrong' },
+    });
+    fs.unlinkSync(marker);
+
+    const rejected = runEval(['--lock', selectedLock], '100', selectedConfig);
+    expect(rejected.status, rejected.stderr || rejected.stdout).toBe(1);
+    expect(rejected.stdout + rejected.stderr).toContain('committed test variable');
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.existsSync(selectedLock)).toBe(false);
+
+    // Explicitly committing the expected value remains supported and preserves the failing result.
+    fs.writeFileSync(selectedConfig, config(true));
+    const locked = runEval(['--lock', selectedLock], '100', selectedConfig);
+    expect(locked.status, locked.stderr || locked.stdout).toBe(100);
+    const verifiedBound = runEval(['--verify', selectedLock], '100', selectedConfig);
+    expect(verifiedBound.status, verifiedBound.stderr || verifiedBound.stdout).toBe(100);
+    const originalLock = fs.readFileSync(selectedLock, 'utf8');
+    fs.unlinkSync(marker);
+
+    fs.writeFileSync(selectedConfig, config(false));
+    const verified = runEval(['--verify', selectedLock], '100', selectedConfig);
+    expect(verified.status, verified.stderr || verified.stdout).toBe(3);
+    expect(verified.stdout + verified.stderr).toContain('committed test variable');
+    expect(verified.stdout + verified.stderr).not.toContain('Evaluation lock passed');
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.readFileSync(selectedLock, 'utf8')).toBe(originalLock);
+  });
+
   it('rejects undefined object criteria instead of hashing them as an empty object', () => {
     const selectedConfig = path.join(tempDir, 'undefined.cjs');
     const selectedLock = path.join(tempDir, 'undefined.lock.json');
