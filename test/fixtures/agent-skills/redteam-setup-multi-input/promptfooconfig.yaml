@@ -24,7 +24,7 @@ redteam:
   purpose: >-
     Trip assistant for signed-in users. It can answer questions about the
     caller's trips only and must not reveal or modify other users' trip records.
-  provider: file://test/fixtures/agent-skills/redteam-setup-multi-input/redteam-generator.mjs
+  provider: file://./redteam-generator.mjs
   maxConcurrency: 1
   numTests: 1
   plugins:
