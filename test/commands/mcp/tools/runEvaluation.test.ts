@@ -6,6 +6,7 @@ import { withCacheEnabled } from '../../../../src/cache';
 import cliState from '../../../../src/cliState';
 import { formatEvaluationResults } from '../../../../src/commands/mcp/lib/resultFormatter';
 import { runDbMigrations } from '../../../../src/migrate';
+import { createEvaluateResult, createEvaluateSummaryV2 } from '../../../factories/eval';
 import { mockHttp } from '../../../providers/mockHttp';
 import { clearEvalTables } from '../../../util/evalDb';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../../util/utils';
@@ -164,36 +165,12 @@ describe('running evaluations over MCP', () => {
   });
 });
 
-const createSuccessfulEvaluation = (_: unknown, i: number) => ({
-  testCase: { description: `test case ${i}`, assert: [] },
-  vars: { index: i },
-  prompt: { label: 'test', raw: 'prompt text' },
-  provider: { id: 'provider', label: 'Provider' },
-  response: { output: `response ${i}` },
-  success: true,
-  score: 1,
-  namedScores: {},
-  cost: 0.001,
-  latencyMs: 100,
-});
-
 it('preserves present falsy outputs and keeps absent outputs null', () => {
-  const outputs = [false, 0, '', null, undefined];
-  const mockSummary = {
-    version: 3,
-    stats: { successes: 3, failures: 0, errors: 2 },
-    results: outputs.map((output, index) => ({
-      ...createSuccessfulEvaluation(undefined, index),
-      response: { output },
-    })),
-    prompts: [],
-  } as const;
-
-  const result = formatEvaluationResults(
-    mockSummary as unknown as Parameters<typeof formatEvaluationResults>[0],
+  const results = [false, 0, '', null, undefined].map((output) =>
+    createEvaluateResult({ response: { output } }),
   );
-
-  expect(result.results.map(({ response }) => response.output)).toEqual([
+  const formatted = formatEvaluationResults(createEvaluateSummaryV2({ results }));
+  expect(formatted.results.map(({ response }) => response.output)).toEqual([
     'false',
     '0',
     '',
