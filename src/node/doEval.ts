@@ -361,6 +361,15 @@ async function doEvalWithEnv(
   let watchTermination: Promise<void> | undefined;
   let watcher: FSWatcher | undefined;
   let watchedPaths = new Set<string>();
+  const retainedPaths = new Set<string>();
+  function* ancestors(filePath: string) {
+    for (let current = path.resolve(filePath); ; current = path.dirname(current)) {
+      yield current;
+      if (current === path.dirname(current)) {
+        break;
+      }
+    }
+  }
   // Watch evaluations can overlap; a slow older run must never reset the
   // subscriptions resolved by the most recent file change.
   let latestWatchGeneration = 0;
@@ -442,7 +451,24 @@ async function doEvalWithEnv(
       // Before loading generated cases we can add inputs, but cannot yet
       // know which existing subscriptions are obsolete.
       const nextPaths = new Set(addOnly ? [...watchedPaths, ...paths] : paths);
-      const removed = [...watchedPaths].filter((watchPath) => !nextPaths.has(watchPath));
+      // Chokidar ignores unwatched subtrees. Keep overlapping subscriptions
+      // until the last active parent or child is gone, filtering stale events below.
+      const obsolete = new Set(
+        [...retainedPaths, ...watchedPaths].filter((p) => !nextPaths.has(p)),
+      );
+      retainedPaths.clear();
+      if (obsolete.size) {
+        for (const active of nextPaths) {
+          for (const parent of ancestors(active)) {
+            if (obsolete.has(parent)) {
+              retainedPaths.add(parent);
+            }
+          }
+        }
+      }
+      const removed = [...obsolete].filter(
+        (p) => !retainedPaths.has(p) && ![...ancestors(p)].some((parent) => nextPaths.has(parent)),
+      );
       const added = paths.filter((watchPath) => !watchedPaths.has(watchPath));
       // Install new inputs first: edits while a long evaluation is running
       // must already be observable even if removing old paths takes time.
@@ -1312,6 +1338,9 @@ async function doEvalWithEnv(
         }
 
         const onWatchedFileChanged = async (path: string) => {
+          if (retainedPaths.size && ![...ancestors(path)].some((p) => watchedPaths.has(p))) {
+            return;
+          }
           printBorder();
           logger.info(`File change detected: ${path}`);
           printBorder();

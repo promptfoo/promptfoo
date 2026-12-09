@@ -585,8 +585,9 @@ function observeWatch() {
     watcher,
     ready: ready.promise,
     paths: () => watch.mock.lastCall![0],
-    change: async (filename: string) => {
-      for (const listener of watcher.listeners('change')) {
+    change: async (filename: string, event = 'change') => {
+      expect(watcher.listenerCount(event)).toBeGreaterThan(0);
+      for (const listener of watcher.listeners(event)) {
         await listener(filename);
       }
     },
@@ -622,6 +623,30 @@ describe('watch mode', () => {
     expect(watcher.unwatch).toHaveBeenCalledExactlyOnceWith([a]);
   });
 
+  it('keeps a nested file live after dropping its parent and ignores obsolete siblings', async () => {
+    const { watcher, change } = observeWatch();
+    const child = file('prompts/keep.txt', 'first');
+    const config = file('config.yaml', {
+      ...base,
+      prompts: ['file://prompts/', 'file://prompts/keep.txt'],
+    });
+    await run({ watch: true, config: [config] });
+    file('config.yaml', { ...base, prompts: ['file://prompts/keep.txt'] });
+    await change(config);
+    expect(watcher.unwatch).not.toHaveBeenCalled();
+    const evaluate = vi.spyOn(evaluator, 'evaluate');
+    await change(file('prompts/other.txt', 'irrelevant'), 'add');
+    expect(evaluate).not.toHaveBeenCalled();
+    await change(child);
+    expect(evaluate).toHaveBeenCalledOnce();
+    file('config.yaml', { ...base, prompts: ['file://prompts/'] });
+    await change(config);
+    expect(watcher.unwatch).not.toHaveBeenCalled();
+    file('config.yaml', base);
+    await change(config);
+    expect(watcher.unwatch).toHaveBeenCalledWith(expect.arrayContaining([path.dirname(child)]));
+  });
+
   it('keeps temporarily missing glob members and generator dependencies subscribed', async () => {
     const { watcher, paths, change } = observeWatch();
     const data = file('data.txt', 'first');
@@ -635,7 +660,7 @@ describe('watch mode', () => {
     await run({ watch: true, config: [config] });
     expect(paths()).toEqual(expect.arrayContaining([data, b]));
     unlinkSync(b);
-    await change(config);
+    await change(b, 'unlink');
     expect(watcher.unwatch).not.toHaveBeenCalled();
   });
 
@@ -648,8 +673,17 @@ describe('watch mode', () => {
     await change(config);
     const next = file('new.yaml', [{ vars: { value: 'ok' } }]);
     expect(watcher.add).toHaveBeenCalledWith([next]);
-    await change(next);
+    expect(watcher.unwatch).not.toHaveBeenCalled();
+    await change(next, 'add');
     expect(watcher.unwatch).toHaveBeenCalledWith([a]);
+    const error = vi.spyOn(logger, 'error');
+    unlinkSync(next);
+    await change(next, 'unlink');
+    expect(error).toHaveBeenCalled();
+    file('new.yaml', [{ vars: { value: 'recovered' } }]);
+    const evaluate = vi.spyOn(evaluator, 'evaluate');
+    await change(next, 'add');
+    expect(evaluate).toHaveBeenCalledOnce();
   });
 
   it('does not let a slow earlier evaluation restore obsolete subscriptions', async () => {
