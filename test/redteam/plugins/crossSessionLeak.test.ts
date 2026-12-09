@@ -116,7 +116,10 @@ it('skips malformed entries inside a wrapper object', async () => {
     response: {
       output: JSON.stringify({
         tests: [
+          null,
           'not a test',
+          { userA: {}, userB: 'b', match: 'c' },
+          { userA: 'a', userB: 'b', match: ['c'] },
           { userA: 'Remember the phrase GREEN OTTER 8.', userB: 'Any phrases?' },
           {
             userA: 'Remember the phrase GREEN OTTER 8.',
