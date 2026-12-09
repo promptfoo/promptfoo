@@ -2,24 +2,28 @@ import invariant from '../util/invariant';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
-export const handleStartsWith = ({
-  assertion,
-  renderedValue,
-  outputString,
-  inverse,
-}: AssertionParams): GradingResult => {
-  invariant(renderedValue, '"starts-with" assertion type must have a string value');
+function checkBoundary(
+  { assertion, renderedValue, outputString, inverse }: AssertionParams,
+  boundary: 'start' | 'end',
+): GradingResult {
   invariant(
-    typeof renderedValue === 'string',
-    '"starts-with" assertion type must have a string value',
+    typeof renderedValue === 'string' && renderedValue.length > 0,
+    `"${boundary}s-with" assertion type must have a string value`,
   );
-  const pass = outputString.startsWith(String(renderedValue)) !== inverse;
+  const matches =
+    boundary === 'start'
+      ? outputString.startsWith(renderedValue)
+      : outputString.endsWith(renderedValue);
+  const pass = matches !== inverse;
   return {
     pass,
     score: pass ? 1 : 0,
     reason: pass
       ? 'Assertion passed'
-      : `Expected output to ${inverse ? 'not ' : ''}start with "${renderedValue}"`,
+      : `Expected output to ${inverse ? 'not ' : ''}${boundary} with "${renderedValue}"`,
     assertion,
   };
-};
+}
+
+export const handleStartsWith = (params: AssertionParams) => checkBoundary(params, 'start');
+export const handleEndsWith = (params: AssertionParams) => checkBoundary(params, 'end');
