@@ -92,6 +92,15 @@ it('loads numbered cases from each public workbook and its selected tab', async 
     ...rows(sheets + 'another/export?format=csv'),
   ]);
 });
+it('imports only the selected range from an existing CSV export URL', async () => {
+  fetch.mockImplementation(async (url) => {
+    const { searchParams } = new URL(String(url));
+    const csv = searchParams.get('range') === 'A1:B10' ? 'q\nselected' : 'q\nselected\noutside';
+    return new Response(csv, { headers: { 'content-type': 'text/csv' } });
+  });
+  const cases = await readTests(root + '/export?format=csv&gid=0&range=A1:B10#gid=0');
+  expect(cases.map((testCase) => testCase.vars?.q)).toEqual(['selected']);
+});
 it('reads a CSV with an HTML-like header after an unreachable probe without the optional SDK', async () => {
   vi.resetModules();
   // Vitest wraps a rejected mock factory in an error with the original as its cause.

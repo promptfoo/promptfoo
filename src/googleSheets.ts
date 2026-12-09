@@ -122,7 +122,7 @@ export async function fetchCsvFromGoogleSheetUnauthenticated(url: string): Promi
   const csvUrl = new URL(url);
   csvUrl.pathname = csvUrl.pathname.replace(/(\/d\/[^/]+)(?:\/edit(?:\/.*)?)?\/?$/, '$1/export');
   csvUrl.hash = '';
-  csvUrl.search = '?format=csv';
+  csvUrl.searchParams.set('format', 'csv');
   if (gid) {
     csvUrl.searchParams.set('gid', gid);
   }
