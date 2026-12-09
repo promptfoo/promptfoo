@@ -353,6 +353,8 @@ describe('Mistral chat', () => {
     const structured = await provider.callApi(secret);
     expect(structured.error).toContain('Invalid model');
     expect(structured.error).not.toContain('[object Object]');
+    reply({ error: { context: 'private context' } });
+    expect((await provider.callApi(secret)).error).toBe('API call error: Unknown Mistral error');
 
     http.mockResolvedValueOnce(Response.json(null, { status: 502, statusText: 'Bad Gateway' }));
     const nullBody = await provider.callApi(secret);
