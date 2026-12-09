@@ -26,6 +26,41 @@ describe('TraceStore span persistence', () => {
     );
   const targetOnly = { includeInternalSpans: false };
 
+  it('keeps valid spans when depth filtering encounters parent cycles', async () => {
+    await create('cycles');
+    await store.addSpans('cycles', [
+      { spanId: 'root', name: 'root', startTime: 0 },
+      { spanId: 'child', parentSpanId: 'root', name: 'child', startTime: 1 },
+      { spanId: 'self', parentSpanId: 'self', name: 'cycle', startTime: 2 },
+      { spanId: 'a', parentSpanId: 'b', name: 'cycle', startTime: 3 },
+      { spanId: 'b', parentSpanId: 'a', name: 'cycle', startTime: 4 },
+      { spanId: 'descendant', parentSpanId: 'a', name: 'cycle', startTime: 5 },
+      { spanId: 'orphan', parentSpanId: 'missing', name: 'orphan', startTime: 6 },
+    ]);
+    expect((await store.getSpans('cycles', { maxDepth: 2 })).map((span) => span.spanId)).toEqual([
+      'root',
+      'child',
+      'orphan',
+    ]);
+    expect(await store.getSpans('cycles')).toHaveLength(7);
+  });
+
+  it('depth-filters deep chains whose children precede their parents', async () => {
+    await create('deep-chain');
+    const spans = Array.from({ length: 12_000 }, (_, i) => ({
+      spanId: String(i),
+      parentSpanId: i === 11_999 ? undefined : String(i + 1),
+      name: 'operation',
+      startTime: i,
+    }));
+    for (let start = 0; start < spans.length; start += 500) {
+      await store.addSpans('deep-chain', spans.slice(start, start + 500));
+    }
+    expect(
+      (await store.getSpans('deep-chain', { maxDepth: 2 })).map((span) => span.spanId),
+    ).toEqual(['11998', '11999']);
+  });
+
   beforeAll(async () => {
     await runDbMigrations();
     evaluationId = (await Eval.create({}, [])).id;
