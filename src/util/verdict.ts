@@ -2,12 +2,11 @@ import * as fsPromises from 'fs/promises';
 
 import { getEnvFloat } from '../envars';
 import { asEvaluateResult, getResultIndexKey, getStripFlags } from '../models/evalResult';
-import { ResultFailureReason } from '../types';
+import { type EvaluateResult, type GradingResult, ResultFailureReason } from '../types';
 import { getActualPromptWithFallback } from './providerResponse';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
-import type { EvaluateResult, GradingResult } from '../types';
 
 export type VerdictStatus = 'PASS' | 'BLOCK';
 
