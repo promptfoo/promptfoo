@@ -9,7 +9,7 @@ const props = () => ({
   onApplyFilter: vi.fn(),
   onMetadataClick: vi.fn(),
   expandedMetadata: {},
-  copiedFields: {},
+  isCopied: () => false,
 });
 const hidden = { citations: [], _promptfooFileMetadata: {}, __promptfoo: 'internal' };
 const url = 'https://example.com/a%20b?source=read&version=2#details';

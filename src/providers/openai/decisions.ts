@@ -17,6 +17,7 @@ import {
 import { renderVarsInObject } from '../../util/render';
 import {
   isCredentialHeader,
+  isPublicKeyHeader,
   sanitizeObject,
   sanitizeUrlEncodedString,
   sanitizeUrlForLogging,
@@ -465,49 +466,38 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const promptConfig = context?.prompt?.config;
-    // Presence uses !== undefined, matching the merge clearers below, so an
-    // empty-string endpoint override still counts as prompt-selected and cannot
-    // fail open onto the ambient endpoint with the provider key.
     const promptSelectsEndpoint =
       promptConfig?.apiBaseUrl !== undefined || promptConfig?.apiHost !== undefined;
-    // Naming an environment variable does not supply a prompt-owned credential:
-    // a prompt-supplied apiKeyEnvar reads operator environment state, so it is
-    // honoured only alongside a trusted provider-level endpoint. With a
-    // prompt-level endpoint it is ignored, and only a literal prompt apiKey
-    // counts as the prompt's own credential.
-    const promptEnvSelectorTrusted = !promptSelectsEndpoint;
     const config: DecisionsOptions = {
       ...this.config,
       ...(promptConfig?.apiBaseUrl !== undefined && { apiHost: undefined }),
       ...(promptConfig?.apiHost !== undefined && { apiBaseUrl: undefined }),
-      ...(promptEnvSelectorTrusted &&
+      ...(!promptSelectsEndpoint &&
         promptConfig?.apiKeyEnvar !== undefined && { apiKey: undefined }),
       ...(promptConfig?.apiKey !== undefined && { apiKeyEnvar: undefined }),
       ...promptConfig,
     };
-    if (promptSelectsEndpoint && promptConfig?.apiKey === undefined) {
-      // Drop the prompt's env selector (spread above) so getApiKey cannot
-      // resolve arbitrary operator environment values for this endpoint.
+    if (promptSelectsEndpoint) {
+      // Prompt endpoints can use their own literal credentials. Environment selectors
+      // belong to the operator, including when an endpoint override is empty.
       config.apiKeyEnvar = this.config.apiKeyEnvar;
+      config.headers =
+        promptConfig?.headers ??
+        Object.fromEntries(
+          Object.entries(this.config.headers ?? {}).filter(
+            ([name, value]) =>
+              name.toLowerCase() !== 'openai-organization' &&
+              !isCredentialHeader(name, value) &&
+              (isPublicKeyHeader(name) || !isLiveCredentialHeader(name)),
+          ),
+        );
+      if (
+        !promptConfig?.organization &&
+        !hasHeaderOverride(config.headers, 'OpenAI-Organization')
+      ) {
+        config.headers = { ...config.headers, 'OpenAI-Organization': '' };
+      }
     }
-    // A prompt-level endpoint selects this call's destination, so provider credential
-    // headers must not follow the request unless the prompt supplies its own headers.
-    // The sanitized object is always explicit: an explicit `headers: undefined` in
-    // the prompt config would otherwise clobber the merged headers and let
-    // getOpenAiRequestHeaders fall back to the provider headers.
-    if (promptSelectsEndpoint && promptConfig?.headers === undefined) {
-      config.headers = Object.fromEntries(
-        Object.entries(this.config.headers ?? {}).filter(
-          // isCredentialHeader misses prefixed signature names such as
-          // X-Signature, and a 44-character HMAC value misses its value
-          // heuristics, so consult the live credential policy too: a
-          // signature must not follow the request to a prompt host.
-          ([name, value]) => !isCredentialHeader(name, value) && !isLiveCredentialHeader(name),
-        ),
-      );
-    }
-    // Likewise, the provider or ambient API key is only sent to a prompt-level
-    // endpoint when the prompt supplies its own literal key for that endpoint.
     const suppressApiKey = promptSelectsEndpoint && !promptConfig?.apiKey;
     const label = context?.prompt?.label;
     if (context?.isGrading) {

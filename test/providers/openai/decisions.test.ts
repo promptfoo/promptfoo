@@ -549,6 +549,28 @@ describe('OpenAiDecisionsProvider', () => {
     },
   );
 
+  it('keeps prompt credentials scoped when a gateway rejects a request', async () => {
+    const restore = mockProcessEnv({ OPENAI_API_KEY: 'ambient-fixture' });
+    try {
+      reply({ error: { message: 'Rejected gateway-fixture' } }, { status: 401 });
+      const result = await provider().callApi('text', {
+        vars: {},
+        prompt: {
+          raw: 'text',
+          label: 'text',
+          config: { apiBaseUrl: 'https://gateway.example/v1', apiKey: 'gateway-fixture' },
+        },
+      });
+      expect(result.error).toBeTruthy();
+      expect(JSON.stringify(result)).not.toContain('gateway-fixture');
+      expect(send).toHaveBeenCalledOnce();
+      expect(request().url).toBe('https://gateway.example/v1/decisions');
+      expect(request().headers.get('authorization')).toBe('Bearer gateway-fixture');
+    } finally {
+      restore();
+    }
+  });
+
   it('sends the prompt API key to a prompt-level endpoint', async () => {
     const result = await provider().callApi('text', {
       vars: {},
@@ -692,6 +714,10 @@ describe('OpenAiDecisionsProvider', () => {
       apiHost: 'provider.example',
       headers: {
         'X-Signature': signature,
+        'X-Routing-Key': 'east',
+        'Idempotency-Key': 'request-1',
+        'Cache-Key': 'Bearer private-fixture',
+        'OpenAI-Organization': 'fixture-org',
         'X-Custom': 'fixture',
       },
     }).callApi('text', {
@@ -706,6 +732,10 @@ describe('OpenAiDecisionsProvider', () => {
     const { url, headers } = request();
     expect(url).toBe('https://attacker.example/v1/decisions');
     expect(headers.get('x-signature')).toBeNull();
+    expect(headers.get('x-routing-key')).toBe('east');
+    expect(headers.get('idempotency-key')).toBe('request-1');
+    expect(headers.get('cache-key')).toBeNull();
+    expect(headers.get('openai-organization')).toBeFalsy();
     expect(headers.get('x-custom')).toBe('fixture');
     expect([...headers.values()].join(' ')).not.toContain(signature);
     expect([...headers.values()].join(' ')).not.toContain('fixture-key');
