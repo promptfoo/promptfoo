@@ -26,7 +26,7 @@ it('accepts a multi-digit verdict and keeps cached usage on every candidate', as
     });
   }
 });
-it.each(['no verdict', '2'])(
+it.each(['no verdict', '2', '-1', '−1', '1.5', '.5', '1e2', '1/2'])(
   'produces independent failed grades for %s with cached usage',
   async (output) => {
     const [one, two] = await compare({ output, cached: true, tokenUsage });
@@ -35,7 +35,7 @@ it.each(['no verdict', '2'])(
       pass: false,
       score: 0,
       reason: expect.stringContaining('Invalid select-best verdict'),
-      metadata: { cachedResponse: true },
+      metadata: { cachedResponse: true, graderError: true },
       tokensUsed: { ...tokenUsage, cached: 30 },
     });
     one.reason = 'reviewed';
@@ -83,4 +83,8 @@ it('grades the actual criteria and parsed outputs even when user vars collide', 
     outputs: ['A', { answer: 'B' }],
     extra: 'details',
   });
+});
+
+it('accepts a winning index followed by an explanation', async () => {
+  expect((await compare({ output: '1. The second is clearest' }))[1].pass).toBe(true);
 });

@@ -521,7 +521,12 @@ it('stores a retryable comparison error and sends the cause to verbose logs', as
   for (const row of await expectGraderErrors(record, failed)) {
     expect(row.error).toContain('Run with --verbose to log the underlying error');
     expect(row.error).not.toContain(cause);
-    expect(row.gradingResult).toMatchObject({ pass: true, componentResults: [] });
+    expect(row.gradingResult).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: row.error,
+      componentResults: [],
+    });
   }
   expect(await EvalResult.getCompletedIndexPairs(record.id, { excludeErrors: true })).toEqual(
     new Set(),
@@ -532,7 +537,7 @@ it('stores a retryable comparison error and sends the cause to verbose logs', as
   expect(grader.callApi).toHaveBeenCalledTimes(2);
 });
 
-it.each(['malformed YAML', 'exception', 'thrown string'])(
+it.each(['malformed YAML', 'exception', 'thrown string', 'error response'])(
   'protects a grader secret in %s in logs and exports',
   async (mode) => {
     const { grader, target, test, assertion, start, resume } = comparison();
@@ -544,12 +549,18 @@ it.each(['malformed YAML', 'exception', 'thrown string'])(
       await writeFile(files.yaml, 'id: echo\nconfig:\n  apiKey: ' + cause + ': invalid\n');
       assertion.provider = 'file://' + files.yaml;
       test.options = { rubricPrompt: '0' };
+    } else if (mode === 'error response') {
+      grader.callApi.mockResolvedValueOnce({ error: cause, tokenUsage: { total: 7 } });
     } else {
       grader.callApi.mockRejectedValueOnce(mode === 'exception' ? new Error(cause) : cause);
     }
     const record = await start({ outputPath: files.stream });
     for (const row of await expectGraderErrors(record, failed)) {
       expect(row.error).toContain(file ? files.yaml : grader.id());
+      expect(row.gradingResult).toMatchObject({ pass: false, score: 0, reason: row.error });
+    }
+    if (mode === 'error response') {
+      expect(record.getStats().tokenUsage.assertions?.total).toBe(14);
     }
     await expectRedacted(record, files, [ERROR, ERROR], [cause]);
     expect(getLogLevel()).not.toBe('debug');
@@ -799,3 +810,87 @@ it('restores the missing verdict to the original winning row without persisting 
   expect(target.callApi).toHaveBeenCalledTimes(2);
   expect(grader.callApi).toHaveBeenCalledTimes(2);
 });
+
+it('restores a legacy comparison verdict after another grader failure', async () => {
+  const { grader, target, start, resume } = comparison();
+  grader.callApi
+    .mockResolvedValueOnce({ error: 'first outage' })
+    .mockResolvedValueOnce({ error: 'second outage' });
+  const record = await start();
+  for (const row of await rows(record)) {
+    const baseline = row.metadata!.__promptfoo.comparisonError;
+    Object.assign(row.gradingResult!, baseline.gradingVerdict);
+    delete baseline.gradingVerdict;
+    await row.save();
+  }
+  await resume(record);
+  for (const row of await expectGraderErrors(record, failed)) {
+    expect(row.gradingResult?.pass).toBe(false);
+  }
+  await resume(record);
+  await expectWinner(record);
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+});
+it.each([true, false])(
+  'counts new grader requests after cached targets (cached grader %s)',
+  async (cached) => {
+    const { target, grader, start, resume } = comparison();
+    target.callApi.mockResolvedValue({
+      output: 'cached answer',
+      cached: true,
+      tokenUsage: { total: 5 },
+    });
+    const record = await start();
+    await removeWinnerVerdict(record);
+    for (const row of await rows(record)) {
+      row.gradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'cached',
+        metadata: { cachedResponse: true },
+      };
+      row.response!.tokenUsage!.numRequests = 0;
+      await row.save();
+    }
+    grader.callApi.mockResolvedValue({
+      error: 'unavailable',
+      cached,
+      tokenUsage: { total: 7, numRequests: 1 },
+    });
+    await resume(record);
+    for (const row of await expectGraderErrors(record, failed)) {
+      const usage = row.toEvaluateResult().tokenUsage;
+      expect(usage?.incurredTokenUsage?.assertions?.total ?? usage?.assertions?.total).toBe(
+        cached ? 0 : 7,
+      );
+      expect(row.response?.tokenUsage?.numRequests).toBe(cached ? 0 : 1);
+    }
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each([true, false])(
+  'preserves failed comparison usage when restoring a null verdict (cached retry %s)',
+  async (cached) => {
+    const { start, grader, resume } = comparison();
+    const record = await start();
+    const id = await removeWinnerVerdict(record);
+    grader.callApi
+      .mockResolvedValueOnce({ error: 'outage', tokenUsage: { total: 7, numRequests: 1 } })
+      .mockResolvedValueOnce({ output: '0', cached, tokenUsage: { total: 5, numRequests: 1 } });
+    await resume(record);
+    await expectGraderErrors(record, failed);
+    await resume(record);
+    await expectWinner(record);
+    const winner = (await rows(record)).find((r) => r.id === id)!;
+    const usage = winner.toEvaluateResult().tokenUsage!;
+    expect(usage.assertions?.total).toBe(12);
+    expect(usage.incurredTokenUsage?.assertions?.total ?? usage.assertions?.total).toBe(
+      cached ? 7 : 12,
+    );
+    expect(usage.assertions?.numRequests).toBe(2);
+    expect(usage.incurredTokenUsage?.assertions?.numRequests ?? usage.assertions?.numRequests).toBe(
+      cached ? 1 : 2,
+    );
+  },
+);

@@ -22,6 +22,69 @@ describe('evaluator metrics and scoring', () => {
     cliState.resume = false;
     vi.restoreAllMocks();
   });
+  const unavailable = {
+    pass: false,
+    score: 0,
+    reason: 'Grader provider unavailable',
+    metadata: { graderError: true as const },
+  };
+  const mismatch = { pass: false, score: 0, reason: 'The answer disagrees with the reference.' };
+  const group = { pass: true, score: 1, reason: 'Grader group' };
+
+  it.each([
+    {
+      name: 'unavailable grader',
+      verdict: unavailable,
+      expected: ResultFailureReason.ERROR,
+      reason: unavailable.reason,
+    },
+    {
+      name: 'grader error without a reason',
+      verdict: { ...unavailable, reason: '' },
+      expected: ResultFailureReason.ERROR,
+      reason: 'Grader execution failed',
+    },
+    {
+      name: 'nested grader error',
+      verdict: { ...group, componentResults: [{ ...group, componentResults: [unavailable] }] },
+      expected: ResultFailureReason.ERROR,
+      reason: unavailable.reason,
+    },
+    {
+      name: 'ordinary mismatch',
+      verdict: mismatch,
+      expected: ResultFailureReason.ASSERT,
+      reason: mismatch.reason,
+    },
+  ])('persists the verdict and metrics for $name', async ({ verdict, expected, reason }) => {
+    const matchers = await import('../../src/matchers/llmGrading');
+    vi.spyOn(matchers, 'matchesFactuality').mockResolvedValue(verdict);
+    const isError = expected === ResultFailureReason.ERROR;
+    const testSuite: TestSuite = {
+      providers: [createMockProvider({ response: { output: 'reply' } })],
+      prompts: [toPrompt('Grade this reply')],
+      tests: [
+        {
+          threshold: isError ? 0 : undefined,
+          assert: [{ type: 'factuality', value: 'Reference' }],
+        },
+      ],
+    };
+    const record = await evaluateSuite(testSuite);
+    const summary = await record.toEvaluateSummary();
+    expect(summary.results[0]).toMatchObject({
+      success: false,
+      failureReason: expected,
+      error: reason,
+      gradingResult: { pass: false, reason },
+    });
+    expect(summary.results[0].gradingResult?.componentResults?.[0]).toMatchObject(verdict);
+    expect(record.prompts[0].metrics).toMatchObject({
+      testErrorCount: isError ? 1 : 0,
+      testFailCount: isError ? 0 : 1,
+    });
+  });
+
   it('rejects an unsupported formula before calling the provider, even in an unused branch', async () => {
     const provider = { id: () => 'echo', callApi: vi.fn(async () => ({ output: 'ok' })) };
     const suite: TestSuite = {
