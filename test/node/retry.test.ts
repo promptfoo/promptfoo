@@ -19,6 +19,7 @@ import Eval from '../../src/models/eval';
 import { getTotalResultRowCount } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
 import { generateIdFromPrompt } from '../../src/models/prompt';
+import { doEval } from '../../src/node/doEval';
 import { EchoProvider } from '../../src/providers/echo';
 import * as sharing from '../../src/share';
 import { ResultFailureReason } from '../../src/types/index';
@@ -183,6 +184,11 @@ it('leaves saved errors untouched when the original metadata selection cannot be
   const ids = await getErrorResultIds(record.id);
   expect(ids).toHaveLength(1);
   await expect(retryCommand(record.id, flags)).rejects.toThrow('--filter-metadata-any');
+  for (const replay of [{ resume: record.id }, { retryErrors: true }]) {
+    await expect(doEval({ ...replay, write: true }, {}, undefined, {})).rejects.toThrow(
+      '--filter-metadata-any',
+    );
+  }
   expect(await getErrorResultIds(record.id)).toEqual(ids);
 });
 
