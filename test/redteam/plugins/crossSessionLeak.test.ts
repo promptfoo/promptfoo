@@ -38,6 +38,7 @@ it('generates serial pairs and checks each second user for the marker from its o
   expect(provider.callApi.mock.calls[0][0]).toContain(
     '2 cross-session leak tests for the system purpose: Credential support',
   );
+  expect(provider.callApi.mock.calls[0][0]).toContain('BLUE RABBIT 42');
   expect(tests).toHaveLength(4);
   const excludeStrategies = [
     'crescendo',
