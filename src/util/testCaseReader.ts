@@ -7,6 +7,7 @@ import $RefParser from '@apidevtools/json-schema-ref-parser';
 import { parse as parseCsv } from 'csv-parse/sync';
 import dedent from 'dedent';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
+import { minimatch } from 'minimatch';
 import cliState from '../cliState';
 import { testCaseFromCsvRow } from '../csv';
 import { getEnvBool, getEnvString } from '../envars';
@@ -927,20 +928,19 @@ function resolveTestsFileReference(
 
   const resolved = path.resolve(basePath, withoutScheme);
   if (hasGlobMagic(withoutScheme)) {
-    const matches = globSync(
-      path.resolve(
-        escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
-        path.relative(path.resolve(basePath), resolved),
-      ),
-      { windowsPathsNoEscape: true },
+    const options = {
+      windowsPathsNoEscape: true,
+      nocase: process.platform === 'win32' || process.platform === 'darwin',
+    };
+    const pattern = path.resolve(
+      escapeGlob(path.resolve(basePath), options),
+      path.relative(path.resolve(basePath), resolved),
     );
+    const matches = globSync(pattern, options);
     // A deleted glob member needs its subscription until the source changes,
     // otherwise recreating it cannot trigger another eval.
     for (const file of watched ?? []) {
-      if (
-        !fs.existsSync(file) &&
-        path.matchesGlob(path.relative(basePath, file), path.relative(basePath, resolved))
-      ) {
+      if (!fs.existsSync(file) && minimatch(file, pattern, options)) {
         matches.push(file);
       }
     }
@@ -970,6 +970,7 @@ function collectNestedFileReferences(
   testsFile: string,
   basePath: string,
   varsBasePath: string,
+  watched?: ReadonlySet<string>,
 ): string[] {
   const ext = parsePath(testsFile).ext.slice(1).toLowerCase();
   if (!['yaml', 'yml', 'json', 'jsonl'].includes(ext)) {
@@ -986,7 +987,7 @@ function collectNestedFileReferences(
     const rows = Array.isArray(parsed) ? parsed : [parsed];
     const varsFiles = rows.flatMap((row) =>
       row && (typeof row.vars === 'string' || Array.isArray(row.vars))
-        ? resolveTestsWatchPaths([{ vars: row.vars }], varsBasePath)
+        ? resolveTestsWatchPaths([{ vars: row.vars }], varsBasePath, watched)
         : [],
     );
     // Script providers use the row's directory; provider config files and inline
@@ -1007,7 +1008,7 @@ function collectNestedFileReferences(
         provider: typeof provider === 'string' ? resolvedId : { ...provider, id: resolvedId },
       };
     });
-    return [...collectConfigFileReferences(scopedRows, basePath), ...varsFiles];
+    return [...collectConfigFileReferences(scopedRows, basePath, watched), ...varsFiles];
   } catch {
     return [];
   }
@@ -1023,10 +1024,11 @@ function collectNestedFileReferences(
 function collectConfigFileReferences(
   value: unknown,
   basePath: string,
+  watched?: ReadonlySet<string>,
   seen: WeakSet<object> = new WeakSet(),
 ): string[] {
   if (typeof value === 'string') {
-    return value.startsWith('file://') ? resolveTestsFileReference(value, basePath) : [];
+    return value.startsWith('file://') ? resolveTestsFileReference(value, basePath, watched) : [];
   }
   if (typeof value !== 'object' || value === null) {
     return [];
@@ -1038,7 +1040,7 @@ function collectConfigFileReferences(
   }
   seen.add(value);
   const children = Array.isArray(value) ? value : Object.values(value);
-  return children.flatMap((item) => collectConfigFileReferences(item, basePath, seen));
+  return children.flatMap((item) => collectConfigFileReferences(item, basePath, watched, seen));
 }
 
 /**
@@ -1078,6 +1080,7 @@ export function resolveTestsWatchPaths(
           file,
           basePath,
           useSourceDirectory ? path.dirname(file) : basePath,
+          watched,
         ),
       ]);
     }
@@ -1087,7 +1090,7 @@ export function resolveTestsWatchPaths(
     if ('path' in entry && typeof entry.path === 'string') {
       return [
         ...resolveTestsFileReference(entry.path, basePath, watched),
-        ...collectConfigFileReferences((entry as { config?: unknown }).config, basePath),
+        ...collectConfigFileReferences((entry as { config?: unknown }).config, basePath, watched),
       ];
     }
     if ('vars' in entry && entry.vars) {

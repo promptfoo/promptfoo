@@ -43,6 +43,30 @@ describe('resolveTestsWatchPaths', () => {
     expect(resolve('file://fixtures/case-[[:print:]].yaml').sort()).toEqual([letter, symbol]);
   });
 
+  it.each(['file://fixtures/case-[[:print:]].yaml', 'file://cases.json'])(
+    'retains a deleted member of %s while a sibling survives',
+    (source) => {
+      fs.mkdirSync(path.join(base, 'fixtures'));
+      const deleted = path.join(base, 'fixtures/case-€.yaml');
+      const sibling = path.join(base, 'fixtures/case-a.yaml');
+      fs.writeFileSync(deleted, '[]');
+      fs.writeFileSync(sibling, '[]');
+      fs.writeFileSync(
+        path.join(base, 'cases.json'),
+        JSON.stringify([{ vars: 'fixtures/*.yaml' }]),
+      );
+      const watched = new Set(resolve(source));
+      expect(watched.has(deleted)).toBe(true);
+      fs.unlinkSync(deleted);
+      expect(resolveTestsWatchPaths(source, base, watched)).toEqual(
+        expect.arrayContaining([deleted, sibling]),
+      );
+      expect(resolveTestsWatchPaths('file://fixtures/case-a*.yaml', base, watched)).toEqual([
+        sibling,
+      ]);
+    },
+  );
+
   it('watches concrete glob matches under a bracketed root, excluding parent directories and output files', () => {
     const suite = path.join(base, 'suite[blue]');
     fs.mkdirSync(path.join(suite, 'tests'), { recursive: true });
