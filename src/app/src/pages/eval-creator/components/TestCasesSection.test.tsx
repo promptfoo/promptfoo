@@ -361,3 +361,29 @@ it('cancels stale delete-all confirmations when the list changes', async () => {
   await user.click(button('Delete All'));
   expect(savedCases()).toEqual([]);
 });
+
+it('does not restore deleted rows when an earlier YAML import finishes', async () => {
+  const { user } = renderCases([original]);
+  const read = FileReader.prototype.readAsText;
+  let finish!: () => void;
+  const delay = vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (
+    this: FileReader,
+    file,
+  ) {
+    finish = () => read.call(this, file);
+  });
+  try {
+    const input = screen.getByLabelText<HTMLLabelElement>('Upload test cases from CSV or YAML')
+      .control as HTMLInputElement;
+    await user.upload(input, new File(['- description: Imported'], 'delayed.yaml'));
+    await user.click(button('Delete All'));
+    await user.click(button('Delete All'));
+    expect(savedCases()).toEqual([]);
+    finish();
+    await waitFor(() =>
+      expect(savedCases()).toEqual([expect.objectContaining({ description: 'Imported' })]),
+    );
+  } finally {
+    delay.mockRestore();
+  }
+});
