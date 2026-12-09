@@ -81,9 +81,9 @@ describeIfBuildExists('Library Exports', () => {
       // chunk), not just the shim, so a regression that inlines a heavy dep into a chunk is caught.
       for (const entry of ['contracts.js', 'contracts.cjs']) {
         const { totalBytes, bareSpecifiers } = readModuleClosure(path.join(distDir, entry));
-        // Largest builds with Gemini and Bedrock: ~111 KB runtime and ~1.44 MB declarations.
+        // With custom code and WebSocket contracts: ~124 KB runtime and ~1.46 MB declarations.
         // Allow roughly 10% headroom; Zod remains the only external below.
-        expect(totalBytes).toBeLessThan(123000);
+        expect(totalBytes).toBeLessThan(136000);
         // Leaf-safe contract: zod is the ONLY external the subpath may pull. This catches both a
         // newly-leaked dependency (extra entry) AND zod accidentally being inlined (zod disappears).
         expect([...bareSpecifiers].sort()).toEqual(['zod']);
