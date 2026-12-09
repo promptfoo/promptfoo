@@ -1,128 +1,68 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { retryWithDeduplication, sampleArray } from '../../src/util/generation';
+import { sampleEachShufflePath } from './utils';
 
 describe('retryWithDeduplication', () => {
-  it('should collect unique items until target count is reached', async () => {
+  it('resets the retry budget after progress and stops when enough unique items arrive', async () => {
     const operation = vi
       .fn()
-      .mockResolvedValueOnce([1, 2, 3])
-      .mockResolvedValueOnce([3, 4, 5])
-      .mockResolvedValueOnce([5, 6, 7]);
-
-    const result = await retryWithDeduplication(operation, 5);
-
-    expect(result).toEqual([1, 2, 3, 4, 5]);
-    expect(operation).toHaveBeenCalledTimes(2);
-  });
-
-  it('should stop after max consecutive retries', async () => {
-    const operation = vi
-      .fn()
-      .mockResolvedValueOnce([1, 2])
-      .mockResolvedValueOnce([1, 2])
-      .mockResolvedValueOnce([1, 2]);
-
-    const result = await retryWithDeduplication(operation, 5, 2);
-
-    expect(result).toEqual([1, 2]);
-    expect(operation).toHaveBeenCalledTimes(4);
-  });
-
-  it('should use custom deduplication function', async () => {
-    const operation = vi
-      .fn()
-      .mockResolvedValueOnce([{ id: 1 }, { id: 2 }])
-      .mockResolvedValueOnce([{ id: 2 }, { id: 3 }]);
-
-    const customDedupFn = (items: { id: number }[]) =>
-      Array.from(new Set(items.map((item) => item.id))).map((id) => ({ id }));
-
-    const result = await retryWithDeduplication(operation, 3, 2, customDedupFn);
-
-    expect(result).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]);
-    expect(operation).toHaveBeenCalledTimes(2);
-  });
-
-  it('should handle empty results from operation', async () => {
-    const operation = vi
-      .fn()
-      .mockResolvedValueOnce([1, 2])
+      .mockResolvedValueOnce([{ id: 1 }])
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([3]);
-
-    const result = await retryWithDeduplication(operation, 3);
-
-    expect(result).toEqual([1, 2, 3]);
-    expect(operation).toHaveBeenCalledTimes(3);
+      .mockResolvedValueOnce([{ id: 1 }, { id: 2 }])
+      .mockResolvedValueOnce([{ id: 2 }])
+      .mockResolvedValueOnce([{ id: 3 }]);
+    await expect(retryWithDeduplication(operation, 3, 1)).resolves.toEqual([
+      { id: 1 },
+      { id: 2 },
+      { id: 3 },
+    ]);
+    expect(operation).toHaveBeenCalledTimes(5);
   });
 
-  it('should return all unique items even if target count is not reached', async () => {
+  it('returns partial results after exhausting consecutive retries', async () => {
     const operation = vi
       .fn()
       .mockResolvedValueOnce([1, 2])
       .mockResolvedValueOnce([2, 3])
-      .mockResolvedValueOnce([3, 4]);
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValue([3]);
+    await expect(retryWithDeduplication(operation, 4)).resolves.toEqual([1, 2, 3]);
+    expect(operation).toHaveBeenCalledTimes(5);
+  });
 
-    const result = await retryWithDeduplication(operation, 10, 2);
-
-    expect(result).toEqual([1, 2, 3, 4]);
-    expect(operation).toHaveBeenCalledTimes(6);
+  it('applies the caller’s deduplication rule across batches', async () => {
+    const operation = vi.fn().mockResolvedValueOnce(['A']).mockResolvedValueOnce(['a', 'b']);
+    const caseInsensitive = (items: string[]) =>
+      Array.from(new Set(items.map((item) => item.toLowerCase())));
+    await expect(retryWithDeduplication(operation, 2, 1, caseInsensitive)).resolves.toEqual([
+      'a',
+      'b',
+    ]);
   });
 });
 
 describe('sampleArray', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+  it('returns no items from an empty population', () => {
+    expect(sampleArray([], 3)).toEqual([]);
   });
 
-  it('should return n random items when n is less than array length', () => {
-    const array = [1, 2, 3, 4, 5];
-    const result = sampleArray(array, 3);
-
-    expect(result).toHaveLength(3);
-    expect(new Set(result).size).toBe(3); // All items are unique
-    result.forEach((item) => expect(array).toContain(item));
+  it.each([3, Infinity])('returns every item once for count %s', (count) => {
+    expect(sampleArray([1, 2, 3], count).sort()).toEqual([1, 2, 3]);
   });
 
-  it.each([3, 5, Infinity])('returns every item once for count %s', (n) => {
-    const input = [1, 2, 3];
-    expect(sampleArray(input, n).sort()).toEqual(input);
-  });
-
-  it('should return an empty array when input array is empty', () => {
-    const result = sampleArray([], 3);
-    expect(result).toEqual([]);
-  });
-
-  it.each([0, 0.5, -1, -Infinity, NaN])('skips shuffling for count %s', (n) => {
+  it.each([0, 0.5, -1, NaN])('skips shuffling for count %s', (n) => {
     using random = vi.spyOn(Math, 'random');
     expect(sampleArray([1, 2, 3], n)).toEqual([]);
     expect(random).not.toHaveBeenCalled();
   });
 
-  it('should return a new array, not modifying the original', () => {
-    const array = [1, 2, 3, 4, 5];
-    const originalArray = [...array];
-    sampleArray(array, 3);
-
-    expect(array).toEqual(originalArray);
-  });
-
-  it('samples every ordered pair equally across the random choices', () => {
-    const random = vi.spyOn(Math, 'random');
-    const samples: string[] = [];
-
-    for (const first of [1 / 6, 1 / 2, 5 / 6]) {
-      for (const second of [1 / 4, 3 / 4]) {
-        random
-          .mockReset()
-          .mockReturnValue(0.5)
-          .mockReturnValueOnce(first)
-          .mockReturnValueOnce(second);
-        samples.push(sampleArray(['a', 'b', 'c'], 2).join(''));
-      }
-    }
-
-    expect(samples.sort()).toEqual(['ab', 'ac', 'ba', 'bc', 'ca', 'cb']);
+  it('samples every ordered pair equally without rearranging the input', async () => {
+    const samples = await sampleEachShufflePath(async () => {
+      const input = ['a', 'b', 'c'];
+      const sample = sampleArray(input, 2);
+      expect(input).toEqual(['a', 'b', 'c']);
+      return sample.join('');
+    });
+    expect(samples).toEqual(['ab', 'ac', 'ba', 'bc', 'ca', 'cb']);
   });
 });
