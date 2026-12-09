@@ -77,6 +77,25 @@ describe('runEval', () => {
     },
   );
 
+  it('should preserve literal variable input listed in skipRenderVars', async () => {
+    const result = await runRow({
+      prompt: { raw: 'Task: {{prompt}}\nUser: {{name}}', label: 'test-label' },
+      test: {
+        vars: {
+          name: 'Alice',
+          prompt: 'Do not evaluate {{secret}}.',
+          secret: 'sensitive-value',
+        },
+        options: { skipRenderVars: ['prompt'] },
+      },
+      conversations: {},
+      registers: {},
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.prompt.raw).toBe('Task: Do not evaluate {{secret}}.\nUser: Alice');
+  });
+
   it('keeps positional vars scoped to rendering and the target provider (#9370)', async () => {
     const provider = createMockProvider();
     const result = await runRow({

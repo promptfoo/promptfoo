@@ -63,3 +63,12 @@ it('handles absent and unprintable variables while formatting progress', () => {
   expect(formatVarsForDisplay(undefined, 50)).toBe('');
   expect(formatVarsForDisplay({ bad: Object.create(null) }, 50)).toBe('[vars unavailable]');
 });
+
+it('keeps a literal file-prefixed prompt while expanding ordinary variables', () => {
+  expect(
+    generateVarCombinations({ prompt: 'file://missing', version: ['a', 'b'] }, ['prompt']),
+  ).toEqual([
+    { prompt: 'file://missing', version: 'a' },
+    { prompt: 'file://missing', version: 'b' },
+  ]);
+});

@@ -145,3 +145,14 @@ it('leaves the caller’s suite without a defaultTest when there are no extensio
   await evaluateSuite(suite);
   expect(suite.defaultTest).toBeUndefined();
 });
+
+it('preserves default skipRenderVars when test cases add literal variables', async () => {
+  const evalRecord = await evaluateSuite({
+    ...baseSuite(),
+    defaultTest: { options: { skipRenderVars: ['system'] } },
+    tests: [{ options: { skipRenderVars: ['prompt'] } }],
+  });
+  const summary = await evalRecord.toEvaluateSummary();
+
+  expect(summary.results[0].testCase.options?.skipRenderVars).toEqual(['system', 'prompt']);
+});

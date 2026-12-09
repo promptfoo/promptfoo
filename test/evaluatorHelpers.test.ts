@@ -70,6 +70,19 @@ afterEach(() => {
 afterAll(() => removeTempDir(dir));
 
 describe('rendering', () => {
+  it('should preserve skipped variable values inside JSON chat prompts', async () => {
+    const prompt = { raw: '[{"role":"user","content":"{{prompt}}"}]', label: 'json-chat' };
+    const vars = {
+      prompt: '{{ secret }}',
+      secret: 'must-not-render',
+    };
+
+    const result = await renderPrompt(prompt, vars, {}, undefined, ['prompt']);
+
+    expect(result).toContain('{{ secret }}');
+    expect(result).not.toContain('must-not-render');
+  });
+
   it('resolves dynamic keys and environment variables in text and escapes them inside JSON', async () => {
     expect(JSON.parse(await render('{"text": "{{ env.RENDER_TEST }}"}')).text).toBe('preview');
     const template = '{{env.RENDER_TEST}} {{outer[selector]}}';
