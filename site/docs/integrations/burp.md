@@ -15,7 +15,7 @@ The end result is a Burp Suite Intruder configuration that can be used to test f
 
 ## Overview
 
-Burp Suite integration allows you to:
+Burp Suite integration lets you:
 
 1. Generate adversarial test cases using Promptfoo's red teaming capabilities
 2. Export these test cases in a format compatible with Burp Intruder

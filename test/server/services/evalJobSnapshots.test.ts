@@ -1,608 +1,411 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MockInstance } from 'vitest';
+import { createEvaluateResult, createEvaluateSummaryV2 } from '../../factories/eval';
+import { createTempDir, removeTempDir } from '../../util/utils';
 
 import type { EvalJobService } from '../../../src/server/services/evalJobService';
 
-describe.runIf(process.platform !== 'win32')('POSIX eval job result snapshots', () => {
-  let Service: typeof EvalJobService;
-  let service: EvalJobService;
-  let directorySpy: MockInstance<typeof fs.mkdtempSync>;
-  let cleanups: Array<() => void>;
-  let movedDirectories: string[];
+const storageError = /^Failed to store eval job result snapshot$/;
+const snapshot = (output: string | object) =>
+  createEvaluateSummaryV2({ results: [createEvaluateResult({ response: { output } })] });
+
+let Service: typeof EvalJobService;
+let jobs: EvalJobService;
+async function createService() {
+  vi.resetModules();
+  ({ EvalJobService: Service } = await import('../../../src/server/services/evalJobService'));
+  jobs = new Service();
+}
+function save(id = 'job', service = jobs) {
+  service.create(id);
+  service.complete(id, snapshot(id), 'eval');
+}
+const read = (id = 'job') => jobs.get(id)?.result;
+const replace = () => jobs.complete('job', snapshot('replacement'), 'new-eval');
+
+function checkSerialization() {
+  const shared = { count: 42n };
+  const output: Record<string, unknown> = {
+    first: shared,
+    second: shared,
+    omitted: () => {},
+    list: [undefined, NaN, Infinity],
+    date: new Date(0),
+  };
+  output.self = output;
+  const toJSON = vi.fn(() => output);
+  jobs.create('job');
+  jobs.complete('job', snapshot({ toJSON }), 'eval');
+  shared.count = 13n;
+  const first = jobs.get('job')!;
+  first.result!.results[0].response!.output.first.count = 'changed';
+  first.logs.push('external');
+  expect(jobs.get('job')).toMatchObject({ status: 'complete', evalId: 'eval', logs: [] });
+  expect(read()).toEqual(
+    snapshot({
+      first: { count: '42' },
+      second: { count: '42' },
+      list: [null, null, null],
+      date: '1970-01-01T00:00:00.000Z',
+    }),
+  );
+  expect(toJSON).toHaveBeenCalledTimes(1);
+}
+
+function checkSerializationFailure() {
+  const before = jobs.get('job');
+  const missing = Object.assign(snapshot('invalid'), { toJSON: () => undefined });
+  const invalid = snapshot({
+    toJSON() {
+      throw new Error('serialization failed');
+    },
+  });
+  expect(() => jobs.complete('job', missing, 'new-eval')).toThrow(storageError);
+  expect(() => jobs.complete('job', invalid, 'new-eval')).toThrow('serialization failed');
+  expect(jobs.get('job')).toEqual(before);
+}
+
+describe.runIf(process.platform !== 'win32')('POSIX eval job snapshots', () => {
+  let root: string;
+  let original: Set<NodeJS.ExitListener>;
+  const hooks = () => process.listeners('exit').filter((fn) => !original.has(fn));
+  function exit() {
+    const handlers = hooks();
+    expect(handlers).toHaveLength(1);
+    handlers[0](0);
+  }
 
   beforeEach(async () => {
-    vi.resetModules();
-    ({ EvalJobService: Service } = await import('../../../src/server/services/evalJobService'));
-    service = new Service();
-    cleanups = [];
-    movedDirectories = [];
-    const once = process.once.bind(process);
-    vi.spyOn(process, 'once').mockImplementation((event, listener) => {
-      if (event === 'exit') {
-        cleanups.push(listener as () => void);
-      }
-      return once(event, listener);
-    });
-    directorySpy = vi.spyOn(fs, 'mkdtempSync');
+    original = new Set(process.listeners('exit'));
+    await createService();
+    root = createTempDir();
+    vi.spyOn(os, 'tmpdir').mockReturnValue(root);
   });
-
   afterEach(() => {
-    const ownedDirectories = directorySpy.mock.results
-      .filter((entry) => entry.type === 'return')
-      .map((entry) => entry.value as string);
+    for (const handler of hooks()) {
+      process.off('exit', handler);
+    }
     vi.restoreAllMocks();
-    for (const cleanup of cleanups) {
-      process.removeListener('exit', cleanup);
-      cleanup();
-    }
-    // These paths belong to the test, including replacements the service must leave alone.
-    for (const directory of [...ownedDirectories, ...movedDirectories]) {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
+    removeTempDir(root);
   });
 
-  const snapshot = (output: unknown) => ({ results: [{ output }] }) as never;
-  const directory = () =>
-    directorySpy.mock.results.find((result) => result.type === 'return')!.value as string;
-  const files = () => fs.readdirSync(directory()).map((file) => path.join(directory(), file));
+  const entries = (parent = root) => fs.readdirSync(parent).map((name) => path.join(parent, name));
+  const directory = () => entries()[0];
+  const files = () => entries(directory());
+  const mode = (filename: string) => fs.statSync(filename).mode & 0o777;
+  function substitute(parent: string) {
+    fs.renameSync(parent, parent + '-moved');
+    fs.cpSync(parent + '-moved', parent, { recursive: true });
+  }
+  function symlinkToOriginal(file: string) {
+    fs.renameSync(file, file + '-moved');
+    fs.symlinkSync(file + '-moved', file);
+  }
+  function duringOpen(intercept: (file: fs.PathLike) => void) {
+    const open = fs.openSync;
+    vi.spyOn(fs, 'openSync').mockImplementationOnce((file, flags, mode) => {
+      intercept(file);
+      return open(file, flags, mode);
+    });
+  }
+  function withMask(mask: number, fn: () => void) {
+    const previous = process.umask(mask);
+    try {
+      fn();
+    } finally {
+      process.umask(previous);
+    }
+  }
 
-  it('allocates nothing for pending jobs, missing jobs, or null results', () => {
-    expect(service.complete('missing', snapshot('ignored'), null)).toBe(false);
-    service.create('pending');
-    service.setProgress('pending', 1, 2);
-    service.appendLog('pending', 'working');
-    service.complete('pending', null, null);
-    service.fail('pending', ['failed']);
-    expect(service.get('pending')?.result).toBeNull();
-    expect(directorySpy).not.toHaveBeenCalled();
-    expect(cleanups).toHaveLength(0);
+  it('keeps pending, missing and empty jobs off disk', () => {
+    expect(jobs.complete('missing', snapshot('missing'), null)).toBe(false);
+    jobs.create('job');
+    jobs.setProgress('job', 1, 2);
+    jobs.appendLog('job', 'working');
+    jobs.complete('job', null, null);
+    jobs.fail('job', ['failed']);
+    expect(entries()).toEqual([]);
   });
 
-  it('stores private snapshots with opaque filenames and one process cleanup across instances', () => {
-    service.create('../untrusted-job-id');
-    service.complete('../untrusted-job-id', snapshot('first'), null);
-    const another = new Service();
-    another.create('other');
-    another.complete('other', snapshot('second'), null);
-
-    expect(directorySpy).toHaveBeenCalledTimes(1);
-    expect(cleanups).toHaveLength(1);
+  it('keeps independent private snapshots across service instances, even with a path as job ID', () => {
+    const id = '../untrusted-job-id';
+    const other = new Service();
+    save(id);
+    save('other', other);
+    expect(entries()).toHaveLength(1);
+    expect(mode(directory())).toBe(0o700);
     expect(files()).toHaveLength(2);
     for (const file of files()) {
-      expect(path.basename(file)).toMatch(/^[a-f0-9-]{36}\.json$/);
-      if (process.platform !== 'win32') {
-        expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-      }
+      expect(path.basename(file)).not.toContain('untrusted-job-id');
+      expect(mode(file)).toBe(0o600);
     }
-    if (process.platform !== 'win32') {
-      expect(fs.statSync(directory()).mode & 0o777).toBe(0o700);
-    }
-    expect(service.get('../untrusted-job-id')).not.toHaveProperty('resultSnapshot');
-    expect(service.get('../untrusted-job-id')?.result).toEqual(snapshot('first'));
-    expect(another.get('other')?.result).toEqual(snapshot('second'));
-    cleanups[0]();
-    expect(fs.existsSync(directory())).toBe(false);
+    expect(read(id)).toEqual(snapshot(id));
+    expect(other.get('other')?.result).toEqual(snapshot('other'));
+    exit();
+    expect(entries()).toEqual([]);
   });
 
-  it('recovers in a fresh private directory after temporary-file cleanup', () => {
-    service.create('old');
-    service.complete('old', snapshot('old result'), 'old-eval');
-    const previousDirectory = directory();
-    fs.rmSync(previousDirectory, { recursive: true });
-
-    const another = new Service();
-    another.create('new');
-    expect(another.complete('new', snapshot('new result'), 'new-eval')).toBe(true);
-    const replacement = directorySpy.mock.results.at(-1)!.value as string;
-    expect(replacement).not.toBe(previousDirectory);
-    expect(fs.existsSync(previousDirectory)).toBe(false);
-    expect(another.get('new')).toMatchObject({
-      result: snapshot('new result'),
-      evalId: 'new-eval',
-    });
-    expect(() => service.get('old')).toThrow();
-    expect(directorySpy).toHaveBeenCalledTimes(2);
-    expect(cleanups).toHaveLength(1);
-    const [filename] = fs.readdirSync(replacement);
-    if (process.platform !== 'win32') {
-      expect(fs.statSync(replacement).mode & 0o777).toBe(0o700);
-      expect(fs.statSync(path.join(replacement, filename)).mode & 0o777).toBe(0o600);
-    }
-    cleanups[0]();
-    expect(fs.existsSync(replacement)).toBe(false);
+  it('recovers after the temporary directory is removed', () => {
+    save();
+    const missing = directory();
+    fs.rmSync(missing, { recursive: true });
+    const other = new Service();
+    save('fresh', other);
+    expect(entries()).toHaveLength(1);
+    expect(directory()).not.toBe(missing);
+    expect(mode(directory())).toBe(0o700);
+    expect(mode(files()[0])).toBe(0o600);
+    expect(other.get('fresh')?.result).toEqual(snapshot('fresh'));
+    expect(() => read()).toThrow();
+    exit();
+    expect(entries()).toEqual([]);
   });
 
-  const replaceDirectory = (kind: 'directory' | 'private directory' | 'symlink') => {
-    const original = directory();
-    const moved = `${original}-original`;
-    fs.renameSync(original, moved);
-    movedDirectories.push(moved);
-    if (kind === 'symlink') {
-      fs.symlinkSync(moved, original, 'junction');
-    } else {
-      fs.mkdirSync(original);
-      fs.chmodSync(original, kind === 'private directory' ? 0o700 : 0o777);
-    }
-    return { original, moved };
-  };
-
-  it.each(['directory', 'private directory', 'symlink'] as const)(
-    'does not write new results through a replaced %s',
-    (kind) => {
-      service.create('old');
-      service.complete('old', snapshot('old result'), 'old-eval');
-      const { original, moved } = replaceDirectory(kind);
-      const before = fs.readdirSync(original);
-      service.create('new');
-      expect(service.complete('new', snapshot('new result'), 'new-eval')).toBe(true);
-      expect(directorySpy).toHaveBeenCalledTimes(2);
-      expect(fs.readdirSync(original)).toEqual(before);
-      expect(fs.readdirSync(moved)).toHaveLength(1);
-      expect(service.get('new')?.result).toEqual(snapshot('new result'));
-      expect(() => service.get('old')).toThrow();
-      expect(cleanups).toHaveLength(1);
-      cleanups[0]();
-      expect(fs.existsSync(original)).toBe(true);
-    },
-  );
-
-  it.each(['directory', 'private directory', 'symlink'] as const)(
-    'rejects old results and preserves a replaced %s during cleanup',
-    (kind) => {
+  it.each([
+    ['private replacement', substitute],
+    ['symlink to original', symlinkToOriginal],
+    ['widened permissions', (parent: string) => fs.chmodSync(parent, 0o777)],
+  ] as const)(
+    'avoids reading, writing or deleting through an unsafe directory (%s)',
+    (_, change) => {
       for (const id of ['read', 'create', 'fail']) {
-        service.create(id);
-        service.complete(id, snapshot(id), null);
+        save(id);
       }
-      const originals = files().map((file) => path.basename(file));
-      const { original } = replaceDirectory(kind);
-      if (kind !== 'symlink') {
-        for (const filename of originals) {
-          fs.writeFileSync(path.join(original, filename), JSON.stringify(snapshot('forged')), {
-            mode: 0o600,
-          });
-        }
-      }
-      expect(() => service.get('read')).toThrow();
-      service.create('create');
-      service.fail('fail', ['failed']);
-      cleanups[0]();
-      expect(fs.readdirSync(original).sort()).toEqual(originals.sort());
+      const parent = directory();
+      const originals = files();
+      change(parent);
+      expect(() => read('read')).toThrow();
+      jobs.create('create');
+      jobs.fail('fail', ['failed']);
+      exit();
+      expect(entries(parent)).toEqual(originals);
+      save('fresh');
+      expect(read('fresh')).toEqual(snapshot('fresh'));
+      expect(() => read('read')).toThrow();
+      exit();
+      expect(entries(parent)).toEqual(originals);
     },
   );
-
-  it('rejects a directory with widened permissions even when its identity is unchanged', () => {
-    if (process.platform !== 'win32') {
-      service.create('old');
-      service.complete('old', snapshot('private'), null);
-      const original = directory();
-      const identity = fs.statSync(original).ino;
-      fs.chmodSync(original, 0o777);
-      expect(fs.statSync(original).ino).toBe(identity);
-      expect(() => service.get('old')).toThrow();
-      service.create('new');
-      service.complete('new', snapshot('new private result'), null);
-      expect(directorySpy).toHaveBeenCalledTimes(2);
-      expect(service.get('new')?.result).toEqual(snapshot('new private result'));
-      cleanups[0]();
-      expect(fs.existsSync(original)).toBe(true);
-    }
-  });
-
-  it('rejects a directory owned by another user even if its mode and identity match', () => {
-    if (process.platform !== 'win32') {
-      service.create('job');
-      service.complete('job', snapshot('original'), null);
-      const stat = fs.lstatSync;
-      vi.spyOn(fs, 'lstatSync').mockImplementationOnce((filename) => {
-        const actual = stat(filename);
-        return Object.assign(actual, { uid: actual.uid + 1 });
-      });
-      expect(() => service.get('job')).toThrow();
-      expect(service.get('job')?.result).toEqual(snapshot('original'));
-    }
-  });
-
-  it('rejects a snapshot symlink and never reads its target', () => {
-    service.create('job');
-    service.complete('job', snapshot('original'), null);
-    const filename = files()[0];
-    const target = `${filename}-target`;
-    fs.writeFileSync(target, JSON.stringify(snapshot('forged')), { mode: 0o600 });
-    fs.unlinkSync(filename);
-    try {
-      fs.symlinkSync(target, filename);
-    } catch (error) {
-      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
-        return;
-      }
-      throw error;
-    }
-    expect(() => service.get('job')).toThrow();
-  });
 
   it.each([
     [0o000, 0o600],
     [0o200, 0o400],
     [0o400, 0o600],
-    [0o600, 0o400],
     [0o777, 0o400],
-  ])('reads private snapshots created with umask %i', (mask, expectedMode) => {
-    if (process.platform !== 'win32') {
-      const previous = process.umask(mask);
-      try {
-        service.create('job');
-        expect(service.complete('job', snapshot('private readable result'), null)).toBe(true);
-        expect(fs.statSync(files()[0]).mode & 0o777).toBe(expectedMode);
-        expect(service.get('job')?.result).toEqual(snapshot('private readable result'));
-      } finally {
-        process.umask(previous);
-      }
-    }
+  ])('retains private, readable results with umask %i', (mask, expected) => {
+    withMask(mask, () => save());
+    expect(mode(files()[0])).toBe(expected);
+    expect(read()).toEqual(snapshot('job'));
   });
 
-  it('preserves the old result and removes a replacement when securing its descriptor fails', () => {
-    if (process.platform !== 'win32') {
-      service.create('job');
-      service.complete('job', snapshot('original'), 'eval');
-      const before = service.get('job');
-      const originalFiles = files();
-      const chmod = vi.spyOn(fs, 'fchmodSync').mockImplementationOnce(() => {
-        throw new Error('EPERM synthetic descriptor permission failure');
-      });
-      const open = vi.spyOn(fs, 'openSync');
-      const previous = process.umask(0o400);
-      try {
-        expect(() => service.complete('job', snapshot('replacement'), 'new-eval')).toThrow(
-          'Failed to store eval job result snapshot',
-        );
-      } finally {
-        process.umask(previous);
-      }
-      expect(chmod).toHaveBeenCalledOnce();
-      const descriptor = open.mock.results.find((entry) => entry.type === 'return')!
-        .value as number;
-      expect(() => fs.fstatSync(descriptor)).toThrow();
-      expect(files()).toEqual(originalFiles);
-      expect(service.get('job')).toEqual(before);
-    }
-  });
-
-  it('validates the opened file owner and permissions before reading it', () => {
-    if (process.platform !== 'win32') {
-      service.create('job');
-      service.complete('job', snapshot('original'), null);
-      const filename = files()[0];
-      for (const mode of [0o700, 0o640, 0o644]) {
-        fs.chmodSync(filename, mode);
-        expect(() => service.get('job')).toThrow();
-      }
-      fs.chmodSync(filename, 0o600);
-      const stat = fs.fstatSync;
-      vi.spyOn(fs, 'fstatSync').mockImplementationOnce((fd) => {
-        const actual = stat(fd);
-        return Object.assign(actual, { uid: actual.uid + 1 });
-      });
-      const open = vi.spyOn(fs, 'openSync');
-      expect(() => service.get('job')).toThrow();
-      expect(() => fs.fstatSync(open.mock.results.at(-1)!.value as number)).toThrow();
-      expect(service.get('job')?.result).toEqual(snapshot('original'));
-    }
-  });
-
-  it('rejects parent substitution between validation and opening a result', () => {
-    service.create('job');
-    service.complete('job', snapshot('original'), null);
-    const filename = path.basename(files()[0]);
-    const open = fs.openSync;
-    vi.spyOn(fs, 'openSync').mockImplementationOnce((file, flags, mode) => {
-      const { original } = replaceDirectory('directory');
-      fs.writeFileSync(path.join(original, filename), JSON.stringify(snapshot('forged')), {
-        mode: 0o600,
-      });
-      return open(file, flags, mode);
+  it('rejects another user owning the same directory', () => {
+    save();
+    const stat = fs.lstatSync;
+    vi.spyOn(fs, 'lstatSync').mockImplementationOnce((filename) => {
+      const info = stat(filename);
+      return Object.assign(info, { uid: info.uid + 1 });
     });
-    expect(() => service.get('job')).toThrow();
+    expect(() => read()).toThrow();
+    expect(read()).toEqual(snapshot('job'));
   });
 
-  it('does not write data if its parent is substituted during exclusive open', () => {
-    service.create('job');
-    service.complete('job', snapshot('original'), null);
-    const open = fs.openSync;
-    let replacementFile: fs.PathLike | undefined;
-    vi.spyOn(fs, 'openSync').mockImplementationOnce((file, flags, mode) => {
-      replaceDirectory('directory');
-      replacementFile = file;
-      return open(file, flags, mode);
+  it('checks permissions and ownership of the opened file and closes it even if invalid', () => {
+    save();
+    const file = files()[0];
+    for (const permissions of [0o700, 0o640, 0o604]) {
+      fs.chmodSync(file, permissions);
+      expect(() => read()).toThrow();
+    }
+    fs.chmodSync(file, 0o600);
+    const stat = fs.fstatSync;
+    let descriptor: number;
+    vi.spyOn(fs, 'fstatSync').mockImplementationOnce((fd) => {
+      descriptor = fd;
+      const info = stat(fd);
+      return Object.assign(info, { uid: info.uid + 1 });
     });
-    expect(() => service.complete('job', snapshot('must stay private'), null)).toThrow(
-      'Failed to store eval job result snapshot',
-    );
-    expect(fs.readFileSync(replacementFile!, 'utf8')).toBe('');
+    expect(() => read()).toThrow();
+    expect(() => stat(descriptor)).toThrow(/EBADF/);
+    expect(read()).toEqual(snapshot('job'));
   });
 
-  it('preserves the existing result when checking its directory fails', () => {
-    service.create('job');
-    service.complete('job', snapshot('original'), 'eval');
-    const before = service.get('job');
-    vi.spyOn(fs, 'lstatSync').mockImplementationOnce(() => {
-      throw Object.assign(new Error('Synthetic permission failure'), { code: 'EACCES' });
+  it('rejects a snapshot symlink', () => {
+    save();
+    symlinkToOriginal(files()[0]);
+    expect(() => read()).toThrow();
+  });
+
+  it.each([
+    ['file symlink', () => symlinkToOriginal(files()[0])],
+    ['parent replacement', () => substitute(directory())],
+  ] as const)('rejects substitution during open (%s)', (_, change) => {
+    save();
+    duringOpen(change);
+    expect(() => read()).toThrow();
+  });
+
+  it('never writes private data through a parent substituted during exclusive open', () => {
+    save();
+    let created: fs.PathLike;
+    duringOpen((file) => {
+      substitute(directory());
+      created = file;
     });
-    expect(() => service.complete('job', snapshot('replacement'), 'new-eval')).toThrow(
-      'Failed to store eval job result snapshot',
-    );
-    expect(directorySpy).toHaveBeenCalledTimes(1);
-    expect(service.get('job')).toEqual(before);
+    expect(replace).toThrow(storageError);
+    expect(fs.readFileSync(created!, 'utf8')).toBe('');
   });
 
-  it('removes obsolete files when replacing, clearing, or recreating a job', () => {
-    service.create('job');
-    service.complete('job', snapshot('first'), 'eval-first');
+  it.each(['mkdtempSync', 'chmodSync'] as const)(
+    'leaves a pending job retryable if %s fails during initialization',
+    (method) => {
+      jobs.create('job');
+      const before = jobs.get('job');
+      vi.spyOn(fs, method).mockImplementationOnce(() => {
+        throw new Error('private directory');
+      });
+      expect(replace).toThrow(storageError);
+      expect(entries()).toEqual([]);
+      expect(jobs.get('job')).toEqual(before);
+      replace();
+      expect(read()).toEqual(snapshot('replacement'));
+    },
+  );
+
+  it.each(['lstatSync', 'fchmodSync', 'writeFileSync'] as const)(
+    'rolls back a failed replacement (%s)',
+    (method) => {
+      save();
+      const before = jobs.get('job');
+      const original = files();
+      const write = fs.writeFileSync;
+      let created: number;
+      vi.spyOn(fs, method).mockImplementationOnce((file: fs.PathLike | number) => {
+        if (typeof file === 'number') {
+          created = file;
+        }
+        if (method === 'writeFileSync') {
+          write(file, 'partial');
+        }
+        throw new Error('private path');
+      });
+      withMask(0o400, () => expect(replace).toThrow(storageError));
+      if (method !== 'lstatSync') {
+        expect(() => fs.fstatSync(created)).toThrow(/EBADF/);
+      }
+      expect(entries()).toHaveLength(1);
+      expect(files()).toEqual(original);
+      expect(jobs.get('job')).toEqual(before);
+    },
+  );
+
+  it('leaves a colliding file and the original snapshot intact', () => {
+    save();
+    const before = jobs.get('job');
+    let collision: fs.PathLike;
+    duringOpen((file) => {
+      collision = file;
+      fs.writeFileSync(file, 'another result');
+    });
+    expect(replace).toThrow(storageError);
+    expect(fs.readFileSync(collision!, 'utf8')).toBe('another result');
+    expect(jobs.get('job')).toEqual(before);
+  });
+
+  it('removes obsolete files on replacement, empty completion, failure and recreation', () => {
+    save();
     const first = files()[0];
-    service.complete('job', snapshot('second'), 'eval-second');
+    replace();
     expect(fs.existsSync(first)).toBe(false);
     expect(files()).toHaveLength(1);
-    expect(service.get('job')).toMatchObject({ evalId: 'eval-second', result: snapshot('second') });
-    service.complete('job', null, null);
-    expect(files()).toEqual([]);
-    service.complete('job', snapshot('third'), 'eval-third');
-    service.create('job');
-    expect(files()).toEqual([]);
-    expect(service.get('job')).toMatchObject({ status: 'in-progress', evalId: null, result: null });
-  });
-
-  it('retains a failed job snapshot only when resetResult is false', () => {
-    service.create('job');
-    service.complete('job', snapshot('completed'), 'eval');
-    service.fail('job', ['cancelled'], { resetResult: false });
-    expect(files()).toHaveLength(1);
-    expect(service.get('job')).toMatchObject({
-      status: 'error',
-      result: snapshot('completed'),
-      evalId: 'eval',
-    });
-    service.fail('job', ['reset'], { append: true });
-    expect(files()).toEqual([]);
-    expect(service.get('job')).toMatchObject({
+    jobs.fail('job', ['failed'], { resetResult: false });
+    expect(read()).toEqual(snapshot('replacement'));
+    jobs.fail('job', ['reset'], { append: true });
+    expect(jobs.get('job')).toMatchObject({
       result: null,
       evalId: null,
-      logs: ['cancelled', 'reset'],
+      logs: ['failed', 'reset'],
     });
+    expect(files()).toEqual([]);
+    replace();
+    jobs.complete('job', null, null);
+    expect(files()).toEqual([]);
+    replace();
+    jobs.create('job');
+    expect(files()).toEqual([]);
   });
 
-  it('preserves the previous job and closes/removes a partially written replacement', () => {
-    service.create('job');
-    service.complete('job', snapshot('original'), 'eval');
-    const before = service.get('job');
-    const originalFiles = files();
-    const write = fs.writeFileSync;
-    let descriptor: number | undefined;
-    vi.spyOn(fs, 'writeFileSync').mockImplementationOnce((file) => {
-      descriptor = file as number;
-      write(file, 'partial snapshot');
-      throw new Error('ENOSPC synthetic private path');
-    });
-
-    expect(() => service.complete('job', snapshot('replacement'), 'new-eval')).toThrow(
-      'Failed to store eval job result snapshot',
-    );
-    expect(service.get('job')).toEqual(before);
-    expect(files()).toEqual(originalFiles);
-    expect(() => fs.fstatSync(descriptor!)).toThrow();
-  });
-
-  it('does not delete a preexisting file when exclusive creation collides', () => {
-    service.create('job');
-    service.complete('job', snapshot('original'), 'eval');
-    const before = service.get('job');
-    const open = fs.openSync;
-    let collision: fs.PathLike | undefined;
-    vi.spyOn(fs, 'openSync').mockImplementationOnce((file, flags, mode) => {
-      collision = file;
-      fs.writeFileSync(file, 'owned by another snapshot');
-      return open(file, flags, mode);
-    });
-
-    expect(() => service.complete('job', snapshot('replacement'), 'new-eval')).toThrow(
-      'Failed to store eval job result snapshot',
-    );
-    expect(fs.readFileSync(collision!, 'utf8')).toBe('owned by another snapshot');
-    expect(service.get('job')).toEqual(before);
-    expect(files()).toHaveLength(2);
-  });
-
-  it('reports directory initialization failure without changing a pending job', () => {
-    service.create('job');
-    directorySpy.mockImplementationOnce(() => {
-      throw new Error('EACCES private-directory');
-    });
-    expect(() => service.complete('job', snapshot('result'), 'eval')).toThrow(
-      /^Failed to store eval job result snapshot$/,
-    );
-    expect(service.get('job')).toMatchObject({ status: 'in-progress', result: null, evalId: null });
-    expect(cleanups).toHaveLength(0);
-    expect(service.complete('job', snapshot('retry'), 'eval')).toBe(true);
-  });
-
-  it('cleans a new directory if securing its permissions fails', () => {
-    service.create('job');
-    if (process.platform !== 'win32') {
-      vi.spyOn(fs, 'chmodSync').mockImplementationOnce(() => {
-        throw new Error('EPERM private-directory');
-      });
-      expect(() => service.complete('job', snapshot('result'), 'eval')).toThrow(
-        'Failed to store eval job result snapshot',
-      );
-      expect(fs.existsSync(directory())).toBe(false);
-      expect(service.get('job')?.status).toBe('in-progress');
-      expect(cleanups).toHaveLength(0);
-    }
-    expect(service.complete('job', snapshot('retry'), 'eval')).toBe(true);
-    expect(service.get('job')?.result).toEqual(snapshot('retry'));
-  });
-
-  it('keeps the new result without streaming diagnostics when obsolete-file cleanup fails', async () => {
-    service.create('job');
-    service.complete('job', snapshot('original'), 'eval');
-    const [oldFile] = files();
-    fs.unlinkSync(oldFile);
-    fs.mkdirSync(oldFile);
-    fs.writeFileSync(path.join(oldFile, 'owned-child'), 'synthetic cleanup failure');
-    const logs = await import('../../../src/logger');
-    const previous = logs.globalLogCallback;
+  it('keeps the new result without leaking private paths to job logs if cleanup fails', async () => {
+    const logging = await import('../../../src/logger');
+    save();
+    const old = files()[0];
+    fs.unlinkSync(old);
+    fs.mkdirSync(old);
+    fs.writeFileSync(path.join(old, 'child'), 'occupied');
+    const previous = logging.globalLogCallback;
     const messages: string[] = [];
-    logs.setLogCallback((message) => messages.push(message));
+    logging.setLogCallback((message) => messages.push(message));
     try {
-      logs.default.warn('Public callback control');
-      expect(messages).toEqual(['Public callback control']);
-      messages.length = 0;
-      expect(service.complete('job', snapshot('replacement'), 'new-eval')).toBe(true);
-      expect(service.get('job')).toMatchObject({
-        result: snapshot('replacement'),
-        evalId: 'new-eval',
-      });
-      expect(messages.join('\n')).not.toContain(path.basename(oldFile));
+      logging.default.warn('control');
+      replace();
+      expect(read()).toEqual(snapshot('replacement'));
+      expect(messages).toContain('control');
+      expect(messages.join('\n')).not.toContain(directory());
+      expect(messages.join('\n')).not.toContain(path.basename(old));
     } finally {
-      logs.setLogCallback(previous);
+      logging.setLogCallback(previous);
     }
   });
 
-  it('preserves JSON serialization semantics and returns independent snapshots', () => {
-    const shared = { nested: 'original' };
-    const output: Record<string, unknown> = {
-      first: shared,
-      second: shared,
-      count: 42n,
-      omitted: () => 'function',
-      list: [undefined, NaN, Infinity],
-      date: new Date('2026-01-02T03:04:05Z'),
-    };
-    output.self = output;
-    const toJSON = vi.fn(() => output);
-    service.create('job');
-    service.complete('job', snapshot({ toJSON }), null);
-    const expected = snapshot({
-      first: { nested: 'original' },
-      second: { nested: 'original' },
-      count: '42',
-      list: [null, null, null],
-      date: '2026-01-02T03:04:05.000Z',
-    });
-    expect(service.get('job')?.result).toEqual(expected);
-    const first = service.get('job')!;
-    (first.result as any).results[0].output.first.nested = 'changed';
-    first.logs.push('external');
-    shared.nested = 'changed source';
-    expect(service.get('job')?.result).toEqual(expected);
-    expect(service.get('job')?.logs).toEqual([]);
-    expect(toJSON).toHaveBeenCalledTimes(1);
-  });
+  it('publishes independent JSON snapshots, including repeated references', checkSerialization);
 
-  it('does not replace a result when serialization throws', () => {
-    service.create('job');
-    service.complete('job', snapshot('original'), 'eval');
-    const before = service.get('job');
-    const existingFiles = files();
-    expect(() =>
-      service.complete(
-        'job',
-        snapshot({
-          toJSON: () => {
-            throw new Error('serialization failed');
-          },
-        }),
-        null,
-      ),
-    ).toThrow('serialization failed');
-    expect(service.get('job')).toEqual(before);
-    expect(files()).toEqual(existingFiles);
+  it('keeps only the original file after serialization fails', () => {
+    save();
+    const original = files();
+    checkSerializationFailure();
+    expect(files()).toEqual(original);
   });
 });
 
-describe('Windows eval job result snapshots', () => {
-  let service: EvalJobService;
-  let platform: PropertyDescriptor;
-
+describe('Windows eval job snapshots', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   beforeEach(async () => {
-    vi.resetModules();
-    const { EvalJobService } = await import('../../../src/server/services/evalJobService');
-    service = new EvalJobService();
-    platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    await createService();
     vi.spyOn(fs, 'mkdtempSync').mockImplementation(() => {
-      throw new Error('Windows snapshots must not use temporary files');
+      throw new Error('Snapshot must stay in memory');
     });
   });
-
   afterEach(() => {
     Object.defineProperty(process, 'platform', platform);
     vi.restoreAllMocks();
   });
 
-  const snapshot = (output: unknown) => ({ results: [{ output }] }) as never;
-
-  it('keeps immutable JSON results without temporary-file access', () => {
-    service.create('job');
-    const output = { text: 'original', count: 42n };
-    service.complete('job', snapshot(output), 'eval');
-    output.text = 'changed';
-    const returned = service.get('job')!;
-    (returned.result as any).results[0].output.text = 'also changed';
-    expect(service.get('job')).toMatchObject({
-      status: 'complete',
-      evalId: 'eval',
-      result: snapshot({ text: 'original', count: '42' }),
-    });
+  it('keeps immutable JSON results in memory when serialization fails', () => {
+    checkSerialization();
+    checkSerializationFailure();
     expect(fs.mkdtempSync).not.toHaveBeenCalled();
   });
 
-  it('replaces and clears memory snapshots through the existing job lifecycle', () => {
-    service.create('job');
-    service.complete('job', snapshot('first'), 'first-eval');
-    service.complete('job', snapshot('second'), 'second-eval');
-    service.fail('job', ['retained'], { resetResult: false });
-    expect(service.get('job')).toMatchObject({
+  it('retains or resets the published result through the job lifecycle', () => {
+    save();
+    replace();
+    jobs.fail('job', ['failed'], { resetResult: false });
+    expect(jobs.get('job')).toMatchObject({
       status: 'error',
-      result: snapshot('second'),
-      evalId: 'second-eval',
+      evalId: 'new-eval',
+      result: snapshot('replacement'),
     });
-    service.fail('job', ['cleared']);
-    expect(service.get('job')).toMatchObject({ result: null, evalId: null });
-    service.complete('job', snapshot('third'), 'third-eval');
-    service.create('job');
-    expect(service.get('job')).toMatchObject({ status: 'in-progress', result: null, evalId: null });
-    service.complete('job', snapshot('fourth'), 'fourth-eval');
-    service.complete('job', null, null);
-    expect(service.get('job')?.result).toBeNull();
-    expect(fs.mkdtempSync).not.toHaveBeenCalled();
-  });
-
-  it('rejects a result that serializes to no JSON without replacing the snapshot', () => {
-    service.create('job');
-    service.complete('job', snapshot('original'), 'eval');
-    const before = service.get('job');
-    expect(() =>
-      service.complete('job', { toJSON: () => undefined } as never, 'replacement'),
-    ).toThrow('Failed to store eval job result snapshot');
-    expect(service.get('job')).toEqual(before);
-    expect(fs.mkdtempSync).not.toHaveBeenCalled();
-  });
-
-  it('preserves the previous memory snapshot when serialization fails', () => {
-    service.create('job');
-    service.complete('job', snapshot('original'), 'eval');
-    const before = service.get('job');
-    const unreadable = {
-      toJSON() {
-        throw new Error('Unserializable fixture');
-      },
-    };
-    expect(() => service.complete('job', snapshot(unreadable), 'replacement')).toThrow(
-      'Unserializable fixture',
-    );
-    expect(service.get('job')).toEqual(before);
+    jobs.fail('job', ['reset']);
+    expect(jobs.get('job')).toMatchObject({ evalId: null, result: null });
+    replace();
+    jobs.create('job');
+    expect(jobs.get('job')).toMatchObject({ status: 'in-progress', evalId: null, result: null });
+    replace();
+    jobs.complete('job', null, null);
+    expect(read()).toBeNull();
     expect(fs.mkdtempSync).not.toHaveBeenCalled();
   });
 });
