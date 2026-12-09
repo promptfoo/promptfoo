@@ -68,12 +68,14 @@ export const googleProviderFactories: ProviderFactory[] = [
       const splits = providerPath.split(':');
       const firstPart = splits[1];
       if (firstPart === 'responses') {
-        const modelName = splits.slice(2).join(':');
-        if (!modelName) {
-          throw new Error('Missing model name. Use vertex:responses:<model>.');
-        }
+        const modelName =
+          splits.length === 2 ? providerOptions.config?.model : splits.slice(2).join(':');
         const { VertexResponsesProvider } = await import('../google/responses');
-        return new VertexResponsesProvider(modelName, providerOptions);
+        return new VertexResponsesProvider(modelName, {
+          ...providerOptions,
+          // A bare route is not a unique runtime identity. Preserve explicit aliases.
+          id: providerOptions.id === 'vertex:responses' ? undefined : providerOptions.id,
+        });
       }
       if (firstPart === 'decisions') {
         throw new Error(
