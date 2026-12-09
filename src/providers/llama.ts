@@ -1,11 +1,7 @@
 import { fetchWithCache } from '../cache';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { resolveProviderEnv } from './env';
-import {
-  getRequestTimeoutMs,
-  rethrowCallerAbort,
-  shouldBustProviderCache,
-  throwIfAborted,
-} from './shared';
+import { getRequestTimeoutMs, shouldBustProviderCache, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -112,7 +108,9 @@ export class LlamaProvider implements ApiProvider {
         shouldBustProviderCache(context),
       ));
     } catch (err) {
-      rethrowCallerAbort(err, signal);
+      if (isCallerAbortError(err, signal)) {
+        throwIfAborted(signal);
+      }
       return {
         error: `API call error: ${String(err)}`,
       };
