@@ -74,8 +74,18 @@ describe('agent workspace cache fingerprints', () => {
     const timestamp = new Date('2020-01-01T00:00:00Z');
     await fs.utimes(file, timestamp, timestamp);
     const before = await getWorkingDirFingerprint(workingDir);
-    await fs.writeFile(file, 'a changed and longer input');
-    await fs.utimes(file, timestamp, timestamp);
+    const { mode, size, mtimeMs, ctimeMs } = await fs.stat(file);
+    await fs.writeFile(file, 'other');
+    // Filesystems can round timestamps. Wait until the change is observable.
+    await vi.waitFor(
+      async () => {
+        await fs.utimes(file, timestamp, timestamp);
+        const stat = await fs.stat(file);
+        expect(stat).toMatchObject({ mode, size, mtimeMs });
+        expect(stat.ctimeMs).not.toBe(ctimeMs);
+      },
+      { timeout: 2000 },
+    );
     expect(await getWorkingDirFingerprint(workingDir)).not.toBe(before);
   });
 
