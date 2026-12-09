@@ -652,4 +652,35 @@ describe('calculateGraderCalibration', () => {
       expect(summary!.brierScore).toBeCloseTo(0.08);
     }
   });
+
+  it('does not abort the summary on deeply nested grader metadata', () => {
+    // A saved custom grader component can carry arbitrary JSON in
+    // metadata, nested far deeper than the call stack allows: a roughly
+    // 2,500-level object survives the JSON persistence round-trip but
+    // used to overflow the recursive serializer in the occurrence key
+    // and reject the whole saved-eval summary, even when the eval held
+    // no classifier assertions at all. Only the calibration-relevant
+    // metadata fields enter the key now, and the serializer caps depth.
+    let nested: Record<string, unknown> = { leaf: 'value' };
+    for (let i = 0; i < 2500; i++) {
+      nested = { nested };
+    }
+    const metadata = JSON.parse(JSON.stringify({ custom: nested })) as Record<string, unknown>;
+    const summary = calculateGraderCalibration([
+      {
+        gradingResult: {
+          assertion: { type: 'assert-set', value: '' },
+          componentResults: [
+            {
+              assertion: { type: 'equals', value: 'x' },
+              metadata,
+              pass: true,
+              score: 1,
+            } as unknown as GradingResult,
+          ],
+        },
+      },
+    ]);
+    expect(summary).toBeUndefined();
+  });
 });

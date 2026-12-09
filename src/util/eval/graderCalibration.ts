@@ -74,7 +74,13 @@ interface GraderCalibrationGradingResult {
 // sorted so the result does not depend on property order, which object
 // spreads and JSON round-trips do not guarantee. Cycles (which JSON
 // storage would reject anyway) serialize as a marker instead of recursing.
-function stableStringify(value: unknown, seen = new Set<object>()): string {
+// Depth is capped so a deeply nested value serializes as a marker instead
+// of overflowing the call stack: persisted results can carry arbitrary
+// grader metadata nested far deeper than the recursion limit, and the
+// occurrence key must never abort the summary that uses it.
+const STABLE_STRINGIFY_MAX_DEPTH = 100;
+
+function stableStringify(value: unknown, seen = new Set<object>(), depth = 0): string {
   if (value === undefined) {
     return 'undefined';
   }
@@ -84,14 +90,17 @@ function stableStringify(value: unknown, seen = new Set<object>()): string {
   if (seen.has(value)) {
     return '"[Circular]"';
   }
+  if (depth > STABLE_STRINGIFY_MAX_DEPTH) {
+    return '"[Truncated]"';
+  }
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return `[${value.map((item) => stableStringify(item, seen)).join(',')}]`;
+      return `[${value.map((item) => stableStringify(item, seen, depth + 1)).join(',')}]`;
     }
     const record = value as Record<string, unknown>;
     const keys = Object.keys(record).sort();
-    return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(record[key], seen)}`).join(',')}}`;
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(record[key], seen, depth + 1)}`).join(',')}}`;
   } finally {
     seen.delete(value);
   }
@@ -116,21 +125,31 @@ function stableStringify(value: unknown, seen = new Set<object>()): string {
 // null passes the grading result validator and survives JSON
 // persistence, and scoreComponent() already counts it as excluded, so
 // expanding it here would throw and abort the whole summary.
+// Only the calibration-relevant metadata fields enter the key: the
+// classification distribution and the rendered assertion value. A saved
+// custom grader component can carry arbitrary JSON in metadata, nested
+// far deeper than the recursion limit, and serializing all of it made
+// the optional calibration calculation reject otherwise valid saved-eval
+// summaries with a RangeError even when the eval held no classifier
+// assertions at all.
 function componentOccurrenceKey(component: GraderCalibrationGradingResult): string {
   const classification = component.metadata?.classification;
+  const metadata =
+    component.metadata === undefined
+      ? undefined
+      : {
+          ...(classification !== undefined &&
+            classification !== null &&
+            typeof classification === 'object' && {
+              classification: Object.entries(classification),
+            }),
+          ...(typeof component.metadata.renderedAssertionValue === 'string' && {
+            renderedAssertionValue: component.metadata.renderedAssertionValue,
+          }),
+        };
   return stableStringify({
     assertion: component.assertion,
-    metadata:
-      component.metadata === undefined
-        ? undefined
-        : {
-            ...component.metadata,
-            ...(classification !== undefined &&
-              classification !== null &&
-              typeof classification === 'object' && {
-                classification: Object.entries(classification),
-              }),
-          },
+    metadata,
     pass: component.pass,
     score: component.score,
     reason: component.reason,
