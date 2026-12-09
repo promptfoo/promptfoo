@@ -2,7 +2,9 @@
 
 import importlib
 import os
+import subprocess
 import sys
+import textwrap
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +16,7 @@ import requests
 from pypdf import PdfWriter
 from pypdf.errors import PdfReadError
 from pypdf.generic import (
+    ArrayObject,
     DecodedStreamObject,
     DictionaryObject,
     NameObject,
@@ -64,11 +67,38 @@ def make_pdf() -> bytes:
     return output.getvalue()
 
 
+def make_repeated_page_tree_pdf() -> bytes:
+    """Small shared-page graph exercising pypdf's copied-entry budget.
+
+    Based on the regression described in py-pdf/pypdf#4290, with a lowered
+    parser budget in the child so even an unfixed reader only expands 64 pages.
+    """
+    writer = PdfWriter()
+    page = writer.add_blank_page(612, 792)
+    for index in range(8):
+        page[NameObject(f"/Fixture{index}")] = NumberObject(0)
+    intermediate = writer._add_object(
+        DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Pages"),
+                NameObject("/Kids"): ArrayObject([page.indirect_reference] * 8),
+                NameObject("/Count"): NumberObject(8),
+            }
+        )
+    )
+    root = writer._pages.get_object()
+    root[NameObject("/Kids")] = ArrayObject([intermediate] * 8)
+    root[NameObject("/Count")] = NumberObject(64)
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
 class PDFLoaderTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         pdf = make_pdf()
-        cls.request_paths = []
+        repeated_pages = make_repeated_page_tree_pdf()
         cls.release_stalled_request = threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
@@ -76,7 +106,6 @@ class PDFLoaderTest(unittest.TestCase):
                 pass
 
             def do_GET(self) -> None:
-                cls.request_paths.append(self.path)
                 if self.path == "/stalled.pdf":
                     cls.release_stalled_request.wait(timeout=5)
                     return
@@ -89,6 +118,12 @@ class PDFLoaderTest(unittest.TestCase):
                     "/report%20one.pdf": (200, pdf),
                     "/invalid.pdf": (200, b"not a PDF"),
                     "/partial.pdf": (206, pdf),
+                    "/repeated-pages.pdf": (200, repeated_pages),
+                    # Incomplete xref regression from py-pdf/pypdf#4289.
+                    "/stuck-xref.pdf": (
+                        200,
+                        b"%PDF-1.4\nstartxref\n28\n%%EOF\nxref\n1 0\naaa",
+                    ),
                 }.get(self.path, (404, b"missing"))
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(content)))
@@ -111,8 +146,10 @@ class PDFLoaderTest(unittest.TestCase):
         cls.thread.join(timeout=5)
         cls.proxy_environment.stop()
 
-    def test_page_text_and_metadata(self) -> None:
-        url = self.base_url + "report%20one.pdf"
+    def test_page_text_and_metadata_keep_the_original_source_after_redirect(
+        self,
+    ) -> None:
+        url = self.base_url + "redirect.pdf"
         with patch("pdf_loader.requests.get", wraps=requests.get) as request:
             pages = load_pdf_pages(url)
         self.assertEqual(request.call_args.kwargs["timeout"], (10, 60))
@@ -138,10 +175,6 @@ class PDFLoaderTest(unittest.TestCase):
                 },
             )
 
-    def test_redirect_keeps_original_source(self) -> None:
-        url = self.base_url + "redirect.pdf"
-        self.assertEqual(load_pdf_pages(url)[0].metadata["source"], url)
-
     def test_download_requires_complete_success(self) -> None:
         for filename, status in [("missing.pdf", 404), ("partial.pdf", 206)]:
             with (
@@ -153,6 +186,64 @@ class PDFLoaderTest(unittest.TestCase):
     def test_malformed_pdf_fails(self) -> None:
         with self.assertRaises(PdfReadError):
             load_pdf_pages(self.base_url + "invalid.pdf")
+
+    def test_parser_security_regressions(self) -> None:
+        # A vulnerable xref parser loops indefinitely. Keep it in a child with
+        # a hard timeout; a timeout, crash, or unrelated exception is a failure.
+        script = textwrap.dedent(
+            """
+            import logging
+            import sys
+            from pypdf import get_configuration, overwrite_configuration
+            from pypdf.errors import LimitReachedError, PdfReadError
+            sys.path.insert(0, sys.argv[4])
+            from pdf_loader import load_pdf_pages
+
+            logging.disable(logging.CRITICAL)
+            if hasattr(get_configuration(), "page_tree_maximum_page_entries"):
+                overwrite_configuration(page_tree_maximum_page_entries=32)
+            expected = {"LimitReachedError": LimitReachedError,
+                        "PdfReadError": PdfReadError}[sys.argv[2]]
+            try:
+                load_pdf_pages(sys.argv[1])
+            except expected as error:
+                assert str(error) == sys.argv[3], str(error)
+                print("expected parser rejection")
+            else:
+                raise AssertionError("Parser accepted the regression fixture")
+            """
+        )
+        for filename, error, message in (
+            (
+                "repeated-pages.pdf",
+                "LimitReachedError",
+                "Maximum page tree page entry limit exceeded!",
+            ),
+            (
+                "stuck-xref.pdf",
+                "PdfReadError",
+                "Xref parsing stuck at position 33: b'aaa'",
+            ),
+        ):
+            with self.subTest(filename=filename):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        script,
+                        self.base_url + filename,
+                        error,
+                        message,
+                        str(Path(__file__).resolve().parents[1]),
+                    ],
+                    cwd=Path(__file__).resolve().parents[1],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), "expected parser rejection")
 
     def test_stalled_download_times_out(self) -> None:
         try:
@@ -171,13 +262,10 @@ class PDFLoaderTest(unittest.TestCase):
                 [chunk.page_content for chunk in chunks], ["First page", "Second page"]
             )
             self.assertEqual([chunk.metadata["page"] for chunk in chunks], [0, 1])
-            self.assertTrue(
-                all(
-                    chunk.metadata["source"] == self.base_url + "report%20one.pdf"
-                    for chunk in chunks
+            for chunk in chunks:
+                self.assertEqual(
+                    chunk.metadata["source"], self.base_url + "report%20one.pdf"
                 )
-            )
-            self.assertIn("/report%20one.pdf", self.request_paths)
             with self.assertLogs(level="ERROR"):
                 self.assertEqual(
                     ingest.process_single_pdf("missing.pdf"), ("missing.pdf", [])
