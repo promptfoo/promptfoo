@@ -1,327 +1,145 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { context, DiagLogLevel, diag, propagation, trace } from '@opentelemetry/api';
+import { ExportResultCode } from '@opentelemetry/core';
+import { TracerProvider } from '@opentelemetry/sdk-trace';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import logger from '../../src/logger';
+import { LocalSpanExporter } from '../../src/tracing/localSpanExporter';
+import {
+  flushOtel,
+  initializeOtel,
+  isOtelInitialized,
+  shutdownOtel,
+} from '../../src/tracing/otelSdk';
+import { VERSION } from '../../src/version';
+import { mockProcessEnv } from '../util/utils';
+import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
-import type { OtelConfig } from '../../src/tracing/otelConfig';
-
-// Create mock functions that will be used across tests
-const mockRegister = vi.fn();
-const mockShutdown = vi.fn().mockResolvedValue(undefined);
-const mockForceFlush = vi.fn().mockResolvedValue(undefined);
-const mockSetLogger = vi.fn();
-
-// Track constructor calls
-let nodeTracerProviderCalls: unknown[] = [];
-let otlpExporterCalls: unknown[] = [];
-let localExporterCalls: unknown[] = [];
-let batchProcessorCalls: unknown[] = [];
-let resourceCalls: unknown[] = [];
-
-vi.mock('@opentelemetry/sdk-trace', () => {
-  // Use a class-like constructor function
-  return {
-    TracerProvider: class MockTracerProvider {
-      constructor(options: unknown) {
-        nodeTracerProviderCalls.push(options);
-      }
-      shutdown = mockShutdown;
-      forceFlush = mockForceFlush;
-    },
-    BatchSpanProcessor: class MockBatchSpanProcessor {
-      exporter: unknown;
-      constructor(exporter: unknown) {
-        this.exporter = exporter;
-        batchProcessorCalls.push(exporter);
-      }
-    },
-  };
-});
-
-const { loadOtlpExporter } = vi.hoisted(() => ({ loadOtlpExporter: vi.fn() }));
-
+const { loadOtlp } = vi.hoisted(() => ({ loadOtlp: vi.fn() }));
 vi.mock('node:module', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:module')>();
   return {
     ...actual,
     createRequire: (url: string | URL) => {
       const require = actual.createRequire(url);
-      return Object.assign(
-        (id: string) =>
-          id === '@opentelemetry/exporter-trace-otlp-http' ? loadOtlpExporter() : require(id),
-        require,
-      );
+      return Object.assign((id: string) => {
+        if (id === '@opentelemetry/exporter-trace-otlp-http') {
+          loadOtlp();
+        }
+        return require(id);
+      }, require);
     },
   };
 });
 
-vi.mock('@opentelemetry/core', () => ({
-  getStringFromEnv: vi.fn(),
-  getNumberFromEnv: vi.fn(),
-  W3CTraceContextPropagator: class MockW3CTraceContextPropagator {},
-}));
+const config = { enabled: true, serviceName: 'test-service', localExport: true, debug: false };
+const local: ReadableSpan[] = [];
+let restoreEnv: () => void;
 
-vi.mock('@opentelemetry/resources', () => ({
-  resourceFromAttributes: (attrs: Record<string, unknown>) => {
-    resourceCalls.push(attrs);
-    return { attributes: attrs };
-  },
-}));
-
-vi.mock('@opentelemetry/semantic-conventions', () => ({
-  ATTR_SERVICE_NAME: 'service.name',
-  ATTR_SERVICE_VERSION: 'service.version',
-}));
-
-vi.mock('@opentelemetry/api', () => ({
-  diag: {
-    setLogger: mockSetLogger,
-  },
-  DiagConsoleLogger: class MockDiagConsoleLogger {},
-  DiagLogLevel: {
-    DEBUG: 0,
-  },
-  trace: { setGlobalTracerProvider: mockRegister },
-  context: { setGlobalContextManager: vi.fn() },
-  propagation: {
-    setGlobalPropagator: vi.fn(),
-  },
-}));
-
-vi.mock('../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    error: vi.fn(),
-    warn: vi.fn(),
-  },
-}));
-
-vi.mock('../../src/version', () => ({
-  VERSION: '1.0.0-test',
-}));
-
-vi.mock('../../src/tracing/localSpanExporter', () => ({
-  LocalSpanExporter: class MockLocalSpanExporter {
-    constructor() {
-      localExporterCalls.push({});
-    }
-    export = vi.fn();
-    shutdown = vi.fn();
-  },
-}));
-
-describe('otelSdk', () => {
-  // Module functions - will be re-imported in beforeEach
-  let initializeOtel: typeof import('../../src/tracing/otelSdk').initializeOtel;
-  let shutdownOtel: typeof import('../../src/tracing/otelSdk').shutdownOtel;
-  let flushOtel: typeof import('../../src/tracing/otelSdk').flushOtel;
-  let isOtelInitialized: typeof import('../../src/tracing/otelSdk').isOtelInitialized;
-
-  beforeEach(async () => {
-    // Clear all mocks and call tracking
-    loadOtlpExporter.mockReset().mockReturnValue({
-      OTLPTraceExporter: class MockOTLPTraceExporter {
-        url: string | undefined;
-        constructor(config: { url?: string } = {}) {
-          this.url = config.url;
-          otlpExporterCalls.push(config);
-        }
-      },
-    });
-    vi.clearAllMocks();
-    nodeTracerProviderCalls = [];
-    otlpExporterCalls = [];
-    localExporterCalls = [];
-    batchProcessorCalls = [];
-    resourceCalls = [];
-
-    // Reset mock implementations
-    mockShutdown.mockResolvedValue(undefined);
-    mockForceFlush.mockResolvedValue(undefined);
-
-    // Reset modules to clear singleton state
-    vi.resetModules();
-
-    // Re-import the module
-    const module = await import('../../src/tracing/otelSdk');
-    initializeOtel = module.initializeOtel;
-    shutdownOtel = module.shutdownOtel;
-    flushOtel = module.flushOtel;
-    isOtelInitialized = module.isOtelInitialized;
+beforeEach(() => {
+  restoreEnv = mockProcessEnv({}, { clearPrefixes: ['OTEL_'] });
+  local.length = 0;
+  vi.spyOn(LocalSpanExporter.prototype, 'export').mockImplementation((spans, done) => {
+    local.push(...spans);
+    done({ code: ExportResultCode.SUCCESS });
   });
+});
 
-  afterEach(async () => {
-    vi.resetAllMocks();
-  });
+afterEach(async () => {
+  await shutdownOtel();
+  restoreEnv();
+  trace.disable();
+  context.disable();
+  propagation.disable();
+  diag.disable();
+  vi.restoreAllMocks();
+  loadOtlp.mockReset();
+});
 
-  const defaultConfig: OtelConfig = {
-    enabled: true,
-    serviceName: 'test-service',
-    endpoint: undefined,
-    localExport: true,
-    debug: false,
-  };
+it('leaves the SDK inactive when tracing is disabled', async () => {
+  initializeOtel({ ...config, enabled: false, endpoint: 'http://localhost:4318' });
+  expect(isOtelInitialized()).toBe(false);
+  expect(trace.getTracer('test').startSpan('disabled').isRecording()).toBe(false);
+  expect(loadOtlp).not.toHaveBeenCalled();
+  await flushOtel();
+});
 
-  describe('initializeOtel', () => {
-    it('should not initialize when disabled', () => {
-      initializeOtel({ ...defaultConfig, enabled: false });
+it('flushes the registered local provider through repeat initialization and shutdown', async () => {
+  const listeners = process.listenerCount('SIGTERM');
+  initializeOtel(config);
+  expect(isOtelInitialized()).toBe(true);
+  trace.getTracer('test').startSpan('first').end();
+  initializeOtel({ ...config, serviceName: 'ignored' });
+  await flushOtel();
+  expect(local).toMatchObject([
+    {
+      name: 'first',
+      resource: { attributes: { 'service.name': 'test-service', 'service.version': VERSION } },
+    },
+  ]);
+  expect(loadOtlp).not.toHaveBeenCalled();
+  trace.getTracer('test').startSpan('last').end();
+  await shutdownOtel();
+  expect(local.map((span) => span.name)).toEqual(['first', 'last']);
+  expect(isOtelInitialized()).toBe(false);
+  expect(process.listenerCount('SIGTERM')).toBe(listeners);
+});
 
-      expect(isOtelInitialized()).toBe(false);
-      expect(mockRegister).not.toHaveBeenCalled();
-      expect(loadOtlpExporter).not.toHaveBeenCalled();
+it.each([true, false])(
+  'sends OTLP to the configured endpoint with localExport=%s',
+  async (localExport) => {
+    const debug = vi.spyOn(logger, 'debug');
+    const requests: { url?: string; body: string }[] = [];
+    const server = createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) {
+        body += chunk;
+      }
+      requests.push({ url: req.url, body });
+      res.end('{}');
     });
-
-    it('should initialize and register provider', () => {
-      initializeOtel(defaultConfig);
-
-      expect(isOtelInitialized()).toBe(true);
-      expect(nodeTracerProviderCalls.length).toBe(1);
-      expect(mockRegister).toHaveBeenCalled();
-      expect(loadOtlpExporter).not.toHaveBeenCalled();
-    });
-
-    it('should add local span processor when localExport is true', () => {
-      initializeOtel(defaultConfig);
-
-      expect(localExporterCalls.length).toBe(1);
-      // Span processors are now passed via constructor, so we check the constructor args
-      expect(nodeTracerProviderCalls.length).toBe(1);
-      const constructorArg = nodeTracerProviderCalls[0] as { spanProcessors?: unknown[] };
-      expect(constructorArg.spanProcessors).toBeDefined();
-      expect(constructorArg.spanProcessors?.length).toBeGreaterThanOrEqual(1);
-    });
-
-    it('should add OTLP exporter when endpoint is configured', () => {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const { port } = server.address() as AddressInfo;
       initializeOtel({
-        ...defaultConfig,
-        endpoint: 'http://localhost:4318/v1/traces',
+        ...config,
+        localExport,
+        endpoint: `http://127.0.0.1:${port}/custom/traces`,
       });
-
-      expect(otlpExporterCalls.length).toBe(1);
-      expect(otlpExporterCalls[0]).toEqual({ url: 'http://localhost:4318/v1/traces' });
-      // Both local and OTLP exporters - now passed via constructor
-      const constructorArg = nodeTracerProviderCalls[0] as { spanProcessors?: unknown[] };
-      expect(constructorArg.spanProcessors?.length).toBe(2);
-    });
-
-    it('should never log the OTLP endpoint, which carries credentials', () => {
-      // OTEL_EXPORTER_OTLP_ENDPOINT is routinely set to a URL that embeds the
-      // credential as userinfo or a query parameter.
-      const endpoint = 'https://user:s3cr3t-token@otlp.example.com/v1/traces?api-key=abc123';
-      initializeOtel({ ...defaultConfig, endpoint });
-
-      // The exporter still gets the real URL.
-      expect(otlpExporterCalls[0]).toEqual({ url: endpoint });
-
-      const logged = vi
-        .mocked(logger.debug)
-        .mock.calls.map((call) => JSON.stringify(call))
-        .join('\n');
-      expect(logged).not.toContain('s3cr3t-token');
-      expect(logged).not.toContain('abc123');
-      expect(logged).not.toContain('otlp.example.com');
-      // The operator still learns that an OTLP exporter is configured.
-      expect(logged).toContain('otlpExport');
-      expect(logged).toContain('Added OTLP exporter');
-    });
-
-    it('should skip local export when localExport is false', () => {
-      initializeOtel({
-        ...defaultConfig,
-        localExport: false,
-        endpoint: 'http://localhost:4318',
-      });
-
-      expect(localExporterCalls.length).toBe(0);
-      // Only OTLP exporter - now passed via constructor
-      const constructorArg = nodeTracerProviderCalls[0] as { spanProcessors?: unknown[] };
-      expect(constructorArg.spanProcessors?.length).toBe(1);
-    });
-
-    it('should enable debug logging when debug is true', () => {
-      initializeOtel({
-        ...defaultConfig,
-        debug: true,
-      });
-
-      expect(mockSetLogger).toHaveBeenCalled();
-    });
-
-    it('should not reinitialize when already initialized', () => {
-      initializeOtel(defaultConfig);
-      const firstCallCount = mockRegister.mock.calls.length;
-
-      initializeOtel(defaultConfig);
-
-      expect(mockRegister.mock.calls.length).toBe(firstCallCount);
-    });
-
-    it('should create resource with service name and version', () => {
-      initializeOtel(defaultConfig);
-
-      expect(resourceCalls.length).toBe(1);
-      expect(resourceCalls[0]).toEqual({
-        'service.name': 'test-service',
-        'service.version': '1.0.0-test',
-      });
-    });
-  });
-
-  describe('shutdownOtel', () => {
-    it('should not fail when not initialized', async () => {
-      await expect(shutdownOtel()).resolves.toBeUndefined();
-    });
-
-    it('should call provider shutdown when initialized', async () => {
-      initializeOtel(defaultConfig);
-      await shutdownOtel();
-
-      expect(mockShutdown).toHaveBeenCalled();
-      expect(isOtelInitialized()).toBe(false);
-    });
-
-    it('should handle shutdown errors gracefully', async () => {
-      mockShutdown.mockRejectedValue(new Error('Shutdown failed'));
-
-      initializeOtel(defaultConfig);
-      await expect(shutdownOtel()).resolves.toBeUndefined();
-      expect(isOtelInitialized()).toBe(false);
-    });
-  });
-
-  describe('flushOtel', () => {
-    it('should not fail when not initialized', async () => {
-      await expect(flushOtel()).resolves.toBeUndefined();
-    });
-
-    it('should call provider forceFlush when initialized', async () => {
-      initializeOtel(defaultConfig);
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('/custom/traces');
+      expect(JSON.stringify(debug.mock.calls)).toContain('otlpExport');
+      const span = trace.getTracer('test').startSpan('lookup');
+      span.end();
       await flushOtel();
+      expect(requests).toMatchObject([{ url: '/custom/traces' }]);
+      expect(JSON.parse(requests[0].body).resourceSpans[0].scopeSpans[0].spans).toMatchObject([
+        { name: 'lookup', traceId: span.spanContext().traceId },
+      ]);
+      expect(local.map((s) => s.name)).toEqual(localExport ? ['lookup'] : []);
+    } finally {
+      server.close();
+      await once(server, 'close');
+    }
+  },
+);
 
-      expect(mockForceFlush).toHaveBeenCalled();
-    });
+it('enables debug diagnostics on request', () => {
+  const setLogger = vi.spyOn(diag, 'setLogger').mockReturnValue(true);
+  initializeOtel({ ...config, debug: true });
+  expect(setLogger).toHaveBeenCalledWith(expect.anything(), DiagLogLevel.DEBUG);
+});
 
-    it('should handle flush errors gracefully', async () => {
-      mockForceFlush.mockRejectedValue(new Error('Flush failed'));
-
-      initializeOtel(defaultConfig);
-      await expect(flushOtel()).resolves.toBeUndefined();
-    });
-  });
-
-  describe('isOtelInitialized', () => {
-    it('should return false before initialization', () => {
-      expect(isOtelInitialized()).toBe(false);
-    });
-
-    it('should return true after initialization', () => {
-      initializeOtel(defaultConfig);
-      expect(isOtelInitialized()).toBe(true);
-    });
-
-    it('should return false after shutdown', async () => {
-      initializeOtel(defaultConfig);
-      await shutdownOtel();
-      expect(isOtelInitialized()).toBe(false);
-    });
-  });
+it('contains flush and shutdown failures and clears initialization state', async () => {
+  initializeOtel(config);
+  vi.spyOn(TracerProvider.prototype, 'forceFlush').mockRejectedValueOnce(new Error('flush failed'));
+  vi.spyOn(TracerProvider.prototype, 'shutdown').mockRejectedValueOnce(
+    new Error('shutdown failed'),
+  );
+  await flushOtel();
+  await shutdownOtel();
+  expect(isOtelInitialized()).toBe(false);
 });
