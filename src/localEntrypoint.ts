@@ -8,7 +8,7 @@
 import { fileURLToPath } from 'node:url';
 
 import { requestsStructuredCodeScanOutput } from './codeScan/util/structuredOutputDetect';
-import { getStandaloneVersion } from './commands/version';
+import { printStandaloneVersion } from './commands/version';
 
 if (requestsStructuredCodeScanOutput(process.argv.slice(2))) {
   // Match the shipped entrypoint: quiet the logger AND route whatever it still
@@ -17,13 +17,10 @@ if (requestsStructuredCodeScanOutput(process.argv.slice(2))) {
   Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
 }
 
-const version = getStandaloneVersion(process.argv.slice(2));
-if (version === undefined) {
+if (!printStandaloneVersion(process.argv.slice(2))) {
   // Point argv[1] at main so its isMainModule() check detects CLI execution.
   process.argv[1] = fileURLToPath(new URL('./main.ts', import.meta.url));
   await import('./main.js');
-} else {
-  process.stdout.write(`${version}\n`);
 }
 
 export {};

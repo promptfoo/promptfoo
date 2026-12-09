@@ -165,14 +165,11 @@ if (invokedAsCli && requestsStructuredCodeScanOutput(process.argv.slice(2))) {
   Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
 }
 
-const { getStandaloneVersion } = await import('./commands/version.js');
-const version = getStandaloneVersion(process.argv.slice(2));
-if (version === undefined) {
+const { printStandaloneVersion } = await import('./commands/version.js');
+if (!printStandaloneVersion(process.argv.slice(2))) {
   // Point argv[1] at main so its isMainModule() check detects CLI execution.
   process.argv[1] = fileURLToPath(new URL('./main.js', import.meta.url));
   await import('./main.js');
-} else {
-  process.stdout.write(`${version}\n`);
 }
 
 // Required for top-level await - makes this file an ES module
