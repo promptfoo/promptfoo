@@ -335,9 +335,16 @@ function extractToolNames(output: unknown): Set<string> {
           continue;
         }
 
-        // Simple names have no type; typed Responses calls identify themselves explicitly.
+        // Keep simple names and recognized invocations, not named metadata or results.
         if (
-          (block.type === undefined || block.type === 'function_call') &&
+          (block.type === undefined ||
+            block.type === 'function_call' ||
+            block.type === 'custom_tool_call' ||
+            block.type === 'server_tool_use' ||
+            block.type === 'mcp_tool_use' ||
+            block.type === 'mcp_call' ||
+            block.type === 'tool_call' ||
+            block.type === 'server_tool_call') &&
           typeof block.name === 'string'
         ) {
           names.add(block.name);

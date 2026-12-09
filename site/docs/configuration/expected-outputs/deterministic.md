@@ -651,7 +651,7 @@ The `tool-call-f1` assertion computes the [F1 score](https://en.wikipedia.org/wi
 
 This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 
-Simple array entries such as `[{"name":"get_weather"}]` are also supported. A name alone does not identify a call when the entry declares an unrelated type, such as `response_metadata` or `function_call_output`.
+Simple array entries such as `[{"name":"get_weather"}]` are also supported. Named invocation arrays also accept Anthropic `server_tool_use` and `mcp_tool_use`, OpenAI `custom_tool_call` and `mcp_call`, and LangChain `tool_call` and `server_tool_call` items. A name alone does not identify a call when the entry declares a metadata, result, catalog, or approval type, such as `response_metadata`, `function_call_output`, or `mcp_approval_request`.
 
 In mixed text, JSON calls must start and end on their own lines and may span multiple lines. Inline JSON examples and Markdown code fences are ignored. Complete calls after an unfinished JSON fragment can still be scored.
 
