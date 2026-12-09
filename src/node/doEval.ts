@@ -1126,6 +1126,7 @@ async function doEvalWithEnv(
         evalRecord.prompts.length === 1 &&
         repeat === 1 &&
         !repeatStability &&
+        targetErrorStatus == null &&
         !cacheHits &&
         !evalRecord.resultPersistenceFailed &&
         !(await hasCachedResults(evalRecord)),
