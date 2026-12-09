@@ -920,7 +920,10 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         termsOfServiceURL: https,
       },
     });
-    expect(manifest.interface.shortDescription.length).toBeLessThanOrEqual(64);
+    // The directory rejects even an empty screenshots array and caps the short description at 30 characters.
+    expect(manifest.interface).not.toHaveProperty('screenshots');
+    expect(manifest.interface.shortDescription.trim()).not.toBe('');
+    expect(manifest.interface.shortDescription.length).toBeLessThanOrEqual(30);
     expect(manifest.interface.longDescription.length).toBeLessThanOrEqual(160);
     const prompts = manifest.interface.defaultPrompt;
     // Codex stops reading defaultPrompt after three valid entries.
