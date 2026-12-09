@@ -39,7 +39,7 @@ it('wraps a long URL and a nested value without clipping actions on a phone', as
     <MetadataPanel
       metadata={metadata}
       expandedMetadata={{}}
-      copiedFields={{}}
+      isCopied={() => false}
       onCopy={noop}
       onApplyFilter={noop}
       onMetadataClick={noop}
