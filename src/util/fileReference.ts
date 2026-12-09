@@ -93,14 +93,8 @@ export async function processConfigFileReferences(
   // such as Date and Buffer so their JSON representation reaches script providers.
   if (typeof config === 'object') {
     const prototype = Object.getPrototypeOf(config);
-    const isPlainMapping =
-      prototype === null ||
-      (Object.getPrototypeOf(prototype) === null &&
-        Object.prototype.hasOwnProperty.call(prototype, 'constructor') &&
-        typeof prototype.constructor === 'function' &&
-        Function.prototype.toString.call(prototype.constructor) ===
-          Function.prototype.toString.call(Object));
-    if (!isPlainMapping) {
+    // Object.prototype can come from another realm (for example a CommonJS config).
+    if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
       return config;
     }
     const entries: [string, unknown][] = [];
