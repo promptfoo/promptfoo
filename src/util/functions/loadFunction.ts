@@ -92,15 +92,18 @@ export async function loadFunction<T extends Function>({
 // legitimately start with `/X:` (a directory literally named `X:`) are preserved.
 const WIN32_DRIVE_PREFIX = /^\/[A-Za-z]:[\\/]/;
 
-/**
- * Removes the leading slash that a canonical Windows file URL leaves before the drive letter
- * (`/C:/path` from `file:///C:/path`), so the path resolves on Windows.
- */
-export function normalizeFilePath(filePath: string): string {
+function normalizeFilePath(filePath: string): string {
   if (process.platform === 'win32' && WIN32_DRIVE_PREFIX.test(filePath)) {
     return filePath.slice(1);
   }
   return filePath;
+}
+
+/** Gets the local path, preserving any export selector for the caller. */
+export function localFilePath(reference: string): string {
+  return reference.startsWith('file://')
+    ? normalizeFilePath(reference.slice('file://'.length))
+    : reference;
 }
 
 /**
@@ -128,30 +131,27 @@ export function parseFileUrl(fileUrl: string): { filePath: string; functionName?
   if (!fileUrl.startsWith('file://')) {
     throw new Error('URL must start with file://');
   }
+  return splitScriptReference(localFilePath(fileUrl), ['.py']);
+}
 
-  const urlWithoutProtocol = fileUrl.slice('file://'.length);
-  const lastColonIndex = urlWithoutProtocol.lastIndexOf(':');
+/** Prompts and script providers can also select functions in Go and Ruby files. */
+export function parsePromptScriptPath(filePath: string) {
+  return splitScriptReference(filePath, ['.py', '.go', '.rb']);
+}
 
-  if (lastColonIndex > 1) {
-    const candidateFilePath = urlWithoutProtocol.slice(0, lastColonIndex);
-
-    // Only executable function files support a :functionName suffix. This preserves
-    // colons that are part of a valid file or directory name on POSIX systems.
-    if (!isJavascriptFile(candidateFilePath) && !candidateFilePath.endsWith('.py')) {
-      return {
-        filePath: normalizeFilePath(urlWithoutProtocol),
-      };
+function splitScriptReference(reference: string, extensions: readonly string[]) {
+  const separator = reference.lastIndexOf(':');
+  if (separator > 1) {
+    // Colons can be part of a POSIX path. Split only after a supported script extension.
+    const filePath = reference.slice(0, separator);
+    if (
+      isJavascriptFile(filePath) ||
+      extensions.some((extension) => filePath.endsWith(extension))
+    ) {
+      return { filePath, functionName: reference.slice(separator + 1) };
     }
-
-    return {
-      filePath: normalizeFilePath(candidateFilePath),
-      functionName: urlWithoutProtocol.slice(lastColonIndex + 1),
-    };
   }
-
-  return {
-    filePath: normalizeFilePath(urlWithoutProtocol),
-  };
+  return { filePath: reference };
 }
 
 /**
