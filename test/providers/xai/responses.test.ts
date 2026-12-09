@@ -594,6 +594,9 @@ describe('thrown 502 handling', () => {
   it.each([
     'Error parsing response from http://localhost:25020/v1/responses: Unexpected token',
     'Request timed out after 150200 ms',
+    'Request timed out after 502 ms',
+    'Error parsing response from http://localhost/502/v1/responses: HTTP 200 OK',
+    'prompt is too long: 502 tokens',
     'prompt is too long: 15021 tokens',
     'request_id: req_a5020f',
   ])('does not report a bad gateway when "%s" merely contains 502', async (message) => {
@@ -609,6 +612,7 @@ describe('thrown 502 handling', () => {
   it.each([
     'Error parsing response from https://api.x.ai/v1/responses: Unexpected token. HTTP 502 Bad Gateway. Received text: Bad Gateway',
     'HTTP 502',
+    'Request failed with status code 502',
     'upstream returned 502: retry later',
     'Bad Gateway',
   ])('still reports a bad gateway for "%s"', async (message) => {
