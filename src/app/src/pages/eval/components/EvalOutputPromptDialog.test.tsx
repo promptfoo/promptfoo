@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react';
 
 import { deferred } from '@app/tests/apiMocks';
 import { mockClipboard } from '@app/tests/browserMocks';
+import { useTestTimers } from '@app/tests/timers';
 import { fetchTraces, replayEvaluation } from '@app/utils/evalOperations';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, within } from '@testing-library/react';
@@ -56,16 +57,81 @@ it('copies the submitted prompt in read-only mode and enables editing when acces
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-it('shows and copies the red-team fallback when the provider prompt is absent', async () => {
+it.each([
+  ['Actual Prompt Sent', { providerPrompt: 'target input' }],
+  ['Modified User Input (Red Team)', { metadata: { redteamFinalPrompt: 'target input' } }],
+] as const)('shows and copies %s without an answer', async (title, props) => {
+  mockClipboard();
+  const { rerender, unmount } = renderWithProviders(drawer(props));
+  expect(screen.getByRole('heading', { name: title })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'Original Output' })).not.toBeInTheDocument();
+  const copy = button('Copy ' + title.toLowerCase());
+  const timers = useTestTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await act(async () => copy.click());
+  expect(navigator.clipboard.writeText).toHaveBeenCalledWith('target input');
+  expect(copy.querySelector('.lucide-check')).toBeInTheDocument();
+  rerender(drawer({ providerPrompt: 'updated input' }));
+  expect(button('Copy actual prompt sent').querySelector('.lucide-copy')).toBeInTheDocument();
+  unmount();
+  // Let the closing sheet restore focus on the next frame.
+  await timers.advanceByAsync(16);
+  expect(timers.getTimerCount()).toBe(0);
+});
+
+it('ignores late writes from another prompt and lets the user retry a rejected copy', async () => {
+  const user = userEvent.setup();
+  const pending = deferred<void>();
+  const writeText = vi.fn().mockReturnValueOnce(pending.promise).mockRejectedValueOnce('denied');
+  mockClipboard({ writeText });
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { rerender } = renderWithProviders(drawer());
+  await user.click(button('Copy'));
+  rerender(drawer({ prompt: 'Next' }));
+  await act(async () => pending.resolve());
+  const copy = button('Copy');
+  await user.click(copy);
+  expect(error).toHaveBeenCalledWith('Failed to copy to clipboard:', 'denied');
+  expect(copy.querySelector('.lucide-copy')).toBeInTheDocument();
+  await user.click(copy);
+  expect(writeText).toHaveBeenLastCalledWith('Next');
+  expect(copy.querySelector('.lucide-check')).toBeInTheDocument();
+});
+
+it('restarts copy feedback only for the repeated field and ignores late writes after unmount', async () => {
   const user = userEvent.setup();
   const writeText = vi.fn().mockResolvedValue(undefined);
   mockClipboard({ writeText });
-  renderWithProviders(drawer({ metadata: { redteamFinalPrompt: 'legacy input' } }));
-  expect(screen.queryByRole('heading', { name: 'Actual Prompt Sent' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('heading', { name: 'Original Output' })).not.toBeInTheDocument();
-  await user.hover(screen.getByText('legacy input'));
-  await userEvent.click(button('Copy modified user input (red team)'));
-  expect(writeText).toHaveBeenCalledWith('legacy input');
+  const { rerender, unmount } = renderWithProviders(
+    drawer({ metadata: { city: 'Lima', country: 'Peru' } }),
+  );
+  await user.click(tab('Metadata'));
+  const city = button('Copy metadata value for city');
+  const country = button('Copy metadata value for country');
+  const timers = useTestTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await act(async () => {
+    city.click();
+    country.click();
+  });
+  expect(country.querySelector('.lucide-check')).toBeInTheDocument();
+  act(() => timers.advanceBy(1000));
+  await act(async () => city.click());
+  act(() => timers.advanceBy(1000));
+  expect(city.querySelector('.lucide-check')).toBeInTheDocument();
+  expect(country.querySelector('.lucide-copy')).toBeInTheDocument();
+  act(() => timers.advanceBy(1000));
+  expect(city.querySelector('.lucide-copy')).toBeInTheDocument();
+
+  await act(async () => city.click());
+  rerender(drawer({ metadata: { city: 'Cusco', country: 'Peru' } }));
+  expect(city.querySelector('.lucide-copy')).toBeInTheDocument();
+  const pending = deferred<void>();
+  writeText.mockReturnValueOnce(pending.promise);
+  act(() => country.click());
+  expect(writeText).toHaveBeenLastCalledWith('Peru');
+  unmount();
+  pending.resolve();
+  await timers.advanceByAsync(16);
+  expect(timers.getTimerCount()).toBe(0);
 });
 
 it('shows citations as output even without an answer and omits them from metadata', async () => {
