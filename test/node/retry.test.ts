@@ -175,6 +175,17 @@ it('rebuilds weighted totals and rendered assertion counts from a legacy row and
   });
 });
 
+it('leaves saved errors untouched when the original metadata selection cannot be replayed', async () => {
+  const record = await create();
+  record.runtimeOptions = { metadataAnyFiltered: true };
+  await record.save();
+  await seed(record);
+  const ids = await getErrorResultIds(record.id);
+  expect(ids).toHaveLength(1);
+  await expect(retryCommand(record.id, flags)).rejects.toThrow('--filter-metadata-any');
+  expect(await getErrorResultIds(record.id)).toEqual(ids);
+});
+
 it('reports missing evaluations and skips config loading if only assertions failed', async () => {
   await expect(retryCommand('missing', flags)).rejects.toThrow(/missing.*not found/);
   const record = await create();

@@ -62,7 +62,12 @@ import { shouldShareResults } from '../util/sharing';
 import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
-import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
+import {
+  deleteErrorResults,
+  getErrorResultIds,
+  METADATA_ANY_REPLAY_ERROR,
+  recalculatePromptMetrics,
+} from './retry';
 import { notCloudEnabledShareInstructions } from './shareInstructions';
 import type { FSWatcher } from 'chokidar';
 import type { Command } from 'commander';
@@ -481,10 +486,7 @@ async function doEvalWithEnv(
         });
       }
       if (resumeEval.runtimeOptions?.metadataAnyFiltered) {
-        return failEvalRun(
-          'Evaluations selected with --filter-metadata-any must be started again to preserve the original selection.',
-          isCliInvocation,
-        );
+        return failEvalRun(METADATA_ANY_REPLAY_ERROR, isCliInvocation);
       }
       logger.info(chalk.cyan(`Resuming evaluation ${resumeEval.id}...`));
       // Use the saved config as our base to ensure identical test ordering
@@ -515,10 +517,7 @@ async function doEvalWithEnv(
       }
 
       if (latestEval.runtimeOptions?.metadataAnyFiltered) {
-        return failEvalRun(
-          'Evaluations selected with --filter-metadata-any must be started again to preserve the original selection.',
-          isCliInvocation,
-        );
+        return failEvalRun(METADATA_ANY_REPLAY_ERROR, isCliInvocation);
       }
       // Get all ERROR result IDs - capture BEFORE retry so we know what to delete on success
       retryErrorResultIds = await getErrorResultIds(latestEval.id);
@@ -714,7 +713,7 @@ async function doEvalWithEnv(
         ? undefined
         : configuredMetadataAny;
     if (!resumeEval && filterMetadataAny !== undefined && hasScenarios) {
-      throw new Error(
+      throw new ConfigResolutionError(
         '--filter-metadata-any supports top-level tests only. Remove scenarios before using this option.',
       );
     }
