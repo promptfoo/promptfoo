@@ -27,6 +27,10 @@ const shared = {
   cost: 1,
   inputCost: 2,
   outputCost: 3,
+  openTelemetry: {
+    propagation: false,
+    traces: { contentMode: 'metadata_only', maxContentBytes: 100 },
+  },
 };
 const commonInvalid: unknown[] = [
   null,
@@ -36,10 +40,16 @@ const commonInvalid: unknown[] = [
   { apiKeyRequired: 'false' },
   { headers: { Authorization: 1 } },
   { inputCost: '1' },
+  { openTelemetry: { traces: { contentMode: 'all' } } },
+  { openTelemetry: { tracerProvider: {} } },
+  { openTelemetry: 'false' },
   { unknown: true },
   { model: 'ignored-model' },
 ];
 const validMessages = [
+  { openTelemetry: false },
+  { openTelemetry: { traces: true } },
+  { openTelemetry: { traces: null } },
   {
     output_config: { format: { type: 'json_schema', schema: { type: 'object' } }, effort: 'high' },
   },
@@ -118,6 +128,32 @@ const validMessages = [
     ],
     tool_choice: { type: 'function', function: { name: 'lookup' } },
   },
+  { tools: [{ type: 'function', function: { name: 'ping', strict: true } }] },
+  {
+    tools: [
+      {
+        type: 'function',
+        name: 'lookup',
+        description: 'lookup',
+        parameters: { type: 'object' },
+        strict: false,
+      },
+    ],
+  },
+  {
+    tools: [
+      { type: 'function', function: { name: 'ping', strict: null } },
+      { type: 'function', name: 'lookup', description: null, parameters: null, strict: null },
+    ],
+  },
+  { tool_choice: { type: 'function', name: 'lookup' } },
+  {
+    tools: [
+      { name: 'native', input_schema: {} },
+      { type: 'function', function: { name: 'ping' } },
+      { type: 'web_search_20250305', name: 'web_search' },
+    ],
+  },
   { tool_choice: 'auto' },
   { tool_choice: 'required' },
   { tool_choice: { type: 'none' } },
@@ -127,22 +163,11 @@ const invalidMessages: unknown[] = [
   { output_config: { output_format: 'file://format.yaml' } },
   { max_tool_calls: -1 },
   { max_tool_calls: 1.5 },
-  { tools: [{ type: 'function', function: { name: 'lookup', strict: true } }] },
   { tools: [{ type: 'bash_20250124' }] },
+  { tools: [{ type: 'function', name: 'ping', cache_control: { type: 'ephemeral' } }] },
+  { tool_choice: { type: 'function', name: 'ping', disable_parallel_tool_use: true } },
   { apiKeyEnvar: 123 },
   { mcp: { server: { command: 'node' } } },
-  {
-    tools: [
-      { name: 'native', input_schema: {} },
-      { type: 'function', function: { name: 'ping' } },
-    ],
-  },
-  {
-    tools: [
-      { type: 'function', function: { name: 'ping' } },
-      { name: 'native', input_schema: {} },
-    ],
-  },
   { tools: [{ name: 'lookup', input_schema: {} }, 'file://tools.json'] },
   ...commonInvalid,
   { temperature: 'warm' },

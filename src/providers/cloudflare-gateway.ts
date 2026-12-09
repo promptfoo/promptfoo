@@ -18,7 +18,9 @@ import logger from '../logger';
 import invariant from '../util/invariant';
 import { buildIsolatedAnthropicClientOptions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
+import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
+import { hasHeaderOverride } from './openai/index';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
 import type { EnvOverrides } from '../types/env';
@@ -256,6 +258,21 @@ function getPassthroughConfig<T extends CloudflareGatewaySettings>(
 }
 
 /**
+ * Prompt-level config replaces config.headers, which carries the gateway token and the Azure key,
+ * so layer prompt headers over the provider headers instead. A prompt header replaces a provider
+ * header of the same name in any letter case, as it does without prompt headers.
+ */
+function withProviderHeaders(
+  providerHeaders: Record<string, string> | undefined,
+  promptHeaders: Record<string, string> | undefined,
+): Record<string, string> {
+  const kept = Object.entries(providerHeaders ?? {}).filter(
+    ([name]) => !hasHeaderOverride(promptHeaders, name),
+  );
+  return { ...Object.fromEntries(kept), ...promptHeaders };
+}
+
+/**
  * Cloudflare AI Gateway provider for OpenAI-compatible APIs
  *
  * Routes requests to OpenAI, Groq, Perplexity, Mistral, etc. through Cloudflare AI Gateway
@@ -301,13 +318,12 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
     // Azure doesn't use Bearer auth, so we set the key via header and skip apiKeyEnvar
     let apiKeyEnvar: string | undefined;
     if (underlyingProvider === 'azure-openai') {
-      const azureApiKey =
-        providerOptions.config?.apiKey ||
-        (getProviderEnvString(providerOptions.env, 'AZURE_OPENAI_API_KEY') ??
-          getEnvString('AZURE_OPENAI_API_KEY'));
+      const azureApiKey = resolveProviderApiKey(providerOptions.config, providerOptions.env, [
+        'AZURE_OPENAI_API_KEY',
+      ]);
       invariant(
         azureApiKey,
-        'Azure OpenAI API key is required. Set the AZURE_OPENAI_API_KEY environment variable or add apiKey to the provider config.',
+        `Azure OpenAI API key is required. Set the ${providerOptions.config?.apiKeyEnvar || 'AZURE_OPENAI_API_KEY'} environment variable or add apiKey to the provider config.`,
       );
       headers['api-key'] = azureApiKey;
       // Don't set apiKeyEnvar - Azure uses api-key header, not Authorization Bearer
@@ -320,12 +336,25 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
       // For non-Azure providers, use standard Bearer auth
       apiKeyEnvar = providerOptions.config?.apiKeyEnvar || providerConfig?.apiKeyEnvar;
     }
+    // As on the openai: provider, useDefaultApiKey: false skips the default key variable,
+    // so BYOK requests carry no key.
+    if (providerOptions.config?.useDefaultApiKey === false && !providerOptions.config.apiKeyEnvar) {
+      apiKeyEnvar = undefined;
+    }
 
     const config: OpenAiCompletionOptions = {
       ...passthrough,
+      // apiHost takes precedence over apiBaseUrl and would bypass the gateway.
+      apiHost: undefined,
       apiKeyEnvar,
       apiBaseUrl: finalGatewayUrl,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
+      // Azure authenticates with the api-key header alone, so send no bearer key.
+      ...(underlyingProvider === 'azure-openai' && {
+        apiKey: undefined,
+        apiKeyRequired: false,
+        useDefaultApiKey: false,
+      }),
     };
 
     super(modelName, {
@@ -340,6 +369,16 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
       hasApiKey: !!providerOptions.config?.apiKey,
       hasCfAigToken: !!cfAigToken,
     });
+  }
+
+  override getOpenAiRequestHeaders(
+    customHeaders?: Record<string, string>,
+    config?: OpenAiCompletionOptions,
+  ): Record<string, string> {
+    return super.getOpenAiRequestHeaders(
+      withProviderHeaders(this.config.headers, customHeaders),
+      config,
+    );
   }
 
   id(): string {
@@ -415,6 +454,18 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
 
   protected override hasCustomHeaders(): boolean {
     return false;
+  }
+
+  protected override sanitizeRequestHeaders(
+    headers: Record<string, string>,
+  ): Record<string, string> {
+    return withProviderHeaders(this.config.headers, headers);
+  }
+
+  // Provider headers can carry cf-aig-authorization. Skip the response cache when any are
+  // set, including under an empty prompt-level `headers`, so they never enter a cache key.
+  protected override shouldCacheResponses(): boolean {
+    return super.shouldCacheResponses() && Object.keys(this.config.headers ?? {}).length === 0;
   }
 
   protected override allowsClaudeGenerationFallback(): boolean {

@@ -2,12 +2,14 @@ import { parseDataUrl } from '../../util/dataUrl';
 import {
   calculateCost as calculateCostBase,
   type ModelCost,
+  parseChatPrompt,
   parseToolCallArguments,
 } from '../shared';
 import type Anthropic from '@anthropic-ai/sdk';
 
 import type { TokenUsage } from '../../types/index';
 import type {
+  AnthropicMessageOptions,
   AnthropicToolConfig,
   ClaudeEffort,
   WebFetchToolConfig,
@@ -578,6 +580,16 @@ export function isClaudeThinkingEnabled(thinking: { type?: string } | undefined)
   return thinking?.type === 'enabled' || thinking?.type === 'adaptive';
 }
 
+/** Within one config scope, native `output_config` fields win over the aliases. */
+export function getOutputSettings(
+  config?: Pick<AnthropicMessageOptions, 'effort' | 'output_config' | 'output_format'>,
+) {
+  return {
+    format: config?.output_config?.format ?? config?.output_format,
+    effort: config?.output_config?.effort ?? config?.effort,
+  };
+}
+
 export interface ClaudeSamplingParams {
   temperature?: number;
   top_p?: number;
@@ -806,9 +818,10 @@ export function parseMessages(messages: string): {
 } {
   let parsed;
   try {
-    parsed = JSON.parse(messages);
+    // Accepts JSON and `- role:` YAML chat prompts, like other chat providers.
+    parsed = parseChatPrompt<unknown>(messages, undefined);
   } catch {
-    // Not JSON, parse as plain text below.
+    // Not JSON or a YAML chat, parse as plain text below.
   }
   // Treat a JSON array as a conversation only when every entry is a message (or a thinking
   // config); any other array is prompt data and is sent verbatim below.

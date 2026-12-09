@@ -20,6 +20,26 @@ export const AnthropicSharedConfigInputSchema = z.strictObject({
   cost: z.number().optional(),
   inputCost: z.number().optional(),
   outputCost: z.number().optional(),
+  openTelemetry: z
+    .union([
+      z.boolean(),
+      z.strictObject({
+        propagation: z.boolean().optional(),
+        traces: z
+          .union([
+            z.boolean(),
+            z.strictObject({
+              enabled: z.boolean().optional(),
+              contentMode: z.enum(['metadata_only', 'content']).optional(),
+              maxContentBytes: z.number().int().positive().optional(),
+            }),
+          ])
+          // YAML gives null for a `traces:` key whose children are commented out.
+          .nullable()
+          .optional(),
+      }),
+    ])
+    .optional(),
 });
 const CacheControl = z.strictObject({
   type: z.literal('ephemeral'),
@@ -48,14 +68,26 @@ const BuiltInTool = JsonObjectInputSchema.and(
     name: z.string(),
   }),
 );
-const OpenAiFunctionTool = z.strictObject({
-  type: z.literal('function'),
-  function: z.strictObject({
-    name: z.string(),
-    description: z.string().optional(),
-    parameters: JsonObjectInputSchema.optional(),
+// As in the OpenAI contract: Chat Completions nests the function, and the Responses API puts its
+// fields, which may be null, at the top level.
+const OpenAiFunctionTool = z.union([
+  z.strictObject({
+    type: z.literal('function'),
+    function: z.strictObject({
+      name: z.string(),
+      description: z.string().optional(),
+      parameters: JsonObjectInputSchema.optional(),
+      strict: z.boolean().nullable().optional(),
+    }),
   }),
-});
+  z.strictObject({
+    type: z.literal('function'),
+    name: z.string(),
+    description: z.string().nullable().optional(),
+    parameters: JsonObjectInputSchema.nullable().optional(),
+    strict: z.boolean().nullable().optional(),
+  }),
+]);
 const ServerTool = JsonObjectInputSchema.and(
   z.object({
     type: z.string().regex(/^(?:web_search|web_fetch)_\d{8}$/),
@@ -69,8 +101,8 @@ const Toolset = JsonObjectInputSchema.and(
 const Tools = z.union([
   FileReferenceInputSchema,
   z.array(FileReferenceInputSchema),
-  z.array(z.union([CustomTool, BuiltInTool, ServerTool, Toolset])),
-  z.array(OpenAiFunctionTool),
+  // OpenAI function tools are converted one at a time, so they can sit beside native tools.
+  z.array(z.union([CustomTool, BuiltInTool, ServerTool, Toolset, OpenAiFunctionTool])),
 ]);
 const Thinking = z.union([
   z.strictObject({
@@ -97,6 +129,7 @@ const ToolChoice = z.union([
     disable_parallel_tool_use: z.boolean().optional(),
   }),
   z.strictObject({ type: z.literal('function'), function: z.strictObject({ name: z.string() }) }),
+  z.strictObject({ type: z.literal('function'), name: z.string() }),
 ]);
 const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
 const OutputFormat = z.union([
