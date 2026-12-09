@@ -4,7 +4,11 @@ import { getDb } from '../../src/database/index';
 import { evalsTable } from '../../src/database/tables';
 import { clearUserEmail, setUserEmail } from '../../src/globalConfig/accounts';
 import { runDbMigrations } from '../../src/migrate';
-import Eval, { EvalQueries, getEvalSummaries } from '../../src/models/eval';
+import Eval, {
+  combineFilterConditions,
+  EvalQueries,
+  getEvalSummaries,
+} from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { EvalEvaluationStore } from '../../src/node/evaluationStore';
 import { TraceStore } from '../../src/tracing/store';
@@ -1165,5 +1169,33 @@ describe('evaluator', () => {
         expect.objectContaining({ spanId: 'c', parentSpanId: 'a', status: { code: 'unset' } }),
       ]),
     );
+  });
+});
+
+describe('combineFilterConditions', () => {
+  beforeAll(async () => {
+    await runDbMigrations();
+  });
+
+  it('folds and, and, or, and left to right instead of letting SQL precedence regroup the chain', async () => {
+    // Bound literals keep the emitted SQL free of column references; the values are
+    // chosen so the left-to-right fold and SQL precedence disagree on the result.
+    const condition = (value: number, logicOperator: string) => ({
+      condition: sql`1 = ${value}`,
+      logicOperator,
+    });
+    const combined = combineFilterConditions([
+      condition(1, 'and'),
+      condition(1, 'and'),
+      condition(1, 'and'),
+      condition(0, 'or'),
+      condition(0, 'and'),
+    ]);
+    if (combined === null) {
+      throw new Error('combineFilterConditions returned null for a five-condition chain');
+    }
+    const db = await getDb();
+    // ((((1=1 AND 1=1) AND 1=1) OR 1=0) AND 1=0) is 0; the bare chain evaluates to 1.
+    expect(await db.all(sql`SELECT (${combined}) AS result`)).toEqual([{ result: 0 }]);
   });
 });
