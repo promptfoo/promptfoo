@@ -5,6 +5,7 @@ import {
   formatFetchError,
   HttpRateLimitError,
   isConnectionError,
+  isHardQuotaCode,
 } from '../../../src/util/fetch/errors';
 
 /**
