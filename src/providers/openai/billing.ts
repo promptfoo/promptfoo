@@ -1034,6 +1034,12 @@ type OpenAIUsageParts = {
   hasOutputBreakdown: boolean;
 };
 
+function hasModalityCounts(details?: Record<string, unknown>) {
+  return ['text_tokens', 'image_tokens', 'audio_tokens'].some(
+    (key) => typeof details?.[key] === 'number',
+  );
+}
+
 function getOpenAIUsageParts(rawUsage: any): OpenAIUsageParts {
   const usage = rawUsage?.usage ?? rawUsage ?? {};
   const inputDetails =
@@ -1048,9 +1054,7 @@ function getOpenAIUsageParts(rawUsage: any): OpenAIUsageParts {
     usage,
     inputDetails,
     outputDetails,
-    hasOutputBreakdown: ['text_tokens', 'image_tokens', 'audio_tokens'].some(
-      (key) => typeof outputDetails[key] === 'number',
-    ),
+    hasOutputBreakdown: hasModalityCounts(outputDetails),
   };
 }
 
@@ -1421,6 +1425,34 @@ export function extractOpenAIBillingUsage(rawUsage: any): OpenAIBillingUsage {
   };
 }
 
+function cachedModalityTotal(usage: OpenAIBillingUsage) {
+  return usage.cachedTextInputTokens + usage.cachedAudioInputTokens + usage.cachedImageInputTokens;
+}
+
+export function hasValidOpenAITokenBreakdown(rawUsage: unknown) {
+  const usage = extractOpenAIBillingUsage(rawUsage);
+  const { inputDetails, outputDetails } = getOpenAIUsageParts(rawUsage);
+  const input = usage.textInputTokens + usage.audioInputTokens + usage.imageInputTokens;
+  const output = usage.textOutputTokens + usage.audioOutputTokens + usage.imageOutputTokens;
+  const predictions =
+    getNumericValue(outputDetails.accepted_prediction_tokens) +
+    getNumericValue(outputDetails.rejected_prediction_tokens);
+  const reads = cachedModalityTotal(usage);
+  const writes30m = getNumericValue(inputDetails.cache_write_tokens_details?.ttl_30m_tokens);
+  return (
+    input === usage.totalInputTokens &&
+    output === usage.totalOutputTokens &&
+    predictions <= output &&
+    getNumericValue(outputDetails.reasoning_tokens) <= output &&
+    usage.cachedInputTokens + usage.cacheWriteInputTokens <= usage.totalInputTokens &&
+    (!hasModalityCounts(inputDetails.cached_tokens_details) || reads === usage.cachedInputTokens) &&
+    usage.cachedTextInputTokens <= usage.textInputTokens &&
+    usage.cachedAudioInputTokens <= usage.audioInputTokens &&
+    usage.cachedImageInputTokens <= usage.imageInputTokens &&
+    writes30m + usage.cacheWrite12hInputTokens <= usage.cacheWriteInputTokens
+  );
+}
+
 function splitCachedInputTokens(
   usage: OpenAIBillingUsage,
 ): Pick<OpenAIBillingUsage, 'textInputTokens' | 'audioInputTokens' | 'imageInputTokens'> {
@@ -1432,9 +1464,7 @@ function splitCachedInputTokens(
     };
   }
 
-  const explicitCachedInputTokens =
-    usage.cachedTextInputTokens + usage.cachedAudioInputTokens + usage.cachedImageInputTokens;
-  if (explicitCachedInputTokens > 0) {
+  if (cachedModalityTotal(usage) > 0) {
     return {
       textInputTokens: Math.min(usage.cachedTextInputTokens, usage.textInputTokens),
       audioInputTokens: Math.min(usage.cachedAudioInputTokens, usage.audioInputTokens),

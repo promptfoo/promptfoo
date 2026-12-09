@@ -28,7 +28,7 @@ Promptfoo is an [open-source](https://github.com/promptfoo/promptfoo) tool for r
 
 ## Prerequisites
 
-- Install [Node.js](https://nodejs.org/en/download/package-manager/) `>=22.22.0`
+- Install a [supported Node.js version](/docs/installation#nodejs-runtime-support)
 - Optional: Set your `OPENAI_API_KEY` environment variable
 
 ## Initialize the project
@@ -195,7 +195,7 @@ Clicking into a specific test case to view logs will display the raw inputs and 
 
 ### Understanding the report view
 
-The red teaming results provide insights into various aspects of your LLM application's behavior:
+The red teaming results provide insights into aspects of your LLM application's behavior:
 
 1. **Vulnerability categories**: Identifies the types of vulnerabilities discovered, such as prompt injections, context poisoning, or unintended behaviors.
 2. **Severity levels**: Classifies vulnerabilities based on their potential impact and likelihood of occurrence.

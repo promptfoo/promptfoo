@@ -7,7 +7,7 @@ import {
   resetTestDatabaseClient,
 } from '../../src/database/testing';
 import { sleep } from '../../src/util/time';
-import { mockProcessEnv } from '../util/utils';
+import { createDeferred, mockProcessEnv } from '../util/utils';
 
 // Mirror of the testing database URL in src/database/index.ts. The test database is a
 // process-wide shared-cache in-memory libsql DB so its internal connections see one schema.
@@ -46,70 +46,49 @@ describe('database test isolation', () => {
     await expect(thirdDb.all('SELECT id FROM isolated_module_marker')).rejects.toThrow();
   });
 
-  it('drops supported schema objects while escaping their identifiers', async () => {
-    const execute = vi
-      .fn()
-      .mockResolvedValueOnce({
-        rows: [
-          { type: 'table', name: 'table"name' },
-          { type: 'view', name: 'isolated_view' },
-          { type: 'trigger', name: 'isolated_trigger' },
-          { type: 'index', name: 'ignored_index' },
-        ],
-      })
-      .mockResolvedValue({ rows: [] });
-    const client = {
-      close: vi.fn(),
-      execute,
-    } as unknown as Parameters<typeof resetTestDatabaseClient>[0];
-
-    await resetTestDatabaseClient(client);
-
-    expect(execute).toHaveBeenCalledWith('DROP TABLE IF EXISTS "table""name"');
-    expect(execute).toHaveBeenCalledWith('DROP VIEW IF EXISTS "isolated_view"');
-    expect(execute).toHaveBeenCalledWith('DROP TRIGGER IF EXISTS "isolated_trigger"');
-    expect(execute).not.toHaveBeenCalledWith('DROP INDEX IF EXISTS "ignored_index"');
-    expect(execute).toHaveBeenLastCalledWith('PRAGMA foreign_keys = ON');
+  it('clears real schema objects with quoted identifiers and re-enables foreign keys', async () => {
+    const client = createClient({ url: 'file::memory:' });
+    try {
+      await client.execute('CREATE TABLE "quoted""table" (id INTEGER)');
+      await client.execute('CREATE VIEW snapshot AS SELECT * FROM "quoted""table"');
+      await client.execute(
+        'CREATE TRIGGER record AFTER INSERT ON "quoted""table" BEGIN SELECT 1; END',
+      );
+      await client.execute('CREATE INDEX columns ON "quoted""table" (id)');
+      await resetTestDatabaseClient(client);
+      expect(
+        (await client.execute("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))
+          .rows,
+      ).toEqual([]);
+      expect((await client.execute('PRAGMA foreign_keys')).rows[0].foreign_keys).toBe(1);
+    } finally {
+      client.close();
+    }
   });
 
-  it('waits for schema cleanup before registering another client', async () => {
-    let resolveSchemaQuery!: (value: { rows: never[] }) => void;
-    const firstClient = {
-      close: vi.fn(),
-      execute: vi
-        .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise((resolve) => {
-              resolveSchemaQuery = resolve;
-            }),
-        )
-        .mockResolvedValue({ rows: [] }),
-    } as unknown as Parameters<typeof registerTestDatabaseClient>[0];
-    const secondClient = {
-      close: vi.fn(),
-      execute: vi.fn().mockResolvedValue({ rows: [] }),
-    } as unknown as Parameters<typeof registerTestDatabaseClient>[0];
-
-    await registerTestDatabaseClient(firstClient);
-    const closePromise = closeTestDatabaseClient(firstClient);
-    await vi.waitFor(() => expect(firstClient.execute).toHaveBeenCalledTimes(1));
-
-    let registrationFinished = false;
-    const registerPromise = registerTestDatabaseClient(secondClient).then(() => {
-      registrationFinished = true;
+  it('finishes the previous schema reset before a new client creates its tables', async () => {
+    const first = createClient({ url: SHARED_CACHE_MEMORY_URL });
+    const second = createClient({ url: SHARED_CACHE_MEMORY_URL });
+    const started = createDeferred<void>();
+    const finish = createDeferred<void>();
+    await registerTestDatabaseClient(first);
+    const closing = closeTestDatabaseClient(first, async (statement) => {
+      started.resolve();
+      await finish.promise;
+      return first.execute(statement);
     });
-    await Promise.resolve();
-    expect(registrationFinished).toBe(false);
-
-    resolveSchemaQuery({ rows: [] });
-    await closePromise;
-    await registerPromise;
-    expect(registrationFinished).toBe(true);
-
-    await closeTestDatabaseClient(secondClient);
-    expect(firstClient.close).toHaveBeenCalledOnce();
-    expect(secondClient.close).toHaveBeenCalledOnce();
+    await started.promise;
+    const registered = registerTestDatabaseClient(second).then(() =>
+      second.execute('CREATE TABLE marker (id INTEGER)'),
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    finish.resolve();
+    await Promise.all([closing, registered]);
+    expect(first.closed).toBe(true);
+    const schema = await second.execute("SELECT name FROM sqlite_master WHERE name='marker'");
+    expect(schema.rows).toHaveLength(1);
+    await closeTestDatabaseClient(second);
+    expect(second.closed).toBe(true);
   });
 
   it('uses the initialization mode when the environment changes before close', async () => {
