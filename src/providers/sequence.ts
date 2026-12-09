@@ -74,6 +74,24 @@ export class SequenceProvider implements ApiProvider {
       accumulateResponseTokenUsage(accumulatedTokenUsage, response);
       cached &&= response.cached === true;
 
+      if (response.error && response.metadata?.costIncomplete === true) {
+        const { knownCost } = response.metadata;
+        return {
+          ...response,
+          cached,
+          tokenUsage: accumulatedTokenUsage,
+          cost: undefined,
+          incurredCost: addCost(
+            incurredCost,
+            response.incurredCost ?? (response.cached ? 0 : undefined),
+          ),
+          metadata: {
+            ...response.metadata,
+            knownCost: addCost(cost ?? 0, isSafeCost(knownCost) ? knownCost : 0),
+          },
+        };
+      }
+
       // A failed request without a charge should preserve earlier steps' costs.
       const stepCost = response.cost ?? (response.error && responses.length > 0 ? 0 : undefined);
       cost = addCost(cost, stepCost);

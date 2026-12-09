@@ -98,6 +98,30 @@ describe('SequenceProvider', () => {
     expect(uncached.incurredCost ?? uncached.cost).toBeCloseTo(0.03);
   });
 
+  it('retains a known subtotal without claiming a total for an incompletely priced failure', async () => {
+    const { context } = contextWithSteps(
+      { output: 'one', cost: 0.02 },
+      { error: 'partial', metadata: { costIncomplete: true, knownCost: 0.01, tag: 'retained' } },
+    );
+    const result = await sequence(['a', 'b']).callApi('p', context);
+    expect(result.cost).toBeUndefined();
+    expect(result.incurredCost).toBeUndefined();
+    expect(result.metadata).toMatchObject({
+      costIncomplete: true,
+      knownCost: 0.03,
+      tag: 'retained',
+    });
+  });
+  it('preserves a cached partial failure without charging the cached step', async () => {
+    const { context } = contextWithSteps(
+      { output: 'one', cost: 0.02 },
+      { error: 'partial', cached: true, metadata: { costIncomplete: true, knownCost: 0.01 } },
+    );
+    const result = await sequence(['a', 'b']).callApi('p', context);
+    expect(result.cost).toBeUndefined();
+    expect(result.incurredCost).toBeCloseTo(0.02);
+    expect(result.metadata?.knownCost).toBeCloseTo(0.03);
+  });
   it('does not mark a sequence as cached when only the failing step was cached', async () => {
     const { context } = contextWithSteps(
       { output: 'one', cost: 0.02, tokenUsage: { prompt: 10, completion: 5, total: 15 } },
