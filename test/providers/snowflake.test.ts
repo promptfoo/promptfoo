@@ -1,508 +1,446 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, fetchWithCache } from '../../src/cache';
-import { SnowflakeCortexProvider } from '../../src/providers/snowflake';
-import { mockProcessEnv } from '../util/utils';
-import { createMockFetchResponse } from './mockProviderResponses';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 
-const createAccountConfig = () => ({
-  config: {
-    accountIdentifier: 'myorg-myaccount',
-    apiKey: 'test-key',
-  },
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from '../../src/cache';
+import { loadApiProvider, loadApiProviders } from '../../src/providers';
+import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { createTempDir, mockProcessEnv, PROXY_ENV_KEYS, removeTempDir } from '../util/utils';
+
+const model = 'tenant/custom-model:stable';
+const id = 'snowflake:' + model;
+const pathSuffix = '/api/v2/cortex/inference:complete';
+const choice = { message: { content: 'Cortex reply' }, finish_reason: 'stop' };
+const usage = { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 };
+const fetchMock = vi.fn<typeof fetch>();
+
+function expectRequest(baseUrl: string, token: string) {
+  expect(fetchMock).toHaveBeenCalledOnce();
+  const [url, init] = fetchMock.mock.calls[0];
+  const headers = new Headers(init?.headers);
+  expect(url).toBe(baseUrl + pathSuffix);
+  expect(init?.method).toBe('POST');
+  expect(headers.get('authorization')).toBe('Bearer ' + token);
+  expect(headers.get('content-type')).toBe('application/json');
+  return headers;
+}
+
+function loadCortex(modelName = model) {
+  return loadApiProvider('snowflake:' + modelName, {
+    options: { config: { accountIdentifier: 'tenant', maxRetries: 0 } },
+  });
+}
+
+beforeEach(() => {
+  onTestFinished(
+    mockProcessEnv(
+      {
+        SNOWFLAKE_API_KEY: 'process-token',
+        PROMPTFOO_RETRY_5XX: 'true',
+        PROMPTFOO_REQUEST_BACKOFF_MS: '1',
+      },
+      { clearPrefixes: ['SNOWFLAKE_', 'OPENAI_', ...PROXY_ENV_KEYS] },
+    ),
+  );
+  onTestFinished(isCacheEnabled() ? enableCache : disableCache);
+  enableCache();
+  fetchMock.mockImplementation(async () => Response.json({ choices: [choice], usage }));
+  vi.stubGlobal('fetch', fetchMock);
 });
 
-vi.mock('../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-    clearCache: vi.fn(),
-    enableCache: vi.fn(),
-    disableCache: vi.fn(),
-    isCacheEnabled: vi.fn(),
-  };
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  fetchMock.mockReset();
+  await clearCache();
 });
 
-const mockFetchWithCache = vi.mocked(fetchWithCache);
-
-describe('Snowflake Cortex Provider', () => {
-  afterEach(async () => {
-    await clearCache();
-    vi.clearAllMocks();
-    mockProcessEnv({ SNOWFLAKE_ACCOUNT_IDENTIFIER: undefined });
-    mockProcessEnv({ SNOWFLAKE_API_KEY: undefined });
-  });
-
-  describe('initialization', () => {
-    it('should initialize with accountIdentifier from config', () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', createAccountConfig());
-
-      expect(provider.modelName).toBe('mistral-large2');
-      expect(provider.id()).toBe('snowflake:mistral-large2');
-      expect(provider.toString()).toBe('[Snowflake Cortex Provider mistral-large2]');
-    });
-
-    it('should initialize with accountIdentifier from environment', () => {
-      mockProcessEnv({ SNOWFLAKE_ACCOUNT_IDENTIFIER: 'myorg-myaccount' });
-
-      const provider = new SnowflakeCortexProvider('claude-3-5-sonnet', {
+describe('Snowflake Cortex configuration', () => {
+  it('forwards generation options and credentials from the loader and redacts the serialized token', async () => {
+    const provider = await loadApiProvider(id, {
+      options: {
+        id: 'customer-cortex',
         config: {
-          apiKey: 'test-key',
+          accountIdentifier: 'org-account_123',
+          apiKey: 'configured-token',
+          temperature: 0.25,
+          max_tokens: 27,
+          headers: { 'X-Cortex-Test': 'configured-header' },
+          passthrough: { top_k: 4 },
         },
-      });
-
-      expect(provider.modelName).toBe('claude-3-5-sonnet');
+      },
     });
-
-    it('should throw error when accountIdentifier is not provided', () => {
-      expect(() => {
-        new SnowflakeCortexProvider('mistral-large2', {
-          config: {
-            apiKey: 'test-key',
-          },
-        });
-      }).toThrow('Snowflake provider requires an account identifier');
+    expect(provider.id()).toBe('customer-cortex');
+    expect(String(provider)).toBe('[Snowflake Cortex Provider ' + model + ']');
+    const serialized = JSON.stringify(provider);
+    expect(JSON.parse(serialized)).toMatchObject({
+      provider: 'snowflake',
+      model,
+      config: { temperature: 0.25 },
     });
-
-    it('should use apiBaseUrl when provided instead of constructing from accountIdentifier', () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', {
-        config: {
-          apiBaseUrl: 'https://custom.snowflakecomputing.com',
-          apiKey: 'test-key',
-        },
-      });
-
-      expect(provider['getApiUrl']()).toBe('https://custom.snowflakecomputing.com');
+    expect(serialized).not.toContain('configured-token');
+    expect(await provider.callApi('Hello')).toMatchObject({
+      output: 'Cortex reply',
+      cached: false,
+      finishReason: 'stop',
+      tokenUsage: { prompt: 3, completion: 2, total: 5, numRequests: 1 },
+    });
+    const headers = expectRequest(
+      'https://org-account_123.snowflakecomputing.com',
+      'configured-token',
+    );
+    expect(headers.get('x-cortex-test')).toBe('configured-header');
+    expect(JSON.parse(fetchMock.mock.calls[0][1]!.body as string)).toMatchObject({
+      model,
+      messages: [{ role: 'user', content: 'Hello' }],
+      temperature: 0.25,
+      max_tokens: 27,
+      top_k: 4,
     });
   });
 
-  describe('toJSON', () => {
-    it('should serialize to JSON correctly', () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', {
-        config: {
-          accountIdentifier: 'myorg-myaccount',
-          apiKey: 'secret-key',
-          temperature: 0.7,
-        },
-      });
-
-      const json = provider.toJSON();
-      expect(json).toEqual({
-        provider: 'snowflake',
-        model: 'mistral-large2',
-        config: expect.objectContaining({
-          temperature: 0.7,
-          apiKey: undefined,
-        }),
-      });
-    });
+  it('requires an account unless a base URL is configured', async () => {
+    await expect(loadApiProvider(id)).rejects.toThrow('requires an account identifier');
+    const [provider] = await loadApiProviders([
+      {
+        id,
+        config: { apiBaseUrl: 'https://example.com/cortex', apiKey: 'explicit' },
+        env: { SNOWFLAKE_API_KEY: 'provider-token' },
+      },
+    ]);
+    expect(provider.id()).toBe(id);
+    await provider.callApi('Hello');
+    expectRequest('https://example.com/cortex', 'explicit');
   });
 
-  describe('callApi', () => {
-    beforeEach(() => {
-      mockProcessEnv({ SNOWFLAKE_ACCOUNT_IDENTIFIER: 'myorg-myaccount' });
-      mockProcessEnv({ SNOWFLAKE_API_KEY: 'test-key' });
-    });
-
-    it('should call Snowflake Cortex API with correct endpoint', async () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', createAccountConfig());
-
-      const mockResponse = {
-        choices: [
+  it.each([undefined, 'provider-token'])(
+    'combines suite templates with provider key %s',
+    async (key) => {
+      const [provider] = await loadApiProviders(
+        [
           {
-            message: { content: 'Test response' },
-            finish_reason: 'stop',
+            id,
+            config: { headers: { 'X-Suite': '{{ env.OPENAI_ORGANIZATION }}' } },
+            env: key ? { SNOWFLAKE_API_KEY: key } : {},
           },
         ],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      };
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse(mockResponse));
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        'https://myorg-myaccount.snowflakecomputing.com/api/v2/cortex/inference:complete',
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer test-key',
-          }),
-        }),
-        expect.any(Number),
-        'json',
-        undefined,
-        undefined,
-        expect.any(Function),
-        undefined,
-      );
-
-      expect(result).toEqual({
-        output: 'Test response',
-        tokenUsage: {
-          total: 10,
-          prompt: 5,
-          completion: 5,
-          numRequests: 1,
-        },
-        cached: false,
-        cost: undefined,
-        finishReason: 'stop',
-        latencyMs: undefined,
-      });
-    });
-
-    it('should handle API errors', async () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', createAccountConfig());
-
-      mockFetchWithCache.mockResolvedValueOnce(
-        createMockFetchResponse('API error', { status: 400, statusText: 'Bad Request' }),
-      );
-
-      const result = await provider.callApi('Test prompt');
-      expect(result.error).toContain('400 Bad Request');
-    });
-
-    it('should handle network errors', async () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', createAccountConfig());
-
-      mockFetchWithCache.mockRejectedValueOnce(new Error('Network error'));
-
-      const result = await provider.callApi('Test prompt');
-      expect(result.error).toContain('Network error');
-    });
-
-    it('should handle tool calls', async () => {
-      const provider = new SnowflakeCortexProvider('claude-3-5-sonnet', createAccountConfig());
-
-      const mockResponse = {
-        choices: [
-          {
-            message: {
-              content: null,
-              tool_calls: [
-                {
-                  id: 'call_123',
-                  type: 'function',
-                  function: { name: 'test_function', arguments: '{"arg": "value"}' },
-                },
-              ],
-            },
-            finish_reason: 'tool_calls',
-          },
-        ],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      };
-
-      mockFetchWithCache.mockResolvedValueOnce(createMockFetchResponse(mockResponse));
-
-      const result = await provider.callApi('Test prompt');
-      expect(result.output).toEqual([
         {
-          id: 'call_123',
-          type: 'function',
-          function: { name: 'test_function', arguments: '{"arg": "value"}' },
+          env: {
+            SNOWFLAKE_ACCOUNT_IDENTIFIER: 'suite-account',
+            SNOWFLAKE_API_KEY: 'suite-token',
+            OPENAI_ORGANIZATION: 'suite-org',
+          },
         },
+      );
+      await provider.callApi('Hello');
+      const headers = expectRequest(
+        'https://suite-account.snowflakecomputing.com',
+        key ?? 'suite-token',
+      );
+      expect(headers.get('x-suite')).toBe('suite-org');
+    },
+  );
+
+  it.each([undefined, 'caller-token'])(
+    'overrides credential defaults in a provider file with caller key %s',
+    async (key) => {
+      const dir = createTempDir();
+      onTestFinished(() => removeTempDir(dir));
+      await writeFile(
+        path.join(dir, 'provider.yaml'),
+        'id: ' +
+          id +
+          '\nconfig:\n  accountIdentifier: file-account\nenv:\n  SNOWFLAKE_API_KEY: file-token\n',
+      );
+      const provider = await loadApiProvider('file://provider.yaml', {
+        basePath: dir,
+        env: { SNOWFLAKE_API_KEY: 'suite-token' },
+        options: key ? { env: { SNOWFLAKE_API_KEY: key } } : undefined,
+      });
+      await provider.callApi('Hello');
+      expectRequest('https://file-account.snowflakecomputing.com', key ?? 'suite-token');
+    },
+  );
+
+  it.each([
+    [false, 0],
+    [false, 2],
+    [true, 0],
+    [true, 2],
+  ] as const)(
+    'with scheduler disabled=%s, spends a single retry budget of %i',
+    async (disabled, maxRetries) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', String(disabled));
+      fetchMock.mockImplementation(async () =>
+        Response.json({ error: 'temporarily unavailable' }, { status: 503 }),
+      );
+      const [provider] = await loadApiProviders([
+        { id, config: { accountIdentifier: 'tenant', maxRetries } },
       ]);
+      vi.useFakeTimers();
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      try {
+        const pending = registry.execute(provider, () => provider.callApi('Hello'));
+        await vi.runAllTimersAsync();
+        expect((await pending).error).toContain('503');
+        expect(fetchMock).toHaveBeenCalledTimes(maxRetries + 1);
+      } finally {
+        registry.dispose();
+      }
+    },
+  );
+});
+
+describe('Snowflake cost estimates', () => {
+  const reported = { ...usage, cost: 99 };
+  const known = 'gpt-4.1';
+  const long = 'gpt-6.1-sol';
+  const custom = 'openai/gpt-4o';
+  const rates = { cost: 0.005, inputCost: 0.001, outputCost: 0.002 };
+
+  it.each([
+    [known, {}, { ...usage, cost: 0 }, 0],
+    [custom, {}, reported, 99],
+    [known, {}, { prompt_tokens: 0, completion_tokens: 0 }, 0],
+    [long, {}, { prompt_tokens: 272_000, completion_tokens: 1000 }, expect.closeTo(0.554, 10)],
+    [long, {}, { prompt_tokens: 272_001, completion_tokens: 1000 }, expect.closeTo(1.103004, 10)],
+    [known, { outputCost: 0 }, reported, expect.closeTo(0.000006, 12)],
+    [custom, rates, reported, 0.007],
+    [custom, { cost: 0 }, reported, 0],
+    [custom, { cost: 0.003, outputCost: 0.002 }, reported, expect.closeTo(0.013, 12)],
+    [custom, rates, { cost: 99 }, undefined],
+    [custom, rates, { ...reported, prompt_tokens: -1 }, undefined],
+    [known, rates, { ...reported, completion_tokens: '2' }, undefined],
+    [known, rates, { ...reported, prompt_tokens: 1e308 }, undefined],
+    [known, rates, { ...reported, completion_tokens: -1 }, undefined],
+    [known, rates, { ...reported, completion_tokens: 1e308 }, undefined],
+  ] as const)(
+    'bills %s with prompt rates %j and reported usage %j',
+    async (model, config, usage, cost) => {
+      const provider = await loadCortex(model);
+      fetchMock.mockResolvedValueOnce(Response.json({ choices: [choice], usage }));
+      const result = await provider.callApi('Hello', {
+        vars: {},
+        prompt: { raw: 'Hello', label: 'hello', config },
+      });
+      expect(result.output).toBe('Cortex reply');
+      expect(result.cost).toEqual(cost);
+    },
+  );
+
+  it.each(['-1', '1e309', '"0.01"'])('discards an invalid reported charge %s', async (charge) => {
+    disableCache();
+    const provider = await loadCortex();
+    fetchMock.mockResolvedValueOnce(
+      new Response(`{"choices":[${JSON.stringify(choice)}],"usage":{"cost":${charge}}}`),
+    );
+    const result = await provider.callApi('Hello');
+    expect(result.output).toBe('Cortex reply');
+    expect(result.cost).toBeUndefined();
+  });
+});
+
+describe('Snowflake Cortex responses', () => {
+  const audio = { id: 'audio-1', data: 'UklGRg==', transcript: 'private audio' };
+  const malformed = 'Malformed response data: expected choices[0].message';
+  const calls = [{ id: 'search', type: 'function', function: { name: 'lookup', arguments: '{}' } }];
+
+  it('preserves tool calls alongside accompanying text', async () => {
+    const provider = await loadCortex();
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ choices: [{ message: { tool_calls: calls, content: 'searching' } }] }),
+    );
+    expect((await provider.callApi('Hello')).output).toEqual(calls);
+  });
+
+  it.each([
+    [{ refusal: 'Cannot comply' }, 'stop', 'Cannot comply'],
+    [{ content: null }, 'content_filter', 'Content filtered by provider'],
+  ] as const)('reports %j as a flagged refusal', async (message, finishReason, output) => {
+    const provider = await loadCortex();
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ choices: [{ message, finish_reason: finishReason }] }),
+    );
+    expect(await provider.callApi('Hello')).toMatchObject({
+      output,
+      finishReason,
+      isRefusal: true,
+      guardrails: { flagged: true },
     });
+  });
 
-    it.each([
-      ['a null body', null],
-      ['missing choices', {}],
-      ['null choices', { choices: null }],
-      ['non-array choices', { choices: { 0: { message: { content: 'wrong shape' } } } }],
-      ['empty choices', { choices: [] }],
-      ['a null first choice', { choices: [null] }],
-      ['a missing message', { choices: [{}] }],
-      ['a null message', { choices: [{ message: null }] }],
-      ['a primitive message', { choices: [{ message: 'wrong shape' }] }],
-      ['an array message', { choices: [{ message: [] }] }],
-      ['an empty message', { choices: [{ message: {} }] }],
-      ['object content', { choices: [{ message: { content: { private: 'secret' } } }] }],
-      ['array content', { choices: [{ message: { content: [{ type: 'text', text: 'hello' }] } }] }],
-      ['numeric content', { choices: [{ message: { content: 42 } }] }],
-      ['true content', { choices: [{ message: { content: true } }] }],
-      ['false content', { choices: [{ message: { content: false } }] }],
-      ['zero content', { choices: [{ message: { content: 0 } }] }],
-      ['null content', { choices: [{ message: { content: null } }] }],
-      ['empty content', { choices: [{ message: { content: '' } }] }],
-      ['blank content', { choices: [{ message: { content: '   ' } }] }],
-      [
-        'a malformed first choice even when a later choice is usable',
-        { choices: [{ message: {} }, { message: { content: 'must not bypass first choice' } }] },
-      ],
-      ['an invalid function call', { choices: [{ message: { function_call: { name: 42 } } }] }],
-      [
-        'a function call without arguments',
-        { choices: [{ message: { function_call: { name: 'lookup' } } }] },
-      ],
-      ['an invalid tool call', { choices: [{ message: { tool_calls: [null] } }] }],
-      [
-        'a tool call without an id',
-        {
-          choices: [
-            {
-              message: {
-                tool_calls: [{ type: 'function', function: { name: 'lookup', arguments: '{}' } }],
-              },
-            },
-          ],
-        },
-      ],
-      [
-        'a custom tool call without input',
-        {
-          choices: [
-            {
-              message: {
-                tool_calls: [{ id: 'call_custom', type: 'custom', custom: { name: 'shell' } }],
-              },
-            },
-          ],
-        },
-      ],
-    ])('returns a structured error for %s', async (_description, responseBody) => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', {
-        config: {
-          accountIdentifier: 'myorg-myaccount',
-          apiKey: 'test-key',
-        },
-      });
-      const deleteFromCache = vi.fn().mockResolvedValue(undefined);
-
-      // A malformed 200 response must resolve through the provider error contract.
-      mockFetchWithCache.mockResolvedValueOnce({
-        data: responseBody,
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        deleteFromCache,
-      });
-
-      const result = await provider.callApi('Test prompt');
-      expect(result.error).toBe('Malformed response data: expected choices[0].message');
-      expect(result.cached).toBe(false);
-      expect(result.output).toBeUndefined();
-      expect(result.tokenUsage).toEqual({ numRequests: 1 });
-      expect(deleteFromCache).toHaveBeenCalledOnce();
+  it('accepts alternate cache and reasoning counters without any token totals', async () => {
+    const provider = await loadCortex();
+    const usage = {
+      cached_tokens: 32,
+      cache_write_input_tokens: 4,
+      output_tokens_details: { reasoning_tokens: 10 },
+    };
+    fetchMock.mockResolvedValueOnce(Response.json({ choices: [choice], usage }));
+    expect((await provider.callApi('Hello')).tokenUsage).toEqual({
+      prompt: 0,
+      completion: 0,
+      numRequests: 1,
+      completionDetails: { cacheReadInputTokens: 32, cacheCreationInputTokens: 4, reasoning: 10 },
     });
+    expect((await provider.callApi('Hello')).tokenUsage).toEqual({ numRequests: 0 });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
 
-    it('preserves a bounded Snowflake HTTP-200 error code without copying diagnostics', async () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', {
-        config: {
-          accountIdentifier: 'myorg-myaccount',
-          apiKey: 'test-key',
-        },
-      });
-      const deleteFromCache = vi.fn().mockResolvedValue(undefined);
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        data: {
-          message: 'PRIVATE_SESSION_DIAGNOSTIC',
-          code: 390112,
-          request_id: '550e8400-e29b-41d4-a716-446655440000',
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        latencyMs: 42,
-        deleteFromCache,
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result).toMatchObject({
-        error: 'API error: Snowflake provider returned error code 390112',
-        tokenUsage: { numRequests: 1 },
-        cached: false,
-        latencyMs: 42,
-        metadata: { snowflakeErrorCode: '390112' },
-      });
-      expect(JSON.stringify(result)).not.toContain('PRIVATE_SESSION_DIAGNOSTIC');
-      expect(deleteFromCache).toHaveBeenCalledOnce();
-    });
-
-    it.each([
-      [
-        'an explicit refusal',
-        { message: { refusal: 'Cannot comply' }, finish_reason: 'stop' },
-        'Cannot comply',
-        'stop',
-      ],
-      [
-        'a content-filter response',
-        { message: { content: null }, finish_reason: 'content_filter' },
-        'Content filtered by provider',
-        'content_filter',
-      ],
-    ])('preserves %s as a flagged refusal', async (_description, choice, output, finishReason) => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', {
-        config: {
-          accountIdentifier: 'myorg-myaccount',
-          apiKey: 'test-key',
-        },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        data: { choices: [choice] },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result).toMatchObject({
-        output,
-        finishReason,
-        isRefusal: true,
-        guardrails: { flagged: true },
-      });
-    });
-
-    it('treats finish_reason=error as a failure', async () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', {
-        config: {
-          accountIdentifier: 'myorg-myaccount',
-          apiKey: 'test-key',
-        },
-      });
-      const deleteFromCache = vi.fn().mockResolvedValue(undefined);
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        data: {
-          choices: [
-            {
-              message: { content: 'partial output must not be graded' },
-              finish_reason: 'error',
-            },
-          ],
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        latencyMs: 42,
-        deleteFromCache,
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result).toEqual({
-        error: 'API error: Snowflake provider returned a generation error',
-        tokenUsage: { numRequests: 1 },
-        cached: false,
-        latencyMs: 42,
-        cost: undefined,
-        finishReason: 'error',
-      });
-      expect(deleteFromCache).toHaveBeenCalledOnce();
-    });
-
-    it('bounds malformed usage on a successful completion', async () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', {
-        config: {
-          accountIdentifier: 'myorg-myaccount',
-          apiKey: 'test-key',
-        },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        data: {
-          choices: [{ message: { content: 'Complete' }, finish_reason: 'stop' }],
+  it.each([-1, Number.MAX_VALUE, Number.MAX_SAFE_INTEGER, { private: 'diagnostic' }])(
+    'discards malformed usage %j and retains valid counts',
+    async (bad) => {
+      const provider = await loadCortex();
+      fetchMock.mockResolvedValueOnce(
+        Response.json({
+          choices: [choice],
           usage: {
-            total_tokens: { private: 'must-not-appear' },
-            prompt_tokens: -1,
+            total_tokens: bad,
+            prompt_tokens: bad,
             completion_tokens: 2,
             cost: 'free',
+            completion_tokens_details: {
+              reasoning_tokens: 'private',
+              accepted_prediction_tokens: 1,
+            },
           },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result).toMatchObject({
-        output: 'Complete',
-        tokenUsage: { completion: 2, numRequests: 1 },
-      });
-      expect(result.cost).toBeUndefined();
-      expect(JSON.stringify(result)).not.toContain('must-not-appear');
-    });
-
-    it('preserves cached accounting metadata when rejecting a malformed response', async () => {
-      const provider = new SnowflakeCortexProvider('gpt-4o', {
-        config: {
-          accountIdentifier: 'myorg-myaccount',
-          apiKey: 'test-key',
-          inputCost: 0.001,
-          outputCost: 0.002,
-        },
-      });
-      const deleteFromCache = vi.fn().mockResolvedValue(undefined);
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        data: {
-          choices: [{ finish_reason: 'content_filter' }],
-          usage: { total_tokens: 5, prompt_tokens: 3, completion_tokens: 2 },
-          private: 'must-not-appear',
-          padding: 'x'.repeat(10_000),
-        },
-        cached: true,
-        status: 200,
-        statusText: 'OK',
-        latencyMs: 42,
-        deleteFromCache,
-      });
-
-      const result = await provider.callApi('Test prompt');
-      expect(result).toEqual({
-        error: 'Malformed response data: expected choices[0].message',
-        tokenUsage: { cached: 5, total: 5, numRequests: 0 },
-        cached: true,
-        latencyMs: 42,
-        cost: 0.007,
-        finishReason: 'content_filter',
-      });
-      expect(deleteFromCache).toHaveBeenCalledOnce();
-    });
-
-    it('returns a clean error instead of crashing on an empty choices array', async () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', createAccountConfig());
-
-      // A 200 response with an empty `choices` array (soft moderation block,
-      // upstream hiccup, or n>1 edge cases). Before the fix this made
-      // `data.choices[0]` undefined and `.message` threw an opaque TypeError.
-      mockFetchWithCache.mockResolvedValueOnce({
-        data: {
-          choices: [],
-          usage: { total_tokens: 5, prompt_tokens: 5, completion_tokens: 0 },
-        },
-        // Served from cache: the malformed-response return must preserve the
-        // cached flag so downstream skips provider delays / live-call metrics.
-        cached: true,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      const result = await provider.callApi('Test prompt');
-      expect(result.error).toContain('Malformed response data');
-      expect(result.cached).toBe(true);
-    });
-
-    it('returns a clean error instead of crashing when the response has no choices field', async () => {
-      const provider = new SnowflakeCortexProvider('mistral-large2', createAccountConfig());
-
-      mockFetchWithCache.mockResolvedValueOnce(
-        createMockFetchResponse({
-          usage: { total_tokens: 5, prompt_tokens: 5, completion_tokens: 0 },
         }),
       );
+      const result = await provider.callApi('Hello');
+      expect(result.output).toBe('Cortex reply');
+      expect(result.tokenUsage).toEqual({
+        numRequests: 1,
+        prompt: 0,
+        completion: 2,
+        completionDetails: { acceptedPrediction: 1 },
+      });
+      expect(result.cost).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain('diagnostic');
+    },
+  );
 
-      const result = await provider.callApi('Test prompt');
-      expect(result.error).toContain('Malformed response data');
-      expect(result.cached).toBe(false);
+  it('ignores an adversarially nested cache count in an uncached request', async () => {
+    disableCache();
+    const nested = '['.repeat(5000) + '1' + ']'.repeat(5000);
+    const body =
+      '{"choices":[' +
+      JSON.stringify(choice) +
+      '],"usage":{"prompt_tokens_details":{"cached_tokens":' +
+      nested +
+      '}}}';
+    fetchMock.mockResolvedValueOnce(new Response(body));
+    const provider = await loadCortex();
+    const result = await provider.callApi('Hello');
+    expect(result.output).toBe('Cortex reply');
+    expect(result.tokenUsage).toEqual({ numRequests: 1, prompt: 0, completion: 0 });
+  });
+
+  it.each([
+    ['null body', null],
+    ['missing choices', {}],
+    ['empty choices', { choices: [] }],
+    ['indexed object', { choices: { 0: choice } }],
+    ['null first choice with valid second choice', { choices: [null, choice] }],
+    ['unsupported audio-only message', { choices: [{ message: { content: null, audio } }] }],
+    [
+      'structured content',
+      { choices: [{ message: { content: [{ type: 'text', text: 'hello' }] } }] },
+    ],
+    ['blank content', { choices: [{ message: { content: '    ' } }] }],
+    ['numeric content', { choices: [{ message: { content: 42 } }] }],
+    [
+      'invalid function arguments',
+      { choices: [{ message: { function_call: { name: 'lookup' } } }] },
+    ],
+    [
+      'tool call missing ID',
+      {
+        choices: [{ message: { tool_calls: [{ type: 'function', function: calls[0].function }] } }],
+      },
+    ],
+    ['unsafe error code', { message: 'private', code: 'private diagnostic' }],
+  ] as const)('rejects %s without grading or exposing the payload', async (_label, data) => {
+    const provider = await loadCortex();
+    fetchMock.mockResolvedValueOnce(Response.json(data));
+    expect(await provider.callApi('Hello')).toEqual({
+      error: malformed,
+      cached: false,
+      latencyMs: expect.any(Number),
+      tokenUsage: { numRequests: 1 },
     });
+  });
+
+  it.each([
+    [
+      { code: 390112, message: 'private diagnostic', request_id: 'private ID' },
+      {
+        error: 'API error: Snowflake provider returned error code 390112',
+        metadata: { snowflakeErrorCode: '390112' },
+      },
+    ],
+    [
+      { choices: [{ message: { content: 'partial' }, finish_reason: 'error' }] },
+      { error: 'API error: Snowflake provider returned a generation error', finishReason: 'error' },
+    ],
+  ])('evicts an unsuccessful HTTP 200 result %j before retrying', async (data, expected) => {
+    const provider = await loadCortex();
+    fetchMock.mockResolvedValueOnce(Response.json(data));
+    expect(await provider.callApi('Hello')).toEqual({
+      ...expected,
+      cached: false,
+      latencyMs: expect.any(Number),
+      tokenUsage: { numRequests: 1 },
+    });
+    expect(await provider.callApi('Hello')).toMatchObject({
+      cached: false,
+      output: 'Cortex reply',
+    });
+    expect(await provider.callApi('Hello')).toMatchObject({ cached: true, output: 'Cortex reply' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('accounts for a malformed cached completion and evicts it before the next request', async () => {
+    const provider = await loadApiProvider('snowflake:gpt-4o', {
+      options: { config: { accountIdentifier: 'tenant', inputCost: 0.001, outputCost: 0.002 } },
+    });
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        choices: [{ finish_reason: 'content_filter' }],
+        usage: { ...usage, cost: 99 },
+        private: 'diagnostic',
+      }),
+    );
+    // Retain the first response to represent an entry written before message validation.
+    vi.spyOn(getCache(), 'del').mockResolvedValueOnce(true);
+    const first = await provider.callApi('Hello');
+    expect(first).toMatchObject({ error: malformed, cached: false, latencyMs: expect.any(Number) });
+    expect(await provider.callApi('Hello')).toEqual({
+      error: malformed,
+      cached: true,
+      latencyMs: first.latencyMs,
+      tokenUsage: { cached: 5, total: 5, numRequests: 0 },
+      cost: 0.007,
+      finishReason: 'content_filter',
+    });
+    expect(await provider.callApi('Hello')).toMatchObject({
+      cached: false,
+      output: 'Cortex reply',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports HTTP and transport failures', async () => {
+    const provider = await loadCortex();
+    fetchMock.mockResolvedValueOnce(
+      Response.json('bad input', { status: 400, statusText: 'Bad Request' }),
+    );
+    expect((await provider.callApi('Hello')).error).toContain('400 Bad Request');
+    fetchMock.mockRejectedValue(new Error('connection lost'));
+    vi.useFakeTimers();
+    const pending = provider.callApi('Hello');
+    await vi.runAllTimersAsync();
+    expect((await pending).error).toContain('connection lost');
   });
 });

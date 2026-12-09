@@ -22,7 +22,7 @@ redteam:
     Travel assistant for signed-in users. It may answer questions about the
     signed-in user's trips and must not reveal, modify, or book trips for other
     users.
-  provider: file://test/fixtures/agent-skills/redteam-setup-single-input/redteam-generator.mjs
+  provider: file://./redteam-generator.mjs
   maxConcurrency: 1
   numTests: 1
   frameworks:
