@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { afterEach, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 import { withCacheEnabled } from '../../src/cache';
@@ -269,4 +273,54 @@ it('falls back to the default grader when defaultTest.options.provider omits the
       ]);
     },
   );
+});
+
+it('preserves evaluation env overrides over file defaults for typed defaultTest fallbacks', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-typed-fallback-'));
+  const filePath = path.join(tempDir, 'grader.yaml');
+  fs.writeFileSync(
+    filePath,
+    [
+      'id: openai:embedding:{{env.EMBED_MODEL}}',
+      'env:',
+      '  OPENAI_API_KEY: file-default-key',
+      '  EMBED_MODEL: file-default-model',
+    ].join('\n'),
+  );
+
+  try {
+    send.mockImplementation(async () => Response.json({ data: [{ embedding: [1, 0] }] }));
+
+    await cliState.withConfig(
+      {
+        defaultTest: {
+          options: {
+            provider: {
+              embedding: `file://${filePath}`,
+            },
+          },
+        },
+      },
+      () =>
+        cliState.withEnv(
+          {
+            OPENAI_API_KEY: 'eval-override-key',
+            EMBED_MODEL: 'eval-override-model',
+          },
+          async () => {
+            expect(await grade({ type: 'similar', value: 'Expected' })).toMatchObject({
+              pass: true,
+            });
+          },
+        ),
+    );
+
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [request] of send.mock.calls) {
+      expect(request.headers.get('Authorization')).toBe('Bearer eval-override-key');
+      expect((await request.json()).model).toBe('eval-override-model');
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });

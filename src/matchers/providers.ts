@@ -242,7 +242,13 @@ export async function getGradingProvider(
     const defaultTest = cliState.config?.defaultTest;
     const defaultTestObj = typeof defaultTest === 'object' ? (defaultTest as TestCase) : null;
     const fallbackProviders = [defaultTestObj?.provider, defaultTestObj?.options?.provider].map(
-      (candidate) => (isProviderTypeMap(candidate) ? candidate[type] : candidate),
+      (candidate): GradingConfig['provider'] | undefined => {
+        if (!isProviderTypeMap(candidate)) {
+          return candidate;
+        }
+        const entry = candidate[type];
+        return entry ? ({ [type]: entry } as ProviderTypeMap) : undefined;
+      },
     );
 
     const cfg = fallbackProviders.find((candidateProvider) => {
