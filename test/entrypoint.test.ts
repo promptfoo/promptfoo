@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { minVersion } from 'semver';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { engines, version as packageVersion } from '../package.json';
 import { getStandaloneVersion, VERSION } from '../src/commands/version';
 import { spoofedNodeVersionEnv } from './util/utils';
@@ -122,6 +122,21 @@ it('returns the shared version only for standalone version flags', () => {
   expect(getStandaloneVersion(['-V'])).toBe(VERSION);
   for (const args of [[], ['--help'], ['eval'], ['--version', '--help'], ...forwardedArgs]) {
     expect(getStandaloneVersion(args)).toBeUndefined();
+  }
+});
+
+it('preserves the local launcher arguments when writing the version', async () => {
+  const originalArgv = process.argv;
+  const args = [process.execPath, path.join(src, 'localEntrypoint.ts'), '--version'];
+  const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  try {
+    process.argv = [...args];
+    await import('../src/localEntrypoint');
+    expect(write).toHaveBeenCalledWith(`${VERSION}\n`);
+    expect(process.argv).toEqual(args);
+  } finally {
+    process.argv = originalArgv;
+    write.mockRestore();
   }
 });
 
