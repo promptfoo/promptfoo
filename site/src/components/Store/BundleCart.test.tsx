@@ -1,294 +1,203 @@
-import React from 'react';
-
-import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CartDrawer } from './CartDrawer';
-import { CartProvider } from './CartProvider';
-import { ProductGrid } from './ProductGrid';
-import { ProductModal } from './ProductModal';
-import { useCart, useProducts } from './useFourthwall';
+import { expect, it } from 'vitest';
+import { cartKey, checkout, renderStore, shirt, variant } from '../../test/store';
 
-import type { FourthwallBundle, FourthwallCart, FourthwallProduct } from './types';
+import type { FourthwallBundle } from './types';
 
-const product: FourthwallProduct = {
-  type: 'PRODUCT',
-  id: 'shirt',
-  name: 'Shirt',
-  slug: 'shirt',
-  description: 'Shirt',
-  state: { type: 'AVAILABLE' },
-  access: { type: 'PUBLIC' },
-  images: [],
-  variants: [
-    {
-      id: 'shirt-small',
-      name: 'Small',
-      sku: 'S',
-      attributes: { size: 'Small' },
-      unitPrice: { value: 25, currency: 'USD' },
-      stock: { type: 'UNLIMITED' },
-      images: [],
-    },
-  ],
-};
 const sticker = {
-  ...product,
+  ...shirt,
   id: 'sticker',
   name: 'Sticker',
   slug: 'sticker',
   variants: [
+    { ...variant('sticker-small', 'Small', 0), name: 'S' },
+    { ...variant('sticker-medium', 'Medium', 2), name: 'M' },
     {
-      ...product.variants[0],
-      id: 'sticker-small',
-      name: 'Small',
-      stock: { type: 'LIMITED' as const, inStock: 0 },
-    },
-    {
-      ...product.variants[0],
-      id: 'sticker-large',
-      name: 'Large',
-      attributes: { size: 'Large' },
-      stock: { type: 'LIMITED' as const, inStock: 4 },
+      ...variant('sticker-large', 'L', 4),
+      attributes: { size: { name: 'Large', swatch: '#0000ff' } },
     },
   ],
 };
 const bundle: FourthwallBundle = {
-  description: 'Choose each item',
-  state: { type: 'AVAILABLE' },
-  access: { type: 'PUBLIC' },
-  images: [],
   type: 'BUNDLE',
   id: 'bundle',
   name: 'Sticker Pack',
   slug: 'sticker-pack',
+  description: 'Choose each item',
+  state: { type: 'AVAILABLE' },
+  access: { type: 'PUBLIC' },
+  images: [],
   price: { value: 30, currency: 'USD' },
-  offers: [product, sticker],
+  offers: [shirt, sticker],
   pricingStrategy: { type: 'FIXED_PRICE' },
 };
-const regularCart: FourthwallCart = {
-  id: 'existing-cart',
-  items: [{ variant: product.variants[0], quantity: 1 }],
-};
-const mixedCart: FourthwallCart = {
-  id: regularCart.id,
-  items: [
-    ...regularCart.items,
-    ...[product.variants[0], sticker.variants[1]].map((variant) => ({
-      variant,
-      quantity: 1,
-      groupedBy: { type: 'BUNDLE' as const, bundleId: bundle.id, groupedId: 'group-1' },
-    })),
-  ],
-};
-const bundleRequest = [
-  { variantId: 'shirt-small', quantity: 1, bundleId: 'bundle' },
-  { variantId: 'sticker-large', quantity: 1, bundleId: 'bundle' },
-];
-function response(value: unknown, status = 200) {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
+const independent = { variant: shirt.variants[0], quantity: 1 };
+const standalone = { id: 'existing-cart', items: [independent] };
+const selection = [shirt.variants[0], sticker.variants[2]];
+function group(groupedId: string, quantity: number, variants = selection) {
+  return variants.map((variant) => ({
+    variant,
+    quantity,
+    groupedBy: { type: 'BUNDLE' as const, groupedId, bundleId: 'bundle' },
+  }));
 }
-function Catalog() {
-  const { products, isLoading, error } = useProducts();
-  return (
-    <>
-      <ProductGrid products={products} isLoading={isLoading} error={error} />
-      <ProductModal />
-      <CartDrawer />
-    </>
-  );
+const pack = group('group-1', 1);
+const mixed = { ...standalone, items: [independent, ...pack] };
+const independentOrder = { items: [{ variantId: 'shirt-small', quantity: 1 }] };
+function bundleOrder(quantity: number, ids = ['shirt-small', 'sticker-large']) {
+  return { items: ids.map((variantId) => ({ variantId, quantity, bundleId: 'bundle' })) };
 }
-function renderCatalog(
-  initialCart: FourthwallCart | null = regularCart,
-  entry = bundle,
-  failure = false,
-) {
-  if (initialCart) localStorage.setItem('promptfoo_cart_id', initialCart.id);
-  vi.mocked(fetch).mockImplementation(async (input, init) => {
-    const url = new URL(String(input));
-    if (url.pathname.includes('/collections/')) {
-      return response({
-        results:
-          url.searchParams.get('page') === '0'
-            ? [product]
-            : url.searchParams.get('page') === '1'
-              ? [entry]
-              : [],
-      });
-    }
-    if (!init?.method) return response(initialCart);
-    return response(mixedCart, failure ? 500 : 200);
-  });
-  return render(
-    <CartProvider>
-      <Catalog />
-    </CartProvider>,
-  );
+const products = [shirt, bundle];
+const button = (name: string) => screen.getByRole('button', { name });
+const cartButton = (count: number) =>
+  screen.findByRole('button', { name: `Shopping cart with ${count} items` });
+const stickerOption = () => screen.getByRole('combobox', { name: 'Sticker' });
+const selectedPackButton = (name: string) =>
+  within(screen.getByText('Large').parentElement!).getByRole('button', { name });
+const failure = () => new Response(null, { status: 500 });
+
+async function chooseLarge() {
+  const card = await screen.findByRole('button', { name: 'View Sticker Pack' });
+  expect(card).toHaveTextContent('$30.00');
+  expect(button('View Shirt')).toHaveTextContent('$25.00');
+  await userEvent.click(card);
+  expect(stickerOption()).toHaveTextContent('Medium');
+  await userEvent.click(stickerOption());
+  expect(screen.getByRole('option', { name: 'Small' })).toHaveAttribute('aria-disabled', 'true');
+  await userEvent.click(screen.getByRole('option', { name: 'Large' }));
+  await userEvent.click(button('Add to Cart'));
 }
 
-beforeEach(() => {
-  localStorage.clear();
-  vi.mocked(fetch).mockReset();
-});
-afterEach(() => {
-  localStorage.clear();
-  vi.mocked(fetch).mockReset();
+it('creates a cart with the selected bundle and clears it after removing its only group', async () => {
+  const { post } = renderStore({
+    products,
+    replies: [
+      { id: 'new-cart', items: pack },
+      { ...standalone, id: 'fresh-cart' },
+    ],
+  });
+  await chooseLarge();
+  expect(localStorage.getItem(cartKey)).toBe('new-cart');
+  expect(button('Checkout')).toBeEnabled();
+  await userEvent.click(button('Remove item'));
+  expect(screen.getByText('Your cart is empty')).toBeVisible();
+  expect(localStorage.getItem(cartKey)).toBeNull();
+  await userEvent.click(button('Close cart'));
+  expect(await cartButton(0)).toBeVisible();
+  await userEvent.click(button('View Shirt'));
+  await userEvent.click(button('Add to Cart'));
+  expect(post.mock.calls).toEqual([
+    ['/v1/carts', bundleOrder(1)],
+    ['/v1/carts', independentOrder],
+  ]);
+  expect(checkout().searchParams.get('cartId')).toBe('fresh-cart');
 });
 
-describe('bundle shopping', () => {
-  it.each([true, false])(
-    'keeps bundle selections in one cart (existing cart: %s)',
-    async (existing) => {
-      const user = userEvent.setup();
-      renderCatalog(existing ? regularCart : null);
-      await user.click(await screen.findByRole('button', { name: 'View Sticker Pack' }));
-      expect(screen.getByRole('combobox', { name: 'Sticker' })).toHaveTextContent('Large');
-      await user.click(screen.getByRole('combobox', { name: 'Sticker' }));
-      expect(screen.getByRole('option', { name: 'Small' })).toHaveAttribute(
-        'aria-disabled',
-        'true',
-      );
-      await user.click(screen.getByRole('option', { name: 'Large' }));
-      await user.click(screen.getByRole('button', { name: 'Add to Cart' }));
-      await screen.findByRole('button', { name: 'Checkout' });
-      const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST');
-      expect(writes).toHaveLength(1);
-      expect(new URL(String(writes[0][0])).pathname).toBe(
-        existing ? '/v1/carts/existing-cart/add' : '/v1/carts',
-      );
-      expect(JSON.parse(String(writes[0][1]?.body))).toEqual({ items: bundleRequest });
-      expect(localStorage.getItem('promptfoo_cart_id')).toBe(mixedCart.id);
-      // One independent item and one complete bundle, even with the same variant in both.
-      expect(screen.getAllByRole('button', { name: 'Remove item' })).toHaveLength(2);
-      expect(screen.getByText('Bundle pricing applied at checkout')).toBeInTheDocument();
-    },
+it('adds to a saved cart and removes the chosen bundle while preserving its independent shirt', async () => {
+  const { post } = renderStore({
+    products,
+    cart: standalone,
+    replies: [mixed, { ...standalone, id: 'replacement-cart' }],
+  });
+  await chooseLarge();
+  expect(screen.getAllByRole('button', { name: 'Remove item' })).toHaveLength(2);
+  expect(screen.getByText('Bundle pricing applied at checkout')).toBeVisible();
+  expect(localStorage.getItem(cartKey)).toBe('existing-cart');
+  await userEvent.click(selectedPackButton('Remove item'));
+  expect(post.mock.calls).toEqual([
+    ['/v1/carts/existing-cart/add', bundleOrder(1)],
+    ['/v1/carts', independentOrder],
+  ]);
+  expect(screen.queryByText('Large')).toBeNull();
+  expect(button('Remove item')).toBeEnabled();
+  expect(localStorage.getItem(cartKey)).toBe('replacement-cart');
+  await userEvent.click(button('Close cart'));
+  expect(await cartButton(1)).toBeVisible();
+});
+
+it('retains the chosen size and the saved cart for a retry after a failed addition', async () => {
+  const { post } = renderStore({ products, cart: standalone, replies: [failure(), mixed] });
+  await chooseLarge();
+  expect(await screen.findByRole('alert')).toHaveTextContent('API error: 500');
+  expect(stickerOption()).toHaveTextContent('Large');
+  expect(localStorage.getItem(cartKey)).toBe('existing-cart');
+  await userEvent.click(button('Add to Cart'));
+  expect(button('Checkout')).toBeEnabled();
+  expect(post.mock.calls).toEqual(Array(2).fill(['/v1/carts/existing-cart/add', bundleOrder(1)]));
+});
+
+const soldOut = { type: 'SOLD_OUT' } as const;
+it.each([
+  ['bundle', { ...bundle, state: soldOut }],
+  ['sticker', { ...bundle, offers: [shirt, { ...sticker, state: soldOut }] }],
+])('prevents buying the pack when the %s is sold out', async (_name, product) => {
+  const { post } = renderStore({ products: [product] });
+  await userEvent.click(await screen.findByRole('button', { name: 'View Sticker Pack' }));
+  expect(button('Out of Stock')).toBeDisabled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('changes only the selected bundle and displays the final replacement subtotal', async () => {
+  const other = group('group-2', 3, [
+    variant('shirt-small-other', 'Medium'),
+    variant('sticker-large-other', 'Medium'),
+  ]);
+  const cart = { ...mixed, items: [...mixed.items, ...other] };
+  const started = { ...standalone, id: 'replacement-cart' };
+  const second = { ...started, items: [independent, ...group('group-1', 2)] };
+  const complete = {
+    ...second,
+    items: [...second.items, ...other],
+    subtotal: { value: 175, currency: 'USD' },
+  };
+  const { post } = renderStore({ cart, replies: [started, second, complete] });
+  await userEvent.click(await cartButton(5));
+  await userEvent.click(selectedPackButton('Increase quantity'));
+  expect(post.mock.calls.map(([path]) => path)).toEqual([
+    '/v1/carts',
+    '/v1/carts/replacement-cart/add',
+    '/v1/carts/replacement-cart/add',
+  ]);
+  expect(post.mock.calls.map(([, order]) => order)).toEqual(
+    expect.arrayContaining([
+      independentOrder,
+      bundleOrder(2),
+      bundleOrder(3, ['shirt-small-other', 'sticker-large-other']),
+    ]),
   );
-
-  it('keeps selections and the original cart when adding fails', async () => {
-    const user = userEvent.setup();
-    renderCatalog(regularCart, bundle, true);
-    await user.click(await screen.findByRole('button', { name: 'View Sticker Pack' }));
-    await user.click(screen.getByRole('button', { name: 'Add to Cart' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('API error: 500');
-    expect(screen.getByRole('combobox', { name: 'Sticker' })).toHaveTextContent('Large');
-    expect(localStorage.getItem('promptfoo_cart_id')).toBe(regularCart.id);
-  });
-
-  it('does not add sold-out bundles', async () => {
-    const user = userEvent.setup();
-    renderCatalog(null, { ...bundle, state: { type: 'SOLD_OUT' } });
-    await user.click(await screen.findByRole('button', { name: 'View Sticker Pack' }));
-    expect(screen.getByRole('button', { name: 'Out of Stock' })).toBeDisabled();
-    expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method)).toBe(true);
-  });
+  expect(selectedPackButton('Decrease quantity')).toBeEnabled();
+  expect(screen.getByText('$175.00')).toBeVisible();
+  expect(localStorage.getItem(cartKey)).toBe('replacement-cart');
+  await userEvent.click(button('Close cart'));
+  await userEvent.click(await cartButton(6));
+  expect(checkout().searchParams.get('cartId')).toBe('replacement-cart');
 });
 
-describe('bundle cart edits', () => {
-  async function loadCart(cart = mixedCart) {
-    localStorage.setItem('promptfoo_cart_id', cart.id);
-    vi.mocked(fetch).mockResolvedValueOnce(response(cart));
-    const hook = renderHook(() => useCart());
-    await waitFor(() => expect(hook.result.current.cart).toEqual(cart));
-    return hook;
-  }
-
-  it.each([1, 2])(
-    'counts a quantity-%s bundle once alongside an independent item',
-    async (quantity) => {
-      const cart = {
-        ...mixedCart,
-        items: mixedCart.items.map((item) => ({
-          ...item,
-          quantity: item.groupedBy ? quantity : 1,
-        })),
-      };
-      const { result } = await loadCart(cart);
-      expect(result.current.itemCount).toBe(1 + quantity);
-    },
-  );
-
-  it('changes the entire bundle and preserves independent items and other bundle configurations', async () => {
-    const otherBundleItems = mixedCart.items.slice(1).map((item) => ({
-      ...item,
-      variant: { ...item.variant, id: `${item.variant.id}-other` },
-      groupedBy: { ...item.groupedBy!, groupedId: 'group-2' },
-      quantity: 3,
-    }));
-    const cart = { ...mixedCart, items: [...mixedCart.items, ...otherBundleItems] };
-    const { result } = await loadCart(cart);
-    expect(result.current.itemCount).toBe(5);
-    const updated = {
-      ...cart,
-      id: 'replacement-cart',
-      items: cart.items.map((item) => ({
-        ...item,
-        quantity: item.groupedBy?.groupedId === 'group-1' ? 2 : item.quantity,
-      })),
-    };
-    vi.mocked(fetch).mockImplementation(async () => response(updated));
-    await act(async () => {
-      await result.current.updateQuantity(cart.items[1], 2);
-    });
-    const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST');
-    expect(writes.map(([url]) => new URL(String(url)).pathname)).toEqual([
-      '/v1/carts',
-      '/v1/carts/replacement-cart/add',
-      '/v1/carts/replacement-cart/add',
-    ]);
-    expect(writes.map(([, init]) => JSON.parse(String(init?.body)).items)).toEqual([
-      [{ variantId: 'shirt-small', quantity: 1 }],
-      bundleRequest.map((item) => ({ ...item, quantity: 2 })),
-      otherBundleItems.map((item) => ({
-        variantId: item.variant.id,
-        quantity: 3,
-        bundleId: 'bundle',
-      })),
-    ]);
-    expect(result.current.cart).toEqual(updated);
-    expect(result.current.itemCount).toBe(6);
-    expect(localStorage.getItem('promptfoo_cart_id')).toBe('replacement-cart');
+it('keeps the original cart while a later replacement batch is pending and after it fails', async () => {
+  let finish!: (value: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve;
   });
-
-  it('removes every bundle component without removing an independent copy of the same variant', async () => {
-    const { result } = await loadCart();
-    vi.mocked(fetch).mockResolvedValueOnce(response({ ...regularCart, id: 'replacement-cart' }));
-    await act(async () => {
-      await result.current.removeFromCart(mixedCart.items[1]);
-    });
-    expect(JSON.parse(String(vi.mocked(fetch).mock.lastCall?.[1]?.body))).toEqual({
-      items: [{ variantId: 'shirt-small', quantity: 1 }],
-    });
-    expect(result.current.cart?.items).toEqual(regularCart.items);
-    expect(result.current.itemCount).toBe(1);
+  const { post } = renderStore({
+    cart: mixed,
+    replies: [{ ...standalone, id: 'unfinished-cart' }, pending],
   });
-
-  it('keeps the original cart if a later replacement batch fails', async () => {
-    const { result } = await loadCart();
-    vi.mocked(fetch)
-      .mockResolvedValueOnce(response({ ...regularCart, id: 'unfinished-cart' }))
-      .mockResolvedValueOnce(response({}, 500));
-    await act(async () => {
-      await expect(result.current.updateQuantity(mixedCart.items[1], 2)).rejects.toThrow(
-        'API error: 500',
-      );
-    });
-    expect(result.current.cart).toEqual(mixedCart);
-    expect(localStorage.getItem('promptfoo_cart_id')).toBe(mixedCart.id);
-    expect(result.current.error).toContain('API error: 500');
-  });
-
-  it('clears a cart when its last bundle is removed', async () => {
-    const cart = { ...mixedCart, items: mixedCart.items.slice(1) };
-    const { result } = await loadCart(cart);
-    await act(async () => {
-      await result.current.removeFromCart(cart.items[0]);
-    });
-    expect(result.current.cart).toBeNull();
-    expect(result.current.itemCount).toBe(0);
-    expect(localStorage.getItem('promptfoo_cart_id')).toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(1);
-  });
+  await userEvent.click(await cartButton(2));
+  const checkoutButton = button('Checkout');
+  await userEvent.click(selectedPackButton('Increase quantity'));
+  expect(post.mock.calls.map(([path]) => path)).toEqual([
+    '/v1/carts',
+    '/v1/carts/unfinished-cart/add',
+  ]);
+  expect(checkoutButton).toBeDisabled();
+  expect(selectedPackButton('Increase quantity')).toBeDisabled();
+  expect(localStorage.getItem(cartKey)).toBe('existing-cart');
+  finish(failure());
+  expect(await screen.findByRole('alert')).toHaveTextContent('API error: 500');
+  expect(selectedPackButton('Decrease quantity')).toBeDisabled();
+  expect(localStorage.getItem(cartKey)).toBe('existing-cart');
+  await userEvent.click(button('Close cart'));
+  await userEvent.click(await cartButton(2));
+  expect(checkout().searchParams.get('cartId')).toBe('existing-cart');
 });
