@@ -154,3 +154,35 @@ it('keeps the proxy path when the runner base has multiple trailing slashes', as
     'https://runner.example/proxy/engines/v1/embeddings',
   ]);
 });
+
+it.each([undefined, 'runner-key'])(
+  'uses only runner credentials on a failed request (%s)',
+  async (key) => {
+    const restore = mockProcessEnv({
+      OPENAI_API_KEY: 'unrelated-key',
+      DOCKER_MODEL_RUNNER_API_KEY: key,
+    });
+    try {
+      const target = createDockerProvider('docker:chat:' + model, {
+        env: { DOCKER_MODEL_RUNNER_BASE_URL: 'https://runner.example/proxy/' },
+      });
+      fetch
+        .mockResolvedValueOnce(found)
+        .mockResolvedValueOnce(
+          createMockFetchResponse({ error: { message: 'rejected' } }, { status: 401 }),
+        );
+      expect((await target.callApi('request')).error).toBeTruthy();
+      expect(
+        fetch.mock.calls.map(([url, opts]) => [
+          url,
+          new Headers(opts?.headers).get('authorization'),
+        ]),
+      ).toEqual([
+        ['https://runner.example/proxy/engines/v1/models', null],
+        ['https://runner.example/proxy/engines/v1/chat/completions', 'Bearer ' + (key ?? 'dmr')],
+      ]);
+    } finally {
+      restore();
+    }
+  },
+);
