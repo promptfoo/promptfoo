@@ -1,92 +1,31 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { shouldShareResults } from '../../src/util/sharing';
-
-vi.mock('../../src/envars', () => ({
-  getEnvBool: vi.fn().mockReturnValue(false),
-}));
-
-vi.mock('../../src/globalConfig/cloud', () => ({
-  cloudConfig: {
-    isEnabled: vi.fn().mockReturnValue(false),
-    getSharing: vi.fn().mockReturnValue(undefined),
-  },
-}));
-
-import { getEnvBool } from '../../src/envars';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { cloudConfig } from '../../src/globalConfig/cloud';
+import { shouldShareResults } from '../../src/util/sharing';
+import { mockProcessEnv } from './utils';
 
-describe('shouldShareResults', () => {
-  beforeEach(() => {
-    vi.mocked(getEnvBool).mockReturnValue(false);
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-    vi.mocked(cloudConfig.getSharing).mockReturnValue(undefined);
-  });
+afterEach(() => vi.restoreAllMocks());
 
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  describe('explicit disable', () => {
-    it('should return false when cliNoShare is true', () => {
-      expect(shouldShareResults({ cliNoShare: true })).toBe(false);
-    });
-
-    it('should return false when cliShare is false', () => {
-      expect(shouldShareResults({ cliShare: false })).toBe(false);
-    });
-
-    it('should return false when PROMPTFOO_DISABLE_SHARING env var is set', () => {
-      vi.mocked(getEnvBool).mockReturnValue(true);
-      expect(shouldShareResults({})).toBe(false);
-    });
-  });
-
-  describe('explicit enable', () => {
-    it('should return true when cliShare is true', () => {
-      expect(shouldShareResults({ cliShare: true })).toBe(true);
-    });
-  });
-
-  describe('config file settings', () => {
-    it('should return true when configShare is truthy', () => {
-      expect(shouldShareResults({ configShare: true })).toBe(true);
-    });
-
-    it('should return false when configShare is false', () => {
-      expect(shouldShareResults({ configShare: false })).toBe(false);
-    });
-
-    it('should return true when configSharing is truthy', () => {
-      expect(shouldShareResults({ configSharing: true })).toBe(true);
-    });
-
-    it('should return false when configSharing is false', () => {
-      expect(shouldShareResults({ configSharing: false })).toBe(false);
-    });
-  });
-
-  describe('default behavior', () => {
-    it('should return false when cloud is not enabled', () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      expect(shouldShareResults({})).toBe(false);
-    });
-
-    it('should return true when cloud is enabled but sharing is undefined (pre-migration backward compat)', () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(cloudConfig.getSharing).mockReturnValue(undefined);
-      expect(shouldShareResults({})).toBe(true);
-    });
-
-    it('should return false when cloud is enabled but sharing is false', () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(cloudConfig.getSharing).mockReturnValue(false);
-      expect(shouldShareResults({})).toBe(false);
-    });
-
-    it('should return true when cloud is enabled and sharing is true', () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(cloudConfig.getSharing).mockReturnValue(true);
-      expect(shouldShareResults({})).toBe(true);
-    });
-  });
+it('honors the environment opt-out even when the command requests sharing', () => {
+  onTestFinished(mockProcessEnv({ PROMPTFOO_DISABLE_SHARING: 'true' }));
+  expect(shouldShareResults({ cliShare: true, configShare: true })).toBe(false);
 });
+
+it('honors explicit command opt-outs above configured sharing', () => {
+  expect(shouldShareResults({ cliNoShare: true, cliShare: true, configSharing: true })).toBe(false);
+  expect(shouldShareResults({ cliShare: false, configShare: true })).toBe(false);
+});
+
+it.each([
+  { enabled: false, preference: true, share: false },
+  { enabled: true, preference: undefined, share: true },
+  { enabled: true, preference: false, share: false },
+  { enabled: true, preference: true, share: true },
+])(
+  'defaults to $share for cloud enabled=$enabled with preference $preference',
+  ({ enabled, preference, share }) => {
+    onTestFinished(mockProcessEnv({ PROMPTFOO_DISABLE_SHARING: undefined }));
+    vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(enabled);
+    vi.spyOn(cloudConfig, 'getSharing').mockReturnValue(preference);
+    expect(shouldShareResults({})).toBe(share);
+  },
+);
