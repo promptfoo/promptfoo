@@ -296,6 +296,20 @@ describe('evaluatorHelpers', () => {
       expect(renderedPrompt).toBe(JSON.stringify({ message: 'world' }, null, 2));
     });
 
+    it('should resolve an alias that points at a stored array in a JSON prompt', async () => {
+      // A storeOutputAs register holds an array; `alias` points at it. The JSON
+      // branch substitutes `{{ alias }}` once and Nunjucks does not re-render the
+      // substituted value, so without pre-rendering the alias the prompt would
+      // send the literal `{{ saved }}` instead of the stored reply.
+      const prompt = toPrompt('{"message": "{{ alias }}"}');
+      const renderedPrompt = await renderPrompt(
+        prompt,
+        { saved: markRuntimeVar(['model reply']), alias: '{{ saved }}' },
+        {},
+      );
+      expect(JSON.parse(renderedPrompt)).toEqual({ message: 'model reply' });
+    });
+
     it('should render a JSON prompt and escape the var string', async () => {
       const prompt = toPrompt('[{"text": "Test prompt "}, {"text": "{{ var1 }}"}]');
       const renderedPrompt = await renderPrompt(prompt, { var1: 'He said "hello world!"' }, {});
