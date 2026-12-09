@@ -1,594 +1,269 @@
-import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
+import { GoogleAuth } from 'google-auth-library';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withCacheEnabled } from '../../../src/cache';
 import { GoogleImageProvider } from '../../../src/providers/google/image';
-import { mockGoogleImageEnv, mockProcessEnv } from '../../util/utils';
+import { ProviderOptionsSchema } from '../../../src/validators/providers';
+import { mockProcessEnv } from '../../util/utils';
+import { claims, mockGoogleMedia } from './mediaFixtures';
 
-const createImagePredictionResponse = () => ({
-  status: 200,
-  data: {
-    predictions: [
-      {
-        bytesBase64Encoded: 'base64data',
-        mimeType: 'image/png',
-      },
-    ],
-  },
-  cached: false,
+const { http, body, request, file, reply, expectRequestTimeout } = mockGoogleMedia();
+const model = 'imagen-4.0-fast-generate-001';
+const png = { bytesBase64Encoded: 'YQ==', mimeType: 'image/png' };
+const jpeg = { bytesBase64Encoded: 'Yg==', mimeType: 'image/jpeg' };
+const predictions = { predictions: [png] };
+
+beforeEach(() => {
+  mockProcessEnv({ GOOGLE_API_KEY: 'ambient' });
+  http.mockImplementation(async () => Response.json(predictions));
 });
+afterEach(() => vi.restoreAllMocks());
 
-vi.mock('../../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-  };
-});
-
-vi.mock('../../../src/providers/google/util', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getGoogleClient: vi.fn(),
-    loadCredentials: vi.fn(),
-    resolveProjectId: vi.fn(),
-    createAuthCacheDiscriminator: vi.fn().mockReturnValue(''),
-  };
-});
-
-describe('GoogleImageProvider', async () => {
-  const mockFetchWithCache = fetchWithCache as Mock;
-  const utilMocks = await import('../../../src/providers/google/util');
-  const mockGetGoogleClient = utilMocks.getGoogleClient as Mock;
-  const mockLoadCredentials = utilMocks.loadCredentials as Mock;
-  const mockResolveProjectId = utilMocks.resolveProjectId as Mock;
-
-  let restoreImageEnv: () => void;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    restoreImageEnv = mockGoogleImageEnv();
-
-    // Set up default mock behaviors
-    mockLoadCredentials.mockImplementation(function (creds) {
-      return creds;
-    });
-    mockResolveProjectId.mockResolvedValue('test-project');
-  });
-
-  afterEach(() => restoreImageEnv());
-
-  it('should construct with model name', () => {
-    const provider = new GoogleImageProvider('imagen-3.0-generate-001');
-    expect(provider.id()).toBe('google:image:imagen-3.0-generate-001');
-    expect(provider.toString()).toBe('[Google Image Generation Provider imagen-3.0-generate-001]');
-  });
-
-  it('should use Google AI Studio when project ID is missing but API key is available', async () => {
-    mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-    const provider = new GoogleImageProvider('imagen-3.0-generate-001');
-
-    mockFetchWithCache.mockResolvedValueOnce(createImagePredictionResponse());
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      'https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-001:predict',
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          'x-goog-api-key': 'test-api-key',
-        }),
-      }),
-      expect.any(Number),
-      'json',
-    );
-    expect(result.output).toContain('data:image/png;base64,base64data');
-    expect(result.images).toEqual([
-      { data: 'data:image/png;base64,base64data', mimeType: 'image/png' },
-    ]);
-  });
-
-  it('should prefer a provider-scoped Google API key over process scope', async () => {
-    mockProcessEnv({ GOOGLE_API_KEY: 'process-api-key' });
-    const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
-      env: { GOOGLE_API_KEY: 'provider-api-key' },
-    });
-    mockFetchWithCache.mockResolvedValueOnce({
-      status: 200,
-      data: {
-        predictions: [{ bytesBase64Encoded: 'base64data', mimeType: 'image/png' }],
-      },
-      cached: false,
-    });
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toBeUndefined();
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        headers: expect.objectContaining({ 'x-goog-api-key': 'provider-api-key' }),
-      }),
-      expect.any(Number),
-      'json',
-    );
-  });
-
-  it('should honor vertexai: false with an AI Studio key over provider and process Vertex projects', async () => {
-    mockProcessEnv({ GOOGLE_PROJECT_ID: 'process-project' });
-    const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
-      config: { vertexai: false, apiKey: 'studio-api-key' },
-      env: { VERTEX_PROJECT_ID: 'provider-project' },
-    });
-    mockFetchWithCache.mockResolvedValueOnce({
-      status: 200,
-      data: {
-        predictions: [{ bytesBase64Encoded: 'base64data', mimeType: 'image/png' }],
-      },
-      cached: false,
-    });
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toBeUndefined();
-    expect(mockGetGoogleClient).not.toHaveBeenCalled();
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      'https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-001:predict',
-      expect.objectContaining({
-        headers: expect.objectContaining({ 'x-goog-api-key': 'studio-api-key' }),
-      }),
-      expect.any(Number),
-      'json',
-    );
-  });
-
-  it('should not silently switch explicit Vertex mode to AI Studio without a project', async () => {
-    mockResolveProjectId.mockImplementation(async () => undefined);
-    mockGetGoogleClient.mockResolvedValueOnce({ client: { request: vi.fn() } });
-    const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
-      config: { vertexai: true, apiKey: 'vertex-key' },
-    });
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-    expect(result.error).toContain('Google project ID is required for Vertex AI');
-  });
-
-  it('should return error when both project ID and API key are missing', async () => {
-    mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-    mockProcessEnv({ GOOGLE_API_KEY: undefined });
-    mockProcessEnv({ GOOGLE_GENERATIVE_AI_API_KEY: undefined });
-    mockProcessEnv({ GEMINI_API_KEY: undefined });
-    const provider = new GoogleImageProvider('imagen-3.0-generate-001');
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toContain('Imagen models require either:');
-    expect(result.error).toContain('Google AI Studio');
-    expect(result.error).toContain('Vertex AI');
-  });
-
-  describe('Vertex AI', () => {
-    beforeEach(() => {
-      mockProcessEnv({ GOOGLE_PROJECT_ID: 'test-project' });
-    });
-
-    it('should use OAuth authentication for Vertex AI', async () => {
-      const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
+describe('Imagen via AI Studio', () => {
+  it('uses the scoped key, sends compatible controls and bills all returned images', async () => {
+    const provider = new GoogleImageProvider(
+      '4.0-fast-generate-001',
+      ProviderOptionsSchema.parse({
+        env: { GOOGLE_API_KEY: 'scoped-key' },
         config: {
-          projectId: 'test-project',
-        },
-      });
-
-      const mockClient = {
-        request: vi.fn().mockResolvedValue({
-          data: {
-            predictions: [
-              {
-                image: {
-                  mimeType: 'image/png',
-                  bytesBase64Encoded: 'base64data',
-                },
-              },
-            ],
-          },
-        }),
-      };
-
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient,
-        projectId: 'test-project',
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockGetGoogleClient).toHaveBeenCalled();
-
-      expect(mockClient.request).toHaveBeenCalledWith({
-        url: expect.stringContaining('aiplatform.googleapis.com'),
-        method: 'POST',
-        headers: expect.objectContaining({
-          'Content-Type': 'application/json',
-        }),
-        data: expect.objectContaining({
-          instances: [{ prompt: 'Test prompt' }],
-        }),
-        timeout: 300000,
-      });
-
-      expect(result.output).toContain('data:image/png;base64,base64data');
-      expect(result.images).toEqual([
-        { data: 'data:image/png;base64,base64data', mimeType: 'image/png' },
-      ]);
-    });
-
-    it('should forward all configured OAuth options for Vertex AI', async () => {
-      const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
-        config: {
-          projectId: 'test-project',
-          keyFilename: '/keys/provider.json',
-          scopes: ['scope-a', 'scope-b'],
-          googleAuthOptions: { universeDomain: 'provider.example' },
-        },
-      });
-      const mockClient = {
-        request: vi.fn().mockResolvedValue({
-          data: {
-            predictions: [{ bytesBase64Encoded: 'base64data', mimeType: 'image/png' }],
-          },
-        }),
-      };
-      mockGetGoogleClient.mockResolvedValue({ client: mockClient, projectId: 'test-project' });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(mockGetGoogleClient).toHaveBeenCalledWith({
-        credentials: undefined,
-        googleAuthOptions: { universeDomain: 'provider.example' },
-        scopes: ['scope-a', 'scope-b'],
-        keyFilename: '/keys/provider.json',
-      });
-    });
-
-    it('should handle OAuth errors', async () => {
-      const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
-        config: {
-          projectId: 'test-project',
-        },
-      });
-
-      mockGetGoogleClient.mockRejectedValue(new Error('Google auth library not found'));
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Failed to call Vertex AI');
-      expect(result.error).toContain('Google auth library not found');
-    });
-
-    it('should select Vertex with a provider-scoped VERTEX_PROJECT_ID over process scope and an API key', async () => {
-      mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-      mockProcessEnv({ VERTEX_PROJECT_ID: 'process-project' });
-      mockResolveProjectId.mockImplementation(async (config, env) => {
-        return (
-          config.projectId ||
-          env?.VERTEX_PROJECT_ID ||
-          process.env.VERTEX_PROJECT_ID ||
-          'adc-project'
-        );
-      });
-      const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
-        env: { VERTEX_PROJECT_ID: 'provider-project' },
-      });
-      const mockClient = {
-        request: vi.fn().mockResolvedValue({
-          data: {
-            predictions: [{ bytesBase64Encoded: 'base64data', mimeType: 'image/png' }],
-          },
-        }),
-      };
-      mockGetGoogleClient.mockResolvedValue({ client: mockClient, projectId: 'adc-project' });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining('/projects/provider-project/'),
-        }),
-      );
-    });
-
-    it.each([
-      {
-        description: 'GOOGLE_CLOUD_LOCATION',
-        env: { GOOGLE_CLOUD_LOCATION: 'europe-west1' },
-        expectedLocation: 'europe-west1',
-        expectedHost: 'europe-west1-aiplatform.googleapis.com',
-      },
-      {
-        description: 'VERTEX_REGION',
-        env: { VERTEX_REGION: 'asia-south1' },
-        expectedLocation: 'asia-south1',
-        expectedHost: 'asia-south1-aiplatform.googleapis.com',
-      },
-      {
-        description: 'global location',
-        env: { GOOGLE_CLOUD_LOCATION: 'global' },
-        expectedLocation: 'global',
-        expectedHost: 'aiplatform.googleapis.com',
-      },
-    ])(
-      'should use provider-scoped $description over process VERTEX_REGION',
-      async ({ env, expectedLocation, expectedHost }) => {
-        mockProcessEnv({ VERTEX_REGION: 'process-location' });
-        const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
-          config: { projectId: 'test-project' },
-          env,
-        });
-        const mockClient = {
-          request: vi.fn().mockResolvedValue({
-            data: {
-              predictions: [{ bytesBase64Encoded: 'base64data', mimeType: 'image/png' }],
-            },
-          }),
-        };
-        mockGetGoogleClient.mockResolvedValue({
-          client: mockClient,
-          projectId: 'test-project',
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(mockClient.request).toHaveBeenCalledWith(
-          expect.objectContaining({
-            url: `https://${expectedHost}/v1/projects/test-project/locations/${expectedLocation}/publishers/google/models/imagen-3.0-generate-001:predict`,
-          }),
-        );
-      },
-    );
-  });
-
-  it('should support different model name formats', () => {
-    const provider1 = new GoogleImageProvider('imagen-3.0-generate-001');
-    expect(provider1.id()).toBe('google:image:imagen-3.0-generate-001');
-
-    // When model name already includes 'imagen', it should be preserved
-    const provider2 = new GoogleImageProvider('gemini/imagen-3.0-generate-001');
-    expect(provider2.id()).toBe('google:image:gemini/imagen-3.0-generate-001');
-
-    // When model name doesn't include 'imagen', ID still includes full model name
-    const provider3 = new GoogleImageProvider('3.0-generate-001');
-    expect(provider3.id()).toBe('google:image:3.0-generate-001');
-  });
-
-  it('should handle model path prefixing correctly', async () => {
-    const testCases = [
-      { input: 'imagen-3.0-generate-001', expected: 'imagen-3.0-generate-001' },
-      { input: '3.0-generate-001', expected: 'imagen-3.0-generate-001' },
-      { input: 'custom-imagen-model', expected: 'imagen-custom-imagen-model' }, // Should be prefixed
-      { input: 'imagen-4.0-ultra', expected: 'imagen-4.0-ultra' },
-    ];
-
-    for (const { input, expected } of testCases) {
-      const provider = new GoogleImageProvider(input, {
-        config: {
-          projectId: 'test-project', // Ensure Vertex AI is used
-        },
-      });
-
-      // Mock the API response to extract the model path from the request
-      const mockClient = {
-        request: vi.fn().mockResolvedValue({
-          data: {
-            predictions: [{ bytesBase64Encoded: 'test', mimeType: 'image/png' }],
-          },
-        }),
-      };
-
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient,
-        projectId: 'test-project',
-      });
-
-      await provider.callApi('test prompt');
-
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining(`/models/${expected}:predict`),
-        }),
-      );
-    }
-  });
-
-  it('should return correct cost for different models', async () => {
-    // Test costs through actual API responses
-    const testCases = [
-      // Imagen 4 GA names
-      { model: 'imagen-4.0-ultra-generate-001', expectedCost: 0.06 },
-      { model: 'imagen-4.0-generate-001', expectedCost: 0.04 },
-      { model: 'imagen-4.0-fast-generate-001', expectedCost: 0.02 },
-      // Imagen 4 preview aliases
-      { model: 'imagen-4.0-ultra-generate-preview-06-06', expectedCost: 0.06 },
-      { model: 'imagen-4.0-generate-preview-06-06', expectedCost: 0.04 },
-      { model: 'imagen-4.0-fast-generate-preview-06-06', expectedCost: 0.02 },
-      { model: '3.0-generate-001', expectedCost: 0.04 }, // Without prefix
-      { model: 'unknown-model', expectedCost: 0.04 }, // Default cost
-    ];
-
-    for (const { model, expectedCost } of testCases) {
-      const provider = new GoogleImageProvider(model);
-      mockFetchWithCache.mockResolvedValueOnce(createImagePredictionResponse());
-
-      const result = await provider.callApi('Test prompt');
-      expect(result.cost).toBe(expectedCost);
-    }
-  });
-
-  it('should not report cost for cached responses', async () => {
-    const provider = new GoogleImageProvider('imagen-4.0-fast-generate-001');
-    mockFetchWithCache.mockResolvedValueOnce({
-      status: 200,
-      data: {
-        predictions: [{ bytesBase64Encoded: 'base64data', mimeType: 'image/png' }],
-      },
-      cached: true,
-    });
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.cached).toBe(true);
-    expect(result.cost).toBeUndefined();
-  });
-
-  describe('Google AI Studio', () => {
-    beforeEach(() => {
-      mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-      mockProcessEnv({ GOOGLE_API_KEY: 'test-api-key' });
-    });
-
-    it('rejects an explicit slash-only host without sending a request', async () => {
-      const provider = new GoogleImageProvider('imagen-4.0-generate-001', {
-        config: { apiHost: '///' },
-      });
-      expect(await provider.callApi('Test prompt')).toEqual({
-        error: 'Google AI Studio apiHost must contain a host',
-      });
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-    });
-
-    it('should not double the path separator when apiHost has a trailing slash', async () => {
-      const provider = new GoogleImageProvider('imagen-4.0-generate-001', {
-        config: { apiHost: 'proxy.example/google//' },
-      });
-      mockFetchWithCache.mockResolvedValueOnce(createImagePredictionResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        'https://proxy.example/google/v1beta/models/imagen-4.0-generate-001:predict',
-        expect.any(Object),
-        expect.any(Number),
-        'json',
-      );
-    });
-
-    it('should make correct API request to Google AI Studio', async () => {
-      const provider = new GoogleImageProvider('imagen-4.0-generate-preview-06-06', {
-        config: {
-          n: 2,
+          n: 3,
           aspectRatio: '16:9',
           safetyFilterLevel: 'block_few',
           personGeneration: 'allow_adult',
+          addWatermark: false,
+          seed: 0,
         },
-      });
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          predictions: [
-            {
-              bytesBase64Encoded: 'base64data1',
-              mimeType: 'image/png',
-            },
-            {
-              bytesBase64Encoded: 'base64data2',
-              mimeType: 'image/png',
-            },
-          ],
-        },
-        cached: false,
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        'https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-preview-06-06:predict',
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            'Content-Type': 'application/json',
-            'x-goog-api-key': 'test-api-key',
-          }),
-          body: JSON.stringify({
-            instances: [
-              {
-                prompt: 'Test prompt',
-              },
-            ],
-            parameters: {
-              sampleCount: 2,
-              aspectRatio: '16:9',
-              personGeneration: 'allow_adult',
-              safetySetting: 'block_low_and_above',
-            },
-          }),
-        }),
-        expect.any(Number),
-        'json',
-      );
-
-      // First image as output for blob externalization
-      expect(result.output).toBe('data:image/png;base64,base64data1');
-      // All images in structured field
-      expect(result.images).toEqual([
-        { data: 'data:image/png;base64,base64data1', mimeType: 'image/png' },
-        { data: 'data:image/png;base64,base64data2', mimeType: 'image/png' },
-      ]);
-      expect(result.cached).toBe(false);
-      expect(result.cost).toBe(0.08); // 2 images * 0.04
+      }),
+    );
+    reply({ predictions: [png, {}, jpeg] });
+    expect(provider.id()).toBe('google:image:4.0-fast-generate-001');
+    const run = () => withCacheEnabled(true, () => provider.callApi(' Draw '));
+    const result = await run();
+    const { url } = request();
+    expect(url).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-fast-generate-001:predict',
+    );
+    expect(request()).toMatchObject({
+      method: 'POST',
+      headers: { 'x-goog-api-key': 'scoped-key', 'content-type': 'application/json' },
     });
-
-    it('should handle API errors from Google AI Studio', async () => {
-      const provider = new GoogleImageProvider('imagen-3.0-generate-001');
-
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 400,
-        data: {
-          error: {
-            message: 'Invalid request',
-          },
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBe('Invalid request');
+    expect(await body()).toEqual({
+      instances: [{ prompt: 'Draw' }],
+      parameters: {
+        sampleCount: 3,
+        aspectRatio: '16:9',
+        safetySetting: 'block_low_and_above',
+        personGeneration: 'allow_adult',
+      },
     });
-
-    it('should handle missing API key for Google AI Studio', async () => {
-      mockProcessEnv({ GOOGLE_API_KEY: undefined });
-      mockProcessEnv({ GOOGLE_GENERATIVE_AI_API_KEY: undefined });
-      mockProcessEnv({ GEMINI_API_KEY: undefined });
-      const provider = new GoogleImageProvider('imagen-3.0-generate-001');
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Imagen models require either:');
+    expect(result).toMatchObject({
+      output: 'data:image/png;base64,YQ==',
+      cached: false,
+      cost: 0.04,
     });
-
-    it('should support different API key environment variables', async () => {
-      mockProcessEnv({ GOOGLE_API_KEY: undefined });
-      mockProcessEnv({ GEMINI_API_KEY: 'gemini-key' });
-
-      const provider = new GoogleImageProvider('imagen-3.0-generate-001');
-
-      mockFetchWithCache.mockResolvedValueOnce(createImagePredictionResponse());
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            'x-goog-api-key': 'gemini-key',
-          }),
-        }),
-        expect.any(Number),
-        'json',
-      );
-      expect(result.output).toContain('data:image/png;base64,base64data');
-    });
+    expect(result.images).toEqual([
+      { data: 'data:image/png;base64,YQ==', mimeType: 'image/png' },
+      { data: 'data:image/jpeg;base64,Yg==', mimeType: 'image/jpeg' },
+    ]);
+    const replay = await run();
+    expect(replay.cached).toBe(true);
+    expect(replay.images).toEqual(result.images);
+    expect(replay.cost).toBeUndefined();
+    expect(http).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    [{ GOOGLE_GENERATIVE_AI_API_KEY: 'scoped' }, undefined],
+    [{ GEMINI_API_KEY: 'scoped' }, undefined],
+    [
+      {
+        GOOGLE_API_KEY: 'scoped',
+        GOOGLE_GENERATIVE_AI_API_KEY: 'scoped',
+        GEMINI_API_KEY: 'scoped',
+      },
+      'explicit',
+    ],
+  ] as const)(
+    'selects a Studio key from %j and %s despite competing projects',
+    async (env, apiKey) => {
+      mockProcessEnv({ GOOGLE_PROJECT_ID: 'ambient' });
+      const provider = new GoogleImageProvider(
+        model,
+        ProviderOptionsSchema.parse({
+          config: { vertexai: false, apiKey },
+          env: { GOOGLE_CLOUD_PROJECT: 'scoped', VERTEX_PROJECT_ID: 'scoped', ...env },
+        }),
+      );
+      expect(provider.requiresApiKey()).toBe(true);
+      expect((await provider.callApi('Draw')).images).toHaveLength(1);
+      expect(request()).toMatchObject({
+        url: 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':predict',
+        headers: { 'x-goog-api-key': apiKey ?? 'scoped' },
+      });
+    },
+  );
+
+  it('uses the ambient Gemini key and prices the legacy Imagen 3 shorthand', async () => {
+    mockProcessEnv({ GOOGLE_API_KEY: undefined, GEMINI_API_KEY: 'legacy' });
+    expect((await new GoogleImageProvider('3.0-fast-generate-001').callApi('Draw')).cost).toBe(
+      0.02,
+    );
+    expect(request().headers['x-goog-api-key']).toBe('legacy');
+  });
+
+  it('requires a Google key until the provider opts in to proxy-only authentication', async () => {
+    mockProcessEnv({ GOOGLE_API_KEY: undefined });
+    const config = {
+      vertexai: false,
+      apiHost: 'fixture-proxy.invalid/google//',
+      headers: { 'X-Proxy-Auth': 'proxy-key' },
+    };
+    const missing = new GoogleImageProvider(model, { config });
+    expect(missing.requiresApiKey()).toBe(true);
+    expect((await missing.callApi('Draw')).error).toMatch(/AI Studio.*GOOGLE_API_KEY.*Vertex AI/s);
+    expect(http).not.toHaveBeenCalled();
+    const proxy = new GoogleImageProvider(model, { config: { ...config, apiKeyRequired: false } });
+    expect(proxy.requiresApiKey()).toBe(false);
+    expect((await proxy.callApi('Draw')).images).toHaveLength(1);
+    expect(request()).toMatchObject({
+      url: 'https://fixture-proxy.invalid/google/v1beta/models/' + model + ':predict',
+      headers: { 'x-proxy-auth': 'proxy-key' },
+    });
+    expect(request().headers).not.toHaveProperty('x-goog-api-key');
+  });
+
+  it('surfaces the API error', async () => {
+    reply({ error: { message: 'Invalid request' } }, { status: 400 });
+    expect((await new GoogleImageProvider(model).callApi('Draw')).error).toBe('Invalid request');
+  });
+
+  it.each([
+    ['imagen-4.0-ultra-generate-001', 0.06],
+    ['imagen-4.0-generate-001', 0.04],
+    ['imagen-4.0-fast-generate-001', 0.02],
+    ['imagen-4.0-ultra-generate-preview-06-06', 0.06],
+    ['imagen-4.0-generate-preview-06-06', 0.04],
+    ['imagen-4.0-fast-generate-preview-06-06', 0.02],
+  ] as const)('prices a single image from %s', async (name, cost) => {
+    expect((await new GoogleImageProvider(name).callApi('Draw')).cost).toBe(cost);
+  });
+});
+
+describe('Imagen via Vertex OAuth', () => {
+  it('authenticates with the configured options and decodes a nested prediction', async () => {
+    reply({ predictions: [{ image: jpeg }] });
+    const provider = new GoogleImageProvider('custom-imagen-model', {
+      config: {
+        keyFilename: file('owner'),
+        scopes: ['scope-a', 'scope-b'],
+        googleAuthOptions: { universeDomain: 'provider.example' },
+        projectId: 'scoped',
+        seed: 0,
+        addWatermark: false,
+      },
+    });
+    const result = await provider.callApi('Draw');
+    expect(request()).toMatchObject({
+      method: 'POST',
+      url: 'https://us-central1-aiplatform.googleapis.com/v1/projects/scoped/locations/us-central1/publishers/google/models/imagen-custom-imagen-model:predict',
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(claims(request().headers.authorization)).toMatchObject({
+      iss: 'owner@fixture.invalid',
+      scope: 'scope-a scope-b',
+    });
+    expect(await body()).toMatchObject({
+      instances: [{ prompt: 'Draw' }],
+      parameters: { seed: 0, addWatermark: false },
+    });
+    expect(result.cost).toBe(0.04);
+    expect(result.output).toBe('data:image/jpeg;base64,Yg==');
+    expect(result.images).toEqual([
+      { data: 'data:image/jpeg;base64,Yg==', mimeType: 'image/jpeg' },
+    ]);
+  });
+
+  it.each([
+    [
+      { VERTEX_PROJECT_ID: 'scoped', GOOGLE_CLOUD_LOCATION: 'global' },
+      'global',
+      'https://aiplatform.googleapis.com',
+    ],
+    [
+      { VERTEX_PROJECT_ID: 'scoped', VERTEX_REGION: 'asia-south1' },
+      'asia-south1',
+      'https://asia-south1-aiplatform.googleapis.com',
+    ],
+    [
+      { GOOGLE_CLOUD_PROJECT: 'scoped', GOOGLE_CLOUD_LOCATION: 'europe-west4' },
+      'europe-west4',
+      'https://europe-west4-aiplatform.googleapis.com',
+    ],
+  ] as const)(
+    'uses the parsed, scoped Vertex project and location %j over ambient settings',
+    async (env, location, host) => {
+      mockProcessEnv({ VERTEX_PROJECT_ID: 'ambient', VERTEX_REGION: 'ambient' });
+      const provider = new GoogleImageProvider(model, ProviderOptionsSchema.parse({ env }));
+      expect(provider.requiresApiKey()).toBe(false);
+      expect((await provider.callApi('Draw')).images).toHaveLength(1);
+      expect(request().url).toBe(
+        host +
+          '/v1/projects/scoped/locations/' +
+          location +
+          '/publishers/google/models/' +
+          model +
+          ':predict',
+      );
+      expect(request().headers.authorization).toBe('Bearer detected@fixture.invalid');
+    },
+  );
+
+  it('requires a project for Vertex and uses the scoped project if ADC supplies none', async () => {
+    vi.spyOn(GoogleAuth.prototype, 'getProjectId').mockImplementation(async () => '');
+    const missing = new GoogleImageProvider(model, { config: { vertexai: true, apiKey: 'key' } });
+    expect((await missing.callApi('Draw')).error).toContain(
+      'Google project ID is required for Vertex AI',
+    );
+    expect(http).not.toHaveBeenCalled();
+    const provider = new GoogleImageProvider(
+      model,
+      ProviderOptionsSchema.parse({ env: { GOOGLE_CLOUD_PROJECT: 'scoped' } }),
+    );
+    expect((await provider.callApi('Draw')).images).toHaveLength(1);
+    expect(request().url).toContain('/projects/scoped/locations/us-central1/');
+  });
+
+  it('reports malformed account credentials before dispatch', async () => {
+    const provider = new GoogleImageProvider(model, {
+      config: { projectId: 'scoped', credentials: 'invalid' },
+    });
+    expect((await provider.callApi('Draw')).error).toMatch(
+      /Failed to call Vertex AI.*credentials JSON/,
+    );
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('recovers a Vertex prediction after a temporary outage', async () => {
+    const provider = new GoogleImageProvider(model, { config: { projectId: 'scoped' } });
+    provider.baseRetryDelay = 1;
+    reply({ error: { message: 'Unavailable' } }, { status: 503 });
+    const result = await provider.callApi('Draw');
+    expect(result.images?.[0].data).toBe('data:image/png;base64,YQ==');
+    expect(await body(1)).toEqual(await body(0));
+  });
+
+  it.each([40, 85])('cancels at the configured timeout of %i ms', async (ms) => {
+    const provider = new GoogleImageProvider(model, { config: { projectId: 'scoped' } });
+    provider.maxRetries = 1;
+    await expectRequestTimeout(ms, () => provider.callApi('Draw'));
+  });
+});
+
+it('rejects an explicit slash-only host without sending a request', async () => {
+  const provider = new GoogleImageProvider('imagen-4.0-generate-001', {
+    config: { apiHost: '///' },
+  });
+  expect(await provider.callApi('Test prompt')).toEqual({
+    error: 'Google AI Studio apiHost must contain a host',
+  });
+  expect(http).not.toHaveBeenCalled();
 });

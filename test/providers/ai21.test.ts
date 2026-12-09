@@ -1,127 +1,83 @@
-const { createErrorFirstLoggerModule } = await vi.hoisted(
-  async () => import('../factories/logger'),
-);
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
+import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../src/logger';
+import { loadApiProvider } from '../../src/providers';
 import { AI21ChatCompletionProvider } from '../../src/providers/ai21';
-import { createApiKeyOptions } from '../factories/literalFixtures';
+import { createChatCompletion } from '../factories/literalFixtures';
 import { mockProcessEnv } from '../util/utils';
-import { createMockChatResponse, createMockFetchResponse } from './mockProviderResponses';
+import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 
-vi.mock('../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-  };
-});
-vi.mock('../../src/logger', () => createErrorFirstLoggerModule());
+describe('AI21 chat', () => {
+  const send = mockHttp('AI21_');
+  aroundEach(withCompletedCache);
+  beforeEach(() => mockProcessEnv({ AI21_API_KEY: 'ambient-key' }));
 
-describe('AI21ChatCompletionProvider', () => {
-  let restoreEnv: () => void;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.resetAllMocks();
-    restoreEnv = mockProcessEnv({ AI21_API_KEY: undefined });
-  });
-
-  afterEach(() => {
-    restoreEnv();
-    vi.restoreAllMocks();
-  });
-
-  it('should construct with valid model name', () => {
-    const provider = new AI21ChatCompletionProvider('jamba-mini');
-    expect(provider.modelName).toBe('jamba-mini');
-  });
-
-  it('should warn when constructing with unknown model', () => {
-    const mockWarn = vi.spyOn(logger, 'warn').mockImplementation(function () {});
+  it('warns about unknown model names', () => {
+    using warn = vi.spyOn(logger, 'warn');
     new AI21ChatCompletionProvider('unknown-model');
-    expect(mockWarn).toHaveBeenCalledWith(expect.stringContaining('unknown-model'));
-    mockWarn.mockRestore();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown-model'));
   });
 
-  it('should get API key from config', () => {
-    const provider = new AI21ChatCompletionProvider('jamba-mini', createApiKeyOptions());
-    expect(provider.getApiKey()).toBe('test-key');
-  });
-
-  it('should get API key from environment variable', () => {
-    const restoreApiKey = mockProcessEnv({ AI21_API_KEY: 'env-key' });
-    try {
-      const provider = new AI21ChatCompletionProvider('jamba-mini');
-      expect(provider.getApiKey()).toBe('env-key');
-    } finally {
-      restoreApiKey();
-    }
-  });
-
-  it('should get API URL from config', () => {
-    const provider = new AI21ChatCompletionProvider('jamba-mini', {
-      config: { apiBaseUrl: 'https://custom-api.ai21.com' },
-    });
-    expect(provider.getApiUrl()).toBe('https://custom-api.ai21.com');
-  });
-
-  it('should get default API URL when not configured', () => {
+  it('rejects requests without a credential', async () => {
+    mockProcessEnv({ AI21_API_KEY: undefined });
     const provider = new AI21ChatCompletionProvider('jamba-mini');
-    expect(provider.getApiUrl()).toBe('https://api.ai21.com/studio/v1');
+    await expect(provider.callApi('prompt')).rejects.toThrow('AI21 API key is not set');
+    expect(send).not.toHaveBeenCalled();
   });
 
-  it('should throw error when API key is not set', async () => {
-    const provider = new AI21ChatCompletionProvider('jamba-mini');
-    await expect(provider.callApi('test prompt')).rejects.toThrow('AI21 API key is not set');
-  });
-
-  it.each(['test response', ''])('returns completion %j with usage and cost', async (content) => {
-    vi.mocked(fetchWithCache).mockResolvedValue(createMockChatResponse(content));
-    const provider = new AI21ChatCompletionProvider('jamba-mini', createApiKeyOptions());
-
-    const result = await provider.callApi('test prompt');
-    expect(result).toMatchObject({
-      output: content,
-      cached: false,
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.cost).toBeGreaterThan(0);
-  });
-
-  it('should preserve explicit zero for top_p', async () => {
-    const mockResponse = createMockChatResponse('test response');
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new AI21ChatCompletionProvider('jamba-mini', {
-      config: { apiKey: 'test-key', top_p: 0 },
-    });
-
-    await provider.callApi('test prompt');
-
-    const callArgs = vi.mocked(fetchWithCache).mock.calls[0]!;
-    const body = JSON.parse((callArgs[1] as RequestInit).body as string);
-    expect(body.top_p).toBe(0);
-  });
-
-  it('should handle API error response', async () => {
-    const mockResponse = createMockFetchResponse(
-      {
-        error: 'API error message',
+  it('preserves explicit zero options on authenticated custom gateway requests', async () => {
+    send.mockResolvedValueOnce(Response.json(createChatCompletion()));
+    const provider = await loadApiProvider('ai21:jamba-mini', {
+      options: {
+        config: {
+          apiBaseUrl: 'https://gateway.example',
+          apiKey: 'config-key',
+          top_p: 0,
+          max_tokens: 0,
+        },
       },
-      { status: 400, statusText: 'Bad Request' },
-    );
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new AI21ChatCompletionProvider('jamba-mini', createApiKeyOptions());
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toBe('API call error: API error message');
+    });
+    await provider.callApi('prompt');
+    const [request] = send.mock.calls[0];
+    expect(request.method).toBe('POST');
+    expect(request.url).toBe('https://gateway.example/chat/completions');
+    expect(request.headers.get('authorization')).toBe('Bearer config-key');
+    expect(request.headers.get('content-type')).toBe('application/json');
+    expect(await request.json()).toMatchObject({
+      model: 'jamba-mini',
+      messages: [{ role: 'user', content: 'prompt' }],
+      top_p: 0,
+      max_tokens: 0,
+    });
   });
 
+  it.each(['answer', ''])(
+    'returns the priced completion %j to both callers of an identical request',
+    async (content) => {
+      send.mockResolvedValueOnce(Response.json(createChatCompletion(content, 10, 3, 7)));
+      const call = () => new AI21ChatCompletionProvider('jamba-mini').callApi('prompt');
+      const [first, second] = await Promise.all([call(), call()]);
+      expect(first).toMatchObject({
+        output: content,
+        cached: false,
+        cost: expect.closeTo(0.0000034, 12),
+      });
+      expect(first.error).toBeUndefined();
+      expect(first.tokenUsage).toEqual({ total: 10, prompt: 3, completion: 7 });
+      expect(second.output).toBe(content);
+      expect(second.cost).toBe(first.cost);
+      expect(send).toHaveBeenCalledOnce();
+      const [request] = send.mock.calls[0];
+      expect(request.url).toBe('https://api.ai21.com/studio/v1/chat/completions');
+      expect(request.headers.get('authorization')).toBe('Bearer ambient-key');
+    },
+  );
+
+  it('reports an upstream model rejection', async () => {
+    send.mockResolvedValueOnce(Response.json({ error: 'Bad model' }, { status: 400 }));
+    const result = await new AI21ChatCompletionProvider('jamba-mini').callApi('prompt');
+    expect(result.error).toContain('API call error: Bad model');
+  });
   it.each([
     null,
     { choices: [] },
@@ -131,58 +87,10 @@ describe('AI21ChatCompletionProvider', () => {
     { choices: [{ message: { content: false } }] },
     { choices: [{ message: { content: { text: 'invalid' } } }] },
   ])('rejects malformed response %j', async (data) => {
-    vi.mocked(fetchWithCache).mockResolvedValue(createMockFetchResponse(data));
-    const provider = new AI21ChatCompletionProvider('jamba-mini', createApiKeyOptions());
-
-    const result = await provider.callApi('test prompt');
+    send.mockResolvedValueOnce(Response.json(data));
+    const result = await new AI21ChatCompletionProvider('jamba-mini').callApi('prompt');
     expect(result.error).toContain('Malformed response data');
     expect(result.output).toBeUndefined();
-  });
-
-  it('should handle network errors', async () => {
-    vi.mocked(fetchWithCache).mockRejectedValue(new Error('Network error'));
-
-    const provider = new AI21ChatCompletionProvider('jamba-mini', createApiKeyOptions());
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toBe('API call error: Error: Network error');
-  });
-
-  it('should preserve an explicit max_tokens value of 0', async () => {
-    const mockResponse = createMockChatResponse('test response');
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider = new AI21ChatCompletionProvider('jamba-mini', {
-      config: { apiKey: 'test-key', max_tokens: 0 },
-    });
-
-    await provider.callApi('test prompt');
-
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        body: expect.stringContaining('"max_tokens":0'),
-      }),
-      expect.any(Number),
-      'json',
-      undefined,
-    );
-  });
-
-  it('invokes fetchWithCache once per call site even for duplicate provider configs', async () => {
-    const mockResponse = createMockChatResponse('test response');
-
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const provider1 = new AI21ChatCompletionProvider('jamba-mini', createApiKeyOptions());
-    const provider2 = new AI21ChatCompletionProvider('jamba-mini', createApiKeyOptions());
-
-    await Promise.all([provider1.callApi('test prompt'), provider2.callApi('test prompt')]);
-
-    // Each provider call delegates to fetchWithCache; the cache layer itself
-    // is responsible for collapsing identical requests, not the provider.
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledTimes(2);
   });
 });
 
