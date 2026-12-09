@@ -19,6 +19,7 @@ import { ClaudeCodeSDKProvider } from '../../src/providers/claude-agent-sdk';
 import { EchoProvider } from '../../src/providers/echo';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import * as suggestions from '../../src/suggestions';
+import { ResultFailureReason } from '../../src/types/index';
 import * as cloud from '../../src/util/cloud';
 import * as configLoader from '../../src/util/config/load';
 import { deleteAllEvals } from '../../src/util/database';
@@ -1238,6 +1239,34 @@ describe('resume and retry', () => {
         ['callable', '1: Live Ada'],
       ]);
     });
+  });
+
+  it('rejects --retry-errors with maxErrors before saved ERROR results can be removed', async () => {
+    const prompt = { raw: 'hello', label: 'hello' };
+    const record = await Eval.create(base, [prompt]);
+    await record.addResult(
+      createEvaluateResult({
+        prompt,
+        provider: { id: 'echo' },
+        failureReason: ResultFailureReason.ERROR,
+        success: false,
+        error: 'offline',
+      }),
+    );
+    const [row] = await record.getResults();
+    const evaluate = vi.spyOn(evaluator, 'evaluate');
+
+    await expect(run({ retryErrors: true, maxErrors: 1 })).rejects.toThrow(
+      'Cannot use --max-errors with --retry-errors because stopping early could discard ERROR results that were not retried.',
+    );
+
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(await record.getResults()).toMatchObject([
+      { id: row.id, failureReason: ResultFailureReason.ERROR },
+    ]);
+    expect(cliState._retryErrorResultIds).toBeUndefined();
+    expect(cliState.retryMode).toBe(false);
+    expect(cliState.resume).toBe(false);
   });
 
   it('returns a completed evaluation without invoking the target when there are no errors', async () => {

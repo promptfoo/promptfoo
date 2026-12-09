@@ -264,6 +264,17 @@ function observeTargets() {
 }
 
 it.each([
+  [{ evaluateOptions: { maxErrors: 7 } }, {}, 7],
+  [{ evaluateOptions: { maxErrors: 7 } }, { maxErrors: 5 }, 5],
+  [{ evaluateOptions: { maxErrors: 7 } }, { maxErrors: 0 }, 0],
+  [{ commandLineOptions: { maxErrors: 4 } }, {}, 4],
+  [{ commandLineOptions: { maxErrors: 4 }, evaluateOptions: { maxErrors: 8 } }, {}, 4],
+] as const)('resolves maxErrors from config %j and flags %j', async (config, flags, maxErrors) => {
+  const result = await run(config, flags);
+  expect(result.runtimeOptions).toMatchObject({ maxErrors });
+});
+
+it.each([
   [{ evaluateOptions: { repeat: 2 } }, {}, 4, undefined],
   [{ evaluateOptions: { delay: 3 } }, { maxConcurrency: 8 }, 1, 3],
   [

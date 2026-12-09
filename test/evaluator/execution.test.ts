@@ -929,3 +929,73 @@ describe('evaluator execution control', () => {
     }
   });
 });
+
+describe('maxErrors fail-fast', () => {
+  const failure = { output: '', error: 'Connection refused' };
+
+  it.each([
+    { maxErrors: 2, calls: 2 },
+    { maxErrors: undefined, calls: 5 },
+  ])('makes $calls calls with a limit of $maxErrors', async ({ maxErrors, calls }) => {
+    const provider = createMockProvider({ response: failure });
+    const suite = { ...singleStep(provider), tests: [{}, {}, {}, {}, {}] };
+    const record = new Eval({});
+    await evaluate(suite, record, { maxConcurrency: 1, maxErrors });
+    expect(provider.callApi).toHaveBeenCalledTimes(calls);
+    expect(record.results).toHaveLength(calls);
+  });
+
+  it('resets the error count after each success', async () => {
+    let count = 0;
+    const provider = createMockProvider({
+      callApi: async () => (++count % 2 ? failure : { output: 'Success' }),
+    });
+    const suite = { ...singleStep(provider), tests: [{}, {}, {}, {}, {}, {}] };
+    await evaluate(suite, new Eval({}), { maxConcurrency: 1, maxErrors: 2 });
+    expect(provider.callApi).toHaveBeenCalledTimes(6);
+  });
+
+  it('runs afterAll and saves the partial evaluation when the limit is reached', async () => {
+    const afterAll = vi.fn();
+    vi.spyOn(esm, 'importModule').mockResolvedValue({ afterAll });
+    const provider = createMockProvider({ response: failure });
+    const suite = {
+      ...singleStep(provider),
+      extensions: ['file://cleanup.js:afterAll'],
+      tests: [{}, {}],
+    };
+    const record = await evaluateSuite(suite, { maxConcurrency: 1, maxErrors: 1 });
+    expect(provider.callApi).toHaveBeenCalledOnce();
+    expect(afterAll).toHaveBeenCalledOnce();
+    expect(afterAll.mock.calls[0][0].evalId).toBe(record.id);
+
+    const saved = (await Eval.findById(record.id))!;
+    expect(saved.evaluationDurationMs).toEqual(expect.any(Number));
+    expect((await saved.toEvaluateSummary()).results).toMatchObject([
+      { failureReason: ResultFailureReason.ERROR, error: expect.stringContaining(failure.error) },
+    ]);
+  });
+
+  it('counts step timeouts toward the limit', async () => {
+    useEvaluationTimers();
+    const provider = createMockProvider({
+      callApi: async (_prompt, _context, options) => {
+        await sleepWithAbort(500, options?.abortSignal ?? new AbortController().signal);
+        return { output: 'late' };
+      },
+    });
+    const suite = { ...singleStep(provider), tests: [{}, {}] };
+    const record = new Eval({});
+    const pending = evaluate(suite, record, { maxConcurrency: 1, maxErrors: 1, timeoutMs: 50 });
+    await vi.advanceTimersByTimeAsync(50);
+    await pending;
+    expect(provider.callApi).toHaveBeenCalledOnce();
+    expect(record.results).toMatchObject([
+      {
+        error: expect.stringContaining('Evaluation timed out after 50ms'),
+        failureReason: ResultFailureReason.ERROR,
+        success: false,
+      },
+    ]);
+  });
+});
