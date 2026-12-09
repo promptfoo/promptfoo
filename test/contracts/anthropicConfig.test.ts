@@ -320,7 +320,7 @@ describe('parsed Anthropic requests', () => {
   const model = 'claude-3-5-sonnet-20241022';
 
   it('sends native SDK tools in order and honors explicit zero temperature over the environment', async () => {
-    mockProcessEnv({ ANTHROPIC_TEMPERATURE: '0.7' });
+    onTestFinished(mockProcessEnv({ ANTHROPIC_TEMPERATURE: '0.7' }));
     const nativeTools = [
       { type: 'browser_toolset_20260801' },
       { type: 'computer_toolset_20260801', cache_control: { type: 'ephemeral' } },

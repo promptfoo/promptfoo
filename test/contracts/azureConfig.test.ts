@@ -1,5 +1,5 @@
 import Ajv from 'ajv';
-import { aroundEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { aroundEach, describe, expect, expectTypeOf, it, onTestFinished } from 'vitest';
 import {
   AzureChatConfigInputJsonSchema,
   AzureChatConfigInputSchema,
@@ -340,7 +340,7 @@ describe('parsed Azure requests', () => {
     { dataSources: search, functions: [{ name: 'ping' }], stop: 'END', temperature: 0 },
     { data_sources: search },
   ])('forwards Chat retrieval options and respects explicit temperature: %j', async (input) => {
-    mockProcessEnv({ OPENAI_TEMPERATURE: '0.7' });
+    onTestFinished(mockProcessEnv({ OPENAI_TEMPERATURE: '0.7' }));
     const config = AzureChatConfigInputSchema.parse(input);
     const provider = new AzureChatCompletionProvider('gpt-4.1', { config });
     const { body } = await provider.getOpenAiBody('Hello');
