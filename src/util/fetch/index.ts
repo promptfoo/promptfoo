@@ -15,7 +15,7 @@ import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
 import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
 import { CloudAuthRedirectError } from './cloudAuthRedirects';
-import { createDecompressionInterceptor, stripDecompressionHeaders } from './decompress';
+import { createDecompressionInterceptor } from './decompress';
 import {
   extractRateLimitErrorCode,
   extractRateLimitErrorType,
@@ -115,7 +115,7 @@ function createAgent(
   const agent = proxyUrl
     ? new ProxyAgent({ ...options, uri: proxyUrl, proxyTls: tlsOptions, requestTls: tlsOptions })
     : new Agent({ ...options, connect: tlsOptions });
-  return agent.compose(createDecompressionInterceptor()).compose(stripDecompressionHeaders());
+  return agent.compose(createDecompressionInterceptor());
 }
 
 function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): ActiveAgent {
