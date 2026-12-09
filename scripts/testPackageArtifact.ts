@@ -1760,6 +1760,16 @@ async function main(): Promise<void> {
     }
 
     if (values.browser) {
+      runNpm(
+        'apply browser profile cleanup override',
+        [
+          'pkg',
+          'set',
+          'overrides[puppeteer-extra-plugin-user-preferences@2.4.1].puppeteer-extra-plugin-user-data-dir=2.3.3',
+        ],
+        consumerDir,
+        consumerNpmEnv,
+      );
       installConsumerPackages(
         'install browser dependencies',
         ['playwright@1.63.0', 'playwright-extra@4.3.6', 'puppeteer-extra-plugin-stealth@2.11.2'],
