@@ -99,13 +99,33 @@ it('reports an error instead of completing a failed frame', async () => {
   expect(messages).toEqual([{ type: 'error', data: error }]);
 });
 
-it('passes the close code and reason to the close handler', async () => {
+it('forwards an unknown frame without treating it as the end of the stream', async () => {
+  const { client, socket } = await connectClient();
+  const onMessage = vi.fn();
+  client.onMessage(onMessage);
+  socket.emit('message', Buffer.from('{"notice":"waiting"}'));
+  expect(onMessage).toHaveBeenCalledExactlyOnceWith({
+    type: 'unknown',
+    data: { notice: 'waiting' },
+  });
+  client.close();
+});
+
+it('requires a socket before registering a close handler', () => {
+  const client = new ElevenLabsWebSocketClient({ apiKey: 'fixture-key' });
+  expect(() => client.onClose(vi.fn())).toThrow('WebSocket not initialized');
+});
+
+it('passes the close code and reason only to the latest close handler', async () => {
   const { client, socket } = await connectClient();
   const onClose = vi.fn();
+  const previous = vi.fn();
+  client.onClose(previous);
   client.onClose(onClose);
 
   socket.emit('close', 1008, Buffer.from('quota_exceeded'));
 
+  expect(previous).not.toHaveBeenCalled();
   expect(onClose).toHaveBeenCalledExactlyOnceWith(1008, 'quota_exceeded');
 });
 
