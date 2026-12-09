@@ -654,18 +654,12 @@ describe('calculateGraderCalibration', () => {
   });
 
   it('does not abort the summary on deeply nested grader metadata', () => {
-    // A saved custom grader component can carry arbitrary JSON in
-    // metadata, nested far deeper than the call stack allows: a roughly
-    // 2,500-level object survives the JSON persistence round-trip but
-    // used to overflow the recursive serializer in the occurrence key
-    // and reject the whole saved-eval summary, even when the eval held
-    // no classifier assertions at all. Only the calibration-relevant
-    // metadata fields enter the key now, and the serializer caps depth.
-    let nested: Record<string, unknown> = { leaf: 'value' };
-    for (let i = 0; i < 2500; i++) {
-      nested = { nested };
-    }
-    const metadata = JSON.parse(JSON.stringify({ custom: nested })) as Record<string, unknown>;
+    // Deeply nested custom metadata used to overflow the occurrence key serializer
+    // even for evaluations without classifiers. Build the saved JSON directly
+    // because JSON.stringify itself can overflow at this depth on Windows.
+    const depth = 2500;
+    const nested = `${'{"nested":'.repeat(depth)}{"leaf":"value"}${'}'.repeat(depth)}`;
+    const metadata = JSON.parse(`{"custom":${nested}}`) as Record<string, unknown>;
     const summary = calculateGraderCalibration([
       {
         gradingResult: {
