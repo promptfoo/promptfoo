@@ -115,6 +115,16 @@ function normalizePerplexityCitations(citations: unknown[]): unknown[] {
   );
 }
 
+function withPerplexityIntegrationHeader(
+  headers?: Record<string, string>,
+): Record<string, string> {
+  const existing = headers || {};
+  const hasIntegrationHeader = Object.keys(existing).some(
+    (k) => k.toLowerCase() === 'x-pplx-integration',
+  );
+  return hasIntegrationHeader ? existing : { 'X-Pplx-Integration': 'promptfoo', ...existing };
+}
+
 /**
  * Perplexity API provider
  *
@@ -134,19 +144,12 @@ export class PerplexityProvider extends OpenAiChatCompletionProvider {
     // Handle the case when config is nested inside config
     const actualConfig = providerOptions.config?.config || providerOptions.config || {};
 
-    const existingHeaders = actualConfig.headers || {};
-    const hasIntegrationHeader = Object.keys(existingHeaders).some(
-      (k) => k.toLowerCase() === 'x-pplx-integration',
-    );
-
     // Create provider options with the correct config structure
     const normalizedOptions = {
       ...providerOptions,
       config: {
         ...actualConfig,
-        headers: hasIntegrationHeader
-          ? existingHeaders
-          : { 'X-Pplx-Integration': 'promptfoo', ...existingHeaders },
+        headers: withPerplexityIntegrationHeader(actualConfig.headers),
         apiBaseUrl: 'https://api.perplexity.ai',
         apiKeyEnvar: 'PERPLEXITY_API_KEY',
       },
@@ -168,6 +171,9 @@ export class PerplexityProvider extends OpenAiChatCompletionProvider {
   ) {
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
     const resolvedConfig = result.config as Record<string, any>;
+    resolvedConfig.headers = withPerplexityIntegrationHeader(
+      resolvedConfig.headers as Record<string, string> | undefined,
+    );
     const resolvedPassthrough = resolvedConfig.passthrough as Record<string, any> | undefined;
     const promptConfig = context?.prompt?.config as Record<string, any> | undefined;
     const promptPassthrough = promptConfig?.passthrough as Record<string, any> | undefined;

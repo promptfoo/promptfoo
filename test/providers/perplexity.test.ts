@@ -264,5 +264,33 @@ describe('Perplexity response cost', () => {
     expect(overrideProvider.config.headers).toEqual({
       'x-pplx-integration': 'custom-app',
     });
+
+    send.mockResolvedValueOnce(Response.json({ choices, usage: counts }));
+    await withCacheEnabled(false, () =>
+      defaultProvider.callApi('prompt', {
+        prompt: { raw: 'prompt', label: 'p', config: { headers: { 'X-Trace': 'abc' } } },
+        vars: {},
+      }),
+    );
+    const [, firstInit] = send.mock.calls.at(-1) as [string, { headers: Record<string, string> }];
+    expect(firstInit.headers).toMatchObject({
+      'X-Pplx-Integration': 'promptfoo',
+      'X-Trace': 'abc',
+    });
+
+    send.mockResolvedValueOnce(Response.json({ choices, usage: counts }));
+    await withCacheEnabled(false, () =>
+      defaultProvider.callApi('prompt', {
+        prompt: {
+          raw: 'prompt',
+          label: 'p',
+          config: { headers: { 'x-pplx-integration': 'custom-prompt' } },
+        },
+        vars: {},
+      }),
+    );
+    const [, secondInit] = send.mock.calls.at(-1) as [string, { headers: Record<string, string> }];
+    expect(secondInit.headers['x-pplx-integration']).toBe('custom-prompt');
+    expect(secondInit.headers['X-Pplx-Integration']).toBeUndefined();
   });
 });
