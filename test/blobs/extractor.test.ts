@@ -1,638 +1,291 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  extractAndStoreBinaryData,
-  isBlobStorageEnabled,
-  normalizeAudioMimeType,
-} from '../../src/blobs/extractor';
-import { sha256 } from '../../src/util/createHash';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { getShareAuthorizedBlob, storeBlob } from '../../src/blobs';
+import { extractAndStoreBinaryData } from '../../src/blobs/extractor';
+import { getDb } from '../../src/database';
+import { blobReferencesTable } from '../../src/database/tables';
+import { runDbMigrations } from '../../src/migrate';
+import * as http from '../../src/util/fetch/index';
+import { prepareBlobStore } from './localStore';
 
 import type { ProviderResponse } from '../../src/types/providers';
 
-// Mock the remoteUpload module
-vi.mock('../../src/blobs/remoteUpload', () => ({
-  uploadBlobRemote: vi.fn(),
-}));
+const context = { evalId: 'local', promptIdx: 1, testIdx: 0 };
+const bytes = Buffer.alloc(1024, 0xff);
+const encoded = bytes.toString('base64');
+const url = 'data:image/jpeg;base64,' + encoded;
+const clip = { data: encoded, format: ' MP3 ', transcript: 'hello' };
+const extract = (response: ProviderResponse) => extractAndStoreBinaryData(response, context);
+let provider: Awaited<ReturnType<typeof prepareBlobStore>>;
 
-// Mock the blob index module
-vi.mock('../../src/blobs/index', () => ({
-  storeBlob: vi.fn().mockResolvedValue({
-    ref: {
-      uri: 'promptfoo://blob/abc123',
-      hash: 'abc123',
-    },
-  }),
-  recordBlobReference: vi.fn().mockResolvedValue(undefined),
-}));
-
-describe('normalizeAudioMimeType', () => {
-  describe('undefined and empty inputs', () => {
-    it('should return audio/wav for undefined format', () => {
-      expect(normalizeAudioMimeType(undefined)).toBe('audio/wav');
-    });
-
-    it('should return audio/wav for empty string', () => {
-      expect(normalizeAudioMimeType('')).toBe('audio/wav');
-    });
-
-    it('should return audio/wav for whitespace-only string', () => {
-      expect(normalizeAudioMimeType('   ')).toBe('audio/wav');
-    });
-  });
-
-  describe('already valid MIME types', () => {
-    it('should pass through valid audio MIME types unchanged', () => {
-      expect(normalizeAudioMimeType('audio/wav')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('audio/mpeg')).toBe('audio/mpeg');
-      expect(normalizeAudioMimeType('audio/ogg')).toBe('audio/ogg');
-      expect(normalizeAudioMimeType('audio/flac')).toBe('audio/flac');
-      expect(normalizeAudioMimeType('audio/aac')).toBe('audio/aac');
-      expect(normalizeAudioMimeType('audio/mp4')).toBe('audio/mp4');
-      expect(normalizeAudioMimeType('audio/webm')).toBe('audio/webm');
-    });
-
-    it('should pass through vendor MIME types without periods', () => {
-      expect(normalizeAudioMimeType('audio/x-custom')).toBe('audio/x-custom');
-      expect(normalizeAudioMimeType('audio/x-wav')).toBe('audio/x-wav');
-    });
-
-    it('should reject MIME types with periods to prevent injection attacks', () => {
-      // Periods could enable attacks like "audio/wav.html" being interpreted as HTML
-      expect(normalizeAudioMimeType('audio/vnd.company.format')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('audio/wav.html')).toBe('audio/wav');
-    });
-  });
-
-  describe('short format normalization', () => {
-    it('should normalize common short formats to MIME types', () => {
-      expect(normalizeAudioMimeType('wav')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('mp3')).toBe('audio/mpeg');
-      expect(normalizeAudioMimeType('ogg')).toBe('audio/ogg');
-      expect(normalizeAudioMimeType('flac')).toBe('audio/flac');
-      expect(normalizeAudioMimeType('aac')).toBe('audio/aac');
-      expect(normalizeAudioMimeType('m4a')).toBe('audio/mp4');
-      expect(normalizeAudioMimeType('webm')).toBe('audio/webm');
-    });
-
-    it('should be case-insensitive for known formats', () => {
-      expect(normalizeAudioMimeType('WAV')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('Mp3')).toBe('audio/mpeg');
-      expect(normalizeAudioMimeType('OGG')).toBe('audio/ogg');
-      expect(normalizeAudioMimeType('FLAC')).toBe('audio/flac');
-    });
-
-    it('should handle whitespace around format', () => {
-      expect(normalizeAudioMimeType('  wav  ')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('\tmp3\n')).toBe('audio/mpeg');
-    });
-  });
-
-  describe('unknown formats', () => {
-    it('should prefix unknown alphanumeric formats with audio/', () => {
-      expect(normalizeAudioMimeType('opus')).toBe('audio/opus');
-      expect(normalizeAudioMimeType('pcm')).toBe('audio/pcm');
-      expect(normalizeAudioMimeType('raw')).toBe('audio/raw');
-    });
-
-    it('should allow dash and underscore in unknown formats', () => {
-      expect(normalizeAudioMimeType('x-custom')).toBe('audio/x-custom');
-      expect(normalizeAudioMimeType('codec_v2')).toBe('audio/codec_v2');
-      expect(normalizeAudioMimeType('x-wav-hd')).toBe('audio/x-wav-hd');
-    });
-
-    it('should reject unknown formats with periods to prevent MIME injection', () => {
-      // Periods could enable attacks like "wav.html" -> "audio/wav.html"
-      expect(normalizeAudioMimeType('vnd.company.format')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('format-1.0')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('wav.html')).toBe('audio/wav');
-    });
-  });
-
-  describe('security: invalid formats', () => {
-    it('should reject formats with path traversal attempts', () => {
-      expect(normalizeAudioMimeType('../../etc/passwd')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('../../../etc/shadow')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('path/to/file')).toBe('audio/wav');
-    });
-
-    it('should reject formats with newline injection', () => {
-      expect(normalizeAudioMimeType('audio\nwav')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('wav\r\nContent-Type: text/html')).toBe('audio/wav');
-    });
-
-    it('should reject formats with header injection characters', () => {
-      expect(normalizeAudioMimeType('audio;wav')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('audio:wav')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('audio wav')).toBe('audio/wav');
-    });
-
-    it('should reject formats with backslashes', () => {
-      expect(normalizeAudioMimeType('audio\\wav')).toBe('audio/wav');
-      expect(normalizeAudioMimeType('..\\..\\etc\\passwd')).toBe('audio/wav');
-    });
-
-    it('should reject formats with multiple path components', () => {
-      expect(normalizeAudioMimeType('audio/wav/extra')).toBe('audio/wav');
-    });
-  });
+beforeAll(async () => {
+  await runDbMigrations();
+});
+beforeEach(async () => {
+  provider = await prepareBlobStore();
+  vi.spyOn(provider, 'store');
+  vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
+  vi.stubEnv('PROMPTFOO_DISABLE_SHARING', 'false');
+  vi.stubEnv('PROMPTFOO_API_KEY', 'local-test');
+  vi.spyOn(http, 'fetchWithProxy').mockRejectedValue(new Error('unexpected upload'));
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
-describe('Audio MIME type normalization (integration)', () => {
-  // Skip tests if blob storage is disabled
-  const maybeIt = isBlobStorageEnabled() ? it : it.skip;
+function hashOf(uri: unknown) {
+  expect(uri).toMatch(/^promptfoo:\/\/blob\/[a-f0-9]+$/);
+  return String(uri).slice('promptfoo://blob/'.length);
+}
 
-  describe('extractAndStoreBinaryData with audio', () => {
-    maybeIt('should process response with top-level audio', async () => {
-      const response: ProviderResponse = {
-        output: 'test',
-        audio: {
-          data: 'SGVsbG8gV29ybGQ=',
-          format: 'wav',
-        },
-      };
+async function expectStored(
+  hash: string,
+  data: Buffer,
+  kind: string,
+  location: string,
+  mimeType: string,
+) {
+  const stored = await getShareAuthorizedBlob(hash, context.evalId);
+  expect(stored?.data).toEqual(data);
+  expect(stored?.metadata.mimeType).toBe(mimeType);
+  const refs = await (await getDb()).select().from(blobReferencesTable);
+  expect(refs).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ ...context, blobHash: hash, kind, location }),
+    ]),
+  );
+}
 
-      const result = await extractAndStoreBinaryData(response);
-      expect(result).toBeDefined();
-      expect(result?.audio).toBeDefined();
-    });
-
-    maybeIt('should process response with turns audio', async () => {
-      const response: ProviderResponse = {
-        output: 'test',
-        turns: [
-          {
-            audio: {
-              data: 'SGVsbG8gV29ybGQ=',
-              format: 'mp3',
-            },
-          },
-        ],
-      } as any;
-
-      const result = await extractAndStoreBinaryData(response);
-      expect(result).toBeDefined();
-      expect((result as any)?.turns).toBeDefined();
-    });
-
-    maybeIt('should handle response without audio', async () => {
-      const response: ProviderResponse = {
-        output: 'test',
-      };
-
-      const result = await extractAndStoreBinaryData(response);
-      expect(result).toEqual(response);
-    });
-
-    maybeIt('should handle null response', async () => {
-      const result = await extractAndStoreBinaryData(null);
-      expect(result).toBeNull();
-    });
-
-    maybeIt('should handle undefined response', async () => {
-      const result = await extractAndStoreBinaryData(undefined);
-      expect(result).toBeUndefined();
-    });
-  });
+it('stores audio aliases and safe MIME types, falling back to WAV for unsafe subtypes', async () => {
+  let index = 0;
+  async function storedType(format?: string) {
+    const data = Buffer.alloc(1024, index++).toString('base64');
+    const result = await extract({ audio: { data, format } });
+    return result?.audio?.blobRef?.mimeType;
+  }
+  for (const [input, mime] of [
+    [' M4A ', 'audio/mp4'],
+    ['ogg', 'audio/ogg'],
+    ['flac', 'audio/flac'],
+    ['aac', 'audio/aac'],
+    ['webm', 'audio/webm'],
+    ['audio/x-ogg+codec', 'audio/x-ogg+codec'],
+    ['X-Custom_2', 'audio/x-custom_2'],
+  ]) {
+    expect(await storedType(input), input).toBe(mime);
+  }
+  for (const unsafe of [
+    undefined,
+    '',
+    '  ',
+    'wav.html',
+    'audio/wav.html',
+    '../file',
+    'audio/x/y',
+    'audio\\wav',
+    'wav\r\nContent-Type: text/html',
+    'wav;html',
+  ]) {
+    expect(await storedType(unsafe), unsafe).toBe('audio/wav');
+  }
 });
 
-describe('Local blob extraction', () => {
-  let mockUploadBlobRemote: ReturnType<typeof vi.fn>;
-  let mockStoreBlob: ReturnType<typeof vi.fn>;
+it('externalizes identical concurrent images, output and nested previews once without sending their bytes', async () => {
+  const { ref } = await storeBlob(Buffer.from('existing'), 'image/png');
+  vi.mocked(provider.store).mockClear();
+  const image = { data: url, mimeType: 'image/jpeg' };
+  const input = {
+    output: url,
+    images: [image, image, { blobRef: ref, mimeType: 'image/png' }],
+    metadata: { files: [{ preview: url }, 'text'] },
+  };
+  const result = await extract(input);
+  const blob = result!.images![0].blobRef!;
+  expect(blob.uri).toBe(`promptfoo://blob/${blob.hash}`);
+  expect(result).toMatchObject({
+    output: blob.uri,
+    images: [{ blobRef: blob }, { blobRef: blob }, { blobRef: ref }],
+    metadata: { files: [{ preview: blob.uri }, 'text'] },
+  });
+  expect(result!.images!.slice(0, 2).map((i) => i.data)).toEqual([undefined, undefined]);
+  expect(input.images[0]).toEqual({ data: url, mimeType: 'image/jpeg' });
+  expect(provider.store).toHaveBeenCalledOnce();
+  await expectStored(blob.hash, bytes, 'image', 'response.images[0].data', 'image/jpeg');
+  expect(http.fetchWithProxy).not.toHaveBeenCalled();
+});
 
-  beforeEach(async () => {
-    vi.resetAllMocks();
-
-    // Get the mocked functions
-    const remoteUploadModule = await import('../../src/blobs/remoteUpload');
-    mockUploadBlobRemote = vi.mocked(remoteUploadModule.uploadBlobRemote);
-
-    const blobIndexModule = await import('../../src/blobs/index');
-    mockStoreBlob = vi.mocked(blobIndexModule.storeBlob);
-
-    // Default mock implementations
-    mockStoreBlob.mockResolvedValue({
-      ref: {
-        uri: 'promptfoo://blob/abc123def456',
-        hash: 'abc123def456',
-      },
+it.each(['response.audio.data', 'response.turns[0].audio.data', 'response.metadata.audio.data'])(
+  'stores realtime audio from %s and reuses the same bytes for its mirrors',
+  async (location) => {
+    const top = location === 'response.audio.data';
+    const turns = location !== 'response.metadata.audio.data';
+    const input = {
+      ...(top && { audio: clip }),
+      ...(turns && { turns: [{ audio: clip }] }),
+      metadata: { audio: clip, preview: 'data:audio/mpeg;base64,' + encoded },
+    };
+    const result = await extract(input);
+    const blob = result!.metadata!.audio.blobRef;
+    const stored = { format: clip.format, transcript: 'hello', blobRef: blob, data: undefined };
+    expect(result).toEqual({
+      ...(top && { audio: stored }),
+      ...(turns && { turns: [{ audio: stored }] }),
+      metadata: { audio: stored, preview: blob.uri },
     });
-  });
+    expect(provider.store).toHaveBeenCalledOnce();
+    await expectStored(blob.hash, bytes, 'audio', location, 'audio/mpeg');
+  },
+);
 
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  const base64 = Buffer.alloc(2000).toString('base64');
-  const image = { b64_json: base64 };
-  const uri = 'promptfoo://blob/abc123def456';
-  it.each([
-    ['a data URL', `data:image/png;base64,${base64}`, undefined],
-    ['one JSON image', JSON.stringify({ data: [null, image] }), [uri]],
-    ['two JSON images', JSON.stringify({ data: [image, image] }), [uri, uri]],
-  ] as const)('stores %s locally without eagerly uploading it', async (_label, output, uris) => {
-    const result = await extractAndStoreBinaryData({ output });
-    expect(result?.output).toBe(uris && uris.length > 1 ? JSON.stringify(uris) : uri);
-    expect(result?.metadata?.blobUris).toEqual(uris);
-    expect(mockStoreBlob).toHaveBeenCalledTimes(1);
-    expect(mockUploadBlobRemote).not.toHaveBeenCalled();
-  });
-
-  it('should externalize image data URIs to blobRefs', async () => {
-    const largeBase64 = Buffer.alloc(2000).toString('base64');
-    const response: ProviderResponse = {
-      output: 'text output',
-      images: [{ data: `data:image/png;base64,${largeBase64}`, mimeType: 'image/png' }],
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-    expect(result?.images?.[0].data).toBeUndefined();
-    expect(result?.images?.[0].blobRef).toBeDefined();
-    expect(result?.images?.[0].blobRef?.uri).toContain('promptfoo://blob/');
-  });
-
-  it.each([
-    { field: 'output', mimeType: 'image/png', kind: 'image' },
-    { field: 'output', mimeType: 'audio/wav', kind: 'audio' },
-    { field: 'metadata', mimeType: 'image/png', kind: 'image' },
-    { field: 'metadata', mimeType: 'audio/wav', kind: 'audio' },
-  ])('decodes a $mimeType data URL in $field once', async ({ field, mimeType, kind }) => {
-    const bytes = Buffer.alloc(2000, 5);
-    const base64 = bytes.toString('base64');
-    const dataUrl = `data:${mimeType};base64,${base64}`;
-    const response: ProviderResponse =
-      field === 'output' ? { output: dataUrl } : { metadata: { preview: dataUrl } };
-    const decode = vi.spyOn(Buffer, 'from');
-
-    try {
-      const result = await extractAndStoreBinaryData(response);
-
-      expect(decode.mock.calls.filter(([value]) => value === base64)).toHaveLength(1);
-      expect(mockStoreBlob).toHaveBeenCalledExactlyOnceWith(bytes, mimeType, {
-        location: field === 'output' ? 'response.output' : 'response.metadata.preview',
-        kind,
-      });
-      expect(field === 'output' ? result?.output : result?.metadata?.preview).toBe(
-        'promptfoo://blob/abc123def456',
-      );
-    } finally {
-      decode.mockRestore();
-    }
-  });
-
-  it('should reuse the same image blob when output and images contain identical data URIs', async () => {
-    const largeBase64 = Buffer.alloc(2000).toString('base64');
-    const dataUri = `data:image/png;base64,${largeBase64}`;
-    const response: ProviderResponse = {
-      output: dataUri,
-      images: [{ data: dataUri, mimeType: 'image/png' }],
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-
-    expect(result?.output).toBe(result?.images?.[0].blobRef?.uri);
-    expect(result?.images?.[0].data).toBeUndefined();
-    expect(mockStoreBlob).toHaveBeenCalledTimes(1);
-    expect(mockStoreBlob).toHaveBeenCalledWith(
-      expect.any(Buffer),
-      'image/png',
-      expect.objectContaining({
-        location: 'response.images[0].data',
-        kind: 'image',
-      }),
-    );
-  });
-
-  it('should reuse the same image blob for concurrent identical images[] siblings', async () => {
-    const largeBase64 = Buffer.alloc(2000).toString('base64');
-    const dataUri = `data:image/png;base64,${largeBase64}`;
-    const response: ProviderResponse = {
-      output: 'text output',
-      images: [
-        { data: dataUri, mimeType: 'image/png' },
-        { data: dataUri, mimeType: 'image/png' },
-      ],
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-
-    expect(result?.images?.[0].data).toBeUndefined();
-    expect(result?.images?.[1].data).toBeUndefined();
-    expect(result?.images?.[0].blobRef).toEqual(result?.images?.[1].blobRef);
-    expect(mockStoreBlob).toHaveBeenCalledTimes(1);
-  });
-
-  it('should pass through images without data URIs unchanged', async () => {
-    const response: ProviderResponse = {
-      output: 'text output',
-      images: [
-        {
-          blobRef: {
-            uri: 'promptfoo://blob/existing',
-            hash: 'existing',
-            mimeType: 'image/png',
-            sizeBytes: 100,
-            provider: 'local',
-          },
-        },
-      ],
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-    expect(result).toEqual(response);
-  });
-
-  it('retries a failed JSON image store when metadata contains the same bytes', async () => {
-    const bytes = Buffer.alloc(2000, 7);
-    const base64 = bytes.toString('base64');
-    const response: ProviderResponse = {
-      output: JSON.stringify({ data: [{ b64_json: base64 }] }),
-      metadata: { preview: `data:image/png;base64,${base64}` },
-    };
-    mockStoreBlob.mockRejectedValueOnce(new Error('temporary write failure'));
-
-    const result = await extractAndStoreBinaryData(response);
-
-    expect(result?.output).toBe(response.output);
-    expect(result?.metadata?.preview).toBe('promptfoo://blob/abc123def456');
-    expect(mockStoreBlob).toHaveBeenCalledTimes(2);
-    expect(mockStoreBlob).toHaveBeenNthCalledWith(2, bytes, 'image/png', {
-      location: 'response.metadata.preview',
+it('records each copied reference under the right result without granting share access', async () => {
+  const hashes = [];
+  const uris = [];
+  for (const text of ['first', 'second']) {
+    const { ref } = await storeBlob(Buffer.from(text), 'image/png', {
+      evalId: 'other',
       kind: 'image',
     });
-    expect(response.metadata?.preview).toContain('data:image/png;base64,');
+    hashes.push(ref.hash);
+    uris.push(ref.uri);
+  }
+  const input = { output: 'first ' + uris[0] + ' repeated ' + uris[0] + ' second ' + uris[1] };
+  expect(await extract(input)).toEqual(input);
+  const refs = await (await getDb()).select().from(blobReferencesTable);
+  const local = refs.filter((ref) => ref.evalId === 'local');
+  expect(local.map((ref) => ref.blobHash).sort()).toEqual(hashes.sort());
+  for (const ref of local) {
+    expect(ref).toMatchObject({ ...context, kind: null, location: 'response.output' });
+    expect(await getShareAuthorizedBlob(ref.blobHash, 'local')).toBeNull();
+  }
+});
+
+it('leaves absent, small and explicitly inline content in place', async () => {
+  expect(await extractAndStoreBinaryData(undefined)).toBeUndefined();
+  expect(await extractAndStoreBinaryData(null)).toBeNull();
+  const shortClip = { data: 'YQ==', format: 'wav' };
+  const brief = { audio: shortClip, turns: [{ audio: shortClip }] };
+  expect(await extractAndStoreBinaryData(brief)).toEqual(brief);
+  const small = { output: 'data:image/png;base64,' + bytes.subarray(1).toString('base64') };
+  expect(await extract(small)).toEqual(small);
+  vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'yes');
+  const raw = { audio: clip, output: url, metadata: { preview: url } };
+  expect(await extract(raw)).toEqual(raw);
+  expect(provider.store).not.toHaveBeenCalled();
+});
+
+it('adds a single retrievable small SVG preview without replacing the text or prior previews', async () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" label="one'two" detail="one > two /> three" tabs="one\ttwo" empty=""><rect width="4"/></svg>`;
+  const result = await extract({ output: svg, metadata: { blobUris: ['prior'] } });
+  const uri = result!.metadata!.blobUris[1];
+  expect(result).toMatchObject({ output: svg, metadata: { blobUris: ['prior', uri] } });
+  await expectStored(hashOf(uri), Buffer.from(svg), 'image', 'response.output', 'image/svg+xml');
+  expect(await extract(result!)).toEqual(result);
+  expect(http.fetchWithProxy).not.toHaveBeenCalled();
+  for (const output of [
+    svg + svg,
+    '<svg label="unfinished><circle/></svg>',
+    '<svg = "value"><circle/></svg>',
+  ]) {
+    expect(await extract({ output })).toEqual({ output });
+  }
+  expect(provider.store).toHaveBeenCalledOnce();
+  expect(await extract({ output: svg })).toMatchObject({
+    output: svg,
+    metadata: { blobUris: [uri] },
   });
+});
 
-  it('keeps audio and image references distinct for identical bytes', async () => {
-    const bytes = Buffer.alloc(2000, 9);
-    const base64 = bytes.toString('base64');
-    const context = { evalId: 'media-kinds', testIdx: 2, promptIdx: 3 };
-    const response: ProviderResponse = {
-      audio: { data: base64, format: 'wav' },
-      images: [{ data: `data:image/jpeg;base64,${base64}`, mimeType: 'image/png' }],
-    };
+it('externalizes each image in a JSON response in order', async () => {
+  const second = Buffer.alloc(1024, 13);
+  const values = [encoded, second.toString('base64'), encoded];
+  const response = await extract({
+    output: JSON.stringify({ data: values.map((b64_json) => ({ b64_json })) }),
+    format: 'json',
+  });
+  const uris = JSON.parse(String(response?.output));
+  expect(uris).toHaveLength(3);
+  expect(uris[2]).toBe(uris[0]);
+  expect(response?.metadata).toMatchObject({ blobUris: uris, originalFormat: 'json' });
+  for (const [idx, data] of [bytes, second].entries()) {
+    await expectStored(
+      hashOf(uris[idx]),
+      data,
+      'image',
+      'response.output.data[].b64_json',
+      'image/png',
+    );
+  }
+  const single = await extract({ output: JSON.stringify({ data: [null, { b64_json: encoded }] }) });
+  expect(single?.output).toBe(uris[0]);
+  expect(single?.metadata?.blobUris).toEqual([uris[0]]);
+  expect(http.fetchWithProxy).not.toHaveBeenCalled();
+});
 
-    await extractAndStoreBinaryData(response, context);
-
-    expect(mockStoreBlob).toHaveBeenCalledTimes(2);
-    expect(mockStoreBlob).toHaveBeenNthCalledWith(1, bytes, 'audio/wav', {
-      ...context,
-      location: 'response.audio.data',
-      kind: 'audio',
+it.each([
+  ['image/png', 'image'],
+  ['audio/wav', 'audio'],
+])(
+  'decodes each %s output and metadata value once and links the resulting bytes',
+  async (mime, kind) => {
+    const output = Buffer.alloc(2000, 5);
+    const preview = Buffer.alloc(2000, 7);
+    const dataUrl = (data: Buffer) => 'data:' + mime + ';base64,' + data.toString('base64');
+    const decode = vi.spyOn(Buffer, 'from');
+    const result = await extract({
+      output: dataUrl(output),
+      metadata: { preview: dataUrl(preview) },
     });
-    expect(mockStoreBlob).toHaveBeenNthCalledWith(2, bytes, 'image/jpeg', {
+    for (const data of [output, preview]) {
+      const value = data.toString('base64');
+      expect(decode.mock.calls.filter(([source]) => source === value)).toHaveLength(1);
+    }
+    decode.mockRestore();
+    await expectStored(hashOf(result?.output), output, kind, 'response.output', mime);
+    await expectStored(
+      hashOf(result?.metadata?.preview),
+      preview,
+      kind,
+      'response.metadata.preview',
+      mime,
+    );
+  },
+);
+
+it('links the metadata preview after the same bytes fail to store as a JSON image', async () => {
+  const preview = 'data:image/png;base64,' + encoded;
+  const response = {
+    output: JSON.stringify({ data: [{ b64_json: encoded }] }),
+    metadata: { preview },
+  };
+  vi.mocked(provider.store).mockRejectedValueOnce(new Error('temporary write failure'));
+  const result = await extract(response);
+  expect(result?.output).toBe(response.output);
+  expect(response.metadata.preview).toBe(preview);
+  await expectStored(
+    hashOf(result?.metadata?.preview),
+    bytes,
+    'image',
+    'response.metadata.preview',
+    'image/png',
+  );
+});
+
+it('records both audio and image references when their bytes are identical', async () => {
+  const result = await extract({
+    audio: { data: encoded, format: 'wav' },
+    images: [{ data: url, mimeType: 'image/png' }],
+  });
+  const blob = result!.audio!.blobRef!;
+  expect(result!.images![0].blobRef!.hash).toBe(blob.hash);
+  expect(provider.store).toHaveBeenCalledWith(bytes, 'image/jpeg');
+  await expectStored(blob.hash, bytes, 'audio', 'response.audio.data', 'audio/wav');
+  const refs = await (await getDb()).select().from(blobReferencesTable);
+  expect(refs).toContainEqual(
+    expect.objectContaining({
       ...context,
+      blobHash: blob.hash,
       location: 'response.images[0].data',
       kind: 'image',
-    });
-  });
-
-  it('should handle mixed images: externalize data URIs but keep existing blobRefs', async () => {
-    const largeBase64 = Buffer.alloc(2000).toString('base64');
-    const response: ProviderResponse = {
-      output: 'text output',
-      images: [
-        { data: `data:image/png;base64,${largeBase64}`, mimeType: 'image/png' },
-        {
-          blobRef: {
-            uri: 'promptfoo://blob/existing',
-            hash: 'existing',
-            mimeType: 'image/jpeg',
-            sizeBytes: 100,
-            provider: 'local',
-          },
-        },
-      ],
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-    // First image externalized
-    expect(result?.images?.[0].data).toBeUndefined();
-    expect(result?.images?.[0].blobRef).toBeDefined();
-    // Second image kept as-is
-    expect(result?.images?.[1].blobRef?.hash).toBe('existing');
-  });
-
-  it('should record blob references embedded in output text', async () => {
-    const blobIndexModule = await import('../../src/blobs/index');
-    const mockRecordBlobReference = vi.mocked(blobIndexModule.recordBlobReference);
-    const firstHash = 'a'.repeat(64);
-    const secondHash = 'b'.repeat(64);
-    const response: ProviderResponse = {
-      output:
-        `First promptfoo://blob/${firstHash} repeated promptfoo://blob/${firstHash} ` +
-        `second promptfoo://blob/${secondHash}`,
-    };
-
-    await extractAndStoreBinaryData(response, {
-      evalId: 'eval-mixed-output',
-      testIdx: 1,
-      promptIdx: 2,
-    });
-
-    expect(mockRecordBlobReference).toHaveBeenCalledTimes(2);
-    expect(mockRecordBlobReference).toHaveBeenCalledWith(
-      firstHash,
-      expect.objectContaining({
-        evalId: 'eval-mixed-output',
-        testIdx: 1,
-        promptIdx: 2,
-        location: 'response.output',
-      }),
-    );
-    expect(mockRecordBlobReference).toHaveBeenCalledWith(
-      secondHash,
-      expect.objectContaining({
-        evalId: 'eval-mixed-output',
-        testIdx: 1,
-        promptIdx: 2,
-        location: 'response.output',
-      }),
-    );
-  });
-
-  it('should reuse the top-level audio blob for mirrored realtime metadata audio data', async () => {
-    const largeBase64 = Buffer.alloc(2000).toString('base64');
-    const response: ProviderResponse = {
-      output: 'test',
-      audio: {
-        data: largeBase64,
-        format: 'wav',
-        transcript: 'hello',
-      },
-      metadata: {
-        audio: {
-          data: largeBase64,
-          format: 'wav',
-          transcript: 'hello',
-        },
-      },
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-
-    expect(result?.audio?.data).toBeUndefined();
-    expect(result?.audio?.blobRef).toBeDefined();
-    expect(result?.metadata?.audio?.data).toBeUndefined();
-    expect(result?.metadata?.audio?.blobRef).toEqual(result?.audio?.blobRef);
-    expect(mockStoreBlob).toHaveBeenCalledTimes(1);
-    expect(mockStoreBlob).toHaveBeenCalledWith(
-      expect.any(Buffer),
-      'audio/wav',
-      expect.objectContaining({
-        location: 'response.audio.data',
-        kind: 'audio',
-      }),
-    );
-  });
-
-  it('should externalize metadata-only audio data', async () => {
-    const largeBase64 = Buffer.alloc(2000).toString('base64');
-    const response: ProviderResponse = {
-      output: 'test',
-      metadata: {
-        audio: {
-          data: largeBase64,
-          format: 'wav',
-        },
-      },
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-
-    expect(result?.metadata?.audio?.data).toBeUndefined();
-    expect(result?.metadata?.audio?.blobRef).toBeDefined();
-    expect(mockStoreBlob).toHaveBeenCalledTimes(1);
-    expect(mockStoreBlob).toHaveBeenCalledWith(
-      expect.any(Buffer),
-      'audio/wav',
-      expect.objectContaining({
-        location: 'response.metadata.audio.data',
-        kind: 'audio',
-      }),
-    );
-  });
-
-  it('should reuse the same audio blob across turns[].audio and metadata.audio', async () => {
-    // Realtime providers can mirror an audio chunk into both turns[N].audio
-    // and metadata.audio. Without a shared cache, the metadata path stored a
-    // separate blob.
-
-    const largeBase64 = Buffer.alloc(2000).toString('base64');
-    const response = {
-      output: 'test',
-      turns: [
-        {
-          role: 'assistant',
-          audio: { data: largeBase64, format: 'wav', transcript: 'hi' },
-        },
-      ],
-      metadata: {
-        audio: { data: largeBase64, format: 'wav', transcript: 'hi' },
-      },
-    } as unknown as ProviderResponse;
-
-    const result = await extractAndStoreBinaryData(response);
-
-    const turnsBlob = (result as any)?.turns?.[0]?.audio?.blobRef;
-    expect(turnsBlob).toBeDefined();
-    expect(result?.metadata?.audio?.blobRef).toEqual(turnsBlob);
-    expect(mockStoreBlob).toHaveBeenCalledTimes(1);
-    expect(mockStoreBlob).toHaveBeenCalledWith(
-      expect.any(Buffer),
-      'audio/wav',
-      expect.objectContaining({
-        location: 'response.turns[0].audio.data',
-        kind: 'audio',
-      }),
-    );
-  });
-
-  it('should reuse the same image blob across images[] and a metadata data-URL of the same bytes', async () => {
-    // E.g. a provider that mirrors a generated image into both `images[]` and
-    // a metadata field. The shared per-response cache canonicalizes on the
-    // parsed bytes so both paths land on one blob.
-    const largeBase64 = Buffer.alloc(2000).toString('base64');
-    const dataUri = `data:image/png;base64,${largeBase64}`;
-    const response: ProviderResponse = {
-      output: 'text',
-      images: [{ data: dataUri, mimeType: 'image/png' }],
-      metadata: {
-        previewImage: dataUri,
-      },
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-
-    expect(result?.images?.[0].blobRef?.uri).toBeDefined();
-    expect(result?.metadata?.previewImage).toBe(result?.images?.[0].blobRef?.uri);
-    expect(mockStoreBlob).toHaveBeenCalledTimes(1);
-    expect(mockStoreBlob).toHaveBeenCalledWith(
-      expect.any(Buffer),
-      'image/png',
-      expect.objectContaining({
-        location: 'response.images[0].data',
-        kind: 'image',
-      }),
-    );
-  });
-
-  it('should reuse the same image blob when output is a data URL and metadata holds raw base64', async () => {
-    // Different encodings of identical bytes (data: URL vs. raw base64) must
-    // hit the same cache slot — canonicalization happens on the parsed buffer.
-    const largeBase64 = Buffer.alloc(2000).toString('base64');
-    const dataUri = `data:image/png;base64,${largeBase64}`;
-    const response: ProviderResponse = {
-      output: dataUri,
-      images: [{ data: `data:image/png;base64,${largeBase64}`, mimeType: 'image/png' }],
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-
-    expect(result?.output).toBe(result?.images?.[0].blobRef?.uri);
-    expect(mockStoreBlob).toHaveBeenCalledTimes(1);
-  });
-
-  it('should store small raw SVG outputs for the media library without replacing text output', async () => {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>';
-    const response: ProviderResponse = { output: svg };
-
-    const result = await extractAndStoreBinaryData(response);
-
-    expect(result?.output).toBe(svg);
-    expect(result?.metadata?.blobUris).toEqual(['promptfoo://blob/abc123def456']);
-    expect(mockStoreBlob).toHaveBeenCalledTimes(1);
-    expect(mockStoreBlob).toHaveBeenCalledWith(
-      Buffer.from(svg),
-      'image/svg+xml',
-      expect.objectContaining({
-        location: 'response.output',
-        kind: 'image',
-      }),
-    );
-  });
-
-  it('should not store the same raw SVG preview twice when metadata already references it', async () => {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>';
-    const response: ProviderResponse = {
-      output: svg,
-      metadata: {
-        blobUris: [`promptfoo://blob/${sha256(Buffer.from(svg))}`],
-      },
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-
-    expect(result).toBe(response);
-    expect(mockStoreBlob).not.toHaveBeenCalled();
-  });
-
-  it('should not store multiple root SVG documents as one media blob', async () => {
-    const response: ProviderResponse = {
-      output: '<svg><circle/></svg>\n\n<svg><rect/></svg>',
-    };
-
-    const result = await extractAndStoreBinaryData(response);
-
-    expect(result).toBe(response);
-    expect(mockStoreBlob).not.toHaveBeenCalled();
-  });
+    }),
+  );
 });
