@@ -23,7 +23,7 @@ const capture = vi.hoisted(() => {
   return vi.fn();
 });
 
-vi.mock('posthog-js', () => ({
+vi.mock('./components/telemetryClient', () => ({
   default: {
     init: (_key: string, config: { loaded: () => void }) => config.loaded(),
     identify: vi.fn(),

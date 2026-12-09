@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 
 import { useUserStore } from '@app/stores/userStore';
-import posthog from 'posthog-js';
 import { PostHogContext, type PostHogContextType } from './PostHogContext';
 
 // PostHog configuration - using the same key system as the backend
@@ -14,7 +13,7 @@ interface PostHogProviderProps {
 }
 
 export const PostHogProvider = ({ children }: PostHogProviderProps) => {
-  const [isInitialized, setIsInitialized] = useState(false);
+  const [posthog, setPostHog] = useState<PostHogContextType['posthog']>(null);
   const { email, userId, fetchEmail, fetchUserId, telemetryEnabled } = useUserStore();
 
   // Fetch user email and ID when component mounts
@@ -25,22 +24,33 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
 
   // Identify user when PostHog is initialized and user data changes
   useEffect(() => {
-    if (!isInitialized || !posthog || !userId) {
+    if (!posthog || !userId) {
       return;
     }
 
     posthog.identify(userId, {
       email: email || undefined,
     });
-  }, [isInitialized, email, userId]);
+  }, [posthog, email, userId]);
 
   useEffect(() => {
-    if (POSTHOG_KEY && telemetryEnabled && DISABLE_TELEMETRY !== 'true') {
-      try {
-        posthog.init(POSTHOG_KEY, {
+    if (!POSTHOG_KEY || !telemetryEnabled || DISABLE_TELEMETRY === 'true') {
+      return;
+    }
+
+    let cancelled = false;
+    import('./telemetryClient')
+      .then(({ default: client }) => {
+        if (cancelled) {
+          return;
+        }
+        client.init(POSTHOG_KEY, {
           api_host: POSTHOG_HOST,
-          loaded: (_posthogInstance) => {
-            setIsInitialized(true);
+          disable_external_dependency_loading: true,
+          loaded: () => {
+            if (!cancelled) {
+              setPostHog(client);
+            }
           },
           capture_pageview: false,
           autocapture: {
@@ -60,18 +70,16 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
           opt_out_capturing_by_default: import.meta.env.DEV,
           advanced_disable_decide: false,
         });
-      } catch (error) {
-        console.error('Failed to initialize PostHog:', error);
-      }
-    }
+      })
+      .catch((error) => console.error('Failed to initialize PostHog:', error));
+    return () => {
+      cancelled = true;
+    };
   }, [telemetryEnabled]);
 
   const value: PostHogContextType = useMemo(
-    () => ({
-      posthog: isInitialized ? posthog : null,
-      isInitialized,
-    }),
-    [isInitialized],
+    () => ({ posthog, isInitialized: posthog !== null }),
+    [posthog],
   );
 
   if (DISABLE_TELEMETRY === 'true') {

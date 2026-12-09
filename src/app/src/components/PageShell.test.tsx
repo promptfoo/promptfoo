@@ -7,7 +7,7 @@ import { BrowserRouter, Route, Routes } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({ init: vi.fn(), identify: vi.fn(), capture: vi.fn() }));
-vi.mock('posthog-js', () => ({ default: sdk }));
+vi.mock('./telemetryClient', () => ({ default: sdk }));
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -69,6 +69,7 @@ it.each(['build', 'server'])(
 
 it('masks plain evaluation output in session recordings', async () => {
   await visitMissingPage(false);
+  await waitFor(() => expect(sdk.init).toHaveBeenCalled());
   renderWithProviders(<TruncatedText text="Blue jay" maxLength={100} />);
   const output = screen.getByText('Blue jay');
   const { maskTextFn } = sdk.init.mock.calls[0][1].session_recording;
@@ -77,13 +78,18 @@ it('masks plain evaluation output in session recordings', async () => {
 
 it('reports one pageview per visit when the SDK is ready and routes missing pages to the eval list', async () => {
   await visitMissingPage(false);
+  await waitFor(() => expect(sdk.init).toHaveBeenCalled());
   expect(screen.getByRole('button', { name: 'View Results' })).toBeVisible();
   expect(await screen.findByText('Update available: v2')).toBeVisible();
   expect(screen.getByRole('heading', { name: '404' })).toBeVisible();
   expect(screen.getByText(/doesn't exist or has been moved/)).toBeVisible();
   expect(sdk.init).toHaveBeenCalledExactlyOnceWith(
     'test-key',
-    expect.objectContaining({ api_host: 'https://metrics.example', capture_pageview: false }),
+    expect.objectContaining({
+      api_host: 'https://metrics.example',
+      capture_pageview: false,
+      disable_external_dependency_loading: true,
+    }),
   );
   expect(sdk.capture).not.toHaveBeenCalled();
   expect(sdk.identify).not.toHaveBeenCalled();
