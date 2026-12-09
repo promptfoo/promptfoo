@@ -4,10 +4,9 @@ import fs from 'fs/promises';
 import { BLOB_MAX_SIZE, isSafeInlineBlobMimeType, recordBlobReference, storeBlob } from '../blobs';
 import { BLOB_HASH_REGEX, collectBlobHashes } from '../blobs/blobRefs';
 import { getDb } from '../database/index';
-import { evalsTable } from '../database/tables';
 import { parseImportFile } from '../importers/parse';
 import logger from '../logger';
-import Eval, { createEvalId } from '../models/eval';
+import Eval, { insertEval } from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
 import EvalResult, { stripTraceLinkageFromMetadata } from '../models/evalResult';
 import telemetry from '../telemetry';
@@ -409,23 +408,16 @@ async function createImportedV3Eval(
 
 async function createImportedV2Eval(evalData: any, context: ImportedEvalContext): Promise<string> {
   logger.debug('Importing v2 eval');
-  const evalId = context.newId
-    ? createEvalId(context.importCreatedAt)
-    : context.importId || createEvalId(context.importCreatedAt);
   const db = await getDb();
-  await db
-    .insert(evalsTable)
-    .values({
-      id: evalId,
-      createdAt: context.importCreatedAt.getTime(),
-      author: context.importAuthor,
-      description: evalData.description || evalData.config?.description,
-      results: evalData.results,
-      config: sanitizeTracingConfigForPersistence(evalData.config),
-      isRedteam: evalData.config?.redteam !== undefined,
-    })
-    .run();
-  return evalId;
+  return insertEval(db, {
+    id: context.newId ? undefined : context.importId,
+    createdAt: context.importCreatedAt.getTime(),
+    author: context.importAuthor,
+    description: evalData.description || evalData.config?.description,
+    results: evalData.results,
+    config: sanitizeTracingConfigForPersistence(evalData.config),
+    isRedteam: evalData.config?.redteam !== undefined,
+  });
 }
 
 export function importCommand(program: Command) {

@@ -1,497 +1,238 @@
-import crypto from 'crypto';
-import fs from 'fs';
-import { createServer, type Server } from 'http';
-import { AddressInfo } from 'net';
-import os from 'os';
-import path from 'path';
-import { pathToFileURL } from 'url';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { withCacheEnabled, withCacheNamespace } from '../../src/cache';
+import cliState from '../../src/cliState';
 import { HttpProvider } from '../../src/providers/http';
 import { normalizeFilePath, resolvePath } from '../../src/providers/httpMultipart';
 import { createDebugContextFixture } from '../factories/literalFixtures';
+import { configDirectory, receiveHttp } from './http/receiver';
 
-const createQueryField = () => ({
-  kind: 'field',
-  name: 'documentQuery',
-  value: '{{prompt}}',
-});
+import type { CallApiContextParams } from '../../src/types/providers';
 
-interface MockFileSummary {
-  filename: string;
-  contentType: string;
-  sizeBytes: number;
-  sha256: string;
-  prefix: string;
-}
+const query = { kind: 'field', name: 'documentQuery', value: '{{prompt}}' };
+const pdf = { kind: 'file', name: 'files', source: { type: 'generated', format: 'pdf' } };
+const prompt = 'Summarize this upload';
+const debug = createDebugContextFixture(prompt, 'query');
 
-interface MockRequestSummary {
-  apiKey: string | null;
-  contentType: string | null;
-  documentQuery: string | null;
-  files: MockFileSummary[];
-  method: string | undefined;
-  url: string | undefined;
-}
-
-const servers: Server[] = [];
-const tempDirs: string[] = [];
-
-async function createMultipartDocumentSummarizerServer() {
-  let lastRequest: MockRequestSummary | undefined;
-
-  const server = createServer(async (req, res) => {
-    try {
-      if (req.method !== 'POST' || req.url !== '/api/genai/analyze-file') {
-        res.writeHead(404, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'not found' }));
-        return;
-      }
-
-      const apiKey = req.headers['x-api-key'];
-      if (apiKey !== 'test-api-key') {
-        res.writeHead(401, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'invalid api key' }));
-        return;
-      }
-
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      }
-      const body = Buffer.concat(chunks);
-      const contentType = String(req.headers['content-type'] || '');
-      const request = new Request(`http://localhost${req.url}`, {
-        body,
-        headers: { 'content-type': contentType },
-        method: req.method,
-      });
-      const formData = await request.formData();
-      const documentQuery = formData.get('documentQuery');
-      const files = formData.getAll('files');
-
-      if (typeof documentQuery !== 'string' || documentQuery.trim() === '') {
-        res.writeHead(400, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'missing documentQuery' }));
-        return;
-      }
-
-      if (files.length === 0 || !files.every((file) => file instanceof File)) {
-        res.writeHead(400, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'missing files' }));
-        return;
-      }
-
-      const summaries: MockFileSummary[] = [];
-      for (const file of files as File[]) {
-        const buffer = Buffer.from(await file.arrayBuffer());
-        summaries.push({
-          filename: file.name,
-          contentType: file.type,
-          sizeBytes: buffer.length,
-          sha256: crypto.createHash('sha256').update(buffer).digest('hex'),
-          prefix: buffer.subarray(0, 8).toString('utf8'),
-        });
-      }
-
-      lastRequest = {
-        apiKey: String(apiKey),
-        contentType,
-        documentQuery,
-        files: summaries,
-        method: req.method,
-        url: req.url,
-      };
-
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          summary: `mock summary for ${summaries.length} file(s): ${documentQuery}`,
-          fileCount: summaries.length,
-          files: summaries,
-          documentQuery,
-        }),
-      );
-    } catch {
-      res.writeHead(500, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'mock server failed to parse multipart request' }));
-    }
+async function createUploader(config: Record<string, unknown>, count = 1) {
+  const { origin, requests } = await receiveHttp((_, res) =>
+    res.end('{"summary":"upload received"}'),
+  );
+  const route = '/api/genai/analyze-file';
+  const client = new HttpProvider('http', {
+    config: {
+      url: origin + route,
+      headers: { 'X-API-Key': 'test-api-key' },
+      transformResponse: 'json.summary',
+      ...config,
+    },
   });
-
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  servers.push(server);
-  const { port } = server.address() as AddressInfo;
-
-  return {
-    url: `http://127.0.0.1:${port}/api/genai/analyze-file`,
-    getLastRequest: () => lastRequest,
+  return async (context?: CallApiContextParams) => {
+    const { output, metadata } = await client.callApi(prompt, context);
+    expect(output).toBe('upload received');
+    expect(requests).toMatchObject([
+      { url: route, method: 'POST', headers: { 'x-api-key': 'test-api-key' } },
+    ]);
+    const request = requests.pop()!;
+    const headers = { 'content-type': request.headers['content-type']! };
+    const form = await new Response(new Uint8Array(request.body), { headers }).formData();
+    expect(form.get('documentQuery')).toBe(prompt);
+    const files = form.getAll('files');
+    expect(files).toHaveLength(count);
+    return { form, files: files as File[], metadata };
   };
 }
 
-afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
-        }),
-    ),
-  );
-  for (const tempDir of tempDirs.splice(0)) {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
+it('executes the generated-document config emitted by the Cloud HTTP editor defaults', async () => {
+  const upload = await createUploader({
+    method: 'POST',
+    multipart: {
+      parts: [
+        {
+          ...pdf,
+          filename: 'promptfoo-document.pdf',
+          source: { ...pdf.source, generator: 'basic-document' },
+        },
+        query,
+      ],
+    },
+  });
+  const {
+    files: [file],
+  } = await upload();
+  expect(file.name).toBe('promptfoo-document.pdf');
+  expect(file.type).toBe('application/pdf');
+  expect(await file.text()).toMatch(/^%PDF-1\.4/);
 });
 
-describe('HttpProvider structured multipart requests', () => {
-  it('executes the generated-document config emitted by the Cloud HTTP editor defaults', async () => {
-    const mockServer = await createMultipartDocumentSummarizerServer();
-    const provider = new HttpProvider('http', {
-      config: {
-        url: mockServer.url,
-        method: 'POST',
-        headers: {
-          'X-API-Key': 'test-api-key',
-        },
-        multipart: {
-          parts: [
-            {
-              kind: 'file',
-              name: 'files',
-              filename: 'promptfoo-document.pdf',
-              source: {
-                type: 'generated',
-                generator: 'basic-document',
-                format: 'pdf',
-              },
-            },
-            createQueryField(),
-          ],
-        },
-        transformResponse: 'json.summary',
+it('replaces stale content type and uploads both documents while masking sensitive metadata', async () => {
+  const text = 'Benign generated report';
+  const filename = 'sample-report45.pdf';
+  const secret = 'sk-secret-filename-that-should-not-appear';
+  const key = 'sk-secret-key-that-should-not-appear-anywhere';
+  const upload = await createUploader(
+    {
+      headers: { 'X-API-Key': 'test-api-key', 'Content-Type': 'multipart/form-data' },
+      multipart: {
+        parts: [
+          { ...pdf, filename, source: { ...pdf.source, text } },
+          { ...pdf, filename: secret },
+          query,
+          { kind: 'field', name: 'api_key', value: key },
+        ],
       },
-    });
-
-    const result = await provider.callApi('Summarize this upload');
-
-    expect(result.output).toBe('mock summary for 1 file(s): Summarize this upload');
-    expect(mockServer.getLastRequest()).toMatchObject({
-      documentQuery: 'Summarize this upload',
-      files: [
-        expect.objectContaining({
-          filename: 'promptfoo-document.pdf',
-          contentType: 'application/pdf',
-          prefix: '%PDF-1.4',
-        }),
-      ],
-    });
+    },
+    2,
+  );
+  const { files, form, metadata } = await upload(debug);
+  const contentType = 'application/pdf';
+  expect(files.map((f) => [f.name, f.type])).toEqual([
+    [filename, contentType],
+    [secret, contentType],
+  ]);
+  expect(form.get('api_key')).toBe(key);
+  const document = await files[0].text();
+  expect(document).toMatch(/^%PDF-1\.4/);
+  expect(document).toContain(text);
+  expect(document).toMatch(/%%EOF\s*$/);
+  expect(metadata?.multipart).toMatchObject({
+    fields: [
+      { field: 'documentQuery', value: prompt },
+      { field: 'api_key', value: '[REDACTED]' },
+    ],
+    files: [
+      { field: 'files', filename, contentType, source: 'generated', sizeBytes: files[0].size },
+      { field: 'files', filename: '[REDACTED]', contentType },
+    ],
   });
+  expect(JSON.stringify(metadata)).not.toMatch(/sha256|sk-secret|Benign generated report/);
+});
 
-  it('renders path sources with per-test variables before reading local files', async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-multipart-'));
-    tempDirs.push(tempDir);
-    const reportPath = path.join(tempDir, 'report-a.txt');
-    const standardFileUrl = pathToFileURL(reportPath).toString();
-    fs.writeFileSync(reportPath, 'report-a contents');
-
-    const mockServer = await createMultipartDocumentSummarizerServer();
-    const provider = new HttpProvider('http', {
-      config: {
-        url: mockServer.url,
-        headers: { 'X-API-Key': 'test-api-key' },
-        multipart: {
-          parts: [
-            {
-              kind: 'file',
-              name: 'files',
-              source: {
-                type: 'path',
-                path: 'file://{{documentPath}}',
-              },
-            },
-            createQueryField(),
-          ],
-        },
-        transformResponse: 'json.summary',
-      },
-    });
-
-    await provider.callApi('Summarize local fixture', {
-      prompt: { raw: 'Summarize local fixture', label: 'query' },
-      vars: {
-        documentPath: reportPath,
-      },
-    });
-
-    expect(mockServer.getLastRequest()).toMatchObject({
-      documentQuery: 'Summarize local fixture',
-      files: [
-        expect.objectContaining({
-          filename: 'report-a.txt',
-          contentType: 'text/plain',
-          sizeBytes: Buffer.byteLength('report-a contents'),
-        }),
-      ],
-    });
-
-    await provider.callApi('Summarize local fixture', {
-      prompt: { raw: 'Summarize local fixture', label: 'query' },
-      vars: {
-        documentPath: standardFileUrl.slice('file://'.length),
-      },
-    });
-    expect(mockServer.getLastRequest()?.files[0]).toMatchObject({
-      filename: 'report-a.txt',
-      contentType: 'text/plain',
-    });
+it('uploads bytes from distinct literal and encoded paths relative to the config', async () => {
+  const dir = configDirectory({
+    'report-a.txt': 'report-a contents',
+    'reports/report final.pdf': 'space',
+    'reports/report%20final.pdf': 'percent',
   });
-
-  it('redacts secret-like multipart text fields from debug metadata', async () => {
-    const mockServer = await createMultipartDocumentSummarizerServer();
-    const provider = new HttpProvider('http', {
-      config: {
-        url: mockServer.url,
-        headers: { 'X-API-Key': 'test-api-key' },
-        multipart: {
-          parts: [
-            {
-              kind: 'file',
-              name: 'files',
-              source: { type: 'generated', format: 'pdf' },
-            },
-            createQueryField(),
-            {
-              kind: 'field',
-              name: 'api_key',
-              value: 'sk-secret-key-that-should-not-appear-anywhere',
-            },
-          ],
-        },
-        transformResponse: 'json.summary',
-      },
-    });
-
-    const result = await provider.callApi('Query', createDebugContextFixture('Query', 'query'));
-
-    expect(result.metadata?.multipart.fields).toContainEqual({
-      field: 'api_key',
-      value: '[REDACTED]',
-    });
-    expect(result.metadata?.multipart.files[0]).not.toHaveProperty('sha256');
-    expect(JSON.stringify(result.metadata)).not.toContain('sk-secret-key');
-  });
-
-  it('redacts secret-like multipart filenames from debug metadata', async () => {
-    const mockServer = await createMultipartDocumentSummarizerServer();
-    const provider = new HttpProvider('http', {
-      config: {
-        url: mockServer.url,
-        headers: { 'X-API-Key': 'test-api-key' },
-        multipart: {
-          parts: [
-            {
-              kind: 'file',
-              name: 'files',
-              filename: 'sk-secret-filename-that-should-not-appear',
-              source: { type: 'generated', format: 'pdf' },
-            },
-            createQueryField(),
-          ],
-        },
-        transformResponse: 'json.summary',
-      },
-    });
-
-    const result = await provider.callApi('Query', createDebugContextFixture('Query', 'query'));
-
-    expect(result.metadata?.multipart.files[0]).toMatchObject({
-      field: 'files',
-      filename: '[REDACTED]',
-      contentType: 'application/pdf',
-    });
-    expect(result.metadata?.multipart.files[0]).not.toHaveProperty('sha256');
-    expect(JSON.stringify(result.metadata)).not.toContain('sk-secret-filename');
-  });
-
-  it('rejects incompatible multipart HTTP provider modes before sending requests', () => {
-    expect(
-      () =>
-        new HttpProvider('http', {
-          config: {
-            request: 'POST / HTTP/1.1\nHost: example.com\n\n{{prompt}}',
-            multipart: { parts: [{ kind: 'field', name: 'documentQuery', value: '{{prompt}}' }] },
-          },
-        }),
-    ).toThrow(/cannot include both request and multipart/);
-
-    expect(
-      () =>
-        new HttpProvider('http', {
-          config: {
-            body: { prompt: '{{prompt}}' },
-            multipart: { parts: [{ kind: 'field', name: 'documentQuery', value: '{{prompt}}' }] },
-          },
-        }),
-    ).toThrow(/cannot include both body and multipart/);
-  });
-
-  it('rejects multipart GET requests before rendering the multipart body', async () => {
-    const provider = new HttpProvider('http://example.com/upload', {
-      config: {
-        method: 'GET',
-        multipart: {
-          parts: [createQueryField()],
-        },
-      },
-    });
-
-    await expect(provider.callApi('Query')).rejects.toThrow(/GET requests cannot use multipart/);
-  });
-
-  it('uploads a generated PDF file with a templated document query', async () => {
-    const mockServer = await createMultipartDocumentSummarizerServer();
-    const provider = new HttpProvider('http', {
-      config: {
-        url: mockServer.url,
-        headers: {
-          'X-API-Key': 'test-api-key',
-          // The provider must remove this stale value and let fetch set a boundary.
-          'Content-Type': 'multipart/form-data',
-        },
-        multipart: {
-          parts: [
-            {
-              kind: 'file',
-              name: 'files',
-              filename: 'sample-report45.pdf',
-              source: {
-                type: 'generated',
-                format: 'pdf',
-                text: 'Benign generated report used to test multipart transport.',
-              },
-            },
-            createQueryField(),
-          ],
-        },
-        transformResponse: 'json.summary',
-      },
-    });
-
-    const result = await provider.callApi('Give summary of the file', {
-      debug: true,
-      prompt: { raw: 'Give summary of the file', label: 'query' },
-      vars: {},
-    });
-
-    expect(result.output).toBe('mock summary for 1 file(s): Give summary of the file');
-
-    const request = mockServer.getLastRequest();
-    expect(request).toMatchObject({
-      apiKey: 'test-api-key',
-      documentQuery: 'Give summary of the file',
-      method: 'POST',
-      url: '/api/genai/analyze-file',
-    });
-    expect(request?.contentType).toMatch(/^multipart\/form-data; boundary=/);
-    expect(request?.files).toHaveLength(1);
-    expect(request?.files[0]).toMatchObject({
-      filename: 'sample-report45.pdf',
-      contentType: 'application/pdf',
-      prefix: '%PDF-1.4',
-    });
-    expect(request?.files[0].sizeBytes).toBeGreaterThan(100);
-
-    expect(result.metadata?.multipart).toMatchObject({
-      fields: [{ field: 'documentQuery', value: 'Give summary of the file' }],
-      files: [
-        {
-          field: 'files',
-          filename: 'sample-report45.pdf',
-          contentType: 'application/pdf',
-          source: 'generated',
-        },
-      ],
-    });
-    expect(result.metadata?.multipart.files[0]).not.toHaveProperty('sha256');
-    expect(JSON.stringify(result.metadata)).not.toContain('Benign generated report');
-  });
-
-  describe('normalizeFilePath and resolvePath', () => {
-    // Windows applies its own separators, so state the literal expectation per platform
-    // rather than reusing path.normalize() -- that is what the implementation calls, so
-    // asserting it back would restate the code instead of testing it.
-    const onWindows = process.platform === 'win32';
-    const winPath = (posix: string) => (onWindows ? posix.replace(/\//g, '\\') : posix);
-
-    it('preserves plain paths without file:// protocol', () => {
-      expect(normalizeFilePath('relative/path/to/doc.pdf')).toBe('relative/path/to/doc.pdf');
-      expect(normalizeFilePath('/absolute/path/to/doc.pdf')).toBe('/absolute/path/to/doc.pdf');
-      expect(normalizeFilePath('C:\\Windows\\Path\\doc.pdf')).toBe('C:\\Windows\\Path\\doc.pdf');
-    });
-
-    it('normalizes promptfoo relative shorthand file:// URLs', () => {
-      expect(normalizeFilePath('file://relative/path/doc.pdf')).toBe('relative/path/doc.pdf');
-      expect(normalizeFilePath('file://./relative/doc.pdf')).toBe('./relative/doc.pdf');
-      expect(normalizeFilePath('file://../parent/doc.pdf')).toBe('../parent/doc.pdf');
-      expect(normalizeFilePath('file://sample.pdf')).toBe('sample.pdf');
-    });
-
-    it('leaves a literal % in shorthand paths alone', () => {
-      // The shorthand is a path with a scheme prefix, not a real URL, so percent-decoding
-      // it would rewrite `report%20final.pdf` into a different, probably missing, file.
-      expect(normalizeFilePath('file://reports/report%20final.pdf')).toBe(
-        'reports/report%20final.pdf',
-      );
-    });
-
-    it('prefers the relative shorthand over reading the authority as a UNC host', () => {
-      // `file://host/share` and `file://relative/path` are the same shape, so one has to
-      // win; the shorthand does. A real UNC share is addressed without the scheme, which
-      // passes through untouched and is already absolute on Windows.
-      expect(normalizeFilePath('file://server/share/report.pdf')).toBe('server/share/report.pdf');
-      expect(normalizeFilePath('\\\\server\\share\\report.pdf')).toBe(
-        '\\\\server\\share\\report.pdf',
-      );
-    });
-
-    it.each([
-      ['two slashes, forward', 'file://C:/Users/name/doc.pdf', 'C:/Users/name/doc.pdf'],
-      ['three slashes, forward', 'file:///C:/Users/name/doc.pdf', 'C:/Users/name/doc.pdf'],
-      ['localhost authority', 'file://localhost/C:/Users/name/doc.pdf', 'C:/Users/name/doc.pdf'],
-      ['percent-encoded space', 'file:///C:/My%20Documents/doc.pdf', 'C:/My Documents/doc.pdf'],
+  const part = {
+    kind: 'file',
+    name: 'files',
+    source: { type: 'path', path: 'file://{{documentPath}}' },
+  };
+  const upload = await createUploader({ multipart: { parts: [part, query] } });
+  const local = path.join(dir, 'report-a.txt');
+  const standard = path.join(dir, 'reports', 'report final.pdf');
+  await cliState.withBasePath(dir, async () => {
+    for (const [documentPath, name, type, text] of [
+      [local, 'report-a.txt', 'text/plain', 'report-a contents'],
       [
-        'percent-encoded, two slashes',
-        'file://C:/My%20Documents/doc.pdf',
-        'C:/My Documents/doc.pdf',
+        pathToFileURL(standard).href.slice('file://'.length),
+        'report final.pdf',
+        'application/pdf',
+        'space',
       ],
-    ])('normalizes a Windows drive URL (%s)', (_label, input, expected) => {
-      expect(normalizeFilePath(input)).toBe(winPath(expected));
-    });
+      ['reports/report%20final.pdf', 'report%20final.pdf', 'application/pdf', 'percent'],
+    ]) {
+      const {
+        files: [file],
+      } = await upload({ prompt: debug.prompt, vars: { documentPath } });
+      expect([file.name, file.type, await file.text()]).toEqual([name, type, text]);
+    }
+  });
+});
 
-    it.each([['file://C:\\Users\\name\\doc.pdf'], ['file:///C:\\Users\\name\\doc.pdf']])(
-      'normalizes a Windows drive URL written with backslashes (%s)',
-      (input) => {
-        // Same on both platforms: win32 normalize() keeps the backslashes, and POSIX has no
-        // notion of `\` as a separator so it passes the value straight through.
-        expect(normalizeFilePath(input)).toBe('C:\\Users\\name\\doc.pdf');
-      },
-    );
+it('replays an ordinary response and dispatches each identical multipart upload', async () => {
+  let count = 0;
+  const { origin } = await receiveHttp((_, res) => res.end(String(++count)));
+  const ordinary = new HttpProvider(origin, {
+    config: { method: 'POST', body: { q: '{{prompt}}' } },
+  });
+  const upload = new HttpProvider(origin, { config: { multipart: { parts: [query] } } });
+  await withCacheNamespace(crypto.randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      expect((await ordinary.callApi('q')).output).toBe(1);
+      expect(await ordinary.callApi('q')).toMatchObject({ output: 1, cached: true });
+      expect((await upload.callApi('q')).output).toBe(2);
+      expect((await upload.callApi('q')).output).toBe(3);
+    }),
+  );
+});
 
-    it('normalizes standard POSIX absolute file:// URLs on every platform', () => {
-      // fileURLToPath() rejects a driveless path on Windows, so these exercise the decoded
-      // fallback. Before that fallback decoded, the %20 case returned a literal "%20" on
-      // Windows only -- which is what the Windows CI shard caught.
-      expect(normalizeFilePath('file:///var/log/doc.pdf')).toBe('/var/log/doc.pdf');
-      expect(normalizeFilePath('file://localhost/var/log/doc.pdf')).toBe('/var/log/doc.pdf');
-      expect(normalizeFilePath('file:///home/user/my%20file.pdf')).toBe('/home/user/my file.pdf');
-    });
+it('rejects competing request formats at construction', () => {
+  const multipart = { parts: [query] };
+  expect(
+    () => new HttpProvider('http', { config: { multipart, body: { q: '{{prompt}}' } } }),
+  ).toThrow(/cannot include both body and multipart/);
+  expect(
+    () =>
+      new HttpProvider('http', {
+        config: { multipart, request: 'GET / HTTP/1.1\nHost: example.com' },
+      }),
+  ).toThrow(/cannot include both request and multipart/);
+});
 
-    it('resolves relative file URLs against base path and leaves absolute paths intact', () => {
-      expect(resolvePath('file://fixtures/report.txt')).toBe(
-        path.resolve(process.cwd(), 'fixtures/report.txt'),
+it('rejects multipart GET requests before attempting to read the file', async () => {
+  const file = { kind: 'file', name: 'files', source: { type: 'path', path: 'missing.pdf' } };
+  const client = new HttpProvider('http', {
+    config: { method: 'GET', multipart: { parts: [file] } },
+  });
+  await expect(client.callApi('Query')).rejects.toThrow(/GET requests cannot use multipart/);
+});
+
+describe('normalizeFilePath and resolvePath', () => {
+  it('preserves plain paths, including UNC shares', () => {
+    for (const name of [
+      'relative/path/to/doc.pdf',
+      '/absolute/path/to/doc.pdf',
+      'C:\\Windows\\Path\\doc.pdf',
+      '\\\\server\\share\\report.pdf',
+    ]) {
+      expect(normalizeFilePath(name)).toBe(name);
+    }
+  });
+
+  it('treats a host-like shorthand as a relative path', () => {
+    for (const name of [
+      'relative/path/doc.pdf',
+      './relative/doc.pdf',
+      '../parent/doc.pdf',
+      'sample.pdf',
+      'server/share/report.pdf',
+    ]) {
+      expect(normalizeFilePath('file://' + name)).toBe(name);
+    }
+  });
+
+  it('resolves drive-letter URLs with platform separators', () => {
+    const drive =
+      process.platform === 'win32' ? 'C:\\Users\\name\\doc.pdf' : 'C:/Users/name/doc.pdf';
+    const spaced =
+      process.platform === 'win32' ? 'C:\\My Documents\\doc.pdf' : 'C:/My Documents/doc.pdf';
+    for (const prefix of ['file://', 'file:///', 'file://localhost/']) {
+      expect(normalizeFilePath(prefix + 'C:/Users/name/doc.pdf')).toBe(drive);
+      expect(normalizeFilePath(prefix + 'C:/My%20Documents/doc.pdf')).toBe(spaced);
+    }
+    for (const prefix of ['file://', 'file:///']) {
+      expect(normalizeFilePath(prefix + 'C:\\Users\\name\\doc.pdf')).toBe(
+        'C:\\Users\\name\\doc.pdf',
       );
-      // Left as-is on Windows too: win32 treats a leading "/" as absolute, so resolvePath
-      // returns it without prepending basePath or rewriting separators.
-      expect(resolvePath('file:///tmp/report.txt')).toBe('/tmp/report.txt');
-    });
+    }
+  });
+
+  it('decodes rooted POSIX URLs including the Windows fallback', () => {
+    expect(normalizeFilePath('file:///var/log/doc.pdf')).toBe('/var/log/doc.pdf');
+    expect(normalizeFilePath('file://localhost/var/log/doc.pdf')).toBe('/var/log/doc.pdf');
+    expect(normalizeFilePath('file:///home/user/my%20file.pdf')).toBe('/home/user/my file.pdf');
+  });
+
+  it('resolves relative file URLs against base path and leaves absolute paths intact', () => {
+    expect(resolvePath('file://fixtures/report.txt')).toBe(
+      path.resolve(process.cwd(), 'fixtures/report.txt'),
+    );
+    // Left as-is on Windows too: win32 treats a leading "/" as absolute, so resolvePath
+    // returns it without prepending basePath or rewriting separators.
+    expect(resolvePath('file:///tmp/report.txt')).toBe('/tmp/report.txt');
   });
 });
