@@ -154,8 +154,8 @@ export async function filterTestsByResults(
         // identity-based register tag is gone. They are runtime state by name,
         // and a `file://` string a model wrote into one of them must not be
         // loaded as a source when the test is re-run.
-        for (const value of Object.values(runtimeVars)) {
-          markRuntimeVar(value);
+        for (const [key, value] of Object.entries(runtimeVars)) {
+          markRuntimeVar(value, key);
         }
         const testWithRuntimeVars: TestCase = {
           ...test,

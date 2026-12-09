@@ -1520,7 +1520,10 @@ export async function runEvalInternal(
             // Model output: keep it opaque so a `file://` string inside a
             // structured reply is not loaded as a variable source on the next
             // render.
-            registers[test.options.storeOutputAs] = markRuntimeVar(ret.response.output);
+            registers[test.options.storeOutputAs] = markRuntimeVar(
+              ret.response.output,
+              test.options.storeOutputAs,
+            );
           }
 
           return [ret];

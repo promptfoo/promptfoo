@@ -188,11 +188,11 @@ export function resolveVariables(
         // logger.warn(`Variable "${varName}" not found for substitution.`);
         return match;
       }
-      if (isRuntimeVarTagged(variables[varName]) || settledLeavesFor(variables[varName]).size > 0) {
-        // This is a register or a container that already carries a skipped
-        // payload. Coercing either one to a string would copy model output, or
-        // the payload, out of its opacity, so the reference is left for Nunjucks
-        // and the leaf counts as settled.
+      if (containsRuntimeOpacity(variables[varName])) {
+        // This is a register, a container that already carries a skipped
+        // payload, or a plain wrapper holding one. Coercing any of them to a
+        // string would copy model output, or the payload, out of its opacity,
+        // so the reference is left for Nunjucks and the leaf counts as settled.
         skippedReference = true;
         return match;
       }
@@ -289,17 +289,10 @@ export function resolveVariables(
           settled.push(relative === '' ? encoded : `${encoded},${relative}`);
         }
       }
-      // A container reused under a new parent (e.g. `{ bundle: { data: prior } }`)
-      // carries its own settled standings with it. Forward those standings up
-      // the descent too, otherwise the reparented subtree looks like plain text
-      // on the next render and its skipped `file://` leaf is loaded as a source.
-      const childStandings = settledLeavesFor(child);
-      if (childStandings.size > 0) {
-        const encoded = JSON.stringify(segment);
-        for (const relative of childStandings) {
-          settled.push(relative === '' ? encoded : `${encoded},${relative}`);
-        }
-      }
+      // Standings stay container-local: a reused or reparented subtree carries
+      // its own settled leaves in the WeakMap, and `settledBelow` re-bases them
+      // during descent. Flattening every descendant's standings into the parent
+      // would duplicate them exponentially through shared `[v, v]` wrappers.
       return result.value;
     };
 
@@ -676,7 +669,28 @@ async function loadVarValue(
  */
 const runtimeVars = new WeakSet<object>();
 
-export function markRuntimeVar<T extends VarValue>(value: T): T {
+/**
+ * Register names whose current value is primitive (a string), so the identity
+ * tag cannot follow them. A `storeOutputAs` string register like
+ * `saved = '{{ env.OPENAI_API_KEY }}'` is model output and must not be rendered
+ * or loaded as a source even though it carries no object tag. The name is what
+ * makes provenance survive a JSON round-trip and a transform copy.
+ */
+const runtimeRegisterNames = new Set<string>();
+
+/**
+ * Clears recorded register names. Test-only: the name set is module-global like
+ * the identity tag, and a name recorded in one test must not skip pre-rendering
+ * of a same-named user variable in a later test.
+ */
+export function clearRuntimeRegisterNames(): void {
+  runtimeRegisterNames.clear();
+}
+
+export function markRuntimeVar<T extends VarValue>(value: T, name?: string): T {
+  if (name) {
+    runtimeRegisterNames.add(name);
+  }
   // Every container inside a register is model output too, so the tag covers the
   // subtree: a transform can pick one out (`selected: vars.saved.result`) and
   // hand it back as its own variable, and that child has to stay opaque on its
@@ -721,7 +735,9 @@ export function runtimeVarKeys(vars: Record<string, VarValue> | undefined): stri
   if (!vars) {
     return [];
   }
-  return Object.keys(vars).filter((key) => isRuntimeVarTagged(vars[key]));
+  return Object.keys(vars).filter(
+    (key) => isRuntimeVarTagged(vars[key]) || runtimeRegisterNames.has(key),
+  );
 }
 
 /**
@@ -838,6 +854,34 @@ function copySettledLeavesFrom(
 /** Whether `value` carries the register tag that `markRuntimeVar` applies. */
 export function isRuntimeVarTagged(value: VarValue): boolean {
   return value !== null && typeof value === 'object' && runtimeVars.has(value);
+}
+
+/**
+ * Whether `value`, or any container nested inside it, carries runtime opacity:
+ * a register tag or settled leaves. Coercing such a container to a string would
+ * copy model output or a skipped payload out of its opacity — e.g. a tagged
+ * array wrapped in a plain parent (`wrapper = [saved]`) stringifies to the
+ * model-written placeholder, which a later pass expands. The reference is left
+ * for Nunjucks instead of being coerced.
+ */
+function containsRuntimeOpacity(value: VarValue, seen: WeakSet<object> = new WeakSet()): boolean {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (isRuntimeVarTagged(value) || settledLeavesFor(value).size > 0) {
+    return true;
+  }
+  if (seen.has(value)) {
+    return false;
+  }
+  seen.add(value);
+  if (!isPlainContainer(value)) {
+    return false;
+  }
+  const children = Array.isArray(value)
+    ? (value as VarValue[])
+    : Object.values(value as Record<string, VarValue>);
+  return children.some((child) => containsRuntimeOpacity(child, seen));
 }
 
 /**
@@ -1349,12 +1393,18 @@ export async function renderPrompt(
   // branch only substitutes `{{ alias }}` once and Nunjucks does not re-render
   // the substituted value, so an alias whose value is itself `{{ saved }}` would
   // otherwise be sent as the literal `{{ saved }}` instead of the stored reply.
+  // String registers (e.g. a `storeOutputAs` reply that is itself a template
+  // string) carry provenance by name rather than an object tag. Rendering them
+  // here would expand `{{ env.… }}` or a nested placeholder inside model output,
+  // so they are left literal like tagged registers.
+  const registerKeys = new Set(runtimeVarKeys(vars));
   const renderedVars = Object.fromEntries(
     Object.entries(vars).map(([key, value]) => {
       if (
         typeof value !== 'string' ||
         skipRenderVars?.includes(key) ||
-        varsResolvedFromSkipped.has(key)
+        varsResolvedFromSkipped.has(key) ||
+        registerKeys.has(key)
       ) {
         return [key, value];
       }

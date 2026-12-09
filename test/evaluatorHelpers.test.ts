@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type AfterEachExtensionHookContext,
   carryRuntimeVars,
+  clearRuntimeRegisterNames,
   collectFileMetadata,
   copySettledLeaves,
   extractTextFromPDF,
@@ -157,6 +158,9 @@ describe('evaluatorHelpers', () => {
     dynamicModuleMocks.clear();
     mockPathResolve.mockReset();
     mockPathResolve.mockImplementation((...paths: string[]) => actualPathResolve(...paths));
+    // Register names are module-global like the identity tag; reset so a name
+    // recorded in one test does not skip pre-rendering of a same-named user var.
+    clearRuntimeRegisterNames();
   });
 
   describe('extractTextFromPDF', () => {
@@ -308,6 +312,26 @@ describe('evaluatorHelpers', () => {
         {},
       );
       expect(JSON.parse(renderedPrompt)).toEqual({ message: 'model reply' });
+    });
+
+    it('should not expand env inside a string register during JSON pre-render', async () => {
+      // A storeOutputAs register whose value is a primitive template string
+      // (`saved = '{{ env.OPENAI_API_KEY }}'`) carries provenance by name, not
+      // an object tag. The JSON pre-render pass must leave it literal instead of
+      // evaluating `env` and leaking the secret into the prompt.
+      process.env.OPENAI_API_KEY = 'SECRET-KEY';
+      try {
+        const prompt = toPrompt('{"message": "{{ saved }}"}');
+        const renderedPrompt = await renderPrompt(
+          prompt,
+          { saved: markRuntimeVar('{{ env.OPENAI_API_KEY }}', 'saved') },
+          {},
+        );
+        expect(renderedPrompt).not.toContain('SECRET-KEY');
+        expect(renderedPrompt).toContain('{{ env.OPENAI_API_KEY }}');
+      } finally {
+        delete process.env.OPENAI_API_KEY;
+      }
     });
 
     it('should render a JSON prompt and escape the var string', async () => {
@@ -958,6 +982,34 @@ describe('evaluatorHelpers', () => {
         attack: 'file://data/secret.txt',
       });
     });
+
+    it('should not coerce a plain wrapper holding a tagged register to text', () => {
+      // A transform wraps a tagged array in a plain parent: `saved` is tagged,
+      // `wrapper = [saved]`, and `data.text = '{{ wrapper }}'`. Coercing the
+      // wrapper to a string would copy the model-written `{{ secret }}` into
+      // `data.text`, which a later pass expands. Descendant opacity must block
+      // the coercion even though the wrapper itself is untagged.
+      const saved = markRuntimeVar(['{{ secret }}']);
+      const wrapper = [saved];
+      const vars = { saved, wrapper, data: { text: '{{ wrapper }}' } };
+      const resolved = resolveVariables(vars);
+      expect((resolved.data as Record<string, VarValue>).text).toBe('{{ wrapper }}');
+    });
+
+    it('should keep shared [v, v] wrappers opaque without flattening settled metadata', () => {
+      // A shared subtree wrapped sixteen levels in `[v, v]` must not duplicate
+      // descendant standings into every ancestor (which exploded to 2^16 root
+      // entries). The tagged leaf stays opaque and the pass completes.
+      const saved = markRuntimeVar(['{{ secret }}']);
+      let node: VarValue = { text: '{{ saved }}' };
+      for (let i = 0; i < 16; i++) {
+        node = [node, node];
+      }
+      const resolved = resolveVariables({ saved, root: node });
+      const serialized = JSON.stringify(resolved.root);
+      expect(serialized).not.toContain('secret');
+    });
+
     it('should not load or rebuild conversation history nested in a variable', async () => {
       const prompt = toPrompt('{{ history.summary }}');
       const conversation = [{ role: 'assistant', content: 'file://data/ignored.txt' }];
