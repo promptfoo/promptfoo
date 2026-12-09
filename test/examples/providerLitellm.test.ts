@@ -46,7 +46,10 @@ describe('LiteLLM example', () => {
     const providers = testSuite.providers;
     expect(providers).toHaveLength(3);
     for (const provider of providers) {
-      expect(provider.config?.apiBaseUrl).toBe('http://127.0.0.1:4000');
+      expect(provider.config).toMatchObject({
+        apiBaseUrl: 'http://127.0.0.1:4000',
+        headers: { 'OpenAI-Organization': '' },
+      });
       vi.spyOn(provider, 'callApi').mockImplementation(async (prompt) => {
         expect(outputs.has(prompt)).toBe(true);
         return { output: outputs.get(prompt) };
@@ -80,7 +83,9 @@ describe('LiteLLM example', () => {
     }
     expect(embeddings).toHaveBeenCalled();
     for (const embeddingProvider of embeddings.mock.contexts) {
-      expect(embeddingProvider).toMatchObject({ config: { apiBaseUrl: 'http://127.0.0.1:4000' } });
+      expect(embeddingProvider).toMatchObject({
+        config: { apiBaseUrl: 'http://127.0.0.1:4000', headers: { 'OpenAI-Organization': '' } },
+      });
     }
     for (const [text] of embeddings.mock.calls) {
       expect(text).toBe('Bonjour, le monde!');

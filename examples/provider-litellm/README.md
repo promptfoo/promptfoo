@@ -39,7 +39,7 @@ LiteLLM provides a unified interface to 400+ LLMs. Instead of managing different
 
 3. **Start the LiteLLM proxy**:
 
-   Give the local proxy its own key. Promptfoo uses `LITELLM_API_KEY` to authenticate to it. Set both variables before starting the proxy and keep the same client key in the shell that runs the evaluation.
+   Give the local proxy its own key. The shared headers in this example prevent the proxy from receiving your OpenAI organization ID. Promptfoo uses `LITELLM_API_KEY` to authenticate to it. Set both variables before starting the proxy and keep the same client key in the shell that runs the evaluation.
 
    ```bash
    export LITELLM_MASTER_KEY="sk-$(python -c 'import secrets; print(secrets.token_hex(32))')"
