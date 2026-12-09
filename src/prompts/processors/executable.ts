@@ -12,8 +12,9 @@ import {
 } from '../../providers/scriptCompletion';
 import invariant from '../../util/invariant';
 import { safeJsonStringify } from '../../util/json';
+import { type ScriptPromptInput, toScriptContext } from '../utils';
 
-import type { ApiProvider, Prompt, PromptFunctionContext, VarValue } from '../../types/index';
+import type { Prompt } from '../../types/index';
 
 /**
  * Executable prompt function. Executes any script/binary and returns its output as the prompt.
@@ -24,26 +25,9 @@ import type { ApiProvider, Prompt, PromptFunctionContext, VarValue } from '../..
  */
 export const executablePromptFunction = async (
   scriptPath: string,
-  context: {
-    vars: Record<string, VarValue>;
-    provider?: ApiProvider;
-    config?: {
-      basePath?: string;
-      timeout?: number;
-    };
-  },
+  context: ScriptPromptInput<{ basePath?: string; timeout?: number }>,
 ): Promise<string> => {
-  invariant(context.provider?.id, 'provider.id is required');
-
-  const transformedContext: PromptFunctionContext = {
-    vars: context.vars,
-    provider: {
-      id:
-        typeof context.provider?.id === 'function' ? context.provider?.id() : context.provider?.id,
-      label: context.provider?.label,
-    },
-    config: context.config ?? {},
-  };
+  const transformedContext = toScriptContext(context);
 
   const { parts: scriptParts, unsafeToHash } = parseScriptCommand(scriptPath);
   const fileHashes =

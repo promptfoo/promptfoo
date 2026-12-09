@@ -1,561 +1,243 @@
-import { execFile } from 'child_process';
-import * as crypto from 'crypto';
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as cacheModule from '../../src/cache';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
+import { loadApiProvider } from '../../src/providers';
 import {
   getFileHashes,
   parseScriptParts,
   ScriptCompletionProvider,
 } from '../../src/providers/scriptCompletion';
-import { mockProcessEnv } from '../util/utils';
-import type { MockedFunction } from 'vitest';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
-vi.mock('child_process', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    execFile: vi.fn(),
-  };
-});
-vi.mock('../../src/cache', async () => {
-  const actual = await vi.importActual<typeof import('../../src/cache')>('../../src/cache');
-  return {
-    ...actual,
-    getCache: vi.fn(),
-    isCacheEnabled: vi.fn(),
-  };
-});
-vi.mock('fs', async () => {
-  const actual = await vi.importActual<typeof import('fs')>('fs');
-  const existsSync = vi.fn();
-  const statSync = vi.fn();
-  const readFileSync = vi.fn();
-  return {
-    ...actual,
-    existsSync,
-    statSync,
-    readFileSync,
-    default: { ...actual, existsSync, statSync, readFileSync },
-  };
-});
-
-vi.mock('crypto', async () => {
-  const actual = await vi.importActual<typeof import('crypto')>('crypto');
-  const createHash = vi.fn();
-  return {
-    ...actual,
-    createHash,
-    default: { ...actual, createHash },
-  };
-});
-
-let existsSyncMock: MockedFunction<typeof fs.existsSync>;
-let statSyncMock: MockedFunction<typeof fs.statSync>;
-let readFileSyncMock: MockedFunction<typeof fs.readFileSync>;
-let createHashMock: MockedFunction<typeof crypto.createHash>;
-
-function normalizeFsPath(path: fs.PathOrFileDescriptor): string {
-  if (path instanceof URL) {
-    return path.pathname;
-  }
-
-  return String(path);
+vi.mock('../../src/cache', async (original) => ({
+  ...(await original<typeof import('../../src/cache')>()),
+  getCache: vi.fn(),
+  isCacheEnabled: vi.fn(),
+}));
+let dir: string;
+let file: string;
+let script: string;
+const prompt = '你好 "$HOME" ; prompt';
+const write = (source: string) => fs.writeFileSync(file, source);
+function enableCache() {
+  const cache = new Map<string, string>();
+  vi.mocked(getCache).mockResolvedValue(cache as never);
+  vi.mocked(isCacheEnabled).mockReturnValue(true);
+  return cache;
 }
-
+beforeEach(() => {
+  dir = createTempDir('exec-provider-');
+  file = path.join(dir, 'script space.cjs');
+  script = 'node "' + file + '"';
+});
 afterEach(() => {
-  vi.restoreAllMocks();
+  vi.resetAllMocks();
+  removeTempDir(dir);
 });
 
-describe('parseScriptParts', () => {
-  it('should parse script parts correctly', () => {
-    const scriptPath = `node script.js "arg with 'spaces'" 'another arg' simple_arg`;
-    const result = parseScriptParts(scriptPath);
-    expect(result).toEqual(['node', 'script.js', "arg with 'spaces'", 'another arg', 'simple_arg']);
+it('loads exec: and sends quoted arguments, prompt, provider config and row data to a child that waits for stdin EOF', async () => {
+  write(`
+  const guard = setTimeout(() => { console.error('no stdin EOF'); process.exit(1); }, 1200);
+  process.stdin.resume();
+  process.stdin.on('end', () => {
+    clearTimeout(guard);
+    const [first,second,prompt,options,context]=process.argv.slice(2);
+    console.log(JSON.stringify({first,second,prompt,config:JSON.parse(options).config,vars:JSON.parse(context).vars,cwd:process.cwd()}));
   });
-
-  it('should handle script path with no arguments', () => {
-    const scriptPath = '/bin/bash script.sh';
-    const result = parseScriptParts(scriptPath);
-    expect(result).toEqual(['/bin/bash', 'script.sh']);
+ `);
+  const target = await loadApiProvider(`exec:${script} "has 'spaces'" 'another arg'`, {
+    basePath: dir,
+    options: { config: { model: 'selected' } },
   });
-
-  it.each([
-    // Plain commands tokenize as before
-    ['node script.js', ['node', 'script.js']],
-    [
-      'python3 inference.py --model gpt-4 -v',
-      ['python3', 'inference.py', '--model', 'gpt-4', '-v'],
-    ],
-    ['./run.sh --k=v', ['./run.sh', '--k=v']],
-    // Whitespace
-    ['node  a.js \t b\n c', ['node', 'a.js', 'b', 'c']],
-    ['   node a.js   ', ['node', 'a.js']],
-    ['', []],
-    ['   ', []],
-    // Quotes in the middle of a token join the token
-    ['node a.js --name="John Smith"', ['node', 'a.js', '--name=John Smith']],
-    ['node a.js --x=\'a b\' --y="c d"', ['node', 'a.js', '--x=a b', '--y=c d']],
-    ['a"b c"d', ['ab cd']],
-    ['"a b"\'c d\'', ['a bc d']],
-    // Empty quotes are empty arguments
-    ['node a.js "" b', ['node', 'a.js', '', 'b']],
-    ["node a.js '' b", ['node', 'a.js', '', 'b']],
-    ['node a.js --empty=""', ['node', 'a.js', '--empty=']],
-    ["node a.js --empty=''", ['node', 'a.js', '--empty=']],
-    ['node a.js ""', ['node', 'a.js', '']],
-    // The other quote style is literal inside quotes
-    ['"it\'s"', ["it's"]],
-    ['\'say "hi"\'', ['say "hi"']],
-    // Backslashes are always literal, so Windows paths work, even before a closing quote
-    ['C:\\Users\\x\\script.py arg', ['C:\\Users\\x\\script.py', 'arg']],
-    ['.\\script.js arg', ['.\\script.js', 'arg']],
-    [
-      '"C:\\Program Files\\node\\node.exe" "C:\\Users\\x y\\s.js"',
-      ['C:\\Program Files\\node\\node.exe', 'C:\\Users\\x y\\s.js'],
-    ],
-    ["'C:\\Users\\x y\\s.js' a", ['C:\\Users\\x y\\s.js', 'a']],
-    ['"\\\\server\\share\\run.bat" a', ['\\\\server\\share\\run.bat', 'a']],
-    ['node a.js --out="C:\\out dir\\" next', ['node', 'a.js', '--out=C:\\out dir\\', 'next']],
-    ['"C:\\dir\\" "D:\\x y\\"', ['C:\\dir\\', 'D:\\x y\\']],
-    // A quote with no closing match is a literal character and does not swallow later arguments
-    ["node a.js --name=O'Brien --verbose", ['node', 'a.js', "--name=O'Brien", '--verbose']],
-    ['node a.js "b c', ['node', 'a.js', '"b', 'c']],
-    ['node a.js "', ['node', 'a.js', '"']],
-    ['node a.js "a b" "c', ['node', 'a.js', 'a b', '"c']],
-  ])('parses %j', (input, expected) => {
-    expect(parseScriptParts(input)).toEqual(expected);
+  const vars = { user: 'alice' };
+  const res = await target.callApi(prompt, { vars, prompt: { raw: 'source', label: 'row' } });
+  expect(JSON.parse(res.output)).toMatchObject({
+    first: "has 'spaces'",
+    second: 'another arg',
+    prompt,
+    config: { model: 'selected' },
+    vars,
+    cwd: fs.realpathSync(dir),
   });
 });
 
-describe('getFileHashes', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    existsSyncMock = vi.mocked(fs.existsSync);
-    statSyncMock = vi.mocked(fs.statSync);
-    readFileSyncMock = vi.mocked(fs.readFileSync);
-    createHashMock = vi.mocked(crypto.createHash);
-  });
-
-  it('should return file hashes for existing files', () => {
-    const scriptParts = ['file1.js', 'file2.js', 'nonexistent.js'];
-    const mockFileContent1 = 'content1';
-    const mockFileContent2 = 'content2';
-    const mockHash1 = 'hash1';
-    const mockHash2 = 'hash2';
-
-    existsSyncMock.mockImplementation(function (path: fs.PathLike) {
-      return normalizeFsPath(path) !== 'nonexistent.js';
-    });
-    statSyncMock.mockReturnValue({
-      isFile: () => true,
-      isDirectory: () => false,
-      isBlockDevice: () => false,
-      isCharacterDevice: () => false,
-      isSymbolicLink: () => false,
-      isFIFO: () => false,
-      isSocket: () => false,
-    } as fs.Stats);
-    readFileSyncMock.mockImplementation(function (path: fs.PathOrFileDescriptor) {
-      const normalizedPath = normalizeFsPath(path);
-      if (normalizedPath === 'file1.js') {
-        return mockFileContent1;
-      }
-      if (normalizedPath === 'file2.js') {
-        return mockFileContent2;
-      }
-      throw new Error('File not found');
-    });
-
-    const mockHashUpdate = {
-      update: vi.fn().mockReturnThis(),
-      digest: vi.fn(),
-    } as unknown as crypto.Hash;
-    vi.mocked(mockHashUpdate.digest)
-      .mockImplementationOnce(function () {
-        return mockHash1;
-      })
-      .mockReturnValueOnce(mockHash2);
-    createHashMock.mockReturnValue(mockHashUpdate);
-
-    const result = getFileHashes(scriptParts);
-
-    expect(result).toEqual([mockHash1, mockHash2]);
-    expect(existsSyncMock).toHaveBeenCalledTimes(3);
-    expect(readFileSyncMock).toHaveBeenCalledTimes(2);
-    expect(createHashMock).toHaveBeenCalledTimes(2);
-  });
-
-  it.each(['--fixture=input file.txt', '-frules.awk'])(
-    'skips attached values without probing files for %s',
-    (option) => {
-      expect(getFileHashes(['script.js', option])).toEqual([]);
-      expect(existsSyncMock).not.toHaveBeenCalled();
-    },
-  );
-
-  it('does not hash relative files from a different working directory', () => {
-    expect(getFileHashes(['script.js'], path.resolve('fixture-directory'))).toEqual([]);
-    expect(readFileSyncMock).not.toHaveBeenCalled();
-  });
-
-  it('should return an empty array for non-existent files', () => {
-    const scriptParts = ['nonexistent1.js', 'nonexistent2.js'];
-    existsSyncMock.mockReturnValue(false);
-
-    const result = getFileHashes(scriptParts);
-
-    expect(result).toEqual([]);
-    expect(existsSyncMock).toHaveBeenCalledTimes(2);
-    expect(readFileSyncMock).not.toHaveBeenCalled();
-    expect(createHashMock).not.toHaveBeenCalled();
-  });
-});
-
-describe('ScriptCompletionProvider', () => {
-  let provider: ScriptCompletionProvider;
-
-  beforeEach(() => {
-    provider = new ScriptCompletionProvider('node script.js');
-    vi.clearAllMocks();
-    vi.mocked(cacheModule.getCache).mockReset();
-    vi.mocked(cacheModule.isCacheEnabled).mockReset();
-    existsSyncMock = vi.mocked(fs.existsSync);
-    statSyncMock = vi.mocked(fs.statSync);
-    readFileSyncMock = vi.mocked(fs.readFileSync);
-    createHashMock = vi.mocked(crypto.createHash);
-
-    // Set up default file system mocks for all tests
-    existsSyncMock.mockReturnValue(true);
-    statSyncMock.mockReturnValue({
-      isFile: () => true,
-      isDirectory: () => false,
-      isBlockDevice: () => false,
-      isCharacterDevice: () => false,
-      isSymbolicLink: () => false,
-      isFIFO: () => false,
-      isSocket: () => false,
-    } as fs.Stats);
-    readFileSyncMock.mockReturnValue('default file content');
-
-    // Set up default crypto mock
-    const mockHashUpdate = {
-      update: vi.fn().mockReturnThis(),
-      digest: vi.fn().mockReturnValue('default-hash'),
-    } as unknown as crypto.Hash;
-    createHashMock.mockReturnValue(mockHashUpdate);
-  });
-
-  it('should return the correct id', () => {
-    expect(provider.id()).toBe('exec:node script.js');
-  });
-
-  it('passes file defaults to the child without changing the host environment', async () => {
-    const restore = mockProcessEnv({ PROMPTFOO_REVIEW_ENV_PROBE: 'host' });
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, options, callback) {
-      const env = (options as { env?: NodeJS.ProcessEnv }).env;
-      (callback as (error: Error | null, stdout: string, stderr: string) => void)(
-        null,
-        env?.PROMPTFOO_REVIEW_ENV_PROBE ?? 'missing',
-        '',
+it('uses scoped environment values without mutating the host', async () => {
+  write('console.log(process.env.PROMPTFOO_REVIEW_ENV_PROBE)');
+  const restore = mockProcessEnv({ PROMPTFOO_REVIEW_ENV_PROBE: 'host' });
+  try {
+    const target = new ScriptCompletionProvider(script);
+    const run = (value: string) =>
+      cliState.withEnvFileOverrides({ PROMPTFOO_REVIEW_ENV_PROBE: value }, () =>
+        target.callApi('hello'),
       );
-      return { stdin: { end: vi.fn() } } as any;
-    });
-    try {
-      const result = await cliState.withEnvFileOverrides(
-        { PROMPTFOO_REVIEW_ENV_PROBE: 'file' },
-        () => provider.callApi('hello'),
-      );
-      expect(result.output).toBe('file');
-      expect(process.env.PROMPTFOO_REVIEW_ENV_PROBE).toBe('host');
-    } finally {
-      restore();
-    }
-  });
-
-  it('should close stdin on the child process to prevent hanging', async () => {
-    const stdinEnd = vi.fn();
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      (callback as (error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)(
-        null,
-        Buffer.from('ok'),
-        '',
-      );
-      return { stdin: { end: stdinEnd } } as any;
-    });
-
-    await provider.callApi('test prompt');
-    expect(stdinEnd).toHaveBeenCalledOnce();
-  });
-
-  it('should handle child process with no stdin gracefully', async () => {
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      (callback as (error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)(
-        null,
-        Buffer.from('ok'),
-        '',
-      );
-      return { stdin: null } as any;
-    });
-
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toBe('ok');
-  });
-
-  it('should close stdin before the exec callback rejects on script execution errors', async () => {
-    const stdinEnd = vi.fn();
-    const errorMessage = 'Script execution failed';
-    let stdinClosedBeforeCallback = false;
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      const childProcess = { stdin: { end: stdinEnd } } as any;
-      queueMicrotask(() => {
-        stdinClosedBeforeCallback = stdinEnd.mock.calls.length > 0;
-        if (typeof callback === 'function') {
-          callback(Object.assign(new Error(errorMessage), { cmd: _cmd }), '', '');
-        }
-      });
-      return childProcess;
-    });
-
-    await expect(provider.callApi('test prompt')).rejects.toThrow(errorMessage);
-    expect(stdinEnd).toHaveBeenCalledOnce();
-    expect(stdinClosedBeforeCallback).toBe(true);
-  });
-
-  it('should handle UTF-8 characters in script output', async () => {
-    const utf8Output = 'Hello, 世界!';
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      (callback as (error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)(
-        null,
-        Buffer.from(utf8Output),
-        '',
-      );
-      return {} as any;
-    });
-
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toBe(utf8Output);
-  });
-
-  it('should handle UTF-8 characters in error output', async () => {
-    const utf8Error = 'エラー発生';
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      if (typeof callback === 'function') {
-        callback(null, '', Buffer.from(utf8Error));
-      }
-      return {} as any;
-    });
-
-    await expect(provider.callApi('test prompt')).rejects.toThrow(utf8Error);
-  });
-
-  it('should use cache when available', async () => {
-    const cachedResult = { output: 'cached result' };
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(JSON.stringify(cachedResult)),
-      set: vi.fn(),
-    };
-    vi.spyOn(cacheModule, 'getCache').mockResolvedValue(mockCache as never);
-    vi.spyOn(cacheModule, 'isCacheEnabled').mockReturnValue(true);
-
-    // Mock fs.existsSync to return true for at least one file
-    existsSyncMock.mockReturnValue(true);
-    statSyncMock.mockReturnValue({ isFile: () => true } as fs.Stats);
-    readFileSyncMock.mockReturnValue('file content');
-
-    const mockHashUpdate = {
-      update: vi.fn().mockReturnThis(),
-      digest: vi.fn().mockReturnValue('mock hash'),
-    } as unknown as crypto.Hash;
-    vi.mocked(crypto.createHash).mockImplementation(function () {
-      return mockHashUpdate;
-    });
-
-    const result = await provider.callApi('test prompt');
-    expect(result.cached).toBe(true);
-    expect(result).toEqual({ ...cachedResult, cached: true });
-    expect(mockCache.get).toHaveBeenCalledWith(
-      'exec:argv-v2:node script.js:mock hash:mock hash:test prompt:undefined',
-    );
-    expect(execFile).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    new ScriptCompletionProvider('node script.js', {
-      config: {},
-      env: { OPENAI_API_KEY: 'synthetic-fixture' },
-    }),
-    new ScriptCompletionProvider('node script.js "credential".txt'),
-  ])('skips file hashing for sensitive commands', async (scoped) => {
-    vi.mocked(cacheModule.isCacheEnabled).mockReturnValue(true);
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      (callback as (error: Error | null, stdout: string, stderr: string) => void)(null, 'ok', '');
-      return {} as any;
-    });
-    expect((await scoped.callApi('test prompt')).output).toBe('ok');
-    expect(readFileSyncMock).not.toHaveBeenCalled();
-    expect(cacheModule.getCache).not.toHaveBeenCalled();
-  });
-
-  it('should not reuse output cached under the unversioned key', async () => {
-    const staleKey = 'exec:node script.js:mock hash:mock hash:test prompt:undefined';
-    const mockCache = {
-      get: vi.fn(async (key: string) =>
-        key === staleKey ? JSON.stringify({ output: 'stale output' }) : undefined,
-      ),
-      set: vi.fn(),
-    };
-    vi.spyOn(cacheModule, 'getCache').mockResolvedValue(mockCache as never);
-    vi.spyOn(cacheModule, 'isCacheEnabled').mockReturnValue(true);
-
-    existsSyncMock.mockReturnValue(true);
-    statSyncMock.mockReturnValue({ isFile: () => true } as fs.Stats);
-    readFileSyncMock.mockReturnValue('file content');
-    const mockHashUpdate = {
-      update: vi.fn().mockReturnThis(),
-      digest: vi.fn().mockReturnValue('mock hash'),
-    } as unknown as crypto.Hash;
-    vi.mocked(crypto.createHash).mockImplementation(function () {
-      return mockHashUpdate;
-    });
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      (callback as (error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)(
-        null,
-        Buffer.from('fresh output'),
-        '',
-      );
-      return {} as any;
-    });
-
-    const result = await provider.callApi('test prompt');
-
-    expect(result.output).toBe('fresh output');
-    expect(result.cached).toBeUndefined();
-    expect(execFile).toHaveBeenCalledOnce();
-  });
-
-  it('should handle script execution errors', async () => {
-    const errorMessage = 'Script execution failed';
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      if (typeof callback === 'function') {
-        callback(Object.assign(new Error(errorMessage), { cmd: _cmd }), '', '');
-      }
-      return {} as any;
-    });
-
-    await expect(provider.callApi('test prompt')).rejects.toThrow(errorMessage);
-  });
-
-  it('should handle empty standard output with error output', async () => {
-    const errorOutput = 'Warning: Something went wrong';
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      if (typeof callback === 'function') {
-        callback(null, '', Buffer.from(errorOutput));
-      }
-      return {} as any;
-    });
-
-    await expect(provider.callApi('test prompt')).rejects.toThrow(errorOutput);
-  });
-
-  it('should strip ANSI escape codes from output', async () => {
-    const ansiOutput = '\x1b[31mColored\x1b[0m \x1b[1mBold\x1b[0m';
-    const strippedOutput = 'Colored Bold';
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      if (typeof callback === 'function') {
-        callback(null, Buffer.from(ansiOutput), '');
-      }
-      return {} as any;
-    });
-
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toBe(strippedOutput);
-  });
-
-  it('passes quoted arguments to the script as single arguments', async () => {
-    vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
-      (callback as (error: Error | null, stdout: string, stderr: string) => void)(null, 'ok', '');
-      return {} as any;
-    });
-    const quotedProvider = new ScriptCompletionProvider(
-      `node args.js --name="John Smith" "" --x='a b' --empty=""`,
-    );
-
-    await quotedProvider.callApi('test prompt');
-
-    expect(vi.mocked(execFile).mock.calls[0].slice(0, 2)).toEqual([
-      'node',
-      [
-        'args.js',
-        '--name=John Smith',
-        '',
-        '--x=a b',
-        '--empty=',
-        'test prompt',
-        expect.any(String),
-        expect.any(String),
-      ],
+    expect(await Promise.all([run('one'), run('two')])).toEqual([
+      { output: 'one' },
+      { output: 'two' },
     ]);
+    expect(process.env.PROMPTFOO_REVIEW_ENV_PROBE).toBe('host');
+  } finally {
+    restore();
+  }
+});
+
+it('returns UTF-8 stdout without ANSI escapes, only treating stderr as fatal when stdout is empty', async () => {
+  const target = new ScriptCompletionProvider(script);
+  write("console.error('警告'); console.log('\\x1b[31m你好\\x1b[0m')");
+  expect(await target.callApi(prompt)).toEqual({ output: '你好' });
+  write("console.error('\\x1b[31m警告\\x1b[0m')");
+  await expect(target.callApi(prompt)).rejects.toThrow(/^警告$/);
+  write("console.log('partial');process.exitCode=2");
+  await expect(target.callApi(prompt)).rejects.toMatchObject({ code: 2 });
+});
+
+it('reuses identical calls and invalidates cache after either script or file argument changes', async () => {
+  enableCache();
+  const data = path.join(dir, 'input.txt');
+  fs.writeFileSync(data, 'one');
+  const source = "console.log(require('fs').readFileSync(process.argv[2],'utf8'))";
+  write(source);
+  const target = new ScriptCompletionProvider(script + ' "' + data + '"');
+  expect(target.id()).toBe('exec:' + script + ' "' + data + '"');
+  expect(await target.callApi(prompt)).toEqual({ output: 'one' });
+  expect(await target.callApi(prompt)).toEqual({ output: 'one', cached: true });
+  fs.writeFileSync(data, 'two');
+  expect(await target.callApi(prompt)).toEqual({ output: 'two' });
+  write(source + ";console.log('changed')");
+  expect(await target.callApi(prompt)).toEqual({ output: 'two\nchanged' });
+});
+
+it('skips caching a command with no hashable file', async () => {
+  const cache = enableCache();
+  const target = new ScriptCompletionProvider('node -e "console.log(process.pid)"');
+  const first = await target.callApi(prompt);
+  expect(first.output).toMatch(/^\d+$/);
+  expect(cache.size).toBe(0);
+});
+
+it.each([
+  // Plain commands tokenize as before
+  ['node script.js', ['node', 'script.js']],
+  ['python3 inference.py --model gpt-4 -v', ['python3', 'inference.py', '--model', 'gpt-4', '-v']],
+  ['./run.sh --k=v', ['./run.sh', '--k=v']],
+  // Whitespace
+  ['node  a.js \t b\n c', ['node', 'a.js', 'b', 'c']],
+  ['   node a.js   ', ['node', 'a.js']],
+  ['', []],
+  ['   ', []],
+  // Quotes in the middle of a token join the token
+  ['node a.js --name="John Smith"', ['node', 'a.js', '--name=John Smith']],
+  ['node a.js --x=\'a b\' --y="c d"', ['node', 'a.js', '--x=a b', '--y=c d']],
+  ['a"b c"d', ['ab cd']],
+  ['"a b"\'c d\'', ['a bc d']],
+  // Empty quotes are empty arguments
+  ['node a.js "" b', ['node', 'a.js', '', 'b']],
+  ["node a.js '' b", ['node', 'a.js', '', 'b']],
+  ['node a.js --empty=""', ['node', 'a.js', '--empty=']],
+  ["node a.js --empty=''", ['node', 'a.js', '--empty=']],
+  ['node a.js ""', ['node', 'a.js', '']],
+  // The other quote style is literal inside quotes
+  ['"it\'s"', ["it's"]],
+  ['\'say "hi"\'', ['say "hi"']],
+  // Backslashes are always literal, so Windows paths work, even before a closing quote
+  ['C:\\Users\\x\\script.py arg', ['C:\\Users\\x\\script.py', 'arg']],
+  ['.\\script.js arg', ['.\\script.js', 'arg']],
+  [
+    '"C:\\Program Files\\node\\node.exe" "C:\\Users\\x y\\s.js"',
+    ['C:\\Program Files\\node\\node.exe', 'C:\\Users\\x y\\s.js'],
+  ],
+  ["'C:\\Users\\x y\\s.js' a", ['C:\\Users\\x y\\s.js', 'a']],
+  ['"\\\\server\\share\\run.bat" a', ['\\\\server\\share\\run.bat', 'a']],
+  ['node a.js --out="C:\\out dir\\" next', ['node', 'a.js', '--out=C:\\out dir\\', 'next']],
+  ['"C:\\dir\\" "D:\\x y\\"', ['C:\\dir\\', 'D:\\x y\\']],
+  // A quote with no closing match is a literal character and does not swallow later arguments
+  ["node a.js --name=O'Brien --verbose", ['node', 'a.js', "--name=O'Brien", '--verbose']],
+  ['node a.js "b c', ['node', 'a.js', '"b', 'c']],
+  ['node a.js "', ['node', 'a.js', '"']],
+  ['node a.js "a b" "c', ['node', 'a.js', 'a b', '"c']],
+])('parses %j', (input, expected) => {
+  expect(parseScriptParts(input)).toEqual(expected);
+});
+
+it.each(['--fixture=', '-f'])('skips hashing a command with a file attached to %s', (option) => {
+  write('');
+  const data = path.join(dir, 'input file.txt');
+  fs.writeFileSync(data, 'secret');
+  expect(getFileHashes([file, data])).toHaveLength(2);
+  expect(getFileHashes([file, option + data])).toEqual([]);
+});
+
+it('does not hash relative files from a different working directory', () => {
+  expect(getFileHashes(['package.json'])).toHaveLength(1);
+  expect(getFileHashes(['package.json'], dir)).toEqual([]);
+});
+
+it.each([
+  [
+    'provider env values',
+    () =>
+      new ScriptCompletionProvider(script, {
+        config: {},
+        env: { OPENAI_API_KEY: 'synthetic-fixture' },
+      }),
+  ],
+  [
+    'a joined quoted file argument',
+    () => new ScriptCompletionProvider(`${script} "${path.join(dir, 'credential')}".txt`),
+  ],
+])('skips file hashing and caching for %s', async (_case, create) => {
+  const cache = enableCache();
+  write("console.log('ok')");
+  fs.writeFileSync(path.join(dir, 'credential.txt'), 'secret');
+  expect(await create().callApi(prompt)).toEqual({ output: 'ok' });
+  expect(cache.size).toBe(0);
+  expect(getCache).not.toHaveBeenCalled();
+});
+
+it('does not reuse output cached under the unversioned key', async () => {
+  const cache = enableCache();
+  write("console.log('fresh output')");
+  const hashes = getFileHashes(parseScriptParts(script));
+  expect(hashes).toHaveLength(1);
+  const staleKey = `exec:${script}:${hashes.join(':')}:${prompt}:undefined`;
+  cache.set(staleKey, JSON.stringify({ output: 'stale output' }));
+  expect(await new ScriptCompletionProvider(script).callApi(prompt)).toEqual({
+    output: 'fresh output',
   });
+  expect([...cache.keys()].filter((key) => key !== staleKey)).toEqual([
+    expect.stringMatching(/^exec:argv-v2:/),
+  ]);
+});
 
-  describe('with a real child process', () => {
-    let tempDir: string;
+it('delivers shell-style quoted arguments, including empty ones, to the script intact', async () => {
+  // The last three arguments are always prompt, options and context
+  write('console.log(JSON.stringify(process.argv.slice(2, -3)))');
+  const target = new ScriptCompletionProvider(
+    `${script} --name="John Smith" "" --x='a b' --empty="" plain`,
+  );
+  expect(JSON.parse((await target.callApi(prompt)).output)).toEqual([
+    '--name=John Smith',
+    '',
+    '--x=a b',
+    '--empty=',
+    'plain',
+  ]);
+});
 
-    beforeEach(() => {
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-exec-args-'));
-    });
-
-    afterEach(() => {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    });
-
-    it('delivers shell-style quoted arguments to the script intact', async () => {
-      const actual = await vi.importActual<typeof import('child_process')>('child_process');
-      vi.mocked(execFile).mockImplementation(actual.execFile as typeof execFile);
-      const scriptFile = path.join(tempDir, 'args.js');
-      // The last three arguments are always prompt, options and context
-      fs.writeFileSync(scriptFile, 'console.log(JSON.stringify(process.argv.slice(2, -3)));');
-      const quotedProvider = new ScriptCompletionProvider(
-        `node "${scriptFile}" --name="John Smith" "" --x='a b' --empty="" plain`,
-      );
-
-      const result = await quotedProvider.callApi('test prompt');
-
-      expect(JSON.parse(result.output as string)).toEqual([
-        '--name=John Smith',
-        '',
-        '--x=a b',
-        '--empty=',
-        'plain',
-      ]);
-    });
-
-    it('does not replay a cached result after a quoted short-option file changes', async () => {
-      const actualChildProcess =
-        await vi.importActual<typeof import('child_process')>('child_process');
-      vi.mocked(execFile).mockImplementation(actualChildProcess.execFile as typeof execFile);
-      vi.mocked(cacheModule.isCacheEnabled).mockReturnValue(true);
-      const scriptFile = path.join(tempDir, 'cat-option.js');
-      const rulesFile = path.join(tempDir, 'rules.txt');
-      // Option `-f<file>` is an attached value; the last three arguments are prompt, options and context
-      fs.writeFileSync(
-        scriptFile,
-        "const a = process.argv.slice(2, -3)[0]; console.log(require('fs').readFileSync(a.slice(2), 'utf8'));",
-      );
-      fs.writeFileSync(rulesFile, 'first');
-      const cachedProvider = new ScriptCompletionProvider(`node "${scriptFile}" -f"${rulesFile}"`);
-
-      const first = await cachedProvider.callApi('test prompt');
-      fs.writeFileSync(rulesFile, 'second');
-      const second = await cachedProvider.callApi('test prompt');
-
-      expect(first.output).toBe('first');
-      expect(second.output).toBe('second');
-      expect(second.cached).toBeUndefined();
-      expect(cacheModule.getCache).not.toHaveBeenCalled();
-    });
-  });
+it('does not replay a cached result after a quoted short-option file changes', async () => {
+  const cache = enableCache();
+  const rules = path.join(dir, 'rules.txt');
+  fs.writeFileSync(rules, 'first');
+  // Option `-f<file>` is an attached value; the last three arguments are prompt, options and context
+  write(
+    "const a = process.argv.slice(2, -3)[0]; console.log(require('fs').readFileSync(a.slice(2), 'utf8'))",
+  );
+  const target = new ScriptCompletionProvider(`${script} -f"${rules}"`);
+  expect(await target.callApi(prompt)).toEqual({ output: 'first' });
+  fs.writeFileSync(rules, 'second');
+  expect(await target.callApi(prompt)).toEqual({ output: 'second' });
+  expect(cache.size).toBe(0);
+  expect(getCache).not.toHaveBeenCalled();
 });
