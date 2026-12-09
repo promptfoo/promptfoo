@@ -1,13 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { MAX_BLOB_SIZE_BYTES } from '../../../src/codeScan/constants/filtering';
 import * as gitCommand from '../../../src/codeScan/git/command';
 import { createFilesystemSnapshot } from '../../../src/codeScan/mcp/snapshot';
-import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { createTempDir, removeTempDir } from '../../util/utils';
+
+// Keep Git subprocesses and their trace files outside the snapshot directory.
+vi.mock('node:os', { spy: true });
 
 let repository: string;
 let compare: string;
@@ -82,7 +86,10 @@ beforeAll(() => {
   write('dependency/nested.ts', 'submodule fixture');
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.mocked(tmpdir).mockReset();
+  vi.restoreAllMocks();
+});
 afterAll(() => removeTempDir(repository));
 
 it('serves only public regular files from the requested commit, leaving the checkout intact', async () => {
@@ -123,10 +130,11 @@ it('excludes a nested subtree if its ancestor is private', async () => {
 it('refuses temporary storage inside the checkout even for a nested scan', async () => {
   const temp = path.join(repository, 'scratch');
   mkdirSync(temp, { recursive: true });
-  onTestFinished(mockProcessEnv({ TMPDIR: temp, TMP: temp, TEMP: temp }));
+  vi.mocked(tmpdir).mockReturnValue(temp);
   await expect(createFilesystemSnapshot(path.join(repository, 'app'))).rejects.toMatchObject(
     privateError,
   );
+  expect(tmpdir).toHaveReturnedWith(temp);
   expect(await readdir(temp)).toEqual([]);
 });
 
@@ -141,10 +149,12 @@ it('rejects a missing ref privately before starting other Git processes', async 
 it.each(['wrong ID', 'short body'])('cleans up after a %s from Git', async (fault) => {
   const temp = createTempDir();
   onTestFinished(() => removeTempDir(temp));
-  onTestFinished(mockProcessEnv({ TMPDIR: temp, TMP: temp, TEMP: temp }));
+  vi.mocked(tmpdir).mockReturnValue(temp);
+  let allocated = false;
   const read = gitCommand.readGitBlobBatch;
   vi.spyOn(gitCommand, 'readGitBlobBatch').mockImplementationOnce(async (...args) => {
     const batch = await read(...args);
+    allocated = (await readdir(temp)).length > 0;
     if (fault === 'short body') {
       return batch.subarray(0, -2);
     }
@@ -153,5 +163,6 @@ it.each(['wrong ID', 'short body'])('cleans up after a %s from Git', async (faul
     return batch;
   });
   await expect(createFilesystemSnapshot(repository, compare)).rejects.toMatchObject(privateError);
+  expect(allocated).toBe(true);
   expect(await readdir(temp)).toEqual([]);
 });
